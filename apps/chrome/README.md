@@ -279,6 +279,12 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
+- To enroll an already-permitted store's order history from the local host, run
+  `pnpm --dir apps/chrome native-host:call '{"command":"enrollOrderHistory","payload":{"url":"https://store.example/orders"}}'`
+  (optional `vendorAccount` asserts a match against the store's resolved Vendor
+  Account shortcode). It uses the same Chrome host-permission, account-proof,
+  order-list, and Cubby context checks as Capture settings and closes its
+  temporary tab afterward.
 
 - Use **Page diagnostics → Refresh** to inspect classification, order
   candidates, parsed structure, image candidates and access clues.
@@ -337,9 +343,12 @@ scheduled task poll retries activation after its work finishes. It checks
 the staged version locally without downloading again. The native
 `inspectChecks` response includes `deferredUpdate` with the version and
 last reason while a retry is pending. Use **Capture settings → Check for
-updates** or **Reload now** when offered. This update path uses the installed
-unpacked directory. The separate `com.cubby.capture` native host is the local
-inspection and capture bridge.
+updates** or **Reload now** when offered, or run the local-only
+`pnpm --dir apps/chrome native-host:call '{"command":"activateUpdate"}'`
+command to activate a staged or updated disk build when Capture is idle (it
+defers the reload briefly so the reply flushes). This update path uses the
+installed unpacked directory. The separate `com.cubby.capture` native host is
+the local inspection and capture bridge.
 
 Use the Node version in `.nvmrc` and run `pnpm install` at the root. A cold
 capture WebAssembly build needs Rust and `wasm-pack`.

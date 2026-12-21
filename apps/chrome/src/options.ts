@@ -12,7 +12,6 @@ import {
 import type {
   ClipDestination,
   ClipIntent,
-  ContextRequest,
   InvestigateResponse,
   PageContext,
   QuickActionResponse,
@@ -47,7 +46,13 @@ import {
 } from "./config-sync.ts";
 import { displayDomain, isSharedCommercePage } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
-import { sendToWorker, type DebugSnapshot, type Detected } from "./messages.ts";
+import {
+  contextRequest,
+  detectedOrderHistory,
+  sendToWorker,
+  type DebugSnapshot,
+  type Detected,
+} from "./messages.ts";
 import {
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
@@ -396,51 +401,6 @@ async function currentTab() {
   )
     return null;
   return tab;
-}
-
-/** `browserContextInput` for the detected page. */
-function contextRequest(detected: Detected): ContextRequest {
-  const title = detected.title.replace(/\s+/gu, " ").trim().slice(0, 500);
-  const candidates = detected.candidateOrderIds
-    .map((id) => id.trim())
-    .filter((id) => id && id.length <= 64)
-    .slice(0, 5);
-  const snippet = detected.snippet?.trim().slice(0, 600);
-  const visibleOrderIds = (detected.visibleOrderIds ?? [])
-    .map((id) => id.trim())
-    .filter((id) => id && id.length <= 64)
-    .slice(0, 60);
-  // Account resolution needs only the host. History paths and canonical
-  // links may carry access credentials, even when there is no query string.
-  if (detected.kind === "order_list")
-    return {
-      url: new URL("/", detected.pageUrl).href,
-      ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
-    };
-  return {
-    url: detected.pageUrl,
-    ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
-      ? { canonicalUrl: detected.canonicalUrl }
-      : {}),
-    ...(detected.orderId && detected.orderId.length <= 64
-      ? { orderId: detected.orderId }
-      : candidates.length
-        ? { candidateOrderIds: candidates }
-        : {}),
-    ...(detected.orderLocatorUrl && isHttpsUrl(detected.orderLocatorUrl)
-      ? { orderLocatorUrl: detected.orderLocatorUrl }
-      : {}),
-    ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
-    ...(detected.identifiers.length
-      ? { identifiers: detected.identifiers.slice(0, 10) }
-      : {}),
-    ...(title ? { title } : {}),
-    ...(snippet ? { snippet } : {}),
-    ...(detected.pagePrice !== undefined
-      ? { pagePrice: detected.pagePrice }
-      : {}),
-    ...(detected.pageCurrency ? { pageCurrency: detected.pageCurrency } : {}),
-  };
 }
 
 function hasContextMatch(context: PageContext | null): boolean {
@@ -965,15 +925,6 @@ let discoveryCheck: { grantId: string; pending: boolean } | null = null;
 const orderHistoryPage = browserHistoryProfile.omit({
   accountIdentityDigest: true,
 });
-
-function detectedOrderHistory(detected: Detected | null, url: string) {
-  return (
-    detected?.kind === "order_list" &&
-    detected.pageUrl === url &&
-    !detected.challenge &&
-    !detected.multiRecord
-  );
-}
 
 async function proveOrderHistory(
   info: PageInfo,

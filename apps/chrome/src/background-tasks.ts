@@ -25,6 +25,7 @@ import type {
   BrowserCommandLink,
 } from "@cubby/schemas/browser-repair";
 import type { WorkerRequest } from "./messages.ts";
+import { detectedOrderHistory, type Detected } from "./messages.ts";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
@@ -36,6 +37,7 @@ import {
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
+  browserHistoryProfile,
   type BrowserHistoryProfile,
   type BrowserCaptureMs,
   browserCaptureMs,
@@ -54,6 +56,7 @@ import {
   isHttpsUrl,
   type ClipDestination,
   type ClipIntent,
+  type PageContext,
   type RunStatusResponse,
 } from "./api.ts";
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
@@ -101,6 +104,7 @@ import {
   RUNNER_LOCK,
   evidenceScopeLock,
   orderHistoryProfiles,
+  updateOrderHistoryProfile,
   observedHistoryPages,
   rememberHistoryPage,
   evidencePauseKey,
@@ -1242,6 +1246,11 @@ export async function inspectUrlInBackground<
     async (lock): Promise<InspectUrlResult<TSnapshot | CorpusSnapshot>> => {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
+      if (isUpdateActivating())
+        return {
+          ok: false,
+          message: "Cubby Capture is reloading an update.",
+        };
       const initialState = await readState();
       const initialGrantId = initialState.config?.config.grant.id ?? null;
       const responseUrl = corpus ? corpusPageUrl : bareUrl;
@@ -1435,6 +1444,475 @@ export async function inspectUrlInBackground<
 }
 
 /**
+ * Local-only order-history enrollment using the same host-permission,
+ * account-proof, order-list detection, Cubby VendorAccount, and re-verification
+ * checks as `proveOrderHistory` in Capture settings. Opens a temporary inactive
+ * tab and always closes it in `finally`.
+ */
+export type EnrollOrderHistoryResult =
+  | {
+      ok: true;
+      data: {
+        enrolled: true;
+        origin: string;
+        historyUrl: string;
+        vendorAccount: string;
+        action: "updated" | "enrolled" | "resumed";
+      };
+    }
+  | { ok: false; error: string };
+
+function guardedEnrollError(
+  guarded: Extract<
+    Awaited<ReturnType<typeof openGuardedBackgroundTab>>,
+    { ok: false }
+  >,
+): string {
+  if (guarded.kind === "human") {
+    return guarded.reason === "captcha"
+      ? "Complete the challenge in Chrome before enrolling order history."
+      : "Sign in to the store in Chrome before enrolling order history.";
+  }
+  if (guarded.kind === "host_mismatch" || guarded.kind === "root_redirect") {
+    return "Order history redirected away from the requested URL.";
+  }
+  if (guarded.kind === "timeout") return "The page took too long to load.";
+  if (guarded.kind === "tab_closed")
+    return "The page closed before enrollment.";
+  if (guarded.kind === "denied") return "Redirected to a denied domain.";
+  return "Couldn’t open background tab.";
+}
+
+async function commitOrderHistoryEnrollment(input: {
+  grantId: string;
+  origin: string;
+  historyUrl: string;
+  profile: BrowserHistoryProfile;
+  existing: BrowserHistoryProfile | undefined;
+  existingPaused: boolean;
+  verifyLive: (current: ExtensionState) => Promise<boolean>;
+}): Promise<EnrollOrderHistoryResult> {
+  const {
+    grantId,
+    origin,
+    historyUrl,
+    profile,
+    existing,
+    existingPaused,
+    verifyLive,
+  } = input;
+  if (existing) {
+    if (!existingPaused) {
+      if (!(await verifyLive(await readState()))) {
+        return { ok: false, error: "Order history page or access changed." };
+      }
+      return {
+        ok: true,
+        data: {
+          enrolled: true,
+          origin,
+          historyUrl,
+          vendorAccount: existing.vendorAccount,
+          action: "enrolled",
+        },
+      };
+    }
+    const resumed = await updateOrderHistoryProfile(
+      grantId,
+      existing,
+      "resume",
+      verifyLive,
+    );
+    if (resumed === "updated") {
+      return {
+        ok: true,
+        data: {
+          enrolled: true,
+          origin,
+          historyUrl,
+          vendorAccount: existing.vendorAccount,
+          action: "resumed",
+        },
+      };
+    }
+    return { ok: false, error: "Order history page or access changed." };
+  }
+
+  const outcome = await updateOrderHistoryProfile(
+    grantId,
+    profile,
+    "enroll",
+    verifyLive,
+  );
+  if (outcome === "updated") {
+    return {
+      ok: true,
+      data: {
+        enrolled: true,
+        origin,
+        historyUrl,
+        vendorAccount: profile.vendorAccount,
+        action: "updated",
+      },
+    };
+  }
+  if (outcome === "enrolled") {
+    const latestProfiles = await orderHistoryProfiles(grantId);
+    const exact = latestProfiles.find(
+      (entry) =>
+        entry.vendorAccount === profile.vendorAccount &&
+        entry.historyUrl === profile.historyUrl &&
+        entry.accountIdentityDigest === profile.accountIdentityDigest,
+    );
+    if (exact) {
+      const pauseKey = evidencePauseKey(grantId, exact.accountIdentityDigest);
+      const paused = Boolean(
+        (await chrome.storage.local.get(pauseKey))[pauseKey],
+      );
+      if (!paused) {
+        return {
+          ok: true,
+          data: {
+            enrolled: true,
+            origin,
+            historyUrl,
+            vendorAccount: exact.vendorAccount,
+            action: "enrolled",
+          },
+        };
+      }
+    }
+    return {
+      ok: false,
+      error:
+        "An existing order history enrollment conflicts with this account.",
+    };
+  }
+  return {
+    ok: false,
+    error:
+      outcome === "limit"
+        ? "You can enable checks for up to 20 accounts."
+        : "Order history page or access changed.",
+  };
+}
+
+export async function enrollOrderHistoryInBackground(
+  data: Record<string, unknown>,
+  detectTab: (tabId: number) => Promise<Detected | null>,
+): Promise<EnrollOrderHistoryResult> {
+  if (!supportsBrowserEvidence) {
+    return {
+      ok: false,
+      error: "Order history enrollment is only supported in Chrome.",
+    };
+  }
+  const rawUrl = typeof data["url"] === "string" ? data["url"].trim() : "";
+  if (!rawUrl || !URL.canParse(rawUrl)) {
+    return { ok: false, error: "Invalid url." };
+  }
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return { ok: false, error: "Order history URL must be HTTPS." };
+  }
+  parsed.hash = "";
+  const historyUrl = parsed.href;
+  if (parsed.search || !isHttpsUrl(historyUrl)) {
+    return {
+      ok: false,
+      error: "Order history URL must not include a query or fragment.",
+    };
+  }
+  if (verifiedPageUrl(historyUrl) !== historyUrl) {
+    return { ok: false, error: "Order history URL is not allowed." };
+  }
+  let expectedVendorAccount: string | undefined;
+  if (data["vendorAccount"] !== undefined) {
+    if (
+      typeof data["vendorAccount"] !== "string" ||
+      !data["vendorAccount"].trim()
+    ) {
+      return { ok: false, error: "Invalid vendorAccount." };
+    }
+    expectedVendorAccount = data["vendorAccount"].trim();
+  }
+
+  const state = await readState();
+  const grantId = state.config?.config.grant.id;
+  if (
+    !state.connection ||
+    state.connection.refusedAt ||
+    state.connection.signedOut ||
+    !grantId
+  ) {
+    return { ok: false, error: "No active browser connection." };
+  }
+  if (state.paused) {
+    return { ok: false, error: "Cubby Capture is paused." };
+  }
+  if (isCubbyOrigin(historyUrl, state.connection)) {
+    return { ok: false, error: "Cubby doesn’t enroll its own pages." };
+  }
+  if (isDenied(historyUrl, state)) {
+    return { ok: false, error: "Cubby doesn’t read this address." };
+  }
+  if (!(await hasHostPermission(historyUrl))) {
+    return {
+      ok: false,
+      error: "Grant site access in Chrome before enrolling order history.",
+    };
+  }
+
+  const runEnroll = async (
+    lock: Lock | null,
+  ): Promise<EnrollOrderHistoryResult> => {
+    if (!lock) {
+      return { ok: false, error: "Another capture is already running." };
+    }
+    if (isUpdateActivating()) {
+      return { ok: false, error: "Cubby Capture is reloading an update." };
+    }
+    const initialState = await readState();
+    const connection = initialState.connection;
+    if (
+      !connection ||
+      connection.refusedAt ||
+      connection.signedOut ||
+      initialState.config?.config.grant.id !== grantId
+    ) {
+      return { ok: false, error: "No active browser connection." };
+    }
+    if (initialState.paused) {
+      return { ok: false, error: "Cubby Capture is paused." };
+    }
+    const accessAllowed = async (live: ExtensionState) =>
+      Boolean(
+        !isUpdateActivating() &&
+        !live.paused &&
+        live.connection &&
+        !live.connection.refusedAt &&
+        !live.connection.signedOut &&
+        live.config?.config.grant.id === grantId &&
+        sameConnection(live.connection, connection) &&
+        !isCubbyOrigin(historyUrl, live.connection) &&
+        !isDenied(historyUrl, live) &&
+        (await hasHostPermission(historyUrl)),
+      );
+    if (!(await accessAllowed(initialState))) {
+      return { ok: false, error: "Order history page or access changed." };
+    }
+
+    const origin = new URL(historyUrl).origin;
+    const context = await cubby<PageContext>(connection, "context", {
+      body: { url: `${origin}/` },
+      expectedGrantId: grantId,
+    });
+    const resolvedVendorAccount = context.ok
+      ? context.body.vendorAccount?.shortcode
+      : undefined;
+    if (!resolvedVendorAccount) {
+      return {
+        ok: false,
+        error: "The Cubby account for this store could not be verified.",
+      };
+    }
+    if (
+      expectedVendorAccount !== undefined &&
+      resolvedVendorAccount !== expectedVendorAccount
+    ) {
+      return {
+        ok: false,
+        error:
+          "The Cubby account for this store does not match the requested vendorAccount.",
+      };
+    }
+
+    const storedProfiles = await orderHistoryProfiles(grantId);
+    const existing = storedProfiles.find(
+      (entry) => entry.vendorAccount === resolvedVendorAccount,
+    );
+    if (existing && existing.historyUrl !== historyUrl) {
+      return {
+        ok: false,
+        error:
+          "This store account is already enrolled at a different order history URL.",
+      };
+    }
+    const existingPauseKey = existing
+      ? evidencePauseKey(grantId, existing.accountIdentityDigest)
+      : null;
+    const existingPaused = existingPauseKey
+      ? Boolean(
+          (await chrome.storage.local.get(existingPauseKey))[existingPauseKey],
+        )
+      : false;
+
+    let tabId: number | undefined;
+    try {
+      const guarded = await openGuardedBackgroundTab({
+        url: historyUrl,
+        taskId: "enroll-order-history",
+        grantId,
+        allowRootRedirect: false,
+        pinDocument: true,
+        exactUrl: (candidate) => candidate === historyUrl,
+        beforeNavigate: async () => accessAllowed(await readState()),
+      });
+      tabId = guarded.tabId;
+      if (!guarded.ok) {
+        return { ok: false, error: guardedEnrollError(guarded) };
+      }
+      const openTabId = guarded.tabId;
+      const documentId = guarded.documentId;
+      if (
+        !documentId ||
+        guarded.settledTab.incognito ||
+        guarded.settledTab.pendingUrl ||
+        guarded.settledTab.url !== historyUrl
+      ) {
+        return {
+          ok: false,
+          error: "Order history redirected away from the requested URL.",
+        };
+      }
+      const unchanged = async (live: ExtensionState) => {
+        if (!(await accessAllowed(live))) return false;
+        const tab = await chrome.tabs.get(openTabId).catch(() => null);
+        return Boolean(
+          tab && !tab.incognito && !tab.pendingUrl && tab.url === historyUrl,
+        );
+      };
+
+      await waitForTabDom(
+        openTabId,
+        { quietMs: 350, maxWaitMs: 8_500 },
+        documentId,
+      );
+      if (!(await unchanged(await readState()))) {
+        return { ok: false, error: "Order history page or access changed." };
+      }
+
+      const proofRequest = {
+        kind: "enroll_order" as const,
+        ...(existing
+          ? { accountIdentityDigest: existing.accountIdentityDigest }
+          : {}),
+      };
+      const proofArgs: Parameters<typeof readEvidenceDocument> = [
+        historyUrl,
+        proofRequest,
+        false,
+        "",
+        isSharedCommercePage(historyUrl) ? historyUrl : null,
+      ];
+      const [proof] = await chrome.scripting
+        .executeScript({
+          target: { tabId: openTabId, documentIds: [documentId] },
+          func: readEvidenceDocument,
+          args: proofArgs,
+        })
+        .catch(() => []);
+      if (
+        proof?.result?.kind !== "profile" ||
+        !proof.result.identity ||
+        !proof.documentId
+      ) {
+        return {
+          ok: false,
+          error:
+            existing &&
+            proof?.result?.kind === "refused" &&
+            proof.result.reason === "identity"
+              ? "Sign in to the original store account to resume."
+              : proof?.result?.kind === "refused" &&
+                  proof.result.reason === "identity"
+                ? "Automatic checks need a recognizable store account."
+                : "Couldn’t verify the signed-in account.",
+        };
+      }
+      const { identity: accountIdentityDigest } = proof.result;
+      const proofDocumentId = proof.documentId;
+      if (
+        existing &&
+        existing.accountIdentityDigest !== accountIdentityDigest
+      ) {
+        return {
+          ok: false,
+          error: "Sign in to the original store account to resume.",
+        };
+      }
+
+      if (!(await unchanged(await readState()))) {
+        return { ok: false, error: "Order history page or access changed." };
+      }
+      const detected = await detectTab(openTabId);
+      if (!detected || !detectedOrderHistory(detected, historyUrl)) {
+        return {
+          ok: false,
+          error: "Page is not a recognizable order history.",
+        };
+      }
+
+      const parsedProfile = existing
+        ? { success: true as const, data: existing }
+        : browserHistoryProfile.safeParse({
+            vendorAccount: resolvedVendorAccount,
+            historyUrl,
+            accountIdentityDigest,
+          });
+      if (!parsedProfile.success) {
+        return { ok: false, error: "Invalid order history profile." };
+      }
+      const profile = parsedProfile.data;
+
+      const verifyLive = async (current: ExtensionState) => {
+        if (!(await unchanged(current))) return false;
+        const [latest] = await chrome.scripting
+          .executeScript({
+            target: { tabId: openTabId, documentIds: [proofDocumentId] },
+            func: readEvidenceDocument,
+            args: proofArgs,
+          })
+          .catch(() => []);
+        return (
+          latest?.result?.kind === "profile" &&
+          latest.result.identity === accountIdentityDigest &&
+          (await unchanged(await readState()))
+        );
+      };
+
+      return await commitOrderHistoryEnrollment({
+        grantId,
+        origin,
+        historyUrl,
+        profile,
+        existing,
+        existingPaused,
+        verifyLive,
+      });
+    } catch {
+      return { ok: false, error: "Couldn’t enroll order history." };
+    } finally {
+      if (tabId !== undefined) await closeTab(tabId);
+      await writeRunnerSession(null);
+    }
+  };
+
+  try {
+    return await navigator.locks.request(
+      RUNNER_LOCK,
+      { signal: AbortSignal.timeout(5_000) },
+      runEnroll,
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return { ok: false, error: "Another capture is already running." };
+    }
+    return { ok: false, error: "Couldn’t enroll order history." };
+  }
+}
+
+/**
  * Member-triggered single-URL capture from the Cubby web app or local native
  * host. Opens the page in the collapsed "Cubby" tab group (or visibly when
  * `openVisible` is set), clips it to Cubby, and closes the background tab.
@@ -1475,6 +1953,11 @@ export async function captureUrlInBackground(options: {
     async (lock): Promise<DirectCaptureResult> => {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
+      if (isUpdateActivating())
+        return {
+          ok: false,
+          message: "Cubby Capture is reloading an update.",
+        };
       const preState = await readState();
       const initiatingGrantId = preState.config?.config.grant.id ?? null;
       if (
