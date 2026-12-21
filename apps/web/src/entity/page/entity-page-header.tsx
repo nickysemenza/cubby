@@ -29,6 +29,8 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { IconTile } from "~/ui/domain/icon-tile";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import {
   domainForEntity,
   domainWayfinding,
@@ -36,6 +38,8 @@ import {
 } from "~/ui/surfaces/domain-wayfinding";
 import { PageHeader } from "~/ui/surfaces/page-header";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
+
+import "./entity-page-header.css";
 
 /** Whether a date or instant falls after the household's `today`. */
 function isAfterToday(value: unknown, today: string): boolean {
@@ -136,8 +140,20 @@ function DetailBreadcrumb({
       : getEntityNavGroup(entity)?.label);
   const leadingLabel =
     !hub && rawLeadingLabel === def.pluralLabel ? undefined : rawLeadingLabel;
+  const NavIcon = listIsHubRoot ? hub.tabs[0].icon : def.icon;
+  const mark = (
+    <IconTile
+      aria-hidden="true"
+      size="xs"
+      domain={domain ?? undefined}
+      variant="solid"
+      className="record-identity-desktop size-4.5 [&>svg]:size-2.5"
+    >
+      <NavIcon weight="bold" />
+    </IconTile>
+  );
   return (
-    <nav aria-label="Breadcrumb">
+    <nav aria-label="Breadcrumb" className="record-identity-breadcrumb">
       <ol className="flex flex-wrap items-center gap-x-1 gap-y-1">
         {hub ? (
           <li className="inline-flex items-center">
@@ -149,12 +165,13 @@ function DetailBreadcrumb({
                   : undefined
               }
               className={cn(
-                "hover:text-foreground",
+                "inline-flex items-center gap-1.5 hover:text-foreground",
                 listIsHubRoot && !heroNo
                   ? "text-foreground"
                   : "text-muted-foreground",
               )}
             >
+              {listIsHubRoot && mark}
               {hub.label}
             </Link>
           </li>
@@ -172,10 +189,11 @@ function DetailBreadcrumb({
               to={def.routes.list}
               aria-current={crumbs.length === 0 && !heroNo ? "page" : undefined}
               className={cn(
-                "hover:text-foreground",
+                "inline-flex items-center gap-1.5 hover:text-foreground",
                 heroNo ? "text-muted-foreground" : "text-foreground",
               )}
             >
+              {mark}
               {def.pluralLabel}
             </Link>
           </li>
@@ -277,15 +295,16 @@ export function RecordTitleBar({
   const when = useHeroWhen(entity, parsed.success ? parsed.data : null);
   const cover = heroImages?.[0];
   const noun = metadata.summary.singular.toLocaleLowerCase();
+  const showBreadcrumb = wayfinding !== false && isBrowserRoutedEntity(entity);
   return (
     <header
       data-slot="record-identity"
       data-testid="detail-spec-plate"
-      className="min-w-0 space-y-1"
+      className="record-identity min-w-0 space-y-1"
     >
-      {wayfinding !== false || sequence ? (
-        <div className="flex min-h-5 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
-          {wayfinding !== false ? (
+      {showBreadcrumb || sequence ? (
+        <div className="record-identity-path flex min-h-5 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
+          {showBreadcrumb ? (
             <div className="min-w-0 flex-1">
               <DetailBreadcrumb
                 entity={entity}
@@ -323,7 +342,13 @@ export function RecordTitleBar({
           ) : null}
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
+      <div className="record-identity-main flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
+        {showBreadcrumb ? (
+          <ChevronRightIcon
+            aria-hidden="true"
+            className="record-identity-desktop size-3 shrink-0 text-muted-foreground"
+          />
+        ) : null}
         {heroNo && (cover || heroDisplayImage) ? (
           <ImageChainPopover entity={entity} id={heroNo}>
             <EntityCover
@@ -337,12 +362,13 @@ export function RecordTitleBar({
               entity={entity}
               alt=""
               size={56}
+              className="record-identity-cover"
             />
           </ImageChainPopover>
         ) : null}
-        <div className="min-w-0 flex-1 basis-64 space-y-0.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <RecordTitle>{title}</RecordTitle>
+        <div className="record-identity-details min-w-0 flex-1 basis-64 space-y-0.5">
+          <div className="record-identity-name flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <RecordTitle className="record-identity-title">{title}</RecordTitle>
             {heroNo || status ? (
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
                 {heroNo ? (
@@ -363,7 +389,14 @@ export function RecordTitleBar({
               className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs/4 text-muted-foreground"
             >
               {when ? (
-                <span className="min-w-0 truncate">
+                <span
+                  className="min-w-0 truncate"
+                  title={
+                    typeof when.value === "string"
+                      ? `${when.label} ${when.value}`
+                      : undefined
+                  }
+                >
                   {when.label}{" "}
                   <strong className="font-medium text-foreground">
                     {when.value}

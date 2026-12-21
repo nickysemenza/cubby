@@ -1,0 +1,81 @@
+.record-identity-desktop {
+  display: none;
+}
+
+/* Native and print views keep the stacked header. On desktop, the minimum
+   height fits a single line, and crowded content can take another line. */
+@media screen and (min-width: 48rem) and (hover: hover) and (pointer: fine) {
+  :root:not([data-hosted-workspace]) {
+    & .record-identity {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      min-block-size: 40px;
+      gap: 0.25rem 0.5rem;
+      padding: 0.125rem 1rem;
+      border-block-end: 1px solid var(--border);
+      background: var(--sidebar);
+    }
+
+    & .record-identity-desktop {
+      display: inline-flex;
+    }
+
+    & .record-identity-path {
+      margin-block: 0;
+    }
+
+    & .record-identity-breadcrumb {
+      overflow-wrap: anywhere;
+    }
+
+    & .record-identity-main {
+      flex: 1 1 24rem;
+      align-items: center;
+      gap: 0.25rem 0.5rem;
+    }
+
+    & .record-identity-details {
+      display: contents;
+    }
+
+    & .record-identity-name {
+      margin-block: 0;
+    }
+
+    & .record-identity-title {
+      max-inline-size: min(28vw, 100%);
+      overflow-wrap: anywhere;
+    }
+
+    & .record-identity-cover {
+      /* Preserve the MediaCover request size and mobile thumbnail. */
+      inline-size: 28px !important;
+      block-size: 28px !important;
+      border-radius: var(--radius-chip);
+    }
+
+    & .record-identity-cover > span {
+      inset-inline-end: 0;
+      inset-block-end: 0;
+      padding-inline: 0.125rem;
+    }
+
+    & .record-identity [data-record-context] {
+      flex: 1 1 12rem;
+      align-items: center;
+      column-gap: 0.75rem;
+      border-inline-start: 1px solid var(--border);
+      padding-inline-start: 0.5rem;
+      overflow-wrap: anywhere;
+    }
+
+    & .record-identity [data-record-context]:empty {
+      display: none;
+    }
+
+    & .record-identity [data-record-commands] {
+      margin-inline-start: auto;
+    }
+  }
+}
