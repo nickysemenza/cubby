@@ -106,6 +106,7 @@ import {
   fieldPredictionModels,
   type FieldAnswer,
 } from "./repo/field-answer";
+import { createRowClassificationGate } from "./repo/field-classification";
 import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   assignmentKind,
@@ -625,6 +626,7 @@ export async function runFieldFillJob(
     String(row.shortcode),
     targets.map((field) => field.key),
   );
+  const admitsField = createRowClassificationGate(db, plan.entity, row);
   for (const field of targets) {
     const current = fieldJson(row[field.key]);
     const currentUndecided = undecidedFieldValue(
@@ -664,6 +666,15 @@ export async function runFieldFillJob(
         inputHash: null,
         result: "skipped",
         reason: evidenceLimitMessage,
+      });
+      continue;
+    }
+    if (!(await admitsField(field.key))) {
+      outcomes.push({
+        field: field.key,
+        inputHash: null,
+        result: "skipped",
+        reason: "This record's classification refuses this field",
       });
       continue;
     }

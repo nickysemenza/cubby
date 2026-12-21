@@ -29,6 +29,10 @@ import {
   fieldQuestionInput,
   independentPrediction,
 } from "./field-answer";
+import {
+  classificationColumnsFor,
+  isFieldAllowedForRow,
+} from "./field-classification";
 import { assignmentKind, fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
 
@@ -79,10 +83,13 @@ async function readFieldState(
       plan.entity,
       [recordId],
       [
-        ...plan.field.basis,
-        field,
-        "shortcode",
-        ...(plan.entity.hasDeletedAt ? ["deletedAt"] : []),
+        ...new Set([
+          ...plan.field.basis,
+          ...classificationColumnsFor(entity, field),
+          field,
+          "shortcode",
+          ...(plan.entity.hasDeletedAt ? ["deletedAt"] : []),
+        ]),
       ],
     ),
   ]);
@@ -108,6 +115,7 @@ async function readFieldState(
     plan,
     assignment,
     answer,
+    stored,
     value: stored[field] ?? null,
   };
 }
@@ -210,10 +218,11 @@ const vetoRow = z.object({
 });
 
 async function visibleGuess(
-  db: RepositoryQueryInput,
+  db: Database,
   state: NonNullable<Awaited<ReturnType<typeof readFieldState>>>,
 ): Promise<FieldGuess | null> {
-  const { entity, recordId, field, assignment, answer, value, plan } = state;
+  const { entity, recordId, field, assignment, answer, stored, value, plan } =
+    state;
   const independent = independentPrediction(entity, field);
   if (!independent && assignment && assignment.kind !== "release") return null;
   if (
@@ -230,6 +239,7 @@ async function visibleGuess(
     (!independent && String(value ?? "") === guess.value)
   )
     return null;
+  if (!(await isFieldAllowedForRow(db, entity, stored, field))) return null;
   const vetoes = await repositoryQueries(db).execute<FieldsRow>(sql`
     SELECT DISTINCT ON (d.slot) d.kind, d.value FROM "Decision" d
     WHERE d.channel = ${VETO} AND d.subject = ${recordScopeKey(entity, recordId)}
