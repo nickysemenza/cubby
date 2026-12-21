@@ -18,7 +18,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EXPENSE_QUALITY_RULES_VERSION = 6;
+const EXPENSE_QUALITY_RULES_VERSION = 7;
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadExpenseQualityRecords`
@@ -104,9 +104,10 @@ export const expenseChecks = defineStoredEntityChecks({
       (r) => !r.future,
       observed((r) => r.lineKind !== "unclassified"),
     ),
-    // Planned lines may be unpriced. Zero is a recorded cost.
+    // Planned lines and unpriced itemization/foreign lines whose money is
+    // accounted for elsewhere may have null USD cost. Zero is a recorded cost.
     expense_cost: when(
-      (r) => !r.future,
+      (r) => !r.future && !r.costAccountedElsewhere,
       observed((r) => r.cost !== null),
     ),
     expense_spending_category: when(
@@ -160,6 +161,7 @@ async function loadExpenseQualityRecords(
     purchaseHasItemizationSql,
     purchaseHasPrimaryDocumentSql,
     purchaseItemizationExpectationSql,
+    unpricedForeignExpenseSql,
   } = await loadExpenseQualityCheckHooks();
   // Resolve allocations and inherited category policy for this page only. The
   // domain owners retain sibling weighting, rounding and ancestor precedence.
@@ -177,6 +179,12 @@ async function loadExpenseQualityRecords(
       lineKind: expense.lineKind,
       purchaseId: expense.purchaseId,
       cost: expenseCostDollarsSql(),
+      costAccountedElsewhere: sql<boolean>`${unpricedForeignExpenseSql({
+        id: sql`${expense.id}`,
+        purchaseId: sql`${expense.purchaseId}`,
+        lineKind: sql`${expense.lineKind}`,
+        cost: sql`${expense.cost}`,
+      })}`,
       productQuantity: expense.productQuantity,
       productId: expense.productId,
       categoryMissing: sql<boolean>`coalesce(quality_category.missing, true)`,

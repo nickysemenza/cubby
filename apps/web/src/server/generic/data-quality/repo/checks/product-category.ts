@@ -11,7 +11,7 @@ import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entit
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const PRODUCT_CATEGORY_QUALITY_RULES_VERSION = 2;
+const PRODUCT_CATEGORY_QUALITY_RULES_VERSION = 3;
 
 type ProductCategoryQualityRecord = Awaited<
   ReturnType<typeof loadProductCategoryQualityRecords>
@@ -32,8 +32,9 @@ export const productCategoryChecks = defineStoredEntityChecks({
       (record) => record.parentId === null,
       observed((record) => record.feature !== null),
     ),
-    category_spending_category: observed(
-      (record) => record.spendingMappingState !== "unmapped",
+    category_spending_category: when(
+      (record) => !record.groupOnly,
+      observed((record) => record.spendingMappingState !== "unmapped"),
     ),
   },
 });
@@ -49,6 +50,7 @@ async function loadProductCategoryQualityRecords(
       id: productCategory.id,
       shortcode: productCategory.shortcode,
       description: productCategory.description,
+      groupOnly: productCategory.groupOnly,
       parentId: productCategory.parentId,
       feature: productCategory.feature,
       spendingMappingState: sql<string>`(${categoryMappingSql(

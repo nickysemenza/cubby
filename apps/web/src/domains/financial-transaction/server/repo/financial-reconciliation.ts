@@ -14,6 +14,7 @@ import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents, round2 } from "@cubby/schemas/values/money";
 import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
+import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { PurchaseFinancialAggregate } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
@@ -77,7 +78,17 @@ export const settleableExpenseTotal = (purchaseId: SQL) =>
 
 export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
   incurredExpenses(purchaseId)
-    .where((e) => isNull(e.cost))
+    .where((e) =>
+      and(
+        isNull(e.cost),
+        sql`NOT ${unpricedForeignExpenseSql({
+          id: sql`${e.id}`,
+          purchaseId: sql`${e.purchaseId}`,
+          lineKind: sql`${e.lineKind}`,
+          cost: sql`${e.cost}`,
+        })}`,
+      ),
+    )
     .count();
 
 /** Vendor-only net total for sorting by the size of a reconciliation gap. */
@@ -113,7 +124,7 @@ export const vendorExpenseAggregate = (
 
   return sql`
     WITH expense_lines AS (
-      SELECT line."purchaseId", line.date, line."costMinor", line."sourceCostMinor",
+      SELECT line.id, line."purchaseId", line.date, line."costMinor", line."sourceCostMinor",
         line."sourceCurrency", line."economicRole", line."lineKind", line.future,
         order_row.date AS "purchaseDate",
         CASE WHEN order_row."sourceCurrency" IS NULL THEN order_row."statedTotalMinor"
@@ -205,7 +216,7 @@ export const vendorExpenseAggregate = (
       FROM refund_sides lines
       WINDOW by_purchase AS (PARTITION BY lines."purchaseId")
     ), classified AS (
-      SELECT lines."purchaseId", lines."costMinor", lines."sourceCostMinor",
+      SELECT lines.id, lines."purchaseId", lines."costMinor", lines."sourceCostMinor",
         lines."sourceCurrency", lines."economicRole", lines."lineKind", lines.future,
         lines.amount, CASE
           WHEN lines."resolvedSide" <> 'deferred_fee' THEN lines."resolvedSide"
@@ -219,7 +230,16 @@ export const vendorExpenseAggregate = (
     )
     SELECT ${grouped ? sql`lines."purchaseId",` : sql.empty()}
       count(*)::int AS "expenseCount",
-      count(*) FILTER (WHERE lines."costMinor" IS NULL AND ${sql.raw(actualExpenseSql("lines"))})::int AS "settleableUnpricedCount",
+      count(*) FILTER (
+        WHERE lines."costMinor" IS NULL
+          AND ${sql.raw(actualExpenseSql("lines"))}
+          AND NOT ${unpricedForeignExpenseSql({
+            id: sql`lines.id`,
+            purchaseId: sql`lines."purchaseId"`,
+            lineKind: sql`lines."lineKind"`,
+            cost: sql`lines."costMinor"`,
+          })}
+      )::int AS "settleableUnpricedCount",
       ${sumDollars(sql.raw(actualExpenseSql("lines")))} AS "settleableTotal",
       ${sumDollars(vendor)} AS "vendorTotal",
       ${sumDollars(charge)} AS "vendorGrossTotal",
