@@ -5,7 +5,7 @@ import {
   ModelImageInputError,
   prepareModelImage,
 } from "~/domains/image-processing/server/service/model-image";
-import { getMediaWasmMemoryBytes } from "~/server/wasm-media";
+import { getMediaWasmMemoryBytes, mediaWasm } from "~/server/wasm-media";
 import { wasmModulePeakBytes } from "~/server/wasm-telemetry";
 
 import { INLINE_EMAIL_PNG_BASE64 } from "./email-html.fixtures";
@@ -126,6 +126,21 @@ describe("private local image transformation in workerd", () => {
     expect(small!.bytes.slice(0, 3)).toEqual(new Uint8Array([255, 216, 255]));
     const live = getMediaWasmMemoryBytes();
     expect(live).toBeGreaterThan(0);
-    expect(live).toBeLessThanOrEqual(16 * MIB);
+    expect(live).toBeLessThanOrEqual(2 * MIB);
+  });
+
+  it("reclaims mid-size photographic decodes that stay below the old 16 MiB ceiling", async () => {
+    const inspected = mediaWasm.inspect_image_bytes(
+      inlineBytes(photographicReceipt),
+      {
+        declared_content_type: "image/jpeg",
+        read_dimensions: true,
+        probe_render: true,
+        extract_metadata: false,
+        check_blank_capture: false,
+      },
+    );
+    expect(inspected.render_status).toBe("decoded");
+    expect(getMediaWasmMemoryBytes()).toBe(0);
   });
 });
