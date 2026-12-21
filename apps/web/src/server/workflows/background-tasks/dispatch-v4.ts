@@ -53,6 +53,10 @@ function lazyJob<
   return job as Module[Name];
 }
 
+const refreshTaxonomyPredictions = lazyJob(
+  () => import("~/domains/run/server/service/sweep"),
+  "refreshTaxonomyPredictions",
+);
 const runFieldFillJob = lazyJob(
   () => import("~/server/ai/fields/fill-job"),
   "runFieldFillJob",
@@ -923,6 +927,8 @@ async function runBackgroundJobV4(
         reason: message.reason,
       });
       return;
+    case "taxonomy_refresh":
+      return refreshTaxonomyPredictions(db, message);
     case "field_fill":
       await runFieldFillJob(db, {
         entity: shortcodeEntitySchema.parse(message.entity),

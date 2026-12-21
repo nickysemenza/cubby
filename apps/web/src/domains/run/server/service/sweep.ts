@@ -13,10 +13,13 @@ import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
 import { resolveDeviceIdForInstall } from "~/domains/device/server/repo/device-participation";
+import { independentCategory } from "~/server/ai/fields/repo/field-answer";
 import {
+  fieldPlan,
   canFillInBackground,
   fieldsPlanOf,
 } from "~/server/ai/fields/repo/plan";
+import { previousCategoryAnswers } from "~/server/ai/fields/repo/taxonomy-refresh";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
@@ -24,6 +27,7 @@ import {
   resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
 import { buildCrudServices } from "~/server/http/request-context";
+import type { BackgroundJobMessage } from "~/server/worker/background-jobs";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -320,3 +324,38 @@ export const sweepStepDrivers = {
   field_roster: fieldRoster,
   field_evaluate: fieldEvaluate,
 } satisfies StepDriversFor<"sweep">;
+
+/** Revisit only previously predicted fields. The ordinary worker checks the
+ * current fingerprint, preserves direct assignments and enforces funding. */
+export async function refreshTaxonomyPredictions(
+  db: Database,
+  job: Extract<BackgroundJobMessage, { kind: "taxonomy_refresh" }>,
+) {
+  const rows = await previousCategoryAnswers(db, new Set(job.catalogs));
+  const targets = [];
+  for (const { entity, field, ids } of rows) {
+    if (
+      !independentCategory(entity, field) ||
+      fieldPlan(entity, field)?.field.apply !== "review"
+    )
+      continue;
+    // The list filter accepts 500 IDs and a Sweep accepts 50 targets.
+    for (let i = 0; i < ids.length; i += 500)
+      targets.push({
+        entity,
+        fields: [field],
+        filters: { ids: ids.slice(i, i + 500) },
+      });
+  }
+  if (!targets.length) return;
+
+  for (let i = 0; i < targets.length; i += 50)
+    await startSweep(db, buildActorContext(job.userId, job.channel), {
+      trigger: "scheduled",
+      cause: "evidence_changed",
+      parentRunId: job.parentRunId ?? undefined,
+      families: [
+        { family: "field", scope: { targets: targets.slice(i, i + 50) } },
+      ],
+    });
+}
