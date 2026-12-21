@@ -1211,6 +1211,18 @@ J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to f
 
 The settlement proof suite checks pending charges, competing orders and charges, split and unrelated allocations, changed order references, member decisions and withdrawal of a dismissal. A refusal inside the money transaction rolls back the match. The catalog test also checks the member’s unlink after commit. A delegated link leaves the posting’s proof tier and unrelated questions alone. When the member moves the payment to a different Purchase, the original unlink fails and the replacement stays in place. J9 still needs independent readback on a live Run.
 
+### Read past a clipped listing preview
+
+G1 and G4 · The synthetic kettle fixture places capacity beyond the preview.
+After the original visit resumes, Pi can read Specifications from the same
+page reference without another Chrome command. The saved excerpt carries
+the observation time. A cancelled command returns no text. A missing heading
+or changed generation still requires a browser visit.
+
+Repeat with an exhausted visit budget after deployment. Check the answer
+against the printed section and measure the full Run. Local tool tests leave
+model accuracy, live permissions and latency unverified.
+
 ### Account reconciliation across browser batches
 
 J3 and J8 · In the PostgreSQL fixture, eight commands consumed the entire Run

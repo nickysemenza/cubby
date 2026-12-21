@@ -7,6 +7,64 @@ import type { JsonValue } from "@earendil-works/chord/json";
 
 export const PAGE_PREVIEW_BYTES = 8000;
 
+const encoder = new TextEncoder();
+const bytes = (value: unknown) =>
+  encoder.encode(JSON.stringify(value)).byteLength;
+
+// Measure the actual JSON, including UTF-8 and escaped characters.
+function fit<T>(
+  max: number,
+  render: (n: number) => T,
+  limit = PAGE_PREVIEW_BYTES,
+) {
+  let lo = 0,
+    hi = max;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (bytes(render(mid)) <= limit) lo = mid;
+    else hi = mid - 1;
+  }
+  return render(lo);
+}
+
+// A grouped preview can omit text that Chrome already sent. A saved
+// excerpt identifies its original observation and grants no new links.
+export function savedSection(
+  pageRef: string,
+  page: BrowserCommandObservation,
+  hint: string,
+) {
+  if (page.challenge.detected || page.incomplete || page.truncated) return;
+  const heading = hint.trim().toLowerCase();
+  const matches = (line: string) => line.trim().toLowerCase() === heading;
+  if (page.headings.filter(matches).length !== 1) return;
+  const lines = page.text.split("\n");
+  const start = lines.findIndex(matches);
+  if (start < 0 || lines.findLastIndex(matches) !== start) return;
+  const headings = new Set(page.headings);
+  const end = lines.findIndex(
+    (line, i) => i > start && headings.has(line.trim()),
+  );
+  const section = lines.slice(start, end < 0 ? undefined : end);
+  if (!section.slice(1).some((line) => line.trim())) return;
+  const text = section.join("\n");
+  const result = {
+    pageRef,
+    source: "saved",
+    observedAt: page.observedAt,
+    text,
+    truncated: false,
+  };
+  const limit = BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES;
+  if (bytes(result) <= limit) return result;
+  const chars = Array.from(text);
+  return fit(
+    chars.length,
+    (n) => ({ ...result, text: chars.slice(0, n).join(""), truncated: true }),
+    limit,
+  );
+}
+
 export function summarizeObservationForModel(
   pageRef: string,
   obs: BrowserCommandObservation,
@@ -106,10 +164,6 @@ export function summarizeObservationForModel(
   const order = renderedOrder();
   const original = order ? { ...full, positions: order.positions } : full;
 
-  const encoder = new TextEncoder();
-  const bytes = (value: unknown) =>
-    encoder.encode(JSON.stringify(value)).byteLength;
-
   function withRows<T extends object>(page: T, limit: number) {
     if (!collapsedItems.length) return page;
     const complete = { ...page, collapsedItems };
@@ -148,21 +202,6 @@ export function summarizeObservationForModel(
       stagedMediaKey: stagedMediaKey ?? null,
     })),
   };
-  // Measure the actual JSON, including UTF-8 and escaped characters.
-  function fit<T>(
-    max: number,
-    render: (n: number) => T,
-    limit = PAGE_PREVIEW_BYTES,
-  ) {
-    let lo = 0,
-      hi = max;
-    while (lo < hi) {
-      const mid = Math.ceil((lo + hi) / 2);
-      if (bytes(render(mid)) <= limit) lo = mid;
-      else hi = mid - 1;
-    }
-    return render(lo);
-  }
   function orderedPreview({ positions, labels }: NonNullable<typeof order>) {
     if (obs.tables?.length || !obs.images.length || !obs.links.length) return;
     const seen = new Map<string, string>();
