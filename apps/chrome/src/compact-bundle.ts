@@ -1979,7 +1979,13 @@ export function compactPageBundle(
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
       // Always walk visible non-private text so `[data-private]` / hidden
       // descendants never leak into order-number pairing or status lines.
-      const text = clean(walkText(element));
+      const text = clean(
+        walkText(
+          element,
+          false,
+          investigation ? navigationVisible : readableElement,
+        ),
+      );
       if (text.length < 3 || text.length > 300) continue;
 
       const boundary = blockBoundary(element);
@@ -4006,11 +4012,18 @@ export function waitForStableDom(options: {
         (isOrderHistory
           ? hasOrderLinks || hasEmptyOrders || primaryChars >= 600
           : hasLd || primaryChars >= 80);
-      const assets = Array.from(
-        root?.querySelectorAll("img, a[href]") ?? [],
-      ).filter((el) =>
-        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
-      );
+      const assets = Array.from(root?.querySelectorAll("img, a[href]") ?? [])
+        .filter((el) =>
+          el.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+          }),
+        )
+        .flatMap((el) =>
+          el instanceof HTMLImageElement
+            ? ["image", el.currentSrc, el.src, el.srcset, el.alt]
+            : ["link", el.getAttribute("href"), el.getAttribute("aria-label")],
+        );
       return { primaryChars, ready, busy, text, assets };
     };
 
@@ -4033,11 +4046,12 @@ export function waitForStableDom(options: {
 
     const initial = primaryStats();
     let previous = initial;
-    let repainting = false;
     const baseline =
       options.previousSignature ??
       (waitForMutation ? currentSignature(initial.busy) : null);
 
+    let previousSignature = baseline;
+    let busyTouched = false;
     // Read layout once per quiet period, never per mutation. A cosmetic
     // change alone must not exhaust the passive receipt retry.
     const finish = (reason: "quiet" | "timeout" | "navigation") => {
@@ -4045,16 +4059,26 @@ export function waitForStableDom(options: {
       if (reason === "quiet") quietTimer = null;
       const stats = primaryStats();
       const { ready, primaryChars, busy, assets } = stats;
-      const revealed =
-        repainting &&
-        (previous.text !== stats.text ||
-          assets.length !== previous.assets.length ||
-          assets.some((asset, index) => asset !== previous.assets[index]));
+      // Compare rendered evidence across a full quiet interval. A ticking
+      // header should not restart the timer, but a new destination should.
+      const signature = baseline === null ? null : currentSignature(busy);
+      const assetsChanged = (before: typeof assets) =>
+        assets.length !== before.length ||
+        assets.some((asset, index) => asset !== before[index]);
+      const changed =
+        busyTouched ||
+        previous.text !== stats.text ||
+        previous.ready !== ready ||
+        signature !== previousSignature ||
+        assetsChanged(previous.assets);
       previous = stats;
-      repainting = false;
-      if (reason === "quiet" && location.href === startUrl && revealed)
+      previousSignature = signature;
+      busyTouched = false;
+      if (reason === "quiet" && location.href === startUrl && changed)
         return bumpQuiet();
-      const mutated = baseline !== null && currentSignature(busy) !== baseline;
+      const mutated =
+        baseline !== null &&
+        (signature !== baseline || assetsChanged(initial.assets));
       const samePage = location.href === startUrl;
       if (
         reason === "quiet" &&
@@ -4078,29 +4102,18 @@ export function waitForStableDom(options: {
 
     const bumpQuiet = (): void => {
       if (location.href !== startUrl) return finish("navigation");
-      if (quietTimer !== null) clearTimeout(quietTimer);
       quietTimer = setTimeout(() => finish("quiet"), quietMs);
     };
 
     const observer = new MutationObserver((records) => {
-      // Sample class and style effects once per quiet period. A carousel
-      // can repaint continuously while the rendered receipt stays identical.
-      for (const { type, target, attributeName, oldValue } of records) {
-        if (
-          type === "attributes" &&
-          target instanceof Element &&
-          attributeName
-        ) {
-          if (target.getAttribute(attributeName) === oldValue) continue;
-          if (attributeName === "style" || attributeName === "class") {
-            repainting = true;
-            continue;
-          }
-        }
-        repainting = false;
-        return bumpQuiet();
-      }
-      if (repainting && quietTimer === null) bumpQuiet();
+      // A loading indicator can appear and disappear between samples.
+      if (
+        records.some(
+          (r) => r.attributeName === "aria-busy" || r.attributeName === "role",
+        )
+      )
+        busyTouched = true;
+      if (quietTimer === null) bumpQuiet();
     });
 
     const target = document.body ?? document.documentElement;
@@ -4110,15 +4123,6 @@ export function waitForStableDom(options: {
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeOldValue: true,
-        attributeFilter: [
-          "hidden",
-          "style",
-          "class",
-          "aria-hidden",
-          "aria-busy",
-          "open",
-        ],
       });
     }
 

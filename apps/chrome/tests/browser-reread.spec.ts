@@ -1136,6 +1136,67 @@ test("a repainting carousel cannot hide late receipt hydration or block settling
   });
 });
 
+for (const change of [
+  "header clock",
+  "anchor href",
+  "image src",
+  "busy cycle",
+  "retry link",
+] as const) {
+  test(`a late ${change} change respects the rendered quiet interval`, async ({
+    page,
+  }) => {
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+    await page.setContent(
+      `<header>Clock</header><main>${"Synthetic details ".repeat(10)}<a href="#start">Order</a><img width="80" height="80" alt="Cup"></main>`,
+    );
+    await page.evaluate((change) => {
+      const main = document.querySelector("main")!;
+      if (change === "header clock") {
+        const clock = document.querySelector("header")!;
+        setInterval(() => {
+          clock.textContent = String(Date.now());
+        }, 25);
+        return;
+      }
+      if (change === "retry link") {
+        setTimeout(() => {
+          document.links[0]!.href = "#details";
+        }, 100);
+        return;
+      }
+      // The initial change must keep the read open past 200 ms.
+      setTimeout(() => {
+        if (change === "anchor href") document.links[0]!.href = "#details";
+        else if (change === "busy cycle") {
+          main.ariaBusy = "true";
+          setTimeout(() => {
+            main.ariaBusy = "false";
+          }, 50);
+        } else
+          document.images[0]!.src =
+            "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+      }, 100);
+      setTimeout(() => main.append("Cup quantity 3"), 270);
+    }, change);
+    const settled = page.evaluate(waitForStableDom, {
+      waitForMutation: change === "retry link",
+      quietMs: 200,
+      maxWaitMs: 1200,
+    });
+    await page.clock.runFor(1250);
+    expect(await settled).toMatchObject({
+      mutated: change === "retry link",
+      ready: true,
+      settled: true,
+      primaryChars: (await page.locator("main").innerText())
+        .replace(/\s+/gu, " ")
+        .trim().length,
+    });
+  });
+}
+
 test("a labelled overlay pairs the order link with visible text only", async ({
   page,
 }) => {
@@ -2976,4 +3037,45 @@ test("a challenge probe and the full read agree on visible gates", async ({
     "<main>" + "Details ".repeat(80) + '</main><div data-sitekey="test"></div>',
     null,
   );
+});
+
+test("investigation lines follow rendered text while keeping title conflicts and split headings", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main></main>" }),
+  );
+  await page.goto("https://fixture.test/catalog/cedar-bench");
+  const read = async (html: string) => {
+    await page.setContent(html);
+    return page.evaluate(compactPageBundle, {
+      mode: "investigation" as const,
+      text: 4000,
+      recipeHtml: 0,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  };
+
+  const generic = await read(
+    `<title>Cedar Bench</title>
+    <main><h1>Cedar Bench</h1><p>Weatherproof garden seating made from untreated cedar slats.</p></main>
+    <aside aria-label="Recommended" inert><a href="/items/guide">Code to Order 10-20</a></aside>`,
+  );
+  expect(generic.kind).toBe("page");
+  expect(generic.compactText).not.toContain("Code to Order 10-20");
+  expect(generic.lines).toEqual([]);
+
+  const conflict = await read(
+    `<title>Order #SYN-1001</title>
+    <main><h1>Receipt summary</h1><p>Order #SYN-1002</p><p>Order total: $24.00</p></main>`,
+  );
+  expect(conflict.title).toBe("Order #SYN-1001");
+  expect(conflict.compactText).toContain("Order #SYN-1002");
+  expect(conflict.lines).toContain("Order #SYN-1002");
+
+  const split = await read(
+    `<title>Order Details</title>
+    <main><section><h1>Order</h1><p>Placed Oct 12, 2026</p><p>#SYN-1042</p><p>Order total: $32.00</p></section></main>`,
+  );
+  expect(split.lines).toContain("Order #SYN-1042");
 });
