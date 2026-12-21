@@ -1,5 +1,5 @@
-//! The strict JSON-LD and OpenGraph allowlists of the extension's page reader
-//! (`compact-bundle.ts` `scrubLd` and `readOpenGraph`), applied again after
+//! The strict JSON-LD allowlist of the extension's page reader
+//! (`compact-bundle.ts` `scrubLd`), applied again after
 //! the page: only schema.org types that describe a product, order, invoice or
 //! recipe, each with only the fields named for it, so contact, address,
 //! account, customer and loyalty fields and untyped objects never pass. URLs
@@ -643,61 +643,6 @@ pub fn scrub_json_ld(values: &[Value], base_url: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
-lazy_regex!(OG_KEY, r"^(?:og|product|twitter):");
-lazy_regex!(OG_SECRET_KEY, r"token|csrf|nonce|session");
-lazy_regex!(
-    OG_URL_KEY,
-    r"^(?:og:url|og:image(?::(?:url|secure_url))?|og:video(?::(?:url|secure_url))?|og:audio(?::(?:url|secure_url))?|twitter:image(?::src)?|twitter:url|product:retailer_item_url)$"
-);
-lazy_regex!(
-    OG_TEXT_KEY,
-    r"(?:^|:)(?:alt|title|description|site_name|locale|type)$"
-);
-lazy_regex!(URL_START, r"(?i)^(?:https?://|//|/|\.\.?/)");
-lazy_regex!(FILE_EXTENSION, r"(?i)\.[a-z0-9]{2,5}(?:[?#]|$)");
-
-/// OpenGraph, product and Twitter meta entries (in page order) as the page
-/// reader keeps them: secret-looking keys dropped, URL keys reduced to origin
-/// and path (or dropped), text redacted, at most 40 entries.
-pub fn scrub_open_graph(
-    entries: &[(String, String)],
-    base_url: Option<&str>,
-) -> Map<String, Value> {
-    let mut open_graph = Map::new();
-    for (raw_key, content) in entries {
-        let key = raw_key.to_lowercase();
-        if js::len16(&key) > 100 || !OG_KEY.is_match(&key) || OG_SECRET_KEY.is_match(&key) {
-            continue;
-        }
-        let raw = js::slice16(&js::collapse(content), 2_000);
-        if raw.is_empty() {
-            continue;
-        }
-        let url_key = OG_URL_KEY.is_match(&key);
-        let spaced = raw.chars().any(js::is_space);
-        let url_like = !OG_TEXT_KEY.is_match(&key) && !spaced && URL_START.is_match(&raw);
-        let url_value = !spaced
-            && (URL_START.is_match(&raw) || raw.contains('/') || FILE_EXTENSION.is_match(&raw));
-        let value = if url_key {
-            url_value
-                .then(|| bare(&raw, base_url, &["https", "http"]))
-                .flatten()
-        } else if url_like {
-            // A URL-shaped entry rejected by `bare` drops cleanly rather than
-            // falling back to raw text.
-            bare(&raw, base_url, &["https", "http"])
-        } else {
-            Some(js::slice16(&raw, 500))
-        };
-        if let Some(value) = value
-            && open_graph.len() < 40
-        {
-            open_graph.insert(key, Value::String(value));
-        }
-    }
-    open_graph
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,41 +803,6 @@ mod tests {
                 "name": "a@b.co"
             })]
         );
-    }
-
-    #[test]
-    fn open_graph_keeps_urls_bare_and_text_bounded() {
-        let entries: Vec<(String, String)> = [
-            ("og:title", "Widget for a@b.co"),
-            ("og:image", "/img/w.jpg?sig=abc"),
-            ("og:url", "not a url"),
-            (
-                "og:see_also",
-                "https://shop.example/u/alice%2540example.com?sig=SECRET",
-            ),
-            ("og:csrf_token", "x"),
-            ("description", "not og"),
-            ("product:price:amount", "12.50"),
-            ("og:image:alt", "/looks/like/path"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .collect();
-        let scrubbed = scrub_open_graph(&entries, BASE);
-        assert_eq!(
-            Value::Object(scrubbed.clone()),
-            json!({
-                "og:title": "Widget for a@b.co",
-                "og:image": "https://shop.example/img/w.jpg",
-                "product:price:amount": "12.50",
-                "og:image:alt": "/looks/like/path"
-            })
-        );
-        let again: Vec<(String, String)> = scrubbed
-            .iter()
-            .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()))
-            .collect();
-        assert_eq!(scrub_open_graph(&again, BASE), scrubbed);
     }
 
     #[test]

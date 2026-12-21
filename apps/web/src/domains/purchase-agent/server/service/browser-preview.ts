@@ -249,6 +249,11 @@ export function summarizeObservationForModel(
     };
   }
   const all = pack(links.length, full.images);
+  // All row references still resolve before we start dropping links or photos.
+  if (full.tables?.length) {
+    const structured = { ...all, tables: full.tables };
+    if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
+  }
   if (bytes(all) <= PAGE_PREVIEW_BYTES) return all;
   if (orders.length && full.images.length) {
     const verified = new Set(orders.map((row) => row.linkRef));

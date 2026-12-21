@@ -1750,6 +1750,31 @@ function historyFixture(extra: number) {
   return { observation, viewOrderUrl, alt, galleryLinks };
 }
 
+it("keeps table rows and photo references when only the link URLs overflow", async () => {
+  const { observation } = historyFixture(0);
+  const tables = [
+    {
+      rows: [["SYN-1001", "Kettle"]],
+      rowAssets: [{ row: 0, linkRefs: ["l1"], imageRef: "i1" }],
+    },
+  ];
+  const { preview } = await readHistoryPreview({
+    ...observation,
+    tables,
+    links: [
+      ...observation.links,
+      { ref: "l4", label: "Catalog", href: observation.url, kind: "other" },
+    ].map((link) => ({
+      ...link,
+      href: link.href + "/" + "a".repeat(1950),
+    })),
+  });
+  expect(preview).toMatchObject({ tables });
+  expect(preview.links[0]).toMatchObject({ ref: "l1" });
+  expect(preview.links[0]).not.toHaveProperty("href");
+  expect(preview.images[0]?.ref).toBe("i1");
+});
+
 it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
   const { observation, viewOrderUrl, alt, galleryLinks } =
     historyFixture(extra);
