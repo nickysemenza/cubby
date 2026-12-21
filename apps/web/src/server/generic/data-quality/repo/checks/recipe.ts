@@ -1,5 +1,6 @@
 import { and, sql } from "drizzle-orm";
 
+import { resolveRecipeServingValue } from "~/lib/recipe-servings";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -10,7 +11,7 @@ import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entit
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const RECIPE_QUALITY_RULES_VERSION = 3;
+const RECIPE_QUALITY_RULES_VERSION = 4;
 
 type RecipeQualityRecord = Awaited<
   ReturnType<typeof loadRecipeQualityRecords>
@@ -47,6 +48,29 @@ export const recipeChecks = defineStoredEntityChecks({
           ),
       ),
     ),
+    recipe_servings: when(
+      (record) => record.cookbookId === null,
+      observed(
+        (record) =>
+          (resolveRecipeServingValue({
+            servings: record.servings,
+            yield: record.yield,
+          }) ?? 0) > 0,
+      ),
+    ),
+    recipe_cost_complete: when(
+      (record) =>
+        record.cookbookId === null &&
+        record.hasIngredientLines &&
+        record.costStatus !== null,
+      observed(
+        (record) =>
+          record.costStatus !== "partial" &&
+          !(
+            record.costStatus === "unavailable" && record.costCoverageTotal > 0
+          ),
+      ),
+    ),
   },
 });
 
@@ -63,6 +87,10 @@ async function loadRecipeQualityRecords(
       sourceType: recipe.sourceType,
       sourceUrl: recipe.sourceUrl,
       sourceLabel: recipe.sourceLabel,
+      servings: recipe.servings,
+      yield: recipe.yield,
+      costStatus: sql<string | null>`${recipe.totals} -> 'cost' ->> 'status'`,
+      costCoverageTotal: sql<number>`COALESCE((${recipe.totals} #>> '{cost,coverage,total}')::int, 0)`,
       hasIngredientLines: sql<boolean>`EXISTS (
         SELECT 1 FROM "RecipeSection" dq_recipe_section
         JOIN "RecipeSectionIngredient" dq_recipe_line

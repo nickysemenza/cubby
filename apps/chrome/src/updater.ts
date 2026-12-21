@@ -131,9 +131,17 @@ export async function tryActivateStagedUpdate(
     sender?: chrome.runtime.MessageSender;
     resetToRelease?: boolean;
     automatic?: boolean;
+    deferReloadMs?: number;
   } = {},
 ): Promise<{ ok: boolean; deferred?: boolean; message?: string }> {
   if (!UPDATER_ENABLED) return { ok: false, message: "Updater disabled." };
+  if (updateActivating) {
+    return {
+      ok: false,
+      deferred: true,
+      message: "Reloading update.",
+    };
+  }
   const resetToRelease = Boolean(options.resetToRelease);
 
   return navigator.locks.request(
@@ -163,6 +171,7 @@ export async function tryActivateStagedUpdate(
       }
 
       setUpdateActivating(true);
+      let reloadScheduled = false;
       try {
         if (isBusy() || (await hasActiveRun())) {
           return { ok: false, deferred: true, message: "Busy." };
@@ -195,10 +204,21 @@ export async function tryActivateStagedUpdate(
             result.installedVersion,
           );
         }
-        chrome.runtime.reload();
+        if (options.deferReloadMs !== undefined) {
+          reloadScheduled = true;
+          setTimeout(() => {
+            try {
+              chrome.runtime.reload();
+            } catch {
+              setUpdateActivating(false);
+            }
+          }, options.deferReloadMs);
+        } else {
+          chrome.runtime.reload();
+        }
         return { ok: true };
       } finally {
-        setUpdateActivating(false);
+        if (!reloadScheduled) setUpdateActivating(false);
       }
     },
   );

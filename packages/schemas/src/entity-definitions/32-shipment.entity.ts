@@ -1142,50 +1142,22 @@ const { definition, readSchemas } = defineEntityModel({
           placement: { field: "purchaseId" },
         },
         {
-          id: "shipment_events",
+          id: "shipment_tracking_progress",
           facet: "provenance",
-          label: "Limited event history",
-          satisfiedLabel: "Multiple distinct events",
+          label: "Tracking progress",
+          satisfiedLabel: "Shipment movement and delivery evidenced",
           message:
-            "Fewer than two distinct current tracking events are retained.",
-          placement: { field: "eventCount" },
-        },
-        {
-          id: "shipment_shipped",
-          facet: "provenance",
-          tier: "polish",
-          label: "Shipment not evidenced",
-          satisfiedLabel: "Shipment evidenced",
-          message:
-            "No carrier possession or movement event is retained. A label alone does not establish shipment.",
+            "Missing carrier movement or explicit delivery event evidence.",
           placement: { section: "tracking" },
         },
         {
-          id: "shipment_delivered",
+          id: "shipment_milestone_dates",
           facet: "provenance",
           tier: "polish",
-          label: "Delivery not yet evidenced",
-          satisfiedLabel: "Delivery evidenced",
-          message: "No explicit delivered event is retained.",
-          placement: { section: "tracking" },
-        },
-        {
-          id: "shipment_span",
-          facet: "provenance",
-          tier: "polish",
-          label: "Limited event span",
-          satisfiedLabel: "Event span exceeds one day",
-          message:
-            "The dated event span must be strictly greater than one day.",
-          placement: { field: "eventSpanHours" },
-        },
-        {
-          id: "shipment_dates",
-          facet: "provenance",
-          label: "Missing milestone dates",
+          label: "Milestone dates",
           satisfiedLabel: "Milestone dates recorded",
           message:
-            "Shipment and delivery evidence need known dates or exact timestamps.",
+            "Shipment movement and delivery evidence need known dates or exact timestamps.",
           placement: { section: "tracking" },
         },
         {

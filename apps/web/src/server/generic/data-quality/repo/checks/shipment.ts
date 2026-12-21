@@ -15,7 +15,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const SHIPMENT_QUALITY_RULES_VERSION = 5;
+const SHIPMENT_QUALITY_RULES_VERSION = 6;
 
 type ShipmentQualityRecord = Awaited<
   ReturnType<typeof loadShipmentQualityRecords>
@@ -35,15 +35,12 @@ export const shipmentChecks = defineStoredEntityChecks({
         ? r.livePurchaseId !== null
         : r.purchaseAssociationReviewed,
     ),
-    shipment_events: observed((r) => r.summary.eventCount >= 2),
-    shipment_shipped: observed((r) => r.events.some(movement)),
-    shipment_delivered: observed((r) =>
-      r.events.some((event) => event.kind === "delivered"),
+    shipment_tracking_progress: observed(
+      (r) =>
+        r.events.some(movement) &&
+        r.events.some((event) => event.kind === "delivered"),
     ),
-    shipment_span: observed(
-      (r) => r.summary.eventSpanHours !== null && r.summary.eventSpanHours > 24,
-    ),
-    shipment_dates: observed(
+    shipment_milestone_dates: observed(
       (r) =>
         r.events.some((event) => movement(event) && dated(event)) &&
         r.events.some((event) => event.kind === "delivered" && dated(event)),
@@ -75,12 +72,8 @@ async function loadShipmentQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
-  const {
-    parcelItemProblems,
-    reconcileShipmentTimeline,
-    shipmentEventSummary,
-    shipmentMilestones,
-  } = await loadShipmentQualityCheckHooks();
+  const { parcelItemProblems, reconcileShipmentTimeline, shipmentMilestones } =
+    await loadShipmentQualityCheckHooks();
   const problems = await parcelItemProblems(db, ids);
   // One source query for the whole page, including parcels with no observations.
   const rows = await unwrapDb(db)
@@ -143,9 +136,6 @@ async function loadShipmentQualityRecords(
       purchaseAssociationReviewed: row.purchaseAssociationReviewed,
       livePurchaseId: row.livePurchaseId,
       events,
-      summary: shipmentEventSummary(
-        timeline.filter(({ event }) => event.timeBasis !== "estimate"),
-      ),
       // The Purchase has a calendar date, not an observed order instant.
       milestones: shipmentMilestones(events, null),
     };

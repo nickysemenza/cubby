@@ -343,7 +343,7 @@ describe("detail-read query deduplication and data-quality parity", () => {
     });
     const product = await createProductIdentityFixture(
       db,
-      makeProductInput({ name: "Synthetic Fresh Widget" }),
+      makeProductInput({ name: "Synthetic Fresh Widget", stockTracked: true }),
       ctx.actor,
     );
     const purchase = await insertWithShortcode(db, "purchase", {

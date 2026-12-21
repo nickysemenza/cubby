@@ -432,11 +432,11 @@ const { definition, readSchemas } = defineEntityModel({
       checks: [
         {
           id: "garden_entry_note",
-          satisfiedLabel: "Note recorded",
+          satisfiedLabel: "Note or photo recorded",
           placement: { field: "notes" },
           facet: "content",
           label: "Note",
-          message: "No note is recorded for this entry.",
+          message: "No note or photo is recorded for this entry.",
         },
         {
           id: "garden_entry_harvest_amount",

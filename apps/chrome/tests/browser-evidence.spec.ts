@@ -17,7 +17,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
 import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
-import { connect, fireAlarm, launch } from "./harness.ts";
+import { connect, fireAlarm, launch, orderList, ORDERS } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
 const STORE_ORIGIN = "https://store.example";
@@ -2107,16 +2107,452 @@ test("human verification never grants Capture access or follows lookalikes", () 
 const nativeProbe = (
   harness: Awaited<ReturnType<typeof launch>>,
   command = "inspectChecks",
+  payload?: unknown,
 ) =>
   harness.worker.evaluate(
-    (name) =>
+    ([name, data]) =>
       (
         globalThis as unknown as {
-          nativeCommand(command: string): Promise<unknown>;
+          nativeCommand(command: string, payload?: unknown): Promise<unknown>;
         }
-      ).nativeCommand(name),
-    command,
+      ).nativeCommand(name, data),
+    [command, payload] as const,
   );
+
+const bridgeCallFromPage = (
+  page: Awaited<
+    ReturnType<Awaited<ReturnType<typeof launch>>["context"]["newPage"]>
+  >,
+  command: string,
+  payload: Record<string, unknown> = {},
+) =>
+  page.evaluate(
+    ({ cmd, data }) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const requestId = `req-${Date.now()}-${Math.random()}`;
+        const onMessage = (event: MessageEvent) => {
+          const msg = event.data as Record<string, unknown> | null;
+          if (
+            event.source === window &&
+            msg?.["channel"] === "cubby-capture-bridge" &&
+            msg?.["direction"] === "ext-to-web" &&
+            msg?.["requestId"] === requestId
+          ) {
+            window.removeEventListener("message", onMessage);
+            resolve(msg);
+          }
+        };
+        window.addEventListener("message", onMessage);
+        window.postMessage(
+          {
+            channel: "cubby-capture-bridge",
+            direction: "web-to-ext",
+            requestId,
+            command: cmd,
+            payload: data,
+          },
+          window.location.origin,
+        );
+      }),
+    { cmd: command, data: payload },
+  );
+
+test("local activateUpdate rejects web bridge callers and defers reload on disk updates", async () => {
+  const harness = await launch("consented", {
+    updater: true,
+    nativeProbe: true,
+  });
+  try {
+    await connect(harness);
+    await harness.worker.evaluate(async () => {
+      await chrome.alarms.clear("cubby-tasks");
+    });
+
+    const cubbyPage = await harness.context.newPage();
+    await cubbyPage.goto(harness.mock.origin + "/settings", {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(cubbyPage.locator("html")).toHaveAttribute(
+      "data-cubby-capture-bridge-protocol",
+      "2",
+    );
+    expect(await bridgeCallFromPage(cubbyPage, "activateUpdate")).toMatchObject(
+      {
+        ok: false,
+        error: "Only the local native host can activate updates.",
+      },
+    );
+    await cubbyPage.close();
+
+    type ReloadProbe = typeof globalThis & {
+      __reloadCount?: number;
+      nativeCommand(command: string, payload?: unknown): Promise<unknown>;
+    };
+    await harness.worker.evaluate(() => {
+      const scope = globalThis as ReloadProbe;
+      scope.__reloadCount = 0;
+      Object.defineProperty(chrome.runtime, "sendNativeMessage", {
+        configurable: true,
+        value: (
+          _host: string,
+          request: { cmd: string },
+          done: (value: unknown) => void,
+        ) => {
+          if (request.cmd === "activate") {
+            done({
+              ok: true,
+              status: "nothing_staged",
+              installedVersion: "99.0.0.1",
+            });
+            return;
+          }
+          done({ ok: false });
+        },
+      });
+      Object.defineProperty(chrome.runtime, "reload", {
+        configurable: true,
+        value: () => {
+          scope.__reloadCount = (scope.__reloadCount ?? 0) + 1;
+        },
+      });
+    });
+
+    const outcome = await harness.worker.evaluate(async () => {
+      const scope = globalThis as ReloadProbe;
+      const reply = await scope.nativeCommand("activateUpdate");
+      const duringReload = await scope.nativeCommand("enrollOrderHistory", {
+        url: "https://store.example/orders",
+      });
+      return {
+        reply,
+        duringReload,
+        reloadCountAtReply: scope.__reloadCount ?? 0,
+      };
+    });
+    expect(outcome).toEqual({
+      reply: { id: "local", ok: true, data: { reloading: true } },
+      duringReload: {
+        id: "local",
+        ok: false,
+        error: "Cubby Capture is reloading an update.",
+      },
+      reloadCountAtReply: 0,
+    });
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(
+          () => (globalThis as ReloadProbe).__reloadCount ?? 0,
+        ),
+      )
+      .toBe(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("local enrollOrderHistory enforces origin, permission, deny list, and account proof", async () => {
+  const restricted = await launch("restricted", { nativeProbe: true });
+  try {
+    await connect(restricted);
+    expect(
+      await nativeProbe(restricted, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error: "Grant site access in Chrome before enrolling order history.",
+    });
+  } finally {
+    await restricted.cleanup();
+  }
+
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    const baseList = await orderList(Object.keys(ORDERS));
+    await harness.serve(STORE_HISTORY_URL, baseList);
+    harness.mock.contexts.set(STORE_ORIGIN + "/", {
+      vendorAccount: {
+        shortcode: STORE_VENDOR_ACCOUNT,
+        vendorName: "Example Store",
+      },
+    });
+    await connect(harness);
+
+    const cubbyPage = await harness.context.newPage();
+    await cubbyPage.goto(harness.mock.origin + "/settings", {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(cubbyPage.locator("html")).toHaveAttribute(
+      "data-cubby-capture-bridge-protocol",
+      "2",
+    );
+    expect(
+      await bridgeCallFromPage(cubbyPage, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: "Only the local native host can enroll order history.",
+    });
+    await cubbyPage.close();
+
+    harness.mock.setConfig((config) => {
+      config.settings.deniedDomains = ["store.example"];
+    });
+    await fireAlarm(harness, "cubby-config");
+    await expect
+      .poll(() =>
+        nativeProbe(harness, "enrollOrderHistory", { url: STORE_HISTORY_URL }),
+      )
+      .toEqual({
+        id: "local",
+        ok: false,
+        error: "Cubby doesn’t read this address.",
+      });
+    harness.mock.setConfig((config) => {
+      config.settings.deniedDomains = [];
+    });
+    await fireAlarm(harness, "cubby-config");
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async () => {
+          const { config } = await chrome.storage.local.get("config");
+          return (
+            config as { config?: { settings?: { deniedDomains?: string[] } } }
+          )?.config?.settings?.deniedDomains;
+        }),
+      )
+      .toEqual([]);
+
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error: "Automatic checks need a recognizable store account.",
+    });
+    expect(
+      await harness.worker.evaluate(
+        (url) => chrome.tabs.query({ url }),
+        STORE_HISTORY_URL,
+      ),
+    ).toEqual([]);
+
+    await harness.serve(
+      STORE_HISTORY_URL,
+      baseList.replace("<main>", `${storeNav()}<main>`),
+    );
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: `${STORE_HISTORY_URL}#top`,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: true,
+      data: {
+        enrolled: true,
+        origin: STORE_ORIGIN,
+        historyUrl: STORE_HISTORY_URL,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+        action: "updated",
+      },
+    });
+    expect(
+      await harness.worker.evaluate(
+        (url) => chrome.tabs.query({ url }),
+        STORE_HISTORY_URL,
+      ),
+    ).toEqual([]);
+    expect(await nativeProbe(harness, "inspectChecks")).toMatchObject({
+      ok: true,
+      data: {
+        orders: [
+          {
+            origin: STORE_ORIGIN,
+            enrollment: "history",
+            status: "eligible",
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(harness.mock.callsTo("context"))).not.toContain(
+      "/orders",
+    );
+    expect(JSON.stringify(harness.mock.callsTo("context"))).not.toContain(
+      Object.keys(ORDERS)[0]!,
+    );
+    // Unsafe / query URLs and wrong vendorAccount fail closed before opening a tab.
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: `${STORE_ORIGIN}/logout`,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error: "Order history URL is not allowed.",
+    });
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: `${STORE_HISTORY_URL}?page=2`,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error: "Order history URL must not include a query or fragment.",
+    });
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+        vendorAccount: "VACCT-9ZZZ",
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error:
+        "The Cubby account for this store does not match the requested vendorAccount.",
+    });
+    // Conflicting historyUrl for an already-enrolled vendorAccount fails closed.
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: `${STORE_ORIGIN}/purchases`,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error:
+        "This store account is already enrolled at a different order history URL.",
+    });
+    // Non-order-list page fails closed.
+    const secondOrigin = "https://config-store.example";
+    const secondHistoryUrl = `${secondOrigin}/orders`;
+    const secondVendorAccount = "VACCT-3XYZ";
+    await harness.serve(
+      `${secondOrigin}/about`,
+      `<!doctype html><html><head><script>window.__cfg = { customerId: "CUST98765432" };</script></head><body><main><h1>About</h1><p>Welcome</p></main></body></html>`,
+    );
+    harness.mock.contexts.set(`${secondOrigin}/`, {
+      vendorAccount: {
+        shortcode: secondVendorAccount,
+        vendorName: "Config Proof Store",
+      },
+    });
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: `${secondOrigin}/about`,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error: "Page is not a recognizable order history.",
+    });
+    await harness.serve(
+      secondHistoryUrl,
+      baseList.replace(
+        "<head>",
+        `<head><script>window.__cfg = { customerId: "CUST98765432" };</script>`,
+      ),
+    );
+    // Config-only customerId account proof enrolls cleanly.
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: secondHistoryUrl,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: true,
+      data: {
+        enrolled: true,
+        origin: secondOrigin,
+        historyUrl: secondHistoryUrl,
+        vendorAccount: secondVendorAccount,
+        action: "updated",
+      },
+    });
+    // Idempotent repeat on an active enrollment returns action: "enrolled".
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: true,
+      data: {
+        enrolled: true,
+        origin: STORE_ORIGIN,
+        historyUrl: STORE_HISTORY_URL,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+        action: "enrolled",
+      },
+    });
+    // Pausing an enrolled account and re-enrolling with a different store login fails closed.
+    const grantId = harness.mock.config.grant.id;
+    const digest = await storeIdentity();
+    await harness.worker.evaluate(
+      (key) => chrome.storage.local.set({ [key]: true }),
+      `evidencePause:${grantId}:${digest}`,
+    );
+    await harness.serve(
+      STORE_HISTORY_URL,
+      baseList.replace("<main>", `${storeNav("other-buyer")}<main>`),
+    );
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: false,
+      error: "Sign in to the original store account to resume.",
+    });
+    // Signing back into the original store account resumes the paused enrollment.
+    await harness.serve(
+      STORE_HISTORY_URL,
+      baseList.replace("<main>", `${storeNav()}<main>`),
+    );
+    expect(
+      await nativeProbe(harness, "enrollOrderHistory", {
+        url: STORE_HISTORY_URL,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+      }),
+    ).toEqual({
+      id: "local",
+      ok: true,
+      data: {
+        enrolled: true,
+        origin: STORE_ORIGIN,
+        historyUrl: STORE_HISTORY_URL,
+        vendorAccount: STORE_VENDOR_ACCOUNT,
+        action: "resumed",
+      },
+    });
+    expect(await nativeProbe(harness, "inspectChecks")).toMatchObject({
+      ok: true,
+      data: {
+        orders: expect.arrayContaining([
+          {
+            origin: STORE_ORIGIN,
+            enrollment: "history",
+            status: "eligible",
+          },
+          {
+            origin: secondOrigin,
+            enrollment: "history",
+            status: "eligible",
+          },
+        ]),
+      },
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
 
 test("interactive command wake leaves due parcel discovery to the alarm", async () => {
   const harness = await launch("consented", { nativeProbe: true });

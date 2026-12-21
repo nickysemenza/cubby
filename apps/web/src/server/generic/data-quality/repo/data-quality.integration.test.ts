@@ -248,7 +248,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
       makeProductInput({
         name: "DQ image-free catalog item",
         commodity: true,
-        categoryId: taxonomyShortcode("food"),
+        categoryId: taxonomyShortcode("supplies"),
       }),
       TEST_ACTOR,
     );

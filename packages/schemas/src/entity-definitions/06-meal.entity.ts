@@ -939,7 +939,7 @@ Rules:
             tier: "essential",
             label: "Contents",
             message:
-              "No live recipes or food entries are recorded for this cooked meal.",
+              "No live recipes or food entries are recorded for this meal.",
           },
         ],
       },

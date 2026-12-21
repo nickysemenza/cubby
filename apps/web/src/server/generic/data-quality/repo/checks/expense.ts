@@ -18,7 +18,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EXPENSE_QUALITY_RULES_VERSION = 4;
+const EXPENSE_QUALITY_RULES_VERSION = 5;
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadExpenseQualityRecords`
@@ -123,10 +123,23 @@ export const expenseChecks = defineStoredEntityChecks({
         r.purchaseItemizationExpected,
       observed((r) => r.productId !== null || r.purchaseItemized),
     ),
+    expense_purchase: when(
+      (r) => !r.future && r.lineKind === "principal",
+      observed((r) => r.purchaseId !== null),
+    ),
     // Only merchandise expected by the domain policy feeds the unit ledger.
     expense_quantity: when(
       (r) => !r.future && r.productExpected,
       observed((r) => r.productQuantity !== null),
+    ),
+    expense_quantity_sign: when(
+      (r) => !r.future && r.productQuantity !== null,
+      observed(
+        (r) =>
+          r.productQuantity! > 0 ||
+          (r.productQuantity! < 0 && (r.cost === null || r.cost <= 0)) ||
+          (r.productQuantity === 0 && r.cost !== null && r.cost < 0),
+      ),
     ),
     expense_product_resolution: when(
       (r) => r.productExpected,
