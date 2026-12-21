@@ -2579,28 +2579,34 @@ test("repair keeps linked gallery labels past the preview without staging the wh
         ?.filter((row) => row.linkRef)
         .map((row) => row.orderId),
     ).toEqual(names.slice(1).map((_, i) => String(71001 + i)));
-    for (const row of result.observation.visibleOrders ?? []) {
-      const item = images.find(
-        (image) => image.alt === names[Number(row.orderId) - 71000],
-      );
-      if (!item) throw new Error("Missing mug photo");
-      const paired = row.imageRefs?.map(
-        (ref) => images.find((image) => image.ref === ref)?.alt,
-      );
-      expect(paired?.sort()).toEqual(
-        row.orderId === "71001"
-          ? ["Saucer", item.alt]
-          : ["71002", "71003"].includes(row.orderId)
-            ? ["Refill", item.alt]
-            : ["71004", "71006"].includes(row.orderId)
-              ? ["", item.alt]
-              : ["71005", "71007"].includes(row.orderId)
-                ? ["Lid", item.alt]
-                : row.orderId === "71009"
-                  ? [item.alt, "Tray"]
-                  : [item.alt],
-      );
-    }
+    const photos = positions.flatMap(({ ref }) => {
+      const image = images.find((item) => item.ref === ref);
+      return image ? [image.alt] : [];
+    });
+    expect(photos).toEqual([
+      names[0],
+      names[1],
+      "Saucer",
+      names[2],
+      "Refill",
+      names[3],
+      "Refill",
+      names[4],
+      "",
+      "Lid",
+      names[5],
+      names[6],
+      "",
+      names[7],
+      "Lid",
+      names[8],
+      "Coaster",
+      names[9],
+      "Tray",
+      ...names.slice(10),
+      "Unrelated",
+      "Coaster",
+    ]);
     expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
     expect(images.map((image) => image.alt).sort()).toEqual(
       [

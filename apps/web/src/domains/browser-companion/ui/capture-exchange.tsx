@@ -11,10 +11,15 @@ import { authClient } from "~/lib/auth-client";
 import { formatDuration } from "~/lib/format-duration";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
-const photoContext = browserCommandObservation.pick({
-  visibleOrders: true,
-  images: true,
-});
+const photoContext = browserCommandObservation
+  .pick({
+    visibleOrders: true,
+    images: true,
+    positions: true,
+  })
+  .extend({
+    links: browserCommandObservation.shape.links.optional(),
+  });
 
 function readCaptureMs(
   response: Record<string, unknown> | null | undefined,
@@ -67,8 +72,45 @@ export function CaptureTimings({
 function OrderPhotos({ observation }: { observation: unknown }) {
   const result = photoContext.safeParse(observation);
   if (!result.success) return null;
-  const { visibleOrders, images } = result.data;
+  const { visibleOrders, images, links, positions } = result.data;
   const photos = new Map(images.map((image) => [image.ref, image.alt]));
+  if (positions?.some(({ ref }) => photos.has(ref))) {
+    const labels = new Map(photos);
+    const occurrences = new Map<string, number>();
+    for (const link of links ?? [])
+      if (link.kind === "order") labels.set(link.ref, "Order link");
+    for (const row of visibleOrders ?? [])
+      labels.set(row.linkRef, `Order ${row.orderId}`);
+    return (
+      <Disclosure trace summary="Photos in page order">
+        <p className="text-xs text-muted-foreground">
+          A photo can appear more than once. Its position alone cannot verify a
+          Product match.
+        </p>
+        <ol className="divide-y">
+          {positions
+            .toSorted((a, b) => a.offset - b.offset)
+            .map(({ ref, offset }) => {
+              if (!labels.has(ref)) return null;
+              const count = (occurrences.get(ref) ?? 0) + 1;
+              occurrences.set(ref, count);
+              return (
+                <li
+                  key={`${ref}:${offset}:${count}`}
+                  className={cn(
+                    "py-2 break-words",
+                    !photos.has(ref) && "font-medium",
+                  )}
+                >
+                  <code className="text-xs text-muted-foreground">{ref}</code>{" "}
+                  {labels.get(ref) || "Unlabelled photo"}
+                </li>
+              );
+            })}
+        </ol>
+      </Disclosure>
+    );
+  }
   const rows = visibleOrders?.filter((row) => row.imageRefs?.length);
   if (!rows?.length) return null;
   return (

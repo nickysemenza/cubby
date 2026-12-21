@@ -61,8 +61,42 @@ export function summarizeObservationForModel(
     text: obs.text,
     truncated: obs.truncated,
   };
+  // Only expose offsets that still describe the complete scoped observation.
+  function renderedOrder() {
+    const { positions } = obs;
+    if (
+      obs.kind !== "order_list" ||
+      obs.challenge.detected ||
+      obs.incomplete ||
+      !positions?.length
+    )
+      return;
+    const labels = new Map<string, string>();
+    for (const link of obs.links) labels.set(link.ref, link.label);
+    for (const image of obs.images) labels.set(image.ref, image.alt);
+    if (
+      labels.size !== obs.links.length + obs.images.length ||
+      new Set(positions.map((p) => p.ref)).size !== labels.size
+    )
+      return;
+    let previous = 0;
+    for (const { offset, ref } of positions) {
+      if (
+        !labels.has(ref) ||
+        !Number.isInteger(offset) ||
+        offset < previous ||
+        offset > obs.text.length ||
+        /[\uDC00-\uDFFF]/u.test(obs.text.charAt(offset))
+      )
+        return;
+      previous = offset;
+    }
+    return { positions, labels };
+  }
+  const order = renderedOrder();
+  const original = order ? { ...full, positions: order.positions } : full;
   if (!compact || (compact === "auto" && obs.kind !== "order_list"))
-    return full;
+    return original;
 
   const encoder = new TextEncoder();
   const bytes = (value: unknown) =>
@@ -70,7 +104,7 @@ export function summarizeObservationForModel(
 
   // Separate lists lose repeated photos when Chrome couldn't pair the cards.
   const fits = bytes(full) <= PAGE_PREVIEW_BYTES;
-  if (fits && !obs.positions?.length) return full;
+  if (fits && !order) return full;
   const stagedImages = full.images.filter((image) => image.stagedMediaKey);
   const preview = {
     pageRef,
@@ -96,37 +130,8 @@ export function summarizeObservationForModel(
     }
     return render(lo);
   }
-  function orderedPreview(
-    positions: NonNullable<BrowserCommandObservation["positions"]>,
-  ) {
-    if (
-      obs.challenge.detected ||
-      obs.incomplete ||
-      obs.tables?.length ||
-      !obs.images.length ||
-      !obs.links.length
-    )
-      return;
-    const labels = new Map<string, string>();
-    for (const link of obs.links) labels.set(link.ref, link.label);
-    for (const image of obs.images) labels.set(image.ref, image.alt);
-    if (
-      labels.size !== obs.links.length + obs.images.length ||
-      new Set(positions.map((p) => p.ref)).size !== labels.size
-    )
-      return;
-    let previous = 0;
-    for (const { offset, ref } of positions) {
-      if (
-        !labels.has(ref) ||
-        !Number.isInteger(offset) ||
-        offset < previous ||
-        offset > obs.text.length ||
-        /[\uDC00-\uDFFF]/u.test(obs.text.charAt(offset))
-      )
-        return;
-      previous = offset;
-    }
+  function orderedPreview({ positions, labels }: NonNullable<typeof order>) {
+    if (obs.tables?.length || !obs.images.length || !obs.links.length) return;
     const seen = new Map<string, string>();
     const blocks = positions.map(({ offset, ref }, i) => {
       const label = labels.get(ref)!;
@@ -182,15 +187,16 @@ export function summarizeObservationForModel(
     )
       return result;
   }
-  if (obs.kind === "order_list" && obs.positions?.length) {
-    const ordered = orderedPreview(obs.positions);
+  if (order) {
+    const ordered = orderedPreview(order);
     if (ordered && fits) {
       const complete = { ...full, flow: ordered.flow };
       if (bytes(complete) <= PAGE_PREVIEW_BYTES) return complete;
     }
     if (ordered) return ordered;
   }
-  if (fits || compact === "auto") return full;
+  if (compact === "auto") return original;
+  if (fits) return full;
   const excerpt = Array.from(
     obs.text.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, ""),
   );

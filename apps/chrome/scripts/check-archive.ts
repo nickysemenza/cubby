@@ -64,15 +64,17 @@ async function orderEvidence(page: Page, href: string | null, reader: string) {
   );
   const rows = bundle.orderRows.filter((row) => !row.conflictingDetail);
   const links = rows.map((row) => JSON.stringify([row.orderId, row.detailUrl]));
-  const images = rows.flatMap((row) =>
-    (row.imageSrcs ?? []).map((src) => JSON.stringify([row.orderId, src])),
-  );
+  const images = (bundle.positions ?? [])
+    .filter((point) => "image" in point)
+    .map(({ offset, image }) =>
+      JSON.stringify([offset, bundle.candidateImageUrls[image]]),
+    );
   const digest = (pairs: string[]) =>
     pairs.length
-      ? createHash("sha256").update(pairs.sort().join("\n")).digest("hex")
+      ? createHash("sha256").update(pairs.join("\n")).digest("hex")
       : null;
   return {
-    // Unlike the sorted pairs, these fields depend on rendered order.
+    // Unlike the sorted order links, these fields depend on rendered order.
     renderedDigest: digest([
       JSON.stringify([
         bundle.compactText,
@@ -85,12 +87,12 @@ async function orderEvidence(page: Page, href: string | null, reader: string) {
     orderLinks: {
       pairs: links.length,
       conflicts: bundle.orderRows.length - rows.length,
-      digest: digest(links),
+      digest: digest(links.sort()),
     },
     orderPhotos: {
       candidates: bundle.candidateImageUrls.length,
       rows: bundle.orderRows.length,
-      pairs: images.length,
+      occurrences: images.length,
       digest: digest(images),
     },
   };

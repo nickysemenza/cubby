@@ -1778,7 +1778,6 @@ function observationContent(
     inspection,
     postState,
     safeUrl,
-    rawImages,
   );
   // Resolve by the exact selected URL, before stripping image variant queries.
   const imageRefs = new Map(rawImages.map((url, i) => [url, "i" + (i + 1)]));
@@ -1833,31 +1832,26 @@ export function observationNavigation(
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
   postState: ExtensionState,
   safeUrl: string,
-  rawImages?: readonly string[],
 ) {
   const denied = deniedDomains(postState.config?.config);
   const links = agentLinksFromBundle(bundle, denied);
   const visibleOrders = pairVisibleOrderLinks(
-    bundle,
     inspection,
     links,
     postState,
     safeUrl,
     denied,
-    rawImages,
   );
   return { links, visibleOrders };
 }
 
 function pairVisibleOrderLinks(
-  bundle: PageBundle,
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
   links: ReturnType<typeof agentLinksFromBundle>,
   postState: Awaited<ReturnType<typeof readState>>,
   pageUrl: string,
   extraDenied: readonly string[],
-  rawImages?: readonly string[],
-): { orderId: string; linkRef: string; imageRefs?: string[] }[] {
+): { orderId: string; linkRef: string }[] {
   if (inspection.kind !== "order_list" || !inspection.visibleOrders.length)
     return [];
   // Two-pass pairing across ALL visible rows (not just the first 60) so a
@@ -1884,14 +1878,7 @@ function pairVisibleOrderLinks(
 
   const refByHref = new Map<string, string>();
   for (const l of links) refByHref.set(l.href, l.ref);
-  const byId = new Map<
-    string,
-    {
-      orderId: string;
-      linkRef: string;
-      imageRefs?: string[];
-    }
-  >();
+  const byId = new Map<string, { orderId: string; linkRef: string }>();
   for (const { orderId, cleanHref } of candidates) {
     if (byId.size >= 60) break;
     if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
@@ -1902,28 +1889,6 @@ function pairVisibleOrderLinks(
     const ref = refByHref.get(cleanHref);
     if (!ref) continue;
     byId.set(normKey, { orderId, linkRef: ref });
-  }
-  if (rawImages) {
-    // Do not turn a shared reference into a unique one by filtering a card.
-    const rows = bundle.orderRows ?? [];
-    const omitted = new Set(
-      rows.flatMap((row) =>
-        row.conflictingDetail || !byId.has(orderKey(row.orderId))
-          ? (row.imageSrcs ?? [])
-          : [],
-      ),
-    );
-    for (const row of rows) {
-      const card = byId.get(orderKey(row.orderId));
-      if (!card || !row.imageSrcs?.length) continue;
-      const refs = row.imageSrcs.flatMap((src) => {
-        const index = rawImages.indexOf(src);
-        return index >= 0 && !omitted.has(src) && bareUrl(src)
-          ? [`i${index + 1}`]
-          : [];
-      });
-      if (refs.length) card.imageRefs = refs;
-    }
   }
   return [...byId.values()];
 }
@@ -2365,45 +2330,6 @@ async function observeAgentPage(
   }
 }
 
-export type SeededTabObservation = {
-  url: string;
-  finalUrl: string;
-  origin: string;
-  title: string;
-  kind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
-  headings: string[];
-  text: string;
-  tables: { caption?: string; rows: string[][] }[];
-  identifiers: Record<string, string>;
-  labelEvidenceComplete?: true;
-  jsonLdSummary?: string;
-  links: {
-    ref: string;
-    label: string;
-    textOffset?: number;
-    href: string;
-    kind: "receipt" | "order" | "product" | "other";
-  }[];
-  images: {
-    ref: string;
-    src: string;
-    alt: string;
-    width: number;
-    height: number;
-    stagedMediaKey?: string | null;
-  }[];
-  visibleOrders?: { orderId: string; linkRef: string; imageRefs?: string[] }[];
-  incomplete?: {
-    reason: string;
-    textChars: number;
-    linkCount: number;
-    retryable: boolean;
-  };
-  challenge: { detected: boolean; reason?: "login_required" | "captcha" };
-  truncated: boolean;
-  observedAt: string;
-};
-
 /**
  * Builds a sanitized, server-validatable `BrowserCommandObservation` directly
  * from the member's currently open tab so Pi investigations start instantly
@@ -2415,7 +2341,7 @@ export async function buildSeedObservationForTab(
   tabId: number,
   expectedUrl?: string | null,
   expectedGrantId?: string | null,
-): Promise<SeededTabObservation | null> {
+) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || tab.pendingUrl) return null;
   const preState = await readState();
