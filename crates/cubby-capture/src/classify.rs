@@ -101,17 +101,13 @@ pub struct BundleEvidenceDoc {
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]
 pub struct BundlePassiveContext {
-    /// Headings (`h1`, `h2`, primary receipt headings) inside the main region.
-    pub headings: Vec<String>,
     /// Order IDs extracted from primary headings or a primary receipt region.
     pub primary_order_ids: Vec<String>,
     /// True when the page looks like a multi-record inbox, message list, feed,
     /// activity table or search-results view.
     pub multi_record_view: bool,
-    /// True when a coherent primary receipt region contains both an order
-    /// identity and corroborating receipt facts (items, subtotal/tax/total,
-    /// placed date, or confirmation/receipt heading).
-    pub coherent_receipt_region: bool,
+    /// A printed total label, independent of structured metadata.
+    pub has_total_line: bool,
     /// True when the primary region contains completed-transaction language,
     /// placed/order date, fulfillment status, or a subtotal/tax/total summary.
     pub has_transaction_context: bool,
@@ -152,6 +148,8 @@ impl Default for PassiveDecision {
 pub struct PageBundle {
     pub page_url: String,
     pub title: String,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub headings: Vec<String>,
     /// What the page itself suggests: order, product, recipe, pdf or page.
     pub kind: String,
     pub compact_text: String,
@@ -680,7 +678,7 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
                 .primary_order_ids
                 .iter()
                 .any(|found| normalize_order_key(found) == id_key)
-                || ctx.headings.iter().any(|h| {
+                || bundle.headings.iter().take(12).any(|h| {
                     extract_order_numbers(h)
                         .iter()
                         .any(|found| normalize_order_key(found) == id_key)
@@ -689,10 +687,14 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
                 || title_has_id
                 || shown_query_has_id
                 || (order_url_hint && ctx.has_transaction_context);
-            let corroborated = (!lines.is_empty() && total.is_some())
-                || (total.is_some() && ctx.has_transaction_context)
-                || (!lines.is_empty() && ctx.has_transaction_context);
-            if ctx.coherent_receipt_region && anchored_identity && corroborated {
+            // A metadata price needs a printed total or an item row with transaction context.
+            let items = !lines.is_empty();
+            let context = ctx.has_transaction_context;
+            let corroborated = (items && context)
+                || (total.is_some()
+                    && (items || context)
+                    && (ctx.has_total_line || (context && !bundle.order_lines.is_empty())));
+            if ctx.primary_order_ids.len() == 1 && anchored_identity && corroborated {
                 return PassiveDecision::Capture {
                     order_id: id.to_owned(),
                     basis: "coherent_receipt_region".to_owned(),
@@ -1612,10 +1614,9 @@ mod tests {
             "lines": ["Order #SYN-99210", "Promo deal $24.99"],
             "orderLines": [{ "title": "Promo deal", "amount": 24.99 }],
             "passiveContext": {
-                "headings": ["Primary"],
                 "primaryOrderIds": [],
                 "multiRecordView": true,
-                "coherentReceiptRegion": false,
+                "hasTotalLine": false,
                 "hasTransactionContext": false
             }
         })));
@@ -1636,10 +1637,9 @@ mod tests {
             "lines": ["Order #NEW-4410", "Placed December 15, 2026", "Order Total: $68.00"],
             "orderLines": [{ "title": "Ceramic Mug", "quantity": 2, "amount": 68.0 }],
             "passiveContext": {
-                "headings": ["Order #NEW-4410 confirmed"],
                 "primaryOrderIds": ["NEW-4410"],
                 "multiRecordView": false,
-                "coherentReceiptRegion": true,
+                "hasTotalLine": true,
                 "hasTransactionContext": true
             }
         })));
@@ -1653,6 +1653,25 @@ mod tests {
     }
 
     #[test]
+    fn metadata_price_and_item_need_a_printed_total_or_transaction_cue() {
+        let page = bundle(json!({
+            "pageUrl": "https://shop.example/status",
+            "lines": ["Order #SYN-1111"],
+            "jsonLd": [{"orderNumber": "PENDING", "price": 22}],
+            "orderLines": [{"title": "Mug", "quantity": 1, "amount": 22}],
+            "passiveContext": {"primaryOrderIds": ["SYN-1111"]}
+        }));
+        let inspection = inspect_page_bundle(&page);
+        assert_eq!(inspection.total, Some(22.0));
+        assert_eq!(
+            inspection.passive_decision,
+            PassiveDecision::Suggest {
+                reason: "incomplete_receipt".to_owned()
+            }
+        );
+    }
+
+    #[test]
     fn passive_decision_suggests_incomplete_receipt_and_checkout_form() {
         let sparse = inspect_page_bundle(&bundle(json!({
             "pageUrl": "https://shop.example/status",
@@ -1660,10 +1679,9 @@ mod tests {
             "kind": "page",
             "lines": ["Order #SPARSE-12"],
             "passiveContext": {
-                "headings": [],
                 "primaryOrderIds": ["SPARSE-12"],
                 "multiRecordView": false,
-                "coherentReceiptRegion": false,
+                "hasTotalLine": false,
                 "hasTransactionContext": true
             }
         })));
@@ -1722,10 +1740,9 @@ mod tests {
                 "totalPaymentDue": { "@type": "MonetaryAmount", "value": "55.00" }
             }],
             "passiveContext": {
-                "headings": ["Primary"],
                 "primaryOrderIds": [],
                 "multiRecordView": true,
-                "coherentReceiptRegion": false,
+                "hasTotalLine": false,
                 "hasTransactionContext": false
             }
         })));
