@@ -21,6 +21,7 @@ import {
   fieldSuggestionsInput,
   fieldSuggestionsOut,
   decisionCatalogOut,
+  decisionCoverageOut,
   dbMetricsBucketSchema,
   dbMetricsRowSchema,
   executionMetrics,
@@ -167,6 +168,11 @@ export const aiContract = defineContract(
       note: "The /ai Decisions tab; agents replay decisions through suggest_fields",
       input: zod.undefined(),
       output: decisionCatalogOut,
+    }),
+    decisionCoverage: query({
+      note: "Infra Decisions field coverage across live records",
+      input: zod.undefined(),
+      output: decisionCoverageOut,
     }),
     suggestExternalIdKind: query({
       input: externalIdKindSuggestionInput,

@@ -1,3 +1,4 @@
+import { decisionCoverageOut, type DecisionCoverage } from "@cubby/schemas/ai";
 /**
  * How far saved answers cover each field of the Decisions catalog: one
  * set-based read over live records, their newest field prediction and the
@@ -6,7 +7,6 @@
 import { suggestFieldKeys } from "@cubby/schemas/entity-fields";
 import { answerProducer } from "@cubby/schemas/field-provenance";
 import { sql } from "drizzle-orm";
-import { z } from "zod";
 
 import {
   decisionChannel,
@@ -24,30 +24,6 @@ import { fieldPlan, type FieldsRow } from "./plan";
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
 const SET = sqlEnumConstant(decisionKind, "set");
 const MODEL = sqlEnumConstant(answerProducer, "model");
-
-const coverageRow = z.object({
-  /** The catalog key, `entity.field`. */
-  key: z.string(),
-  /** Live records of the entity: `suggested + abstained + tbd`. */
-  total: z.number().int(),
-  /** Records whose newest saved answer picks a value. */
-  suggested: z.number().int(),
-  /**
-   * Records whose assignment in force names a saved answer. Null when none
-   * does: accepting a reviewed suggestion is an ordinary edit that records no
-   * link, so a zero would claim nobody accepts.
-   */
-  accepted: z.number().int().nullable(),
-  /** Not measured here. */
-  redundant: z.number().int().nullable(),
-  /** Newest saved answers, abstentions included, from another prompt version. */
-  stale: z.number().int().nullable(),
-  /** Records with no saved answer. */
-  tbd: z.number().int(),
-  /** Records whose newest saved answer picks no value. */
-  abstained: z.number().int(),
-});
-type DecisionCoverage = z.infer<typeof coverageRow>;
 
 /**
  * Coverage of every catalog field, in catalog order. Only field predictions
@@ -93,6 +69,7 @@ export async function readDecisionCoverage(
       JOIN slot ON slot.entity = e.kind AND slot.field = latest.field
       GROUP BY slot.key
     ), linked AS (
+      -- An ordinary edit has no proposal link. Leave unmeasurable acceptance null.
       SELECT slot.key, count(*)::int AS accepted
       FROM slot
       JOIN "DecisionCurrentState" d ON d."subjectType" = slot.entity
@@ -116,5 +93,5 @@ export async function readDecisionCoverage(
     LEFT JOIN answered ON answered.key = slot.key
     LEFT JOIN linked ON linked.key = slot.key
     ORDER BY slot.ord`);
-  return z.array(coverageRow).parse(rows);
+  return decisionCoverageOut.parse(rows);
 }

@@ -1,8 +1,8 @@
-import type { DecisionCatalogRow } from "@cubby/schemas/ai";
+import type { DecisionCatalogRow, DecisionCoverage } from "@cubby/schemas/ai";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { enumIconSchema } from "@cubby/schemas/values/enum-palette";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";
@@ -31,6 +31,7 @@ import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -43,21 +44,11 @@ registerAttributeIcons({
   ai: AiIcon,
 });
 
-export type DecisionFieldCoverage = {
-  total: number;
-  suggested: number;
-  accepted: number | null;
-  redundant: number | null;
-  stale: number | null;
-  tbd: number;
-  abstained: number;
+type DecisionCatalogTableRow = DecisionCatalogRow & {
+  coverage?: DecisionCoverage;
 };
 
-export type DecisionCatalogTableRow = DecisionCatalogRow & {
-  coverage?: DecisionFieldCoverage;
-};
-
-type CoverageMetricKey = Exclude<keyof DecisionFieldCoverage, "total">;
+type CoverageMetricKey = Exclude<keyof DecisionCoverage, "key" | "total">;
 
 const COVERAGE_METRICS: readonly {
   key: CoverageMetricKey;
@@ -69,7 +60,8 @@ const COVERAGE_METRICS: readonly {
     key: "suggested",
     label: "Suggested",
     size: 86,
-    description: "Latest saved pick, not necessarily fresh.",
+    description:
+      "The latest saved answer suggested a value. It may be out of date.",
   },
   {
     key: "accepted",
@@ -88,7 +80,7 @@ const COVERAGE_METRICS: readonly {
     label: "Stale prompt",
     size: 98,
     description:
-      "Latest saved answer used a different prompt version; does not detect evidence changes.",
+      "The latest answer used a different prompt version. This does not detect evidence changes.",
   },
   {
     key: "tbd",
@@ -169,18 +161,8 @@ function CoverageCell({
     );
   }
   const coverage = row.coverage;
-  if (!coverage) {
-    return (
-      <span
-        className="text-muted-foreground"
-        title={`${metric.label}: unavailable`}
-      >
-        —<span className="sr-only"> {metric.label} unavailable</span>
-      </span>
-    );
-  }
-  const count = coverage[metric.key];
-  if (count === null) {
+  const count = coverage?.[metric.key];
+  if (!coverage || count == null) {
     return (
       <span
         className="text-muted-foreground"
@@ -407,7 +389,7 @@ function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
         <section>
           <h3 className="text-sm font-medium">Coverage</h3>
           <Description size="xs" className="mt-0.5 text-muted-foreground">
-            Population: {formatCount(coverage.total)} live{" "}
+            {formatCount(coverage.total)} live{" "}
             {coverage.total === 1 ? "record" : "records"}. Metrics can overlap.
           </Description>
           <Facts
@@ -494,27 +476,21 @@ function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
 export function DecisionsCatalog({
   selected,
   onSelect,
-  coverage,
 }: {
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
-  coverage?: ReadonlyArray<DecisionFieldCoverage & { key: string }>;
 }) {
   return (
     <Stack gap="sm">
       <Description size="xs" className="text-muted-foreground">
-        Jev and Clef return no reasoning, so each decision shows what the model
-        reads.
+        Coverage uses all live records for each field. Select a decision to see
+        counts and what the model reads.
       </Description>
       <QuerySection
         title="AI decisions"
         fallback={<ListLoadingSkeleton label="Loading decisions…" />}
       >
-        <DecisionsTable
-          selected={selected}
-          onSelect={onSelect}
-          coverage={coverage}
-        />
+        <DecisionsTable selected={selected} onSelect={onSelect} />
       </QuerySection>
     </Stack>
   );
@@ -523,34 +499,21 @@ export function DecisionsCatalog({
 function DecisionsTable({
   selected,
   onSelect,
-  coverage,
 }: {
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
-  coverage?: ReadonlyArray<DecisionFieldCoverage & { key: string }>;
 }) {
   const catalog = useSuspenseQuery(catalogQuery());
-  const coverageByKey = useMemo(() => {
-    const map = new Map<string, DecisionFieldCoverage>();
-    if (!coverage) return map;
-    for (const item of coverage) map.set(item.key, item);
-    return map;
-  }, [coverage]);
-  const rows = useMemo<DecisionCatalogTableRow[]>(
-    () =>
-      catalog.data
-        .toSorted((a, b) => a.label.localeCompare(b.label))
-        .map((row: DecisionCatalogTableRow) => {
-          if (!isFieldDecision(row)) {
-            return row.coverage === undefined
-              ? row
-              : { ...row, coverage: undefined };
-          }
-          const matched = row.coverage ?? coverageByKey.get(row.key);
-          return matched ? { ...row, coverage: matched } : row;
-        }),
-    [catalog.data, coverageByKey],
-  );
+  const coverage = useQuery({
+    ...ai.decisionCoverage.queryOptions(undefined),
+    staleTime: 60_000,
+  });
+  const rows = useMemo<DecisionCatalogTableRow[]>(() => {
+    const byKey = new Map(coverage.data?.map((item) => [item.key, item]));
+    return catalog.data
+      .toSorted((a, b) => a.label.localeCompare(b.label))
+      .map((row) => ({ ...row, coverage: byKey.get(row.key) }));
+  }, [catalog.data, coverage.data]);
   // Load entity attribute icon chunks for basis fields across mixed entities.
   useEffect(() => {
     const entities = new Set<Entity>();
@@ -579,41 +542,52 @@ function DecisionsTable({
     if (index >= 0 && next) onSelect(next.key);
   };
   return (
-    <FloatingInspectorLayout
-      title={current?.label ?? "Decision"}
-      selection={currentRowBox}
-      onClose={() => onSelect(undefined)}
-      panel={
-        current ? (
-          <SidePanel
-            label="Decision detail"
-            eyebrow="AI decision"
-            title={current.label}
-            code={current.key}
-            onClose={() => onSelect(undefined)}
-            onPrev={() => step(-1)}
-            onNext={() => step(1)}
-          >
-            <div className="p-3">
-              <DecisionDetail row={current} />
-            </div>
-          </SidePanel>
-        ) : null
-      }
-    >
-      <RTable
-        table={table}
-        embedded
-        ariaLabel="Decisions"
-        withoutImages="Rows are decision families, not records."
-        error={catalog.error}
-        groupConfig={grouping.groupConfig}
-        additionalToolbarContent={grouping.control}
-        onRowClick={(row) => onSelect(row.original.key)}
-        currentRowId={selected}
-        emptyState="No decision matches that search."
-      />
-    </FloatingInspectorLayout>
+    <>
+      {coverage.isError ? (
+        <ErrorDisplay
+          title="field coverage"
+          error={coverage.error}
+          onRetry={() => void coverage.refetch()}
+        />
+      ) : coverage.isPending ? (
+        <output>Loading field coverage…</output>
+      ) : null}
+      <FloatingInspectorLayout
+        title={current?.label ?? "Decision"}
+        selection={currentRowBox}
+        onClose={() => onSelect(undefined)}
+        panel={
+          current ? (
+            <SidePanel
+              label="Decision detail"
+              eyebrow="AI decision"
+              title={current.label}
+              code={current.key}
+              onClose={() => onSelect(undefined)}
+              onPrev={() => step(-1)}
+              onNext={() => step(1)}
+            >
+              <div className="p-3">
+                <DecisionDetail row={current} />
+              </div>
+            </SidePanel>
+          ) : null
+        }
+      >
+        <RTable
+          table={table}
+          embedded
+          ariaLabel="Decisions"
+          withoutImages="Rows are decision families, not records."
+          error={catalog.error}
+          groupConfig={grouping.groupConfig}
+          additionalToolbarContent={grouping.control}
+          onRowClick={(row) => onSelect(row.original.key)}
+          currentRowId={selected}
+          emptyState="No decision matches that search."
+        />
+      </FloatingInspectorLayout>
+    </>
   );
 }
 
