@@ -600,6 +600,13 @@ struct FieldLedgerRenderingTests {
         #expect(shares[1].label == "Unclassified")
         #expect(shares[1].formattedAmount == "$12.50")
         #expect(shares[1].incomplete)
+        #expect(shares.map(\.flag) == [nil, "Partly unclassified"])
+        let suggested = try JSONValue.object([
+            "label": "Category share",
+            "entity": ["entityKind": "spendingCategory", "entityId": "SPC-1K7M"],
+            "value": ["amount": 6, "basis": "positive", "incomplete": true, "suggested": true],
+        ]).decoded(FieldExplanationSource.self)
+        #expect(WhyThisValueView.allocationShares(in: [suggested]).map(\.flag) == ["AI suggestion"])
 
         let evidence = try Self.allocatedProjectEvidence()
         #expect(WhyThisValueView.showsAllocationSummary(evidence: evidence, shares: shares))

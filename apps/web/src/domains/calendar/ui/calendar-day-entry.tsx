@@ -7,6 +7,7 @@ import {
 import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
+import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification";
 import { cn } from "cn";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -341,6 +342,11 @@ function EntryBody({
                       interactive={false}
                       className="font-mono"
                     />
+                  )}
+                  {category.suggested && (
+                    <span className="text-muted-foreground">
+                      {SUGGESTED_CATEGORY_LABEL}
+                    </span>
                   )}
                 </Badge>
               ))}

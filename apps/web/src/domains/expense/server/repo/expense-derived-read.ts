@@ -59,6 +59,8 @@ type DerivedReadOptions = {
   expenseIds?: ExpenseIdSelection;
   source?: SQL;
   forceSource?: boolean;
+  /** Say which category shares rest on a saved AI suggestion. */
+  suggested?: boolean;
 };
 
 export function expenseDerivedReadSql(
@@ -69,6 +71,7 @@ export function expenseDerivedReadSql(
     draft,
     source: preparedSource,
     forceSource = false,
+    suggested = false,
   }: DerivedReadOptions = {},
 ): SQL {
   if (read === "costs" && !scope && !forceSource)
@@ -123,6 +126,7 @@ export function expenseDerivedReadSql(
         trades,
         projects,
         principals: derivedReads[read].principals,
+        suggested,
       },
     );
   const allocations = sql`SELECT allocation.* FROM (${source}) allocation WHERE ${condition ?? sql`true`}`;
@@ -142,6 +146,7 @@ export function expenseDerivedReadSql(
       return sql`SELECT a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName",
         (sum(a."attributedCents"::bigint) / 100.0)::float8 AS amount,
         a.basis, bool_or(a."categoryIncomplete") AS incomplete,
+        bool_or(a.suggested) AS suggested,
         array_remove(array_agg(DISTINCT a.trade), NULL) AS trades,
         array_remove(array_agg(DISTINCT a."costType"), NULL) AS "costTypes"
         FROM (${allocations}) a
@@ -400,7 +405,7 @@ export async function loadExpenseJointAllocations(
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): Promise<ExpenseJointAllocationRow[]> {
   const result = await unwrapDb(db).execute<ExpenseJointAllocationRawRow>(
-    expenseDerivedReadSql("shares", { expenseIds, draft }),
+    expenseDerivedReadSql("shares", { expenseIds, draft, suggested: true }),
   );
   return parseExpenseJointAllocationRows(result.rows);
 }
@@ -429,6 +434,8 @@ export type ExpenseDerivedBatchOptions = {
    * before downstream cost/share projections.
    */
   guestBeneficiaryWeightsSql?: SQL;
+  /** Say which category shares rest on a saved AI suggestion. */
+  suggested?: boolean;
 };
 
 const derivedBatchRead = (
@@ -602,7 +609,7 @@ export function expenseDerivedBatchesSql<
               allocation.basis
           ) AS _exp_share_idx,
           allocation.*
-        FROM (${expenseSharesStoredOrLiveSql(expenseIds)}) allocation
+        FROM (${expenseSharesStoredOrLiveSql(expenseIds, undefined, { suggested: options?.suggested })}) allocation
       ),
       _eda_weights AS (${guestWeightsSql}),
       _eda_exp_totals AS (
@@ -759,13 +766,14 @@ export function expenseDerivedBatchesSql<
           s.basis,
           s.incomplete,
           s."categoryIncomplete",
+          s.suggested,
           s.trade,
           s."costType"
         FROM _eda_raw s
         JOIN _eda_household_share h
           ON h."expenseId" = s."expenseId" AND h._exp_share_idx = s._exp_share_idx
       )`
-    : sql`expense_derived_allocation AS MATERIALIZED (${expenseSharesStoredOrLiveSql(expenseIds)})`;
+    : sql`expense_derived_allocation AS MATERIALIZED (${expenseSharesStoredOrLiveSql(expenseIds, undefined, { suggested: options?.suggested })})`;
   return sql`
     WITH ${allocationCtes},
       ${sql.join(relations, sql`, `)}

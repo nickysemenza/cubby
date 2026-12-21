@@ -518,6 +518,11 @@ const plotSeriesMetaSchema = z
     grossCents: z.number().int().optional(),
     creditsCents: z.number().int().optional(),
     unpricedCount: z.number().int().nonnegative().optional(),
+    /** Cents in this spending-category total that rest on saved AI suggestions
+     * nobody confirmed. Absent when none do. */
+    suggestedCents: z.number().int().optional(),
+    /** True when `compareTotal` includes such suggestions. Absent otherwise. */
+    compareSuggested: z.boolean().optional(),
     sampleCount: z.number().int().nonnegative().optional(),
     sampleCounts: z.array(z.number().int().nonnegative()).optional(),
     eligibleCounts: z.array(z.number().int().nonnegative()).optional(),

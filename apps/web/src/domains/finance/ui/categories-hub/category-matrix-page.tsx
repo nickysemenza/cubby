@@ -1,6 +1,10 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useMemo, useState } from "react";
 
+import {
+  suggestedFooterRows,
+  suggestedSpendText,
+} from "~/domains/expense/ui/suggested-spend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { formatCount, formatCurrency } from "~/lib/number-format";
@@ -379,6 +383,7 @@ function CategoryMatrixWorkspace() {
           return formatCompactMatrixCurrency(metric.netCents / 100);
         },
       },
+      ...suggestedFooterRows(totalsMap),
     ];
   }, [granularity, workspace]);
 
@@ -619,6 +624,14 @@ function CategoryMatrixWorkspace() {
                 : hasUnmapped
                   ? `${formatCount(metric.unmappedCount)} from unmapped item categories`
                   : "matches configured mapping";
+            const suggested = suggestedSpendText(
+              metric.suggestedCents === undefined
+                ? null
+                : metric.suggestedCents / 100,
+            );
+            const detail = suggested
+              ? `${statusDetail} · ${suggested}`
+              : statusDetail;
 
             return {
               content: compactLabel,
@@ -626,8 +639,8 @@ function CategoryMatrixWorkspace() {
               numericValue: metric.netCents / 100,
               tone,
               marker,
-              title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${statusDetail})`,
-              ariaLabel: `${row.data.name} in ${col.data.name}: ${fullLabel}, ${statusDetail}`,
+              title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${detail})`,
+              ariaLabel: `${row.data.name} in ${col.data.name}: ${fullLabel}, ${detail}`,
             };
           }}
           selection={selection}

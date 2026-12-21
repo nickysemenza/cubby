@@ -225,6 +225,36 @@ describe("Calendar Purchase card presentation", () => {
     });
   };
 
+  it("says when the category it names is only suggested", () => {
+    const category = (id: string, name: string, suggested?: true) => ({
+      id: testShortcode("spendingCategory", id),
+      name,
+      emoji: null,
+      amount: 10,
+      suggested,
+    });
+    const context = (first: ReturnType<typeof category>) =>
+      calendarItemPresentation(
+        {
+          ...purchaseBase(),
+          spendingContext: {
+            beneficiarySources: [],
+            projectNames: ["Synthetic shed"],
+            spendingCategories: [first, category("SPC-7M4K", "Services")],
+            productCategories: [],
+            parties: [],
+          },
+        },
+        "2026-10-10",
+      ).card.context;
+    expect(context(category("SPC-4K7M", "Supplies", true))).toBe(
+      "Supplies (AI suggestion) +1 · Synthetic shed",
+    );
+    expect(context(category("SPC-4K7M", "Supplies"))).toBe(
+      "Supplies +1 · Synthetic shed",
+    );
+  });
+
   it("drops redundant single-line details that match the vendor title", () => {
     const item = {
       ...purchaseBase(),

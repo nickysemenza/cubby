@@ -101,6 +101,9 @@ function buildFilteredSharesSubquery(params: {
         sql<boolean>`coalesce(allocation.incomplete, false) OR coalesce(allocation."categoryIncomplete", false)`.as(
           "incomplete",
         ),
+      suggested: sql<boolean>`coalesce(allocation.suggested, false)`.as(
+        "suggested",
+      ),
       purchaseId: sql<string | null>`${rowPurchaseAlias.id}`.as("purchaseId"),
       purchaseShortcode: sql<string | null>`${rowPurchaseAlias.shortcode}`.as(
         "purchaseShortcode",
@@ -167,6 +170,9 @@ function buildContributionsSubquery(
       basis: sql<string | null>`drill_shares."basis"`.as("basis"),
       incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
         "incomplete",
+      ),
+      suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as(
+        "suggested",
       ),
       allocatedCents:
         sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
@@ -254,6 +260,9 @@ function buildExpensesSubquery(
       ),
       incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
         "incomplete",
+      ),
+      suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as(
+        "suggested",
       ),
       allocatedCents:
         sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
@@ -449,124 +458,130 @@ export async function executePlotExpenseRows(
   const offset = (input.page - 1) * input.pageSize;
 
   const { shareSummary, expenseSummary, contributionCount, pageRows } =
-    await executeExpenseDerivedBatch(db, derivedRead, (prepared) => {
-      const shares = buildFilteredSharesSubquery({
-        db,
-        prepared,
-        input,
-        where: and(derivedRead.where, scopeCond),
-        categoryParent,
-        attribution,
-      });
-      const contributions = buildContributionsSubquery(db, shares);
-      const expenses = buildExpensesSubquery(db, shares);
+    await executeExpenseDerivedBatch(
+      db,
+      derivedRead,
+      (prepared) => {
+        const shares = buildFilteredSharesSubquery({
+          db,
+          prepared,
+          input,
+          where: and(derivedRead.where, scopeCond),
+          categoryParent,
+          attribution,
+        });
+        const contributions = buildContributionsSubquery(db, shares);
+        const expenses = buildExpensesSubquery(db, shares);
 
-      const activeTable =
-        input.mode === "contributions" ? contributions : expenses;
-      const activeAlias =
-        input.mode === "contributions"
-          ? "grouped_contributions"
-          : "grouped_expenses";
-      const orderBy = buildOrderBy(
-        activeAlias,
-        input.sortBy,
-        input.sortDirection,
-      );
+        const activeTable =
+          input.mode === "contributions" ? contributions : expenses;
+        const activeAlias =
+          input.mode === "contributions"
+            ? "grouped_contributions"
+            : "grouped_expenses";
+        const orderBy = buildOrderBy(
+          activeAlias,
+          input.sortBy,
+          input.sortDirection,
+        );
 
-      return {
-        shareSummary: getDb(db)
-          .select({
-            allocatedNetCents:
-              sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.mapWith(
-                Number,
+        return {
+          shareSummary: getDb(db)
+            .select({
+              allocatedNetCents:
+                sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.mapWith(
+                  Number,
+                ),
+              allocatedGrossCents:
+                sql<number>`coalesce(sum(drill_shares."attributedCents") filter (where drill_shares."attributedCents" > 0 and (drill_shares."future" = false or drill_shares."future" = true)), 0)::bigint`.mapWith(
+                  Number,
+                ),
+              allocatedCreditsCents:
+                sql<number>`coalesce(-sum(drill_shares."attributedCents") filter (where drill_shares."attributedCents" < 0), 0)::bigint`.mapWith(
+                  Number,
+                ),
+            })
+            .from(shares),
+          expenseSummary: getDb(db)
+            .select({
+              distinctExpenseCount: sql<number>`count(*)::int`.mapWith(Number),
+              receiptTotalCents:
+                sql<number>`coalesce(sum(grouped_expenses."receiptCents"), 0)::bigint`.mapWith(
+                  Number,
+                ),
+              unpricedExpenseCount:
+                sql<number>`count(*) filter (where grouped_expenses."receiptCents" IS NULL)::int`.mapWith(
+                  Number,
+                ),
+            })
+            .from(expenses),
+          contributionCount: getDb(db)
+            .select({
+              count: sql<number>`count(*)::int`.mapWith(Number),
+            })
+            .from(contributions),
+          pageRows: getDb(db)
+            .select({
+              expenseId: sql<string>`${sql.raw(activeAlias)}."expenseId"`,
+              expenseShortcode: sql<string>`${sql.raw(activeAlias)}."expenseShortcode"`,
+              expenseName: sql<string>`${sql.raw(activeAlias)}."expenseName"`,
+              date: sql<string | null>`${sql.raw(activeAlias)}."date"`,
+              future: sql<boolean>`${sql.raw(activeAlias)}."future"`,
+              lineKind: sql<string>`${sql.raw(activeAlias)}."lineKind"`,
+              basis: sql<string | null>`${sql.raw(activeAlias)}."basis"`,
+              incomplete: sql<boolean>`${sql.raw(activeAlias)}."incomplete"`,
+              suggested: sql<boolean>`${sql.raw(activeAlias)}."suggested"`,
+              allocatedCents:
+                sql<number>`${sql.raw(activeAlias)}."allocatedCents"`.mapWith(
+                  Number,
+                ),
+              receiptCents: sql<
+                number | null
+              >`${sql.raw(activeAlias)}."receiptCents"`.mapWith((v) =>
+                v === null ? null : Number(v),
               ),
-            allocatedGrossCents:
-              sql<number>`coalesce(sum(drill_shares."attributedCents") filter (where drill_shares."attributedCents" > 0 and (drill_shares."future" = false or drill_shares."future" = true)), 0)::bigint`.mapWith(
-                Number,
-              ),
-            allocatedCreditsCents:
-              sql<number>`coalesce(-sum(drill_shares."attributedCents") filter (where drill_shares."attributedCents" < 0), 0)::bigint`.mapWith(
-                Number,
-              ),
-          })
-          .from(shares),
-        expenseSummary: getDb(db)
-          .select({
-            distinctExpenseCount: sql<number>`count(*)::int`.mapWith(Number),
-            receiptTotalCents:
-              sql<number>`coalesce(sum(grouped_expenses."receiptCents"), 0)::bigint`.mapWith(
-                Number,
-              ),
-            unpricedExpenseCount:
-              sql<number>`count(*) filter (where grouped_expenses."receiptCents" IS NULL)::int`.mapWith(
-                Number,
-              ),
-          })
-          .from(expenses),
-        contributionCount: getDb(db)
-          .select({
-            count: sql<number>`count(*)::int`.mapWith(Number),
-          })
-          .from(contributions),
-        pageRows: getDb(db)
-          .select({
-            expenseId: sql<string>`${sql.raw(activeAlias)}."expenseId"`,
-            expenseShortcode: sql<string>`${sql.raw(activeAlias)}."expenseShortcode"`,
-            expenseName: sql<string>`${sql.raw(activeAlias)}."expenseName"`,
-            date: sql<string | null>`${sql.raw(activeAlias)}."date"`,
-            future: sql<boolean>`${sql.raw(activeAlias)}."future"`,
-            lineKind: sql<string>`${sql.raw(activeAlias)}."lineKind"`,
-            basis: sql<string | null>`${sql.raw(activeAlias)}."basis"`,
-            incomplete: sql<boolean>`${sql.raw(activeAlias)}."incomplete"`,
-            allocatedCents:
-              sql<number>`${sql.raw(activeAlias)}."allocatedCents"`.mapWith(
-                Number,
-              ),
-            receiptCents: sql<
-              number | null
-            >`${sql.raw(activeAlias)}."receiptCents"`.mapWith((v) =>
-              v === null ? null : Number(v),
-            ),
-            contributionCount:
-              sql<number>`${sql.raw(activeAlias)}."contributionCount"`.mapWith(
-                Number,
-              ),
-            purchaseId: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."purchaseId"`,
-            purchaseShortcode: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."purchaseShortcode"`,
-            purchaseName: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."purchaseName"`,
-            vendorShortcode: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."vendorShortcode"`,
-            vendorName: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."vendorName"`,
-            spendingCategoryShortcode: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."spendingCategoryShortcode"`,
-            spendingCategoryName: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."spendingCategoryName"`,
-            projectShortcode: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."projectShortcode"`,
-            projectName: sql<
-              string | null
-            >`${sql.raw(activeAlias)}."projectName"`,
-            costType: sql<string | null>`${sql.raw(activeAlias)}."costType"`,
-            trade: sql<string | null>`${sql.raw(activeAlias)}."trade"`,
-          })
-          .from(activeTable)
-          .orderBy(...orderBy)
-          .limit(input.pageSize)
-          .offset(offset),
-      };
-    });
+              contributionCount:
+                sql<number>`${sql.raw(activeAlias)}."contributionCount"`.mapWith(
+                  Number,
+                ),
+              purchaseId: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."purchaseId"`,
+              purchaseShortcode: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."purchaseShortcode"`,
+              purchaseName: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."purchaseName"`,
+              vendorShortcode: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."vendorShortcode"`,
+              vendorName: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."vendorName"`,
+              spendingCategoryShortcode: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."spendingCategoryShortcode"`,
+              spendingCategoryName: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."spendingCategoryName"`,
+              projectShortcode: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."projectShortcode"`,
+              projectName: sql<
+                string | null
+              >`${sql.raw(activeAlias)}."projectName"`,
+              costType: sql<string | null>`${sql.raw(activeAlias)}."costType"`,
+              trade: sql<string | null>`${sql.raw(activeAlias)}."trade"`,
+            })
+            .from(activeTable)
+            .orderBy(...orderBy)
+            .limit(input.pageSize)
+            .offset(offset),
+        };
+      },
+      { suggested: true },
+    );
 
   const sRow = shareSummary[0];
   const eRow = expenseSummary[0];
@@ -598,6 +613,7 @@ export async function executePlotExpenseRows(
     lineKind: row.lineKind,
     basis: row.basis,
     incomplete: Boolean(row.incomplete),
+    suggested: Boolean(row.suggested),
     allocatedCents: Number(row.allocatedCents),
     receiptCents: row.receiptCents === null ? null : Number(row.receiptCents),
     contributionCount: Number(row.contributionCount),

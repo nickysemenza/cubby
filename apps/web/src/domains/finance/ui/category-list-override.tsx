@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
+import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
 import { CategorySpendingRemainders } from "~/domains/finance/ui/category-spending-remainders";
 import { CategoryWorkspaceArrangement } from "~/domains/finance/ui/category-workspace-arrangement";
 import {
@@ -95,12 +96,28 @@ export function defineCategoryListOverride<E extends CategoryEntity>({
                     provenance: null,
                     numeric: true,
                   },
-                  cell: ({ getValue, row }) =>
-                    getValue() === null
-                      ? spending.isLoading
-                        ? "Loading…"
-                        : "Unavailable"
-                      : `${formatCurrency(getValue() ?? 0, 2, { fixedCents: true })}${spending.totals?.incomplete.has(row.original.id) ? " + unknown" : ""}`,
+                  cell: ({ getValue, row }) => {
+                    if (getValue() === null)
+                      return spending.isLoading ? "Loading…" : "Unavailable";
+                    const suggested = spending.totals?.suggestedCents.get(
+                      row.original.id,
+                    );
+                    return (
+                      <>
+                        {formatCurrency(getValue() ?? 0, 2, {
+                          fixedCents: true,
+                        })}
+                        {spending.totals?.incomplete.has(row.original.id)
+                          ? " + unknown"
+                          : ""}
+                        <SuggestedSpendNote
+                          amount={
+                            suggested === undefined ? null : suggested / 100
+                          }
+                        />
+                      </>
+                    );
+                  },
                 },
               ),
             );

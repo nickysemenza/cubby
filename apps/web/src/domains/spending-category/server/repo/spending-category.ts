@@ -13,7 +13,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
-import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/stock-tracking";
 import { loadCategoryConnections } from "~/domains/product-category/server/repo/category-connections";
@@ -333,7 +333,7 @@ async function reclassifiesExpenses(
     sql`
     SELECT 1 FROM "Expense" e
     WHERE ${notDeleted("e")}
-      AND ${effectiveExpenseSpendingCategorySql("e")} = ANY(${uuidArrayParam(loserIds)})
+      AND ${decidedExpenseSpendingCategorySql("e")} = ANY(${uuidArrayParam(loserIds)})
     LIMIT 1`,
     "objects",
   );

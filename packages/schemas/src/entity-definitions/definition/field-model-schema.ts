@@ -686,6 +686,8 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
             z.strictObject({
               none: nonEmptyString().optional(),
               unresolved: nonEmptyString().optional(),
+              /** Names a default value whose source is not a record. */
+              default: nonEmptyString().optional(),
             }),
           ),
         })

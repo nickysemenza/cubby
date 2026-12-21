@@ -8,8 +8,9 @@ import {
   FIELD_RESET_LABEL,
   fieldAssignmentActions,
   fieldSetNoneLabel,
+  fieldLabelledDefault,
 } from "@cubby/schemas/field-envelope-presentation";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type FieldValues,
@@ -35,7 +36,10 @@ import {
   WhyValue,
   ExplanationTechnicalDetails,
 } from "~/entity/fields/explanation/why-value";
-import { resolutionActionClassName } from "~/entity/fields/field-resolution";
+import {
+  resolutionActionClassName,
+  resolutionPolicyFor,
+} from "~/entity/fields/field-resolution";
 import { useEntityMetadata } from "~/entity/metadata";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { Button } from "~/ui/primitives/button";
@@ -398,6 +402,11 @@ function SourceLine({
   showSaved: boolean;
   showDefault: boolean;
 }) {
+  const labels = resolutionPolicyFor(
+    useQueryClient(),
+    resolvedEntity,
+    field,
+  )?.labels;
   const controls = resolution?.current.controls;
   const reset =
     controls?.kind === "editable" &&
@@ -444,7 +453,8 @@ function SourceLine({
             entity={resolvedEntity}
             field={field}
             value={fieldValueOf({ result: reset })}
-          />
+          />{" "}
+          {fieldLabelledDefault({ result: reset }, labels)}
         </span>
       )}
     </div>

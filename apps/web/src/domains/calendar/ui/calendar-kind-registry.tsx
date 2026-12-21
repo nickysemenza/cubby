@@ -22,6 +22,7 @@ import {
   type ProjectStatus,
 } from "@cubby/schemas/project-fields";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
+import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification";
 import {
   TASK_STATUS_LABELS,
   type TaskStatus,
@@ -133,7 +134,12 @@ type SpendingItem = ItemOf<"expense"> | ItemOf<"purchase">;
 function spendingCategoryText(item: SpendingItem): string | null {
   const [first, ...rest] = item.spendingContext?.spendingCategories ?? [];
   if (!first) return null;
-  return [first.emoji, first.name, rest.length ? `+${rest.length}` : null]
+  return [
+    first.emoji,
+    first.name,
+    first.suggested ? `(${SUGGESTED_CATEGORY_LABEL})` : null,
+    rest.length ? `+${rest.length}` : null,
+  ]
     .filter(Boolean)
     .join(" ");
 }

@@ -247,7 +247,7 @@ const { definition, readSchemas } = defineEntityModel({
           reset: { spendingCategoryId: null },
           resetSource: "expenseCategory",
           redundancy: "eligible",
-          labels: { unresolved: "Uncategorized" },
+          labels: { unresolved: "Uncategorized", default: "AI suggestion" },
           // Eligibility (principal lines, Vendor spending profile, the
           // Product's food feature, a blocked mapping) is the resolver's
           // guard in repo/expense-category-resolution.ts.
@@ -297,6 +297,14 @@ const { definition, readSchemas } = defineEntityModel({
                 label: "product category blocked",
                 blocks: true,
               },
+              // The latest saved model answer, read from Answer when nothing
+              // above decides. It is a guess: it never counts as a fallback.
+              {
+                key: "suggestion",
+                reads: "self",
+                field: "spendingCategoryId",
+                label: "AI suggestion",
+              },
             ],
           },
         },
@@ -304,7 +312,7 @@ const { definition, readSchemas } = defineEntityModel({
           evidence: { kind: "category", allocated: true },
           ruleId: "expense.effective-spending-category",
           description:
-            "An explicit Expense category wins over contextual defaults, Product Category mappings, and the stored Purchase fallback. Shared adjustments use the principal lines' category allocation.",
+            "An explicit Expense category wins over contextual defaults, Product Category mappings, and the stored Purchase fallback. When none of these decides, the latest saved AI suggestion applies: it reads as a default with no source record and stays open for review. Shared adjustments use the principal lines' category allocation.",
           projections: {
             list: "spendingCategoryId",
             detail: "spendingCategoryId",
@@ -1119,7 +1127,7 @@ Rules:
             table: "SpendingCategory",
             match: { id: "id" },
             targetWhere: { deletedAt: null },
-            columns: ["deletedAt"],
+            columns: ["deletedAt", "groupOnly"],
           },
         ],
       },
@@ -1914,7 +1922,7 @@ Rules:
           exceptions: "forbidden",
           label: "Spending category",
           message:
-            "Expense has no spending category of its own or inherited from its Purchase.",
+            "Expense has no confirmed spending category. An AI suggestion still needs review.",
         },
         {
           id: "expense_itemization",

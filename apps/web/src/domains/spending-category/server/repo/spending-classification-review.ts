@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { impliedProductFeature } from "@cubby/schemas/product";
 import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
+import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification";
 import {
   spendingClassificationReviewApplyInput,
   spendingClassificationReviewInput,
@@ -20,6 +21,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  expensesSuggestedIntoSql,
   spendingClassificationRevision,
   type ExpenseSpendingCategoryResolutionDraft,
 } from "~/domains/expense/server/repo/expense-category-resolution";
@@ -451,9 +453,14 @@ async function affectedExpenseIds(
     },
     { entity: "spendingCategory", ids: ids(draft.categoryRedirects) },
   );
+  // A suggestion names its category in Answer, outside the declared chain. One
+  // into the kept category matters too: a veto on the merged one now blocks it.
+  const suggested = draft.categoryRedirects?.length
+    ? sql`OR e.id IN (${expensesSuggestedIntoSql(draft.categoryRedirects.flatMap(({ id, keepId }) => [id, keepId]))})`
+    : sql``;
   const result = await unwrapDb(db).execute<{ id: ExpenseId }>(sql`
     WITH seed AS (
-      SELECT e.id, e."purchaseId" FROM "Expense" e WHERE e.id IN (${reach})
+      SELECT e.id, e."purchaseId" FROM "Expense" e WHERE (e.id IN (${reach}) ${suggested})
     )
     SELECT e.id FROM "Expense" e
     WHERE ${notDeleted("e")} AND (e.id IN (SELECT id FROM seed)
@@ -480,7 +487,7 @@ const householdRow = z.object({
 async function householdAllocations(db: Database, scope: readonly ExpenseId[]) {
   const result = await unwrapDb(db).execute(
     sql`
-    WITH a AS (${expenseDerivedReadSql("shares")})
+    WITH a AS (${expenseDerivedReadSql("shares", { suggested: true })})
     SELECT
       (SELECT count(*) FROM "Expense" WHERE ${notDeleted("Expense")}) AS "expenseCount",
       (SELECT count(DISTINCT "expenseId") FROM a
@@ -514,7 +521,7 @@ async function householdAllocations(db: Database, scope: readonly ExpenseId[]) {
 async function scopedAllocations(db: Database, scope: readonly ExpenseId[]) {
   const [row] = await unwrapDb(db).execute(
     sql`
- WITH a AS (${expenseDerivedReadSql("shares", { expenseIds: scope })})
+ WITH a AS (${expenseDerivedReadSql("shares", { expenseIds: scope, suggested: true })})
  SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) AS scoped FROM a`,
     "objects",
   );
@@ -527,7 +534,11 @@ function categoriesByExpense(rows: ExpenseJointAllocationRow[]) {
   const categories = new Map<string, Set<string | null>>();
   for (const row of rows) {
     const names = categories.get(row.expenseId) ?? new Set<string | null>();
-    names.add(row.spendingCategoryName);
+    names.add(
+      row.suggested && row.spendingCategoryName
+        ? `${row.spendingCategoryName} (${SUGGESTED_CATEGORY_LABEL})`
+        : row.spendingCategoryName,
+    );
     categories.set(row.expenseId, names);
   }
   return categories;

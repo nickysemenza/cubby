@@ -74,7 +74,12 @@ import {
   type PlotLedgerSortColumn,
   type PlotLedgerState,
 } from "./plot-ledger-model";
-import { PlotSeriesRoleBadge, seriesDisplayLabel } from "./plot-legend";
+import {
+  PlotSeriesRoleBadge,
+  seriesDisplayLabel,
+  SeriesCompareNote,
+  seriesSuggestedText,
+} from "./plot-legend";
 
 export { type PlotLedgerSortColumn, type PlotLedgerState };
 
@@ -158,7 +163,19 @@ function cellTooltipText(
   } else if (series && series.count !== null) {
     parts.push(formatSeriesSampleCount(series, series.count));
   }
+  const suggested =
+    series && bucketIndex === null && seriesSuggestedText(series);
+  if (suggested) parts.push(suggested);
   return parts.join(" · ");
+}
+
+function LedgerSuggestedNote({ series }: Pick<PlotLedgerNode, "series">) {
+  const text = series && seriesSuggestedText(series);
+  return text ? (
+    <span className="block text-2xs font-normal text-muted-foreground">
+      {text}
+    </span>
+  ) : null;
 }
 
 function SortGlyph({
@@ -931,6 +948,7 @@ function StandardLedgerTable({
                       <PlotSeriesRoleBadge series={{ role: node.role }} />
                     ) : null}
                   </div>
+                  <LedgerSuggestedNote series={node.series} />
                 </TableCell>
 
                 {/* Period cells */}
@@ -1017,6 +1035,9 @@ function StandardLedgerTable({
                         )}
                       >
                         {delta.pctText ?? delta.text}
+                        {node.series && (
+                          <SeriesCompareNote series={[node.series]} />
+                        )}
                       </span>
                     ) : (
                       <span className="text-muted-foreground/60">—</span>
@@ -1103,6 +1124,7 @@ function StandardLedgerTable({
                   {hasCompare ? (
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {delta ? (delta.pctText ?? delta.text) : "—"}
+                      {delta && <SeriesCompareNote series={[totalSeries]} />}
                     </TableCell>
                   ) : null}
                 </TableRow>
@@ -1286,6 +1308,7 @@ function FlippedLedgerTable({
                       <PlotSeriesRoleBadge series={{ role: node.role }} />
                     ) : null}
                   </span>
+                  <LedgerSuggestedNote series={node.series} />
                 </TableHead>
               );
             })}
@@ -1504,6 +1527,9 @@ function FlippedLedgerTable({
                         )}
                       >
                         {delta.pctText ?? delta.text}
+                        {node.series && (
+                          <SeriesCompareNote series={[node.series]} />
+                        )}
                       </span>
                     ) : (
                       <span className="text-muted-foreground/60">—</span>
@@ -1514,6 +1540,9 @@ function FlippedLedgerTable({
               {grandTotal ? (
                 <TableCell className="border-l border-hairline text-right font-mono text-xs tabular-nums">
                   {grandDelta ? (grandDelta.pctText ?? grandDelta.text) : "—"}
+                  {grandDelta && grandTotal && (
+                    <SeriesCompareNote series={[grandTotal]} />
+                  )}
                 </TableCell>
               ) : null}
             </TableRow>

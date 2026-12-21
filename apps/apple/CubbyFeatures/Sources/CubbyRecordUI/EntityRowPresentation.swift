@@ -255,7 +255,9 @@ package struct EntityRowPresentation: Sendable, Hashable {
             guard let summary = try? value.decoded(SpendingCategorySummary.self) else {
                 return Fact(id: key, label: field.label, value: "Unsupported value")
             }
-            let names = summary.categories.map(\.name).joined(separator: ", ")
+            let names = summary.categories.map {
+                $0.suggested == true ? "\($0.name) (\(SpendingCategorySummary.suggestedLabel))" : $0.name
+            }.joined(separator: ", ")
             let text =
                 names.isEmpty ? summary.classificationLabel : "\(summary.classificationLabel): \(names)"
             return Fact(id: key, label: field.label, value: text)
@@ -493,6 +495,9 @@ package struct EntityRowPresentation: Sendable, Hashable {
 }
 
 package extension SpendingCategorySummary {
+    /// Marks a category that only a saved AI suggestion supplies.
+    static let suggestedLabel = "AI suggestion"
+
     var classificationLabel: String {
         switch state {
         case .single: "Single category"

@@ -219,6 +219,28 @@ struct FieldEnvelopeTests {
         #expect(try state(reset: F.resetReady(F.live(F.decision("required")))).tone == .redundant)
     }
 
+    /// Accepting an AI suggestion is a decision, even though a reset would show the same value.
+    @Test func acceptedSuggestionIsNotRedundant() throws {
+        let field = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
+        func accepted(source: JSONValue) throws -> FieldEnvelope {
+            try envelope(
+                F.envelope(
+                    assignment: F.value("SPC-4K7M"),
+                    controls: F.editable(
+                        reset: F.resetReady(
+                            F.live(
+                                F.decision("SPC-4K7M", provenance: ["kind": "default", "source": source])))),
+                    result: F.live(F.decision("SPC-4K7M", provenance: F.own))))
+        }
+        let suggested = try accepted(source: .null)
+        #expect(suggested.labelledResetDefault(field: field) == "AI suggestion")
+        #expect(suggested.state(field: field).tone == .set)
+        let inherited = try accepted(
+            source: ["entityKind": "vendor", "entityId": "VEN-4K7M", "name": "Synthetic"])
+        #expect(inherited.labelledResetDefault(field: field) == nil)
+        #expect(inherited.state(field: field).tone == .redundant)
+    }
+
     // MARK: Reads
 
     @Test func ordinaryFieldKeepsItsOwnValueAndEnvelopesReadTheirResult() throws {
@@ -336,6 +358,27 @@ struct FieldEnvelopeTests {
             FieldEnvelopePresentation.allocatedReferenceLabel(in: allocated, field: field)
                 == "Supplies, Services, Partly unclassified")
         #expect(FieldEnvelopePresentation.allocatedReferenceLabel(in: raw, field: field) == nil)
+        let suggested = F.row(
+            [
+                "spendingCategoryAllocations": [
+                    [
+                        "spendingCategoryId": "SPC-7M4K", "spendingCategoryName": "Supplies",
+                        "incomplete": true, "suggested": true,
+                    ],
+                    [
+                        "spendingCategoryId": "SPC-4M7K", "spendingCategoryName": "Services",
+                        "incomplete": false,
+                    ],
+                ]
+            ],
+            fields: [
+                "spendingCategoryId": F.envelope(
+                    assignment: .null, controls: F.readonly("allocated"),
+                    result: F.live(F.emptyDecision("mixed", provenance: ["kind": "allocated"])))
+            ])
+        #expect(
+            FieldEnvelopePresentation.allocatedReferenceLabel(in: suggested, field: field)
+                == "Supplies (AI suggestion), Services")
         let envelope = try #require(FieldEnvelope.of(allocated, field: field))
         #expect(envelope.emptyLabel(field: field) == "Mixed")
         #expect(envelope.decision?.provenance == .allocated)

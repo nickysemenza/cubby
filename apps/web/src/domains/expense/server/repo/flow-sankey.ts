@@ -284,7 +284,7 @@ export async function expenseFlowSankey(
   // The complete joint allocation of each selected Expense, flagged by scope,
   // so funder cents apportion over every share before the filter drops any.
   const allocations = sql`(SELECT allocation.*, coalesce(${condition ?? sql`true`}, false) AS "inScope"
-    FROM (${expenseDerivedReadSql("shares", { expenseIds: read.expenseIds })}) allocation) allocation`;
+    FROM (${expenseDerivedReadSql("shares", { expenseIds: read.expenseIds, suggested: true })}) allocation) allocation`;
   const shareProject = alias(project, "flowShareProject");
   const { roots, root } = rootSpendingCategoryJoins;
   const shares = await unwrapDb(db)
@@ -296,6 +296,7 @@ export async function expenseFlowSankey(
       categoryLabel: rootSpendingCategoryLabelSql,
       inScope: sql<boolean>`allocation."inScope"`,
       cents: sql<string>`allocation."attributedCents"::bigint::text`,
+      suggested: sql<boolean>`coalesce(allocation.suggested, false)`,
     })
     .from(expense)
     .innerJoin(allocations, sql`allocation."expenseId" = ${expense.id}`)
@@ -427,6 +428,7 @@ export async function expenseFlowSankey(
     categoryKey: string;
     categoryLabel: string;
     cents: bigint;
+    suggested: boolean;
   }> = [];
   const projectTotals = new Map<string, { label: string; cents: bigint }>();
   const categoryTotals = new Map<string, { label: string; cents: bigint }>();
@@ -456,6 +458,7 @@ export async function expenseFlowSankey(
           categoryKey: share.categoryKey,
           categoryLabel: share.categoryLabel,
           cents: part,
+          suggested: share.suggested,
         });
         if (
           share.projectKey &&
@@ -523,7 +526,13 @@ export async function expenseFlowSankey(
 
   const paths = new Map<
     string,
-    { funder: string; project: string; category: string; cents: bigint }
+    {
+      funder: string;
+      project: string;
+      category: string;
+      cents: bigint;
+      suggestedCents?: bigint;
+    }
   >();
   for (const entry of rawEntries) {
     const funder = node("funder", {
@@ -547,10 +556,13 @@ export async function expenseFlowSankey(
       cents: 0n,
     };
     path.cents += entry.cents;
+    if (entry.suggested)
+      path.suggestedCents = (path.suggestedCents ?? 0n) + entry.cents;
     paths.set(key, path);
   }
 
   const linkCents = new Map<string, bigint>();
+  const suggestedByCategory = new Map<string, bigint>();
   const addLink = (source: string, target: string, cents: bigint) => {
     const key = `${source}\u0000${target}`;
     linkCents.set(key, (linkCents.get(key) ?? 0n) + cents);
@@ -564,6 +576,11 @@ export async function expenseFlowSankey(
       linked += path.cents;
       addLink(path.funder, path.project, path.cents);
       addLink(path.project, path.category, path.cents);
+      if (path.suggestedCents !== undefined)
+        suggestedByCategory.set(
+          path.category,
+          (suggestedByCategory.get(path.category) ?? 0n) + path.suggestedCents,
+        );
     } else {
       nonPositivePaths.push({
         funder: path.funder,
@@ -604,10 +621,14 @@ export async function expenseFlowSankey(
     return null;
   };
   return {
-    nodes: [...nodes.values()].map((entry) => ({
-      ...entry,
-      emoji: emojiOf(entry),
-    })),
+    nodes: [...nodes.values()].map((entry) => {
+      const suggested = suggestedByCategory.get(entry.id);
+      return {
+        ...entry,
+        emoji: emojiOf(entry),
+        ...(suggested !== undefined && { suggestedNet: dollars(suggested) }),
+      };
+    }),
     links,
     nonPositivePaths,
     totals: {

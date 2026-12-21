@@ -1,4 +1,5 @@
 import {
+  SUGGESTED_CATEGORY_LABEL,
   spendingCategorySummaryLabels,
   type SpendingCategorySummary,
 } from "@cubby/schemas/spending-classification";
@@ -6,6 +7,7 @@ import {
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import { formatCurrency } from "~/lib/number-format";
 import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -14,6 +16,27 @@ const compactSummaryLabels = {
   ...spendingCategorySummaryLabels,
   partial: "Partial",
 } satisfies Record<SpendingCategorySummary["state"], string>;
+
+function SummaryCategory({
+  category,
+}: {
+  category: SpendingCategorySummary["categories"][number];
+}) {
+  const label = <SpendingCategoryLabel id={category.id} name={category.name} />;
+  if (!category.suggested) return label;
+  return (
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+      {label}
+      <Badge
+        variant="outline"
+        size="xs"
+        className="shrink-0 font-normal text-muted-foreground"
+      >
+        {SUGGESTED_CATEGORY_LABEL}
+      </Badge>
+    </span>
+  );
+}
 
 export function SpendingCategorySummaryValue({
   summary,
@@ -38,7 +61,7 @@ export function SpendingCategorySummaryValue({
         items={summary.categories.map((category) => ({
           key: category.id,
           label: category.name,
-          node: <SpendingCategoryLabel id={category.id} name={category.name} />,
+          node: <SummaryCategory category={category} />,
         }))}
       />
     );
@@ -56,7 +79,7 @@ export function SpendingCategorySummaryValue({
       )}
       {summary.categories.map((category) => (
         <Row key={category.id} justify="between" gap="sm">
-          <SpendingCategoryLabel id={category.id} name={category.name} />
+          <SummaryCategory category={category} />
           {!contextOnly && category.amount !== null && (
             <span className="shrink-0 tabular-nums">
               {formatCurrency(category.amount)}

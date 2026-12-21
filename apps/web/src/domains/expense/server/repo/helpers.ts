@@ -630,6 +630,7 @@ export const expenseRelationFields = (row: ExpenseRow) => {
         amount: allocation.amount,
         basis: allocation.basis,
         incomplete: allocation.incomplete,
+        ...(allocation.suggested ? { suggested: allocation.suggested } : {}),
       }),
     ),
   };

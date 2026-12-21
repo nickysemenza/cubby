@@ -71,7 +71,10 @@ package struct ExpenseSpendingCategoryView: View {
                             Text("Unpriced").foregroundStyle(.secondary)
                         }
                     }
-                    if allocation.incomplete {
+                    if allocation.suggested == true {
+                        Text(SpendingCategorySummary.suggestedLabel).font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if allocation.incomplete {
                         Text("Classification is incomplete").font(.caption).foregroundStyle(.secondary)
                     }
                 }

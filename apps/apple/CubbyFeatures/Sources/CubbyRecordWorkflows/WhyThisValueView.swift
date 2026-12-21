@@ -873,6 +873,8 @@ package struct WhyThisValueView: View {
                     }
                 }
                 .accessibilityIdentifier("field.explanation.fallback-source")
+            } else if let label = envelope.labelledResetDefault(field: field) {
+                Text(label).foregroundStyle(.secondary)
             }
         }
         .font(.caption)
@@ -1163,6 +1165,14 @@ struct AllocationShare: Equatable, Identifiable {
     let amount: Double?
     let basis: String?
     let incomplete: Bool
+    /// The category is only an AI suggestion; the share counts as incomplete until confirmed.
+    var suggested = false
+
+    /// The one thing worth flagging about the share, if anything.
+    var flag: String? {
+        if suggested { return "AI suggestion" }
+        return incomplete ? "Partly unclassified" : nil
+    }
 
     var displayBasis: String? {
         guard let basis else { return nil }
@@ -1196,7 +1206,8 @@ struct AllocationShare: Equatable, Identifiable {
             label: entity == nil ? "Unclassified" : source.label,
             amount: object["amount"]?.doubleValue,
             basis: object["basis"]?.stringValue,
-            incomplete: object["incomplete"]?.boolValue ?? false)
+            incomplete: object["incomplete"]?.boolValue ?? false,
+            suggested: object["suggested"]?.boolValue ?? false)
     }
 }
 
@@ -1281,8 +1292,8 @@ private struct AllocationShareSummaryWell: View {
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
-            if share.incomplete {
-                AllocationIncompleteBadge()
+            if let flag = share.flag {
+                AllocationShareFlagBadge(text: flag)
             }
         }
     }
@@ -1299,16 +1310,18 @@ struct AllocationShareInlineSummary: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.foreground)
             }
-            if share.incomplete {
-                AllocationIncompleteBadge()
+            if let flag = share.flag {
+                AllocationShareFlagBadge(text: flag)
             }
         }
     }
 }
 
-private struct AllocationIncompleteBadge: View {
+private struct AllocationShareFlagBadge: View {
+    let text: String
+
     var body: some View {
-        Text("Partly unclassified")
+        Text(text)
             .font(.caption2.weight(.medium))
             .foregroundStyle(CubbyTokens.graphiteSecondary)
             .padding(.horizontal, 5)
@@ -1316,7 +1329,7 @@ private struct AllocationIncompleteBadge: View {
             .background(
                 Capsule().fill(CubbyTokens.surface)
             )
-            .accessibilityIdentifier("field.explanation.share-incomplete")
+            .accessibilityIdentifier("field.explanation.share-flag")
     }
 }
 

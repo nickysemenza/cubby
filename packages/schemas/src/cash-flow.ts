@@ -81,6 +81,8 @@ const cashFlowBaselineRow = z.object({
   /** Months of the trailing window with nonzero net spend. */
   activeMonths: z.number().int().nonnegative(),
   trailingTotal: money,
+  /** The part of `trailingTotal` whose category is only an AI suggestion; absent when none is. */
+  suggestedTrailingTotal: money.optional(),
   /** Mean of the 12 months (trailing total ÷ 12). */
   monthly: money,
   /** Ledger search over this bucket's trailing window; null when grouped. */

@@ -413,9 +413,16 @@ package struct PlotLegend<Trailing: View>: View {
             ?? lane.figureText
         return HStack(spacing: CubbyTokens.Space.sm) {
             PlotSwatch(style: lane.style)
-            Text(lane.label)
-                .foregroundStyle(CubbyTokens.foreground)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(lane.label)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(1)
+                if let note = PlotAdapter.suggestedNote(lane, readsBucket: bucket != nil) {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
             Spacer(minLength: CubbyTokens.Space.sm)
             if mode == .donut, lane.role != .rollup, !lane.belowZero {
                 Text(PlotAdapter.share(lane, of: parts)).foregroundStyle(CubbyTokens.graphiteSecondary)

@@ -338,7 +338,11 @@ const resolutionJSON = (
     ...rest,
     reset,
     labels: labels
-      ? { none: labels.none ?? null, unresolved: labels.unresolved ?? null }
+      ? {
+          none: labels.none ?? null,
+          unresolved: labels.unresolved ?? null,
+          defaultLabel: labels.default ?? null,
+        }
       : null,
   };
 };

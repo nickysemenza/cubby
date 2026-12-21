@@ -44,6 +44,8 @@ export interface ExpensePivotAggRow {
   grossCents: number;
   creditsCents: number;
   netCents: number;
+  /** The part of the money that rests on AI suggestions; absent when none does. */
+  suggested?: { grossCents: number; creditsCents: number };
   grossCount: number;
   creditsCount: number;
   netCount: number;
@@ -93,6 +95,7 @@ interface PivotNodeFacts {
   grossCents: number;
   creditsCents: number;
   unpricedCount: number;
+  suggestedCents?: number;
   hasOverallRow: boolean;
 }
 
@@ -118,6 +121,8 @@ interface PlannedPivotEntry {
     grossCents: number;
     creditsCents: number;
     unpricedCount: number;
+    suggestedCents?: number;
+    compareSuggested?: boolean;
   };
   otherId?: string;
   /** True when this Other node folds >= 2 groups and needs exact SQL count lookup. */
@@ -154,6 +159,42 @@ function metricValueForExpenseRow(
     case "expense.spending_cumulative":
       return row.netCents;
   }
+}
+
+/** The suggested cents within the metric's own total, or undefined for none. */
+function suggestedCentsForExpenseRow(
+  metric: ExpensePlotMetricId,
+  { suggested }: Pick<ExpensePivotAggRow, "suggested">,
+): number | undefined {
+  if (!suggested) return undefined;
+  if (metric === "expense.spending_gross")
+    return suggested.grossCents || undefined;
+  if (metric === "expense.spending_credits")
+    return suggested.creditsCents || undefined;
+  return suggested.grossCents - suggested.creditsCents;
+}
+
+const hasSuggested = (node: Pick<PivotNodeFacts, "suggestedCents">) =>
+  node.suggestedCents !== undefined;
+
+/**
+ * Suggested cents belong to totals that make a category claim: one inside a
+ * category, or the grand total of a category breakdown. The comparison period
+ * only says whether it has any.
+ */
+function suggestedMeta(
+  node: Pick<PivotNodeFacts, "path" | "suggestedCents">,
+  prior: readonly PivotNodeFacts[],
+) {
+  if (
+    node.path.length > 0 &&
+    !node.path.some(({ dimension }) => dimension === "spendingCategory")
+  )
+    return {};
+  return {
+    ...(hasSuggested(node) && { suggestedCents: node.suggestedCents }),
+    ...(prior.some(hasSuggested) && { compareSuggested: true }),
+  };
 }
 
 function metricCountForExpenseRow(
@@ -328,6 +369,7 @@ function buildPeriodPivotStore(
       node.grossCents = row.grossCents;
       node.creditsCents = row.creditsCents;
       node.unpricedCount = row.unpricedCount;
+      node.suggestedCents = suggestedCentsForExpenseRow(metric, row);
       node.hasOverallRow = true;
     } else {
       const idx = spine.indexByKey.get(row.bucketKey);
@@ -660,6 +702,7 @@ export function planExpensePivotTree(input: {
         grossCents: rootCurrent.grossCents,
         creditsCents: rootCurrent.creditsCents,
         unpricedCount: rootCurrent.unpricedCount,
+        ...suggestedMeta(rootCurrent, rootPrevious ? [rootPrevious] : []),
       },
     });
     return {
@@ -859,6 +902,7 @@ export function planExpensePivotTree(input: {
             grossCents: node.grossCents,
             creditsCents: node.creditsCents,
             unpricedCount: node.unpricedCount,
+            ...suggestedMeta(node, priorNode ? [priorNode] : []),
           },
         });
       } else {
@@ -881,6 +925,7 @@ export function planExpensePivotTree(input: {
             grossCents: node.grossCents,
             creditsCents: node.creditsCents,
             unpricedCount: node.unpricedCount,
+            ...suggestedMeta(node, priorNode ? [priorNode] : []),
           },
         });
         planLevel(node.path, depth + 1);
@@ -980,6 +1025,19 @@ export function planExpensePivotTree(input: {
           grossCents: combinedGross,
           creditsCents: combinedCredits,
           unpricedCount: combinedUnpriced,
+          ...suggestedMeta(
+            {
+              path: otherPath,
+              suggestedCents: foldedNamed.reduce<number | undefined>(
+                (sum, { suggestedCents }) =>
+                  suggestedCents === undefined
+                    ? sum
+                    : (sum ?? 0) + suggestedCents,
+                undefined,
+              ),
+            },
+            priorNonKeptChildren,
+          ),
         },
         otherId,
         needsOtherCountLookup: needsLookup,
@@ -1040,6 +1098,7 @@ export function planExpensePivotTree(input: {
       grossCents: rootCurrent.grossCents,
       creditsCents: rootCurrent.creditsCents,
       unpricedCount: rootCurrent.unpricedCount,
+      ...suggestedMeta(rootCurrent, rootPrevious ? [rootPrevious] : []),
     },
   });
 
@@ -1177,6 +1236,7 @@ export function materializeExpensePivotSeries(params: {
             ? lookedUp.totalCount
             : next.total,
         meta: {
+          ...next.meta,
           grossCents: lookedUp.grossCents,
           creditsCents: lookedUp.creditsCents,
           unpricedCount: lookedUp.unpricedCount,

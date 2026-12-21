@@ -33,13 +33,16 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
     /// Drawn under the zero line, as web `negativeKeys` draws time awake under the sleep stages.
     /// Its values, labels and figure stay positive, and it never joins a cross-lane total.
     package let belowZero: Bool
+    /// The part of the window's total whose category is only an AI suggestion, in cents. Nil when
+    /// nothing is suggested, so a zero is suggested charges and refunds that cancel out.
+    package let suggestedCents: Int?
 
     package nonisolated init(
         id: String, label: String, metric: PlotMetricId, role: PlotSeriesRole, style: PlotSeriesStyle,
         unit: PlotUnit, additive: Bool, aggregation: Aggregation, points: [PeriodPoint],
         comparePoints: [PeriodPoint]? = nil, total: Double? = nil, compareTotal: Double? = nil,
         count: Int? = nil, countNoun: PlotCountNoun, drill: PlotDrillTarget? = nil,
-        isPartialLast: Bool = false, belowZero: Bool = false
+        isPartialLast: Bool = false, belowZero: Bool = false, suggestedCents: Int? = nil
     ) {
         self.id = id
         self.label = label
@@ -58,6 +61,7 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
         self.drill = drill
         self.isPartialLast = isPartialLast
         self.belowZero = belowZero
+        self.suggestedCents = suggestedCents
     }
 
     /// Additive and summed over the window, so it can join a cross-lane total.
@@ -247,7 +251,8 @@ nonisolated package enum PlotAdapter {
                 countNoun: noun,
                 drill: series.drill,
                 isPartialLast: partial,
-                belowZero: series.breakdownKey.map { negativeKeys.contains($0) } ?? false
+                belowZero: series.breakdownKey.map { negativeKeys.contains($0) } ?? false,
+                suggestedCents: series.meta?.suggestedCents
             )
         }
         return PlotFrame(
@@ -273,6 +278,14 @@ nonisolated package enum PlotAdapter {
         let noun = summary.count == 1 ? "transaction" : "transactions"
         let amount = format(Double(summary.netCents), unit: .currencyCents)
         return "\(count) unmatched bank \(noun) · \(amount) net · excluded from spending"
+    }
+
+    /// How much of a lane's window total rests on AI suggestions, worded as web
+    /// `suggestedSpendText`. `readsBucket` names the window, since a bucket's part is not known.
+    package nonisolated static func suggestedNote(_ lane: PlotLane, readsBucket: Bool = false) -> String? {
+        guard let cents = lane.suggestedCents else { return nil }
+        let amount = cents == 0 ? "spending" : format(Double(cents), unit: .currencyCents)
+        return "\(readsBucket ? "window " : "")includes \(amount) suggested by AI"
     }
 
     // MARK: Values

@@ -2,6 +2,7 @@ import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 
+import { SuggestedCategoriesNote } from "~/domains/expense/ui/suggested-spend";
 import { formatPlotValue } from "~/domains/plot/ui/plot-format";
 import {
   PlotSeriesRoleBadge,
@@ -485,6 +486,15 @@ export function SpendingAttributionMatrix({
             {title}
           </h3>
           <p className="text-xs text-muted-foreground">{effectiveSubtitle}</p>
+          <SuggestedCategoriesNote
+            categories={model.rows.map(({ label, series }) => ({
+              label,
+              amount:
+                series.meta?.suggestedCents === undefined
+                  ? null
+                  : series.meta.suggestedCents / 100,
+            }))}
+          />
         </div>
 
         <Row gap="xs" align="center" className="flex-wrap">

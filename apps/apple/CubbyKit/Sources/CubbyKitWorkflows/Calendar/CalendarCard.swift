@@ -268,13 +268,16 @@ extension CalendarCard {
     }
 
     /// The largest spending-category share, then the Projects the spending names.
-    private static func spendingContextText(_ context: CalendarSpendingContext?) -> String? {
+    static func spendingContextText(_ context: CalendarSpendingContext?) -> String? {
         guard let context else { return nil }
         var category: String?
         if let first = context.spendingCategories.first {
             let rest = context.spendingCategories.count - 1
-            category = [first.emoji, first.name, rest > 0 ? "+\(rest)" : nil]
-                .compactMap { $0.flatMap { $0.isEmpty ? nil : $0 } }.joined(separator: " ")
+            category = [
+                first.emoji, first.name, first.suggested == true ? "(AI suggestion)" : nil,
+                rest > 0 ? "+\(rest)" : nil,
+            ]
+            .compactMap { $0.flatMap { $0.isEmpty ? nil : $0 } }.joined(separator: " ")
         }
         return join([category] + context.projectNames)
     }

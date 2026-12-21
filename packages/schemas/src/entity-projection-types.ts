@@ -112,7 +112,7 @@ export type GeneratedEntityFieldModel<
       confirm: Readonly<
         Record<string, GeneratedEntityFieldResolutionValue>
       > | null;
-      labels: { none?: string; unresolved?: string } | null;
+      labels: { none?: string; unresolved?: string; default?: string } | null;
     } | null;
     provenance: GeneratedEntityFieldProvenance<E> | null;
     collection?: DeclaredField["collection"];

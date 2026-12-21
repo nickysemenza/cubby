@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/field-resolution";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -120,6 +121,16 @@ async function expenseCategorySteps(
             ? `Conflicting overrides across ${evidence.repeat.count} categories`
             : "For review only",
       },
+      ...(evidence?.suggestion
+        ? [
+            {
+              title: "AI suggestion",
+              ref: null,
+              value: evidence.suggestion,
+              assigned: true,
+            },
+          ]
+        : []),
     ],
     fallbackSource: evidence?.fallbackSource ?? null,
   };
@@ -546,12 +557,12 @@ async function allocatedExpenseEvidence(
           : sql`to_jsonb(a."costType")`;
   const result = await unwrapDb(db).execute(
     sql`
-    WITH shares AS (${expenseJointAllocationSql(selection)}), evidence AS (
+    WITH shares AS (${expenseJointAllocationSql(selection, undefined, { suggested: field === "spendingCategoryId" })}), evidence AS (
       SELECT a.*,${value} AS value,e.shortcode,e.name,p.shortcode AS "purchaseCode",
         COALESCE(p."displayLabel",p."orderId") AS "purchaseName"
       FROM shares a LEFT JOIN "Expense" e ON e.id=a."principalExpenseId" AND ${notDeleted("e")}
       LEFT JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
-    ) SELECT shortcode,name,"purchaseCode","purchaseName",value,"attributedCents",basis,incomplete,"categoryIncomplete",
+    ) SELECT shortcode,name,"purchaseCode","purchaseName",value,"attributedCents",basis,incomplete,"categoryIncomplete",suggested,
       (SELECT count(*)::int FROM evidence) AS total,
       (SELECT count(DISTINCT value) FILTER (WHERE value <> 'null'::jsonb)::int FROM evidence) AS distinct_values
     FROM evidence ORDER BY shortcode NULLS LAST LIMIT ${CONTRIBUTOR_LIMIT + 1}`,
@@ -569,6 +580,7 @@ async function allocatedExpenseEvidence(
         basis: z.string(),
         incomplete: z.boolean(),
         categoryIncomplete: z.boolean(),
+        suggested: z.boolean().nullable(),
         total: z.number(),
         distinct_values: z.number(),
       }),
@@ -646,7 +658,7 @@ async function allocatedExpenseEvidence(
             trailing: valueText(row.value, "expense", field, labels, undefined),
             lines: [
               {
-                text: `${row.attributedCents === null ? "Unpriced share" : formatCurrency(Number(row.attributedCents) / 100)}; ${row.basis} allocation basis${row.incomplete || row.categoryIncomplete ? "; incomplete evidence" : ""}`,
+                text: `${row.attributedCents === null ? "Unpriced share" : formatCurrency(Number(row.attributedCents) / 100)}; ${row.basis} allocation basis${row.suggested ? `; ${SUGGESTED_CATEGORY_LABEL}` : row.incomplete || row.categoryIncomplete ? "; incomplete evidence" : ""}`,
               },
             ],
           },

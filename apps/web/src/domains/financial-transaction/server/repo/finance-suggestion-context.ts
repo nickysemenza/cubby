@@ -254,20 +254,20 @@ export async function loadFinanceSuggestionContext(
   );
   // Resolve dependent facts as they would appear after Reset. Keep the raw
   // stored fields in evidence so an edit still invalidates a pending review.
-  const draft: ExpenseSpendingCategoryResolutionDraft | undefined =
-    entity === "purchase"
-      ? {
-          purchases: [
-            { id: parseEntityId("purchase", id), spendingCategoryId: null },
-          ],
-        }
-      : entity === "expense"
-        ? {
-            expenses: [
-              { id: parseEntityId("expense", id), spendingCategoryId: null },
-            ],
-          }
-        : undefined;
+  // Saved suggestions are left out: they would come back as facts.
+  const draft: ExpenseSpendingCategoryResolutionDraft = {
+    withoutSuggestions: true,
+    ...(entity === "purchase" && {
+      purchases: [
+        { id: parseEntityId("purchase", id), spendingCategoryId: null },
+      ],
+    }),
+    ...(entity === "expense" && {
+      expenses: [
+        { id: parseEntityId("expense", id), spendingCategoryId: null },
+      ],
+    }),
+  };
   const lines = rowsSchema.parse(
     await database.execute(
       sql`

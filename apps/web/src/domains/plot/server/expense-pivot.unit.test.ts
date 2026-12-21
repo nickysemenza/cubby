@@ -35,6 +35,7 @@ interface SyntheticShare {
   attributedCents: number;
   unpriced?: boolean;
   future?: boolean;
+  suggested?: boolean;
   dims: Record<ExpensePlotDimension, { key: string; label: string }>;
 }
 
@@ -62,6 +63,7 @@ function aggregateSyntheticShares(
       netIds: Set<string>;
       unpricedIds: Set<string>;
       futureIds: Set<string>;
+      suggested?: { grossCents: number; creditsCents: number };
     }
   >();
 
@@ -100,6 +102,11 @@ function aggregateSyntheticShares(
       entry.creditsCents += -share.attributedCents;
       entry.creditsIds.add(share.expenseId);
     }
+    if (share.suggested) {
+      entry.suggested ??= { grossCents: 0, creditsCents: 0 };
+      entry.suggested.grossCents += Math.max(share.attributedCents, 0);
+      entry.suggested.creditsCents += Math.max(-share.attributedCents, 0);
+    }
     if (share.unpriced) {
       entry.unpricedIds.add(share.expenseId);
     }
@@ -130,6 +137,7 @@ function aggregateSyntheticShares(
     netCount: entry.netIds.size,
     unpricedCount: entry.unpricedIds.size,
     futureCount: entry.futureIds.size,
+    suggested: entry.suggested,
   }));
 }
 
@@ -195,6 +203,127 @@ function share(
 describe("expense pivot engine", () => {
   const spine = buildTimeSpine("2025-01-01", "2025-02-28", "month");
   const priorSpine = buildTimeSpine("2024-11-01", "2024-12-31", "month");
+
+  it("carries suggested cents into category totals, their Other and the grand total", () => {
+    const line = (
+      id: string,
+      cents: number,
+      cat: string,
+      suggested = false,
+    ) => ({
+      ...share(
+        id,
+        "2025-01",
+        cents,
+        [cat, cat],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      suggested,
+    });
+    const shares = [
+      line("E1", 9000, "CAT-1", true),
+      line("E2", 1000, "CAT-1"),
+      line("E3", 2000, "CAT-2", true),
+      line("E4", -500, "CAT-2", true),
+      line("E5", 1000, "CAT-3"),
+    ];
+    const run = (
+      dimensions: ExpensePlotDimension[],
+      metric: ExpensePlotMetricId,
+      topN = 1,
+    ) =>
+      new Map(
+        materializeExpensePivotSeries({
+          plan: planExpensePivotTree({
+            dimensions,
+            metric,
+            topN,
+            spine,
+            compareSpine: null,
+            currentRows: aggregateSyntheticShares(shares, dimensions),
+            previousRows: null,
+          }),
+          ctx: makeCtx({ metric, dimensions, topN, spine }),
+          otherCounts: new Map(),
+        }).map((series) => [series.breakdownKey, series.meta?.suggestedCents]),
+      );
+
+    const net = run(["spendingCategory"], "expense.spending_net");
+    expect(net.get("CAT-1")).toBe(9000);
+    expect(net.get(OTHER_BUCKET)).toBe(1500);
+    expect(net.get(ROLLUP_BUCKET)).toBe(10500);
+    const all = run(["spendingCategory"], "expense.spending_net", 10);
+    expect(all.get("CAT-3")).toBeUndefined();
+    const credits = run(["spendingCategory"], "expense.spending_credits", 10);
+    expect(credits.get("CAT-2")).toBe(500);
+    expect(credits.get(ROLLUP_BUCKET)).toBe(500);
+  });
+
+  it("flags a comparison total that includes suggestions the current one lacks", () => {
+    const line = (
+      id: string,
+      month: string,
+      cat: string,
+      suggested = false,
+    ) => ({
+      ...share(id, month, 1000, [cat, cat], ["VND-1", "V1"], ["PRJ-1", "P1"]),
+      suggested,
+    });
+    const flags = (
+      dimensions: ExpensePlotDimension[],
+      prior: SyntheticShare[],
+    ) =>
+      materializeExpensePivotSeries({
+        plan: planExpensePivotTree({
+          dimensions,
+          metric: "expense.spending_net",
+          topN: 1,
+          spine,
+          compareSpine: priorSpine,
+          currentRows: aggregateSyntheticShares(
+            [
+              line("E1", "2025-01", "CAT-1"),
+              line("E2", "2025-01", "CAT-1"),
+              line("E3", "2025-01", "CAT-2"),
+            ],
+            dimensions,
+          ),
+          previousRows: aggregateSyntheticShares(prior, dimensions),
+        }),
+        ctx: makeCtx({
+          metric: "expense.spending_net",
+          dimensions,
+          topN: 1,
+          spine,
+          compareSpine: priorSpine,
+        }),
+        otherCounts: new Map(),
+      }).flatMap(({ breakdownKey, meta }) => {
+        expect(meta?.suggestedCents).toBeUndefined();
+        return meta?.compareSuggested ? [breakdownKey] : [];
+      });
+
+    const kept = [
+      line("P1", "2024-11", "CAT-1", true),
+      line("P2", "2024-11", "CAT-2"),
+    ];
+    expect(flags(["spendingCategory"], kept)).toEqual(["CAT-1", ROLLUP_BUCKET]);
+    // The subtotal, its leaf and the grand total.
+    expect(flags(["spendingCategory", "vendor"], kept)).toEqual([
+      "spendingCategory=CAT-1",
+      "spendingCategory=CAT-1|vendor=VND-1",
+      ROLLUP_BUCKET,
+    ]);
+    // A folded category, and one the current period does not have at all.
+    for (const cat of ["CAT-2", "CAT-9"])
+      expect(
+        flags(["spendingCategory"], [line("P1", "2024-11", cat, true)]),
+      ).toEqual([OTHER_BUCKET, ROLLUP_BUCKET]);
+    expect(
+      flags(["spendingCategory"], [line("P1", "2024-11", "CAT-1")]),
+    ).toEqual([]);
+  });
 
   it("computes 3-dimension + time pivots with exact prefix rollups, non-summed distinct counts, and permutation invariance", () => {
     // E1 ($100) is split across two projects under the same category & vendor.

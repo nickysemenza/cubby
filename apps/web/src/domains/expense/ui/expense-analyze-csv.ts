@@ -29,6 +29,7 @@ const HEADER = [
   "credits",
   "net",
   "count",
+  "suggested_net",
 ] as const;
 
 const csvCell = (value: string | number) => {
@@ -64,6 +65,7 @@ function csvRow(
     value.credits,
     value.net,
     value.count,
+    value.suggestedNet ?? "",
   ].map(csvCell);
 }
 

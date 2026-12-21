@@ -359,6 +359,7 @@ export function expenseAllocationRelationWithAttribution(
           c.basis,
           c.incomplete,
           c."categoryIncomplete",
+          c.suggested,
           c.trade,
           c."costType",
           c."beneficiaryKey",
@@ -394,6 +395,7 @@ export function expenseAllocationRelationWithAttribution(
           s.basis,
           s.incomplete,
           s."categoryIncomplete",
+          s.suggested,
           s.trade,
           s."costType",
           NULL::text AS "beneficiaryKey",
@@ -545,6 +547,7 @@ export function expenseAllocationRelationWithAttribution(
           c.basis,
           c.incomplete,
           c."categoryIncomplete",
+          c.suggested,
           c.trade,
           c."costType",
           c."beneficiaryKey",
@@ -582,6 +585,7 @@ export function expenseAllocationRelationWithAttribution(
           s.basis,
           s.incomplete,
           s."categoryIncomplete",
+          s.suggested,
           s.trade,
           s."costType",
           s."beneficiaryKey",
@@ -705,6 +709,7 @@ export function expenseAllocationRelationWithAttribution(
           r.basis,
           r.incomplete,
           r."categoryIncomplete",
+          r.suggested,
           r.trade,
           r."costType",
           r."beneficiaryKey",
@@ -744,6 +749,7 @@ export function expenseAllocationRelationWithAttribution(
           c.basis,
           c.incomplete,
           c."categoryIncomplete",
+          c.suggested,
           c.trade,
           c."costType",
           ${isBen ? sql`c._member_key` : sql`c."beneficiaryKey"`} AS "beneficiaryKey",
@@ -782,6 +788,7 @@ export function expenseAllocationRelationWithAttribution(
           basis,
           bool_or(incomplete) AS incomplete,
           bool_or("categoryIncomplete") AS "categoryIncomplete",
+          bool_or(suggested) AS suggested,
           trade,
           "costType",
           "beneficiaryKey",
@@ -1220,6 +1227,7 @@ function pivotSourceSubquery(
       attributedCents: sql<number>`allocation."attributedCents"::bigint`.as(
         "attributedCents",
       ),
+      suggested: sql<boolean | null>`allocation.suggested`.as("suggested"),
       k0: (d0 ? d0.keyExpr : sql<string | null>`null::text`).as("k0"),
       l0: (d0 ? d0.labelExpr : sql<string | null>`null::text`).as("l0"),
       k1: (d1 ? d1.keyExpr : sql<string | null>`null::text`).as("k1"),
@@ -1249,6 +1257,17 @@ function pivotAggFieldsFromSubquery() {
     netCents: sql<number>`coalesce(sum(pivot_src."attributedCents"), 0)::bigint`
       .mapWith(Number)
       .as("netCents"),
+    // Null when no share of the group is a suggestion.
+    suggestedGrossCents: sql<
+      number | null
+    >`(sum(greatest(coalesce(pivot_src."attributedCents", 0), 0)) filter (where pivot_src.suggested))::bigint`.as(
+      "suggestedGrossCents",
+    ),
+    suggestedCreditsCents: sql<
+      number | null
+    >`(sum(greatest(-coalesce(pivot_src."attributedCents", 0), 0)) filter (where pivot_src.suggested))::bigint`.as(
+      "suggestedCreditsCents",
+    ),
     grossCount:
       sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true))::int`
         .mapWith(Number)
@@ -1387,6 +1406,8 @@ type RawPivotRow = {
   grossCents: number;
   creditsCents: number;
   netCents: number;
+  suggestedGrossCents: number | null;
+  suggestedCreditsCents: number | null;
   grossCount: number;
   creditsCount: number;
   netCount: number;
@@ -1418,6 +1439,12 @@ function toPivotAggRows(rows: readonly RawPivotRow[]): ExpensePivotAggRow[] {
       grossCents: Number(row.grossCents),
       creditsCents: Number(row.creditsCents),
       netCents: Number(row.netCents),
+      ...(row.suggestedGrossCents != null && {
+        suggested: {
+          grossCents: Number(row.suggestedGrossCents),
+          creditsCents: Number(row.suggestedCreditsCents),
+        },
+      }),
       grossCount: Number(row.grossCount),
       creditsCount: Number(row.creditsCount),
       netCount: Number(row.netCount),
@@ -2026,6 +2053,7 @@ export async function runExpensePlotSource(
         : current;
       return { rows: combined.limit(MAX_EXPENSE_PIVOT_SQL_ROWS + 1) };
     },
+    { suggested: dimensions.includes("spendingCategory") },
   );
   if (batch.rows.length > MAX_EXPENSE_PIVOT_SQL_ROWS) {
     constraintViolation(

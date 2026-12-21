@@ -192,7 +192,11 @@ export type EntityField = Readonly<
       none: Readonly<Record<string, EntityFieldResolutionValue>> | null;
       redundancy: "eligible" | "intentional";
       confirm: Readonly<Record<string, EntityFieldResolutionValue>> | null;
-      labels: Readonly<{ none?: string; unresolved?: string }> | null;
+      labels: Readonly<{
+        none?: string;
+        unresolved?: string;
+        default?: string;
+      }> | null;
       inherit?: EntityFieldInherit;
       chain?: EntityFieldChain;
     }> | null;

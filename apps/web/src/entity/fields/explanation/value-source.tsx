@@ -5,6 +5,7 @@ import {
 import {
   FIELD_STALE_LABEL,
   FIELD_WAITING_LABEL,
+  fieldDefaultLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 
 import { LinkedRecordProvider } from "~/entity/preview/linked-record-context";
@@ -18,9 +19,12 @@ import { ExplanationEntityLink } from "./explanation-primitives";
  */
 export function ValueSource({
   envelope,
+  labels,
   plain = false,
 }: {
   envelope: ReadableFieldEnvelope | null;
+  /** The field's resolution labels, which may name a source that is no record. */
+  labels?: Parameters<typeof fieldDefaultLabel>[0];
   plain?: boolean;
 }) {
   if (!envelope) return null;
@@ -55,7 +59,9 @@ export function ValueSource({
     );
   return (
     <>
-      {SOURCE_WORDS[provenance.kind]}
+      {provenance.kind === "default"
+        ? fieldDefaultLabel(labels)
+        : SOURCE_WORDS[provenance.kind]}
       {stale}
     </>
   );
@@ -66,7 +72,6 @@ const SOURCE_LINK = { relationship: "Decides this value" };
 const SOURCE_WORDS = {
   own: "This record",
   inherited: "Another record",
-  default: "Default",
   allocated: "Split across records",
   computed: "Worked out by Cubby",
 } as const;

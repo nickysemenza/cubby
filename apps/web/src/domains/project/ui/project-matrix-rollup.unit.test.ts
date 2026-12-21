@@ -58,6 +58,27 @@ describe("rollupProjectMatrixCells", () => {
     expect(result.maxAbsCellCents).toBe(20000);
   });
 
+  it("keeps the suggested part through the rollup, and absent where there is none", () => {
+    const current = { net: 100, count: 1, unpricedCount: 0 };
+    const result = rollupProjectMatrixCells({
+      projects: [
+        { id: "PRJ-root", parentProjectId: null },
+        { id: "PRJ-child", parentProjectId: "PRJ-root" },
+      ],
+      cells: [
+        {
+          rowKey: "PRJ-child",
+          columnKey: "SPC-A",
+          current: { ...current, suggestedNet: 66 },
+        },
+        { rowKey: "PRJ-root", columnKey: "SPC-A", current },
+        { rowKey: "PRJ-root", columnKey: "SPC-B", current },
+      ],
+    });
+    expect(result.columnTotals.get("SPC-A")?.suggestedCents).toBe(6600);
+    expect(result.columnTotals.get("SPC-B")?.suggestedCents).toBeUndefined();
+  });
+
   it("ignores unknown project rows and tolerates parent cycles", () => {
     const result = rollupProjectMatrixCells({
       projects: [

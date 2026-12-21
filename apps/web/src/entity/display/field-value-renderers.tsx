@@ -806,6 +806,8 @@ function renderFieldValue<TRecord extends object>(
     return surface === "detail" ? "Not recorded" : <NoneValue />;
   }
   const browse = referenceBrowse(queryClient, record, field);
+  const suggestionLabel = resolutionPolicyFor(queryClient, entity, field.key)
+    ?.labels?.default;
   const unclassified = reference.incomplete && (
     <Badge
       variant="outline"
@@ -842,7 +844,16 @@ function renderFieldValue<TRecord extends object>(
                 ? [
                     {
                       label: "Source",
-                      value: <ValueSource envelope={envelope} plain />,
+                      value: (
+                        <ValueSource
+                          envelope={envelope}
+                          labels={
+                            resolutionPolicyFor(queryClient, entity, field.key)
+                              ?.labels
+                          }
+                          plain
+                        />
+                      ),
                     },
                   ]
                 : []),
@@ -853,7 +864,21 @@ function renderFieldValue<TRecord extends object>(
           },
         }}
         renderItem={(item) => {
-          const link = referenceLink(reference.entity, item, singleLine);
+          const target = referenceLink(reference.entity, item, singleLine);
+          const link = item.suggested ? (
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+              {target}
+              <Badge
+                variant="outline"
+                size="xs"
+                className="shrink-0 font-normal text-muted-foreground"
+              >
+                {suggestionLabel}
+              </Badge>
+            </span>
+          ) : (
+            target
+          );
           return surface === "detail" ? (
             <span className="flex max-w-full min-w-0 items-center gap-2">
               {link}

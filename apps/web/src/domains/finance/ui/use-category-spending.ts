@@ -28,6 +28,7 @@ export function useCategorySpending<
   const analysis = useQuery(expense.analyze.queryOptions(analysisInput));
   const totals = useMemo(() => {
     const cents = new Map<string, number>();
+    const suggestedCents = new Map<string, number>();
     const incomplete = new Set<string>();
     if (
       analysis.data?.status !== "ready" ||
@@ -42,16 +43,22 @@ export function useCategorySpending<
       // Remainders remain in the report and Ledger, outside the category tree.
       if (cell.rowKey.startsWith("__") || !parents.has(cell.rowKey)) continue;
       const amount = Math.round(cell.current.net * 100);
+      const { suggestedNet } = cell.current;
       const visited = new Set<string>();
       let id: string | null | undefined = cell.rowKey;
       while (id && !visited.has(id)) {
         visited.add(id);
         cents.set(id, (cents.get(id) ?? 0) + amount);
+        if (suggestedNet !== undefined)
+          suggestedCents.set(
+            id,
+            (suggestedCents.get(id) ?? 0) + Math.round(suggestedNet * 100),
+          );
         if (cell.current.unpricedCount > 0) incomplete.add(id);
         id = parents.get(id);
       }
     }
-    return { cents, incomplete };
+    return { cents, suggestedCents, incomplete };
   }, [analysis.data, taxonomy.records, taxonomy.isLoading, taxonomy.error]);
   return {
     totals,

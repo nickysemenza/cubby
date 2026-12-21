@@ -29,7 +29,7 @@ import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   acceptedOrdersBoundToSql,
   acceptedOrderLinesOfRowSql,
@@ -381,7 +381,7 @@ const expenseProductExpectationSql = (
     OR ${column(alias, "lineBasis")} <> ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)} THEN ${excluded}
   WHEN ${column(alias, "productId")} IS NOT NULL THEN ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
   WHEN ${column(alias, "costType")} = ${sqlEnumConstant(costTypeSchema, costTypeSchema.enum.services)} THEN ${excluded}
-  ELSE COALESCE(${categoryPolicy(effectiveExpenseSpendingCategorySql(alias), "productExpectation")}, ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.unknown)}) END)`;
+  ELSE COALESCE(${categoryPolicy(decidedExpenseSpendingCategorySql(alias), "productExpectation")}, ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.unknown)}) END)`;
 
 // Only a category can make an item optional. Structural exclusions such as
 // an allocation or service have no catalog policy, even in a full refresh.

@@ -14,6 +14,7 @@ import {
   type PlotShipmentRow,
   type PlotShipmentRowsInput,
 } from "@cubby/schemas/plot";
+import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification";
 import { humanize } from "@cubby/schemas/values/text-case";
 import {
   keepPreviousData,
@@ -1840,6 +1841,15 @@ function ExpenseRowsEvidence({
                                 —
                               </span>
                             )}
+                            {row.suggested ? (
+                              <Badge
+                                variant="outline"
+                                size="xs"
+                                className="ml-1"
+                              >
+                                {SUGGESTED_CATEGORY_LABEL}
+                              </Badge>
+                            ) : null}
                           </TableCell>
                           <TableCell className="max-w-[150px] truncate text-xs">
                             {row.vendorShortcode ? (

@@ -36,6 +36,9 @@ package extension SpendingCategorySummaryView {
                     NavigationLink(value: Route.entityDetail(.spendingCategory, id: category.id)) {
                         Text(category.name)
                     }
+                    if category.suggested == true {
+                        Text(SpendingCategorySummary.suggestedLabel)
+                    }
                 }
             }
             if !summary.categories.isEmpty {

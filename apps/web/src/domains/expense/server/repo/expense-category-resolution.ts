@@ -40,6 +40,12 @@ import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
+import {
+  categoryAnswerSql,
+  mergedCategorySql,
+  savedCategorySuggestionsSql,
+} from "./expense-category-suggestion-sql";
+
 const blockedMode = sqlEnumConstant(
   spendingCategoryMappingMode,
   spendingCategoryMappingMode.enum.blocked,
@@ -97,6 +103,9 @@ const column = (alias: string, key: string) =>
   sql`${sql.identifier(alias.replace(/^"|"$/gu, ""))}.${sql.identifier(key)}`;
 
 export type ExpenseSpendingCategoryResolutionDraft = {
+  /** Resolve without saved AI suggestions: evidence shown to the model must
+   * never read its own guess back as a category. */
+  withoutSuggestions?: true;
   /** A new Purchase has no stored category or identity yet; its Vendor still supplies context. */
   prospectivePurchase?: { vendorId: VendorId | null | SQL; name: string | SQL };
   products?: readonly { id: ProductId; categoryId: ProductCategoryId | null }[];
@@ -180,7 +189,7 @@ export const spendingCategoryCatalogSql = (
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL =>
   draft?.categories?.length
-    ? sql`(SELECT id,shortcode,name,"deletedAt" FROM "SpendingCategory" UNION ALL SELECT id,shortcode,name,NULL::timestamptz FROM jsonb_to_recordset(${JSON.stringify(draft.categories)}::jsonb) AS draft_category(id uuid,shortcode text,name text))`
+    ? sql`(SELECT id,shortcode,name,"deletedAt","groupOnly" FROM "SpendingCategory" UNION ALL SELECT id,shortcode,name,NULL::timestamptz,false FROM jsonb_to_recordset(${JSON.stringify(draft.categories)}::jsonb) AS draft_category(id uuid,shortcode text,name text))`
     : sql`"SpendingCategory"`;
 
 function projectedValue<T extends { id: string }>(
@@ -354,6 +363,38 @@ export const purchaseDefaultSpendingCategorySql = (
   )`;
 };
 
+/** A prospective line has no saved Expense, so nothing was ever suggested. */
+const readsSuggestions = (
+  draft: ExpenseSpendingCategoryResolutionDraft | undefined,
+): boolean => !draft?.withoutSuggestions && !draft?.prospectivePurchase;
+
+/** The saved suggestion of each undecided principal line in `candidates`. It
+ * is read, never stored, so a newer answer or any real decision replaces it. */
+const suggestionSql = (
+  draft: ExpenseSpendingCategoryResolutionDraft | undefined,
+): SQL => sql`suggested AS (
+      ${savedCategorySuggestionsSql(
+        sql`SELECT f."expenseId" FROM candidates f
+        WHERE f.principal AND ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: ["suggestion"] })} IS NULL`,
+        {
+          catalog: spendingCategoryCatalogSql(draft),
+          redirect: (value) => redirectedCategory(value, draft),
+        },
+      )}
+    ), offered AS (
+      SELECT f.*, suggested.id AS suggestion_id
+      FROM candidates f LEFT JOIN suggested ON suggested."expenseId" = f."expenseId"
+    )`;
+
+/** Expenses with any saved suggestion naming one of these categories. A
+ * superset: an older answer or a decided line may match too. */
+export const expensesSuggestedIntoSql = (
+  categoryIds: readonly SpendingCategoryId[],
+): SQL => sql`SELECT e.id FROM "Answer" a
+  JOIN "Expense" e ON a."recordKey" = 'expense:' || e.id::text
+  WHERE ${categoryAnswerSql}
+    AND ${mergedCategorySql(sql`(a.output->'proposal'->>'value')`)} = ANY(${uuidArrayParam(categoryIds)})`;
+
 /** Stored Purchase defaults are inputs; derived Purchase summaries never are. */
 function expenseSpendingCategoryChoiceSql(
   alias: string,
@@ -374,6 +415,7 @@ function expenseSpendingCategoryChoiceSql(
     draft,
   );
   const unclassified = sql`${column(alias, "lineKind")} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)}`;
+  const suggestions = readsSuggestions(draft);
   const productCategory = projectedValue("g", "categoryId", draft?.products);
   const food = source
     ? sql`COALESCE(category_feature.feature = ${foodFeature}, FALSE)`
@@ -398,7 +440,7 @@ function expenseSpendingCategoryChoiceSql(
     ),`
         : sql``
     } facts AS (
-      SELECT ${source ? sql`${column(alias, "id")} AS "expenseId",` : sql``}
+      SELECT ${source || suggestions ? sql`${column(alias, "id")} AS "expenseId",` : sql``}
         ${principal} AS principal, ${unclassified} AS unclassified, ${productId} AS product_id,
         g.id AS live_product_id, ${productCategory} AS product_category_id,
         override_category.id AS override_id,override_category.shortcode AS override_code,
@@ -438,25 +480,24 @@ function expenseSpendingCategoryChoiceSql(
         CASE WHEN mapping_mode=${mappedMode} AND mapping_eligible THEN mapped_id END AS product_mapping_id,
         CASE WHEN merchant_eligible THEN vendor_category_id END AS merchant_id
       FROM eligibility f
-    ), chosen AS (
+    ), ${suggestions ? sql`${suggestionSql(draft)}, ` : sql``}chosen AS (
       SELECT f.*,
-        CASE WHEN f.unclassified THEN NULL::uuid ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs())} END AS category_id,
-        CASE WHEN f.unclassified THEN NULL::uuid ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: ["override"] })} END AS fallback_id
-      FROM candidates f
+        CASE WHEN f.unclassified THEN NULL::uuid ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: suggestions ? [] : ["suggestion"] })} END AS category_id,
+        CASE WHEN f.unclassified THEN NULL::uuid ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: ["override", "suggestion"] })} END AS fallback_id
+      FROM ${suggestions ? sql`offered` : sql`candidates`} f
     )`;
 }
 
 /**
  * Each declared rung's guarded candidate over the choice relation `f`
- * (`candidates` or `chosen`), with the record its explanation names. The
+ * (`offered` or `chosen`), with the record its explanation names. The
  * eligibility guards live in the `eligibility` relation above; the chain
  * declaration (`expense.spendingCategoryId.resolution.chain`) owns the order,
  * labels, and named records.
  */
-const categoryChainInputs = (): ChainInputs<
-  "expense",
-  "spendingCategoryId"
-> => {
+const categoryChainInputs = (
+  draft?: ExpenseSpendingCategoryResolutionDraft,
+): ChainInputs<"expense", "spendingCategoryId"> => {
   const vendor = { code: sql`f.vendor_code`, name: sql`f.vendor_name` };
   const mapping = { code: sql`f.mapping_code`, name: sql`f.mapping_name` };
   return {
@@ -476,13 +517,22 @@ const categoryChainInputs = (): ChainInputs<
       value: sql`COALESCE(f.mapping_mode=${blockedMode},FALSE)`,
       ref: mapping,
     },
+    suggestion: {
+      value: readsSuggestions(draft) ? sql`f.suggestion_id` : sql`NULL::uuid`,
+    },
   };
 };
 
 /** Both the canonical resolution and its override-free evidence name the
  * source selected by the choice relation, including a block with no value. */
-const expenseCategorySourceSql = (): SQL =>
-  chainSourceEntitySql("expense", "spendingCategoryId", categoryChainInputs());
+const expenseCategorySourceSql = (
+  draft?: ExpenseSpendingCategoryResolutionDraft,
+): SQL =>
+  chainSourceEntitySql(
+    "expense",
+    "spendingCategoryId",
+    categoryChainInputs(draft),
+  );
 
 export function expenseSpendingCategoryResolutionSql(
   alias: string,
@@ -495,9 +545,9 @@ export function expenseSpendingCategoryResolutionSql(
       'categoryId',c.id,'fallbackCategoryId',fallback.id,
       'mode',CASE WHEN f.override_id IS NOT NULL THEN ${explicitResolution} WHEN c.id IS NOT NULL THEN ${inheritResolution} ELSE ${noResolution} END,
       'storedValue',f.override_code,'value',c.shortcode,'fallbackValue',fallback.shortcode,
-      'source',${chainSourceLabelSql("expense", "spendingCategoryId", categoryChainInputs(), noResolution)},
+      'source',${chainSourceLabelSql("expense", "spendingCategoryId", categoryChainInputs(draft), noResolution)},
       'emptyReason',CASE WHEN c.id IS NULL AND f.mapping_mode=${blockedMode} THEN ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.blocked)} ELSE ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.unset)} END,
-      'sourceEntity',${expenseCategorySourceSql()},
+      'sourceEntity',${expenseCategorySourceSql(draft)},
       'matchesFallback',c.id IS NOT DISTINCT FROM fallback.id,'canReset',f.override_id IS NOT NULL)
     FROM chosen f LEFT JOIN ${categoryCatalog} c ON c.id=f.category_id
       LEFT JOIN ${categoryCatalog} fallback ON fallback.id=f.fallback_id
@@ -529,6 +579,8 @@ const categoryEvidenceSchema = z.object({
     }),
   ),
   fallbackSource: fieldResolutionSchema.shape.sourceEntity,
+  /** The saved AI suggestion, when nothing real decides the category. */
+  suggestion: z.string().nullable(),
 });
 
 /** Explanation-only projection: all alternatives use the choice relation's
@@ -543,6 +595,7 @@ export async function loadExpenseSpendingCategoryEvidence(
     SELECT (${expenseSpendingCategoryChoiceSql("e", undefined, true)}
       SELECT jsonb_build_object(
         'fallbackSource',${expenseCategorySourceSql()},
+        'suggestion',(SELECT s.shortcode FROM "SpendingCategory" s WHERE s.id=f.suggestion_id),
         'repeat',(SELECT jsonb_build_object(
           'source',CASE WHEN example.id IS NOT NULL THEN jsonb_build_object(
             'entityKind',${sqlEnumConstant(fieldResolutionSourceSchema.shape.entityKind, fieldResolutionSourceSchema.shape.entityKind.enum.expense)},
@@ -579,24 +632,34 @@ export async function loadExpenseSpendingCategoryEvidence(
   return result[0] ? categoryEvidenceSchema.parse(result[0].evidence) : null;
 }
 
+/** The category reports and records show, including a saved AI suggestion. */
 export const effectiveExpenseSpendingCategorySql = (
   alias: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL =>
   sql`(${expenseSpendingCategoryChoiceSql(alias, draft)} SELECT category_id FROM chosen)`;
 
+/** The category a person, mapping or default decided. Policies that refuse a
+ * write, exempt a line or create a record read this one: an AI suggestion
+ * must not decide any of those. */
+export const decidedExpenseSpendingCategorySql = (alias: string): SQL =>
+  effectiveExpenseSpendingCategorySql(alias, { withoutSuggestions: true });
+
 /** One category per input Expense, using the same choice policy as scalar and
- * explanation reads. The relation supplies Expense identity and policy inputs. */
+ * explanation reads, and whether it is only an AI suggestion. The relation supplies Expense identity and policy inputs. */
 export const effectiveExpenseSpendingCategoriesSql = (
   source: SQL,
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL => sql`${expenseSpendingCategoryChoiceSql("e", draft, false, source)}
-  SELECT "expenseId", category_id AS "spendingCategoryId" FROM chosen`;
+  SELECT "expenseId", category_id AS "spendingCategoryId",
+    category_id IS NOT NULL AND override_id IS NULL AND fallback_id IS NULL AS suggested
+  FROM chosen`;
+
 /** Count resettable overrides using the same batched choices as expense reports. */
 export const redundantExpenseCategoriesSql = (): SQL => sql`(
   ${expenseSpendingCategoryChoiceSql(
     "e",
-    undefined,
+    { withoutSuggestions: true },
     false,
     sql`(SELECT * FROM "Expense" line WHERE ${notDeleted("line")} AND line."spendingCategoryId" IS NOT NULL)`,
   )}
@@ -604,7 +667,7 @@ export const redundantExpenseCategoriesSql = (): SQL => sql`(
 )`;
 
 export const fallbackExpenseSpendingCategorySql = (alias: string): SQL =>
-  sql`(${expenseSpendingCategoryChoiceSql(alias, undefined, true)} SELECT category_id FROM chosen)`;
+  sql`(${expenseSpendingCategoryChoiceSql(alias, { withoutSuggestions: true }, true)} SELECT category_id FROM chosen)`;
 export const parseExpenseCategoryResolution = (
   value: unknown,
 ): FieldResolution => fieldResolutionSchema.parse(value);
@@ -651,7 +714,7 @@ export async function resolveAggregateExpenseCategories(
           name: sql`candidate.name`,
         },
       })}
-      ELSE ${expenseSpendingCategoryResolutionSql("candidate")} END AS resolution
+      ELSE ${expenseSpendingCategoryResolutionSql("candidate", { withoutSuggestions: true })} END AS resolution
     FROM candidate ORDER BY candidate.ordinal`,
     "objects",
   );

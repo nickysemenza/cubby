@@ -585,6 +585,9 @@ export type ExpenseAnalyzeInput = z.infer<typeof expenseAnalyzeInput>;
 const expenseAnalyzeAggregate = z.object({
   ...expenseAggregateFields,
   unpricedCount: z.number().int().nonnegative().default(0),
+  /** The part of `net` whose spending category is only a saved AI suggestion.
+   * Present only when some is, and only on a spending-category axis. */
+  suggestedNet: money.optional(),
 });
 export type ExpenseAnalyzeAggregate = z.infer<typeof expenseAnalyzeAggregate>;
 
@@ -663,6 +666,8 @@ const expenseFlowSankeyNode = z.object({
   emoji: z.string().nullable(),
   /** Null for a grouped bucket (Other projects / Other categories, a funder). */
   filter: expenseFlowLedgerFilter.nullable(),
+  /** The part of a category node's drawn flow that is only a saved AI suggestion. */
+  suggestedNet: money.optional(),
 });
 export type ExpenseFlowSankeyNode = z.infer<typeof expenseFlowSankeyNode>;
 

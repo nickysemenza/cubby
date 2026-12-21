@@ -3,7 +3,7 @@ import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
-import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { type CategoryDecision } from "~/server/db/computed/product-category-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -85,7 +85,7 @@ const undecidedArrivalQuietSql = (
       AND ${notDeleted("arrival_line")}
       AND ${notDeleted("arrival_purchase")}
       AND COALESCE(
-        ${effectiveFieldSql("spendingCategory", "stockTracked", { id: effectiveExpenseSpendingCategorySql("arrival_line") })},
+        ${effectiveFieldSql("spendingCategory", "stockTracked", { id: decidedExpenseSpendingCategorySql("arrival_line") })},
         CASE WHEN arrival_vendor."spendingProfile" = ${foodRetail} THEN false END
       ) IS DISTINCT FROM false
   )

@@ -361,6 +361,7 @@ function explainAllocatedCategorySources(
           amount: share.amount,
           basis: share.basis,
           incomplete: share.incomplete,
+          ...(share.suggested && { suggested: true }),
         },
       }));
   }

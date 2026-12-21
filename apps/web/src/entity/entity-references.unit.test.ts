@@ -123,6 +123,51 @@ describe("effective reference display", () => {
     expect(readReferenceField(row, reference)?.items[0]?.id).toBe("SPC-4K7M");
   });
 
+  it("marks the suggested category beside a share nobody can categorize", () => {
+    const share = (id: string | null, suggested?: true) => ({
+      spendingCategoryId: id,
+      spendingCategoryName: id && "Supplies",
+      amount: 1,
+      incomplete: true,
+      ...(suggested ? { suggested } : {}),
+    });
+    const read = (...shares: ReturnType<typeof share>[]) =>
+      readDisplayReferenceField(
+        {
+          spendingCategoryId: null,
+          fields: {
+            spendingCategoryId: {
+              current: {
+                assignment: null,
+                controls: { kind: "readonly", reason: "allocated" },
+              },
+              result: {
+                kind: "live",
+                decision: {
+                  outcome: { kind: "empty", reason: "mixed" },
+                  provenance: { kind: "allocated" },
+                },
+              },
+            },
+          },
+          spendingCategoryAllocations: shares,
+        },
+        field("expense", "spendingCategoryId"),
+      );
+    expect(read(share("SPC-7M4K", true), share(null))).toMatchObject({
+      items: [{ id: "SPC-7M4K", suggested: true }],
+      incomplete: true,
+    });
+    expect(read(share("SPC-7M4K", true), share("SPC-4K7M"))).toMatchObject({
+      items: [
+        { id: "SPC-7M4K", suggested: true },
+        expect.not.objectContaining({ suggested: true }),
+      ],
+      incomplete: true,
+    });
+    expect(read(share("SPC-7M4K", true))).toMatchObject({ incomplete: false });
+  });
+
   it("never puts a stored target's name on a different effective target", () => {
     const row = {
       projectId: "PRJ-4K7M",
