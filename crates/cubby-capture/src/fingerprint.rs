@@ -32,20 +32,8 @@ pub fn receipt_fingerprint(input: &FingerprintInput) -> Option<String> {
         .map(|item| {
             Value::Array(vec![
                 Value::String(js::collapse(&item.text.to_lowercase())),
-                Value::Array(
-                    item.links
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ),
-                Value::Array(
-                    item.images
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ),
+                Value::Array(item.links.iter().cloned().map(Value::String).collect()),
+                Value::Array(item.images.iter().cloned().map(Value::String).collect()),
             ])
         })
         .collect();
