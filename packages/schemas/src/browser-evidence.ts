@@ -140,7 +140,7 @@ const browserEvidenceApproval = z.discriminatedUnion("kind", [
     kind: z.literal("carrier_tracking"),
     shipment: shipmentShortcode,
     origin: httpsOrigin.optional(),
-    // Optional so historical Run rows and one-release compat clients stay valid.
+    // Optional only so historical Run rows remain parseable.
     carrier: carrierCode.optional(),
   }),
 ]);
@@ -158,7 +158,6 @@ const browserEvidenceTarget = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("carrier_tracking"),
     destinationUrl: trackingDestinationUrl.optional(),
-    carrier: carrierCode.optional(),
     sourceUrl: z.string().max(512).optional(),
     trackingNumber,
   }),
@@ -300,8 +299,6 @@ export const evidenceClaimRequest = z.strictObject({
     .optional(),
   /** Granted tracking site origins (exact HTTPS origins). */
   trackingOrigins: z.array(httpsOrigin).max(20).optional(),
-  /** Deprecated carrier slug list kept one release for installed clients. */
-  carriers: z.array(carrierCode).max(20).optional(),
   resumeParcel: runShortcode.optional(),
 });
 export const browserEvidenceRequest = z.discriminatedUnion("action", [

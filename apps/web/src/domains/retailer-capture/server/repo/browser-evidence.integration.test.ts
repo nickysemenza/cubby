@@ -665,7 +665,7 @@ describe("browser evidence acquisition", () => {
   });
 
   it("discovers carrier parcels from Vendor trackingUrlTemplate via trackingOrigins and blocks template origin drift", async () => {
-    const { db, vendor, account, send, party, now, primary } = await setup();
+    const { db, vendor, account, send, party, now } = await setup();
     const buy = await insert(db, "purchase", {
       displayLabel: "Fixture order",
       date: shiftPlainDate(householdLocalDate(), -120),
@@ -738,7 +738,7 @@ describe("browser evidence acquisition", () => {
       `https://www.ups.com/track?tracknum=${number}`,
     );
     expect(got.claim.target.sourceUrl).toBe(url);
-    expect(got.claim.target.carrier).toBeUndefined();
+    expect(got.claim.target).not.toHaveProperty("carrier");
     expect(browserEvidenceDestination(got.claim.target)?.href).toBe(url);
 
     // Changing the Vendor's template to a different origin fails check with scope_changed.
@@ -763,62 +763,6 @@ describe("browser evidence acquisition", () => {
       }),
     ).toMatchObject({ accepted: false });
 
-    // Restore template and verify legacy `.135` `carriers` poll omits `destinationUrl`.
-    await repositoryQueries(db)
-      .update(vendorTable)
-      .set({
-        agentHints: {
-          ordersListUrl: null,
-          pagination: null,
-          orderLinkPattern: null,
-          trackingUrlTemplate: UPS_TEMPLATE,
-          notes: [],
-        },
-      })
-      .where(eq(vendorTable.id, carrier.id));
-    const afterLease = new Date(
-      now.getTime() + BROWSER_EVIDENCE_LEASE_MS + 1000,
-    );
-    const compat = await handleBrowserEvidence(
-      db,
-      primary,
-      { action: "claim", version, carriers: ["ups"] },
-      afterLease,
-      true,
-    );
-    if (
-      compat.action !== "claim" ||
-      !compat.claim ||
-      compat.claim.target.kind !== "carrier_tracking"
-    )
-      throw new Error("Expected compat carrier claim");
-    expect(compat.claim.target.carrier).toBe("ups");
-    expect(compat.claim.target.destinationUrl).toBeUndefined();
-    expect(
-      await handleBrowserEvidence(
-        db,
-        primary,
-        {
-          action: "report",
-          version,
-          run: compat.claim.run,
-          lease: compat.claim.lease,
-          result: {
-            kind: "parcel_page",
-            finalUrl: UPS_ORIGIN,
-            trackingNumber: number,
-            excerpt: `Parcel ${number}\nCarrier status: delivered`,
-          },
-        },
-        new Date(afterLease.getTime() + 1000),
-        true,
-        async () => ({
-          numberQuote: number,
-          statusQuote: "delivered",
-          status: "delivered",
-        }),
-      ),
-    ).toMatchObject({ accepted: true, verifiedStatus: "delivered" });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
   });

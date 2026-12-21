@@ -135,7 +135,7 @@ test("any non-denied store's order page is sent once with its order number, loca
       orderLocatorUrl: ORDER_URL,
       receiptFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
     });
-    expect(clip!.lineEvidence).toBeUndefined();
+    expect(clip!).not.toHaveProperty("lineEvidence");
     expect(clip!.evidenceDoc).toBeDefined();
     expect(clip!.evidenceDoc!.links.map((link) => link.href)).toEqual([
       `${ACCOUNT}/products/synthetic-mug?variant=40001`,
@@ -541,7 +541,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     const kettleHref = `${ACCOUNT}/products/kettle-10042?variant=black`;
     const mugHref = `${ACCOUNT}/products/mug?variant=blue`;
     expect(clip!.orderId).toBe("SYN-701234");
-    expect(clip!.lineEvidence).toBeUndefined();
+    expect(clip!).not.toHaveProperty("lineEvidence");
     expect(clip!.evidenceDoc).toBeDefined();
     const kettleLink = clip!.evidenceDoc!.links.find(
       (link) => link.href === kettleHref,

@@ -309,8 +309,7 @@ cover origin-bound history discovery, tracking-origin grants, and profile,
 address, and Run transitions independently.
 
 J3 · [Capture access tests](../../apps/chrome/tests/browser-evidence.spec.ts)
-verify origin-based tracking grants, one-time migration from legacy carrier
-slugs, and local native probes that distinguish a paused account from a denied
+verify origin-based tracking grants and local native probes that distinguish a paused account from a denied
 site or missing Chrome permission without returning the account ID, history
 path, or digest. Web pages cannot call the probe.
 
