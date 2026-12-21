@@ -104,7 +104,9 @@ export function FieldOriginLine({
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-muted-foreground">
           <span className="font-medium">Prediction</span>
           <span className="text-foreground">{guess}</span>
-          <span>{percent(origin.guess.confidence)} confidence</span>
+          {!origin.guess.unscored && (
+            <span>{percent(origin.guess.confidence)} confidence</span>
+          )}
           {origin.guess.model ? <span>{origin.guess.model}</span> : null}
           {origin.guess.predictedAt ? (
             <time dateTime={origin.guess.predictedAt}>
@@ -128,7 +130,9 @@ export function FieldOriginLine({
           <span className="text-foreground">{guess}</span>
           {entity === "product"
             ? ". Review it in the field editor."
-            : `, ${percent(origin.guess.confidence)} sure.`}
+            : origin.guess.unscored
+              ? "."
+              : `, ${percent(origin.guess.confidence)} sure.`}
           {origin.apply === "auto"
             ? ` It saves on its own at ${percent(HIGH_CONFIDENCE_PROBABILITY)}.`
             : null}

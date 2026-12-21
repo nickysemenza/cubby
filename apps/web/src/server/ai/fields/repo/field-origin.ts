@@ -47,7 +47,12 @@ const usedAnswer = z.object({
   run: z.string().nullable(),
   at: z.coerce.date(),
   output: z.object({
-    proposal: proposal.extend({ runnerUp: proposal.nullable() }).nullable(),
+    proposal: proposal
+      .extend({
+        confidence: proposal.shape.confidence.nullable(),
+        runnerUp: proposal.nullable(),
+      })
+      .nullable(),
   }),
 });
 
@@ -267,7 +272,10 @@ async function visibleGuess(
     ...(answer.run ? { run: parseShortcodeFor("run", answer.run) } : {}),
     ...(answer.model ? { model: answer.model } : {}),
     value: resolvedValue,
-    confidence: guess.confidence,
+    // Installed clients still decode a required number. Only the wire
+    // representation uses the conservative floor for an unscored pick.
+    confidence: guess.confidence ?? 0,
+    ...(guess.confidence === null ? { unscored: true } : {}),
     runnerUp:
       candidateRunnerUp &&
       resolvedRunnerUp &&

@@ -1,3 +1,4 @@
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -6,8 +7,10 @@ import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { runFieldAnswerCount } from "~/domains/run/server/repo/run-field-answers";
 import type { DecisionPort } from "~/server/ai/decision-model";
-import { withAiInputs } from "~/server/ai/evaluation-inputs";
+import { preparingAiInputs, withAiInputs } from "~/server/ai/evaluation-inputs";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
+import { SELECTION_OVERFLOW_FEATURE } from "~/server/ai/policy/features";
+import * as runFeature from "~/server/ai/run-feature";
 import { getProductClassificationEvidence } from "~/server/db/computed/product-classification-evidence";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -19,7 +22,7 @@ import {
   run as runTable,
   vendor,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
@@ -284,6 +287,77 @@ describe("Product field review and correction", () => {
     expect(
       await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
     ).toBeNull();
+  });
+
+  it("queues an exhausted overflow once and records the included model that answers on retry", async () => {
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic shop",
+      notes: "Synthetic receipt evidence. ".repeat(1500),
+    });
+    const category = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic outdoor gear",
+    });
+    const job = {
+      entity: "vendor",
+      recordId: seller.id,
+      fields: ["defaultSpendingCategoryId"],
+    };
+    const enqueue = vi.fn(async () => true);
+    const actual = supportedChatModelSchema.options.find(
+      (model) => model !== SELECTION_OVERFLOW_FEATURE.model,
+    );
+    if (!actual) throw new Error("Missing alternative chat model");
+    const original = runFeature.runStructuredFeature;
+    const attempts: string[] = [];
+    const spy = vi
+      .spyOn(runFeature, "runStructuredFeature")
+      .mockImplementation(async (spec, request, usage) => {
+        if (preparingAiInputs()) return original(spec, request, usage);
+        expect(spec.feature).toBe("selection-overflow");
+        attempts.push(usage.funding ?? "unrestricted");
+        if (attempts.length === 1)
+          throw new GatewayProviderStopError("funding", 402, "Exhausted");
+        usage.onAnswered?.(actual);
+        return {
+          selectedId: category.shortcode,
+          confidence: "high",
+          reasoning: "Fixture",
+        };
+      });
+    try {
+      const run = () => runFieldFillJob(ctx.db, job, { enqueue });
+      expect(await run()).toMatchObject([
+        { result: "skipped", inputHash: null },
+      ]);
+      expect(attempts).toEqual(["included"]);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      const [retry] = await run();
+      // Overflow picks carry no numeric probability. Keep the stored field
+      // untouched and expose the answer only through the inspector.
+      expect(retry?.result).toBe("kept");
+      expect(
+        await readFieldGuess(
+          ctx.db,
+          "vendor",
+          seller.id,
+          "defaultSpendingCategoryId",
+        ),
+      ).toMatchObject({
+        model: actual,
+        value: category.shortcode,
+        unscored: true,
+      });
+      expect(await run()).toEqual([retry]);
+      expect(attempts).toEqual(["included", "included"]);
+      expect(
+        await getDb(ctx.db)
+          .select({ model: answer.model, tier: answer.tier })
+          .from(answer)
+          .where(eq(answer.inputHash, retry?.inputHash ?? "")),
+      ).toEqual([{ model: actual, tier: SELECTION_OVERFLOW_FEATURE.tier }]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("queues only an unfunded category, retries the other credit route and reuses its answer", async () => {

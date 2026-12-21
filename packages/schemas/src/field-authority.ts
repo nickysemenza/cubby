@@ -42,6 +42,8 @@ const fieldGuess = z.object({
   predictedAt: z.iso.datetime().optional(),
   run: runShortcode.optional(),
   value: z.json(),
+  /** Omit the percentage when the answer supplied no numeric probability. */
+  unscored: z.boolean().optional(),
   confidence: z.number().min(0).max(1),
   runnerUp: z
     .object({ value: z.json(), confidence: z.number().min(0).max(1) })
