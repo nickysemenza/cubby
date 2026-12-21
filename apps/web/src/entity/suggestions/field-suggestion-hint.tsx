@@ -30,8 +30,11 @@ export function FieldSuggestionHint({
   surface?: SuggestionSurface;
   renderValue?: Parameters<typeof SuggestionReview>[0]["renderValue"];
 }) {
-  // A failed question still explains itself where nothing can be applied.
-  if (applied || (!onApply && outcome?.kind !== "failed")) return null;
+  // Keep unavailable results visible even when there is no proposal to apply.
+  const explain =
+    outcome?.kind === "failed" ||
+    (outcome?.kind === "skipped" && outcome.reason === "evidence_limit");
+  if (applied || (!onApply && !explain)) return null;
   return (
     <SuggestionReview
       suggestion={suggestion}

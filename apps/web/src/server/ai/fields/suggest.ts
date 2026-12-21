@@ -32,6 +32,7 @@ import {
   type FieldResolutions,
 } from "@cubby/schemas/field-resolution";
 import {
+  basisValueOf,
   fieldSuggestionResolutionEvidence,
   type FieldSuggestionResolutionEvidence,
 } from "@cubby/schemas/field-suggestion";
@@ -99,8 +100,6 @@ import {
   type FinanceSavedSuggestionContext,
   type SavedSuggestionContext,
 } from "./repo/saved-context";
-
-/** A client-supplied basis value beyond this length is truncated, not rejected. */
 
 /** Resolves reference-basis shortcodes to display names. */
 type LabelResolverPort = (
@@ -1263,18 +1262,23 @@ export async function suggestFields(
         ? financeContext
         : null;
       const source = linkedContext && savedBasis ? savedBasis : clientBasis;
+      // Category selection sizes the complete request and has its own overflow
+      // route. Cutting a note or a photo correction here loses evidence before
+      // the provider can make that choice.
+      const productCategory =
+        input.entity === "product" && target === "categoryId";
       const rawBasis: RawBasis = Object.fromEntries(
-        basisKeys.map((key) => [
-          key,
-          productContext &&
-          target === "categoryId" &&
-          key === "classificationEvidence"
-            ? normalizeBasisValue(
-                productContext.basis.classificationEvidence,
-                basisValueLimitFor(input.entity, key),
-              )
-            : (source.get(key) ?? null),
-        ]),
+        basisKeys.map((key) => {
+          if (
+            productCategory &&
+            productContext &&
+            key === "classificationEvidence"
+          )
+            return [key, productContext.basis.classificationEvidence];
+          if (productCategory && !Object.hasOwn(fieldResolutions, key))
+            return [key, basisValueOf(input.basis[key])];
+          return [key, source.get(key) ?? null];
+        }),
       );
       const resolvedBasis = await resolveDisplayBasis(
         db,
@@ -1289,7 +1293,10 @@ export async function suggestFields(
         basisKeys.some((key) => resolvedBasis[key] != null);
       if (!hasSignal || linkedContext?.truncated) {
         suggestions[target] = null;
-        outcomes[target] = { kind: "skipped", reason: "no_signal" };
+        outcomes[target] = {
+          kind: "skipped",
+          reason: linkedContext?.truncated ? "evidence_limit" : "no_signal",
+        };
         return;
       }
       // Ask only questions that apply: never a field the record's

@@ -535,7 +535,9 @@ describe("suggestFields", () => {
         basisMode: "provided",
         basis: {
           name: "Synthetic shell",
-          classificationEvidence: "item: Synthetic waterproof jacket",
+          classificationEvidence:
+            "item: blue jacket ".repeat(480) +
+            "item: Synthetic waterproof jacket",
         },
       },
       { decisionPort, registry: { "product.categoryId": spec } },
