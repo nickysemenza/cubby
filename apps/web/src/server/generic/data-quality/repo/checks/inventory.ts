@@ -2,8 +2,9 @@ import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
+import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { inventoryEntry, location } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
@@ -12,7 +13,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const INVENTORY_QUALITY_RULES_VERSION = 2;
+const INVENTORY_QUALITY_RULES_VERSION = 3;
 
 type InventoryQualityRecord = Awaited<
   ReturnType<typeof loadInventoryQualityRecords>
@@ -41,7 +42,9 @@ export const inventoryChecks = defineStoredEntityChecks({
         record.acquisitionOrigin !== "previously_owned",
       qualityCheck.observed<InventoryQualityRecord>(
         (record) =>
-          record.sourceExpenseId !== null || record.sourcePurchaseId !== null,
+          record.sourceExpenseId !== null ||
+          record.sourcePurchaseId !== null ||
+          record.hasProductAcquisition,
       ),
     ),
   },
@@ -63,6 +66,25 @@ async function loadInventoryQualityRecords(
       locationName: location.name,
       acquisitionOrigin: product.acquisitionOrigin,
       stockTracked: sql<boolean>`COALESCE(${effectiveFieldSql<boolean | null>("product", "stockTracked", "Product")}, false)`,
+      hasProductAcquisition: sql<boolean>`(
+        EXISTS (
+          SELECT 1 FROM "Expense" dq_inv_acq
+          WHERE dq_inv_acq."productId" = ${inventoryEntry.productId}
+            AND ${notDeleted("dq_inv_acq")}
+            AND ${sql.raw(actualExpenseSql("dq_inv_acq"))}
+            AND ${sql.raw(expenseAcquisitionSql("dq_inv_acq"))}
+        )
+        OR EXISTS (
+          SELECT 1 FROM "EntityLink" dq_inv_pp
+          JOIN "Purchase" dq_inv_pur
+            ON dq_inv_pur."id" = dq_inv_pp."fromEntityId"
+            AND ${notDeleted("dq_inv_pur")}
+          WHERE dq_inv_pp."toEntityId" = ${inventoryEntry.productId}
+            AND ${notDeleted("dq_inv_pp")}
+            AND dq_inv_pp."kind" = 'purchaseProduct'
+            AND dq_inv_pp."acquisitionConfirmed" = true
+        )
+      )`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("inventory", sql`${inventoryEntry.id}`)}`,
     })
     .from(inventoryEntry)

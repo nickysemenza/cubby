@@ -1,4 +1,7 @@
-import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
+import {
+  emailLinkEvidenceKind,
+  emailPurchaseLinkState,
+} from "@cubby/schemas/email-fields";
 import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
   financialTransactionKind,
@@ -18,7 +21,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import {
   hasOpenNeedsYouQuestionSql,
@@ -28,7 +31,12 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 13;
+const PURCHASE_QUALITY_RULES_VERSION = 14;
+
+const linkedEmailEvidenceKinds = sqlEnumList(emailLinkEvidenceKind, [
+  emailLinkEvidenceKind.enum.accepted,
+  emailLinkEvidenceKind.enum.linked,
+]);
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadPurchaseQualityRecords`
@@ -160,7 +168,13 @@ export const purchaseChecks = defineStoredEntityChecks({
           r.orderEvidence === "receipt_only") &&
         !r.awaitingOrderDetails &&
         r.lifecycleDisposition !== "cancelled",
-      observed((r) => r.hasPrimaryDocument),
+      observed(
+        (r) =>
+          r.hasPrimaryDocument ||
+          r.hasAcceptedOrder ||
+          r.hasImportOrder ||
+          r.hasLinkedEmail,
+      ),
     ),
     purchase_needs_you: observed((r) => !r.hasOpenNeedsYou),
     unpriced_expense: observed((r) => r.settleableUnpricedCount === 0),
@@ -387,6 +401,15 @@ async function loadPurchaseQualityRecords(
       vendorSourceCount: sql<number>`coalesce(quality_expenses."vendorSourceCount", 0)`,
       vendorSourceUnpricedCount: sql<number>`coalesce(quality_expenses."vendorSourceUnpricedCount", 0)`,
       hasAcceptedOrder: sql<boolean>`quality_accepted_orders."purchaseId" IS NOT NULL`,
+      hasImportOrder: sql<boolean>`EXISTS (
+        SELECT 1 FROM "ImportSourceOrder" dq_iso
+        WHERE dq_iso."purchaseId" = ${purchase.id}
+      )`,
+      hasLinkedEmail: sql<boolean>`EXISTS (
+        SELECT 1 FROM "EmailPurchaseLink" dq_epl
+        WHERE dq_epl."purchaseId" = ${purchase.id}
+          AND dq_epl.kind IN (${linkedEmailEvidenceKinds})
+      )`,
       postedSettlementCount: sql<number>`coalesce(quality_settlements."postedSettlementCount", 0)`,
       hasSettlement: sql<boolean>`coalesce(quality_settlements."hasSettlement", false)`,
       comparisonTotal: sql<number>`coalesce(quality_settlements."comparisonTotal", 0)`,
