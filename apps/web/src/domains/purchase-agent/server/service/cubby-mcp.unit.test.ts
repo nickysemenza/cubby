@@ -1997,18 +1997,15 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
 it("advances across saved cover listings only between distinct browser tasks", async () => {
   const first = "https://shop.example/items/blue";
   const second = "https://shop.example/items/red";
+  const home = "https://shop.example/";
   const listing = (url: string, hasImage = false) => ({
     hasImage,
     identifiers: [{ listing: { url } }],
   });
+  const done = listing("https://shop.example/items/done", true);
   const loadContext = vi.fn().mockResolvedValue({
     purchase: {
-      products: [
-        listing("https://shop.example/items/done", true),
-        listing(first),
-        listing(first),
-        listing(second),
-      ],
+      products: [done, listing(first), listing(first), listing(second)],
     },
   });
   const enqueueBrowserCommand = vi
@@ -2053,6 +2050,27 @@ it("advances across saved cover listings only between distinct browser tasks", a
   expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
     expect.objectContaining({ url: first }),
   );
+
+  const onlineMissingUrl = {
+    orderEvidence: "online_account",
+    purchase: {
+      vendorWebsite: home,
+      gaps: ["missing_order_url"],
+      products: [done],
+    },
+  };
+  loadContext.mockResolvedValueOnce(onlineMissingUrl);
+  await task()();
+  expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({ url: home }),
+  );
+  enqueueBrowserCommand.mockClear();
+  loadContext.mockResolvedValueOnce({
+    ...onlineMissingUrl,
+    orderEvidence: "receipt_only",
+  });
+  expect(JSON.stringify(await task()())).toContain("missing_url");
+  expect(enqueueBrowserCommand).not.toHaveBeenCalled();
 });
 
 it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(

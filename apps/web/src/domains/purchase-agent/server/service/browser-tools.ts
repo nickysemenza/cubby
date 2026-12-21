@@ -699,7 +699,7 @@ const readInput = z.object({
     .max(2048)
     .optional()
     .describe(
-      "Approved starting URL. Omit for the primary URL or next unvisited listing.",
+      "Approved starting URL. Omit for the primary URL, next unvisited listing or online order storefront.",
     ),
   urls: z
     .array(z.url().max(2048))
@@ -1277,6 +1277,11 @@ export function browserRepairExtension(input: {
                     errorMessage:
                       "Use the existing observations. Check later context pages for additional listings. Reread incomplete pages explicitly.",
                   });
+              } else if (
+                ctx.orderEvidence === "online_account" &&
+                ctx.purchase?.gaps?.includes("missing_order_url")
+              ) {
+                next = ctx.purchase.vendorWebsite ?? undefined;
               }
             }
             // A replay must keep its selection even after the page enters the document.
