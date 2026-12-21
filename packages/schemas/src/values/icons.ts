@@ -21,9 +21,26 @@
  */
 
 type GlyphPair =
-  | { readonly phosphor: string; readonly sfSymbol: string }
-  | { readonly phosphor: string; readonly sfSymbol?: never }
-  | { readonly phosphor?: never; readonly sfSymbol: string };
+  | {
+      readonly phosphor: string;
+      readonly iconify?: never;
+      readonly sfSymbol: string;
+    }
+  | {
+      readonly phosphor: string;
+      readonly iconify?: never;
+      readonly sfSymbol?: never;
+    }
+  | {
+      readonly phosphor?: never;
+      readonly iconify: string;
+      readonly sfSymbol?: string;
+    }
+  | {
+      readonly phosphor?: never;
+      readonly iconify?: never;
+      readonly sfSymbol: string;
+    };
 
 export type IconSpec = GlyphPair & {
   /**
@@ -386,6 +403,8 @@ export const ICONS = {
   terminal: { phosphor: "Terminal", sfSymbol: "terminal" },
   experiment: { phosphor: "Flask", sfSymbol: "testtube.2" },
   maintenance: { phosphor: "Wrench", sfSymbol: "wrench.and.screwdriver" },
+  repair: { phosphor: "Bandaids", sfSymbol: "bandage" },
+  emailImport: { phosphor: "EnvelopeOpen", sfSymbol: "envelope.open" },
   automation: { phosphor: "Lightning", sfSymbol: "bolt" },
   health: {
     phosphor: "Heartbeat",
@@ -770,6 +789,13 @@ export const ICONS = {
     sfSymbol: "circle.grid.2x2",
     sameGlyphAs: "carbs",
   },
+
+  // ── Brand marks (Iconify JSON sets compiled at build time) ─────────────
+  providerOpenai: { iconify: "simple-icons:openai" },
+  providerAnthropic: { iconify: "simple-icons:claude" },
+  providerGoogle: { iconify: "simple-icons:googlegemini" },
+  providerCloudflare: { iconify: "simple-icons:cloudflare" },
+  providerTypesafe: { iconify: "logos:typesafe-ai" },
 } as const satisfies Record<string, IconSpec>;
 
 export type IconName = keyof typeof ICONS;

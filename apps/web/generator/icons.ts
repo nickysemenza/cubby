@@ -1,4 +1,7 @@
 import { createRequire } from "node:module";
+import logosIcons from "@iconify-json/logos/icons.json" with { type: "json" };
+import simpleIcons from "@iconify-json/simple-icons/icons.json" with { type: "json" };
+import { getIconData, iconToSVG } from "@iconify/utils";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import {
   ICONS,
@@ -9,6 +12,48 @@ import {
 import { recordEmojiInput } from "@cubby/schemas/emoji";
 import { generatedHeader } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
+
+type IconifySet = Parameters<typeof getIconData>[0];
+
+/**
+ * Installed Iconify JSON sets compiled at codegen time into standalone React
+ * JSX leaf modules (`apps/web/src/ui/icons/<kebab-name>.gen.tsx`).
+ */
+const ICONIFY_SETS: Record<"simple-icons" | "logos", IconifySet> = {
+  "simple-icons": simpleIcons,
+  logos: logosIcons,
+};
+
+/** Converts hyphenated SVG presentation attributes in Iconify bodies to React JSX props. */
+const iconifyBodyToJsx = (body: string): string =>
+  body
+    .replaceAll(/\bclass=/gu, "className=")
+    .replaceAll(/\bxlink:href=/gu, "xlinkHref=")
+    .replaceAll(/\b([a-z]+(?:-[a-z]+)+)=/gu, (match, attr: string) =>
+      attr.startsWith("aria-") || attr.startsWith("data-")
+        ? match
+        : `${attr.replaceAll(/-([a-z])/gu, (_, ch: string) => ch.toUpperCase())}=`,
+    );
+
+function resolveIconifySpec(spec: string) {
+  const colon = spec.indexOf(":");
+  if (colon <= 0 || colon === spec.length - 1)
+    throw new Error(`invalid Iconify id ${JSON.stringify(spec)}`);
+  const prefix = spec.slice(0, colon);
+  const id = spec.slice(colon + 1);
+  if (!(prefix in ICONIFY_SETS))
+    throw new Error(
+      `unknown Iconify set ${JSON.stringify(prefix)} (installed: ${Object.keys(ICONIFY_SETS).join(", ")})`,
+    );
+  const data = getIconData(
+    ICONIFY_SETS[prefix as keyof typeof ICONIFY_SETS],
+    id,
+  );
+  if (!data)
+    throw new Error(`Iconify set ${prefix} has no icon ${JSON.stringify(id)}`);
+  const svg = iconToSVG(data);
+  return { viewBox: svg.attributes.viewBox, body: iconifyBodyToJsx(svg.body) };
+}
 
 /**
  * Renders `packages/schemas/src/values/icons.ts` into one module per web glyph
@@ -99,14 +144,26 @@ const validateIconRegistry = (): void => {
           );
         }
     }
+    if (spec.iconify !== undefined) {
+      try {
+        resolveIconifySpec(spec.iconify);
+      } catch (error) {
+        problems.push(
+          `${name}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     for (const target of sameGlyphTargets(spec))
       if (!(target in ICONS))
         problems.push(`${name}: sameGlyphAs names unknown icon ${target}`);
   }
-  for (const platform of ["phosphor", "sfSymbol"] as const) {
+  for (const platform of ["phosphor", "iconify", "sfSymbol"] as const) {
     const groups = new Map<string, IconName[]>();
     for (const [name, spec] of entries) {
-      const glyph = spec[platform];
+      const glyph =
+        platform in spec
+          ? (spec as Record<string, string | undefined>)[platform]
+          : undefined;
       if (glyph !== undefined)
         groups.set(glyph, [...(groups.get(glyph) ?? []), name]);
     }
@@ -172,6 +229,9 @@ export const phosphorGlyph = (name: string): string => {
 const docComment = (spec: IconSpec) =>
   [
     spec.phosphor === undefined ? undefined : `Phosphor ${spec.phosphor}`,
+    "iconify" in spec && spec.iconify !== undefined
+      ? `Iconify ${spec.iconify}`
+      : undefined,
     spec.sfSymbol === undefined ? undefined : `SF ${spec.sfSymbol}`,
   ]
     .filter(Boolean)
@@ -216,17 +276,49 @@ export const renderIconArtifacts = (): EntityArtifacts[] => {
   // only modules the app actually imports reach the browser bundle.
   const web: EntityArtifacts[] = [];
   for (const [name, spec] of entries) {
-    if (spec.phosphor === undefined) continue;
     const module = iconModuleName(name);
-    web.push({
-      relativePath: `${WEB_ICON_DIRECTORY}/${module}.gen.ts`,
-      source:
-        generatedHeader +
-        `import { ${spec.phosphor}Icon as Glyph } from "${phosphorModule(spec.phosphor)}";\n` +
-        `import type { Icon } from "~/ui/icon";\n\n` +
-        `/** ${docComment(spec)} */\n` +
-        `export const ${iconExportName(name)}: Icon = Glyph;\n`,
-    });
+    if (spec.phosphor !== undefined) {
+      web.push({
+        relativePath: `${WEB_ICON_DIRECTORY}/${module}.gen.ts`,
+        source:
+          generatedHeader +
+          `import { ${spec.phosphor}Icon as Glyph } from "${phosphorModule(spec.phosphor)}";\n` +
+          `import type { Icon } from "~/ui/icon";\n\n` +
+          `/** ${docComment(spec)} */\n` +
+          `export const ${iconExportName(name)}: Icon = Glyph;\n`,
+      });
+      continue;
+    }
+    if (spec.iconify !== undefined) {
+      const { viewBox, body } = resolveIconifySpec(spec.iconify);
+      web.push({
+        relativePath: `${WEB_ICON_DIRECTORY}/${module}.gen.tsx`,
+        source:
+          generatedHeader +
+          `import type { Icon } from "~/ui/icon";\n\n` +
+          `/** ${docComment(spec)} */\n` +
+          `export const ${iconExportName(name)}: Icon = ({\n` +
+          `  size = "1em",\n` +
+          `  color = "currentColor",\n` +
+          `  weight: _weight,\n` +
+          `  mirrored,\n` +
+          `  style,\n` +
+          `  ...props\n` +
+          `}) => (\n` +
+          `  <svg\n` +
+          `    xmlns="http://www.w3.org/2000/svg"\n` +
+          `    viewBox=${JSON.stringify(viewBox)}\n` +
+          `    width={size}\n` +
+          `    height={size}\n` +
+          `    fill={color}\n` +
+          `    style={mirrored ? { transform: "scaleX(-1)", ...style } : style}\n` +
+          `    {...props}\n` +
+          `  >\n` +
+          `    ${body}\n` +
+          `  </svg>\n` +
+          `);\n`,
+      });
+    }
   }
   return [...web, renderSwift()];
 };

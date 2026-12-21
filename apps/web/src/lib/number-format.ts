@@ -154,6 +154,21 @@ export const formatAiCost = (value: number | null | undefined): string =>
     ? "unpriced"
     : formatCurrency(value, 6, { minimumFractionDigits: 4 });
 
+/**
+ * Compact AI cost for dense tables: 2 decimals at or above one cent (dropping
+ * `.00` on whole dollars), 2 significant figures below one cent (up to 6
+ * decimal places), and `"$0"` for exact zero. Pair with `CurrencyTooltip` for
+ * the full precision `formatAiCost` value on hover/focus.
+ */
+export function formatCompactAiCost(value: number | null | undefined): string {
+  if (value == null) return "unpriced";
+  if (value === 0) return "$0";
+  const abs = Math.abs(value);
+  if (abs >= 0.01) return formatCurrency(value, 2);
+  const decimals = Math.min(6, Math.max(2, 1 - Math.floor(Math.log10(abs))));
+  return formatCurrency(value, decimals, { minimumFractionDigits: decimals });
+}
+
 export function formatAiCostSubtotal(
   value: number,
   unpriced: number,
