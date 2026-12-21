@@ -2687,7 +2687,19 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
       <p>Order placed March 1, 2026</p>
       ${Array.from({ length: 5 }, (_, i) => `<a href="/listing/${i}"><img width="90" height="90" alt="Mug ${i}" src="https://cdn.shop.example/photos/${i}.png"></a>`).join("")}
       <details><summary>More items</summary>
-        <div><a href="/products/saucer">Saucer</a> Qty: 1 $5.00</div>
+        <div>
+          <img width="90" height="90" alt="Stoneware saucer" src="https://cdn.shop.example/photos/saucer.png">
+          <div><a href="/products/saucer">Saucer</a> Qty: 1 $5.00</div>
+        </div>
+        <div>
+          <img width="90" height="90" alt="Lid front" src="https://cdn.shop.example/photos/lid-front.png">
+          <img width="90" height="90" alt="Lid back" src="https://cdn.shop.example/photos/lid-back.png">
+          <div><a href="/products/lid">Lid</a> Qty: 1 $6.00</div>
+        </div>
+        <div data-private>
+          <img width="90" height="90" alt="Private tray" src="https://cdn.shop.example/photos/private.png">
+          <div><a href="/products/private">Private tray</a> Qty: 1 $7.00</div>
+        </div>
       </details>
       <p>Order total $50.00</p></main>`,
     );
@@ -2697,17 +2709,24 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing receipt");
     expect(result.observation.kind).toBe("order");
-    expect(result.observation.collapsedItems).toEqual(["Saucer Qty: 1 $5.00"]);
-    expect(result.observation.text).not.toContain("Saucer");
+    expect(result.observation.collapsedItems).toEqual([
+      "Saucer Qty: 1 $5.00",
+      "Lid Qty: 1 $6.00",
+    ]);
+    expect(result.observation.text).not.toMatch(/Saucer|Lid|Private/u);
     expect(
-      result.observation.links.some((link) =>
-        link.href.endsWith("/products/saucer"),
-      ),
+      result.observation.links.some((link) => link.href.includes("/products/")),
     ).toBe(false);
     const { images } = result.observation;
-    expect(images).toHaveLength(5);
+    expect(images.map(({ src, alt }) => [src, alt])).toEqual([
+      ...Array.from({ length: 5 }, (_, i) => [
+        `https://cdn.shop.example/photos/${i}.png`,
+        `Mug ${i}`,
+      ]),
+      ["https://cdn.shop.example/photos/saucer.png", "Stoneware saucer"],
+    ]);
     expect(images.every((image) => image.stagedMediaKey)).toBe(true);
-    expect(mock.uploads.size).toBe(5);
+    expect(mock.uploads.size).toBe(6);
   } finally {
     await harness.cleanup();
   }

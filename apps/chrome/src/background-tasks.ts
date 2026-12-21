@@ -1846,7 +1846,7 @@ function pairVisibleOrderLinks(
     .slice(0, 60);
 }
 
-function observationImages(bundle: PageBundle) {
+function observationImages(bundle: PageBundle, inspection: PageInspection) {
   // Keep the existing staging order and reserve space for row references.
   const ranked = bundle.candidateImageUrls ?? [];
   const urls = new Set(ranked.slice(0, 4));
@@ -1859,6 +1859,9 @@ function observationImages(bundle: PageBundle) {
       urls.add(asset.imageSrc);
   }
   for (const url of ranked) urls.add(url);
+  if (reviewKind(inspection) === "order")
+    for (const { imageSrc } of bundle.collapsedPhotos ?? [])
+      if (imageSrc.length <= 2048 && bareUrl(imageSrc)) urls.add(imageSrc);
   return [...urls].slice(0, BROWSER_COMMAND_MAX_IMAGES);
 }
 
@@ -1892,16 +1895,21 @@ function buildObservedImages(
     .map((rawSrc, idx) => {
       const cleanSrc = bareUrl(rawSrc);
       if (!cleanSrc) return null;
-      const dims =
-        bundle.candidateImageMetadata?.[
-          bundle.candidateImageUrls.indexOf(rawSrc)
-        ];
+      const index = bundle.candidateImageUrls.indexOf(rawSrc);
+      const dims = bundle.candidateImageMetadata?.[index];
+      const asset = bundle.tableAssets?.find(
+        (item) => item.imageSrc === rawSrc,
+      );
       return {
         ref: `i${idx + 1}`,
         src: cleanSrc,
         alt:
-          bundle.tableAssets?.find((asset) => asset.imageSrc === rawSrc)?.alt ||
+          asset?.alt ||
           dims?.alt ||
+          (!asset &&
+            index < 0 &&
+            bundle.collapsedPhotos?.find((photo) => photo.imageSrc === rawSrc)
+              ?.alt) ||
           "",
         width: dims?.width ?? 0,
         height: dims?.height ?? 0,
@@ -2142,7 +2150,7 @@ async function observeAgentPage(
     const imagePhases: NonNullable<BrowserCaptureMs["imagePhases"]> = {};
     const imageStart = performance.now();
     const inspection = await inspectBundle(bundle);
-    const rawImages = observationImages(bundle);
+    const rawImages = observationImages(bundle, inspection);
     const stagedKeys = await stageObservedImages(
       inspection,
       connection,
@@ -2338,7 +2346,7 @@ export async function buildSeedObservationForTab(
     return null;
   }
   const inspection = await inspectBundle(bundle);
-  const rawImages = observationImages(bundle);
+  const rawImages = observationImages(bundle, inspection);
   const stagedKeys = await stageObservedImages(
     inspection,
     connection,

@@ -233,8 +233,10 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 A synthetic receipt kept purchased items inside closed disclosures. Chrome sent
 the folded rows separately to Pi and kept their links out of navigation. Opening
-a disclosure moved its row to visible text without duplicating it. The replay
-checks also cover recommendations and private fields. Verify installed Capture,
+a disclosure moved its row to visible text without duplicating it. Capture staged
+a folded item's single thumbnail after the visible gallery and skipped ambiguous
+photo pairs. The replay checks also cover recommendations and private fields.
+Verify installed Capture,
 the saved Run and the corpus viewer together after release.
 
 ### Homepage navigation and Run history

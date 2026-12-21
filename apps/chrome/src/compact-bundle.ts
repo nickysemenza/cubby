@@ -198,6 +198,7 @@ export type PageBundle = {
   orderLines: BundleLine[];
   /** Mounted, collapsed item text for Pi. Never visible proof or navigation. */
   collapsedItems?: string[];
+  collapsedPhotos?: { imageSrc: string; alt: string }[];
   /** Structured main-content blocks, links and images, read in one pass. */
   evidenceDoc?: BundleEvidenceDoc;
   /** Full fetchable image URLs keyed by `evidenceDoc.images[].id`; stays in the worker. */
@@ -2526,6 +2527,10 @@ export function compactPageBundle(
 
   const ITEM_QUANTITY_CUE = /\b(?:qty|quantity|unit price)\b/iu;
 
+  const foldedPhotos = new WeakMap<
+    Element,
+    NonNullable<ReturnType<typeof lineImage>>
+  >();
   // Stop at the first boundary between items. A visible product link can
   // borrow a sibling thumbnail, but never one across a summary or second SKU.
   const orderCard = (
@@ -2577,8 +2582,31 @@ export function compactPageBundle(
       if (!linked) {
         if (ITEM_QUANTITY_CUE.test(text)) return node;
       } else {
-        if (collapsed || lineImage(node)) return node;
         fallback ??= node;
+        if (!collapsed) {
+          if (lineImage(node)) return node;
+          continue;
+        }
+        // Keep the original price cell for text. Look for its sibling
+        // thumbnail only inside the same folded, single-item container.
+        if (
+          mode !== "investigation" ||
+          visible(node) ||
+          node.querySelectorAll("a[href]").length !== 1
+        )
+          break;
+        const images = node.querySelectorAll("img");
+        if (!images.length) continue;
+        if (
+          images.length !== 1 ||
+          images[0]!.closest(AD_OR_CHROME_IMAGE) ||
+          insideRecommendationSection(images[0]!, true)
+        )
+          break;
+        const photo = lineImage(node, true);
+        if (photo && !SVG_IMAGE_PATH.test(new URL(photo.imageSrc).pathname))
+          foldedPhotos.set(fallback, photo);
+        break;
       }
     }
     return fallback;
@@ -3604,14 +3632,21 @@ export function compactPageBundle(
       return empty;
     const mounted = collapsedRows();
     const items = pageKind === "product" ? readItems(mounted) : empty;
-    const collapsedItems = innermost(
+    const folded = innermost(
       [...mounted.keys()].filter(
         (element) => !visible(element) && !element.closest(NON_LINE_CHROME),
       ),
-    )
-      .slice(0, 100)
-      .map((element) => sliceSafe(clean(walkText(element, true)), 600));
-    return { ...items, ...(collapsedItems.length ? { collapsedItems } : {}) };
+    ).slice(0, 100);
+    if (!folded.length) return items;
+    return {
+      ...items,
+      collapsedItems: folded.map((element) =>
+        sliceSafe(clean(walkText(element, true)), 600),
+      ),
+      collapsedPhotos: folded.flatMap(
+        (element) => foldedPhotos.get(element) ?? [],
+      ),
+    };
   };
   const { evidence, ...items } = receiptItems();
 
