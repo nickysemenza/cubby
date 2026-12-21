@@ -44,6 +44,7 @@ import {
 import { appendDecisions } from "./append-decisions";
 import { assignmentsInForce } from "./field-decisions";
 import { fieldPlan } from "./plan";
+import { refreshCategoryPrecedents } from "./prediction-refresh";
 import { FIELDS_SCOPE, recordScopeKey } from "./provenance-keys";
 
 type Input = z.output<typeof fieldAuthorityActionInput>;
@@ -194,6 +195,11 @@ export async function applyDirectFieldAuthorityAction(
           proposalHash: audited?.proposalHash,
         },
       ]);
+      // Keeping Cubby's category makes it a person's without an entity edit.
+      if (input.entity === "product" && input.field === "categoryId")
+        await refreshCategoryPrecedents(tx, [
+          { productId: recordId, decided: true },
+        ]);
       return "person";
     }
 

@@ -56,7 +56,7 @@ const subjectOf = (entity: string, id: SQL) =>
  * never by the record's `updatedAt`, so an unrelated write to a record (its
  * notes) cannot reorder every sibling's precedents and change their questions.
  */
-const personHeldAtSql = (entity: string, field: string, id: SQL) => sql`(
+export const personHeldAtSql = (entity: string, field: string, id: SQL) => sql`(
   SELECT CASE WHEN d.kind = ${SET} THEN date_trunc('milliseconds', d.at) END FROM "Decision" d
   WHERE d.channel = ${ASSIGNMENT} AND d.subject = ${subjectOf(entity, id)} AND d.slot = ${field}
   ORDER BY d.at DESC, d.id DESC LIMIT 1)`;
