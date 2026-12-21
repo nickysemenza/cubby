@@ -6,6 +6,10 @@
 import { createHash } from "node:crypto";
 
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  retainedMailClassificationWait,
+  UNCERTAIN_MAIL_PROMPT_VERSION,
+} from "@cubby/schemas/mailbox-research";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -23,11 +27,15 @@ import {
 } from "~/server/db/schema";
 
 import {
+  mailSource,
+  memberImport,
   memberImportWorld,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
 import { recoverMailTracking } from "../operations/recover-mail-tracking";
+import { syntheticMailImportRun } from "../service/gmail/execution.fixtures";
 import { readEmailMailKeys } from "./mail-rule-evidence";
+import { countProofRetryEligible } from "./mail-tracking-recovery";
 
 const MONTHS = [
   "January",
@@ -194,5 +202,99 @@ describe("carrier-feed recovery", () => {
 
     const second = await recover();
     expect(second.carrierFeeds).toMatchObject({ matched: 0, remaining: 0 });
+  });
+});
+
+// Failure: proof-retry backlog counts every nondeleted uncertain quote-proof
+// failure instead of only rows the daily retained classification roster selects.
+describe("proof-retry eligibility count", () => {
+  const ctx = withTestDb();
+
+  it("counts one valid retry and skips linked accepted evidence, exhausted retries, and held mail", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const mailboxId = "synthetic-mailbox";
+    const activeRunId = await syntheticMailImportRun(ctx.db, ctx.actor, {
+      ledgerPartyId: party.id,
+      mailboxId,
+    });
+    const original = (messageId: string) =>
+      retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId,
+        checksum: createHash("sha256").update(messageId).digest("hex"),
+      });
+    const markProofFailed = (
+      mail: RetainedMail,
+      extra?: { runId: typeof activeRunId },
+    ) =>
+      writeEmailStateWhere(
+        ctx.db,
+        {
+          ...extra,
+          classification: "uncertain",
+          classificationStage: "model",
+          classificationReason: retainedMailClassificationWait.invalid_evidence,
+        },
+        eq(email.orderMailId, mail.id),
+      );
+    const recordModelAttempt = (mail: RetainedMail) =>
+      getDb(ctx.db)
+        .insert(emailClassificationObservation)
+        .values({
+          emailId: mail.emailId,
+          checksum: mail.rawChecksum,
+          classification: "uncertain" as const,
+          stage: "model" as const,
+          reason: retainedMailClassificationWait.invalid_evidence,
+          promptVersion: UNCERTAIN_MAIL_PROMPT_VERSION,
+        });
+
+    const eligible = await original("synthetic-proof-retry-eligible");
+    await markProofFailed(eligible);
+    await recordModelAttempt(eligible);
+
+    const linked = await original("synthetic-proof-retry-linked");
+    const imported = await memberImport(ctx.db, ctx.actor, {
+      key: "proof-retry-linked",
+      defaultTrade: "other",
+      orders: [
+        {
+          stableOrderId: "proof-retry-linked",
+          vendorId: vendor.shortcode,
+          source: mailSource(linked),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYN-PROOF-LINKED",
+              orderedAt: "2026-09-20T18:00:00Z",
+              merchant: vendor.name,
+              currency: "USD",
+              printedGrandTotal: 12,
+              lines: [
+                {
+                  title: "Synthetic service",
+                  amount: 12,
+                  quantity: 1,
+                  lineKind: "principal",
+                  costType: "services",
+                },
+              ],
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          },
+        },
+      ],
+    });
+    expect(imported.committed.items[0]?.purchaseId).toBeTruthy();
+    await markProofFailed(linked);
+
+    const held = await original("synthetic-proof-retry-held");
+    await markProofFailed(held, { runId: activeRunId });
+
+    expect(await countProofRetryEligible(ctx.db)).toBe(1);
+    await recordModelAttempt(eligible);
+    expect(await countProofRetryEligible(ctx.db)).toBe(0);
   });
 });

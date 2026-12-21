@@ -10,13 +10,11 @@ import { getDb } from "~/server/db/helpers/core";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { email, run } from "~/server/db/schema";
 
-const CACHED_ANSWERS_PER_DAY = 512;
 const MODEL_REQUESTS_PER_DAY = 256;
 export const retainedClassificationKeyPrefix = "retained-mail-classification:";
 
 type Target = Parameters<typeof startReclassifyRun>[3][number] & {
   actorUserId: string;
-  cached: boolean;
 };
 
 /** A stop fences new classifier calls. */
@@ -41,13 +39,11 @@ export async function readRetainedClassificationQuestion(
   } = await getDb(db).execute<{
     mayRequest: boolean;
     output: unknown;
-    sentWithoutAnswer: boolean;
   }>(sql`
     SELECT CASE WHEN b.output->>'disposition'=${"classified"} OR ${retainedMailClassificationAwaitingAnswer()}
       THEN b.output END AS output,
       (b."inputHash" IS NULL AND ${retainedMailClassificationAwaitingAnswer()}
-      AND (${email.runId} IS NULL OR NOT ${stoppedClassification(sql`${email.runId}`)})) AS "mayRequest",
-      false AS "sentWithoutAnswer"
+      AND (${email.runId} IS NULL OR NOT ${stoppedClassification(sql`${email.runId}`)})) AS "mayRequest"
     FROM ${email}
     LEFT JOIN "Answer" b ON b."inputHash"=${inputHash}
     WHERE ${email.id}=${original.id} AND ${email.checksum}=${original.checksum}
@@ -73,28 +69,22 @@ export async function hasDailyRetainedClassificationRoster(
   return Boolean(saved);
 }
 
-export async function selectRetainedClassificationTargets(
-  db: Database,
-  _promptVersion: string,
-) {
-  const { rows } = await getDb(db).execute<Target>(sql`
-    WITH candidates AS MATERIALIZED (
-      SELECT "Email".id, "Email".shortcode, "Email"."ledgerPartyId", "Email"."mailboxId", "Email"."messageId",
-        "Email".checksum, "Email"."runId", "Email"."receivedAt", owner."userId" AS "actorUserId",
-        (${retainedMailClassificationAwaitingAnswer()}) AS awaiting
-      FROM "Email" JOIN "LedgerParty" owner ON owner.id="Email"."ledgerPartyId"
-      WHERE ${retainedMailClassificationPending()} AND owner."userId" IS NOT NULL
-        AND "Email".checksum ~ '^[a-f0-9]{64}$'
-    ), ready AS MATERIALIZED (
-      SELECT c.*, false AS cached, false AS verdict, false AS related
-      FROM candidates c
-      WHERE c.awaiting
-        AND (c."runId" IS NULL OR NOT ${stoppedClassification(sql`c."runId"`)})
-    )
-    SELECT * FROM (SELECT * FROM ready WHERE cached ORDER BY verdict DESC, related DESC, "receivedAt" DESC NULLS LAST, shortcode DESC LIMIT ${CACHED_ANSWERS_PER_DAY}) cached
-    UNION ALL
-    SELECT * FROM (SELECT * FROM ready WHERE NOT cached ORDER BY "receivedAt" DESC NULLS LAST, shortcode DESC LIMIT ${MODEL_REQUESTS_PER_DAY}) payable
-    ORDER BY cached DESC, verdict DESC, related DESC, "receivedAt" DESC NULLS LAST, shortcode DESC
-  `);
+export const retainedClassificationRoster = () => sql`
+    SELECT "Email".id, "Email".shortcode, "Email"."ledgerPartyId", "Email"."mailboxId", "Email"."messageId",
+      "Email".checksum, "Email"."runId", "Email"."receivedAt", owner."userId" AS "actorUserId",
+      "Email".classification, "Email"."classificationReason"
+    FROM "Email" JOIN "LedgerParty" owner ON owner.id="Email"."ledgerPartyId"
+    WHERE ${retainedMailClassificationPending()} AND owner."userId" IS NOT NULL
+      AND "Email".checksum ~ '^[a-f0-9]{64}$'
+      AND ${retainedMailClassificationAwaitingAnswer()}
+      AND ("Email"."runId" IS NULL OR NOT ${stoppedClassification(sql`"Email"."runId"`)})
+    ORDER BY "Email"."receivedAt" DESC NULLS LAST, "Email".shortcode DESC
+    LIMIT ${MODEL_REQUESTS_PER_DAY}
+  `;
+
+export async function selectRetainedClassificationTargets(db: Database) {
+  const { rows } = await getDb(db).execute<Target>(
+    retainedClassificationRoster(),
+  );
   return rows;
 }

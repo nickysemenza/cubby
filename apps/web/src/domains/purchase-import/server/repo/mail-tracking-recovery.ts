@@ -34,6 +34,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
 
 import { mailReadContent } from "./gmail/read-content";
+import { retainedClassificationRoster } from "./gmail/retained-classification-admission";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import { readEmailMailKeys } from "./mail-rule-evidence";
 import { applyRecognizedCarriers } from "./recognized-carriers";
@@ -236,17 +237,12 @@ export async function requeueRecentUnsettled(
 }
 
 export async function countProofRetryEligible(db: Database) {
-  const [{ total } = { total: 0 }] = await getDb(db)
-    .select({ total: sql<number>`count(*)::int` })
-    .from(email)
-    .where(
-      and(
-        notDeleted(email),
-        eq(email.classification, "uncertain"),
-        sql`${email.classificationReason} IN (${retainedMailClassificationWait.invalid_evidence}, ${QUOTE_PROOF_EXCEPTION})`,
-      ),
-    );
-  return total;
+  const { rows } = await getDb(db).execute<{ total: number }>(sql`
+    SELECT count(*)::int AS total FROM (${retainedClassificationRoster()}) roster
+    WHERE roster.classification = ${"uncertain"}
+      AND roster."classificationReason" IN (${retainedMailClassificationWait.invalid_evidence}, ${QUOTE_PROOF_EXCEPTION})
+  `);
+  return rows[0]?.total ?? 0;
 }
 
 const shopParcelRow = z.object({

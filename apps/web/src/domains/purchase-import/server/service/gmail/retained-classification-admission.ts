@@ -11,8 +11,6 @@ import {
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 
-import { uncertainMailFeature } from "./uncertain-mail-decision";
-
 type PageTransaction = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 
 /** A frozen daily roster uses the ordinary Reclassify Pass and Ask recovery. */
@@ -23,10 +21,7 @@ export async function admitRetainedMailClassification(
   if (quietHoursEnd()) return;
   const day = householdLocalDate();
   if (await hasDailyRetainedClassificationRoster(db, day)) return;
-  const targets = await selectRetainedClassificationTargets(
-    db,
-    uncertainMailFeature.promptVersion,
-  );
+  const targets = await selectRetainedClassificationTargets(db);
   if (!targets.length) return;
   const groups = groupBy(targets, (item) =>
     JSON.stringify([item.ledgerPartyId, item.mailboxId]),
@@ -44,10 +39,7 @@ export async function admitRetainedMailClassification(
         tx,
         buildActorContext(userId.parse(first.actorUserId), "system"),
         "relevance",
-        group.map((target) => ({
-          ...target,
-          ...(target.cached && { answerOnly: true as const }),
-        })),
+        group,
         `${retainedClassificationKeyPrefix}${day}:${mailbox}`,
         undefined,
         true,
