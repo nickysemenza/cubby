@@ -84,6 +84,7 @@ export function RecordPill({
   state,
   replaced,
   badge,
+  title,
   oneLine,
 }: {
   name: string;
@@ -104,6 +105,8 @@ export function RecordPill({
   replaced?: string | null;
   /** A short trailing tag after the fact ("default"). */
   badge?: string | null;
+  /** Full accessible/hover title when hierarchy ancestors are elided or truncated. */
+  title?: string;
 }) {
   // Dense table cells and explicit `oneLine` hosts keep one line and truncate
   // the title. Default and mixed hosts wrap long names and qualifiers while
@@ -113,6 +116,7 @@ export function RecordPill({
     <span
       data-entity-pill=""
       data-state={state}
+      title={title}
       className={cn(
         // Entity pill: recessed tonal fill on chip radius without noisy outer
         // chrome, led by the record's domain mark. Keep the mark inline beside

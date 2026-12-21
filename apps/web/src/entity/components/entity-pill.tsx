@@ -34,7 +34,7 @@ export function EntityPill({
   entity: Entity;
   id: string;
   name: string;
-  /** Hierarchy ancestors drawn muted after the leaf `name`; always shown. */
+  /** Hierarchy ancestors drawn muted after the leaf `name` when the host shows qualifiers; preserved on `title` when elided. */
   parent?: string | null;
   /** The shared part of `name`: cut from the title and drawn muted after it. */
   qualifier?: string | null;
@@ -63,13 +63,14 @@ export function EntityPill({
   const displayName = parent
     ? name
     : titleWithoutQualifier(name, qualifier ?? null);
-  const displayQualifier =
-    parent ??
-    (slots.qualifier &&
-    qualifier &&
-    qualifier.trim().toLowerCase() !== displayName.trim().toLowerCase()
-      ? qualifier
-      : null);
+  const displayQualifier = slots.qualifier
+    ? (parent ??
+      (qualifier &&
+      qualifier.trim().toLowerCase() !== displayName.trim().toLowerCase()
+        ? qualifier
+        : null))
+    : null;
+  const fullTitle = parent ? `${parent} / ${displayName}` : undefined;
   return (
     <RecordPill
       name={displayName}
@@ -78,6 +79,7 @@ export function EntityPill({
       fact={slots.fact ? fact : null}
       state={state}
       replaced={replaced}
+      title={fullTitle}
       oneLine={slots.oneLine}
       mark={
         <EntityIdentityMark

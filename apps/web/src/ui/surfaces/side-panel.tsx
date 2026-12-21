@@ -150,14 +150,19 @@ function SidePanelFrame({
             {icon ? <div className="shrink-0">{icon}</div> : null}
             <div className="min-w-0 flex-1">
               {eyebrow ? (
-                <div className="truncate text-xs text-muted-foreground">
-                  {eyebrow}
+                <div className="flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">
+                  <div className="min-w-0 truncate">{eyebrow}</div>
+                  {code ? (
+                    <span className="shrink-0">
+                      <CopyableShortcode code={code} className="font-mono" />
+                    </span>
+                  ) : null}
                 </div>
               ) : null}
               <h2 className="text-base leading-5 font-semibold tracking-[-0.01em] break-words text-foreground-strong">
                 {title}
               </h2>
-              {code ? (
+              {code && !eyebrow ? (
                 <p className="mt-0.5 truncate">
                   <CopyableShortcode
                     code={code}

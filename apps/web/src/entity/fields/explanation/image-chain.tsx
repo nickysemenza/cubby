@@ -54,9 +54,9 @@ export function ImageChain({
   });
 
   return (
-    <div className="space-y-3">
+    <div className="grid min-w-0 gap-2">
       {chain.coverMode !== "auto" && entity && id ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-xs">
+        <div className="flex items-center justify-between gap-2 rounded-well bg-well px-2.5 py-1.5 text-xs">
           <span className="text-muted-foreground">
             {chain.coverMode === "none"
               ? "Cover is hidden for this record."
@@ -100,76 +100,76 @@ export function ImageChain({
               <Badge variant="outline" className="h-4 px-1 text-2xs">
                 {SOURCE_CLASS_LABEL[level.sourceClass ?? "own"]}
               </Badge>
-            </span>
-          ),
-          children: (
-            <div className="space-y-1.5">
               {level.via ? (
-                <p className="text-xs text-muted-foreground">
-                  Via{" "}
+                <span className="inline-flex min-w-0 flex-wrap items-center gap-1 font-normal text-muted-foreground">
+                  via
                   <ExplanationEntityLink
                     entity={level.via.entityKind}
                     id={level.via.entityId}
                     name={level.via.entityId}
                   />
-                </p>
+                </span>
               ) : null}
-              {level.images.length ? (
-                <div className="flex gap-2 overflow-x-auto p-1">
-                  {level.images.map((image) => (
-                    <figure key={image.id} className="w-16 shrink-0">
-                      <Image
-                        src={selectImageRepresentationUrl(image, {
-                          surface: "strip",
-                        })}
-                        alt={
-                          image.chosen
-                            ? `Chosen cover from ${level.label}`
-                            : `${level.label} photo`
-                        }
-                        displayWidth={64}
-                        fit="cover"
-                        className={cn(
-                          "size-16 rounded-md object-cover",
-                          image.chosen &&
-                            "outline-2 outline-offset-2 outline-info",
-                          image.hidden && "opacity-40 grayscale",
-                        )}
-                      />
-                      <figcaption className="mt-1 flex flex-col gap-0.5 text-2xs leading-tight text-muted-foreground">
-                        {image.pinned ? (
-                          <span className="font-medium text-foreground">
-                            Pinned
-                          </span>
-                        ) : image.chosen ? (
-                          <span className="font-medium text-foreground">
-                            Cover
-                          </span>
-                        ) : null}
-                        {image.hidden && entity && id ? (
-                          <button
-                            type="button"
-                            className="text-left text-link hover:underline"
-                            onClick={() =>
-                              unhideImage.mutate({
-                                entity: { entityKind: entity, entityId: id },
-                                imageId: image.id,
-                                hidden: false,
-                              })
-                            }
-                          >
-                            Restore
-                          </button>
-                        ) : null}
-                      </figcaption>
-                    </figure>
-                  ))}
-                </div>
-              ) : (
-                <Description size="xs">No images</Description>
-              )}
-            </div>
+              {level.images.length === 0 ? (
+                <span className="font-normal text-muted-foreground">
+                  No images
+                </span>
+              ) : null}
+            </span>
           ),
+          children:
+            level.images.length > 0 ? (
+              <div className="flex gap-2 overflow-x-auto p-1">
+                {level.images.map((image) => (
+                  <figure key={image.id} className="w-16 shrink-0">
+                    <Image
+                      src={selectImageRepresentationUrl(image, {
+                        surface: "strip",
+                      })}
+                      alt={
+                        image.chosen
+                          ? `Chosen cover from ${level.label}`
+                          : `${level.label} photo`
+                      }
+                      displayWidth={64}
+                      fit="cover"
+                      className={cn(
+                        "size-16 rounded-md object-cover",
+                        image.chosen &&
+                          "outline-2 outline-offset-2 outline-info",
+                        image.hidden && "opacity-40 grayscale",
+                      )}
+                    />
+                    <figcaption className="mt-1 flex flex-col gap-0.5 text-2xs leading-tight text-muted-foreground">
+                      {image.pinned ? (
+                        <span className="font-medium text-foreground">
+                          Pinned
+                        </span>
+                      ) : image.chosen ? (
+                        <span className="font-medium text-foreground">
+                          Cover
+                        </span>
+                      ) : null}
+                      {image.hidden && entity && id ? (
+                        <button
+                          type="button"
+                          className="text-left text-link hover:underline"
+                          onClick={() =>
+                            unhideImage.mutate({
+                              entity: { entityKind: entity, entityId: id },
+                              imageId: image.id,
+                              hidden: false,
+                            })
+                          }
+                        >
+                          Restore
+                        </button>
+                      ) : null}
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            ) : null,
         }))}
       />
     </div>

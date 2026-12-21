@@ -70,6 +70,7 @@ import {
 } from "./decision-chain";
 import {
   ExplanationEntityLink,
+  inspectorSectionClassName,
   ReadableExplanationValue,
   sectionLabelClassName,
   type ExplanationSource,
@@ -83,7 +84,7 @@ import {
 import { ImageChain } from "./image-chain";
 import { QualityCalculation } from "./quality-calculation";
 import { RawEvidence } from "./raw-evidence";
-import { ResolutionEvidence } from "./resolution-evidence";
+import { allocationSummaryOf, ResolutionEvidence } from "./resolution-evidence";
 
 // Explanation fact glyphs outside the eager core and entity sets.
 registerAttributeIcons({
@@ -126,7 +127,10 @@ function currentSource(data: FieldExplanationOutput) {
 }
 function visibleSources(data: FieldExplanationOutput) {
   const named = currentSource(data);
+  // The summary already lists these shares under the value.
+  const shares = allocationSummaryOf(data)?.shares ?? [];
   return data.sources.flatMap((source) => {
+    if (shares.some((share) => share.source === source)) return [];
     if (
       named &&
       source.value === null &&
@@ -149,13 +153,14 @@ const explanationRecord = z.record(z.string(), z.json());
 
 function EvidenceList({ data }: { data: FieldExplanationOutput }) {
   const sources = visibleSources(data);
+  if (sources.length === 0) return null;
   const body = <ExplanationSources data={data} sources={sources} />;
   return data.qualityBreakdown ? (
     <Disclosure summary="Published evidence" keepFolded>
       {body}
     </Disclosure>
   ) : (
-    <section className="grid gap-2 border-t border-border pt-3">
+    <section className={cn("grid gap-1", inspectorSectionClassName)}>
       <h3 className={sectionLabelClassName}>Evidence</h3>
       {body}
     </section>
@@ -228,7 +233,10 @@ function sourceFacts(source: ExplanationSource): ExplanationValue {
 function UnassessedQualityExplanation({
   entity,
   id,
-}: Pick<WhyValueProps, "entity" | "id">) {
+  chrome = "popover",
+}: Pick<WhyValueProps, "entity" | "id"> & {
+  chrome?: "popover" | "drill" | "panel";
+}) {
   const metadata = useEntityMetadata(entity);
   const rule = metadata.fields.fields.find(
     (field) => field.key === "dataQuality",
@@ -236,9 +244,11 @@ function UnassessedQualityExplanation({
 
   return (
     <div className="grid min-w-0 gap-3 p-3 text-sm">
-      <PopoverTitle className="text-base font-semibold">
-        Data quality
-      </PopoverTitle>
+      {chrome === "popover" ? (
+        <PopoverTitle className="text-base font-semibold">
+          Data quality
+        </PopoverTitle>
+      ) : null}
       <section className="grid gap-2">
         <h3 className={sectionLabelClassName}>What this means</h3>
         <p className="text-lg font-semibold">Not assessed</p>
@@ -415,7 +425,7 @@ export function FieldInspectorPanel({
       // An unnamed link would read the whole record just to title the panel.
       eyebrow={
         name ? (
-          <ExplanationEntityLink entity={entity} id={id} name={name} />
+          <ExplanationEntityLink entity={entity} id={id} name={name} oneLine />
         ) : (
           entityLabel(entity)
         )
@@ -431,7 +441,7 @@ export function FieldInspectorPanel({
         </output>
       ) : null}
       {isUnassessedQuality(entity, field) ? (
-        <UnassessedQualityExplanation entity={entity} id={id} />
+        <UnassessedQualityExplanation entity={entity} id={id} chrome="panel" />
       ) : (
         <WhyValueContents
           key={`${entity}:${id}:${field}`}
@@ -510,7 +520,11 @@ export function WhyValue({
         key: `why:${entity}:${id}:${field}`,
         title: inspectorLabel(label),
         content: unassessed ? (
-          <UnassessedQualityExplanation entity={entity} id={id} />
+          <UnassessedQualityExplanation
+            entity={entity}
+            id={id}
+            chrome="drill"
+          />
         ) : (
           <WhyValueContents {...target} chrome="drill" />
         ),
@@ -980,6 +994,7 @@ function WhyValueLoadedBody({
         renderFieldWhy={(props) => <WhyValue {...props} />}
         resetPreviewSource={resetPreviewSource}
         previewingReset={previewingReset}
+        chainSummarized={allocationSummaryOf(data)?.replacesChain}
       />
       {data.imageChain ? <ImageChain chain={data.imageChain} /> : null}
       {data.qualityBreakdown ? (
@@ -999,7 +1014,7 @@ function WhyValueLoadedBody({
         />
       ) : null}
       {currentQualityControls.length > 0 ? (
-        <section className="grid gap-2 border-t border-border pt-2">
+        <section className={cn("grid gap-2", inspectorSectionClassName)}>
           <h3 className={sectionLabelClassName}>Current exception controls</h3>
           {currentQualityControls.map((check) => (
             <div key={check.check} className="grid gap-1 text-xs">
@@ -1012,7 +1027,7 @@ function WhyValueLoadedBody({
       {!data.qualityBreakdown && qualityChecks?.length ? (
         <PropertyQualityChecks entity={entity} id={id} checks={qualityChecks} />
       ) : null}
-      {visibleSources(data).length > 0 ? <EvidenceList data={data} /> : null}
+      <EvidenceList data={data} />
       {data.truncated && !truncatedMentionedInCaveats ? (
         <p className="text-xs leading-5 text-muted-foreground">
           Evidence is bounded; the displayed sources are not an exhaustive list.
@@ -1035,7 +1050,7 @@ export function ExplanationTechnicalDetails({
   return (
     // Parts, not `Disclosure`: the trigger keeps this popover's section-label
     // heading, which `Disclosure`'s summary row cannot carry.
-    <DisclosureRoot state={{}} className="border-t border-border pt-2">
+    <DisclosureRoot state={{}} className={inspectorSectionClassName}>
       <h3 className={sectionLabelClassName}>
         <DisclosureTrigger>Technical details</DisclosureTrigger>
       </h3>

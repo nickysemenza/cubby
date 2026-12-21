@@ -4,10 +4,12 @@ import type {
   FieldDecisionStep,
   FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   ReportRefLink,
   ReportTimeDisplay,
@@ -19,8 +21,11 @@ import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 
 import {
+  AllocationShareFacts,
+  allocationShareOf,
   ExplanationEntityLink,
   humanizeExplanationToken,
+  inspectorSectionClassName,
   ReadableExplanationValue,
   sectionLabelClassName,
   type ExplanationSource,
@@ -71,6 +76,104 @@ function uniqueKeys<T>(items: readonly T[], baseKey: (item: T) => string) {
   });
 }
 
+type SummarizedShare = {
+  source: ExplanationSource;
+  share: NonNullable<ReturnType<typeof allocationShareOf>>;
+};
+export type AllocationSummary = {
+  /** Shares the summary lists, so the Evidence section leaves them out. */
+  shares: readonly SummarizedShare[];
+  /** The main chain has no rows of its own, so the summary line stands in. */
+  replacesChain: boolean;
+  follows: string;
+  count: string;
+};
+
+/**
+ * How an allocated value divides. A chain with no rows only says that the
+ * value follows its contributors, which the summary line says once.
+ */
+export function allocationSummaryOf(
+  data: Pick<
+    FieldExplanationOutput,
+    "resolutionEvidence" | "sources" | "truncated"
+  >,
+): AllocationSummary | null {
+  const evidence = data.resolutionEvidence;
+  if (!evidence) return null;
+  const { chain, steps, outcome } = evidence;
+  const contributors = evidence.contributors?.length ?? 0;
+  const shares =
+    contributors > 0 || outcome === "mixed" || chain.rows.length === 0
+      ? data.sources.flatMap((source) => {
+          const share = allocationShareOf(source);
+          return share ? [{ source, share }] : [];
+        })
+      : [];
+  const replacesChain =
+    chain.rows.length === 0 &&
+    (contributors > 0 || shares.length > 0) &&
+    (outcome === "mixed" || outcome === "resolved") &&
+    !chain.title &&
+    !chain.links?.length &&
+    !steps?.length;
+  if (!replacesChain && shares.length === 0) return null;
+  const shown = shares.length || contributors;
+  // Bounded evidence undercounts, so the server's own total is quoted then.
+  const counted = !data.truncated && contributors > 0;
+  return {
+    shares,
+    replacesChain,
+    follows: counted
+      ? `Follows ${contributors} contributing ${contributors === 1 ? "item" : "items"}`
+      : chain.empty,
+    count:
+      (data.truncated && chain.footer) ||
+      `${shown} ${shown === 1 ? "share" : "shares"}`,
+  };
+}
+
+/** Each category's share of an allocated value, one line apiece. */
+export function AllocationShares({
+  shares,
+}: Pick<AllocationSummary, "shares">) {
+  if (shares.length === 0) return null;
+  const keys = uniqueKeys(
+    shares,
+    ({ source }) => source.entity?.entityId ?? source.label,
+  );
+  return (
+    <ul
+      aria-label="Allocation shares"
+      className="grid min-w-0 gap-1 rounded-well bg-well px-2.5 py-1.5 text-xs"
+    >
+      {shares.map(({ source, share }, index) => (
+        <li
+          key={keys[index]}
+          data-allocation-share=""
+          className="flex min-h-6 min-w-0 items-center justify-between gap-2"
+        >
+          {source.entity ? (
+            // A pill's own fill is the well's, so here it takes the sheet's.
+            <span className="inline-flex min-w-0 rounded-chip border border-border [&_[data-entity-pill]]:bg-sheet">
+              <ExplanationEntityLink
+                entity={source.entity.entityKind}
+                id={source.entity.entityId}
+                oneLine
+              />
+            </span>
+          ) : (
+            <span className="min-w-0 truncate font-medium text-foreground">
+              Unclassified
+            </span>
+          )}
+          <AllocationShareFacts {...share} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * Derive a row's display status strictly from the server's `step.effect` or
  * `row.state`. `fallback` is never a winner; clients never rerun precedence.
@@ -86,6 +189,10 @@ function rowStatusOf(
     ? "skipped"
     : "context";
 }
+
+/** Consulted without supplying the value, so the row recedes. */
+const isPassedOver = (status: LedgerRowStatus) =>
+  status === "skipped" || status === "fallback";
 
 const statusLabels: Record<LedgerRowStatus, string | null> = {
   used: "Used",
@@ -114,15 +221,24 @@ function observationFacts(observation: ExplanationSource): ExplanationValue {
   );
 }
 
+/** Whether an observation describes the row's own record (or its lack of one). */
+function isRowSource(
+  observation: ExplanationSource,
+  row: ReportRecordRow,
+): boolean {
+  return (
+    (observation.entity?.entityKind ?? null) === row.entity &&
+    (observation.entity?.entityId ?? null) === row.id
+  );
+}
+
 function isTrivialDuplicateObservation(
   observation: ExplanationSource,
   row: ReportRecordRow,
 ): boolean {
   if (observation.fields && observation.fields.length > 0) return false;
-  const sameEntity =
-    (observation.entity?.entityKind ?? null) === row.entity &&
-    (observation.entity?.entityId ?? null) === row.id;
-  if (!sameEntity || observation.label !== row.title) return false;
+  if (!isRowSource(observation, row) || observation.label !== row.title)
+    return false;
   if (observation.value === null) return true;
   return (
     (typeof observation.value === "string" ||
@@ -130,6 +246,38 @@ function isTrivialDuplicateObservation(
     row.trailing !== null &&
     String(observation.value) === row.trailing
   );
+}
+
+const categoryBindingSchema = z.strictObject({
+  mode: z.string().min(1),
+  category: z.string().nullable().optional(),
+});
+type CategoryBinding = {
+  observation: ExplanationSource;
+  mode: string;
+  category: ReturnType<typeof parseShortcode>;
+};
+
+/**
+ * A category's own binding (`inherit`, `mapped`, …) fits beside its pill, with
+ * the category it maps to in the value column. Anything richer stays below.
+ */
+function rowCategoryBinding(
+  observations: readonly ExplanationSource[],
+  row: ReportRecordRow,
+): CategoryBinding | null {
+  for (const observation of observations) {
+    if (observation.fields?.length || !isRowSource(observation, row)) continue;
+    const parsed = categoryBindingSchema.safeParse(
+      observationFacts(observation),
+    );
+    if (!parsed.success) continue;
+    const code = parsed.data.category ?? null;
+    const category = code === null ? null : parseShortcode(code);
+    if (code !== null && !category) continue;
+    return { observation, mode: parsed.data.mode, category };
+  }
+  return null;
 }
 
 function isMatchingRef(row: ReportRecordRow, ref: SourceRef | null): boolean {
@@ -147,12 +295,15 @@ export function ResolutionEvidence({
   renderFieldWhy,
   resetPreviewSource,
   previewingReset = false,
+  chainSummarized = false,
 }: {
   evidence?: FieldExplanationOutput["resolutionEvidence"];
   renderFieldWhy?: RenderFieldWhy;
   /** Server-identified source that would decide on reset, when available. */
   resetPreviewSource?: SourceRef | null;
   previewingReset?: boolean;
+  /** The value summary above already stands in for a chain without rows. */
+  chainSummarized?: boolean;
 }) {
   if (!evidence) return null;
   const contributors = evidence.contributors ?? [];
@@ -176,30 +327,33 @@ export function ResolutionEvidence({
   return (
     <section
       aria-label="Field sources"
-      className="grid min-w-0 gap-1.5 border-t border-border pt-2"
+      className={cn("grid gap-1.5 empty:hidden", inspectorSectionClassName)}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className={sectionLabelClassName}>
-          {evidence.chain.title ?? "All sources in priority order"}
-        </h3>
-        {evidence.outcome === "mixed" ? (
-          <Badge variant="warning" size="xs">
-            Mixed
-          </Badge>
-        ) : evidence.outcome === "blocked" ? (
-          <Badge variant="destructive" size="xs">
-            Blocked
-          </Badge>
-        ) : null}
-      </div>
-
-      <ResolutionLedger
-        block={evidence.chain}
-        steps={evidence.steps}
-        nextSource={nextSource}
-        previewingReset={previewingReset}
-        renderFieldWhy={renderFieldWhy}
-      />
+      {chainSummarized ? null : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className={sectionLabelClassName}>
+              {evidence.chain.title ?? "All sources in priority order"}
+            </h3>
+            {evidence.outcome === "mixed" ? (
+              <Badge variant="warning" size="xs">
+                Mixed
+              </Badge>
+            ) : evidence.outcome === "blocked" ? (
+              <Badge variant="destructive" size="xs">
+                Blocked
+              </Badge>
+            ) : null}
+          </div>
+          <ResolutionLedger
+            block={evidence.chain}
+            steps={evidence.steps}
+            nextSource={nextSource}
+            previewingReset={previewingReset}
+            renderFieldWhy={renderFieldWhy}
+          />
+        </>
+      )}
 
       {evidence.coverage && evidence.coverage.omitted > 0 ? (
         <p className="text-xs text-muted-foreground">
@@ -218,7 +372,10 @@ export function ResolutionEvidence({
       {contributors.length > 0 ? (
         <section
           aria-label="Contributing records"
-          className="grid min-w-0 gap-1.5 border-t border-border pt-2"
+          className={cn(
+            "grid gap-1.5",
+            !chainSummarized && inspectorSectionClassName,
+          )}
         >
           <h4 className={sectionLabelClassName}>
             Contributing records ({contributors.length})
@@ -235,18 +392,38 @@ export function ResolutionEvidence({
               renderFieldWhy={renderFieldWhy}
             />
           ) : (
-            contributors.map((contributor, index) => (
-              <ContributorLedger
-                key={contributorKeys[index]}
-                contributor={contributor}
-                renderFieldWhy={renderFieldWhy}
-              />
-            ))
+            <div className="grid min-w-0 gap-2">
+              {contributors.map((contributor, index) => (
+                <ContributorLedger
+                  key={contributorKeys[index]}
+                  contributor={contributor}
+                  renderFieldWhy={renderFieldWhy}
+                />
+              ))}
+            </div>
           )}
         </section>
       ) : null}
     </section>
   );
+}
+
+/**
+ * Contributor chains prepend a summary of the record itself before their first
+ * decision. No step decides on that row, so it is the contributor's heading.
+ */
+function splitContributorSummary({
+  chain,
+  steps,
+}: NonNullable<Evidence["contributors"]>[number]) {
+  const [summary, ...rows] = chain.rows;
+  if (!summary || summary.detail || steps?.some((step) => step.rowIndex === 0))
+    return { summary: null, rows: chain.rows, steps };
+  return {
+    summary,
+    rows,
+    steps: steps?.map((step) => ({ ...step, rowIndex: step.rowIndex - 1 })),
+  };
 }
 
 function ContributorLedger({
@@ -257,34 +434,89 @@ function ContributorLedger({
   renderFieldWhy?: RenderFieldWhy;
 }) {
   const block = contributor.chain;
+  const { summary, rows, steps } = splitContributorSummary(contributor);
   return (
     <div
       data-contributor-ledger=""
-      className="grid min-w-0 gap-1.5 border-t border-border/70 pt-2.5 first:border-t-0 first:pt-0"
+      className="@container -mx-3 grid min-w-0 gap-1 border-t border-border px-3 pt-2 first:border-t-0 first:pt-0"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-        <h5 className="font-medium text-foreground">
+      {summary ? (
+        <ContributorHeader
+          title={block.title ?? summary.title}
+          summary={summary}
+        />
+      ) : (
+        <h5 className="text-xs font-medium text-foreground">
           <ShortcodeProse>{block.title ?? "Contributor"}</ShortcodeProse>
         </h5>
-        {block.rows[0]?.trailing ? (
-          <span className="font-medium text-muted-foreground">
-            <ShortcodeProse>{block.rows[0].trailing}</ShortcodeProse>
-          </span>
-        ) : null}
-      </div>
-      <ResolutionLedger
-        block={{ ...block, title: undefined }}
-        steps={contributor.steps}
-        nextSource={null}
-        previewingReset={false}
-        renderFieldWhy={renderFieldWhy}
-      />
+      )}
+      {rows.length > 0 || steps?.length || !summary ? (
+        <ResolutionLedger
+          block={{ ...block, title: undefined, rows }}
+          steps={steps}
+          nextSource={null}
+          previewingReset={false}
+          renderFieldWhy={renderFieldWhy}
+        />
+      ) : null}
       {contributor.coverage && contributor.coverage.omitted > 0 ? (
         <p className="text-xs text-muted-foreground">
           Showing {contributor.coverage.shown} of {contributor.coverage.total}{" "}
           evaluation rows.
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/** One line: the record, what it contributes, and the value it settled on. */
+function ContributorHeader({
+  title,
+  summary,
+}: {
+  title: string;
+  summary: ReportRecordRow;
+}) {
+  return (
+    <div
+      data-contributor-header=""
+      className="flex min-w-0 items-start justify-between gap-x-2 text-xs"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+        {/* The title asks for 12rem, then grows; a caption that no longer fits
+          beside it moves below instead of squeezing it. */}
+        <h5 className="flex min-h-6 max-w-max min-w-0 shrink grow basis-48 items-center font-semibold text-foreground-strong">
+          {summary.entity && summary.id ? (
+            <LedgerSourceCell row={summary} rowSourceName={title} />
+          ) : (
+            <span className="min-w-0 truncate" title={title}>
+              <ShortcodeProse>{title}</ShortcodeProse>
+            </span>
+          )}
+        </h5>
+        <div className="flex max-w-full flex-wrap items-center gap-x-1.5 text-2xs text-muted-foreground empty:hidden">
+          {summary.title !== title ? (
+            <span>
+              <ShortcodeProse>{summary.title}</ShortcodeProse>
+            </span>
+          ) : null}
+          <LedgerRowLinks row={summary} />
+          <LedgerLines lines={summary.lines ?? []} inheritTone />
+          <LedgerBadges row={summary} />
+        </div>
+      </div>
+      <div className="flex min-h-6 max-w-[52cqi] shrink-0 flex-wrap items-center justify-end gap-x-1.5 text-right [overflow-wrap:anywhere]">
+        {summary.trailing ? (
+          <span className="font-semibold text-foreground-strong">
+            <ShortcodeProse>{summary.trailing}</ShortcodeProse>
+          </span>
+        ) : null}
+        {summary.state ? (
+          <span className="text-2xs text-muted-foreground">
+            {summary.state.label}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -367,7 +599,8 @@ function ResolutionLedger({
         <div className="min-w-0">
           <ol
             aria-label={block.title ?? "All sources in priority order"}
-            className="@container grid text-xs tabular-nums"
+            // Rows bleed to the inspector's edges, so a used row's tint does.
+            className="@container -mx-3 grid text-xs tabular-nums"
           >
             {entries.map((entry) => (
               <LedgerRowView
@@ -403,62 +636,95 @@ function ResolutionLedger({
   );
 }
 
-function LedgerPriorityCell({
-  row,
-  rowSourceName,
-  primaryStep,
-}: {
-  row: ReportRecordRow;
-  primaryStep: FieldDecisionStep | undefined;
-  rowSourceName: string | null;
-}) {
-  const sourceSubtitle =
-    primaryStep &&
-    primaryStep.source !== "self" &&
-    !row.title
-      .toLowerCase()
-      .includes(humanizeExplanationToken(primaryStep.source).toLowerCase())
-      ? humanizeExplanationToken(primaryStep.source)
-      : null;
+function LedgerBadges({ row }: { row: ReportRecordRow }) {
   const badges = row.badges ?? [];
   const badgeKeys = uniqueKeys(
     badges,
     (badge) => `${badge.tone ?? ""}:${badge.label}`,
   );
+  return badges.map((badge, index) => (
+    <Badge
+      key={badgeKeys[index]}
+      size="xs"
+      variant={badge.tone ? BADGE_VARIANT[badge.tone] : "secondary"}
+    >
+      {badge.label}
+    </Badge>
+  ));
+}
+
+function LedgerPriorityCell({
+  row,
+  rowSourceName,
+  primaryStep,
+  mode,
+  status,
+}: {
+  row: ReportRecordRow;
+  primaryStep: FieldDecisionStep | undefined;
+  rowSourceName: string | null;
+  mode: string | null;
+  status: LedgerRowStatus;
+}) {
+  const source =
+    primaryStep && primaryStep.source !== "self"
+      ? humanizeExplanationToken(primaryStep.source)
+      : null;
+  const sourceSubtitle =
+    source && !row.title.toLowerCase().includes(source.toLowerCase())
+      ? source
+      : null;
+  // The pill's mark already draws its record type (normalize snake_case vs camelCase).
+  const drawnByPill =
+    Boolean(row.id && row.entity && primaryStep?.source) &&
+    humanizeExplanationToken(primaryStep!.source).toLowerCase() ===
+      humanizeExplanationToken(row.entity!).toLowerCase();
   return (
     <div className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
       {!row.entity || !row.id || rowSourceName !== row.title ? (
-        <span className="font-medium text-foreground">
+        <span
+          className={cn(
+            "font-medium",
+            isPassedOver(status) ? "text-muted-foreground" : "text-foreground",
+          )}
+        >
           <ShortcodeProse>{row.title}</ShortcodeProse>
         </span>
       ) : null}
-      <LedgerSourceCell row={row} rowSourceName={rowSourceName} />
+      <span className="flex max-w-full min-w-0 items-center gap-1.5 empty:hidden">
+        <LedgerSourceCell row={row} rowSourceName={rowSourceName} />
+        {mode ? (
+          <span
+            data-row-mode={mode}
+            className={cn(
+              "shrink-0 text-2xs",
+              status === "used"
+                ? "text-foreground-secondary"
+                : "text-muted-foreground",
+            )}
+          >
+            {mode.replaceAll("_", " ")}
+          </span>
+        ) : null}
+      </span>
+      <LedgerRowLinks row={row} />
       {sourceSubtitle ? (
-        <span className="text-[11px] text-muted-foreground">
+        <span
+          className={
+            drawnByPill ? "sr-only" : "text-[11px] text-muted-foreground"
+          }
+        >
           {sourceSubtitle}
         </span>
       ) : null}
       {primaryStep?.branch ? (
-        <div className="pt-0.5">
-          <ExplanationEntityLink
-            entity={primaryStep.branch.entityKind}
-            id={primaryStep.branch.entityId}
-          />
-        </div>
+        <ExplanationEntityLink
+          entity={primaryStep.branch.entityKind}
+          id={primaryStep.branch.entityId}
+          oneLine
+        />
       ) : null}
-      {badges.length > 0 ? (
-        <div className="flex flex-wrap gap-1 pt-0.5">
-          {badges.map((badge, index) => (
-            <Badge
-              key={badgeKeys[index]}
-              size="xs"
-              variant={badge.tone ? BADGE_VARIANT[badge.tone] : "secondary"}
-            >
-              {badge.label}
-            </Badge>
-          ))}
-        </div>
-      ) : null}
+      <LedgerBadges row={row} />
     </div>
   );
 }
@@ -470,26 +736,27 @@ function LedgerSourceCell({
   row: ReportRecordRow;
   rowSourceName: string | null;
 }) {
-  const parsedRowEntity = row.entity
-    ? entitySchema.safeParse(row.entity)
-    : null;
+  if (!row.entity || !row.id) return null;
+  const parsedRowEntity = entitySchema.safeParse(row.entity);
+  return parsedRowEntity.success ? (
+    <ExplanationEntityLink
+      entity={parsedRowEntity.data}
+      id={row.id}
+      name={rowSourceName}
+      oneLine
+    />
+  ) : (
+    <ReportRefLink
+      reference={{ entity: row.entity, id: row.id }}
+      text={rowSourceName ?? row.id}
+    />
+  );
+}
+
+/** When the row happened and the outside page that shows it. */
+function LedgerRowLinks({ row }: { row: ReportRecordRow }) {
   return (
     <>
-      {row.entity && row.id ? (
-        parsedRowEntity?.success ? (
-          <ExplanationEntityLink
-            entity={parsedRowEntity.data}
-            id={row.id}
-            name={rowSourceName}
-          />
-        ) : (
-          <ReportRefLink
-            reference={{ entity: row.entity, id: row.id }}
-            text={rowSourceName ?? row.id}
-          />
-        )
-      ) : null}
-
       {row.time ? (
         <span className="text-[11px] text-muted-foreground">
           <ReportTimeDisplay time={row.time} />
@@ -520,44 +787,56 @@ function LedgerValueCell({
   row,
   status,
   statusLabel,
+  category,
   isNextOnReset,
   previewingReset,
 }: {
   row: ReportRecordRow;
   status: LedgerRowStatus;
   statusLabel: string | null;
+  category: CategoryBinding["category"];
   isNextOnReset: boolean;
   previewingReset: boolean;
 }) {
   const isUsed = status === "used";
   const isBlocked = status === "blocked";
   const isPreviewTarget = isNextOnReset && previewingReset;
+  const valueClassName = cn(
+    "min-w-0 truncate font-medium",
+    isPassedOver(status) && "text-muted-foreground",
+    (isUsed || isPreviewTarget) && "font-semibold text-positive",
+  );
   return (
-    <div className="col-start-3 row-start-1 grid max-w-[52cqi] min-w-0 content-start text-right [overflow-wrap:anywhere]">
-      {row.trailing ? (
-        <span
-          className={cn(
-            "font-medium",
-            (isUsed || isPreviewTarget) && "font-semibold text-positive",
-          )}
-        >
-          <ShortcodeProse>{row.trailing}</ShortcodeProse>
-        </span>
-      ) : null}
-      {statusLabel ? (
-        <span
-          className={cn(
-            "text-[11px] leading-snug",
-            isUsed
-              ? "font-semibold text-positive"
-              : isBlocked
-                ? "font-medium text-destructive"
-                : "text-muted-foreground",
-          )}
-        >
-          {isUsed ? `✓ ${statusLabel}` : statusLabel}
-        </span>
-      ) : null}
+    <div className="col-start-3 row-start-1 grid max-w-[52cqi] min-w-0 text-right">
+      <div className="flex min-w-0 items-baseline justify-end gap-x-1.5">
+        {category ? (
+          <EntityRefLink
+            entity={category.type}
+            id={category.shortcode}
+            name={row.trailing}
+            bare
+            className={valueClassName}
+          />
+        ) : row.trailing ? (
+          <span className={valueClassName} title={row.trailing}>
+            <ShortcodeProse>{row.trailing}</ShortcodeProse>
+          </span>
+        ) : null}
+        {statusLabel ? (
+          <span
+            className={cn(
+              "shrink-0 text-[11px] leading-snug whitespace-nowrap",
+              isUsed
+                ? "font-semibold text-positive"
+                : isBlocked
+                  ? "font-medium text-destructive"
+                  : "text-muted-foreground",
+            )}
+          >
+            {isUsed ? `✓ ${statusLabel}` : statusLabel}
+          </span>
+        ) : null}
+      </div>
       {isNextOnReset ? (
         <span className="text-[11px] leading-snug font-semibold text-positive">
           {previewingReset ? "Reset preview" : "Next on reset"}
@@ -586,9 +865,7 @@ function StepObservationList({
       {observations.map((observation, index) => {
         const name = observationName(observation);
         const sameAsRowSource =
-          observation.entity !== null &&
-          observation.entity.entityKind === row.entity &&
-          observation.entity.entityId === row.id;
+          observation.entity !== null && isRowSource(observation, row);
         const facts = observationFacts(observation);
         const showFacts =
           observation.entity === null ||
@@ -596,8 +873,10 @@ function StepObservationList({
             (typeof facts !== "object" ||
               Array.isArray(facts) ||
               Object.keys(facts).length > 0));
-        const showHeading =
-          observation.label !== name || !observation.entity || sameAsRowSource;
+        // The row itself already prints its title and its record's name.
+        const showHeading = isRowSource(observation, row)
+          ? observation.label !== row.title && observation.label !== name
+          : observation.label !== name || !observation.entity;
         return (
           <div key={keys[index]} className="grid min-w-0 gap-1 text-xs">
             {showHeading || (observation.entity && !sameAsRowSource) ? (
@@ -636,6 +915,46 @@ function StepObservationList({
   );
 }
 
+function LedgerLines({
+  lines,
+  inheritTone = false,
+}: {
+  lines: NonNullable<ReportRecordRow["lines"]>;
+  /** Untoned lines read as metadata instead of the row's result. */
+  inheritTone?: boolean;
+}) {
+  const lineKeys = uniqueKeys(
+    lines,
+    (line) =>
+      `${line.tone ?? ""}:${line.text}:${line.ref?.id ?? line.url ?? ""}`,
+  );
+  return lines.map((line, index) => (
+    <p
+      key={lineKeys[index]}
+      className={cn(
+        "min-w-0 break-words",
+        line.tone ? TONE_TEXT[line.tone] : !inheritTone && "text-foreground",
+      )}
+    >
+      {line.ref ? (
+        <ReportRefLink reference={line.ref} text={line.text} />
+      ) : line.url ? (
+        <a
+          href={line.url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-2"
+        >
+          <span>{line.text}</span>
+          <ExternalLinkIcon aria-hidden className="size-3" />
+        </a>
+      ) : (
+        <ShortcodeProse>{line.text}</ShortcodeProse>
+      )}
+    </p>
+  ));
+}
+
 function LedgerWhyCell({
   row,
   steps,
@@ -649,11 +968,6 @@ function LedgerWhyCell({
 }) {
   const primaryStep = steps[0];
   const lines = row.lines ?? [];
-  const lineKeys = uniqueKeys(
-    lines,
-    (line) =>
-      `${line.tone ?? ""}:${line.text}:${line.ref?.id ?? line.url ?? ""}`,
-  );
   const coverageSteps = steps.filter(
     (step) => step.coverage && step.coverage.omitted > 0,
   );
@@ -679,31 +993,7 @@ function LedgerWhyCell({
     <div className="col-span-2 col-start-2 grid min-w-0 gap-1 pt-0.5 leading-snug [overflow-wrap:anywhere]">
       {lines.length > 0 ? (
         <div className="grid min-w-0 gap-0.5">
-          {lines.map((line, index) => (
-            <p
-              key={lineKeys[index]}
-              className={cn(
-                "min-w-0 break-words",
-                line.tone ? TONE_TEXT[line.tone] : "text-foreground",
-              )}
-            >
-              {line.ref ? (
-                <ReportRefLink reference={line.ref} text={line.text} />
-              ) : line.url ? (
-                <a
-                  href={line.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 underline underline-offset-2"
-                >
-                  <span>{line.text}</span>
-                  <ExternalLinkIcon aria-hidden className="size-3" />
-                </a>
-              ) : (
-                <ShortcodeProse>{line.text}</ShortcodeProse>
-              )}
-            </p>
-          ))}
+          <LedgerLines lines={lines} />
         </div>
       ) : reason ? (
         <p className="text-muted-foreground">
@@ -779,8 +1069,11 @@ function LedgerRowView({
     (matchingObservation ? observationName(matchingObservation) : null) ??
     (isMatchingRef(row, nextSource) ? (nextSource?.name ?? null) : null) ??
     (row.title.trim().length > 0 ? row.title : null);
+  const binding = rowCategoryBinding(observations, row);
   const detailObservations = observations.filter(
-    (observation) => !isTrivialDuplicateObservation(observation, row),
+    (observation) =>
+      observation !== binding?.observation &&
+      !isTrivialDuplicateObservation(observation, row),
   );
 
   return (
@@ -790,7 +1083,8 @@ function LedgerRowView({
       data-step-effect={primaryStep?.effect}
       data-next-on-reset={isNextOnReset ? "true" : undefined}
       className={cn(
-        "grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-1.5 border-t border-border py-1.5 first:border-t-0",
+        "grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-1.5 border-t border-border px-3 first:border-t-0",
+        isPassedOver(status) ? "py-1 text-muted-foreground" : "py-1.5",
         isUsed && "bg-positive-surface/55",
         isBlocked && "bg-destructive-surface/25",
         isPreviewTarget && "bg-positive-surface/40",
@@ -809,11 +1103,14 @@ function LedgerRowView({
         row={row}
         primaryStep={primaryStep}
         rowSourceName={rowSourceName}
+        mode={binding?.mode ?? null}
+        status={status}
       />
       <LedgerValueCell
         row={row}
         status={status}
         statusLabel={statusLabel}
+        category={binding?.category ?? null}
         isNextOnReset={isNextOnReset}
         previewingReset={previewingReset}
       />

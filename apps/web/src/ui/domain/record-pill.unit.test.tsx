@@ -72,6 +72,24 @@ describe("shared record layout components", () => {
     expect(screen.getByText("SUB-100").className).toContain("truncate");
   });
 
+  it("sets title on RecordPill when ancestors are elided in strip mode", () => {
+    render(
+      <RecordPillHost host="strip">
+        <RecordPill
+          oneLine
+          name="Tune-up"
+          title="Mobility / Vehicle / Tune-up"
+          mark={mark}
+        />
+      </RecordPillHost>,
+    );
+
+    const name = screen.getByText("Tune-up");
+    const pill = name.closest("[data-entity-pill]");
+    expect(name.className).toContain("truncate");
+    expect(pill).toHaveAttribute("title", "Mobility / Vehicle / Tune-up");
+  });
+
   it("wraps long IDs in Facts while keeping money elements atomic", () => {
     const checksum =
       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

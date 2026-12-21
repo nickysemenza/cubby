@@ -34,6 +34,7 @@ import {
   type DecisionLevel,
 } from "~/ui/machinery/decision-levels";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 
 import {
@@ -41,6 +42,11 @@ import {
   ReadableExplanationValue,
 } from "./explanation-primitives";
 import { FieldOriginLine, writerName } from "./field-origin";
+import {
+  AllocationShares,
+  allocationSummaryOf,
+  type AllocationSummary,
+} from "./resolution-evidence";
 
 export function DecisionValue({
   entity,
@@ -165,6 +171,7 @@ function DecidingOwnerLine({
   envelope,
   by,
   outcome,
+  allocation,
 }: {
   envelope: Pick<ReadableFieldEnvelope, "result"> & {
     current?: ReadableFieldEnvelope["current"];
@@ -173,6 +180,7 @@ function DecidingOwnerLine({
   outcome?: NonNullable<
     FieldExplanationOutput["resolutionEvidence"]
   >["outcome"];
+  allocation?: AllocationSummary | null;
 }) {
   if (envelope.result.kind === "missing")
     return <span className="text-warning-ink">{FIELD_WAITING_LABEL}</span>;
@@ -206,6 +214,12 @@ function DecidingOwnerLine({
           id={provenance.source.entityId}
           name={provenance.source.name}
         />
+      </span>
+    );
+  if (allocation?.replacesChain)
+    return (
+      <span className="font-normal text-muted-foreground">
+        {allocation.follows}
       </span>
     );
   if (provenance?.kind === "allocated")
@@ -258,6 +272,7 @@ export function FieldDecisionSummary({
   const session = authClient.useSession();
   const { controls } = envelope.current;
   const origin = data?.origin ?? null;
+  const allocation = data ? allocationSummaryOf(data) : null;
   const by = origin?.writer
     ? writerName(origin.writer, session.data?.user.name)
     : null;
@@ -305,6 +320,7 @@ export function FieldDecisionSummary({
                 envelope={envelope}
                 by={by}
                 outcome={data?.resolutionEvidence?.outcome}
+                allocation={allocation}
               />
             )}
             {!showingPreview && envelope.result.kind === "cached" ? (
@@ -317,19 +333,35 @@ export function FieldDecisionSummary({
             ) : null}
           </div>
         </div>
-        {!resetPreview ? setButton : null}
-        {resetPreview && onToggleResetPreview ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            aria-pressed={showingPreview}
-            onClick={onToggleResetPreview}
-          >
-            {showingPreview ? "Exit preview" : "Preview reset"}
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1.5 empty:hidden">
+          {!showingPreview && allocation?.replacesChain ? (
+            <Badge
+              variant={
+                data?.resolutionEvidence?.outcome === "mixed"
+                  ? "warning"
+                  : "outline"
+              }
+              size="xs"
+            >
+              {allocation.count}
+            </Badge>
+          ) : null}
+          {!resetPreview ? setButton : null}
+          {resetPreview && onToggleResetPreview ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-pressed={showingPreview}
+              onClick={onToggleResetPreview}
+            >
+              {showingPreview ? "Exit preview" : "Preview reset"}
+            </Button>
+          ) : null}
+        </div>
       </div>
+
+      {allocation ? <AllocationShares shares={allocation.shares} /> : null}
 
       {data && origin ? (
         <FieldOriginLine
@@ -353,7 +385,7 @@ export function FieldDecisionSummary({
       {resetPreview ? (
         <div
           data-slot="reset-preview"
-          className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs leading-5 text-foreground"
+          className="rounded-well bg-well px-2.5 py-1.5 text-xs leading-5 text-foreground"
         >
           {showingPreview ? (
             <p className="text-muted-foreground">
@@ -572,24 +604,21 @@ export function FieldChain({
     },
     {
       level: "source",
-      title: source
-        ? fieldDecidingLine({
-            kind: "source",
-            source: source.name ?? source.entityId,
-          })
-        : "From another record",
+      title: source ? (
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+          <span>From</span>
+          <ExplanationEntityLink
+            entity={source.entityKind}
+            id={source.entityId}
+            name={source.name}
+          />
+        </span>
+      ) : (
+        "From another record"
+      ),
       children:
-        source && envelope ? (
-          <div className="grid gap-1">
-            <ExplanationEntityLink
-              entity={source.entityKind}
-              id={source.entityId}
-              name={source.name}
-            />
-            {deciding === "source" ? (
-              <ResultValue envelope={envelope} entity={entity} field={field} />
-            ) : null}
-          </div>
+        source && envelope && deciding === "source" ? (
+          <ResultValue envelope={envelope} entity={entity} field={field} />
         ) : null,
     },
     {

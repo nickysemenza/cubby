@@ -64,8 +64,8 @@ function ReferenceItems({
     <span
       className={
         compactFacts
-          ? "flex max-w-full min-w-0 flex-col items-start gap-1"
-          : "flex max-w-full min-w-0 flex-wrap gap-x-2 gap-y-0.5"
+          ? "flex max-w-full min-w-0 flex-wrap items-center gap-1"
+          : "flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
       }
     >
       {visible.map((item) => (
@@ -87,6 +87,7 @@ function ReferenceItems({
           {expanded ? "Show less" : `+${items.length - limit} more`}
         </Button>
       )}
+      {trailing}
     </span>
   );
   // Compact inspector facts hold long email subjects / related records on one

@@ -219,6 +219,49 @@ function PreviewRelatedRecords({
         });
         if (items.length === 0) return null;
         const remaining = branch.totalCount - items.length;
+        const singleNode = items[0];
+        if (density === "compact" && branch.totalCount === 1 && singleNode) {
+          const trailing = nodeTrailingMeta(singleNode.metadata);
+          return (
+            <LinkedRecordProvider
+              key={branch.relationshipKey}
+              value={{ relationship: branch.label }}
+            >
+              <div
+                data-slot="preview-related-single"
+                className="flex min-w-0 items-center gap-2 border-t border-border pt-1.5 text-xs"
+              >
+                <Eyebrow as="span" className="shrink-0">
+                  {branch.label}
+                </Eyebrow>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <EntityIdentityMark
+                    entity={singleNode.entityKind}
+                    id={singleNode.entityId}
+                    name={singleNode.label}
+                    displayImage={singleNode.image ?? null}
+                    size="inline"
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    <EntityRefLink
+                      entity={singleNode.entityKind}
+                      id={singleNode.entityId}
+                      name={singleNode.label}
+                      displayImage={singleNode.image ?? null}
+                      bare
+                      className="truncate font-medium"
+                    />
+                  </span>
+                </div>
+                {trailing && (
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                    {trailing}
+                  </span>
+                )}
+              </div>
+            </LinkedRecordProvider>
+          );
+        }
         return (
           <div key={branch.relationshipKey} className="flex flex-col gap-1">
             <div className="flex items-baseline justify-between gap-2">

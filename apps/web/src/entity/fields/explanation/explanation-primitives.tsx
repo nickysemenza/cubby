@@ -14,6 +14,7 @@ import { isBrowserRoutedEntity } from "~/entity/entity-identity";
 import { formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Badge } from "~/ui/primitives/badge";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { NoneValue } from "~/ui/primitives/none-value";
 
@@ -23,6 +24,10 @@ export type ExplanationValue = ExplanationSource["value"];
 export const sectionLabelClassName =
   "text-xs font-semibold text-muted-foreground";
 
+/** A hairline section that bleeds to the edges of the inspector's `p-3` body. */
+export const inspectorSectionClassName =
+  "-mx-3 min-w-0 border-t border-border px-3 pt-2";
+
 const explanationScalar = z.union([z.string(), z.number(), z.boolean()]);
 const explanationResolvedList = z.array(resolvedListSchema.element.strict());
 const explanationRecord = z.record(z.string(), z.json());
@@ -31,15 +36,18 @@ export function ExplanationEntityLink({
   entity,
   id,
   name,
+  oneLine = false,
 }: {
   entity: Entity;
   id: string;
   name?: string | null;
+  /** Rows and headers hold one line; the full name stays in the tooltip. */
+  oneLine?: boolean;
 }) {
   const auditable = auditEntitySchema.safeParse(entity);
   // An explanation is a sentence; its records read as words in it.
-  return (
-    <RecordPillHost host="prose">
+  const link = (
+    <RecordPillHost host={oneLine ? "strip" : "prose"}>
       {name && isBrowserRoutedEntity(entity) ? (
         <EntityRefLink entity={entity} id={id} name={name} />
       ) : auditable.success ? (
@@ -50,6 +58,16 @@ export function ExplanationEntityLink({
         <span className="font-mono text-xs">{id}</span>
       )}
     </RecordPillHost>
+  );
+  return oneLine ? (
+    <span
+      className="inline-flex max-w-full min-w-0"
+      title={name?.trim() ? name : undefined}
+    >
+      {link}
+    </span>
+  ) : (
+    link
   );
 }
 
@@ -177,6 +195,50 @@ const allocationRecordSchema = z.object({
   basis: z.string().nullable().optional(),
 });
 
+const allocationShareSchema = z.strictObject({
+  amount: z.number().nullable(),
+  basis: z.string(),
+  incomplete: z.boolean(),
+});
+type AllocationShare = z.infer<typeof allocationShareSchema>;
+
+/** The share a field's allocation gave one category, when `source` is one. */
+export function allocationShareOf(
+  source: ExplanationSource,
+): AllocationShare | null {
+  if (
+    source.label !== "Category share" &&
+    source.label !== "Unclassified share"
+  )
+    return null;
+  return allocationShareSchema.safeParse(source.value).data ?? null;
+}
+
+/** Amount and basis on one line; only a missing part is called out. */
+export function AllocationShareFacts({
+  amount,
+  basis,
+  incomplete = false,
+}: Partial<AllocationShare> & { amount: number | null }) {
+  return (
+    <span className="inline-flex shrink-0 items-baseline gap-x-1.5 text-xs whitespace-nowrap">
+      <span className="font-mono text-foreground tabular-nums">
+        {amount === null ? "Unpriced" : formatCurrency(amount)}
+      </span>
+      {basis ? (
+        <span className="text-foreground-secondary">
+          · {humanizeExplanationToken(basis)}
+        </span>
+      ) : null}
+      {incomplete ? (
+        <Badge variant="warning" size="xs">
+          Incomplete
+        </Badge>
+      ) : null}
+    </span>
+  );
+}
+
 const typedEntityRefRecordSchema = z.object({
   entityKind: entitySchema,
   entityId: z.string(),
@@ -192,6 +254,9 @@ function ReadableExplanationRecord({
 }) {
   const record = explanationRecord.safeParse(value);
   if (!record.success) return <span>Unavailable</span>;
+
+  const share = allocationShareSchema.safeParse(record.data);
+  if (share.success) return <AllocationShareFacts {...share.data} />;
 
   // Contributor / typed entity ref objects (`{ entityKind, entityId, name }`).
   const typedRef = typedEntityRefRecordSchema.safeParse(record.data);
@@ -226,29 +291,26 @@ function ReadableExplanationRecord({
       const { partyId, partyName, weight, basis } = allocation.data;
       const partyRef = partyId ? parseShortcode(partyId) : null;
       return (
-        <div className="flex flex-col gap-0.5 rounded-sm border border-border/60 bg-muted/25 px-2.5 py-1.5">
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <span className="min-w-0 truncate">
-              {partyRef ? (
-                <ExplanationEntityLink
-                  entity={partyRef.type}
-                  id={partyRef.shortcode}
-                  name={partyName ?? null}
-                />
-              ) : (
-                <span className="font-medium text-foreground">
-                  {partyName ?? "Unassigned"}
-                </span>
-              )}
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          {partyRef ? (
+            <ExplanationEntityLink
+              entity={partyRef.type}
+              id={partyRef.shortcode}
+              name={partyName ?? null}
+              oneLine
+            />
+          ) : (
+            <span className="min-w-0 truncate font-medium text-foreground">
+              {partyName ?? "Unassigned"}
             </span>
-            {typeof weight === "number" ? (
-              <span className="shrink-0 font-mono text-xs font-medium text-foreground tabular-nums">
-                {formatCurrency(weight / 100)}
-              </span>
-            ) : null}
-          </div>
-          {basis ? (
-            <span className="text-[11px] text-muted-foreground">
+          )}
+          {typeof weight === "number" ? (
+            <AllocationShareFacts
+              amount={weight / 100}
+              basis={basis ?? undefined}
+            />
+          ) : basis ? (
+            <span className="shrink-0 text-muted-foreground">
               {humanizeExplanationToken(basis)}
             </span>
           ) : null}
