@@ -112,11 +112,6 @@ const browserCommandTable = z.object({
 });
 
 const browserCommandVisibleOrder = z.object({
-  /** Presentation only. Photos rendered in this order card do not prove a Product match. */
-  imageRefs: z
-    .array(z.string().min(1).max(32))
-    .max(BROWSER_COMMAND_MAX_IMAGES)
-    .optional(),
   orderId: z.string().trim().min(1).max(64),
   linkRef: z.string().trim().min(1).max(32),
 });

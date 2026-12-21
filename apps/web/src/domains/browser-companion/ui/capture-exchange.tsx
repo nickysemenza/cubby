@@ -79,65 +79,40 @@ function OrderPhotos({ observation }: { observation: unknown }) {
   if (!result.success) return null;
   const { visibleOrders, images, links, positions } = result.data;
   const photos = new Map(images.map((image) => [image.ref, image.alt]));
-  if (positions?.some(({ ref }) => photos.has(ref))) {
-    const labels = new Map(photos);
-    const occurrences = new Map<string, number>();
-    for (const link of links ?? [])
-      if (link.kind === "order") labels.set(link.ref, "Order link");
-    for (const row of visibleOrders ?? [])
-      labels.set(row.linkRef, `Order ${row.orderId}`);
-    return (
-      <Disclosure trace summary="Photos in page order">
-        <p className="text-xs text-muted-foreground">
-          A photo can appear more than once. Its position alone cannot verify a
-          Product match.
-        </p>
-        <ol className="divide-y">
-          {positions
-            .toSorted((a, b) => a.offset - b.offset)
-            .map(({ ref, offset }) => {
-              if (!labels.has(ref)) return null;
-              const count = (occurrences.get(ref) ?? 0) + 1;
-              occurrences.set(ref, count);
-              return (
-                <li
-                  key={`${ref}:${offset}:${count}`}
-                  className={cn(
-                    "py-2 break-words",
-                    !photos.has(ref) && "font-medium",
-                  )}
-                >
-                  <code className="text-xs text-muted-foreground">{ref}</code>{" "}
-                  {labels.get(ref) || "Unlabelled photo"}
-                </li>
-              );
-            })}
-        </ol>
-      </Disclosure>
-    );
-  }
-  const rows = visibleOrders?.filter((row) => row.imageRefs?.length);
-  if (!rows?.length) return null;
+  if (!positions?.some(({ ref }) => photos.has(ref))) return null;
+  const labels = new Map(photos);
+  const occurrences = new Map<string, number>();
+  for (const link of links ?? [])
+    if (link.kind === "order") labels.set(link.ref, "Order link");
+  for (const row of visibleOrders ?? [])
+    labels.set(row.linkRef, `Order ${row.orderId}`);
   return (
-    <Disclosure trace summary="Photos by order">
+    <Disclosure trace summary="Photos in page order">
       <p className="text-xs text-muted-foreground">
-        Grouped by page layout. Product matches require separate evidence.
+        A photo can appear more than once. Its position alone cannot verify a
+        Product match.
       </p>
-      <dl className="divide-y">
-        {rows.map((row) => (
-          <div key={row.linkRef} className="py-2">
-            <dt className="font-medium">Order {row.orderId}</dt>
-            {row.imageRefs?.map((ref) => (
-              <dd key={ref} className="break-words">
+      <ol className="divide-y">
+        {positions
+          .toSorted((a, b) => a.offset - b.offset)
+          .map(({ ref, offset }) => {
+            if (!labels.has(ref)) return null;
+            const count = (occurrences.get(ref) ?? 0) + 1;
+            occurrences.set(ref, count);
+            return (
+              <li
+                key={`${ref}:${offset}:${count}`}
+                className={cn(
+                  "py-2 break-words",
+                  !photos.has(ref) && "font-medium",
+                )}
+              >
                 <code className="text-xs text-muted-foreground">{ref}</code>{" "}
-                {photos.has(ref)
-                  ? photos.get(ref) || "Unlabelled photo"
-                  : "Photo unavailable"}
-              </dd>
-            ))}
-          </div>
-        ))}
-      </dl>
+                {labels.get(ref) || "Unlabelled photo"}
+              </li>
+            );
+          })}
+      </ol>
     </Disclosure>
   );
 }

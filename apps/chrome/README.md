@@ -418,8 +418,9 @@ does not contact stores to load images. An order may link to a product
 without displaying its photo. Capture the product page separately in that case.
 
 In Run detail and the corpus viewer, **Photos in page order** shows photo
-references in reading order, including repeats. Older captures may show
-**Photos by order** instead. A photo’s position alone cannot verify a Product
+references in reading order, including repeats. For older captures without positions,
+open **From Chrome · saved report** to inspect the original photo references.
+A photo’s position alone cannot verify a Product
 match. If scope checks remove a link or order, Capture drops the sequence.
 
 For offline testing with loaded resources, run

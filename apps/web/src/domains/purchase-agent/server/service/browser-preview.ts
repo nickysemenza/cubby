@@ -99,6 +99,10 @@ export function summarizeObservationForModel(
     obs.collapsedItems?.length
       ? obs.collapsedItems
       : [];
+  const orders = (obs.visibleOrders ?? []).map(({ orderId, linkRef }) => ({
+    orderId,
+    linkRef,
+  }));
   const full = {
     pageRef,
     url: obs.finalUrl,
@@ -124,7 +128,7 @@ export function summarizeObservationForModel(
       height: img.height,
       ...(img.stagedMediaKey ? { stagedMediaKey: img.stagedMediaKey } : {}),
     })),
-    ...(obs.visibleOrders?.length ? { visibleOrders: obs.visibleOrders } : {}),
+    ...(orders.length ? { visibleOrders: orders } : {}),
     ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
     text: obs.text,
     truncated: obs.truncated,
@@ -185,7 +189,7 @@ export function summarizeObservationForModel(
     return withRows(page, BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES);
   }
 
-  // Separate lists lose repeated photos when Chrome couldn't pair the cards.
+  // Separate lists lose repeated photos when reading order is available.
   const fits = bytes(full) <= PAGE_PREVIEW_BYTES;
   if (fits && !order) return full;
   const stagedImages = full.images.filter((image) => image.stagedMediaKey);
@@ -246,16 +250,14 @@ export function summarizeObservationForModel(
           blocks.some(({ text }) => text.length > 2 * radius),
       };
     };
-    // Shrink prose only. Keep every occurrence or use the card preview.
+    // Shrink prose only. Keep every occurrence or fall back to the list preview.
     const result = fit(obs.text.length, render);
     const printed = result.flow
       .map((item) => (typeof item === "string" ? item : labels.get(item[0]!)))
       .join("\n");
     if (
       bytes(result) <= PAGE_PREVIEW_BYTES &&
-      (obs.visibleOrders ?? []).every(({ orderId }) =>
-        printed.includes(orderId),
-      )
+      orders.every(({ orderId }) => printed.includes(orderId))
     )
       return result;
   }
@@ -310,10 +312,8 @@ export function summarizeObservationForModel(
   const base = previewWithExcerpt();
   if (obs.challenge.detected) return base;
 
-  const orders = obs.visibleOrders ?? [];
   const links = full.links.map(({ href: _href, ...link }) => link);
-  // Keep whole links and their orders together. A shared photo is
-  // ambiguous whenever one of its orders fell outside the preview.
+  // Keep whole links and their orders together so every reference resolves.
   function pack(
     count: number,
     images: typeof full.images | typeof preview.images,
@@ -321,16 +321,7 @@ export function summarizeObservationForModel(
   ) {
     const prefix = candidates.slice(0, count);
     const included = new Set(prefix.map((l) => l.ref));
-    const shown = new Set(images.map((i) => i.ref));
-    for (const row of orders)
-      if (!included.has(row.linkRef))
-        for (const ref of row.imageRefs ?? []) shown.delete(ref);
-    const visibleOrders = orders
-      .filter((row) => included.has(row.linkRef))
-      .map(({ imageRefs, ...row }) => {
-        const refs = imageRefs?.filter((ref) => shown.has(ref));
-        return refs?.length ? { ...row, imageRefs: refs } : row;
-      });
+    const visibleOrders = orders.filter((row) => included.has(row.linkRef));
     return {
       ...base,
       images,
@@ -357,9 +348,7 @@ export function summarizeObservationForModel(
           ? { ref: link.ref, label: link.label, kind: link.kind }
           : link,
       );
-    const text = orders.some((row) => row.imageRefs?.length)
-      ? listing.text
-      : excerpt.slice(0, contextChars).join("");
+    const text = excerpt.slice(0, contextChars).join("");
     const gallery = fit(links.length, (n) => ({
       ...pack(n, full.images, prioritized),
       text,

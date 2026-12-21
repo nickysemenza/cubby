@@ -1620,7 +1620,7 @@ function historyFixture(extra: number) {
       ...galleryLinks,
     ],
     visibleOrders: [
-      { orderId: "SYN-1001", linkRef: "l1", imageRefs: ["i1", "i2"] },
+      { orderId: "SYN-1001", linkRef: "l1" },
       { orderId: "SYN-1003", linkRef: "l3" },
     ],
     tables: [],
@@ -1672,11 +1672,7 @@ it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
     galleryLinks.map((l) => l.ref),
   );
   expect(preview.visibleOrders).toEqual([
-    {
-      orderId: "SYN-1001",
-      linkRef: "l1",
-      imageRefs: extra ? ["i1"] : ["i1", "i2"],
-    },
+    { orderId: "SYN-1001", linkRef: "l1" },
     { orderId: "SYN-1003", linkRef: "l3" },
   ]);
   expect({ ...preview, links: preview.links.slice(0, 3) }).toMatchObject({
@@ -1733,42 +1729,43 @@ it("keeps verified order links and unstaged photos ahead of gallery links", asyn
   const visibleOrders = Array.from({ length: 8 }, (_, i) => ({
     orderId: "SYN-" + (2001 + i),
     linkRef: "l" + i,
-    imageRefs: ["i" + 2 * i, "i" + (2 * i + 1)],
   }));
   const links = visibleOrders.flatMap(({ linkRef, orderId }) => [
     ...Array.from({ length: 6 }, (_, i) => ({
       ref: linkRef + "g" + i,
-      label: "Gallery 🧶".repeat(14),
-      kind: "product",
-      href: url + "/gallery/" + linkRef + i,
+      label:
+        linkRef === "l4" && i === 0 ? "View invoice" : "Gallery 🧶".repeat(14),
+      kind: "product" as const,
+      href:
+        linkRef === "l4" && i === 0
+          ? url + "/invoice"
+          : url + "/gallery/" + linkRef + i,
     })),
     {
       ref: linkRef,
-      kind: "order",
+      kind: "order" as const,
       label: "View order",
       href: url + "/" + orderId,
     },
   ]);
-  const images = visibleOrders.flatMap(({ imageRefs }) =>
-    imageRefs.map((ref) => ({
-      ref,
-      alt: "Photo " + ref,
-      width: 320,
-      height: 240,
-      src: url + "/" + ref + ".jpg",
-    })),
-  );
+  const images = Array.from({ length: 16 }, (_, i) => ({
+    ref: "i" + i,
+    alt: "Photo i" + i,
+    width: 320,
+    height: 240,
+    src: url + "/i" + i + ".jpg",
+  }));
   const observation = {
     url,
     finalUrl: url,
     origin: new URL(url).origin,
     title: "History",
-    kind: "order_list",
+    kind: "order_list" as const,
     headings: [],
     tables: [],
     identifiers: {},
     challenge: { detected: false },
-    text: visibleOrders.map((row) => row.orderId).join("\n"),
+    text: "Synthetic introduction. ".repeat(60),
     truncated: false,
     links,
     images,
@@ -1782,90 +1779,88 @@ it("keeps verified order links and unstaged photos ahead of gallery links", asyn
   );
   expect(preview.omittedLinks).toBeGreaterThan(0);
   expect(preview.omittedLinks).toBe(links.length - preview.links.length);
-  for (const { linkRef } of visibleOrders) {
-    expect(preview.links).toContainEqual({
+  expect(preview.links.slice(0, visibleOrders.length)).toEqual(
+    visibleOrders.map(({ linkRef }) => ({
       ref: linkRef,
       kind: "order",
       label: "View order",
-    });
-  }
-
-  // Removing card associations must not hide the images from Pi or
-  // fabricate ownership from the order of the gallery.
-  const unpaired = visibleOrders.map(({ orderId, linkRef }) => ({
-    orderId,
-    linkRef,
-  }));
-  const { preview: gallery } = await readHistoryPreview({
-    ...observation,
-    visibleOrders: unpaired,
-    text: "Synthetic introduction. ".repeat(60),
-    links: links.map((link) =>
-      link.ref === "l4g0"
-        ? { ...link, label: "View invoice", href: url + "/invoice" }
-        : link,
-    ),
-  });
-  expect(gallery.visibleOrders).toEqual(unpaired);
-  expect(gallery.images).toEqual(preview.images);
-  expect(gallery.links).toContainEqual(
+    })),
+  );
+  expect(preview.links).toContainEqual(
     expect.objectContaining({ ref: "l4g0", label: "View invoice" }),
   );
+  for (const link of preview.links) expect(link).not.toHaveProperty("href");
 });
 
-it("never makes a shared photo look unique by truncating the last order", async () => {
-  const url = "https://shop.example/orders";
-  const visibleOrders = Array.from({ length: 60 }, (_, i) => ({
-    orderId: "SYN-" + (3000 + i),
-    linkRef: "l" + i,
-    ...(i === 0 || i === 59 ? { imageRefs: ["i1"] } : {}),
-  }));
-  const observation = {
-    url,
-    finalUrl: url,
-    origin: new URL(url).origin,
-    title: "Orders",
-    kind: "order_list",
-    headings: [],
-    tables: [],
-    identifiers: {},
-    challenge: { detected: false },
-    text: "Orders",
-    truncated: false,
-    observedAt: new Date().toISOString(),
-    images: [
-      {
-        ref: "i1",
-        src: url + "/photo.jpg",
-        width: 320,
-        height: 240,
-        alt: "Same shirt",
-        stagedMediaKey: "IMG-AAAA",
-      },
-    ],
-    links: visibleOrders.map((row) => ({
-      ref: row.linkRef,
-      label: "Item ".repeat(45),
-      kind: "order",
-      href: url + "/" + row.orderId,
-    })),
-    visibleOrders,
-  };
-  const { preview } = await readHistoryPreview(observation);
-  expect(preview.images[0]?.ref).toBe("i1");
-  expect(preview.visibleOrders?.[0]).toEqual({
-    orderId: "SYN-3000",
-    linkRef: "l0",
-  });
-  expect(preview.omittedLinks).toBeGreaterThan(0);
-  expect(visibleOrders[0]?.imageRefs).toEqual(["i1"]);
-  const { preview: full } = await readHistoryPreview({
-    ...observation,
-    links: observation.links.filter((_, i) => i === 0 || i === 59),
-    visibleOrders: visibleOrders.filter((_, i) => i === 0 || i === 59),
-  });
-  expect(full.visibleOrders).toEqual([visibleOrders[0], visibleOrders[59]]);
-});
+it.each(["too many links", "clipped order number"])(
+  "falls back to whole links when page order would lose evidence (%s)",
+  async (mode) => {
+    const { observation } = historyFixture(0);
+    const many = mode === "too many links";
+    const visibleOrders = Array.from({ length: many ? 60 : 2 }, (_, i) => ({
+      orderId: "SYN-" + (3000 + i),
+      linkRef: "l" + i,
+    }));
+    const positions: Array<{ offset: number; ref: string }> = [];
+    let text = "";
+    const links = visibleOrders.map(({ orderId, linkRef }, i) => {
+      const filler = "Note filler text. ".repeat(260);
+      text += many
+        ? ""
+        : i
+          ? filler + "\nOrder " + orderId + "\n" + filler + "\n"
+          : "Order " + orderId + " ";
+      const label = many
+        ? orderId + " " + "cloth ".repeat(35).trim()
+        : "View order";
+      const textOffset = text.length;
+      positions.push({ ref: linkRef, offset: textOffset });
+      text += label;
+      if (i === 0 || i === visibleOrders.length - 1)
+        positions.push({ ref: "i1", offset: text.length });
+      text += "\n";
+      return {
+        ref: linkRef,
+        label,
+        textOffset,
+        kind: "order" as const,
+        href: observation.url + "/" + orderId,
+      };
+    });
+    const page = {
+      ...observation,
+      text,
+      images: observation.images.slice(0, 1),
+      links,
+      positions,
+      visibleOrders,
+    };
+    const { preview } = await readHistoryPreview(page);
+    expect(preview.flow).toBeUndefined();
+    expect(preview.positions).toBeUndefined();
+    expect(preview.images).toMatchObject([
+      { ref: "i1", stagedMediaKey: "IMG-AAAA" },
+    ]);
+    expect(preview.visibleOrders).toEqual(
+      visibleOrders.slice(0, preview.links.length),
+    );
+    expect(preview.links.length).toBeGreaterThan(0);
+    expect(preview.links.length < links.length).toBe(many);
+    expect(preview.omittedLinks ?? 0).toBe(links.length - preview.links.length);
+    expect(preview.links[0]?.precedingText).toBe(
+      many ? undefined : "Order SYN-3000",
+    );
+    const { preview: automatic } = await readHistoryPreview(
+      page,
+      undefined,
+      "auto",
+    );
+    expect(automatic.flow).toBeUndefined();
+    expect(automatic.positions).toEqual(positions);
+    expect(automatic.visibleOrders).toEqual(visibleOrders);
+    expect(automatic.omittedLinks).toBeUndefined();
+  },
+);
 
 it("preserves interleaved flow order and staged keys without URLs", async () => {
   const { observation, viewOrderUrl: order1Url } = historyFixture(0);

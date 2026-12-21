@@ -90,9 +90,11 @@ date, total in cents and ordered SKU/quantity pairs.
 
 An order history with gallery links could lose both photos and order
 links in the compact preview when the page did not pair photos with orders.
-Replay the same history without `imageRefs`. Check each order and invoice
+Replay the same history with page positions. Check each order and invoice
 link, photo label and staging key. Leave ownership unspecified and verify
-that the full saved observation is unchanged.
+that the full saved observation is unchanged. For older reports, check
+that the saved JSON still contains the original photo hints. Pi and the
+page-order view must never infer ownership from them.
 
 Check repeated photos at different sizes. A thumbnail too small to select
 on its own can repeat a selected photo in a second order. Keep both rows.
