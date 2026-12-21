@@ -6,6 +6,7 @@ import { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card
 import { useRender } from "@base-ui/react/use-render"
 
 import { cn } from "cn"
+import { DenseCellContext } from "~/ui/data-ink/stacked-value"
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation"
 import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface"
 import { Unfolded } from "~/ui/surfaces/disclosure";
@@ -37,6 +38,7 @@ function PopoverContent({
     "align" | "alignOffset" | "side" | "sideOffset" | "anchor"
   >) {
   return (
+    <DenseCellContext value={null}>
     <CellSurfaceProvider value="inline">
     <Unfolded value={false}>
     <PopoverPrimitive.Portal keepMounted={keepMounted}>
@@ -67,6 +69,7 @@ function PopoverContent({
     </PopoverPrimitive.Portal>
     </Unfolded>
     </CellSurfaceProvider>
+    </DenseCellContext>
   )
 }
 
@@ -167,6 +170,7 @@ function HoverCardContent({
     "align" | "alignOffset" | "anchor" | "side" | "sideOffset"
   >) {
   return (
+    <DenseCellContext value={null}>
     <CellSurfaceProvider value="inline">
     <PreviewCardPrimitive.Portal data-slot="hover-card-portal">
       <PreviewCardPrimitive.Positioner
@@ -195,6 +199,7 @@ function HoverCardContent({
       </PreviewCardPrimitive.Positioner>
     </PreviewCardPrimitive.Portal>
     </CellSurfaceProvider>
+    </DenseCellContext>
   )
 }
 
