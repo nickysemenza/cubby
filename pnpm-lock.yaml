@@ -214,6 +214,8 @@ overrides:
   wrangler: 4.173.1
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest@*: 5.1.2
+  '@better-auth/api-key>better-call:peer': ~1.4.5 || ^2.0.0
+  '@opencode-ai/models>effect:peer': '4'
 
 packageExtensionsChecksum: sha256-dJkA2toMGBolXog2ZAiQbsD4+HbMbZ0qY8Fk7zSV9mE=
 
@@ -1192,7 +1194,7 @@ packages:
       '@types/better-auth__utils': '*'
       '@types/better-call': '*'
       better-auth: ^1.7.30
-      better-call: ~1.4.5
+      better-call: ~1.4.5 || ^2.0.0
     peerDependenciesMeta:
       '@types/better-auth':
         optional: true
@@ -2833,7 +2835,7 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       '@types/effect': '*'
-      effect: 4.0.0-beta.83
+      effect: '4'
     peerDependenciesMeta:
       '@types/effect':
         optional: true

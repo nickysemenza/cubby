@@ -4,8 +4,8 @@
  * Location suggestion, USDA food matching, and ingredient-merge suggestion
  * were three near-identical flows: assemble a shortlist of candidates and
  * ask for exactly one (or none). Each consumer declares an
- * {@link AiSelectionSpec} ("one declaration, several consumers",
- * docs/entities.md) instead of re-implementing the call, and never learns
+ * {@link AiSelectionSpec} (one declaration, several consumers) instead
+ * of re-implementing the call, and never learns
  * which model answered:
  *
  * - A roster the decision tier can take in one choice goes to the decision model

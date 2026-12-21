@@ -20,8 +20,8 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
  * Every feature used to repeat the same five-step block: build a tier
  * adapter, wrap it for error surfacing, pick model options, attach usage
  * middleware, call `chat()`. That block now lives here once, driven by the
- * feature's declaration in `features.ts` ("one declaration, several
- * consumers", docs/entities.md). A gateway-wide policy — the response-cache
+ * feature's declaration in `features.ts` (one declaration, several
+ * consumers). A gateway-wide policy — the response-cache
  * TTL, a new reasoning dial, a tier's model — is one edit here instead of
  * ten.
  *

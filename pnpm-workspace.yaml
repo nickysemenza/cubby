@@ -53,6 +53,13 @@ overrides:
   wrangler: 4.173.1
   vite@*: "catalog:"
   vitest@*: "catalog:"
+  # Upstream peer ranges lag the versions Cubby uses. Keep these `:peer`
+  # exceptions narrow and remove them when upstream publishes compatible ranges.
+  # better-auth-ui resolves better-call 2.x while the @better-auth/api-key copy
+  # nested under it peers on 1.x.
+  "@better-auth/api-key>better-call:peer": "~1.4.5 || ^2.0.0"
+  # Its optional peer pins an Effect 4 beta for the unused `/effect` entry.
+  "@opencode-ai/models>effect:peer": "4"
 
 # The global store cannot rely on project-local hoisting, so packages that use
 # an undeclared dependency at runtime or in their types need it declared here.
@@ -77,18 +84,6 @@ packageExtensions:
   "@hookform/resolvers":
     peerDependencies:
       zod: ^4.0.0
-
-# Upstream peer ranges lag the versions Cubby uses. Keep these exceptions narrow
-# and remove them when upstream publishes compatible ranges.
-peerDependencyRules:
-  allowedVersions:
-    "@cloudflare/workers-types": ">=4 <6"
-    # better-auth-ui resolves better-call 2.x while the @better-auth/api-key
-    # copy nested under it peers on 1.x. Cubby's own api-key plugin is the
-    # apps/web dependency, which gets better-call 1.x from better-auth.
-    better-call: "2"
-    # Its optional peer pins an Effect 4 beta for the unused `/effect` entry.
-    "@opencode-ai/models>effect": "4"
 
 # Reuse completed dependency graphs across fresh worktrees.
 virtualStoreType: global
