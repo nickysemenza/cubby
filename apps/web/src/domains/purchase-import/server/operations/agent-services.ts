@@ -25,7 +25,6 @@ import {
   reconcileSettledRunInput,
   saveBrowserRepairProposalInput,
   stopForReviewInput,
-  verifyStagedImageInput,
 } from "@cubby/schemas/purchase-agent-services";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
@@ -905,13 +904,6 @@ export function runServicesFor(
       const parsed = applyBrowserRepairProposalInput.parse(input);
       return withBrowserDatabase((db, repair) =>
         repair.applyBrowserRepairProposal(db, runId, parsed),
-      );
-    },
-
-    verifyStagedImage: (input) => {
-      const parsed = verifyStagedImageInput.parse(input);
-      return withBrowserDatabase((db, repair) =>
-        repair.verifyStagedImageForRun(db, runId, parsed),
       );
     },
   };

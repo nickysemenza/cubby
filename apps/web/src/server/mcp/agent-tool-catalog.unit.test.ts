@@ -105,8 +105,8 @@ describe("agent tool catalog", () => {
 
   it("requires verified covers only in private repair", () => {
     const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
-    expect(instructions).toContain("verify_staged_image");
-    expect(instructions).toContain("verified `product_photo`");
+    expect(instructions).not.toContain("verify_staged_image");
+    expect(instructions).toContain("The server verifies each image");
     expect(
       workflowForRun("purchase_repair", "RUN-TEST", {
         publicProductResearch: true,

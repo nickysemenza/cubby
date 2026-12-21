@@ -709,11 +709,6 @@ export const purchaseRepairContextMcpResult =
       .nullable(),
   });
 
-export const verifyStagedImageInput = z.object({
-  stagedMediaKey: z.string().trim().min(1).max(64),
-  expectedProduct: z.string().trim().min(1).max(300),
-});
-
 export const verifyStagedImageResult = z.object({
   stagedMediaKey: z.string(),
   verdict: z.enum([

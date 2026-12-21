@@ -16,7 +16,6 @@ import {
   type BrowserRepairProposalStatus,
   type PurchaseRepairMode,
 } from "@cubby/schemas/browser-repair";
-import { productShortcode } from "@cubby/schemas/identifiers";
 import {
   productResearchFocus,
   productResearchResult,
@@ -128,7 +127,6 @@ export type BrowserInvestigationDocState = {
   vendorAccountShortcode?: string;
   productShortcode?: string;
   targetLabel?: string;
-  inspectedProducts?: Record<string, string>;
   accountScan?: AccountScan;
   initialRead?: { generation: string; json: string };
   stage:
@@ -843,25 +841,6 @@ const askMemberInput = z.strictObject({
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
 
-const imageVerification = z.object({
-  stagedMediaKey: z.string().trim().min(1).max(64),
-  productShortcode: productShortcode
-    .optional()
-    .describe(
-      "Existing Product from inspect_target_purchase. Use its exact saved name for verification.",
-    ),
-  expectedProduct: z
-    .string()
-    .trim()
-    .min(1)
-    .max(300)
-    .optional()
-    .describe(
-      "For a new Product only, supply the exact title you intend to create.",
-    ),
-});
-const verifyStagedImageSchema = z.toJSONSchema(imageVerification);
-
 const proposeRepairSchema = z.toJSONSchema(browserRepairProposalPayload);
 
 const applyRepairSchema = z.toJSONSchema(
@@ -1043,17 +1022,6 @@ export function recordSavedEvidence(
   if (limit === BROWSER_READ_BATCH_SIZE) delete doc.maxObservations;
   else doc.maxObservations = limit;
   recordAccountPage(doc, data, selection);
-  const products = [
-    ...(data.product ? [data.product] : []),
-    ...(data.purchase?.products ?? []),
-    ...(data.vendorAccount?.purchases.flatMap((order) => order.products) ?? []),
-  ];
-  // Retain only labels already returned to this conversation. The
-  // proposal writer independently checks the current Product name.
-  if (!products.length) return;
-  const labels = doc.inspectedProducts ?? {};
-  for (const item of products) labels[item.shortcode] = item.name;
-  doc.inspectedProducts = labels;
 }
 
 function recordInspection(
@@ -1337,43 +1305,6 @@ export function browserRepairExtension(input: {
             api,
             context,
           });
-        },
-      }),
-
-      defineTool({
-        name: "verify_staged_image",
-        description:
-          "Verify each cover before proposing it. Pass productShortcode for an inspected Product or expectedProduct for a new Product.",
-        parameters: verifyStagedImageSchema,
-        replay: "safe",
-        execute: async (rawArgs, api, context) => {
-          const {
-            stagedMediaKey,
-            productShortcode: code,
-            expectedProduct,
-          } = imageVerification.parse(rawArgs);
-          const name = code
-            ? (
-                await api.snapshot(
-                  BrowserInvestigationDoc,
-                  api.conversationId,
-                  context,
-                )
-              )?.inspectedProducts?.[code]
-            : expectedProduct;
-          if (!name || (code && expectedProduct))
-            return jsonResult(
-              {
-                error:
-                  "Use one inspected Product shortcode or an exact new Product title. Inspect the relevant page before verifying an existing Product.",
-              },
-              { isError: true },
-            );
-          const result = await services().verifyStagedImage({
-            stagedMediaKey,
-            expectedProduct: name,
-          });
-          return jsonResult(result);
         },
       }),
 

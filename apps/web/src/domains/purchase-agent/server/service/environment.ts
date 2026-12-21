@@ -26,8 +26,6 @@ import type {
   saveBrowserRepairProposalInput,
   saveBrowserRepairProposalResult,
   stopForReviewInput,
-  verifyStagedImageInput,
-  verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
 import type { WorkClass } from "@cubby/schemas/run-fields";
 import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
@@ -183,9 +181,6 @@ export interface RunServices {
   applyBrowserRepairProposal(
     input: z.input<typeof applyBrowserRepairProposalInput>,
   ): Promise<z.infer<typeof applyBrowserRepairProposalResult>>;
-  verifyStagedImage(
-    input: z.input<typeof verifyStagedImageInput>,
-  ): Promise<z.infer<typeof verifyStagedImageResult>>;
 }
 
 /** Coordinated gateway transport for the Purchase agent. */

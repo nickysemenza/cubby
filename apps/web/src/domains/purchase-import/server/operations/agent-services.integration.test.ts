@@ -72,7 +72,7 @@ import {
   decideBrowserRepairProposal,
   applyBrowserRepairProposal,
   undoBrowserRepairProposal,
-  verifyStagedImageForRun,
+  computeStagedMediaDigests,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import {
   readCaptureExchange,
@@ -6337,21 +6337,42 @@ describe("non-agent host service authority", () => {
       .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
       .mockResolvedValue({ verdict: "product_photo" });
     try {
-      const verify = () =>
-        verifyStagedImageForRun(ctx.db, owned.id, {
-          stagedMediaKey,
-          expectedProduct: "Cup",
-        });
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name: "Cup",
+      });
+      const verify = (dispatch = generation) =>
+        computeStagedMediaDigests(ctx.db, owned.id, dispatch, [
+          {
+            kind: "attach_product_cover",
+            id: "cover",
+            productShortcode: item.shortcode,
+            label: "Cup photo",
+            rationale: "Listing photo",
+            stagedMediaKey,
+          },
+        ]);
+      await expect(verify(crypto.randomUUID())).rejects.toThrow(
+        /generation is stale/,
+      );
       storage.mockResolvedValueOnce(new Response(new Uint8Array(size)));
       await expect(verify()).rejects.toThrow(/supported image/);
       expect(verifier).not.toHaveBeenCalled();
-      await expect(verify()).resolves.toMatchObject({
-        verdict: "product_photo",
-        confidence: null,
+      verifier.mockResolvedValueOnce({ verdict: "wrong_product" });
+      await expect(verify()).rejects.toThrow(/wrong_product/);
+      await expect(verify()).resolves.toEqual({
+        [stagedMediaKey]: expect.stringMatching(/^[a-f0-9]{64}$/),
       });
       await verify();
-      expect(verifier).toHaveBeenCalledTimes(1);
-      const [, request, usage] = verifier.mock.calls[0]!;
+      expect(verifier).toHaveBeenCalledTimes(2);
+      // Replacing the bytes under the same key invalidates a positive verdict.
+      storage.mockResolvedValueOnce(
+        new Response(Buffer.from(otherPhoto, "base64")),
+      );
+      verifier.mockResolvedValueOnce({ verdict: "wrong_product" });
+      await expect(verify()).rejects.toThrow(/wrong_product/);
+      expect(verifier).toHaveBeenCalledTimes(3);
+      const [, request, usage] = verifier.mock.calls[1]!;
+      expect(JSON.stringify(request)).toContain("Cup");
       expect(JSON.stringify(request)).toContain(firstPhoto);
       expect(usage?.funding).toBe("included");
       expect(usage?.beforePaidRequest).toBeDefined();
@@ -6372,6 +6393,7 @@ describe("non-agent host service authority", () => {
     } finally {
       verifier.mockRestore();
     }
+    storage.mockClear();
     const direct = await member("run_read", {
       action,
       input: { runId: owned.shortcode, stagedMediaKeys: [stagedMediaKey] },
@@ -6395,7 +6417,7 @@ describe("non-agent host service authority", () => {
     const stale = await read("read:consumed");
     expect(stale.isError).toBe(true);
     expect(stale.structuredContent).toBeUndefined();
-    expect(storage).toHaveBeenCalledTimes(11);
+    expect(storage).toHaveBeenCalledTimes(5);
   });
 
   it("returns matching Shop evidence only while the repair dispatch stays current", async () => {

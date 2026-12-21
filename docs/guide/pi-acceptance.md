@@ -1245,3 +1245,17 @@ a reference uses the saved destination. A filtered link, challenge or broken
 position sequence must never produce a partial sequence that looks complete.
 Check short pages and tables separately. Agreement with the previous reader
 alone cannot establish that a photo belongs to an order.
+
+### Product cover proposals · J2
+
+Pi sends matching photos together. The proposal writer verifies the bytes
+against the current catalog name or the proposed new title before saving.
+Measure proposal turns and image checks separately.
+
+In local subscription replay, Terra paired five fictional cups with five
+listing images in one proposal (10.38 seconds). When the fixture rejected
+one of two images, Pi submitted only the valid pair on its second attempt
+and reported the unresolved cover (16.70 seconds total). Both cases used
+one preloaded read and a simulated writer. PostgreSQL tests separately
+check that a wrong photo and replaced bytes fail verification. Live timing
+including browser visits, verification and independent readback remains open.
