@@ -1,6 +1,7 @@
-import type {
-  BrowserCommandLink,
-  BrowserCommandObservation,
+import {
+  BROWSER_READ_BATCH_SIZE,
+  type BrowserCommandLink,
+  type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
 import type { JsonValue } from "@earendil-works/chord/json";
 
@@ -32,6 +33,14 @@ export function summarizeObservationForModel(
       ?.trim();
     return before ? { precedingText: before } : undefined;
   };
+  // Mounted collapsed items are untrusted order-page text kept separate from
+  // visible text, proof and navigation.
+  const collapsedItems =
+    obs.kind === "order" &&
+    !obs.challenge.detected &&
+    obs.collapsedItems?.length
+      ? obs.collapsedItems
+      : [];
   const full = {
     pageRef,
     url: obs.finalUrl,
@@ -42,6 +51,7 @@ export function summarizeObservationForModel(
     identifiers: obs.identifiers,
     ...(obs.jsonLdSummary ? { jsonLdSummary: obs.jsonLdSummary } : {}),
     tables: obs.tables,
+    ...(collapsedItems.length ? { collapsedItems } : {}),
     links: obs.links.map((l) => ({
       ref: l.ref,
       kind: l.kind,
@@ -95,12 +105,31 @@ export function summarizeObservationForModel(
   }
   const order = renderedOrder();
   const original = order ? { ...full, positions: order.positions } : full;
-  if (!compact || (compact === "auto" && obs.kind !== "order_list"))
-    return original;
 
   const encoder = new TextEncoder();
   const bytes = (value: unknown) =>
     encoder.encode(JSON.stringify(value)).byteLength;
+
+  function withRows<T extends object>(page: T, limit: number) {
+    if (!collapsedItems.length) return page;
+    const complete = { ...page, collapsedItems };
+    if (bytes(complete) <= limit) return complete;
+    return fit(
+      collapsedItems.length - 1,
+      (n) => ({
+        ...page,
+        truncated: true,
+        ...(n ? { collapsedItems: collapsedItems.slice(0, n) } : {}),
+        omittedCollapsedItems: collapsedItems.length - n,
+      }),
+      limit,
+    );
+  }
+  if (!compact || (compact === "auto" && obs.kind !== "order_list")) {
+    if (!collapsedItems.length) return original;
+    const { collapsedItems: _rows, ...page } = original;
+    return withRows(page, BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES);
+  }
 
   // Separate lists lose repeated photos when Chrome couldn't pair the cards.
   const fits = bytes(full) <= PAGE_PREVIEW_BYTES;
@@ -120,12 +149,16 @@ export function summarizeObservationForModel(
     })),
   };
   // Measure the actual JSON, including UTF-8 and escaped characters.
-  function fit<T>(max: number, render: (n: number) => T) {
+  function fit<T>(
+    max: number,
+    render: (n: number) => T,
+    limit = PAGE_PREVIEW_BYTES,
+  ) {
     let lo = 0,
       hi = max;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      if (bytes(render(mid)) <= PAGE_PREVIEW_BYTES) lo = mid;
+      if (bytes(render(mid)) <= limit) lo = mid;
       else hi = mid - 1;
     }
     return render(lo);
@@ -206,17 +239,36 @@ export function summarizeObservationForModel(
     text: excerpt.join(""),
   };
   if (full.tables?.length && !obs.challenge.detected) {
-    const structured = { ...full, text: listing.text, truncated: true };
+    const { collapsedItems: _rows, ...rest } = full;
+    const structured = withRows(
+      { ...rest, text: listing.text, truncated: true },
+      PAGE_PREVIEW_BYTES,
+    );
     if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
   }
-  if (bytes(preview) > PAGE_PREVIEW_BYTES)
+  const fallback = withRows(preview, PAGE_PREVIEW_BYTES);
+  if (bytes(fallback) > PAGE_PREVIEW_BYTES)
     return {
       pageRef,
       kind: obs.kind,
       challenge: { detected: obs.challenge.detected },
       truncated: true,
+      ...(collapsedItems.length
+        ? { omittedCollapsedItems: collapsedItems.length }
+        : {}),
     };
-  const base = bytes(listing) <= PAGE_PREVIEW_BYTES ? listing : preview;
+  function previewWithExcerpt() {
+    const listed = withRows(listing, PAGE_PREVIEW_BYTES);
+    if (bytes(listed) <= PAGE_PREVIEW_BYTES) return listed;
+    if (!collapsedItems.length) return fallback;
+    const shorter = fit(excerpt.length, (n) => ({
+      ...listing,
+      collapsedItems,
+      text: excerpt.slice(0, n).join(""),
+    }));
+    return bytes(shorter) <= PAGE_PREVIEW_BYTES ? shorter : fallback;
+  }
+  const base = previewWithExcerpt();
   if (obs.challenge.detected) return base;
 
   const orders = obs.visibleOrders ?? [];

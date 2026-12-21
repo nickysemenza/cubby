@@ -2444,6 +2444,74 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect((await read("investigation")).orderLines).toEqual([]);
 });
 
+test("investigation and evidence retain all collapsed details order lines on product-typed receipts", async ({
+  page,
+}) => {
+  const items = [1, 2, 3, 4];
+  await page.route("https://store.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html><head>
+        <meta property="og:type" content="product">
+        <title>Order #SYN-5409</title>
+      </head><body><main>
+        <h1>Order #SYN-5409</h1>
+        ${items
+          .map(
+            (n) =>
+              `<details><summary>Item ${n}</summary><div><a href="/products/cup${n}">Cup ${n}</a> Qty: 1 $15.00</div></details>`,
+          )
+          .join("")}
+        <details><summary>Account</summary>
+          <div data-private><a href="/products/private">Private item</a> $85.00</div>
+        </details>
+        <h2>Recommended for you</h2>
+        <details><summary>Suggestions</summary>
+          <div><a href="/products/other">Another cup</a> $25.00</div>
+        </details>
+      </main></body></html>`,
+    }),
+  );
+  await page.goto("https://store.example/orders/SYN-5409");
+  const read = (mode: "investigation" | "evidence") =>
+    page.evaluate(compactPageBundle, {
+      text: 24000,
+      recipeHtml: 0,
+      mode,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+
+  const investigation = await read("investigation");
+  expect(investigation.kind).toBe("product");
+  expect(investigation.orderLines).toEqual(
+    items.map((n) => ({ title: `Cup ${n}` })),
+  );
+  const cards = items.map((n) => `Cup ${n} Qty: 1 $15.00`);
+  expect(investigation.collapsedItems).toEqual(cards);
+  expect(investigation.compactText).not.toContain("Cup 1");
+  expect(investigation.evidenceDoc).toBeUndefined();
+
+  const evidence = await read("evidence");
+  expect(evidence.collapsedItems).toBeUndefined();
+  expect(evidence.kind).toBe("product");
+  expect(evidence.orderLines).toEqual(
+    items.map((n) => ({
+      title: `Cup ${n}`,
+      quantity: 1,
+      amount: 15,
+      productUrl: `https://store.example/products/cup${n}`,
+    })),
+  );
+
+  await page
+    .locator("details")
+    .first()
+    .evaluate((node) => node.setAttribute("open", ""));
+  const expanded = await read("investigation");
+  expect(expanded.compactText).toContain("Cup 1");
+  expect(expanded.collapsedItems).toEqual(cards.slice(1));
+});
+
 test("investigation backfills missing image alt from exact visible matches without changing rank", async ({
   page,
 }) => {
@@ -2618,6 +2686,21 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
       `<title>Order #71005</title><main><h1>Order #71005</h1>
       <p>Order placed March 1, 2026</p>
       ${Array.from({ length: 5 }, (_, i) => `<a href="/listing/${i}"><img width="90" height="90" alt="Mug ${i}" src="https://cdn.shop.example/photos/${i}.png"></a>`).join("")}
+      <details><summary>More items</summary>
+        <div>
+          <img width="90" height="90" alt="Stoneware saucer" src="https://cdn.shop.example/photos/saucer.png">
+          <div><a href="/products/saucer">Saucer</a> Qty: 1 $5.00</div>
+        </div>
+        <div>
+          <img width="90" height="90" alt="Lid front" src="https://cdn.shop.example/photos/lid-front.png">
+          <img width="90" height="90" alt="Lid back" src="https://cdn.shop.example/photos/lid-back.png">
+          <div><a href="/products/lid">Lid</a> Qty: 1 $6.00</div>
+        </div>
+        <div data-private>
+          <img width="90" height="90" alt="Private tray" src="https://cdn.shop.example/photos/private.png">
+          <div><a href="/products/private">Private tray</a> Qty: 1 $7.00</div>
+        </div>
+      </details>
       <p>Order total $50.00</p></main>`,
     );
     queueRead(mock, url, "store.example");
@@ -2626,10 +2709,24 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing receipt");
     expect(result.observation.kind).toBe("order");
+    expect(result.observation.collapsedItems).toEqual([
+      "Saucer Qty: 1 $5.00",
+      "Lid Qty: 1 $6.00",
+    ]);
+    expect(result.observation.text).not.toMatch(/Saucer|Lid|Private/u);
+    expect(
+      result.observation.links.some((link) => link.href.includes("/products/")),
+    ).toBe(false);
     const { images } = result.observation;
-    expect(images).toHaveLength(5);
+    expect(images.map(({ src, alt }) => [src, alt])).toEqual([
+      ...Array.from({ length: 5 }, (_, i) => [
+        `https://cdn.shop.example/photos/${i}.png`,
+        `Mug ${i}`,
+      ]),
+      ["https://cdn.shop.example/photos/saucer.png", "Stoneware saucer"],
+    ]);
     expect(images.every((image) => image.stagedMediaKey)).toBe(true);
-    expect(mock.uploads.size).toBe(5);
+    expect(mock.uploads.size).toBe(6);
   } finally {
     await harness.cleanup();
   }
