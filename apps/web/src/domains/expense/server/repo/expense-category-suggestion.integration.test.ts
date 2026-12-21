@@ -632,7 +632,7 @@ describe("AI suggestion as the last Expense category source", () => {
       expect.objectContaining({
         expenseId: intoKeeper.shortcode,
         outcome: "changed",
-        before: [`${f.real.name} (AI suggestion)`],
+        before: [`${f.real.name} (Suggested)`],
         after: [null],
       }),
     ]);
@@ -1148,7 +1148,7 @@ describe("AI suggestion as the last Expense category source", () => {
       }),
     ]);
     const evidence = JSON.stringify(explained.resolutionEvidence);
-    expect(evidence).toContain("$6; positive allocation basis; AI suggestion");
+    expect(evidence).toContain("$6; positive allocation basis; Suggested");
     expect(evidence).toContain('$4; positive allocation basis"');
 
     // Confirming the line leaves nothing to label.

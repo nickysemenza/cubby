@@ -11,14 +11,14 @@ export const addSuggested = (left?: number, right?: number) =>
     : (left ?? 0) + (right ?? 0);
 
 /**
- * How much of a category total rests on AI suggestions nobody confirmed. Zero
+ * How much of a category total rests on suggestions nobody confirmed. Zero
  * still says so: suggested charges and refunds can cancel out.
  */
 export function suggestedSpendText(dollars: number | null | undefined) {
   if (dollars == null) return null;
   return dollars === 0
-    ? "includes spending suggested by AI"
-    : `includes ${formatCurrency(dollars)} suggested by AI`;
+    ? "includes suggested spending"
+    : `includes ${formatCurrency(dollars)} suggested`;
 }
 
 /**
@@ -50,7 +50,7 @@ export function suggestedNoteText(
   const inCurrent = basis !== "previous" && amount != null;
   const inPrevious =
     basis !== "current" && previous != null && previous !== false;
-  return inCurrent || inPrevious ? "includes AI suggestions" : null;
+  return inCurrent || inPrevious ? "includes suggestions" : null;
 }
 
 export function SuggestedSpendNote({
@@ -81,7 +81,7 @@ export function SuggestedCategoriesNote({
   const suggested = categories.filter(({ amount }) => amount != null);
   return suggested.length ? (
     <p className="text-xs text-muted-foreground">
-      Suggested by AI:{" "}
+      Suggested:{" "}
       {suggested
         .map(({ label, amount }) => `${label} ${formatCurrency(amount ?? 0)}`)
         .join(", ")}
@@ -98,7 +98,7 @@ export function suggestedFooterRows(
   return [
     {
       key: "suggested",
-      label: "Suggested by AI ($)",
+      label: "Suggested ($)",
       labelTitle: "Part of the total whose category nobody has confirmed",
       emphasis: "plain",
       cell: (columnKey) => {

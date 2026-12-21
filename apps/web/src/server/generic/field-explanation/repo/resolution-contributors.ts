@@ -12,7 +12,7 @@ import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatPercent } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
@@ -123,12 +123,41 @@ async function expenseCategorySteps(
       },
       ...(evidence?.suggestion
         ? [
-            {
-              title: "AI suggestion",
-              ref: null,
-              value: evidence.suggestion,
-              assigned: true,
-            },
+            evidence.suggestionSource === "history"
+              ? {
+                  title: "Past orders at this seller",
+                  ref: null,
+                  value: evidence.suggestion,
+                  assigned: true,
+                  ...(evidence.suggestionConfidence !== null ||
+                  evidence.suggestionEvidenceCount !== null
+                    ? {
+                        lines: [
+                          {
+                            text: [
+                              evidence.suggestionConfidence !== null
+                                ? formatPercent(evidence.suggestionConfidence, {
+                                    maximumFractionDigits: 0,
+                                  })
+                                : null,
+                              evidence.suggestionEvidenceCount !== null
+                                ? `${evidence.suggestionEvidenceCount} past ${evidence.suggestionEvidenceCount === 1 ? "order" : "orders"}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · "),
+                            tone: "muted" as const,
+                          },
+                        ],
+                      }
+                    : {}),
+                }
+              : {
+                  title: "AI suggestion",
+                  ref: null,
+                  value: evidence.suggestion,
+                  assigned: true,
+                },
           ]
         : []),
     ],

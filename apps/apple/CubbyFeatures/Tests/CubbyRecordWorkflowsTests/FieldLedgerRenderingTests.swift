@@ -606,7 +606,7 @@ struct FieldLedgerRenderingTests {
             "entity": ["entityKind": "spendingCategory", "entityId": "SPC-1K7M"],
             "value": ["amount": 6, "basis": "positive", "incomplete": true, "suggested": true],
         ]).decoded(FieldExplanationSource.self)
-        #expect(WhyThisValueView.allocationShares(in: [suggested]).map(\.flag) == ["AI suggestion"])
+        #expect(WhyThisValueView.allocationShares(in: [suggested]).map(\.flag) == ["Suggested"])
 
         let evidence = try Self.allocatedProjectEvidence()
         #expect(WhyThisValueView.showsAllocationSummary(evidence: evidence, shares: shares))

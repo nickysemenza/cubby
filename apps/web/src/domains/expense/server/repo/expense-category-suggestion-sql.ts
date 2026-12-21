@@ -15,27 +15,48 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 // The after-deploy step runs outside the app's environment, so this module
 // must stay free of imports that read it.
 
+/** Feature key for seller-history category suggestions saved on `Answer`. */
+export const HISTORY_CATEGORY_SUGGESTION_FEATURE = "history-suggestion";
+/** Prompt/formula version stamped on seller-history `Answer` rows. */
+export const HISTORY_CATEGORY_SUGGESTION_PROMPT_VERSION = "1";
+
 const modelProducer = sqlEnumConstant(
   answerProducer,
   answerProducer.enum.model,
+);
+const historyProducer = sqlEnumConstant(
+  answerProducer,
+  answerProducer.enum.source,
 );
 const vetoChannel = sqlEnumConstant(decisionChannel, decisionChannel.enum.veto);
 const picked = sqlEnumConstant(suggestionAnswer, suggestionAnswer.enum.pick);
 const guessed = sqlEnumConstant(suggestionAnswer, suggestionAnswer.enum.guess);
 const vetoed = sqlEnumConstant(decisionKind, decisionKind.enum.veto);
 
-/** Saved model answers about an Expense's category, joined as `a`. */
-export const categoryAnswerSql = sql`a.feature = 'field-suggestion'
-  AND a.producer = ${modelProducer} AND a.field = 'spendingCategoryId'`;
+const historyFeatureLiteral = sql.raw(
+  `'${HISTORY_CATEGORY_SUGGESTION_FEATURE}'`,
+);
 
-/** A pick always counts. A guess counts when its probability is a JSON number
- * from the baseline up to 1. Any other answer, malformed ones included, stays
- * out. The CASE keeps the cast away from values that are not numbers. */
-const suppliesCategorySql = (output: SQL): SQL => {
+/** Saved model or seller-history answers about an Expense's category, joined as `a`.
+ * Uses `a.feature IN (...)` with inline literals (zero bind params, so `GROUP BY`
+ * subqueries stay identical) and keeps one indexed scan on
+ * `Answer_recordKey_feature_field_idx`. */
+export const categoryAnswerSql = sql`a.feature IN ('field-suggestion', ${historyFeatureLiteral})
+  AND a.field = 'spendingCategoryId'
+  AND (
+    (a.feature = 'field-suggestion' AND a.producer = ${modelProducer})
+    OR (a.feature = ${historyFeatureLiteral} AND a.producer = ${historyProducer})
+  )`;
+
+/** A model pick always counts. A model or history guess counts when its
+ * probability is a JSON number from the baseline up to 1. Any other answer,
+ * malformed ones included, stays out. The CASE keeps the cast away from values
+ * that are not numbers. */
+const suppliesCategorySql = (output: SQL, producer: SQL): SQL => {
   const confidence = sql`(${output}->'proposal'->'confidence')`;
-  return sql`CASE ${output}->>'outcome'
-    WHEN ${picked} THEN true
-    WHEN ${guessed} THEN CASE WHEN jsonb_typeof(${confidence}) = jsonb_typeof('0'::jsonb)
+  return sql`CASE
+    WHEN ${producer} = ${modelProducer} AND ${output}->>'outcome' = ${picked} THEN true
+    WHEN ${output}->>'outcome' = ${guessed} THEN CASE WHEN jsonb_typeof(${confidence}) = jsonb_typeof('0'::jsonb)
       THEN ${confidence}::numeric BETWEEN ${sql.raw(String(BASELINE_GUESS_PROBABILITY))} AND 1
       ELSE false END
     ELSE false END`;
@@ -47,9 +68,14 @@ export const mergedCategorySql = (value: SQL): SQL => sql`(
   WHERE identity.id = CASE WHEN pg_input_is_valid(${value}, 'uuid') THEN (${value})::uuid END)`;
 
 /**
- * The category each line's latest saved answer supplies, as `expenseId` and
- * `id`. Only the latest answer is read: when it does not qualify the line has
- * no suggestion, whatever an older one said. A category no line can be
+ * The category each line's winning saved answer supplies, as `expenseId`, `id`,
+ * and provenance metadata (`suggestionProducer`, `suggestionConfidence`,
+ * `suggestionEvidenceCount`).
+ *
+ * Only the latest answer per producer (model vs history) is read: when a
+ * producer's latest answer does not qualify, its older answers never count.
+ * A valid model pick wins; otherwise the higher-probability guess (>= 0.10)
+ * wins, with ties broken in favour of history. A category no line can be
  * assigned to, or one a person vetoed for the line, is not offered; both sides
  * of the veto follow merges, so merging a category cannot undo it.
  */
@@ -62,19 +88,34 @@ export function savedCategorySuggestionsSql(
   }: { catalog?: SQL; redirect?: (value: SQL) => SQL } = {},
 ): SQL {
   const canonical = (value: SQL) => redirect(mergedCategorySql(value));
-  return sql`SELECT latest."expenseId", category.id
+  const confidence = sql`latest.output->'proposal'->'confidence'`;
+  const evidenceCount = sql`latest.output->'evidenceCount'`;
+  const numericConfidence = sql`CASE WHEN jsonb_typeof(${confidence}) = jsonb_typeof('0'::jsonb)
+    THEN (${confidence})::numeric END`;
+  return sql`SELECT DISTINCT ON (latest."expenseId")
+      latest."expenseId",
+      category.id,
+      latest.producer AS "suggestionProducer",
+      ${numericConfidence} AS "suggestionConfidence",
+      CASE WHEN jsonb_typeof(${evidenceCount}) = jsonb_typeof('0'::jsonb)
+        THEN (latest.output->>'evidenceCount')::int END AS "suggestionEvidenceCount"
     FROM (
-      SELECT DISTINCT ON (line."expenseId") line."expenseId", a."recordKey", a.output
+      SELECT DISTINCT ON (line."expenseId", a.producer)
+        line."expenseId", a."recordKey", a.producer, a.output
       FROM (${lines}) line
       JOIN "Answer" a ON a."recordKey" = 'expense:' || line."expenseId"::text AND ${categoryAnswerSql}
-      ORDER BY line."expenseId", a."createdAt" DESC NULLS LAST, a."inputHash" DESC
+      ORDER BY line."expenseId", a.producer, a."createdAt" DESC NULLS LAST, a."inputHash" DESC
     ) latest
     JOIN ${catalog} category ON category.id = ${canonical(sql`(latest.output->'proposal'->>'value')`)}
       AND ${notDeleted("category")} AND NOT category."groupOnly"
-    WHERE ${suppliesCategorySql(sql`latest.output`)}
+    WHERE ${suppliesCategorySql(sql`latest.output`, sql`latest.producer`)}
       AND NOT EXISTS (
         SELECT 1 FROM "DecisionCurrentState" veto
         WHERE veto.channel = ${vetoChannel} AND veto.field = 'spendingCategoryId'
           AND veto.subject = latest."recordKey" AND veto.kind = ${vetoed}
-          AND ${canonical(sql`(veto.value #>> '{}')`)} = category.id)`;
+          AND ${canonical(sql`(veto.value #>> '{}')`)} = category.id)
+    ORDER BY latest."expenseId",
+      (latest.producer = ${modelProducer} AND latest.output->>'outcome' = ${picked}) DESC,
+      COALESCE(${numericConfidence}, 0) DESC,
+      (latest.producer = ${historyProducer}) DESC`;
 }

@@ -129,7 +129,7 @@ describe("PlotLedger", () => {
         ])}
       />,
     );
-    const note = "includes $66 suggested by AI";
+    const note = "includes $66 suggested";
     expect(screen.getAllByText(note)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Flip axes" }));
     expect(screen.getAllByText(note)).toHaveLength(1);
@@ -149,7 +149,7 @@ describe("PlotLedger", () => {
         ])}
       />,
     );
-    const note = "includes AI suggestions";
+    const note = "includes suggestions";
     expect(screen.getAllByText(note)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Flip axes" }));
     expect(screen.getAllByText(note)).toHaveLength(1);

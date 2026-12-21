@@ -31,7 +31,7 @@ const category = (key: string, label: string, suggestedCents?: number) => {
 };
 
 describe("SpendingAttributionMatrix", () => {
-  it("names the categories whose totals rest on AI suggestions", () => {
+  it("names the categories whose totals rest on suggestions", () => {
     render(
       <SpendingAttributionMatrix
         title="Categories by person"
@@ -47,6 +47,6 @@ describe("SpendingAttributionMatrix", () => {
         onInspectSeries={vi.fn()}
       />,
     );
-    expect(screen.getByText("Suggested by AI: Supplies $66")).toBeVisible();
+    expect(screen.getByText("Suggested: Supplies $66")).toBeVisible();
   });
 });

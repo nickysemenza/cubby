@@ -27,7 +27,7 @@ export const spendingCategoryAllocationSchema = z.object({
   amount: z.number().nullable(),
   basis: z.enum(["principal", "positive", "refund", "default", "unclassified"]),
   incomplete: z.boolean(),
-  /** The category is only a saved AI suggestion. Absent when it is not. */
+  /** The category is only a saved suggestion. Absent when it is not. */
   suggested: z.literal(true).optional(),
 });
 export const spendingCategoryAllocationsSchema = withNativeMeta(
@@ -48,7 +48,7 @@ export const spendingCategorySummarySchema = withNativeMeta(
         id: spendingCategoryShortcode,
         name: z.string(),
         amount: z.number().nullable(),
-        /** Some of it rests only on a saved AI suggestion. Absent when none does. */
+        /** Some of it rests only on a saved suggestion. Absent when none does. */
         suggested: z.literal(true).optional(),
       }),
     ),
@@ -60,8 +60,8 @@ export const spendingCategorySummarySchema = withNativeMeta(
   }),
   { nativeRecord: true },
 );
-/** Marks a category that only a saved AI suggestion supplies. */
-export const SUGGESTED_CATEGORY_LABEL = "AI suggestion";
+/** Marks a category that only a saved suggestion supplies. */
+export const SUGGESTED_CATEGORY_LABEL = "Suggested";
 
 export type SpendingCategorySummary = z.infer<
   typeof spendingCategorySummarySchema

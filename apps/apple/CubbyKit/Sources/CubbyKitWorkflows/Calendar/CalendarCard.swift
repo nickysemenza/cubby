@@ -274,7 +274,7 @@ extension CalendarCard {
         if let first = context.spendingCategories.first {
             let rest = context.spendingCategories.count - 1
             category = [
-                first.emoji, first.name, first.suggested == true ? "(AI suggestion)" : nil,
+                first.emoji, first.name, first.suggested == true ? "(Suggested)" : nil,
                 rest > 0 ? "+\(rest)" : nil,
             ]
             .compactMap { $0.flatMap { $0.isEmpty ? nil : $0 } }.joined(separator: " ")

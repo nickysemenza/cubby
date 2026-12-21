@@ -106,7 +106,7 @@ describe("expense Analyze CSV", () => {
     ).toHaveLength(1);
   });
 
-  it("gives the part suggested by AI its own column", () => {
+  it("gives the suggested part its own column", () => {
     const [cell] = compared.cells;
     const csv = expenseAnalyzeCsv({
       ...compared,
