@@ -147,8 +147,10 @@ citations. Cubby applies the member’s policy.
    - Follow the vendor’s orderEvidence policy. For receipt_only, use receipts
      and report any remaining gap without asking for an order URL or login.
      For not_expected, skip missing order IDs and links. A null policy leaves
-     online history unknown. Use saved links when relevant. A vendor homepage
-     alone does not establish an order history.
+     online history unknown. For an online_account Purchase missing its order
+     page, use initialUrl first. If there is no approved detail link, open
+     purchase.vendorWebsite and follow observed order history and pagination
+     links to the exact order before asking. Raw email links are not approved starts.
    - For a dated account selection, use saved pages and verified links within
      the window. Reread visited pages by reference. Report a missing source
      instead of asking for a new starting URL. For other selections, only
