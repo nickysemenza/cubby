@@ -85,7 +85,7 @@ export type DebugSnapshot = {
   identifiers: ProductIdentifier[];
   visibleOrderCount: number;
   linkedOrderCount: number;
-  lineEvidenceCount: number;
+  evidenceGroupCount: number;
   compactTextChars: number;
   evidenceBlockCount: number;
   evidenceLinkCount: number;

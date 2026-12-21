@@ -1,4 +1,5 @@
 import {
+  browserClipInput,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserClipInput,
   type BrowserEvidenceDocument,
@@ -8,6 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
+import { bookedLineTitle } from "../policy/ai-receipt-extraction";
 import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
@@ -17,12 +19,11 @@ import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import {
   ClipRefusal,
+  collectSubmittedStagedMediaKeys,
   formatEvidenceDoc,
   handleClip,
-  lineLinksFor,
   replayAliases,
   resolveEvidenceBindings,
-  safeLineEvidence,
   titlesMatch,
   type ClipOrderMemory,
   type ClipPorts,
@@ -437,7 +438,7 @@ describe("generic order memory", () => {
       orderKey: "order:SYN-1001",
       orderId: "SYN-1001",
     });
-    expect(remembered.fingerprint).toMatch(/^[a-f0-9]{64}$/u);
+    expect(remembered.fingerprint).toMatch(/^v3:[a-f0-9]{64}$/u);
 
     const again = ports({
       orderMemory: vi.fn(async () => ({
@@ -530,21 +531,54 @@ describe("generic order memory", () => {
 });
 
 describe("enrich clips", () => {
-  const lineEvidence = [
-    {
-      title: "Synthetic widget",
-      amount: 10,
-      productUrl: "https://shop.example.test/products/synthetic-widget",
-      stagedMediaKey: parseShortcodeFor("image", "IMG-BBBB"),
-    },
-  ];
+  const STAGED_COVER = parseShortcodeFor("image", "IMG-BBBB");
+  const enrichDoc: BrowserEvidenceDocument = {
+    blocks: [
+      {
+        id: "b1",
+        text: "Synthetic widget $10.00",
+        groupId: "g1",
+        linkIds: ["L1"],
+        imageIds: ["I1"],
+      },
+    ],
+    links: [
+      {
+        id: "L1",
+        href: "https://shop.example.test/products/synthetic-widget",
+        text: "Synthetic widget",
+        groupId: "g1",
+      },
+    ],
+    images: [
+      {
+        id: "I1",
+        url: "https://cdn.example.test/widget.jpg",
+        alt: "Synthetic widget",
+        groupId: "g1",
+        stagedMediaKey: STAGED_COVER,
+      },
+    ],
+  };
+  const extractedBound: BrowserExtractedOrder = {
+    ...extracted,
+    lines: [
+      {
+        ...extracted.lines[0]!,
+        sourceBlockIds: ["b1"],
+        productLinkId: "L1",
+        imageId: "I1",
+      },
+    ],
+  };
 
-  it("links lines and covers on an itemized order without any money write", async () => {
+  it("links lines and covers on an itemized order via read_to_enrich without any money write or fingerprint", async () => {
     const p = ports({
       orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+      extractOrder: vi.fn(async () => extractedBound),
     });
     const out = await run(
-      input({ intent: "enrich", orderId: "SYN-1001", lineEvidence }),
+      input({ intent: "enrich", orderId: "SYN-1001", evidenceDoc: enrichDoc }),
       p,
     );
     expect(out).toMatchObject({
@@ -553,33 +587,56 @@ describe("enrich clips", () => {
       entity: { kind: "purchase", shortcode: PURCHASE },
       enrichment: { matchedLineCount: 1, attachedCoversCount: 1 },
     });
-    expect(p.enrichOrder).toHaveBeenCalledOnce();
-    expect(p.extractOrder).not.toHaveBeenCalled();
+    expect(p.extractOrder).toHaveBeenCalledOnce();
+    expect(p.enrichOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        linkUnlinkedProducts: false,
+        lines: [
+          expect.objectContaining({
+            title: "Synthetic widget",
+            productUrl: "https://shop.example.test/products/synthetic-widget",
+            imageUrl: "https://cdn.example.test/widget.jpg",
+            stagedMediaKey: STAGED_COVER,
+          }),
+        ],
+      }),
+    );
+    expect(p.rememberOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: "SYN-1001",
+        fingerprint: null,
+      }),
+    );
     expect(p.ingestOrder).not.toHaveBeenCalled();
     expect(p.ledgerCorroborates).not.toHaveBeenCalled();
     expect(p.ensureAccount).not.toHaveBeenCalled();
   });
 
-  it("enriches instead of re-reading when a saved, unchanged order has gaps", async () => {
-    const clip = input({ orderId: "SYN-1001", lineEvidence });
+  it("routes an unchanged cover-missing save with a staged evidence image through read_to_enrich without ingesting", async () => {
+    const clip = input({ orderId: "SYN-1001", evidenceDoc: enrichDoc });
     const p = ports({
       orderMemory: vi.fn(async () => ({
         ...NO_MEMORY,
-        purchase: booked(),
+        purchase: booked({ missingCoverCount: 1 }),
         fingerprint: await receiptFingerprint(clip, "SYN-1001"),
       })),
+      extractOrder: vi.fn(async () => extractedBound),
     });
     const out = await run(clip, p);
     expect(out.enrichment).not.toBeNull();
     expect(p.ingestOrder).not.toHaveBeenCalled();
+    expect(p.ensureAccount).not.toHaveBeenCalled();
+    expect(p.rememberOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ fingerprint: null }),
+    );
   });
 
   it("never swallows a changed receipt (a new refund) as an enrichment", async () => {
-    const before = input({ orderId: "SYN-1001", lineEvidence });
+    const before = input({ orderId: "SYN-1001", evidenceDoc: enrichDoc });
     const recorded = await receiptFingerprint(before, "SYN-1001");
     const refunded = input({
       orderId: "SYN-1001",
-      lineEvidence,
+      evidenceDoc: enrichDoc,
       compactText: `${before.compactText} Refund issued $10.00`,
     });
     for (const trigger of ["manual", "passive"] as const) {
@@ -590,7 +647,7 @@ describe("enrich clips", () => {
           fingerprint: recorded,
         })),
         extractOrder: vi.fn(async () => ({
-          ...extracted,
+          ...extractedBound,
           refunds: [
             {
               label: "Refund",
@@ -614,12 +671,13 @@ describe("enrich clips", () => {
   it("reads and ingests a save when no fingerprint was recorded to compare", async () => {
     const p = ports({
       orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+      extractOrder: vi.fn(async () => extractedBound),
     });
-    await run(input({ orderId: "SYN-1001", lineEvidence }), p);
+    await run(input({ orderId: "SYN-1001", evidenceDoc: enrichDoc }), p);
     expect(p.ingestOrder).toHaveBeenCalledOnce();
   });
 
-  it("refuses to enrich an order Cubby has not itemized", async () => {
+  it("refuses to enrich an order Cubby has not itemized before paying for AI", async () => {
     const p = ports({
       orderMemory: vi.fn(async () => ({
         ...NO_MEMORY,
@@ -627,9 +685,133 @@ describe("enrich clips", () => {
       })),
     });
     await expect(
-      run(input({ intent: "enrich", orderId: "SYN-1001", lineEvidence }), p),
+      run(
+        input({
+          intent: "enrich",
+          orderId: "SYN-1001",
+          evidenceDoc: enrichDoc,
+        }),
+        p,
+      ),
     ).rejects.toMatchObject({ code: "not_found" });
+    expect(p.extractOrder).not.toHaveBeenCalled();
     expect(p.enrichOrder).not.toHaveBeenCalled();
+  });
+
+  it("supports explicit manual enrich with bare title+amount rows (no link, image or SKU)", async () => {
+    const p = ports({
+      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+      extractOrder: vi.fn(async () => extracted),
+    });
+    const out = await run(
+      input({ intent: "enrich", trigger: "manual", orderId: "SYN-1001" }),
+      p,
+    );
+    expect(out.stage).toBe("updated");
+    expect(p.enrichOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        linkUnlinkedProducts: true,
+        lines: [{ title: "Synthetic widget", quantity: 1, amount: 10 }],
+      }),
+    );
+    expect(p.rememberOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ fingerprint: null }),
+    );
+    expect(p.ensureAccount).not.toHaveBeenCalled();
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+  });
+
+  it("throws a retryable refusal on failed read_to_enrich read, and falls back to attach-only for manual target uploads", async () => {
+    const pFail = ports({
+      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+      extractOrder: vi.fn(async () => null),
+    });
+    await expect(
+      run(
+        input({ intent: "enrich", trigger: "manual", orderId: "SYN-1001" }),
+        pFail,
+      ),
+    ).rejects.toBeInstanceOf(ClipRefusal);
+    expect(pFail.enrichOrder).not.toHaveBeenCalled();
+    expect(pFail.ensureAccount).not.toHaveBeenCalled();
+    expect(pFail.ingestOrder).not.toHaveBeenCalled();
+    expect(pFail.rememberOrder).not.toHaveBeenCalled();
+
+    const pAttach = ports({
+      readPurchase: vi.fn(async () => booked()),
+      extractOrder: vi.fn(async () => null),
+    });
+    const attached = await run(
+      input({
+        intent: "enrich",
+        trigger: "manual",
+        orderId: "SYN-1001",
+        targetPurchaseId: PURCHASE,
+        stagedMediaKeys: [STAGED_COVER],
+      }),
+      pAttach,
+    );
+    expect(attached.stage).toBe("attached");
+    expect(attached.attachedMedia).toEqual([STAGED_COVER]);
+    expect(pAttach.enrichOrder).not.toHaveBeenCalled();
+    expect(pAttach.ensureAccount).not.toHaveBeenCalled();
+    expect(pAttach.ingestOrder).not.toHaveBeenCalled();
+    expect(pAttach.rememberOrder).not.toHaveBeenCalled();
+  });
+
+  it("holds read_to_enrich on order id mismatch or mid-read hold without enriching, ingesting or recording a fingerprint", async () => {
+    const pMismatch = ports({
+      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+      extractOrder: vi.fn(async () => ({
+        ...extractedBound,
+        orderId: "SYN-9999",
+      })),
+    });
+    const mismatchOut = await run(
+      input({
+        intent: "enrich",
+        trigger: "manual",
+        orderId: "SYN-1001",
+        evidenceDoc: enrichDoc,
+      }),
+      pMismatch,
+    );
+    expect(mismatchOut).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: ["identity_mismatch"],
+    });
+    expect(pMismatch.enrichOrder).not.toHaveBeenCalled();
+    expect(pMismatch.ensureAccount).not.toHaveBeenCalled();
+    expect(pMismatch.ingestOrder).not.toHaveBeenCalled();
+    expect(pMismatch.rememberOrder).not.toHaveBeenCalled();
+
+    let holdChecks = 0;
+    const pMidReadHold = ports({
+      findHold: vi.fn(async () => {
+        holdChecks += 1;
+        return holdChecks > 1;
+      }),
+      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+      extractOrder: vi.fn(async () => extractedBound),
+    });
+    const heldOut = await run(
+      input({
+        intent: "enrich",
+        trigger: "manual",
+        orderId: "SYN-1001",
+        evidenceDoc: enrichDoc,
+      }),
+      pMidReadHold,
+    );
+    expect(heldOut).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: ["existing_browser_hold"],
+    });
+    expect(holdChecks).toBe(2);
+    expect(pMidReadHold.enrichOrder).not.toHaveBeenCalled();
+    expect(pMidReadHold.ensureAccount).not.toHaveBeenCalled();
+    expect(pMidReadHold.ingestOrder).not.toHaveBeenCalled();
+    expect(pMidReadHold.rememberOrder).not.toHaveBeenCalled();
   });
 });
 
@@ -647,36 +829,75 @@ describe("line links", () => {
     expect(titlesMatch("Oats", "Oats with raisins")).toBe(false);
   });
 
-  it("links one row to one line and keeps product links on the store", () => {
+  it("keeps verified product links on the store and drops off-store links", () => {
+    const evidence: BrowserEvidenceDocument = {
+      blocks: [
+        {
+          id: "b1",
+          text: "Synthetic widget $10.00",
+          groupId: "g1",
+          linkIds: ["L1"],
+          imageIds: ["I1"],
+        },
+        {
+          id: "b2",
+          text: "Synthetic gadget $4.00",
+          groupId: "g2",
+          linkIds: ["L2"],
+        },
+      ],
+      links: [
+        {
+          id: "L1",
+          href: "https://shop.example.test/p/widget?utm_source=mail",
+          text: "Synthetic widget",
+          groupId: "g1",
+        },
+        {
+          id: "L2",
+          href: "https://elsewhere.store.test/p/gadget",
+          text: "Synthetic gadget",
+          groupId: "g2",
+        },
+      ],
+      images: [
+        {
+          id: "I1",
+          url: "https://cdn.example.test/widget.jpg",
+          groupId: "g1",
+        },
+      ],
+    };
     const order: BrowserExtractedOrder = {
       ...extracted,
       lines: [
-        { ...extracted.lines[0]!, title: "Synthetic widget", amount: 10 },
-        { ...extracted.lines[0]!, title: "Synthetic gadget", amount: 4 },
-        { ...extracted.lines[0]!, title: "Synthetic gadget", amount: 4 },
-      ],
-    };
-    const links = lineLinksFor(
-      order,
-      [
         {
+          ...extracted.lines[0]!,
           title: "Synthetic widget",
           amount: 10,
-          productUrl: "https://shop.example.test/p/widget?utm_source=mail",
-          imageUrl: "https://cdn.example.test/widget.jpg",
+          sourceBlockIds: ["b1"],
+          productLinkId: "L1",
+          imageId: "I1",
         },
         {
+          ...extracted.lines[0]!,
           title: "Synthetic gadget",
-          productUrl: "https://elsewhere.example.test/p/gadget",
+          amount: 4,
+          sourceBlockIds: ["b2"],
+          productLinkId: "L2",
+          imageId: null,
         },
       ],
+    };
+    const { lineLinks } = resolveEvidenceBindings(
+      order,
+      evidence,
       "shop.example.test",
     );
-    expect(links.get(0)).toEqual({
+    expect(lineLinks.get(0)).toEqual({
       imageUrl: "https://cdn.example.test/widget.jpg",
     });
-    expect(links.has(1)).toBe(false);
-    expect(links.has(2)).toBe(false);
+    expect(lineLinks.has(1)).toBe(false);
   });
 });
 
@@ -776,31 +997,79 @@ describe("review blockers", () => {
   });
 
   it("keeps public CDN image links, drops off-store product links and denied hosts", () => {
-    const links = lineLinksFor(
-      extracted,
-      [
-        {
-          title: "Synthetic widget",
-          amount: 10,
-          productUrl: "https://other.store.test/p/widget",
-          imageUrl: "https://cdn.other.test/widget.jpg",
-        },
-      ],
+    const { lineLinks: links } = resolveEvidenceBindings(
+      {
+        ...extracted,
+        lines: [
+          {
+            ...extracted.lines[0]!,
+            sourceBlockIds: ["b1"],
+            productLinkId: "L1",
+            imageId: "I1",
+          },
+        ],
+      },
+      {
+        blocks: [
+          {
+            id: "b1",
+            text: "Synthetic widget $10.00",
+            groupId: "g1",
+            linkIds: ["L1"],
+            imageIds: ["I1"],
+          },
+        ],
+        links: [
+          {
+            id: "L1",
+            href: "https://other.store.test/p/widget",
+            text: "Synthetic widget",
+            groupId: "g1",
+          },
+        ],
+        images: [
+          {
+            id: "I1",
+            url: "https://cdn.other.test/widget.jpg",
+            groupId: "g1",
+          },
+        ],
+      },
       "shop.example.test",
       { vendorDomains: ["shop.example.test"], deniedDomains: [] },
     );
     expect(links.get(0)).toEqual({
       imageUrl: "https://cdn.other.test/widget.jpg",
     });
-    const denied = lineLinksFor(
-      extracted,
-      [
-        {
-          title: "Synthetic widget",
-          amount: 10,
-          imageUrl: "https://images.shopcdn.test/widget.jpg",
-        },
-      ],
+    const { lineLinks: denied } = resolveEvidenceBindings(
+      {
+        ...extracted,
+        lines: [
+          {
+            ...extracted.lines[0]!,
+            sourceBlockIds: ["b1"],
+            imageId: "I1",
+          },
+        ],
+      },
+      {
+        blocks: [
+          {
+            id: "b1",
+            text: "Synthetic widget $10.00",
+            groupId: "g1",
+            imageIds: ["I1"],
+          },
+        ],
+        links: [],
+        images: [
+          {
+            id: "I1",
+            url: "https://images.shopcdn.test/widget.jpg",
+            groupId: "g1",
+          },
+        ],
+      },
       "shop.example.test",
       { vendorDomains: ["shopcdn.test"], deniedDomains: ["shopcdn.test"] },
     );
@@ -810,15 +1079,33 @@ describe("review blockers", () => {
 
 describe("round 2 containment", () => {
   const STAGED = parseShortcodeFor("image", "IMG-DDDD");
-  const lineEvidence = [
-    {
-      title: "Synthetic widget",
-      amount: 10,
-      productUrl: "https://shop.example.test/products/synthetic-widget",
-      imageUrl: "https://shop.example.test/img/widget.jpg",
-      stagedMediaKey: STAGED,
-    },
-  ];
+  const evidenceDoc: BrowserEvidenceDocument = {
+    blocks: [
+      {
+        id: "b1",
+        text: "Synthetic widget $10.00",
+        groupId: "g1",
+        linkIds: ["L1"],
+        imageIds: ["I1"],
+      },
+    ],
+    links: [
+      {
+        id: "L1",
+        href: "https://shop.example.test/products/synthetic-widget",
+        text: "Synthetic widget",
+        groupId: "g1",
+      },
+    ],
+    images: [
+      {
+        id: "I1",
+        url: "https://shop.example.test/img/widget.jpg",
+        groupId: "g1",
+        stagedMediaKey: STAGED,
+      },
+    ],
+  };
 
   describe("durable sibling-wide holds", () => {
     it("names one receipt by the same aliases from any spelling of its URLs", async () => {
@@ -849,7 +1136,7 @@ describe("round 2 containment", () => {
           orderId: "SYN-1001",
           canonicalUrl: "https://shop.example.test/orders/canonical",
           orderLocatorUrl: "https://shop.example.test/orders/5550001",
-          lineEvidence,
+          evidenceDoc,
         }),
         p,
       );
@@ -1006,16 +1293,18 @@ describe("round 2 containment", () => {
   });
 
   describe("fingerprint and order before enrichment", () => {
-    it("changes the fingerprint when only a cancellation cue appears", async () => {
-      const before = input({ orderId: "SYN-1001", lineEvidence });
+    it("computes a v3: fingerprint that changes on cancellation, same-price swaps, and price reallocations, but not ID renumbering", async () => {
+      const before = input({ orderId: "SYN-1001", evidenceDoc });
+      const beforeFp = await receiptFingerprint(before, "SYN-1001");
+      expect(beforeFp).toMatch(/^v3:[a-f0-9]{64}$/u);
+
       const after = input({
         orderId: "SYN-1001",
-        lineEvidence,
+        evidenceDoc,
         compactText: `${before.compactText} Cancellation`,
       });
-      expect(await receiptFingerprint(after, "SYN-1001")).not.toBe(
-        await receiptFingerprint(before, "SYN-1001"),
-      );
+      expect(await receiptFingerprint(after, "SYN-1001")).not.toBe(beforeFp);
+
       const status = (orderStatus: string) =>
         receiptFingerprint(
           input({
@@ -1028,12 +1317,96 @@ describe("round 2 containment", () => {
       expect(await status("OrderCancelled")).not.toBe(
         await status("OrderDelivered"),
       );
+
+      const renumberedDoc: BrowserEvidenceDocument = {
+        blocks: [
+          {
+            id: "b99",
+            text: "Order header banner",
+          },
+          {
+            id: "b42",
+            text: "Synthetic widget $10.00",
+            groupId: "g77",
+            linkIds: ["L55"],
+            imageIds: ["I88"],
+          },
+        ],
+        links: [
+          {
+            id: "L55",
+            href: "https://shop.example.test/products/different-rule-url",
+            text: "Synthetic widget",
+            groupId: "g77",
+          },
+        ],
+        images: [
+          {
+            id: "I88",
+            url: "https://shop.example.test/img/widget-v2.jpg",
+            groupId: "g77",
+          },
+        ],
+      };
+      expect(
+        await receiptFingerprint(
+          input({ orderId: "SYN-1001", evidenceDoc: renumberedDoc }),
+          "SYN-1001",
+        ),
+      ).toBe(beforeFp);
+
+      const swappedDoc: BrowserEvidenceDocument = {
+        ...evidenceDoc,
+        blocks: [
+          {
+            ...evidenceDoc.blocks[0]!,
+            text: "Synthetic sprocket $10.00",
+          },
+        ],
+      };
+      expect(
+        await receiptFingerprint(
+          input({ orderId: "SYN-1001", evidenceDoc: swappedDoc }),
+          "SYN-1001",
+        ),
+      ).not.toBe(beforeFp);
+
+      const reallocatedDoc = (
+        a: string,
+        b: string,
+      ): BrowserEvidenceDocument => ({
+        blocks: [
+          { id: "b1", text: `Synthetic alpha ${a}`, groupId: "g1" },
+          { id: "b2", text: `Synthetic beta ${b}`, groupId: "g2" },
+        ],
+        links: [],
+        images: [],
+      });
+      expect(
+        await receiptFingerprint(
+          input({
+            orderId: "SYN-1001",
+            compactText: "Order SYN-1001 Total $30.00",
+            evidenceDoc: reallocatedDoc("$15.00", "$15.00"),
+          }),
+          "SYN-1001",
+        ),
+      ).not.toBe(
+        await receiptFingerprint(
+          input({
+            orderId: "SYN-1001",
+            compactText: "Order SYN-1001 Total $30.00",
+            evidenceDoc: reallocatedDoc("$10.00", "$20.00"),
+          }),
+          "SYN-1001",
+        ),
+      );
     });
 
     it("never routes a page with a conflict cue to enrichment, even unchanged", async () => {
       const clip = input({
         orderId: "SYN-1001",
-        lineEvidence,
+        evidenceDoc,
         compactText: `${input().compactText} Refunds`,
       });
       const p = ports({
@@ -1052,54 +1425,147 @@ describe("round 2 containment", () => {
 
   describe("enrichment image hosts", () => {
     it("keeps public CDN thumbnails, drops off-store product links, private hosts and denied image hosts", () => {
-      const safe = safeLineEvidence(
-        [
+      const docWithHosts: BrowserEvidenceDocument = {
+        blocks: [
           {
-            title: "Synthetic widget",
-            productUrl: "https://elsewhere-shop.test/p/widget",
-            imageUrl: "https://cdn.commerce.example.test/widget.jpg",
-            stagedMediaKey: STAGED,
-            sku: "SKU-1",
+            id: "b1",
+            text: "Synthetic widget SKU-1",
+            groupId: "g1",
+            linkIds: ["L1"],
+            imageIds: ["I1"],
           },
           {
-            title: "Synthetic gadget",
-            productUrl: "https://shop.example.test/p/gadget",
-            imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
+            id: "b2",
+            text: "Synthetic gadget",
+            groupId: "g2",
+            linkIds: ["L2"],
+            imageIds: ["I2"],
+          },
+          {
+            id: "b3",
+            text: "Synthetic denied",
+            groupId: "g3",
+            imageIds: ["I3"],
+          },
+          {
+            id: "b4",
+            text: "Synthetic loopback",
+            groupId: "g4",
+            imageIds: ["I4"],
+          },
+          {
+            id: "b5",
+            text: "Synthetic local",
+            groupId: "g5",
+            imageIds: ["I5"],
+          },
+          {
+            id: "b6",
+            text: "Synthetic internal",
+            groupId: "g6",
+            imageIds: ["I6"],
+          },
+          {
+            id: "b7",
+            text: "Synthetic sublocalhost",
+            groupId: "g7",
+            imageIds: ["I7"],
+          },
+        ],
+        links: [
+          {
+            id: "L1",
+            href: "https://elsewhere-shop.test/p/widget",
+            groupId: "g1",
+          },
+          {
+            id: "L2",
+            href: "https://shop.example.test/p/gadget",
+            groupId: "g2",
+          },
+        ],
+        images: [
+          {
+            id: "I1",
+            url: "https://cdn.commerce.example.test/widget.jpg",
+            groupId: "g1",
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic denied",
-            imageUrl: "https://bank.example.test/thing.jpg",
+            id: "I2",
+            url: "https://cdn.vendor.example.test/gadget.jpg",
+            groupId: "g2",
+            stagedMediaKey: parseShortcodeFor("image", "IMG-DDDE"),
+          },
+          {
+            id: "I3",
+            url: "https://bank.example.test/thing.jpg",
+            groupId: "g3",
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic loopback",
-            imageUrl: "https://127.0.0.1/thing.jpg",
+            id: "I4",
+            url: "https://127.0.0.1/thing.jpg",
+            groupId: "g4",
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic local",
-            imageUrl: "https://images.local/thing.jpg",
+            id: "I5",
+            url: "https://images.local/thing.jpg",
+            groupId: "g5",
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic internal",
-            imageUrl: "https://images.internal/thing.jpg",
+            id: "I6",
+            url: "https://images.internal/thing.jpg",
+            groupId: "g6",
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic sublocalhost",
-            imageUrl: "https://static.localhost/thing.jpg",
+            id: "I7",
+            url: "https://static.localhost/thing.jpg",
+            groupId: "g7",
             stagedMediaKey: STAGED,
           },
         ],
+      };
+      const baseLine = (
+        title: string,
+        block: string,
+        link: string | null,
+        image: string,
+        sku: string | null = null,
+      ) => ({
+        ...extracted.lines[0]!,
+        title,
+        quantity: null,
+        amount: null,
+        sku,
+        sourceBlockIds: [block],
+        productLinkId: link,
+        imageId: image,
+      });
+      const { boundLines } = resolveEvidenceBindings(
+        {
+          ...extracted,
+          lines: [
+            baseLine("Synthetic widget", "b1", "L1", "I1", "SKU-1"),
+            baseLine("Synthetic gadget", "b2", "L2", "I2"),
+            baseLine("Synthetic denied", "b3", null, "I3"),
+            baseLine("Synthetic loopback", "b4", null, "I4"),
+            baseLine("Synthetic local", "b5", null, "I5"),
+            baseLine("Synthetic internal", "b6", null, "I6"),
+            baseLine("Synthetic sublocalhost", "b7", null, "I7"),
+          ],
+        },
+        docWithHosts,
         "shop.example.test",
         {
           vendorDomains: ["vendor.example.test"],
           deniedDomains: ["bank.example.test"],
         },
       );
-      expect(safe).toEqual([
+      expect(boundLines).toEqual([
         {
           title: "Synthetic widget",
           sku: "SKU-1",
@@ -1110,7 +1576,7 @@ describe("round 2 containment", () => {
           title: "Synthetic gadget",
           productUrl: "https://shop.example.test/p/gadget",
           imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
-          stagedMediaKey: STAGED,
+          stagedMediaKey: parseShortcodeFor("image", "IMG-DDDE"),
         },
         { title: "Synthetic denied" },
         { title: "Synthetic loopback" },
@@ -1121,20 +1587,46 @@ describe("round 2 containment", () => {
     });
 
     it("enables product linking only when trigger is explicitly manual", async () => {
+      const deniedDoc: BrowserEvidenceDocument = {
+        blocks: [
+          {
+            id: "b1",
+            text: "Synthetic widget",
+            groupId: "g1",
+            imageIds: ["I1"],
+          },
+        ],
+        links: [],
+        images: [
+          {
+            id: "I1",
+            url: "https://bank.example.test/pixel.jpg",
+            groupId: "g1",
+            stagedMediaKey: STAGED,
+          },
+        ],
+      };
       const p = ports({
         orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              quantity: null,
+              amount: null,
+              sourceBlockIds: ["b1"],
+              imageId: "I1",
+            },
+          ],
+        })),
       });
       await run(
         input({
           intent: "enrich",
+          trigger: "passive",
           orderId: "SYN-1001",
-          lineEvidence: [
-            {
-              title: "Synthetic widget",
-              imageUrl: "https://bank.example.test/pixel.jpg",
-              stagedMediaKey: STAGED,
-            },
-          ],
+          evidenceDoc: deniedDoc,
         }),
         p,
         {
@@ -1153,7 +1645,11 @@ describe("round 2 containment", () => {
           intent: "enrich",
           trigger: "manual",
           orderId: "SYN-1001",
-          lineEvidence: [{ title: "Synthetic widget" }],
+          evidenceDoc: {
+            blocks: [{ id: "b1", text: "Synthetic widget", groupId: "g1" }],
+            links: [],
+            images: [],
+          },
         }),
         p,
         APPROVED,
@@ -1339,11 +1835,142 @@ describe("round 2 containment", () => {
       expect(lineLinks.has(3)).toBe(false);
       expect(lineLinks.has(4)).toBe(false);
       expect(lineLinks.has(6)).toBe(false);
+      expect(boundLines).toHaveLength(7);
       expect(boundLines.map((row) => row.stagedMediaKey)).toEqual([
         IMG1,
         IMG2,
         undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
       ]);
+      expect(boundLines[4]).toEqual({
+        title: "Ungrounded citation rejected",
+        quantity: 1,
+        amount: 10,
+      });
+    });
+
+    it("drops unverified or hallucinated SKUs while keeping literally cited SKUs", () => {
+      const skuDoc: BrowserEvidenceDocument = {
+        blocks: [
+          { id: "b1", text: "Synthetic mug SKU ab-123 $10.00", groupId: "g1" },
+          { id: "b2", text: "Synthetic cup $8.00", groupId: "g2" },
+        ],
+        links: [],
+        images: [],
+      };
+      const { boundLines } = resolveEvidenceBindings(
+        {
+          ...extracted,
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic mug",
+              sku: "AB-123",
+              sourceBlockIds: ["b1"],
+            },
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic cup",
+              sku: "HALLUCINATED-999",
+              sourceBlockIds: ["b2"],
+            },
+          ],
+        },
+        skuDoc,
+        "shop.example.test",
+      );
+      expect(boundLines[0]?.sku).toBe("AB-123");
+      expect(boundLines[1]?.sku).toBeUndefined();
+    });
+
+    it("uses bookedLineTitle so weighed short titles match booked Expenses", () => {
+      const line = {
+        ...extracted.lines[0]!,
+        title: "Apples",
+        quantity: 1.2,
+        unit: "lb",
+        amount: 4,
+      };
+      const bookedName = bookedLineTitle(line);
+      expect(bookedName).toBe("Apples (1.2 lb)");
+      const { boundLines } = resolveEvidenceBindings(
+        { ...extracted, lines: [line] },
+        undefined,
+        "shop.example.test",
+      );
+      expect(boundLines[0]?.title).toBe(bookedName);
+      expect(titlesMatch(boundLines[0]!.title, bookedName)).toBe(true);
+    });
+
+    it("preserves the last grouped item block and legend inside the 24k formatEvidenceDoc budget", () => {
+      const blocks: BrowserEvidenceDocument["blocks"] = [
+        { id: "b0", text: `Boilerplate ${"x".repeat(580)}` },
+      ];
+      for (let i = 1; i <= 35; i++) {
+        blocks.push({
+          id: `u${i}`,
+          text: `Footer banner ${i} ${"y".repeat(500)}`,
+        });
+      }
+      const links: BrowserEvidenceDocument["links"] = [];
+      for (let i = 1; i <= 85; i++) {
+        blocks.push({
+          id: `b${i}`,
+          text: `Synthetic item #${i} $1.00`,
+          groupId: `g${i}`,
+          linkIds: [`L${i}`],
+        });
+        links.push({
+          id: `L${i}`,
+          href: `https://shop.example.test/products/item-${i}`,
+          text: `Item ${i} link`,
+          groupId: `g${i}`,
+        });
+      }
+      const formatted = formatEvidenceDoc({ blocks, links, images: [] });
+      expect(formatted.length).toBeLessThanOrEqual(24_000);
+      expect(formatted).toContain("[b85 g=g85] [L85] Synthetic item #85 $1.00");
+      expect(formatted).toContain("[L85 g=g85] Item 85 link");
+    });
+
+    it("accepts .134-shaped deprecated lineEvidence payloads and collects their stagedMediaKeys for release", () => {
+      const LEGACY_KEY = parseShortcodeFor("image", "IMG-EE34");
+      const EVIDENCE_KEY = parseShortcodeFor("image", "IMG-EV22");
+      const TOP_KEY = parseShortcodeFor("image", "IMG-TP22");
+      const parsed = browserClipInput.safeParse({
+        destination: "order",
+        pageUrl: "https://shop.example.test/orders/SYN-134",
+        title: "Order SYN-134",
+        stagedMediaKeys: [TOP_KEY],
+        lineEvidence: [
+          {
+            title: "Legacy widget",
+            amount: 10,
+            stagedMediaKey: LEGACY_KEY,
+          },
+        ],
+        evidenceDoc: {
+          blocks: [{ id: "b1", text: "Legacy widget $10.00", groupId: "g1" }],
+          links: [],
+          images: [
+            {
+              id: "I1",
+              url: "https://cdn.example.test/item.jpg",
+              groupId: "g1",
+              stagedMediaKey: EVIDENCE_KEY,
+            },
+          ],
+        },
+      });
+      expect(parsed.success).toBe(true);
+      if (!parsed.success) return;
+      const collected = collectSubmittedStagedMediaKeys(parsed.data);
+      expect(collected).toEqual(
+        expect.arrayContaining([TOP_KEY, LEGACY_KEY, EVIDENCE_KEY]),
+      );
     });
 
     it("enriches a financially equivalent itemized Purchase on first passive visit and records its fingerprint", async () => {
@@ -1446,11 +2073,11 @@ describe("round 2 containment", () => {
           trigger: "manual",
           held: true,
           cues: [],
-          fingerprint: "fp1",
-          recordedFingerprint: "fp1",
+          fingerprint: "v3:fp1",
+          recordedFingerprint: "v3:fp1",
           hasExistingPurchase: true,
           existingState: state,
-          hasLineLinks: true,
+          hasStagedEvidenceImage: true,
           vendorResolved: true,
           storeKind: "resolved",
         }),
@@ -1459,6 +2086,50 @@ describe("round 2 containment", () => {
         reasons: ["existing_browser_hold"],
         useTier1Preview: false,
       });
+      expect(
+        decidePreReadOrderRoute({
+          intent: "save",
+          trigger: "passive",
+          held: false,
+          cues: [],
+          fingerprint: "v3:fp1",
+          recordedFingerprint: "v3:fp1",
+          hasExistingPurchase: true,
+          existingState: state,
+          hasStagedEvidenceImage: true,
+          vendorResolved: true,
+          storeKind: "resolved",
+        }),
+      ).toEqual({ kind: "read_to_enrich" });
+      // Legacy unprefixed fingerprints are treated as absent so first-visit
+      // handling applies instead of looking like a changed receipt.
+      expect(
+        decidePreReadOrderRoute({
+          intent: "save",
+          trigger: "passive",
+          held: false,
+          cues: [],
+          fingerprint: "v3:fp1",
+          recordedFingerprint: "legacy-unprefixed-v2-hash",
+          hasExistingPurchase: true,
+          existingState: state,
+          hasStagedEvidenceImage: true,
+          vendorResolved: true,
+          storeKind: "resolved",
+        }),
+      ).toEqual({ kind: "read_order" });
+      expect(
+        canFirstVisitEnrich({
+          trigger: "passive",
+          intent: "save",
+          recordedFingerprint: "legacy-unprefixed-v2-hash",
+          existing: { state, totalMinor: 1250n },
+          extracted,
+          cues: [],
+          conservation: null,
+          hasEnrichmentData: true,
+        }),
+      ).toBe(true);
       expect(
         canFirstVisitEnrich({
           trigger: "passive",
@@ -1550,7 +2221,7 @@ describe("round 2 containment", () => {
       expect(out.reviewReasons).toContain("extraction_warnings");
     });
 
-    it("merges verified fallback lineEvidence for uncited lines when evidenceDoc bindings are partial", async () => {
+    it("ignores deprecated lineEvidence and keeps bare rows for uncited lines alongside cited evidenceDoc lines", async () => {
       const p = ports({
         orderMemory: vi.fn(async () => ({
           ...NO_MEMORY,
@@ -1597,14 +2268,6 @@ describe("round 2 containment", () => {
           evidenceDoc: doc,
           lineEvidence: [
             {
-              title: "Synthetic widget",
-              amount: 10,
-              productUrl:
-                "https://shop.example.test/products/widget?variant=red",
-              imageUrl: "https://cdn.example.test/red.jpg",
-              stagedMediaKey: IMG1,
-            },
-            {
               title: "Synthetic gadget",
               amount: 10,
               productUrl: "https://shop.example.test/products/gadget",
@@ -1624,11 +2287,11 @@ describe("round 2 containment", () => {
               title: "Synthetic widget",
               stagedMediaKey: IMG1,
             }),
-            expect.objectContaining({
+            {
               title: "Synthetic gadget",
-              productUrl: "https://shop.example.test/products/gadget",
-              stagedMediaKey: IMG2,
-            }),
+              quantity: 1,
+              amount: 10,
+            },
           ],
         }),
       );
@@ -2215,6 +2878,199 @@ describe("round 2 containment", () => {
         ),
       ).rejects.toMatchObject({ code: "invalid_payload" });
       expect(pProjectRejected.attachStaged).not.toHaveBeenCalled();
+    });
+
+    it("keeps server v3 receiptFingerprint stable across relative-time chrome updates", async () => {
+      const make = (ago: string) =>
+        input({
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 Total $21.25",
+          evidenceDoc: {
+            blocks: [
+              {
+                id: "b1",
+                groupId: "g1",
+                text: `Synthetic Mug $21.25 Delivered ${ago}`,
+              },
+            ],
+            links: [],
+            images: [],
+          },
+        });
+      const first = await receiptFingerprint(make("2 hours ago"), "SYN-1001");
+      const second = await receiptFingerprint(make("5 hours ago"), "SYN-1001");
+      expect(first).toMatch(/^v3:[a-f0-9]{64}$/u);
+      expect(second).toBe(first);
+    });
+
+    it("refuses failed enrich reads even when JSON-LD is present instead of silently succeeding", async () => {
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          locatedOrderId: "SYN-1001",
+          purchase: booked({ missingCoverCount: 1 }),
+          ambiguous: false,
+          held: false,
+          fingerprint: null,
+        })),
+        extractOrder: vi.fn(async () => null),
+      });
+      await expect(
+        run(
+          input({
+            intent: "enrich",
+            orderId: "SYN-1001",
+            compactText: "Order #SYN-1001 Synthetic Widget $12.00 Total $12.00",
+            jsonLd: [
+              {
+                "@type": "Order",
+                orderNumber: "SYN-1001",
+                priceCurrency: "USD",
+                price: "12.00",
+                orderedItem: [
+                  {
+                    "@type": "OrderItem",
+                    orderQuantity: 1,
+                    orderedItem: {
+                      "@type": "Product",
+                      name: "Synthetic Widget",
+                    },
+                    priceSpecification: {
+                      "@type": "UnitPriceSpecification",
+                      price: "12.00",
+                      priceCurrency: "USD",
+                    },
+                  },
+                ],
+              },
+            ],
+            evidenceDoc: {
+              blocks: [
+                { id: "b1", groupId: "g1", text: "Synthetic Widget $12.00" },
+              ],
+              links: [],
+              images: [
+                {
+                  id: "I1",
+                  groupId: "g1",
+                  url: "https://cdn.shop.example.test/w.jpg",
+                  stagedMediaKey: parseShortcodeFor("image", "IMG-EV22"),
+                },
+              ],
+            },
+          }),
+          p,
+        ),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(p.enrichOrder).not.toHaveBeenCalled();
+      expect(p.ingestOrder).not.toHaveBeenCalled();
+    });
+
+    it("does not trigger read_to_enrich on passive revisit when only an ungrouped logo image is staged", async () => {
+      const clip = input({
+        trigger: "passive",
+        intent: "save",
+        orderId: "SYN-1001",
+        compactText: "Order #SYN-1001 Synthetic Widget $12.00 Total $12.00",
+        evidenceDoc: {
+          blocks: [
+            { id: "b1", groupId: "g1", text: "Synthetic Widget $12.00" },
+          ],
+          links: [],
+          images: [
+            {
+              id: "I1",
+              url: "https://cdn.shop.example.test/logo.png",
+              stagedMediaKey: parseShortcodeFor("image", "IMG-KG22"),
+            },
+          ],
+        },
+      });
+      const fp = await receiptFingerprint(clip, "SYN-1001");
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          locatedOrderId: "SYN-1001",
+          purchase: booked({ missingCoverCount: 1 }),
+          ambiguous: false,
+          held: false,
+          fingerprint: fp,
+        })),
+      });
+      const out = await run(clip, p);
+      expect(out.deduped).toBe(true);
+      expect(p.extractOrder).not.toHaveBeenCalled();
+    });
+
+    it("enforces token boundaries on SKU verification and keeps ungrouped block text ahead of ungrouped links", () => {
+      const doc = {
+        blocks: [
+          {
+            id: "b1",
+            groupId: "g1",
+            text: "Synthetic Kettle $21.25 SKU-42",
+          },
+        ],
+        links: [],
+        images: [],
+      };
+      const fakeDigit = resolveEvidenceBindings(
+        {
+          ...extracted,
+          lines: [
+            {
+              title: "Synthetic Kettle",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 21.25,
+              sku: "2",
+              sourceBlockIds: ["b1"],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+        },
+        doc,
+        "shop.example.test",
+      );
+      expect(fakeDigit.boundLines[0]?.sku).toBeUndefined();
+      const exactSku = resolveEvidenceBindings(
+        {
+          ...extracted,
+          lines: [
+            {
+              title: "Synthetic Kettle",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 21.25,
+              sku: "SKU-42",
+              sourceBlockIds: ["b1"],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+        },
+        doc,
+        "shop.example.test",
+      );
+      expect(exactSku.boundLines[0]?.sku).toBe("SKU-42");
+
+      // On an ungrouped page, main block text must not be crowded out by ungrouped link labels.
+      const ungroupedDoc = {
+        blocks: Array.from({ length: 40 }, (_, i) => ({
+          id: `b${i + 1}`,
+          text: `Receipt line ${i + 1}: ${"x".repeat(400)}`,
+        })),
+        links: Array.from({ length: 60 }, (_, i) => ({
+          id: `L${i + 1}`,
+          href: `https://shop.example.test/help/${i + 1}`,
+          text: `Footer nav link ${i + 1} ${"y".repeat(250)}`,
+        })),
+        images: [],
+      };
+      const formatted = formatEvidenceDoc(ungroupedDoc);
+      expect(formatted.length).toBeLessThanOrEqual(24_000);
+      expect(formatted).toContain("[b40] Receipt line 40:");
     });
   });
 });

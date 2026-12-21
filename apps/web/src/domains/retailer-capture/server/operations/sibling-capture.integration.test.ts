@@ -127,6 +127,38 @@ describe("Sibling retailer captures and observed Products", () => {
         postedDate: orderedAt,
         merchant: order.merchant ?? "Synthetic marketplace",
       });
+      const evidenceDoc = {
+        blocks: lines.map((line, index) => ({
+          id: `b${index + 1}`,
+          text: `${line.title} ${line.amount}${line.sku ? ` ${line.sku}` : ""}`,
+          groupId: `g${index + 1}`,
+          ...(line.productUrl ? { linkIds: [`L${index + 1}`] } : {}),
+          ...(line.imageUrl ? { imageIds: [`I${index + 1}`] } : {}),
+        })),
+        links: lines.flatMap((line, index) =>
+          line.productUrl
+            ? [
+                {
+                  id: `L${index + 1}`,
+                  href: line.productUrl,
+                  text: line.title,
+                  groupId: `g${index + 1}`,
+                },
+              ]
+            : [],
+        ),
+        images: lines.flatMap((line, index) =>
+          line.imageUrl
+            ? [
+                {
+                  id: `I${index + 1}`,
+                  url: line.imageUrl,
+                  groupId: `g${index + 1}`,
+                },
+              ]
+            : [],
+        ),
+      };
       read = {
         orderId: order.orderId,
         orderedAt,
@@ -134,16 +166,16 @@ describe("Sibling retailer captures and observed Products", () => {
         currency: "USD",
         subtotal: null,
         total,
-        lines: lines.map((line) => ({
+        lines: lines.map((line, index) => ({
           title: line.title,
           quantity: line.quantity ?? 1,
           unit: line.unit ?? null,
           unitPrice: null,
           amount: line.amount,
           sku: line.sku ?? null,
-          sourceBlockIds: [],
-          productLinkId: null,
-          imageId: null,
+          sourceBlockIds: [`b${index + 1}`],
+          productLinkId: line.productUrl ? `L${index + 1}` : null,
+          imageId: line.imageUrl ? `I${index + 1}` : null,
         })),
         charges: order.charges ?? [],
         payments: [
@@ -176,12 +208,7 @@ describe("Sibling retailer captures and observed Products", () => {
             pageUrl: `https://${host}/orders/${order.orderId}`,
             title: `Order ${order.orderId}`,
             compactText: `Order ${order.orderId}`,
-            lineEvidence: lines.map((line) => ({
-              title: line.title,
-              amount: line.amount,
-              ...(line.productUrl ? { productUrl: line.productUrl } : {}),
-              ...(line.imageUrl ? { imageUrl: line.imageUrl } : {}),
-            })),
+            evidenceDoc,
           }),
         }),
       });

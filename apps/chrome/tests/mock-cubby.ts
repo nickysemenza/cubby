@@ -312,7 +312,13 @@ export async function startMockCubby(): Promise<MockCubby> {
             : attachedTo;
     const intent = input.intent ?? "save";
     const order = resolved === "order";
-    const lines = input.lineEvidence ?? [];
+    const evidenceGroups = new Set(
+      (input.evidenceDoc?.blocks ?? [])
+        .map((block) => block.groupId)
+        .filter(Boolean),
+    ).size;
+    const evidenceLinks = input.evidenceDoc?.links ?? [];
+    const evidenceImages = input.evidenceDoc?.images ?? [];
     const deduped =
       order &&
       input.trigger === "passive" &&
@@ -348,14 +354,16 @@ export async function startMockCubby(): Promise<MockCubby> {
         enrichment:
           order && intent === "enrich"
             ? {
-                matchedLineCount: lines.length,
+                matchedLineCount: evidenceGroups,
                 ambiguousLineCount: 0,
                 unmatchedLineCount: 0,
-                enrichedProductsCount: lines.filter((line) => line.productUrl)
-                  .length,
+                enrichedProductsCount: evidenceLinks.filter(
+                  (link) => link.groupId,
+                ).length,
                 linkedProductsCount: 0,
-                attachedCoversCount: lines.filter((line) => line.stagedMediaKey)
-                  .length,
+                attachedCoversCount: evidenceImages.filter(
+                  (image) => image.stagedMediaKey,
+                ).length,
                 queuedEnrichmentCount: 0,
               }
             : null,

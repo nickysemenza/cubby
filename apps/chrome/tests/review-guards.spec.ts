@@ -203,15 +203,14 @@ test("order line thumbnails stage public CDNs and never fetch denied hosts", asy
     ).toMatchObject({ ok: true });
     // The denied host was never requested; the public commerce CDN was.
     expect(hits).toEqual(["static-cdn.example"]);
-    const lines = clipBody(harness)["lineEvidence"] as {
-      title: string;
-      stagedMediaKey?: string;
-    }[];
+    const doc = clipBody(harness)["evidenceDoc"] as {
+      images: { url: string; stagedMediaKey?: string }[];
+    };
     expect(
-      lines.map((line) => [line.title, Boolean(line.stagedMediaKey)]),
+      doc.images.map((img) => [img.url, Boolean(img.stagedMediaKey)]),
     ).toEqual([
-      ["Synthetic Mug", false],
-      ["Synthetic Tea Tin", true],
+      ["https://denied-cdn.example/pixel.png", false],
+      ["https://static-cdn.example/files/tea.png", true],
     ]);
   } finally {
     await harness.cleanup();
@@ -365,11 +364,16 @@ test("persistent mini-cart sidebars and Item(s) Subtotal summary rows are exclud
     expect(
       await message(options, page, { type: "clip", destination: "order" }),
     ).toMatchObject({ ok: true });
-    const lines = clipBody(harness)["lineEvidence"] as { title: string }[];
-    expect(lines.map((line) => line.title)).toEqual([
-      "Synthetic Steel Whisk",
-      "Synthetic Soup Ladle",
-    ]);
+    const doc = clipBody(harness)["evidenceDoc"] as {
+      blocks: { text: string; groupId?: string }[];
+    };
+    const groupedText = doc.blocks
+      .filter((block) => block.groupId)
+      .map((block) => block.text)
+      .join("\n");
+    expect(groupedText).toContain("Synthetic Steel Whisk");
+    expect(groupedText).toContain("Synthetic Soup Ladle");
+    expect(groupedText).not.toContain("Synthetic Cart Beverage");
     const text = String(clipBody(harness)["compactText"] ?? "");
     expect(text).not.toContain("Synthetic Cart Beverage");
     expect(text).toContain("Refund issued");
@@ -476,13 +480,17 @@ test("a product link never keeps a token-like sku or variant", async () => {
     expect(
       await message(options, page, { type: "clip", destination: "order" }),
     ).toMatchObject({ ok: true });
-    const lines = clipBody(harness)["lineEvidence"] as {
-      productUrl?: string;
-    }[];
-    expect(lines.map((line) => line.productUrl)).toEqual([
-      "https://account.shop.example/products/synthetic-mug?sku=SYN-MUG-L",
-      "https://account.shop.example/products/synthetic-tea?variant=40002",
-    ]);
+    // Token-like sku/variant values are never kept or leaked; links that drop
+    // an identity/variant parameter fail closed rather than conflating items.
+    const doc = clipBody(harness)["evidenceDoc"] as {
+      links: { href: string }[];
+    };
+    expect(doc.links.some((link) => link.href.includes("sku=SYN-MUG-L"))).toBe(
+      false,
+    );
+    expect(doc.links.some((link) => link.href.includes("variant=40002"))).toBe(
+      false,
+    );
     const sent = JSON.stringify(clipBody(harness));
     expect(sent).not.toContain("0123456789abcdef0123456789abcdef");
     expect(sent).not.toContain("AbCdEfGhIjKlMnOpQrStUvWx");
@@ -544,23 +552,24 @@ test("div-grid order lines are read while recommendation carousels are excluded"
     expect(
       await message(options, page, { type: "clip", destination: "order" }),
     ).toMatchObject({ ok: true });
-    const lines = clipBody(harness)["lineEvidence"] as {
-      title: string;
-      amount?: number;
-      productUrl?: string;
-      stagedMediaKey?: string;
-    }[];
+    const doc = clipBody(harness)["evidenceDoc"] as {
+      blocks: { text: string; groupId?: string }[];
+      links: { href: string; groupId?: string }[];
+      images: { stagedMediaKey?: string }[];
+    };
+    const groupedText = doc.blocks
+      .filter((block) => block.groupId)
+      .map((block) => block.text)
+      .join("\n");
+    expect(groupedText).toContain("Synthetic Ceramic Pour-Over");
+    expect(groupedText).toContain("$42.50");
+    expect(groupedText).toContain("Synthetic Paper Filters");
+    expect(groupedText).toContain("$22.00");
+    expect(groupedText).not.toContain("Synthetic Recommended Novel");
     expect(
-      lines.map((line) => [
-        line.title,
-        line.amount,
-        Boolean(line.stagedMediaKey),
-      ]),
-    ).toEqual([
-      ["Synthetic Ceramic Pour-Over", 42.5, true],
-      ["Synthetic Paper Filters", 22, true],
-    ]);
-    expect(lines[0]?.productUrl).toBe(
+      doc.images.filter((img) => Boolean(img.stagedMediaKey)),
+    ).toHaveLength(2);
+    expect(doc.links.map((link) => link.href)).toContain(
       "https://account.shop.example/dp/SYN0000001",
     );
     expect(String(clipBody(harness)["compactText"] ?? "")).toContain(
@@ -649,42 +658,40 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
     expect(
       await message(options, page, { type: "clip", destination: "order" }),
     ).toMatchObject({ ok: true });
-    const lines = clipBody(harness)["lineEvidence"] as {
-      title: string;
-      amount?: number;
-      quantity?: number;
-      productUrl?: string;
-    }[];
-    expect(lines).toEqual([
-      expect.objectContaining({
-        title: "Synthetic Espresso Cups",
-        quantity: 2,
-        amount: 15,
-        productUrl: "https://account.shop.example/products/synthetic-cups",
-      }),
-      expect.objectContaining({
-        title: "Synthetic Milk Pitcher",
-        amount: 28,
-        productUrl: "https://account.shop.example/dp/SYN0000044",
-      }),
-      expect.objectContaining({
-        title: "Synthetic Linen Shirt S",
-        amount: 32,
-        productUrl:
-          "https://account.shop.example/products/synthetic-shirt?variant=small",
-      }),
-      expect.objectContaining({
-        title: "Synthetic Linen Shirt M",
-        amount: 34,
-        productUrl:
-          "https://account.shop.example/products/synthetic-shirt?variant=medium",
-      }),
-      expect.objectContaining({
-        title: "Special Delivery (Paperback)",
-        amount: 19,
-        productUrl: "https://account.shop.example/dp/SYN0000055",
-      }),
+    const doc = clipBody(harness)["evidenceDoc"] as {
+      blocks: { text: string; groupId?: string; linkIds?: string[] }[];
+      links: { id: string; href: string; groupId?: string }[];
+    };
+    expect(doc.links.map((link) => link.href)).toEqual([
+      "https://account.shop.example/products/synthetic-cups",
+      "https://account.shop.example/dp/SYN0000044",
+      "https://account.shop.example/products/synthetic-shirt?variant=small",
+      "https://account.shop.example/products/synthetic-shirt?variant=medium",
+      "https://account.shop.example/dp/SYN0000055",
     ]);
+    const groupedText = doc.blocks
+      .filter((block) => block.groupId)
+      .map((block) => block.text)
+      .join("\n");
+    for (const expected of [
+      "Synthetic Espresso Cups",
+      "Qty: 2",
+      "$15.00",
+      "Synthetic Milk Pitcher",
+      "$28.00",
+      "Synthetic Linen Shirt S",
+      "Synthetic Linen Shirt M",
+      "Special Delivery (Paperback)",
+    ]) {
+      expect(groupedText).toContain(expected);
+    }
+    for (const excluded of [
+      "Synthetic Suggested Grinder",
+      "Synthetic Suggested Scale",
+      "Synthetic Suggested Tamper",
+    ]) {
+      expect(groupedText).not.toContain(excluded);
+    }
     expect(JSON.stringify(clipBody(harness))).not.toContain("alice%40example");
     expect(JSON.stringify(clipBody(harness))).not.toContain(
       "alice%2540example",
@@ -743,21 +750,19 @@ test("split-line order heading + #id captures passively, and non-semantic suppor
     expect(text).not.toContain("Order Cancellation");
     expect(text).not.toContain("Return Policy");
     expect(text).toContain("Refund issued");
-    const lines = body["lineEvidence"] as {
-      title: string;
-      quantity?: number;
-      amount?: number;
-      unitPrice?: number;
-    }[];
-    expect(lines).toEqual([
-      expect.objectContaining({
-        title: "Synthetic Brass Bolt",
-        quantity: 4,
-        unitPrice: 4.25,
-      }),
-    ]);
-    // Explicit `/each` unit price with quantity > 1 must report `unitPrice`, not `amount`.
-    expect(lines[0]?.amount).toBeUndefined();
+    expect(body["lineEvidence"]).toBeUndefined();
+    const doc = body["evidenceDoc"] as {
+      blocks: { text: string; groupId?: string }[];
+    };
+    expect(
+      doc.blocks.some(
+        (block) =>
+          block.groupId &&
+          block.text.includes("Synthetic Brass Bolt") &&
+          block.text.includes("Qty: 4") &&
+          block.text.includes("$4.25 /each"),
+      ),
+    ).toBe(true);
   } finally {
     await harness.cleanup();
   }

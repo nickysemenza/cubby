@@ -4,7 +4,6 @@ import {
   BROWSER_MEDIA_MAX_BYTES,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-  type BrowserClipInput,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
@@ -168,6 +167,7 @@ import {
 } from "./clip-ai";
 import {
   ClipRefusal,
+  collectSubmittedStagedMediaKeys,
   handleClip,
   titlesMatch,
   type ClipPorts,
@@ -419,20 +419,6 @@ async function attachStagedMedia(
   // attachment itself already committed.
   await deleteStoredObjects(linked.detachedImageKeys).catch(() => undefined);
   return linked.imageId;
-}
-
-function collectSubmittedStagedMediaKeys(
-  input: BrowserClipInput,
-): ImageShortcode[] {
-  const keys = new Set<ImageShortcode>();
-  for (const key of input.stagedMediaKeys ?? []) keys.add(key);
-  for (const line of input.lineEvidence ?? []) {
-    if (line.stagedMediaKey) keys.add(line.stagedMediaKey);
-  }
-  for (const img of input.evidenceDoc?.images ?? []) {
-    if (img.stagedMediaKey) keys.add(img.stagedMediaKey);
-  }
-  return [...keys];
 }
 
 function clipPorts(

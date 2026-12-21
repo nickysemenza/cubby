@@ -25,7 +25,6 @@ import {
   type ClipResponse,
   type ClipTrigger,
   type ContextRequest,
-  type LineEvidence,
   type PageContext,
 } from "./api.ts";
 import { BROWSER_NAME } from "./capture-origins.ts";
@@ -222,8 +221,8 @@ const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
 
 /**
  * The order part of a clip: the ranked order number, its opaque locator, the
- * receipt fingerprint and each row's evidence, with the row thumbnails staged
- * (one upload per distinct image) and each line pointing at its own key.
+ * receipt fingerprint and structured `evidenceDoc`, staging priced-group
+ * thumbnails first across up to two `MAX_LINE_IMAGES` batches.
  */
 async function orderFields(
   connection: Connection,
@@ -248,28 +247,9 @@ async function orderFields(
         )
       : sources.map(() => null);
   };
-  // Each line its own staged copy, even when lines share a thumbnail.
-  const staged = await stageSources(
-    inspection.lineEvidence.map((line) => line.imageSrc ?? null),
-  );
-  const stagedByFullSrc = new Map<string, string[]>();
-  const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
-    ({ imageSrc, ...line }, index) => {
-      const key = staged[index];
-      if (key) {
-        if (imageSrc) {
-          const queue = stagedByFullSrc.get(imageSrc) ?? [];
-          queue.push(key);
-          stagedByFullSrc.set(imageSrc, queue);
-        }
-        return { ...line, stagedMediaKey: key };
-      }
-      return line;
-    },
-  );
-  // Stage any structured-evidence images not already covered by `lineEvidence`,
-  // reusing staged keys only for exact full-URL matches so distinct signed or
-  // query-differentiated thumbnails never swap across items.
+  // Stage structured-evidence images in one pass, prioritizing one image per
+  // priced item group first so store logos or card icons never exhaust the
+  // per-clip budget before real item photos.
   let evidenceDoc: ClipPayload["evidenceDoc"] | undefined;
   if (bundle.evidenceDoc?.blocks.length) {
     const rawDoc = bundle.evidenceDoc;
@@ -278,21 +258,53 @@ async function orderFields(
       .filter((link) => isHttpsUrl(link.href))
       .slice(0, 120);
     const validLinkIds = new Set(validLinks.map((link) => link.id));
+    const pricedGroups = new Set(
+      rawDoc.blocks
+        .filter((block) => block.priced && block.groupId)
+        .map((block) => block.groupId!),
+    );
     const preparedImages = rawDoc.images
       .map((image) => {
         const safe = bareUrl(image.url);
         if (!safe) return null;
         const fullSrc = rawSources[image.id] ?? safe;
-        const reusedKey = stagedByFullSrc.get(fullSrc)?.shift() ?? null;
-        return { image, safe, fullSrc, reusedKey };
+        return { image, safe, fullSrc };
       })
       .filter((entry) => entry !== null)
       .slice(0, 60);
-    const extraStaged = await stageSources(
-      preparedImages.map((entry) => (entry.reusedKey ? null : entry.fullSrc)),
-    );
+    // Order staging slots: first image of each priced item group first, then the rest.
+    const seenPricedGroup = new Set<string>();
+    const priorityIndices: number[] = [];
+    const restIndices: number[] = [];
+    preparedImages.forEach((entry, index) => {
+      const gid = entry.image.groupId;
+      if (gid && pricedGroups.has(gid) && !seenPricedGroup.has(gid)) {
+        seenPricedGroup.add(gid);
+        priorityIndices.push(index);
+      } else {
+        restIndices.push(index);
+      }
+    });
+    const orderedIndices = [...priorityIndices, ...restIndices];
+    const stagedByIndex = new Map<number, string | null>();
+    // Preserve up to 20 staged covers per clip (two batches of MAX_LINE_IMAGES),
+    // prioritizing one image per priced group first so logos never crowd items out.
+    const maxStaged = MAX_LINE_IMAGES * 2;
+    for (
+      let offset = 0;
+      offset < Math.min(orderedIndices.length, maxStaged);
+      offset += MAX_LINE_IMAGES
+    ) {
+      const batch = orderedIndices.slice(offset, offset + MAX_LINE_IMAGES);
+      const stagedBatch = await stageSources(
+        batch.map((index) => preparedImages[index]!.fullSrc),
+      );
+      batch.forEach((index, slot) => {
+        stagedByIndex.set(index, stagedBatch[slot] ?? null);
+      });
+    }
     const validImages = preparedImages.map((entry, index) => {
-      const stagedMediaKey = entry.reusedKey ?? extraStaged[index] ?? null;
+      const stagedMediaKey = stagedByIndex.get(index) ?? null;
       return {
         id: entry.image.id,
         url: entry.safe,
@@ -330,7 +342,6 @@ async function orderFields(
         ? { orderLocatorUrl: inspection.orderLocatorUrl }
         : {}),
       ...(fingerprint ? { receiptFingerprint: fingerprint } : {}),
-      ...(lineEvidence.length ? { lineEvidence } : {}),
       ...(evidenceDoc ? { evidenceDoc } : {}),
     },
   };
@@ -511,7 +522,7 @@ function activityFor(
     payload.destination === "order" || response.destination === "order";
   const host = hostOf(payload.pageUrl) ?? "";
   const enrichment = enrichmentSummary(response.enrichment);
-  const lines = payload.lineEvidence ?? [];
+  const previewLines = response.preview.lines ?? [];
   return {
     key:
       order && payload.orderId
@@ -534,13 +545,10 @@ function activityFor(
     ...(response.preview.total != null
       ? { total: response.preview.total }
       : {}),
-    ...(lines.length
+    ...(previewLines.length
       ? {
-          productCount: lines.length,
-          previews: lines.slice(0, 4).map(({ title, imageUrl }) => ({
-            title,
-            ...(imageUrl ? { imageUrl } : {}),
-          })),
+          productCount: previewLines.length,
+          previews: previewLines.slice(0, 4).map(({ title }) => ({ title })),
         }
       : {}),
   };

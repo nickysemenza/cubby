@@ -950,7 +950,9 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     identifiers: inspection.identifiers,
     visibleOrderCount: inspection.visibleOrders.length,
     linkedOrderCount: visibleOrders.length,
-    lineEvidenceCount: inspection.lineEvidence.length,
+    evidenceGroupCount: new Set(
+      blocks.map((block) => block.groupId).filter(Boolean),
+    ).size,
     compactTextChars: bundle.compactText.length,
     evidenceBlockCount: blocks.length,
     evidenceLinkCount: links.length,

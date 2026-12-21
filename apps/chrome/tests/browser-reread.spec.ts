@@ -2369,12 +2369,10 @@ test("Pi reads printed rows without building a second receipt", async ({
       },
     });
   const saved = await read("evidence");
-  expect(saved.orderLines).toMatchObject([
-    { title: "Cup", quantity: 2, amount: 10 },
-  ]);
-  expect((await read("probe")).orderLines).toEqual([{ title: "Cup" }]);
+  expect(saved.hasItemRow).toBe(true);
+  expect((await read("probe")).hasItemRow).toBe(true);
   const pi = await read("investigation");
-  expect(pi.orderLines).toEqual([]);
+  expect(pi.hasItemRow).toBe(false);
   expect(pi.tables).toEqual([{ rows: [["Cup", "Qty: 2", "$10.00"]] }]);
   expect(pi.tableAssets).toEqual(saved.tableAssets);
   expect(pi.compactText).toEqual(saved.compactText);
@@ -2395,10 +2393,10 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect((await read("context")).pagePrice).toBe(5);
   const receipt = await read("investigation");
   expect(receipt.kind).toBe("product");
-  expect(receipt.orderLines).toEqual([{ title: "Cup" }]);
+  expect(receipt.hasItemRow).toBe(true);
   expect(receipt.tables).toEqual(pi.tables);
   expect(receipt.evidenceDoc).toBeUndefined();
-  expect((await read("evidence")).orderLines).toEqual(saved.orderLines);
+  expect((await read("evidence")).hasItemRow).toBe(true);
 
   await page.evaluate(() => {
     document.title = "Cup";
@@ -2408,14 +2406,14 @@ test("Pi reads printed rows without building a second receipt", async ({
   await heading.evaluate(
     (el) => (el.textContent = "Order within 2 hours for shipping confirmation"),
   );
-  expect((await read("investigation")).orderLines).toEqual([]);
+  expect((await read("investigation")).hasItemRow).toBe(false);
   await heading.evaluate((el) => (el.textContent = "Order #: SYN-1042"));
-  expect((await read("investigation")).orderLines).toEqual([{ title: "Cup" }]);
+  expect((await read("investigation")).hasItemRow).toBe(true);
   await heading.evaluate((el) => (el.textContent = "Cup"));
   const unlabelled = await read("investigation");
-  expect(unlabelled.orderLines).toEqual([]);
+  expect(unlabelled.hasItemRow).toBe(false);
   expect(unlabelled.tables).toEqual(pi.tables);
-  expect((await read("evidence")).orderLines).toEqual(saved.orderLines);
+  expect((await read("evidence")).hasItemRow).toBe(true);
 
   await page.evaluate(() => {
     const data = document.createElement("script");
@@ -2428,20 +2426,20 @@ test("Pi reads printed rows without building a second receipt", async ({
   });
   const structured = await read("investigation");
   expect(structured.kind).toBe("order");
-  expect(structured.orderLines).toEqual([]);
+  expect(structured.hasItemRow).toBe(false);
   expect(structured.tables).toEqual(pi.tables);
 
   await page.evaluate(() => {
     document.querySelector('script[type="application/ld+json"]')!.remove();
     history.replaceState(null, "", "/orders/1042?orderId=SYN-1042");
   });
-  expect((await read("investigation")).orderLines).toEqual([]);
+  expect((await read("investigation")).hasItemRow).toBe(false);
   await page.evaluate(() => {
     document
       .querySelector("main")!
       .insertAdjacentHTML("beforeend", "<p>SYN-1042</p>");
   });
-  expect((await read("investigation")).orderLines).toEqual([{ title: "Cup" }]);
+  expect((await read("investigation")).hasItemRow).toBe(true);
 
   await page.locator("tr").evaluate((row) => {
     row.insertAdjacentHTML(
@@ -2449,11 +2447,13 @@ test("Pi reads printed rows without building a second receipt", async ({
       "<tr><td>Plate</td><td>Qty: 1</td><td>$8.00</td></tr>",
     );
   });
-  expect((await read("probe")).orderLines).toHaveLength(1);
-  expect((await read("investigation")).orderLines).toHaveLength(1);
-  expect((await read("evidence")).orderLines).toHaveLength(2);
+  expect((await read("probe")).hasItemRow).toBe(true);
+  expect((await read("investigation")).hasItemRow).toBe(true);
+  expect(
+    (await read("evidence")).evidenceDoc?.blocks.filter((b) => b.priced),
+  ).toHaveLength(2);
   await page.locator("table").evaluate((table) => table.remove());
-  expect((await read("investigation")).orderLines).toEqual([]);
+  expect((await read("investigation")).hasItemRow).toBe(false);
 });
 
 test("investigation and evidence retain all collapsed details order lines on product-typed receipts", async ({
@@ -2495,9 +2495,7 @@ test("investigation and evidence retain all collapsed details order lines on pro
 
   const investigation = await read("investigation");
   expect(investigation.kind).toBe("product");
-  expect(investigation.orderLines).toEqual(
-    items.map((n) => ({ title: `Cup ${n}` })),
-  );
+  expect(investigation.hasItemRow).toBe(true);
   const cards = items.map((n) => `Cup ${n} Qty: 1 $15.00`);
   expect(investigation.collapsedItems).toEqual(cards);
   expect(investigation.compactText).not.toContain("Cup 1");
@@ -2506,13 +2504,14 @@ test("investigation and evidence retain all collapsed details order lines on pro
   const evidence = await read("evidence");
   expect(evidence.collapsedItems).toBeUndefined();
   expect(evidence.kind).toBe("product");
-  expect(evidence.orderLines).toEqual(
-    items.map((n) => ({
-      title: `Cup ${n}`,
-      quantity: 1,
-      amount: 15,
-      productUrl: `https://store.example/products/cup${n}`,
-    })),
+  expect(evidence.hasItemRow).toBe(true);
+  expect(
+    evidence.evidenceDoc?.blocks
+      .filter((b) => b.collapsed && b.priced)
+      .map((b) => b.text),
+  ).toEqual(cards);
+  expect(evidence.evidenceDoc?.links.map((l) => l.href)).toEqual(
+    items.map((n) => `https://store.example/products/cup${n}`),
   );
 
   await page

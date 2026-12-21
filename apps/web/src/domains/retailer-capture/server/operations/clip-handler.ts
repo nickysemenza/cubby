@@ -28,6 +28,7 @@ import type {
 
 import {
   autoSettleDecision,
+  bookedLineTitle,
   conservationRefusal,
   hasOnlyRefundReturnCancelConflictCues,
   jsonLdOrderIds,
@@ -52,7 +53,6 @@ import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
 } from "../policy/order-clip-route";
-import { pairMutuallyUnique } from "../policy/pair-lines";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -280,38 +280,34 @@ export type ClipPorts = {
   }): Promise<ImageShortcode>;
 };
 
+export function collectSubmittedStagedMediaKeys(
+  input: BrowserClipInput,
+): ImageShortcode[] {
+  const keys = new Set<ImageShortcode>();
+  for (const key of input.stagedMediaKeys ?? []) keys.add(key);
+  // Keep deprecated `.134` lineEvidence keys so uploaded objects are released.
+  for (const line of input.lineEvidence ?? []) {
+    if (line.stagedMediaKey) keys.add(line.stagedMediaKey);
+  }
+  for (const img of input.evidenceDoc?.images ?? []) {
+    if (img.stagedMediaKey) keys.add(img.stagedMediaKey);
+  }
+  return [...keys];
+}
+
 export { ClipRefusal };
 
-const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
-  (lines ?? [])
-    .map((line) =>
-      [
-        line.title,
-        line.variant,
-        line.quantity !== undefined ? `qty ${line.quantity}` : null,
-        line.amount !== undefined
-          ? // oxlint-disable-next-line cubby/no-raw-to-fixed -- LLM extraction evidence wire format
-            `$${line.amount.toFixed(2)}`
-          : line.unitPrice !== undefined
-            ? // oxlint-disable-next-line cubby/no-raw-to-fixed -- LLM extraction evidence wire format
-              `$${line.unitPrice.toFixed(2)} each`
-            : null,
-        line.sku ? `sku ${line.sku}` : null,
-      ]
-        .filter(Boolean)
-        .join(" | "),
-    )
-    .join("\n");
+const MAX_EVIDENCE_DOC_CHARS = 24_000;
 
 /**
  * Compact indexed representation of `evidenceDoc` for Tier-2 order extraction:
  * every block carries its `[b#]` ID, optional `g=#` item-group scope, and
  * inline `[L#]` / `[I#]` asset IDs, followed by a concise legend of link labels
- * and image alt text (never raw URLs).
+ * and image alt text (never raw URLs). When exceeding `24_000` chars, grouped
+ * item blocks and legends take priority over ungrouped boilerplate.
  */
 export function formatEvidenceDoc(doc: BrowserEvidenceDocument): string {
-  const lines: string[] = [];
-  for (const block of doc.blocks) {
+  const blocks = doc.blocks.map((block, index) => {
     const header = [
       block.id,
       block.groupId ? `g=${block.groupId}` : null,
@@ -323,27 +319,99 @@ export function formatEvidenceDoc(doc: BrowserEvidenceDocument): string {
       ...(block.linkIds ?? []).map((id) => `[${id}]`),
       ...(block.imageIds ?? []).map((id) => `[${id}]`),
     ].join(" ");
-    lines.push(`[${header}]${refs ? ` ${refs}` : ""} ${block.text}`);
-  }
-  const linkLegend = doc.links
+    return {
+      index,
+      grouped: Boolean(block.groupId),
+      line: `[${header}]${refs ? ` ${refs}` : ""} ${block.text}`,
+    };
+  });
+  const pickLegend = (
+    entries: readonly string[],
+    title: string,
+    budget: number,
+  ): string[] => {
+    if (!entries.length || budget <= title.length + 3) return [];
+    let used = title.length + 2; // "\n\n" + title
+    const kept: string[] = [];
+    for (const line of entries) {
+      if (used + 1 + line.length > budget) continue;
+      kept.push(line);
+      used += 1 + line.length;
+    }
+    return kept;
+  };
+  const formatLegend = (item: {
+    id: string;
+    groupId?: string;
+    label: string;
+  }) => `[${item.id}${item.groupId ? ` g=${item.groupId}` : ""}] ${item.label}`;
+  const links = doc.links
     .filter((link) => link.text)
-    .map(
-      (link) =>
-        `[${link.id}${link.groupId ? ` g=${link.groupId}` : ""}] ${link.text}`,
-    );
-  if (linkLegend.length) {
-    lines.push("", "Links:", ...linkLegend);
-  }
-  const imageLegend = doc.images
+    .map((link) => ({ id: link.id, groupId: link.groupId, label: link.text! }));
+  const images = doc.images
     .filter((img) => img.alt)
-    .map(
-      (img) =>
-        `[${img.id}${img.groupId ? ` g=${img.groupId}` : ""}] ${img.alt}`,
-    );
-  if (imageLegend.length) {
-    lines.push("", "Images:", ...imageLegend);
+    .map((img) => ({ id: img.id, groupId: img.groupId, label: img.alt! }));
+
+  const grouped = blocks.filter((entry) => entry.grouped);
+  const selected = [...grouped];
+  let used = grouped.reduce(
+    (sum, entry, i) => sum + entry.line.length + (i > 0 ? 1 : 0),
+    0,
+  );
+  // Priority order: grouped blocks -> grouped legends -> ungrouped blocks -> ungrouped legends.
+  const keptLinks = pickLegend(
+    links.filter((item) => item.groupId).map(formatLegend),
+    "Links:",
+    MAX_EVIDENCE_DOC_CHARS - used,
+  );
+  if (keptLinks.length)
+    used += 1 + ["", "Links:", ...keptLinks].join("\n").length;
+  const keptImages = pickLegend(
+    images.filter((item) => item.groupId).map(formatLegend),
+    "Images:",
+    MAX_EVIDENCE_DOC_CHARS - used,
+  );
+  if (keptImages.length)
+    used += 1 + ["", "Images:", ...keptImages].join("\n").length;
+
+  for (const entry of blocks) {
+    if (entry.grouped) continue;
+    const cost = entry.line.length + (selected.length ? 1 : 0);
+    if (used + cost > MAX_EVIDENCE_DOC_CHARS) continue;
+    selected.push(entry);
+    used += cost;
   }
-  return lines.join("\n").slice(0, 24_000);
+  const appendUngrouped = (
+    kept: string[],
+    title: string,
+    ungrouped: readonly string[],
+  ) => {
+    for (const line of ungrouped) {
+      const cost = (kept.length === 0 ? title.length + 3 : 1) + line.length;
+      if (used + cost > MAX_EVIDENCE_DOC_CHARS) continue;
+      kept.push(line);
+      used += cost;
+    }
+  };
+  appendUngrouped(
+    keptLinks,
+    "Links:",
+    links.filter((item) => !item.groupId).map(formatLegend),
+  );
+  appendUngrouped(
+    keptImages,
+    "Images:",
+    images.filter((item) => !item.groupId).map(formatLegend),
+  );
+
+  selected.sort((a, b) => a.index - b.index);
+  return [
+    ...selected.map((entry) => entry.line),
+    ...(keptLinks.length ? ["", "Links:", ...keptLinks] : []),
+    ...(keptImages.length ? ["", "Images:", ...keptImages] : []),
+  ]
+    .join("\n")
+    .slice(0, MAX_EVIDENCE_DOC_CHARS);
 }
 
 const bundleOf = (input: BrowserClipInput): BrowserClipBundle => ({
@@ -357,9 +425,6 @@ const bundleOf = (input: BrowserClipInput): BrowserClipBundle => ({
         .join("\n"),
     )
     .join("\n\n"),
-  ...(input.lineEvidence?.length
-    ? { lineRows: lineRowsOf(input.lineEvidence) }
-    : {}),
   ...(input.evidenceDoc?.blocks.length
     ? { evidence: formatEvidenceDoc(input.evidenceDoc) }
     : {}),
@@ -521,63 +586,21 @@ export function titlesMatch(left: string, right: string): boolean {
 const centsOf = (value: number) => Math.round(value * 100);
 
 /**
- * The literal links of the one evidence row that names each extracted line:
- * same title, and the same amount when both print one. A row two lines could
- * claim, or a line two rows could, gets no links. Both links must be verified
- * HTTPS on an undenied host: a product link on the store's own origin, an
- * image there or on a domain the store's Vendor records or the member
- * approved (`vendorDomains`).
- */
-export function lineLinksFor(
-  order: BrowserExtractedOrder,
-  evidence: readonly BrowserLineEvidence[],
-  pageHost: string,
-  store: {
-    vendorDomains: readonly string[];
-    deniedDomains: readonly string[];
-  } = { vendorDomains: [], deniedDomains: [] },
-): Map<number, LineLinks> {
-  const hostOf = (url: string) => normalizeBrowserDomain(new URL(url).hostname);
-  const onStore = (url: string | null) => {
-    const linkHost = url ? hostOf(url) : null;
-    if (!url || !linkHost || isDeniedBrowserHost(linkHost, store.deniedDomains))
-      return null;
-    return sameStoreOrigin(linkHost, pageHost) ? url : null;
-  };
-  const links = new Map<number, LineLinks>();
-  const { pairs } = pairMutuallyUnique(
-    order.lines,
-    evidence,
-    (line, row) =>
-      titlesMatch(line.title, row.title) &&
-      (line.amount === null ||
-        row.amount === undefined ||
-        centsOf(line.amount) === centsOf(row.amount)),
-  );
-  pairs.forEach((rowIndex, lineIndex) => {
-    const row = evidence[rowIndex]!;
-    const productUrl = onStore(
-      row.productUrl ? verifiedPageUrl(row.productUrl) : null,
-    );
-    const imageUrl = safeImageUrl(row.imageUrl, store.deniedDomains);
-    const entry: LineLinks = {
-      ...(productUrl ? { productUrl } : {}),
-      ...(imageUrl ? { imageUrl } : {}),
-    };
-    if (entry.productUrl || entry.imageUrl) links.set(lineIndex, entry);
-  });
-  return links;
-}
-
-/**
  * Deterministically resolve and verify LLM-cited `sourceBlockIds`,
- * `productLinkId`, and `imageId` against `evidenceDoc`.
+ * `productLinkId`, `imageId`, and `sku` against `evidenceDoc`.
+ *
+ * Returns one `BrowserLineEvidence` row per extracted line (even when uncited
+ * or carrying no verified assets) so explicit `enrich` can pair bare
+ * title+amount lines against booked Expenses.
  *
  * Security & provenance invariants:
- * - A line must cite at least one valid block in `evidenceDoc.blocks`.
+ * - A line's links, image, and SKU are kept only when it cites at least one
+ *   valid block in `evidenceDoc.blocks` spanning at most one `groupId`.
  * - A cited `productLinkId` or `imageId` must appear directly in one of the
  *   line's cited blocks OR belong to the line's single cited `groupId` (never
  *   across groups or invented).
+ * - `line.sku` is kept only when the trimmed SKU string appears literally
+ *   (case-insensitive) in at least one cited block's text.
  * - Every `productUrl` must pass `safeStoreUrl` (same-store HTTPS, undenied).
  * - Every `imageUrl` must pass `safeImageUrl` (public HTTPS, undenied), and
  *   `stagedMediaKey` is kept only beside a verified `imageUrl` and assigned to
@@ -585,7 +608,7 @@ export function lineLinksFor(
  */
 export function resolveEvidenceBindings(
   order: BrowserExtractedOrder,
-  evidenceDoc: BrowserEvidenceDocument,
+  evidenceDoc: BrowserEvidenceDocument | undefined,
   pageHost: string,
   store: {
     vendorDomains: readonly string[];
@@ -596,13 +619,13 @@ export function resolveEvidenceBindings(
   boundLines: BrowserLineEvidence[];
 } {
   const blocksById = new Map(
-    evidenceDoc.blocks.map((block) => [block.id, block] as const),
+    (evidenceDoc?.blocks ?? []).map((block) => [block.id, block] as const),
   );
   const linksById = new Map(
-    evidenceDoc.links.map((link) => [link.id, link] as const),
+    (evidenceDoc?.links ?? []).map((link) => [link.id, link] as const),
   );
   const imagesById = new Map(
-    evidenceDoc.images.map((image) => [image.id, image] as const),
+    (evidenceDoc?.images ?? []).map((image) => [image.id, image] as const),
   );
 
   const lineLinks = new Map<number, LineLinks>();
@@ -610,13 +633,26 @@ export function resolveEvidenceBindings(
   const usedStagedKeys = new Set<string>();
 
   order.lines.forEach((line, lineIndex) => {
+    const baseRow: BrowserLineEvidence = {
+      title: bookedLineTitle(line),
+      ...(line.quantity !== null && line.quantity > 0
+        ? { quantity: line.quantity }
+        : {}),
+      ...(line.amount !== null && Number.isFinite(line.amount)
+        ? { amount: line.amount }
+        : {}),
+    };
+
     const citedBlocks = (line.sourceBlockIds ?? [])
       .map((id) => blocksById.get(id))
       .filter(
         (block): block is BrowserEvidenceDocument["blocks"][number] =>
           block !== undefined,
       );
-    if (!citedBlocks.length) return;
+    if (!citedBlocks.length) {
+      boundLines.push(baseRow);
+      return;
+    }
 
     const directLinkIds = new Set<string>();
     const directImageIds = new Set<string>();
@@ -627,7 +663,10 @@ export function resolveEvidenceBindings(
       for (const id of block.imageIds ?? []) directImageIds.add(id);
     }
     // Never combine assets across blocks belonging to two distinct item groups.
-    if (citedGroups.size > 1) return;
+    if (citedGroups.size > 1) {
+      boundLines.push(baseRow);
+      return;
+    }
     const singleGroup =
       citedGroups.size === 1 ? [...citedGroups][0]! : undefined;
 
@@ -671,6 +710,20 @@ export function resolveEvidenceBindings(
       }
     }
 
+    const rawSku = line.sku?.trim().slice(0, 100) || undefined;
+    const skuPattern = rawSku
+      ? new RegExp(
+          `(?:^|[^A-Za-z0-9])${rawSku.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:$|[^A-Za-z0-9])`,
+          "iu",
+        )
+      : null;
+    const verifiedSku =
+      rawSku &&
+      skuPattern &&
+      citedBlocks.some((block) => skuPattern.test(block.text))
+        ? rawSku
+        : undefined;
+
     if (productUrl || imageUrl) {
       lineLinks.set(lineIndex, {
         ...(productUrl ? { productUrl } : {}),
@@ -678,57 +731,16 @@ export function resolveEvidenceBindings(
       });
     }
 
-    if (productUrl || stagedMediaKey || line.sku) {
-      const title = line.title.trim().slice(0, 500);
-      if (title) {
-        boundLines.push({
-          title,
-          ...(line.quantity !== null && line.quantity > 0
-            ? { quantity: line.quantity }
-            : {}),
-          ...(line.amount !== null && Number.isFinite(line.amount)
-            ? { amount: line.amount }
-            : {}),
-          ...(line.sku ? { sku: line.sku.trim().slice(0, 100) } : {}),
-          ...(productUrl ? { productUrl } : {}),
-          ...(imageUrl ? { imageUrl } : {}),
-          ...(stagedMediaKey ? { stagedMediaKey } : {}),
-        });
-      }
-    }
+    boundLines.push({
+      ...baseRow,
+      ...(verifiedSku ? { sku: verifiedSku } : {}),
+      ...(productUrl ? { productUrl } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(stagedMediaKey ? { stagedMediaKey } : {}),
+    });
   });
 
   return { lineLinks, boundLines };
-}
-
-/**
- * Line evidence as enrichment may read it: a product link kept only on the
- * store's own origin, an image link on any verified non-denied public HTTPS
- * host (so store CDNs like `cdn.shopify.com` work out of the box), and a
- * staged thumbnail only beside such a verified image link. Titles, amounts
- * and SKUs are kept as read.
- */
-export function safeLineEvidence(
-  lines: readonly BrowserLineEvidence[],
-  pageHost: string,
-  store: { vendorDomains: readonly string[]; deniedDomains: readonly string[] },
-): BrowserLineEvidence[] {
-  return lines.map((line) => {
-    const {
-      productUrl: rawProduct,
-      imageUrl: rawImage,
-      stagedMediaKey: rawStaged,
-      ...rest
-    } = line;
-    const productUrl = safeStoreUrl(rawProduct, pageHost, store.deniedDomains);
-    const imageUrl = safeImageUrl(rawImage, store.deniedDomains);
-    return {
-      ...rest,
-      ...(productUrl ? { productUrl } : {}),
-      ...(imageUrl ? { imageUrl } : {}),
-      ...(imageUrl && rawStaged ? { stagedMediaKey: rawStaged } : {}),
-    };
-  });
 }
 
 /** A verified product link on the store's own origin. */
@@ -772,8 +784,15 @@ function safeImageUrl(
   return url;
 }
 
-const hasLineLinks = (lines: readonly BrowserLineEvidence[] | undefined) =>
-  !!lines?.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
+const hasStagedEvidenceImage = (
+  evidenceDoc: BrowserEvidenceDocument | undefined,
+) =>
+  !!evidenceDoc?.images.some((image) =>
+    Boolean(image.stagedMediaKey && image.groupId),
+  );
+
+const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
+  lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
 const emptyMemory: ClipOrderMemory = {
   locatedOrderId: null,
@@ -825,9 +844,38 @@ const detailUrlOf = (input: BrowserClipInput, host: string) =>
     ? input.orderLocatorUrl
     : input.pageUrl;
 
+async function maybeAttachPurchaseTarget(
+  ports: ClipPorts,
+  input: BrowserClipInput,
+  existing: ClipPurchase | null,
+): Promise<ClipBody | null> {
+  if (
+    existing &&
+    input.trigger === "manual" &&
+    input.targetPurchaseId === existing.shortcode &&
+    input.stagedMediaKeys?.length
+  ) {
+    const attachedMedia = await attachAll(
+      ports,
+      "purchase",
+      existing.shortcode,
+      input,
+    );
+    return {
+      stage: "attached",
+      entity: purchaseEntity(existing.shortcode),
+      preview: { summary: existing.shortcode },
+      attachedMedia,
+      reviewReasons: [],
+    };
+  }
+  return null;
+}
+
 /**
- * Enrich: lines and photos for an order Cubby already itemized. No AI read
- * and no money: only the existing lines' Products gain links and covers.
+ * Enrich: lines and photos for an order Cubby already itemized. No money:
+ * only the existing lines' Products gain links and covers (and on explicit
+ * manual `enrich`, link or create Products).
  */
 async function enrichExisting(
   ports: ClipPorts,
@@ -842,26 +890,8 @@ async function enrichExisting(
   } = {},
 ): Promise<ClipBody> {
   if (!vendor || !existing?.state.itemized) {
-    if (
-      existing &&
-      input.trigger === "manual" &&
-      input.targetPurchaseId === existing.shortcode &&
-      input.stagedMediaKeys?.length
-    ) {
-      const attachedMedia = await attachAll(
-        ports,
-        "purchase",
-        existing.shortcode,
-        input,
-      );
-      return {
-        stage: "attached",
-        entity: purchaseEntity(existing.shortcode),
-        preview: { summary: existing.shortcode },
-        attachedMedia,
-        reviewReasons: [],
-      };
-    }
+    const attached = await maybeAttachPurchaseTarget(ports, input, existing);
+    if (attached) return attached;
     throw new ClipRefusal(
       "not_found",
       "Cubby has no itemized order of yours for this page to enrich. Save the order first.",
@@ -892,7 +922,7 @@ async function enrichExisting(
       detailUrl,
       fingerprint: options.recordFingerprint ?? null,
     });
-  const totalLines = options.totalLineCount ?? input.lineEvidence?.length ?? 0;
+  const totalLines = options.totalLineCount ?? lines.length;
   return {
     stage: "updated",
     entity: purchaseEntity(existing.shortcode),
@@ -933,7 +963,6 @@ async function readOrder(
   const readable =
     !!input.compactText ||
     !!input.tables?.length ||
-    !!input.lineEvidence?.length ||
     !!input.evidenceDoc?.blocks.length;
   if (tier1?.confidence === "high" && (tier1.payments.length > 0 || !readable))
     return tier1;
@@ -1086,7 +1115,7 @@ async function afterBooking(
         sourcePageUrl: input.pageUrl,
       }),
     );
-  if (!hasLineLinks(lines)) return { attachedMedia, enrichment: null };
+  if (!hasBoundAssets(lines)) return { attachedMedia, enrichment: null };
   const booked = await ports.readPurchase(purchaseShortcode);
   if (!booked?.state.itemized) return { attachedMedia, enrichment: null };
   const { attachedMedia: covers, ...enrichment } = await ports.enrichOrder({
@@ -1132,19 +1161,23 @@ function readMatchesIdentity(
   return !!readOrderId && ids.every((id) => sameOrder(id, readOrderId));
 }
 
+type PreReadResult =
+  | { kind: "answered"; body: ClipBody }
+  | { kind: "read_to_enrich" }
+  | { kind: "read_order" };
+
 /**
- * Everything a clip may be answered with before any model read, in order:
+ * Everything a clip may be decided with before any model read, in order:
  * an unreleased hold (by order number or any durable alias, at the store's
  * Vendor or a sibling) answers first, so a held receipt is never enriched,
- * read, ingested or recorded; then metadata-only enrichment of an unchanged
- * receipt with no conflict cue; then a passive revisit with the same receipt
- * facts; then a passive visit to an unknown store. Null when the page must
- * be read.
+ * read, ingested or recorded; then `read_to_enrich` for an explicit enrich
+ * or an unchanged cover-missing save with staged evidence images and zero
+ * conflict cues; then a passive revisit with the same receipt facts; then a
+ * passive visit to an unknown store.
  */
 async function answerBeforeRead(
-  { ports, deniedDomains }: ClipContext,
+  { ports }: ClipContext,
   input: BrowserClipInput,
-  host: string,
   page: {
     cues: readonly string[];
     memory: ClipOrderMemory;
@@ -1156,9 +1189,8 @@ async function answerBeforeRead(
     fingerprint: string | null;
     printed: BrowserExtractedOrder | null;
     tier1: BrowserExtractedOrder | null;
-    detailUrl: string;
   },
-): Promise<ClipBody | null> {
+): Promise<PreReadResult> {
   const intent: BrowserClipIntent = input.intent ?? "save";
   const trigger: BrowserClipTrigger = input.trigger ?? "manual";
   const { memory, vendor, fingerprint } = page;
@@ -1179,122 +1211,29 @@ async function answerBeforeRead(
     recordedFingerprint: memory.fingerprint,
     hasExistingPurchase: memory.purchase !== null,
     existingState: page.existing?.state ?? null,
-    hasLineLinks: hasLineLinks(input.lineEvidence),
+    hasStagedEvidenceImage: hasStagedEvidenceImage(input.evidenceDoc),
     vendorResolved: vendor !== null,
     storeKind: page.storeKind,
   });
   switch (route.kind) {
     case "dedupe":
-      return dedupedRevisit(route.held ? { ...memory, held: true } : memory);
+      return {
+        kind: "answered",
+        body: dedupedRevisit(route.held ? { ...memory, held: true } : memory),
+      };
     case "hold":
-      return heldBody(
-        route.reasons,
-        route.useTier1Preview ? page.tier1 : page.printed,
-      );
-    case "enrich_existing":
-      return enrichExisting(
-        ports,
-        input,
-        safeLineEvidence(input.lineEvidence ?? [], host, {
-          vendorDomains: [...(vendor?.domains ?? [])],
-          deniedDomains,
-        }),
-        vendor,
-        page.existing,
-        page.detailUrl,
-      );
+      return {
+        kind: "answered",
+        body: heldBody(
+          route.reasons,
+          route.useTier1Preview ? page.tier1 : page.printed,
+        ),
+      };
+    case "read_to_enrich":
+      return { kind: "read_to_enrich" };
     case "read_order":
-      return null;
+      return { kind: "read_order" };
   }
-}
-
-/**
- * Merge deterministic `evidenceDoc` bindings (preferred per cited line) with
- * verified `lineEvidence` fallbacks for any uncited lines, returning both the
- * intake `lineLinks` map and the merged enrichment lines without duplicating
- * any one-time `stagedMediaKey`.
- */
-function resolveOrderAssets(
-  extracted: BrowserExtractedOrder,
-  input: BrowserClipInput,
-  host: string,
-  storeHosts: {
-    vendorDomains: readonly string[];
-    deniedDomains: readonly string[];
-  },
-) {
-  const lineLinks = new Map<number, LineLinks>(
-    lineLinksFor(extracted, input.lineEvidence ?? [], host, storeHosts),
-  );
-  const evidenceBindings = input.evidenceDoc?.blocks.length
-    ? resolveEvidenceBindings(extracted, input.evidenceDoc, host, storeHosts)
-    : null;
-  if (evidenceBindings) {
-    for (const [index, entry] of evidenceBindings.lineLinks)
-      lineLinks.set(index, entry);
-  }
-  const safeFallback = safeLineEvidence(
-    input.lineEvidence ?? [],
-    host,
-    storeHosts,
-  );
-  if (!evidenceBindings || !hasLineLinks(evidenceBindings.boundLines)) {
-    return { lineLinks, enrichmentLines: safeFallback };
-  }
-  const usedStagedKeys = new Set(
-    evidenceBindings.boundLines
-      .map((line) => line.stagedMediaKey)
-      .filter((key): key is ImageShortcode => Boolean(key)),
-  );
-  const originalBound = evidenceBindings.boundLines.map((line) => ({
-    ...line,
-  }));
-  const fallbackRows = safeFallback.filter((row) => hasLineLinks([row]));
-  // Match each fallback row strictly against the fixed `originalBound` array
-  // (never against other appended fallback rows), requiring a 1-to-1 match.
-  const { pairs, unmatchedIndices } = pairMutuallyUnique(
-    fallbackRows,
-    originalBound,
-    (fallback, bound) =>
-      titlesMatch(bound.title, fallback.title) &&
-      (bound.amount === undefined ||
-        fallback.amount === undefined ||
-        centsOf(bound.amount) === centsOf(fallback.amount)) &&
-      (!bound.sku || !fallback.sku || bound.sku === fallback.sku),
-  );
-
-  const appended: BrowserLineEvidence[] = [];
-  fallbackRows.forEach((fallback, fallbackIndex) => {
-    const boundIndex = pairs.get(fallbackIndex);
-    if (boundIndex !== undefined) {
-      const target = originalBound[boundIndex]!;
-      if (!target.productUrl && fallback.productUrl)
-        target.productUrl = fallback.productUrl;
-      if (!target.imageUrl && fallback.imageUrl)
-        target.imageUrl = fallback.imageUrl;
-      if (
-        !target.stagedMediaKey &&
-        fallback.stagedMediaKey &&
-        !usedStagedKeys.has(fallback.stagedMediaKey)
-      ) {
-        usedStagedKeys.add(fallback.stagedMediaKey);
-        target.stagedMediaKey = fallback.stagedMediaKey;
-      }
-      return;
-    }
-    if (!unmatchedIndices.has(fallbackIndex)) return;
-    const { stagedMediaKey, ...rest } = fallback;
-    const keepKey =
-      stagedMediaKey && !usedStagedKeys.has(stagedMediaKey)
-        ? stagedMediaKey
-        : undefined;
-    if (keepKey) usedStagedKeys.add(keepKey);
-    const merged: BrowserLineEvidence = keepKey
-      ? { ...rest, stagedMediaKey: keepKey }
-      : rest;
-    if (hasLineLinks([merged])) appended.push(merged);
-  });
-  return { lineLinks, enrichmentLines: [...originalBound, ...appended] };
 }
 
 async function resolveOrderConflictCues(
@@ -1315,6 +1254,98 @@ async function resolveOrderConflictCues(
     return rawCues.filter((cue) => cue !== "page_conflict_cue");
   }
   return rawCues;
+}
+
+async function readAndEnrichOrder(
+  { ports, deniedDomains }: ClipContext,
+  input: BrowserClipInput,
+  host: string,
+  ctx: {
+    vendor: ClipStoreVendor | null;
+    existing: ClipPurchase | null;
+    pageOrderId: string | null;
+    identityIds: readonly string[];
+    locatedOrderId: string | null;
+    expectedOrderId: string | null;
+    holdOrderId: string | null;
+    aliases: readonly string[];
+    detailUrl: string;
+  },
+): Promise<ClipBody> {
+  // Validate vendor and itemized order before spending an AI read.
+  if (!ctx.vendor || !ctx.existing?.state.itemized) {
+    const attached = await maybeAttachPurchaseTarget(
+      ports,
+      input,
+      ctx.existing,
+    );
+    if (attached) return attached;
+    throw new ClipRefusal(
+      "not_found",
+      "Cubby has no itemized order of yours for this page to enrich. Save the order first.",
+    );
+  }
+  // Enrich needs AI block citations from rendered evidence; never silently
+  // fall back to JSON-LD alone (which has zero block IDs and would discard
+  // staged covers while reporting "updated").
+  const readable =
+    !!input.compactText ||
+    !!input.tables?.length ||
+    !!input.evidenceDoc?.blocks.length;
+  const read = readable ? await ports.extractOrder(bundleOf(input)) : null;
+  if (!read || !read.lines.length) {
+    const attached = await maybeAttachPurchaseTarget(
+      ports,
+      input,
+      ctx.existing,
+    );
+    if (attached) return attached;
+    throw new ClipRefusal(
+      "conflict",
+      "Could not read this order page for enrichment right now. Try again.",
+    );
+  }
+  const normalized = normalizeCountedLineAmounts(read);
+  const extracted: BrowserExtractedOrder = {
+    ...normalized,
+    orderId: canonicalOrderId(normalized.orderId) ?? ctx.pageOrderId,
+    orderedAt: normalizeExtractedDate(normalized.orderedAt),
+  };
+  if (
+    !readMatchesIdentity(extracted.orderId, [
+      ...ctx.identityIds,
+      ctx.locatedOrderId,
+      ctx.expectedOrderId,
+    ])
+  )
+    return heldBody(["identity_mismatch"], extracted);
+  const heldAfterRead = await ports.findHold({
+    vendorIds: ctx.vendor.vendorIds,
+    orderId: ctx.holdOrderId ?? extracted.orderId,
+    aliases: [
+      ...new Set([
+        ...ctx.aliases,
+        ...(await replayAliases([], [extracted.orderId])),
+      ]),
+    ].toSorted(),
+  });
+  if (heldAfterRead) return heldBody(["existing_browser_hold"], extracted);
+  const { boundLines } = resolveEvidenceBindings(
+    extracted,
+    input.evidenceDoc,
+    host,
+    { vendorDomains: [...ctx.vendor.domains], deniedDomains },
+  );
+  // Never record a fingerprint on enrich-only exit: money was not compared.
+  return enrichExisting(
+    ports,
+    input,
+    boundLines,
+    ctx.vendor,
+    ctx.existing,
+    ctx.detailUrl,
+    { totalLineCount: extracted.lines.length },
+  );
 }
 
 async function clipOrder(
@@ -1392,25 +1423,33 @@ async function clipOrder(
     (await receiptFingerprint(input, knownOrderId)) ??
     (input.receiptFingerprint ? `client:${input.receiptFingerprint}` : null);
 
-  const answered = await answerBeforeRead(
-    { ports, deniedDomains },
-    input,
-    host,
-    {
-      cues,
-      memory,
-      existing,
+  const preRead = await answerBeforeRead({ ports, deniedDomains }, input, {
+    cues,
+    memory,
+    existing,
+    vendor,
+    storeKind: store.kind,
+    knownOrderId: holdOrderId,
+    aliases,
+    fingerprint,
+    printed,
+    tier1,
+  });
+  if (preRead.kind === "answered") return preRead.body;
+
+  if (preRead.kind === "read_to_enrich") {
+    return readAndEnrichOrder({ ports, deniedDomains }, input, host, {
       vendor,
-      storeKind: store.kind,
-      knownOrderId: holdOrderId,
+      existing,
+      pageOrderId,
+      identityIds: identity.ids,
+      locatedOrderId: memory.locatedOrderId,
+      expectedOrderId,
+      holdOrderId,
       aliases,
-      fingerprint,
-      printed,
-      tier1,
       detailUrl,
-    },
-  );
-  if (answered) return answered;
+    });
+  }
 
   const read = await readOrder(ports, input, tier1);
   if (!read) return heldBody(["unreadable"]);
@@ -1444,9 +1483,9 @@ async function clipOrder(
     vendorDomains: [...vendor.domains],
     deniedDomains,
   };
-  const { lineLinks, enrichmentLines } = resolveOrderAssets(
+  const { lineLinks, boundLines } = resolveEvidenceBindings(
     extracted,
-    input,
+    input.evidenceDoc,
     host,
     storeHosts,
   );
@@ -1472,19 +1511,19 @@ async function clipOrder(
       extracted,
       cues,
       conservation,
-      hasEnrichmentData: hasLineLinks(enrichmentLines),
+      hasEnrichmentData: hasBoundAssets(boundLines),
     })
   ) {
     return enrichExisting(
       ports,
       input,
-      enrichmentLines,
+      boundLines,
       vendor,
       existing,
       detailUrl,
       {
         recordFingerprint: effectiveFingerprint,
-        totalLineCount: enrichmentLines.length,
+        totalLineCount: extracted.lines.length,
       },
     );
   }
@@ -1551,7 +1590,7 @@ async function clipOrder(
   const { attachedMedia, enrichment } = await afterBooking(
     ports,
     input,
-    enrichmentLines,
+    boundLines,
     account.vendor,
     outcome.purchaseShortcode,
   );

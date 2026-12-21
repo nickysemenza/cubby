@@ -11,12 +11,15 @@ import { tenderClean } from "./ai-receipt-extraction";
 export type PreReadOrderRoute =
   | { kind: "dedupe"; held: boolean }
   | { kind: "hold"; reasons: string[]; useTier1Preview: boolean }
-  | { kind: "enrich_existing" }
+  | { kind: "read_to_enrich" }
   | { kind: "read_order" };
 
 const needsEnrichment = (state: PurchaseState) =>
   state.itemized &&
   (state.unlinkedItemCount > 0 || state.missingCoverCount > 0);
+
+const isCurrentFingerprint = (value: string | null): value is string =>
+  value !== null && (value.startsWith("v3:") || value.startsWith("client:"));
 
 const centsOf = (value: number) => Math.round(value * 100);
 
@@ -25,9 +28,10 @@ const centsOf = (value: number) => Math.round(value * 100);
  *
  * Evaluated in strict safety order before any AI model read:
  * 1. An unreleased hold always wins (deduped only on an unchanged passive visit).
- * 2. Metadata-only enrichment runs when there are zero conflict cues and either
- *    the member explicitly requested `intent: "enrich"` or a `save` revisits an
- *    itemized order whose recorded receipt fingerprint matches this page.
+ * 2. Read-to-enrich runs when there are zero conflict cues and either the
+ *    member explicitly requested `intent: "enrich"` or a `save` revisits an
+ *    itemized order missing covers with a staged evidence image and matching
+ *    v3 receipt fingerprint.
  * 3. An unchanged passive revisit of an existing Purchase dedupes cleanly.
  * 4. A passive visit to an unknown/ambiguous store stops without paying for AI.
  * 5. Otherwise proceed to read the receipt.
@@ -41,14 +45,18 @@ export function decidePreReadOrderRoute(input: {
   recordedFingerprint: string | null;
   hasExistingPurchase: boolean;
   existingState: PurchaseState | null;
-  hasLineLinks: boolean;
+  hasStagedEvidenceImage: boolean;
   vendorResolved: boolean;
   storeKind: "resolved" | "unknown" | "ambiguous";
 }): PreReadOrderRoute {
   const passive = input.trigger === "passive";
+  // Legacy unprefixed (pre-v3) fingerprints are treated as absent so revisiting
+  // an order settled under v2 gets first-visit handling rather than looking changed.
+  const effectiveRecorded = isCurrentFingerprint(input.recordedFingerprint)
+    ? input.recordedFingerprint
+    : null;
   const unchanged =
-    input.fingerprint !== null &&
-    input.recordedFingerprint === input.fingerprint;
+    input.fingerprint !== null && effectiveRecorded === input.fingerprint;
 
   if (input.held) {
     return passive && unchanged
@@ -65,11 +73,12 @@ export function decidePreReadOrderRoute(input: {
     (input.intent === "save" &&
       input.existingState !== null &&
       needsEnrichment(input.existingState) &&
-      input.hasLineLinks &&
+      input.existingState.missingCoverCount > 0 &&
+      input.hasStagedEvidenceImage &&
       unchanged);
 
   if (input.cues.length === 0 && wantsEnrichment) {
-    return { kind: "enrich_existing" };
+    return { kind: "read_to_enrich" };
   }
 
   if (passive && unchanged && input.hasExistingPurchase) {
@@ -88,7 +97,7 @@ export function decidePreReadOrderRoute(input: {
 }
 
 /**
- * Whether a first passive visit (`recordedFingerprint === null`) to an already
+ * Whether a first passive visit (no v3 `recordedFingerprint`) to an already
  * itemized Purchase needing enrichment may enrich directly after a clean AI
  * read without running money-lock ingestion/settlement.
  *
@@ -109,10 +118,13 @@ export function canFirstVisitEnrich(input: {
   conservation: string | null;
   hasEnrichmentData: boolean;
 }): boolean {
+  const effectiveRecorded = isCurrentFingerprint(input.recordedFingerprint)
+    ? input.recordedFingerprint
+    : null;
   if (
     input.trigger !== "passive" ||
     input.intent !== "save" ||
-    input.recordedFingerprint !== null ||
+    effectiveRecorded !== null ||
     !input.existing ||
     input.existing.state.hasHeldEvidence ||
     !needsEnrichment(input.existing.state) ||

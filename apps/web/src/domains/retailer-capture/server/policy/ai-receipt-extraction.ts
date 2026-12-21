@@ -939,6 +939,24 @@ export function normalizeExtractedDate(
 }
 
 /**
+ * The booked title for an extracted order line: weighed or measured lines keep
+ * their printed measure (`Apples (1.2 lb)`) so booking and enrichment match
+ * the exact same title.
+ */
+export function bookedLineTitle(line: {
+  title: string;
+  quantity: number | null;
+  unit: string | null;
+}): string {
+  const measured =
+    line.unit && line.quantity !== null && line.quantity > 0
+      ? ` (${line.quantity} ${line.unit.trim().slice(0, 20)})`
+      : "";
+  const baseTitle = line.title.trim() || "Item";
+  return `${baseTitle}${measured}`.trim().slice(0, 500);
+}
+
+/**
  * The ingest payload for an extracted order. The caller ingests only an
  * order with lines and a stated currency (see {@link conservationRefusal}).
  * Printed payments (gift cards as stored value) and stored-value refunds with
@@ -1009,14 +1027,7 @@ export function captureInputFromExtraction(
         lines: [
           ...order.lines.map((line, index) => {
             const links = target.lineLinks?.get(index);
-            // A weighed or measured line keeps its printed measure in the
-            // title, as the receipt reads (`Apples (1.2 lb)`).
-            const measured =
-              line.unit && line.quantity !== null && line.quantity > 0
-                ? ` (${line.quantity} ${line.unit.trim().slice(0, 20)})`
-                : "";
-            const baseTitle = line.title.trim() || "Item";
-            const title = `${baseTitle}${measured}`.trim().slice(0, 500);
+            const title = bookedLineTitle(line);
             const sku = line.sku?.trim().slice(0, 200) || undefined;
             return {
               title,
