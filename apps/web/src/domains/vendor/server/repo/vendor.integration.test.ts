@@ -64,6 +64,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createMcpServer } from "~/server/mcp/server";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   callMcpTool,
   kernelRequestContext,
@@ -1748,6 +1749,26 @@ describe("vendor repository — mergeVendors", () => {
     });
   });
 
+  async function captureMerge(input: Parameters<typeof mergeVendors>[1]) {
+    const queue = captureBackgroundQueue();
+    const fills = () =>
+      queue.messages.filter((m) => m.version === 4 && m.kind === "field_fill");
+    try {
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await mergeVendors(tx, input, ctx.actor);
+          expect(fills()).toEqual([]);
+          throw new Error("Rollback vendor merge");
+        }),
+      ).rejects.toThrow("Rollback vendor merge");
+      expect(fills()).toEqual([]);
+      await mergeVendors(ctx.db, input, ctx.actor);
+      return fills();
+    } finally {
+      queue.restore();
+    }
+  }
+
   it("refreshes repointed purchase, expense, exact repeat peer and surviving vendor predictions after commit only", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: "Synthetic merge grocery",
@@ -1872,57 +1893,6 @@ describe("vendor repository — mergeVendors", () => {
       },
     );
 
-    const messages: Array<{
-      version?: number;
-      kind: string;
-      entity?: string;
-      recordId?: string;
-      fields?: string[];
-    }> = [];
-    let beforeRollbackCount = -1;
-    const runMerge = (rollback: boolean) =>
-      withCfEnv(
-        fromPartial<Env>({
-          BACKGROUND_QUEUE: {
-            sendBatch: async (
-              batch: Iterable<{
-                body: {
-                  version?: number;
-                  kind: string;
-                  entity?: string;
-                  recordId?: string;
-                  fields?: string[];
-                };
-              }>,
-            ) => {
-              for (const { body } of batch)
-                if (body.kind === "field_fill") messages.push(body);
-            },
-          },
-        }),
-        () =>
-          rollback
-            ? withTransactionDatabase(ctx.db, async (tx) => {
-                await mergeVendors(
-                  tx,
-                  { keepId: keeper.output.id, mergeIds: [loser.output.id] },
-                  ctx.actor,
-                );
-                beforeRollbackCount = messages.length;
-                throw new Error("Rollback vendor merge");
-              })
-            : mergeVendors(
-                ctx.db,
-                { keepId: keeper.output.id, mergeIds: [loser.output.id] },
-                ctx.actor,
-              ),
-      );
-
-    // Rolled-back merge must drop all queued prediction refreshes.
-    await expect(runMerge(true)).rejects.toThrow("Rollback vendor merge");
-    expect(beforeRollbackCount).toBe(0);
-    expect(messages).toEqual([]);
-
     const classificationDecisionsBefore = await getDb(ctx.db)
       .select({ id: decision.id })
       .from(decision)
@@ -1933,7 +1903,10 @@ describe("vendor repository — mergeVendors", () => {
         ),
       );
 
-    await runMerge(false);
+    const messages = await captureMerge({
+      keepId: keeper.output.id,
+      mergeIds: [loser.output.id],
+    });
 
     const expected = [
       {
@@ -2123,48 +2096,6 @@ describe("vendor repository — mergeVendors", () => {
       lineKind: "principal",
     });
 
-    const captureMerge = async (
-      input: Parameters<typeof mergeVendors>[1],
-    ): Promise<
-      Array<{
-        version?: number;
-        kind: string;
-        entity?: string;
-        recordId?: string;
-        fields?: string[];
-      }>
-    > => {
-      const captured: Array<{
-        version?: number;
-        kind: string;
-        entity?: string;
-        recordId?: string;
-        fields?: string[];
-      }> = [];
-      await withCfEnv(
-        fromPartial<Env>({
-          BACKGROUND_QUEUE: {
-            sendBatch: async (
-              batch: Iterable<{
-                body: {
-                  version?: number;
-                  kind: string;
-                  entity?: string;
-                  recordId?: string;
-                  fields?: string[];
-                };
-              }>,
-            ) => {
-              for (const { body } of batch)
-                if (body.kind === "field_fill") captured.push(body);
-            },
-          },
-        }),
-        () => mergeVendors(ctx.db, input, ctx.actor),
-      );
-      return captured;
-    };
-
     const siteMessages = await captureMerge({
       keepId: keeperSite.output.id,
       mergeIds: [donorSite.output.id],
@@ -2352,56 +2283,11 @@ describe("vendor repository — mergeVendors", () => {
       lineKind: "principal",
     });
 
-    let brandBeforeRollbackCount = -1;
-    const captureMerge = async (mergeId: VendorShortcode, rollback = false) => {
-      const captured: Array<{
-        version?: number;
-        kind: string;
-        entity?: string;
-        recordId?: string;
-        fields?: string[];
-      }> = [];
-      await withCfEnv(
-        fromPartial<Env>({
-          BACKGROUND_QUEUE: {
-            sendBatch: async (
-              batch: Iterable<{
-                body: {
-                  version?: number;
-                  kind: string;
-                  entity?: string;
-                  recordId?: string;
-                  fields?: string[];
-                };
-              }>,
-            ) => {
-              for (const { body } of batch)
-                if (body.kind === "field_fill") captured.push(body);
-            },
-          },
-        }),
-        () =>
-          rollback
-            ? withTransactionDatabase(ctx.db, async (tx) => {
-                await mergeVendors(
-                  tx,
-                  { keepId: keeper.output.id, mergeIds: [mergeId] },
-                  ctx.actor,
-                );
-                brandBeforeRollbackCount = captured.length;
-                throw new Error("Rollback brand merge");
-              })
-            : mergeVendors(
-                ctx.db,
-                { keepId: keeper.output.id, mergeIds: [mergeId] },
-                ctx.actor,
-              ),
-      );
-      return captured;
-    };
-
     // Merging a donor whose moved product has NO category precedent refreshes only the moved product.
-    const plainMessages = await captureMerge(loserNoPrecedent.output.id);
+    const plainMessages = await captureMerge({
+      keepId: keeper.output.id,
+      mergeIds: [loserNoPrecedent.output.id],
+    });
     expect(plainMessages).toEqual([
       {
         version: 4,
@@ -2411,12 +2297,6 @@ describe("vendor repository — mergeVendors", () => {
         fields: ["categoryId"],
       },
     ]);
-
-    // Rollback drops queued refreshes for precedent-bearing moved products too.
-    await expect(
-      captureMerge(loserWithPrecedent.output.id, true),
-    ).rejects.toThrow("Rollback brand merge");
-    expect(brandBeforeRollbackCount).toBe(0);
 
     const decisionsBefore = await getDb(ctx.db)
       .select({ id: decision.id })
@@ -2433,7 +2313,10 @@ describe("vendor repository — mergeVendors", () => {
     // - keeper products that already had a prior category answer (brand precedents changed)
     // while excluding keeper products without prior answers, keeper products' expenses,
     // unrelated brands, and the seller's vendor profile.
-    const precedentMessages = await captureMerge(loserWithPrecedent.output.id);
+    const precedentMessages = await captureMerge({
+      keepId: keeper.output.id,
+      mergeIds: [loserWithPrecedent.output.id],
+    });
     const expected = [
       {
         version: 4,

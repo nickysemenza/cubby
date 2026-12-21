@@ -51,8 +51,6 @@ import { z } from "zod";
 
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import {
-  enqueueSpendingPredictions,
-  refreshPaidPurchases,
   refreshRepointedBrandProducts,
   refreshRepointedPurchases,
 } from "~/domains/financial-transaction/server/repo/spending-predictions";
@@ -2005,7 +2003,7 @@ export const mergeVendors = async (
             { from: losers, to: keepId, liveOnly: true },
           );
           if (movedProducts.length)
-            await refreshRepointedBrandProducts(innerTx, keepId, movedProducts);
+            await refreshRepointedBrandProducts(innerTx, movedProducts);
         },
       },
     });
@@ -2115,23 +2113,8 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
     context;
   return {
     foldPurchases: async () => {
-      const foldedSurvivors: PurchaseId[] = [];
-      const movedOverrides: Array<{ id: string; purchaseId: PurchaseId }> = [];
       for (const { booking, notes, sourceConvergence } of plan.folded) {
         if (booking.rule === "c") continue;
-        foldedSurvivors.push(booking.survivor.id);
-        const retired = new Set(booking.carries.map(({ from }) => from.id));
-        for (const line of booking.absorbed.lines) {
-          if (
-            line.productId === null &&
-            line.spendingCategoryId !== null &&
-            !retired.has(line.id)
-          )
-            movedOverrides.push({
-              id: line.id,
-              purchaseId: booking.survivor.id,
-            });
-        }
         if (sourceConvergence) {
           await recordDecisions(
             databaseForTransaction(tx),
@@ -2162,9 +2145,6 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
       // The keeper's food context and default now classify these lines.
       await validateProductPolicy(tx, { vendorId: keepId });
       await refreshRepointedPurchases(tx, moved);
-      await refreshPaidPurchases(tx, foldedSurvivors);
-      for (const line of movedOverrides)
-        await enqueueSpendingPredictions(tx, "expense", line, true);
     },
     moveIdentifierSources: () =>
       repointVendorIdentifierSources(tx, { keepId, loserIds: losers }),

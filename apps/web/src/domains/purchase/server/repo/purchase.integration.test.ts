@@ -53,6 +53,7 @@ import { purchaseChecks } from "~/server/generic/data-quality/repo/checks/purcha
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   makeExpenseInput,
   createProductFixture,
@@ -1098,14 +1099,28 @@ describe("purchase repository — mergePurchases", () => {
     });
     const loserDoc = await attachDocumentRow(loser.id, "loser-invoice");
 
+    const queue = captureBackgroundQueue();
     const merged = await mergePurchases(
       ctx.db,
       { keepId: keeper.id, mergeIds: [loser.id] },
       ctx.actor,
-    );
-
+    ).finally(() => queue.restore());
     expect(merged.purchase.id).toBe(keeper.id);
     const keeperUuid = await purchaseUuid(ctx.db, keeper.id);
+    expect(queue.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "field_fill",
+          entity: "purchase",
+          recordId: keeperUuid,
+        }),
+        expect.objectContaining({
+          kind: "field_fill",
+          entity: "expense",
+          recordId: await expenseUuid(ctx.db, loserLine.id),
+        }),
+      ]),
+    );
 
     const [savedMirror] = await getDb(ctx.db)
       .select()

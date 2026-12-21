@@ -1,37 +1,22 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
-import {
-  answerProducer,
-  decisionChannel,
-  decisionKind,
-} from "@cubby/schemas/field-provenance";
 import { financeReviewFields } from "@cubby/schemas/field-suggestion-policy";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
 import { expenseRepeatPeersSql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { categoryPrecedentPeers } from "~/server/ai/fields/repo/precedents";
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJobs } from "~/server/worker/background-jobs";
 
 import type { PurchaseEventTable } from "./purchase-event-records";
 
 const log = createLogger("spending-predictions");
-const productPrefix = `${entitySchema.enum.product}:`;
-const assignmentChannel = sqlEnumConstant(
-  decisionChannel,
-  decisionChannel.enum.assignment,
-);
-const setDecision = sqlEnumConstant(decisionKind, decisionKind.enum.set);
-const modelProducer = sqlEnumConstant(
-  answerProducer,
-  answerProducer.enum.model,
-);
 type Change = {
   entity:
     | PurchaseEventTable
@@ -51,46 +36,6 @@ type Change = {
   correction?: boolean;
 };
 
-/** Keeper products with prior category predictions whose brand gained a person-held precedent. */
-async function findRepointedBrandPrecedentPeers(
-  db: Database,
-  repointedBrandProducts: ReadonlyMap<string, string[]>,
-): Promise<string[]> {
-  if (!repointedBrandProducts.size) return [];
-  const movedIds = [...new Set([...repointedBrandProducts.values()].flat())];
-  const brandIds = [...repointedBrandProducts.keys()];
-  const peers = await repositoryQueries(db).execute<{ id: string }>(sql`
-    WITH moved_precedent_brands AS (
-      SELECT DISTINCT g."brandId"
-      FROM "Product" g
-      WHERE g.id = ANY(${uuidArrayParam(movedIds)})
-        AND g."brandId" = ANY(${uuidArrayParam(brandIds)})
-        AND ${notDeleted("g")}
-        AND g."categoryId" IS NOT NULL
-        AND (
-          SELECT d.kind FROM "Decision" d
-          WHERE d.channel = ${assignmentChannel}
-            AND d.subject = ${productPrefix} || g.id::text
-            AND d.slot = 'categoryId'
-          ORDER BY d.at DESC, d.id DESC LIMIT 1
-        ) = ${setDecision}
-    )
-    SELECT g.id
-    FROM "Product" g
-    JOIN moved_precedent_brands b ON b."brandId" = g."brandId"
-    WHERE ${notDeleted("g")}
-      AND NOT (g.id = ANY(${uuidArrayParam(movedIds)}))
-      AND EXISTS (
-        SELECT 1 FROM "Answer" a
-        WHERE a."recordKey" = ${productPrefix} || g.id::text
-          AND a.field = 'categoryId'
-          AND a.feature = 'field-suggestion'
-          AND a.producer = ${modelProducer}
-      )
-  `);
-  return peers.rows.map(({ id }) => id);
-}
-
 /** The same committed order may arrive from a settlement, its receipt and
  * several edited lines. Read its relationships once, outside the money lock. */
 async function publish(db: Database, changes: Change[]) {
@@ -102,7 +47,7 @@ async function publish(db: Database, changes: Change[]) {
   const explicitVendors = new Set<string>();
   const coveredVendors = new Set<string>();
   const products = new Set<string>();
-  const repointedBrandProducts = new Map<string, string[]>();
+  const repointedBrandProducts = new Set<string>();
   const sellers = new Set<string>();
   const brands = new Set<string>();
   const categoryTargets = new Set<string>();
@@ -129,11 +74,7 @@ async function publish(db: Database, changes: Change[]) {
     if (change.entity === "product") {
       if (change.repointed) {
         categoryTargets.add(change.id);
-        if (change.vendorId) {
-          const moved = repointedBrandProducts.get(change.vendorId) ?? [];
-          moved.push(change.id);
-          repointedBrandProducts.set(change.vendorId, moved);
-        }
+        repointedBrandProducts.add(change.id);
       } else {
         products.add(change.id);
       }
@@ -252,9 +193,9 @@ async function publish(db: Database, changes: Change[]) {
   // Moved products with person-held categories add new brand precedents for
   // keeper products that already have category predictions, without changing
   // those keeper products' linked purchase/expense brand evidence.
-  for (const id of await findRepointedBrandPrecedentPeers(
+  for (const { id } of await categoryPrecedentPeers(
     db,
-    repointedBrandProducts,
+    [...repointedBrandProducts].map((productId) => ({ productId })),
   ))
     categoryTargets.add(id);
   if (corrections.size) {
@@ -424,7 +365,6 @@ export async function refreshRepointedPurchases(
 /** Repointed brand products change their own brand evidence and can add brand precedents. */
 export async function refreshRepointedBrandProducts(
   tx: DrizzleTransaction,
-  brandId: string,
   ids: readonly string[],
 ) {
   await schedule(
@@ -432,7 +372,6 @@ export async function refreshRepointedBrandProducts(
     ids.map((id) => ({
       entity: "product",
       id,
-      vendorId: brandId,
       repointed: true,
     })),
   );

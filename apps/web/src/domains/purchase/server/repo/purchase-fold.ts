@@ -16,6 +16,10 @@ import {
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
+  refreshPaidPurchases,
+  enqueueSpendingPredictions,
+} from "~/domains/financial-transaction/server/repo/spending-predictions";
+import {
   fxFoldSettledSide,
   type BookingFoldCarriedDefaults,
 } from "~/domains/purchase/server/repo/booking-fold";
@@ -542,7 +546,11 @@ const foldChargeContents = async (
   const movedExpenseProducts =
     moved.length > 0
       ? await tx
-          .select({ productId: expense.productId })
+          .select({
+            id: expense.id,
+            productId: expense.productId,
+            spendingCategoryId: expense.spendingCategoryId,
+          })
           .from(expense)
           .where(
             inArray(
@@ -551,6 +559,18 @@ const foldChargeContents = async (
             ),
           )
       : [];
+  // Both vendor and purchase merges move lines here. Only surviving
+  // unlinked overrides can introduce a new seller-description match.
+  await refreshPaidPurchases(tx, [survivorId]);
+  for (const line of movedExpenseProducts) {
+    if (!line.productId && line.spendingCategoryId)
+      await enqueueSpendingPredictions(
+        tx,
+        "expense",
+        { id: line.id, purchaseId: survivorId },
+        true,
+      );
+  }
   await touchUpdatedAt(tx, purchase, [survivorId]);
   await touchUpdatedAt(
     tx,

@@ -18,7 +18,7 @@ import {
   enqueueBackgroundJobs,
 } from "~/server/worker/background-jobs";
 
-import { personHeldAtSql } from "./precedents";
+import { categoryPrecedentPeers, type PrecedentChange } from "./precedents";
 
 const log = createLogger("taxonomy-refresh");
 const paymentFacts = [
@@ -67,14 +67,6 @@ const inputs = {
 
 type Catalog = keyof typeof inputs;
 
-type PrecedentChange = {
-  productId: string;
-  /** The brand a move left; the current one is read after commit. */
-  priorBrandId?: string;
-  /** The category decision itself changed, so it may no longer be held. */
-  decided?: boolean;
-};
-
 /** A category a person set is evidence for the brand's other Products. Ask
  * again only where Cubby already answered; the answers wait for review and
  * never reach this writer path, so one refresh cannot start another. */
@@ -88,23 +80,7 @@ export async function refreshCategoryPrecedents(
     items,
     flush: async (committed, changes) => {
       try {
-        const decided = changes.flatMap((change) =>
-          change.decided ? [change.productId] : [],
-        );
-        const { rows } = await repositoryQueries(committed).execute<{
-          id: string;
-        }>(sql`
-          SELECT DISTINCT peer.id
-          FROM jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS change("productId" uuid, "priorBrandId" uuid)
-          JOIN "Product" source ON source.id = change."productId"
-          JOIN "Product" peer ON peer."brandId" IN (source."brandId", change."priorBrandId")
-            AND peer.id <> source.id AND ${notDeleted("peer")}
-          WHERE (source.id = ANY(${uuidArrayParam(decided)})
-              OR ${personHeldAtSql("product", "categoryId", sql`source.id`)} IS NOT NULL)
-            AND EXISTS (
-              SELECT FROM "Answer" a
-              WHERE a."recordKey" = ${"product:"} || peer.id AND a.field = ${"categoryId"}
-                AND a.feature = 'field-suggestion' AND a.producer = ${answerProducer.enum.model})`);
+        const rows = await categoryPrecedentPeers(committed, changes);
         await enqueueBackgroundJobs(
           rows.map(({ id }) => ({
             version: 4,
