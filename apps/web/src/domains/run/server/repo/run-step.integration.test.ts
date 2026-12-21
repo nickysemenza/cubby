@@ -55,7 +55,7 @@ const evalStep = (
         total: snapshot.total,
         failures: 0,
         finished: true,
-        ratePerSecond: null,
+        ratePerSecond: 5,
         sampledAt: endedAt.toISOString(),
       },
       completed: [],
@@ -136,7 +136,7 @@ describe("field_evaluate live answer projection", () => {
       (await listRunStepsForRuns(ctx.db, [zero.id, skewed.id])).find(
         (step) => step.runId === skewed.id && step.key === "field_evaluate",
       )?.meta?.work?.current,
-    ).toMatchObject({ processed: 5, total: 2 });
+    ).toMatchObject({ processed: 5, total: 2, ratePerSecond: 5 });
 
     // Shared projections agree on persisted counts without altering dispatch.
     const projected = await readRunSteps(ctx.db, zero.id);
@@ -159,7 +159,7 @@ describe("field_evaluate live answer projection", () => {
       (await readRunStepsForRuns(ctx.db, [zero.id, skewed.id])).find(
         (step) => step.runId === skewed.id && step.key === "field_evaluate",
       )?.meta?.work?.current,
-    ).toMatchObject({ processed: 2, total: 2 });
+    ).toMatchObject({ processed: 2, total: 2, ratePerSecond: null });
 
     expect(await getRunWorkProgress(ctx.db, zero.code)).toMatchObject({
       current: { phase: "field_evaluate", processed: 2, total: 2 },

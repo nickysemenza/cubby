@@ -354,7 +354,13 @@ const projectFieldEvaluateStep = (
         ? {
             work: {
               ...work,
-              current: { ...current, processed: answers, total: answers },
+              current: {
+                ...current,
+                processed: answers,
+                total: answers,
+                ratePerSecond:
+                  current.processed === answers ? current.ratePerSecond : null,
+              },
             },
           }
         : {}),
