@@ -1258,15 +1258,15 @@ export function compactPageBundle(
     }
     return clean(parts.join(" "));
   };
-  // Dense order grids shrink real photos. Without a linked label, require
-  // full-size pixels and a single visible order before keeping a thumbnail.
+  // Dense order grids shrink real photos. Unlinked thumbnails need a
+  // single visible order and either a label or full-size pixels.
   const fitsImageSlot = (image: HTMLImageElement, displayed: number) => {
     if (displayed >= 100) return true;
     if (!limits.imageLimit || !orderRows.length) return false;
     const pixels = Math.min(image.naturalWidth, image.naturalHeight);
     if (image.closest("a[href]"))
       return displayed >= 32 && pixels >= 100 && Boolean(image.alt.trim());
-    return displayed >= 64 && pixels >= 200 && Boolean(orderPhotoRow(image));
+    return displayed >= 64 && Boolean(orderPhotoRow(image));
   };
   const linkedPhotoDestinations = () => {
     // A thumbnail can share its destination with a visible title. Reserve
@@ -1691,20 +1691,6 @@ export function compactPageBundle(
       );
     };
 
-    // Responsive images report density-adjusted dimensions. A narrow
-    // product can fill the gallery even when its natural width is small.
-    const prominentPhoto = (
-      image: HTMLImageElement,
-      rect: DOMRect,
-      anchor: HTMLAnchorElement | null,
-      overlap: number,
-    ) =>
-      Boolean(limits.imageLimit) &&
-      !anchor &&
-      overlap >= 2 &&
-      Math.max(image.naturalWidth, image.naturalHeight) >= 200 &&
-      Math.min(rect.width, rect.height) >= 200;
-
     const domImages = [...document.images];
     const hasLayout = domImages.some((img) => {
       const r = img.getBoundingClientRect();
@@ -1722,10 +1708,6 @@ export function compactPageBundle(
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
       const anchor = image.closest<HTMLAnchorElement>("a[href]");
-      // Investigation also needs labeled thumbnails from linked listings.
-      // Keep the larger minimum for ordinary product cover candidates.
-      const minimum =
-        limits.imageLimit && image.alt.trim() && anchor ? 100 : 200;
       const shortSide = Math.min(image.naturalWidth, image.naturalHeight);
       if (shortSide < 80 || !galleryImage(image)) continue;
 
@@ -1743,8 +1725,20 @@ export function compactPageBundle(
       const rawHref = anchor?.getAttribute("href")?.trim() ?? "";
       if (anchor && RECOMMENDATION_LINK.test(rawHref)) continue;
       const overlap = titleOverlap(image);
-      if (shortSide < minimum && !prominentPhoto(image, rect, anchor, overlap))
-        continue;
+      if (shortSide < 200) {
+        if (!limits.imageLimit) continue;
+        // Responsive photos can fill a gallery despite density-adjusted pixels.
+        const prominent =
+          !anchor &&
+          overlap >= 2 &&
+          displayed >= 200 &&
+          Math.max(image.naturalWidth, image.naturalHeight) >= 200;
+        const thumbnail =
+          shortSide >= 100 &&
+          image.alt.trim() &&
+          (anchor || (orderRows.length && orderPhotoRow(image)));
+        if (!prominent && !thumbnail) continue;
+      }
       const linkPenalty = anchor && linksElsewhere(anchor, rawHref) ? 0.2 : 1;
       const area = hasLayout
         ? Math.min(rect.width * rect.height, 400_000) / 1000
