@@ -337,7 +337,9 @@ export function RecordsBlockView({
     </Stack>
   );
   return block.disclosureLabel ? (
-    <RecordDetail summary={block.disclosureLabel}>{content}</RecordDetail>
+    <RecordDetail summary={block.disclosureLabel} keepFolded>
+      {content}
+    </RecordDetail>
   ) : (
     content
   );

@@ -454,16 +454,20 @@ export function RecordDot({
 export function RecordDetail({
   summary,
   defaultOpen = false,
+  keepFolded = false,
   children,
 }: {
   summary: ReactNode;
   defaultOpen?: boolean;
+  /** Stay collapsed inside an `Unfolded` record dossier (secondary audit evidence). */
+  keepFolded?: boolean;
   children: ReactNode;
 }) {
   return (
     <Disclosure
       summary={summary}
       defaultOpen={defaultOpen}
+      keepFolded={keepFolded}
       className="text-xs/5"
     >
       {children}

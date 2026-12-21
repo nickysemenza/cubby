@@ -7,6 +7,7 @@ import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web
 import { installFeatures } from "~/domains/registry";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { Unfolded } from "~/ui/surfaces/disclosure";
 
 import { ShipmentTrackingSlot } from "./shipment-tracking-slot";
 
@@ -195,9 +196,14 @@ afterEach(() => {
 
 describe("ShipmentTrackingSlot", () => {
   it("renders the Transit Spine header, conflict strip, day-grouped local times, and folded disclosures", async () => {
-    render(<ShipmentTrackingSlot record={makeRecord()} />, {
-      wrapper: harness.wrapper,
-    });
+    render(
+      <Unfolded>
+        <ShipmentTrackingSlot record={makeRecord()} />
+      </Unfolded>,
+      {
+        wrapper: harness.wrapper,
+      },
+    );
 
     await waitFor(() => {
       expect(screen.getByText(/Est\. Thu, Dec 24/)).toBeInTheDocument();
@@ -219,8 +225,13 @@ describe("ShipmentTrackingSlot", () => {
     expect(screen.queryByText(/timezone unknown/i)).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/Search/i)).not.toBeInTheDocument();
 
-    // Digests and raw observations stay collapsed behind disclosures.
-    expect(screen.getByText("Mail digest mentions (1)")).toBeInTheDocument();
-    expect(screen.getByText("Retained observations (4)")).toBeInTheDocument();
+    // Digests and raw observations stay collapsed behind disclosures even inside an Unfolded dossier.
+    expect(
+      screen.getByRole("button", { name: "Mail digest mentions (1)" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.getByRole("button", { name: "Retained observations (4)" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Outbound")).not.toBeInTheDocument();
   });
 });
