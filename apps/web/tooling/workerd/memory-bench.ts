@@ -84,6 +84,7 @@ const CASES: Record<string, string> = {
   "mail-pair": "pair",
   "mail-routing": "routing",
   "mail-long": "long",
+  "mail-long-observed": "long-observed",
   "mail-long-traced": "long-traced",
   // A placed queue Worker dispatches a coordinator while other deliveries
   // may initialize derived work. Load the same modules without running jobs.
@@ -165,12 +166,12 @@ async function digest(value){
 }
 // A handoff resets the conversation. Inspect the tools actually sent to the
 // model on each side of a change from incomplete to complete Email evidence.
-function routingClaim(turn,turns){
+function routingClaim(turn,turns,bodyChars=5500){
   if(turn>=turns)return {kind:'none'}
   const checksum='a'.repeat(64)
   return {kind:'email',email:{mailboxId:'synthetic',messageId:'message-'+turn,checksum},
     evidenceVersion:'synthetic',read:{checksum,boundToRun:true,attachments:[],content:{
-      bodyText:turns===3?'Synthetic order':'Synthetic order '+turn+' A'.repeat(5500),truncated:false,nextByteOffset:null,bodyShortened:false,
+      bodyText:turns===3?'Synthetic order':'Synthetic order '+turn+' A'.repeat(bodyChars),truncated:false,nextByteOffset:null,bodyShortened:false,
       headersOmitted:false,linksOmitted:turn===1?2:0,imagesOmitted:0,structuredDataOmitted:0}}}
 }
 // After two handoffs, send three malformed receipt reads on the same Email.
@@ -242,7 +243,8 @@ export class Probe extends PurchaseImportRunAgent{
     if(step==='catalog'){const tools=await agent.agentEnv.mcpTools('mail_import');return Response.json({step,tools:tools.length,...await digest(tools)})}
     const traced=step==='long-traced'||step==='retry-traced'
     const retry=step==='retry'||step==='retry-traced'
-    const long=traced||retry||step==='long'
+    const observed=step==='long-observed'
+    const long=traced||retry||observed||step==='long'
     if(step==='turn'||step==='routing'||long){
       const routing=step==='routing'||long
       const turns=long?80:3
@@ -260,12 +262,18 @@ export class Probe extends PurchaseImportRunAgent{
       agent.agentEnv.services=new Proxy({},{get(_,k){return async()=>{
         if(k==='recordAgentUsage'){usage++;return}
         if(k==='loadScope')return {generation,purpose:'mail_import'}
-        if(k==='claimNextWork')return routing?routingClaim(calls.n,turns):{kind:'done'}
+        if(k==='claimNextWork')return routing?routingClaim(calls.n,turns,observed?100000:5500):{kind:'done'}
         if(k==='updateAgentProgress')return {recorded:true}
       }}})
       agent.agentEnv.modelTurn=scriptedModel(calls,routing,turns,retry)
       await agent.__unsafe_ensureInitialized()
       await agent.dispatch({identity:{runId:new URL(req.url).searchParams.get('id')??RUN_ID,purpose:'mail_import'},operationId:generation,generation,signal:{type:'purchase-import.start_or_resume',attributes:{eventId:generation},body:'synthetic'}})
+      if(observed){
+        const streamResponse=await agent.onRequest(new Request('http://localhost/stream'))
+        if(!streamResponse.ok||!streamResponse.body)throw Error('Failed to open synthetic /stream observer')
+        // Hold the SSE reader open without consuming frames to exercise backpressure.
+        this.retainedObserver={streamResponse,streamReader:streamResponse.body.getReader()}
+      }
       await agent.alarm()
       await new Promise(r=>setTimeout(r,1000))
       if(traced){

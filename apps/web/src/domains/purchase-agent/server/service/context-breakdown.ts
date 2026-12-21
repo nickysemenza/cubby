@@ -428,9 +428,13 @@ export function createContextRecorder() {
   };
 }
 
-// Do not retain a second, parsed copy of the model input during the fetch.
+const MAX_MEASURED_REQUEST_CHARS = 1_000_000;
+
+// Do not retain a second, parsed copy of the model input during the fetch,
+// and skip parsing large image/evidence requests solely for optional accounting.
 function measureRequest(body: RequestInit["body"]): PendingCall | undefined {
-  if (typeof body !== "string") return;
+  if (typeof body !== "string" || body.length > MAX_MEASURED_REQUEST_CHARS)
+    return undefined;
   try {
     const request = parseModelRequest(body);
     if (!request) return;

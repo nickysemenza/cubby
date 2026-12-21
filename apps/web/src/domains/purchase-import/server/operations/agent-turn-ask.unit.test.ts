@@ -9,6 +9,58 @@ import { withIsolateActivity } from "~/server/observability/isolate-activity";
 
 import { runAgentTurn } from "./agent-turn-ask";
 
+it("hashes the model request into requestHash under promptVersion 2 without passing raw request", async () => {
+  const runId = crypto.randomUUID();
+  const captured: Array<{
+    promptVersion: string;
+    input: unknown;
+  }> = [];
+  const directAnswerSpy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input) => {
+      captured.push({
+        promptVersion: spec.promptVersion,
+        input,
+      });
+      spec.input.parse(input);
+      return { status: 200, headers: {}, body: "ok" };
+    });
+  try {
+    const run = (request: {
+      a: number;
+      b: { c: number; d: number };
+      body: string;
+    }) =>
+      runAgentTurn(
+        {} as Database,
+        { runId, generation: "gen-hash", request },
+        async () => new Response("ok"),
+        async () => {},
+      );
+    await run({ a: 1, b: { c: 2, d: 3 }, body: "synthetic" });
+    await run({ body: "synthetic", b: { d: 3, c: 2 }, a: 1 });
+    await run({ a: 1, b: { c: 2, d: 4 }, body: "synthetic" });
+
+    expect(captured).toHaveLength(3);
+    for (const entry of captured) {
+      expect(entry.promptVersion).toBe("2");
+      expect(entry.input).not.toHaveProperty("request");
+      expect(entry.input).toMatchObject({
+        runId,
+        generation: "gen-hash",
+        requestHash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      });
+    }
+    const hashes = captured.map(
+      (entry) => (entry.input as { requestHash: string }).requestHash,
+    );
+    expect(hashes[0]).toBe(hashes[1]);
+    expect(hashes[0]).not.toBe(hashes[2]);
+  } finally {
+    directAnswerSpy.mockRestore();
+  }
+});
+
 it("replays a stored answer without sending again or logging model content", async () => {
   const runId = crypto.randomUUID();
   // A spy on the shared module, restored below, because the unit project
