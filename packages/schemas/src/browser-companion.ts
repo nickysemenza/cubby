@@ -305,7 +305,6 @@ export type BrowserClipIntent = z.infer<typeof browserClipIntent>;
 const browserClipTrigger = z.enum(["manual", "passive"]);
 export type BrowserClipTrigger = z.infer<typeof browserClipTrigger>;
 
-const BROWSER_LINE_EVIDENCE_MAX = 100;
 const EVIDENCE_ID = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,15}$/u);
 
 const browserEvidenceBlock = z.strictObject({
@@ -391,15 +390,6 @@ export const browserClipInput = z
     receiptFingerprint: z
       .string()
       .regex(/^[a-f0-9]{16,64}$/u)
-      .optional(),
-    /**
-     * @deprecated Ignored by the server for extraction and asset binding; kept
-     * optional for one-release compatibility with installed Chrome `.134`
-     * payloads (whose `stagedMediaKey` entries are still released).
-     */
-    lineEvidence: z
-      .array(browserLineEvidence)
-      .max(BROWSER_LINE_EVIDENCE_MAX)
       .optional(),
     /** Indexed main-content blocks, links and images for deterministic asset binding. */
     evidenceDoc: browserEvidenceDocument.optional(),

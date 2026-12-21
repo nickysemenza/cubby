@@ -1091,7 +1091,9 @@ test("revocation after claim blocks the first external request", async () => {
     );
     await page.evaluate(async () =>
       chrome.storage.local.set({
-        "parcelReview:00000000-0000-4000-8000-000000000001": ["ups"],
+        "trackingOrigins:00000000-0000-4000-8000-000000000001": [
+          "https://www.ups.com",
+        ],
       }),
     );
     await fixture.start();
@@ -1549,7 +1551,9 @@ for (const interactive of [false, true]) {
         );
         await page.evaluate(async () =>
           chrome.storage.local.set({
-            "parcelReview:00000000-0000-4000-8000-000000000001": ["ups"],
+            "trackingOrigins:00000000-0000-4000-8000-000000000001": [
+              "https://www.ups.com",
+            ],
           }),
         );
         await fixture.start();
@@ -1645,7 +1649,7 @@ for (const interactive of [false, true]) {
           // A pause on a different grant must not keep this toolbar alert alive.
           await page.evaluate(() =>
             chrome.storage.local.set({
-              "parcelReview:other": ["ups"],
+              "trackingOrigins:other": ["https://www.ups.com"],
               "evidencePause:other:https://www.ups.com": true,
             }),
           );
@@ -2565,7 +2569,10 @@ test("interactive command wake leaves due parcel discovery to the alarm", async 
     await expect.poll(() => polls().length).toBeGreaterThan(0);
     await page.close();
     await harness.worker.evaluate(
-      (id) => chrome.storage.local.set({ [`parcelReview:${id}`]: ["usps"] }),
+      (id) =>
+        chrome.storage.local.set({
+          [`trackingOrigins:${id}`]: ["https://tools.usps.com"],
+        }),
       harness.mock.config.grant.id,
     );
     const before = polls().length;
@@ -2682,7 +2689,10 @@ test("local check diagnostics explain the current grant without leaking parcel d
             accountIdentityDigest: "d".repeat(64),
           },
         ],
-        "parcelReview:00000000-0000-4000-8000-000000000001": ["ups", "fedex"],
+        "trackingOrigins:00000000-0000-4000-8000-000000000001": [
+          "https://www.ups.com",
+          "https://www.fedex.com",
+        ],
         "evidencePause:00000000-0000-4000-8000-000000000001:https://www.ups.com": true,
         "evidencePause:other:https://www.fedex.com": true,
       }),
@@ -2734,7 +2744,10 @@ test("local check diagnostics distinguish missing site access from a denied site
     await connect(harness);
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
-        "parcelReview:00000000-0000-4000-8000-000000000001": ["ups", "fedex"],
+        "trackingOrigins:00000000-0000-4000-8000-000000000001": [
+          "https://www.ups.com",
+          "https://www.fedex.com",
+        ],
       }),
     );
     expect(await nativeProbe(harness)).toMatchObject({

@@ -285,10 +285,6 @@ export function collectSubmittedStagedMediaKeys(
 ): ImageShortcode[] {
   const keys = new Set<ImageShortcode>();
   for (const key of input.stagedMediaKeys ?? []) keys.add(key);
-  // Keep deprecated `.134` lineEvidence keys so uploaded objects are released.
-  for (const line of input.lineEvidence ?? []) {
-    if (line.stagedMediaKey) keys.add(line.stagedMediaKey);
-  }
   for (const img of input.evidenceDoc?.images ?? []) {
     if (img.stagedMediaKey) keys.add(img.stagedMediaKey);
   }

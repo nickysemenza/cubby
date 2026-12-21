@@ -721,15 +721,9 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
 }
 
 const MAX_TRACKING_ORIGINS = 20;
-const LEGACY_PARCEL_ORIGINS: Readonly<Record<string, string>> = Object.freeze({
-  ups: "https://www.ups.com",
-  usps: "https://tools.usps.com",
-  fedex: "https://www.fedex.com",
-});
 const trackingOriginsKey = (grantId: string) => "trackingOrigins:" + grantId;
 const trackingChoicesMigratedKey = (grantId: string) =>
   "trackingChoicesMigrated:" + grantId;
-const legacyParcelReviewKey = (grantId: string) => "parcelReview:" + grantId;
 const TRACKING_CHOICE_PREFIX = "trackingChoice:";
 const trackingChoiceKey = (origin: string) => TRACKING_CHOICE_PREFIX + origin;
 const PACKAGES_PAUSED_KEY = "packagesPaused";
@@ -759,37 +753,6 @@ function parseTrackingOrigins(raw: unknown): string[] {
   return parseValidTrackingOrigins(raw).slice(0, MAX_TRACKING_ORIGINS);
 }
 
-function mapLegacyParcelSlugs(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const mapped: string[] = [];
-  for (const item of raw) {
-    if (
-      typeof item === "string" &&
-      Object.hasOwn(LEGACY_PARCEL_ORIGINS, item)
-    ) {
-      mapped.push(LEGACY_PARCEL_ORIGINS[item]!);
-    }
-  }
-  return mapped;
-}
-
-const LEGACY_PARCEL_ORIGIN_SET = new Set(Object.values(LEGACY_PARCEL_ORIGINS));
-
-function mergeLegacyTrackingOrigins(
-  current: readonly string[],
-  legacyRaw: unknown,
-): string[] {
-  // Replace only the three legacy origins with the legacy selection so a
-  // rollback -> uncheck -> upgrade never resurrects a revoked carrier.
-  const preserved = current.filter(
-    (origin) => !LEGACY_PARCEL_ORIGIN_SET.has(origin),
-  );
-  return parseTrackingOrigins([
-    ...preserved,
-    ...mapLegacyParcelSlugs(legacyRaw),
-  ]);
-}
-
 function extractTrackingChoices(
   all: Record<string, unknown>,
 ): Record<string, "on" | "off"> {
@@ -801,27 +764,6 @@ function extractTrackingChoices(
     }
   }
   return choices;
-}
-
-async function migrateLegacyParcelReviewUnlocked(
-  grantId: string,
-): Promise<string[]> {
-  const key = trackingOriginsKey(grantId);
-  const legacyKey = legacyParcelReviewKey(grantId);
-  const latest = await chrome.storage.local.get([key, legacyKey]);
-  const current = parseTrackingOrigins(latest[key]);
-  if (!Array.isArray(latest[legacyKey])) return current;
-  const migrated = mergeLegacyTrackingOrigins(current, latest[legacyKey]);
-  if (isActiveGrant(await readState(), null, grantId)) {
-    // Single atomic write clears legacy parcelReview to null alongside the
-    // migrated origin set so a mid-write crash cannot resurrect revoked origins.
-    await chrome.storage.local.set({ [key]: migrated, [legacyKey]: null });
-  }
-  return migrated;
-}
-
-function migrateLegacyParcelReviewLocked(grantId: string): Promise<string[]> {
-  return writeInOrder(() => migrateLegacyParcelReviewUnlocked(grantId));
 }
 
 async function migrateEmptyTrackingToPausedUnlocked(
@@ -924,17 +866,11 @@ async function trackingOriginsSnapshotInner(
   heldLock: boolean,
 ): Promise<TrackingOriginsSnapshot> {
   const key = trackingOriginsKey(grantId);
-  const legacyKey = legacyParcelReviewKey(grantId);
   const pausedKey = parcelChecksPausedKey(grantId);
   const migratedKey = trackingChoicesMigratedKey(grantId);
   const all = await chrome.storage.local.get(null);
 
-  let legacyRaw: unknown = all[key];
-  if (Array.isArray(all[legacyKey])) {
-    legacyRaw = heldLock
-      ? await migrateLegacyParcelReviewUnlocked(grantId)
-      : await migrateLegacyParcelReviewLocked(grantId);
-  }
+  const legacyRaw: unknown = all[key];
   let choices = extractTrackingChoices(all);
   let globalPaused: unknown = all[PACKAGES_PAUSED_KEY];
   let grantPaused = all[pausedKey] === true;
@@ -1031,12 +967,11 @@ export async function setTrackingOriginChoice(
   const normalized = parsed.data;
   if (selectedOrigins) {
     // Submit immediately in one atomic write so a rapid popup close or Check now
-    // cannot race the toggle or resurrect a cleared legacy parcelReview entry.
+    // cannot race the toggle.
     const next = parseTrackingOrigins(selectedOrigins);
     await chrome.storage.local.set({
       [trackingChoiceKey(normalized)]: enabled ? "on" : "off",
       [trackingOriginsKey(grantId)]: next,
-      [legacyParcelReviewKey(grantId)]: null,
     });
     return next;
   }
@@ -1053,7 +988,6 @@ export async function setTrackingOriginChoice(
     await chrome.storage.local.set({
       [trackingChoiceKey(normalized)]: enabled ? "on" : "off",
       [trackingOriginsKey(grantId)]: next,
-      [legacyParcelReviewKey(grantId)]: null,
     });
     return next;
   });

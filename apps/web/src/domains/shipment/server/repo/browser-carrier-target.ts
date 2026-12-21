@@ -50,7 +50,7 @@ function currentParcel(
   return !!day && day >= cutoff;
 }
 
-const COMPAT_CARRIER_PATTERNS: Readonly<Record<string, RegExp>> = {
+const CARRIER_NUMBER_PATTERNS: Readonly<Record<string, RegExp>> = {
   ups: /^1Z[A-Z0-9]{16}$/u,
   usps: /^(?:9\d{19,21}|[A-Z]{2}\d{9}[A-Z]{2})$/u,
   fedex: /^(?:\d{12}|\d{15}|\d{20}|\d{22})$/u,
@@ -66,12 +66,12 @@ function resolveCarrierDestination(
   if (!destination) return null;
   const family = carrierFamilyName(carrierName);
   const familyKey = family?.toLowerCase();
-  const compatPattern =
-    familyKey && Object.hasOwn(COMPAT_CARRIER_PATTERNS, familyKey)
-      ? COMPAT_CARRIER_PATTERNS[familyKey]
+  const numberPattern =
+    familyKey && Object.hasOwn(CARRIER_NUMBER_PATTERNS, familyKey)
+      ? CARRIER_NUMBER_PATTERNS[familyKey]
       : undefined;
-  if (compatPattern) {
-    if (!compatPattern.test(number)) return null;
+  if (numberPattern) {
+    if (!numberPattern.test(number)) return null;
   } else {
     const proved = carrierFromNumber(number);
     if (proved && family && proved !== family) return null;
@@ -80,7 +80,6 @@ function resolveCarrierDestination(
     number,
     destination,
     origin: destination.origin,
-    carrier: compatPattern ? familyKey : undefined,
   };
 }
 
@@ -89,10 +88,10 @@ export async function readBrowserCarrierTarget(
   db: Database,
   member: CaptureMember,
   shipmentCode: string,
-  scope: { origin?: string; carrier?: string },
+  scope: { origin?: string },
   automatic: boolean,
 ) {
-  if (!scope.origin && !scope.carrier) return null;
+  if (!scope.origin) return null;
   const [record] = await repositoryQueries(db)
     .select({
       purchaseDate: purchase.date,
@@ -126,13 +125,7 @@ export async function readBrowserCarrierTarget(
     record.trackingNumber,
   );
   if (!resolved) return null;
-  if (scope.origin && resolved.origin !== scope.origin) return null;
-  if (
-    !scope.origin &&
-    scope.carrier &&
-    resolved.carrier !== scope.carrier.toLowerCase()
-  )
-    return null;
+  if (resolved.origin !== scope.origin) return null;
   const state = (await loadShipmentDeliveryStates(db, [row.shipmentId])).get(
     row.shipmentId,
   );
@@ -148,11 +141,9 @@ export async function readBrowserCarrierTarget(
   return {
     row,
     origin: resolved.origin,
-    carrier: resolved.carrier,
     target: {
       kind: "carrier_tracking" as const,
       destinationUrl: resolved.destination.href,
-      ...(resolved.carrier && { carrier: resolved.carrier }),
       trackingNumber: resolved.number,
     },
     covered: state?.lifecycle === "closed",
@@ -187,21 +178,17 @@ export async function savedCarrierLink(
     ?.href;
 }
 
-/** Find recent open parcels matching granted tracking origins (or legacy carrier slugs). */
+/** Find recent open parcels matching granted tracking origins. */
 export async function carrierCandidates(
   db: Database,
   member: CaptureMember,
   filter: {
-    origins?: readonly string[];
-    carriers?: readonly string[];
+    origins: readonly string[];
   },
   parcelReview = false,
 ) {
-  const origins = new Set(filter.origins ?? []);
-  const carriers = new Set(
-    (filter.carriers ?? []).map((code) => code.toLowerCase()),
-  );
-  if (!origins.size && !carriers.size) return [];
+  const origins = new Set(filter.origins);
+  if (!origins.size) return [];
   const cutoff = shiftPlainDate(householdLocalDate(), -30);
   const rows = await repositoryQueries(db)
     .select({
@@ -251,17 +238,12 @@ export async function carrierCandidates(
         trackingUrlTemplate,
         number,
       );
-      if (!resolved) return [];
-      const matched = origins.size
-        ? origins.has(resolved.origin)
-        : Boolean(resolved.carrier && carriers.has(resolved.carrier));
-      if (!matched) return [];
+      if (!resolved || !origins.has(resolved.origin)) return [];
       return [
         {
           id,
           code,
           origin: resolved.origin,
-          carrier: resolved.carrier,
           purchaseDate,
         },
       ];

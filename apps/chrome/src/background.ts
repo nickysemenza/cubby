@@ -326,7 +326,6 @@ if (BROWSER_TARGET === "chrome") {
           key.startsWith("trackingChoice:") ||
           key.startsWith("historyOff:") ||
           key.startsWith("historyPaused:") ||
-          key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:") ||
           key.startsWith("evidencePauseAuto:"),

@@ -218,8 +218,7 @@ automatic setup by default (up to 20 exact HTTPS origins). Expand
 a browser-wide opt-out that persists across reloads and browser re-enables.
 Once one or more tracking sites are active, use **Pause package checks**
 or **Resume package checks** to pause or resume parcel checks while preserving
-your choices. Existing grants migrate once from legacy carrier slugs
-to their exact HTTPS origins.
+your choices.
 When your Shop order includes a direct tracking link for that exact package,
 Capture can use it on an enabled tracking origin. The link must carry only
 the tracking number. Cubby checks the link again before accepting evidence.

@@ -807,7 +807,7 @@ describe("capture browser evidence protocol", () => {
     const retry = {
       action: "claim",
       version: 1,
-      carriers: ["ups"],
+      trackingOrigins: ["https://www.ups.example"],
       resumeParcel: "RUN-AAAA",
     };
     expect(
@@ -824,6 +824,21 @@ describe("capture browser evidence protocol", () => {
       retry,
       true,
     );
+    expect(
+      (
+        await call(
+          {
+            evidence: {
+              action: "claim",
+              version: 1,
+              carriers: ["ups"],
+            },
+            parcelReview: true,
+          },
+          { [BROWSER_GRANT_HEADER]: GRANT_ID },
+        )
+      ).status,
+    ).toBe(422);
     const orderClaim = {
       action: "claim",
       version: 1,

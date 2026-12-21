@@ -6488,7 +6488,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
           key.startsWith("trackingChoice:") ||
           key.startsWith("historyOff:") ||
           key.startsWith("historyPaused:") ||
-          key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:") ||
           key.startsWith("evidencePauseAuto:"),

@@ -114,7 +114,7 @@ async function resolveTarget(
       db,
       member,
       approval.shipment,
-      { origin: approval.origin, carrier: approval.carrier },
+      { origin: approval.origin },
       automatic,
     );
     return (
@@ -626,34 +626,14 @@ async function busyEvidenceScopes(tx: Database, grant: ActiveGrant, now: Date) {
     .select({
       digest: sql<string | null>`${activeApproval}->>'accountIdentityDigest'`,
       origin: sql<string | null>`${activeApproval}->>'origin'`,
-      carrier: sql<string | null>`${activeApproval}->>'carrier'`,
     })
     .from(active)
     .where(activeLease(grant, now));
   return {
     profile: (digest: string) => rows.some((row) => row.digest === digest),
-    tracking: (origin: string, carrier?: string) =>
-      rows.some(
-        (row) =>
-          (row.origin !== null && row.origin === origin) ||
-          (carrier !== undefined && row.carrier === carrier),
-      ),
+    tracking: (origin: string) =>
+      rows.some((row) => row.origin !== null && row.origin === origin),
   };
-}
-
-function wireTargetForClient(
-  target: BrowserEvidenceTarget,
-  legacyCarrierClient: boolean,
-): BrowserEvidenceTarget {
-  if (target.kind !== "carrier_tracking") return target;
-  if (legacyCarrierClient) {
-    // Installed pre-migration clients strictly require `carrier` and reject `destinationUrl`.
-    const { destinationUrl: _omitted, ...compat } = target;
-    return compat;
-  }
-  // Origin-based clients receive `destinationUrl` and optional `sourceUrl` with no carrier slug.
-  const { carrier: _omitted, ...generic } = target;
-  return generic;
 }
 
 async function claimBrowserEvidence(
@@ -664,7 +644,6 @@ async function claimBrowserEvidence(
   parcelReview: boolean,
   parcelLinks?: ClaimRequest["parcelLinks"],
   selection?: EvidenceSelection,
-  legacyCarrierClient = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -680,7 +659,6 @@ async function claimBrowserEvidence(
         activeLease(grant, now),
         sql`(
           (${activeApproval}->>'origin' is not null and ${activeApproval}->>'origin' = ${approval}->>'origin')
-          or (${activeApproval}->>'carrier' is not null and ${activeApproval}->>'carrier' = ${approval}->>'carrier')
           or ${activeApproval}->>'accountIdentityDigest' = ${approval}->>'accountIdentityDigest'
         )`,
       ),
@@ -713,7 +691,7 @@ async function claimBrowserEvidence(
       tx,
       grant,
       input,
-      !legacyCarrierClient && input.attempts === 0 ? parcelLinks : undefined,
+      input.attempts === 0 ? parcelLinks : undefined,
     );
     if (!target || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
@@ -722,12 +700,6 @@ async function claimBrowserEvidence(
       });
       continue;
     }
-    if (
-      legacyCarrierClient &&
-      target.kind === "carrier_tracking" &&
-      !target.carrier
-    )
-      continue;
     const lease = crypto.randomUUID();
     const expiresAt = isoAfter(now, BROWSER_EVIDENCE_LEASE_MS);
     await q
@@ -751,7 +723,7 @@ async function claimBrowserEvidence(
         run: parseShortcodeFor("run", row.shortcode),
         lease,
         expiresAt,
-        target: wireTargetForClient(target, legacyCarrierClient),
+        target,
       },
     };
   }
@@ -874,8 +846,6 @@ async function resumeParcelClaim(
   grantScope: SQL,
   parcelReview: boolean,
   trackingOrigins: readonly string[],
-  carriers: readonly string[],
-  legacyCarrierClient: boolean,
 ): Promise<BrowserEvidenceResponse> {
   const none = {
     action: request.action,
@@ -912,14 +882,10 @@ async function resumeParcelClaim(
     tx,
     grant.member,
     approval.shipment,
-    { origin: approval.origin, carrier: approval.carrier },
+    { origin: approval.origin },
     true,
   );
-  if (!resolved) return none;
-  const permitted = trackingOrigins.length
-    ? trackingOrigins.includes(resolved.origin)
-    : Boolean(resolved.carrier && carriers.includes(resolved.carrier));
-  if (!permitted) return none;
+  if (!resolved || !trackingOrigins.includes(resolved.origin)) return none;
   const [latest] = await repositoryQueries(tx)
     .select({ code: run.shortcode })
     .from(run)
@@ -935,12 +901,7 @@ async function resumeParcelClaim(
   if (latest?.code !== request.resumeParcel) return none;
   // Creating a successor retires the retry button's Run. Keep it
   // current if the tracking origin cannot take a lease under this grant lock.
-  if (
-    (await busyEvidenceScopes(tx, grant, now)).tracking(
-      resolved.origin,
-      resolved.carrier,
-    )
-  )
+  if ((await busyEvidenceScopes(tx, grant, now)).tracking(resolved.origin))
     return none;
   const resumed = await approveBrowserEvidence(
     tx,
@@ -949,7 +910,6 @@ async function resumeParcelClaim(
       kind: "carrier_tracking",
       shipment: approval.shipment,
       origin: resolved.origin,
-      ...(resolved.carrier && { carrier: resolved.carrier }),
     },
     now,
     true,
@@ -964,7 +924,6 @@ async function resumeParcelClaim(
     true,
     request.parcelLinks,
     "parcel",
-    legacyCarrierClient,
   );
 }
 
@@ -978,10 +937,7 @@ async function discoverEvidence(
   quiet: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
-  const legacyCarrierClient =
-    !request.trackingOrigins?.length && Boolean(request.carriers?.length);
   const trackingOrigins = request.trackingOrigins ?? [];
-  const carriers = request.carriers ?? [];
 
   if (request.checkHistory) {
     // No fallback to a different profile or a carrier when this account is
@@ -1031,8 +987,6 @@ async function discoverEvidence(
       grantScope,
       parcelReview,
       trackingOrigins,
-      carriers,
-      legacyCarrierClient,
     );
   // Never discover new work or lease an unattended case during quiet hours.
   if (quiet)
@@ -1046,7 +1000,6 @@ async function discoverEvidence(
       (${run.input}->'approval'->>'history' is not null
         and exists (select 1 from jsonb_array_elements(${JSON.stringify(request.histories ?? [])}::jsonb) h where ${run.input}->'approval' @> h))
       or (${run.input}->'approval'->>'origin' in (select jsonb_array_elements_text(${JSON.stringify(trackingOrigins)}::jsonb)))
-      or (${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))
     )`,
   );
   const pending = await claimBrowserEvidence(
@@ -1056,13 +1009,10 @@ async function discoverEvidence(
     now,
     parcelReview,
     request.parcelLinks,
-    undefined,
-    legacyCarrierClient,
   );
   if (pending.claim || request.pendingOnly) return pending;
   const discoveries = await orderDiscoveries(tx, grant.member, request);
-  if (!discoveries.length && !trackingOrigins.length && !carriers.length)
-    return pending;
+  if (!discoveries.length && !trackingOrigins.length) return pending;
   const busy = await busyEvidenceScopes(tx, grant, now);
   const settings = await lockMemberSettings(tx, grant.member, "share");
   let skippedBusy = false;
@@ -1077,8 +1027,6 @@ async function discoverEvidence(
         now,
         parcelReview,
         request.parcelLinks,
-        undefined,
-        legacyCarrierClient,
       ),
     );
   for (const discovery of discoveries) {
@@ -1089,19 +1037,19 @@ async function discoverEvidence(
     }
     if (await discoverOrders(discovery, tx, grant, now)) return claimNext();
   }
-  if (!trackingOrigins.length && !carriers.length) return finishClaim(pending);
+  if (!trackingOrigins.length) return finishClaim(pending);
   const allowedOrigins = trackingOrigins.filter((origin) =>
     isAllowedBrowserHost(new URL(origin).hostname, settings),
   );
   const candidates = await carrierCandidates(
     tx,
     grant.member,
-    trackingOrigins.length ? { origins: allowedOrigins } : { carriers },
+    { origins: allowedOrigins },
     parcelReview,
   );
-  for (const { code, origin, carrier } of candidates) {
+  for (const { code, origin } of candidates) {
     if (!isAllowedBrowserHost(new URL(origin).hostname, settings)) continue;
-    if (busy.tracking(origin, carrier)) {
+    if (busy.tracking(origin)) {
       skippedBusy = true;
       continue;
     }
@@ -1111,7 +1059,6 @@ async function discoverEvidence(
       {
         kind: "carrier_tracking",
         origin,
-        ...(carrier && { carrier }),
         shipment: parseShortcodeFor("shipment", code),
       },
       now,

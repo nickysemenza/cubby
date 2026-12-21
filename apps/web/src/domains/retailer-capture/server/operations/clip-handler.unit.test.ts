@@ -1937,24 +1937,33 @@ describe("round 2 containment", () => {
       expect(formatted).toContain("[L85 g=g85] Item 85 link");
     });
 
-    it("accepts .134-shaped deprecated lineEvidence payloads and collects their stagedMediaKeys for release", () => {
+    it("rejects deprecated lineEvidence payloads and collects stagedMediaKeys from top-level and evidenceDoc images", () => {
       const LEGACY_KEY = parseShortcodeFor("image", "IMG-EE34");
       const EVIDENCE_KEY = parseShortcodeFor("image", "IMG-EV22");
       const TOP_KEY = parseShortcodeFor("image", "IMG-TP22");
+      expect(
+        browserClipInput.safeParse({
+          destination: "order",
+          pageUrl: "https://shop.example.test/orders/SYN-134",
+          title: "Order SYN-134",
+          lineEvidence: [
+            {
+              title: "Legacy widget",
+              amount: 10,
+              stagedMediaKey: LEGACY_KEY,
+            },
+          ],
+        }).success,
+      ).toBe(false);
       const parsed = browserClipInput.safeParse({
         destination: "order",
         pageUrl: "https://shop.example.test/orders/SYN-134",
         title: "Order SYN-134",
         stagedMediaKeys: [TOP_KEY],
-        lineEvidence: [
-          {
-            title: "Legacy widget",
-            amount: 10,
-            stagedMediaKey: LEGACY_KEY,
-          },
-        ],
         evidenceDoc: {
-          blocks: [{ id: "b1", text: "Legacy widget $10.00", groupId: "g1" }],
+          blocks: [
+            { id: "b1", text: "Synthetic widget $10.00", groupId: "g1" },
+          ],
           links: [],
           images: [
             {
@@ -1970,7 +1979,7 @@ describe("round 2 containment", () => {
       if (!parsed.success) return;
       const collected = collectSubmittedStagedMediaKeys(parsed.data);
       expect(collected).toEqual(
-        expect.arrayContaining([TOP_KEY, LEGACY_KEY, EVIDENCE_KEY]),
+        expect.arrayContaining([TOP_KEY, EVIDENCE_KEY]),
       );
     });
 
@@ -2223,7 +2232,7 @@ describe("round 2 containment", () => {
       expect(out.reviewReasons).toContain("extraction_warnings");
     });
 
-    it("ignores deprecated lineEvidence and keeps bare rows for uncited lines alongside cited evidenceDoc lines", async () => {
+    it("keeps bare rows for uncited lines alongside cited evidenceDoc lines", async () => {
       const p = ports({
         orderMemory: vi.fn(async () => ({
           ...NO_MEMORY,
@@ -2268,15 +2277,6 @@ describe("round 2 containment", () => {
           orderId: "SYN-1001",
           compactText: "Order #SYN-1001 Total $20.00",
           evidenceDoc: doc,
-          lineEvidence: [
-            {
-              title: "Synthetic gadget",
-              amount: 10,
-              productUrl: "https://shop.example.test/products/gadget",
-              imageUrl: "https://cdn.example.test/gadget.jpg",
-              stagedMediaKey: IMG2,
-            },
-          ],
         }),
         p,
         APPROVED,
