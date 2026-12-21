@@ -872,6 +872,7 @@ async function openGuardedBackgroundTab(options: {
   grantId?: string | null;
   requireSamePath?: boolean;
   allowRootRedirect?: boolean;
+  homepageDiscovery?: boolean;
   pinDocument?: boolean;
   maxWaitMs?: number;
   exactUrl?: (url: string) => boolean;
@@ -1022,7 +1023,16 @@ async function openGuardedBackgroundTab(options: {
     ? undefined
     : await waitForTabDom(
         tabId,
-        { quietMs: 350, maxWaitMs: options.maxWaitMs ?? 8_500 },
+        {
+          quietMs: 350,
+          maxWaitMs: options.maxWaitMs ?? 8_500,
+          navigationOnly:
+            options.homepageDiscovery === true &&
+            requestedIsRoot &&
+            !requestedUrl.hash &&
+            isPlainHomepageUrl(loadedCheck.parsed) &&
+            !loadedCheck.parsed.hash,
+        },
         documentId,
       );
 
@@ -1242,6 +1252,7 @@ export async function inspectUrlInBackground<
           grantId: initialGrantId,
           allowRootRedirect: true,
           pinDocument: corpus,
+          homepageDiscovery: !corpus,
         });
         tabId = guarded.tabId;
         if (!guarded.ok) {
@@ -2097,6 +2108,7 @@ async function observeAgentPage(
       url: command.url,
       command,
       taskId: `agent:${command.id}`,
+      homepageDiscovery: command.kind === "read",
       claimToken,
       grantId: initiatingGrantId,
       maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,

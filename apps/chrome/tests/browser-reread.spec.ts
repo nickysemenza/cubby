@@ -1197,6 +1197,53 @@ for (const change of [
   });
 }
 
+test("homepage discovery can use stable links without claiming a changing feed settled", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.route("https://store.example/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<nav><a href="/orders">Orders</a></nav><main></main>',
+    }),
+  );
+  await page.goto("https://store.example/");
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    const tick = () => {
+      main.textContent = "New arrivals ".repeat(12) + Date.now();
+    };
+    tick();
+    setInterval(tick, 25);
+  });
+  for (const mode of ["ordinary", "hidden", "changing", "discovery"]) {
+    await page.evaluate((mode) => {
+      const link = document.links[0]!;
+      link.hidden = mode === "hidden";
+      if (mode === "changing")
+        setTimeout(() => {
+          link.href = "/purchases";
+        }, 100);
+      // A late spinner distinguishes a complete first interval from a timeout.
+      setTimeout(() => {
+        document.querySelector("main")!.ariaBusy = "true";
+      }, 250);
+      document.querySelector("main")!.ariaBusy = "false";
+    }, mode);
+    const pending = page.evaluate(waitForStableDom, {
+      navigationOnly: mode !== "ordinary",
+      quietMs: 200,
+      maxWaitMs: 600,
+    });
+    await page.clock.runFor(650);
+    expect(await pending, mode).toMatchObject({
+      ready: mode === "discovery",
+      settled: false,
+    });
+  }
+});
+
 test("a labelled overlay pairs the order link with visible text only", async ({
   page,
 }) => {
