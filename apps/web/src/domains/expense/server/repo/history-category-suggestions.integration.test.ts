@@ -885,9 +885,7 @@ describe("seller-history expense category suggestions", () => {
       )
       INSERT INTO "Entity" (id, kind, shortcode)
       SELECT id, ${entitySchema.enum.expense}, shortcode FROM new_expenses`);
-    await db.execute(
-      sql`ANALYZE "Expense", "Purchase", "Vendor", "Entity", "Answer"`,
-    );
+    await db.execute(sql`ANALYZE`);
 
     const targetExplain = await unwrapDb(ctx.db).execute(
       sql`EXPLAIN (ANALYZE, FORMAT JSON) ${selectHistorySuggestionTargetBatchSql(null, 500)}`,

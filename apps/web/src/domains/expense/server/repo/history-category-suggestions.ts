@@ -122,7 +122,8 @@ export function selectHistorySuggestionTargetBatchSql(
       SELECT count(*)::int AS "scannedCount", max(id::text) AS "lastScannedId"
       FROM page
     ),
-    decided AS (
+    -- Materialized: inlined, a plan may resolve the whole page once per row.
+    decided AS MATERIALIZED (
       ${decidedExpenseSpendingCategoriesSql(sql`page`)}
     ),
     undecided AS (
@@ -202,7 +203,7 @@ export function selectSellerHistoryEvidenceSql(
         AND e."lineKind" = ${principalLine}
         AND e."productId" IS NOT NULL
     ),
-    product_decided AS (
+    product_decided AS MATERIALIZED (
       ${decidedExpenseSpendingCategoriesSql(sql`product_lines`, { skipVendorDefaults: true })}
     ),
     itemized_by_category AS (
