@@ -1,15 +1,15 @@
 import { expect, it } from "vite-plus/test";
 
-import {
-  receiptOrderDestination,
-  receiptOrderPage,
-} from "./receipt-order-page";
+import { receiptOrderDestination } from "./receipt-order-page";
 const home = "https://paper.example";
 const url = home + "/orders?orderID=ORD-23";
-const read = (body: string) => receiptOrderPage(body, home, "ORD-23");
-it("keeps exact direct receipt destinations and removes only referral labels", () => {
-  expect(read("Orders\r\n" + url + "&ref_=view_order\r\n" + url)).toBe(url);
-  expect(read(url.replace("?", "?ref=mail&"))).toBe(url);
+const read = (body: string) =>
+  receiptOrderDestination(body, [], home, "ORD-23", async () => null);
+it("keeps exact direct receipt destinations and removes only referral labels", async () => {
+  expect(await read("Orders\r\n" + url + "&ref_=view_order\r\n" + url)).toBe(
+    url,
+  );
+  expect(await read(url.replace("?", "?ref=mail&"))).toBe(url);
 });
 it.each([
   url + "9",
@@ -24,8 +24,8 @@ it.each([
   url + "\n" + url.replace("/orders", "/detail"),
   home + "/click?to=" + encodeURIComponent(url),
   "Open " + url,
-])("refuses ambiguous or unsafe receipt text %s", (body) => {
-  expect(read(body)).toBeNull();
+])("refuses ambiguous or unsafe receipt text %s", async (body) => {
+  expect(await read(body)).toBeNull();
 });
 
 const anchor = {
@@ -38,7 +38,7 @@ it("uses the store's exact order destination once", async () => {
   expect(
     await receiptOrderDestination(
       "",
-      [anchor, anchor],
+      [anchor, anchor, { ...anchor, href: "https://other.example/click" }],
       home,
       "ORD-23",
       async (link) => {
@@ -67,7 +67,7 @@ it("only requests one unambiguous store detail link labeled with the order numbe
   const visits: URL[] = [];
   for (const links of [
     [{ ...anchor, text: "ORD-230" }],
-    [anchor, { ...anchor, href: anchor.href + "x" }],
+    [anchor, { ...anchor, href: anchor.href.replace("Abc", "Def") }],
     ...[
       anchor.href.replace("paper", "other"),
       anchor.href.replace("account", "cancel"),
@@ -100,9 +100,12 @@ it("compares destinations across receipts before requesting a redirect", async (
     await receiptOrderDestination(url, links, home, "ORD-23", resolve),
   ).toBe(url);
   expect(
+    await receiptOrderDestination(detail, links, home, "ORD-23", resolve),
+  ).toBeNull();
+  expect(
     await receiptOrderDestination(
-      detail,
-      links.slice(0, 2),
+      url + "\n" + detail,
+      [anchor],
       home,
       "ORD-23",
       resolve,

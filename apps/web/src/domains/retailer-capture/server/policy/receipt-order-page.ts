@@ -23,14 +23,7 @@ function validOrderId(orderId: string) {
   return /^[a-z0-9-]{3,64}$/iu.test(orderId) && /\d/u.test(orderId);
 }
 
-export function receiptOrderPage(
-  text: string,
-  website: string,
-  orderId: string,
-) {
-  const home = verifiedPageUrl(website);
-  if (!home || !validOrderId(orderId)) return null;
-  const host = new URL(home).hostname;
+function directPages(text: string, host: string, orderId: string) {
   const matches = new Set<string>();
   for (const line of text.split("\n")) {
     const raw = line.trim();
@@ -72,7 +65,7 @@ export function receiptOrderPage(
     const page = verifiedPageUrl(url.href);
     if (page) matches.add(page);
   }
-  return matches.size === 1 ? ([...matches][0] ?? null) : null;
+  return matches;
 }
 
 export async function receiptOrderDestination(
@@ -93,17 +86,22 @@ export async function receiptOrderDestination(
       )
       .map((l) => l.href),
   );
-  const direct = (value: string) => receiptOrderPage(value, website, orderId);
-  // Compare normalized order pages. Ignore unrelated trackers even if
-  // they display the order number. Never pick between two opaque links.
-  const printed = [text, ...labeled].join("\n");
-  const page = direct(printed);
-  const [href] = labeled;
-  if (page || !href || labeled.size !== 1) return page;
-  const link = receiptDetailLink(href, host);
+  const direct = directPages([text, ...labeled].join("\n"), host, orderId);
+  if (direct.size) return direct.size === 1 ? ([...direct][0] ?? null) : null;
+
+  // Only store detail links compete for the single redirect lookup.
+  let link: URL | null = null;
+  for (const href of labeled) {
+    const candidate = receiptDetailLink(href, host);
+    if (!candidate) continue;
+    if (link) return null;
+    link = candidate;
+  }
   if (!link) return null;
   const next = await resolveDetail(link).catch(() => null);
-  if (!next || next.origin !== link.origin || direct(next.href) !== next.href)
-    return null;
-  return direct(printed + "\n" + next.href);
+  return next &&
+    next.origin === link.origin &&
+    directPages(next.href, host, orderId).has(next.href)
+    ? next.href
+    : null;
 }
