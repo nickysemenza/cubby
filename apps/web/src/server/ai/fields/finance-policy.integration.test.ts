@@ -20,10 +20,7 @@ import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixture
 import * as classify from "~/server/ai/classify";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { preparingAiInputs } from "~/server/ai/evaluation-inputs";
-import {
-  insertFieldsFixture as insertWithShortcode,
-  setFieldsFixture,
-} from "~/server/ai/fields/fields.fixtures";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -43,6 +40,7 @@ import { runFieldFillJob } from "./fill-job";
 import { prepareSavedFields } from "./prepare";
 import { prepareFieldQuestions, produceFieldAnswer } from "./produce";
 import { applyDirectFieldAuthorityAction } from "./repo/direct-field-actions";
+import { settleFieldEdits } from "./repo/field-decisions";
 import { readFieldGuess } from "./repo/field-origin";
 import { fieldsPlanOf, namedFieldsPlanOf } from "./repo/plan";
 import { readFieldPrecedents } from "./repo/precedents";
@@ -346,20 +344,28 @@ describe("scoped itemization reviews", () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic depot",
     });
-    const order = (displayLabel: string) =>
+    const order = (displayLabel: string, itemizationExpectation?: "required") =>
       insertWithShortcode(ctx.db, "purchase", {
         vendorId: seller.id,
         spendingCategoryId: category.id,
         displayLabel,
+        itemizationExpectation,
         date: "2026-09-01",
         notes: `Synthetic notes for ${displayLabel}`,
       });
     const purchase = await order("Synthetic shelf order");
     // Same Vendor and category, decided by a person: a precedent elsewhere.
-    const sibling = await order("Synthetic sibling order");
-    await setFieldsFixture(ctx.db, "purchase", sibling.id, {
-      [FIELD]: "required",
-    });
+    const sibling = await order("Synthetic sibling order", "required");
+    // Seed a historical decision explicitly. Ordinary edits do not own this slot.
+    await settleFieldEdits(
+      ctx.db,
+      ctx.actor,
+      namedFieldsPlanOf("purchase"),
+      sibling.id,
+      {
+        [FIELD]: { from: null, to: "required" },
+      },
+    );
     expect(
       await readFieldPrecedents(ctx.db, "purchase", FIELD, purchase.id),
     ).toHaveLength(1);
@@ -551,6 +557,9 @@ describe("scoped itemization reviews", () => {
     async (entity) => {
       // Record sweeps would otherwise queue a job for every transaction.
       expect(fieldsPlanOf("financialTransaction")).toBeUndefined();
+      expect(
+        fieldsPlanOf("purchase")?.fields.map((field) => field.key),
+      ).not.toContain(FIELD);
       const f = await fixture();
       const record = entity === "purchase" ? f.purchase : f.charge;
       const runId = await ensureRun(ctx.db, ctx.actor, {

@@ -222,9 +222,14 @@ export const namedFieldsPlanOf = (
  */
 export function fieldsPlanOf(entity: string): EntityFieldsPlan | undefined {
   const plan = namedFieldsPlanOf(entity);
-  return plan?.fields.length && plan.fields.every((field) => field.scoped)
-    ? undefined
-    : plan;
+  if (!plan?.fields.some((field) => field.scoped)) return plan;
+  // Ordinary edits also use this plan to record assignment decisions.
+  const fields = plan.fields.filter((field) => !field.scoped);
+  if (!fields.length) return undefined;
+  const reads = [
+    ...new Set(fields.flatMap((field) => [...field.basis, field.key])),
+  ];
+  return { ...plan, fields, reads };
 }
 
 /** Pickers can offer fields that a background fill must never schedule. */
