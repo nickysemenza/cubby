@@ -67,20 +67,6 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       },
     },
   ],
-  cohortTrend: [
-    {
-      cohortDate: "2026-11-05",
-      totalOpen: 90,
-      totalSatisfied: 250,
-      totalExcepted: 4,
-    },
-    {
-      cohortDate: "2026-12-04",
-      totalOpen: 40,
-      totalSatisfied: 360,
-      totalExcepted: 5,
-    },
-  ],
   externalIdMatrix: [
     {
       entityType: "product",
@@ -226,7 +212,6 @@ describe("/system/quality console", () => {
     expect(within(product).getByText("88%")).toBeVisible();
     expect(product).toHaveTextContent("12 not applicable");
     expect(product).toHaveTextContent("3 unassessed");
-    expect(screen.getByText("Open checks")).toBeVisible();
     expect(screen.getByText("Fix once, show impact")).toBeVisible();
     expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();
     expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();

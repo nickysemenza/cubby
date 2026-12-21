@@ -1273,6 +1273,7 @@ const { definition, readSchemas } = defineEntityModel(
       delete: { mode: "soft", bulk: true },
       merge: true,
       dataQuality: {
+        displayImage: false,
         inputs: [
           {
             table: "SourceTransactionRecord",
@@ -1589,6 +1590,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Allocation recorded",
             placement: { field: "allocations" },
             facet: "ledger",
+            tier: "essential",
             label: "Allocation",
             message: "No purchase allocation is recorded for this settlement.",
           },
@@ -1597,6 +1599,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Merchant recorded",
             placement: { field: "merchant" },
             facet: "identity",
+            tier: "polish",
             label: "Merchant",
             message: "No merchant is recorded for this transaction.",
           },
@@ -1615,6 +1618,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Expenses booked",
             placement: { field: "bookingCoverage" },
             facet: "ledger",
+            tier: "essential",
             label: "Expense booking",
             message:
               "This spending transaction has missing or unpriced Expense booking.",
@@ -1624,6 +1628,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Itemized",
             placement: { field: "itemizationCoverage" },
             facet: "ledger",
+            tier: "essential",
             label: "Itemization",
             message:
               "A linked Purchase is not yet broken into item lines with their Products.",

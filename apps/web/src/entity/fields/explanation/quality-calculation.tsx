@@ -28,8 +28,6 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   ContributionLedger,
   ContributionRow,
-  formatPoints,
-  pointsPerCheck,
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
 import { Button } from "~/ui/primitives/button";
@@ -153,30 +151,81 @@ export function QualityCalculation({
   const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
   const metadata = useEntityMetadata(entity);
   const plugin = useEntityWebPlugin(entity);
-  const { score, passed, missing, exempt, checks } = breakdown;
+  const {
+    score,
+    passed,
+    missing,
+    exempt,
+    checks,
+    expectedWeight,
+    satisfiedWeight,
+    scoreHalved,
+    scoreCap,
+  } = breakdown;
   const counted = passed + missing;
+  const totalWeight = expectedWeight > 0 ? expectedWeight : counted;
+  const earnedWeight = expectedWeight > 0 ? satisfiedWeight : passed;
+  const rawPct =
+    totalWeight > 0 ? Math.round((100 * earnedWeight) / totalWeight) : null;
+  const tierRank = (check: ExplainedCheck) =>
+    check.weight === 3
+      ? 0
+      : check.weight === 2
+        ? 1
+        : check.weight === 1
+          ? 2
+          : 3;
   const rank = (check: ExplainedCheck) =>
     check.check === focusCheck
       ? -1
-      : check.state === "gap"
-        ? check.kind === "defect"
-          ? 0
-          : 1
-        : check.state === "excepted"
-          ? 2
-          : 3;
+      : tierRank(check) * 10 +
+        (check.state === "gap"
+          ? check.kind === "defect"
+            ? 0
+            : 1
+          : check.state === "excepted"
+            ? 2
+            : 3);
   const ordered = checks.toSorted((a, b) => rank(a) - rank(b));
   const assessed = ordered.filter((check) => check.weight > 0);
-  const essentialGaps = assessed.filter((check) => {
-    if (check.state !== "gap") return false;
-    const parsed = dataCheck.safeParse(check.check);
-    return parsed.success && dataCheckEssential[parsed.data];
-  });
-  const diagnostics = ordered.filter((check) => check.weight === 0);
-  const openDiagnostics = diagnostics.filter((check) => check.state === "gap");
+  const essentialGaps = assessed.filter(
+    (check) =>
+      check.state === "gap" &&
+      (check.tier === "essential" ||
+        check.weight === 3 ||
+        (dataCheck.safeParse(check.check).success &&
+          dataCheckEssential[dataCheck.parse(check.check)])),
+  );
+  const defects = ordered.filter((check) => check.weight === 0);
+  const openDefects = defects.filter((check) => check.state === "gap");
   const visible = assessed.filter(
     (check) => filter === "all" || check.state === filter,
   );
+  const tierGroups = [
+    {
+      key: "essential",
+      title: "Essential · 3× weight · halves score if open",
+      items: visible.filter(
+        (check) => check.tier === "essential" || check.weight === 3,
+      ),
+    },
+    {
+      key: "core",
+      title: "Core · 2× weight",
+      items: visible.filter(
+        (check) =>
+          check.tier === "core" || (check.tier == null && check.weight === 2),
+      ),
+    },
+    {
+      key: "polish",
+      title: "Polish · 1× weight",
+      items: visible.filter(
+        (check) =>
+          check.tier === "polish" || (check.tier == null && check.weight === 1),
+      ),
+    },
+  ].filter((group) => group.items.length > 0);
   const [picked, setPicked] = useState<string | null>(focusCheck ?? null);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => {
     const first =
@@ -309,6 +358,12 @@ export function QualityCalculation({
     ["excepted", "Exempt", exempt],
   ] as const;
   const published = envelope.result.kind === "cached" ? envelope.result : null;
+  const isHalved = scoreHalved === true || essentialGaps.length > 0;
+  const isCappedByWaiver =
+    !isHalved &&
+    openDefects.length === 0 &&
+    (scoreCap === 99 ||
+      (breakdown.status === "complete_with_exceptions" && score === 99));
   return (
     <section className="grid gap-2.5">
       <h3 className="sr-only">Score calculation</h3>
@@ -316,7 +371,18 @@ export function QualityCalculation({
         aria-live="polite"
         className="flex flex-wrap items-baseline gap-x-2.5 tabular-nums"
       >
-        <strong className="font-mono text-2xl font-normal text-foreground-strong">
+        <strong
+          className={cn(
+            "font-mono text-2xl font-normal",
+            breakdown.status === "defect"
+              ? "text-destructive"
+              : isHalved || (score !== null && score < 60)
+                ? "text-urgency"
+                : breakdown.status === "complete"
+                  ? "text-positive"
+                  : "text-foreground-strong",
+          )}
+        >
           {score === null
             ? exempt
               ? "All exempt"
@@ -328,9 +394,11 @@ export function QualityCalculation({
             "text-xs font-medium",
             breakdown.status === "defect"
               ? "text-destructive"
-              : breakdown.status === "needs_data"
-                ? "text-warning-ink"
-                : "text-muted-foreground",
+              : isHalved
+                ? "text-urgency"
+                : breakdown.status === "needs_data"
+                  ? "text-warning-ink"
+                  : "text-muted-foreground",
           )}
         >
           {dataQualityStatusLabel(breakdown.status)}
@@ -342,7 +410,44 @@ export function QualityCalculation({
           </span>
         ) : null}
       </div>
-      {counted > 0 || exempt > 0 ? (
+      {openDefects.length > 0 ? (
+        <div
+          data-quality-gate="defect"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-well border border-destructive/30 bg-destructive-surface px-3 py-2 text-xs text-destructive"
+        >
+          <span>
+            Defect gate: {openDefects.map((check) => check.label).join(", ")}
+          </span>
+          <span className="font-mono font-medium">Band → Defect</span>
+        </div>
+      ) : isHalved && counted > 0 ? (
+        <div
+          data-quality-gate="halved"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-well border border-urgency/30 bg-urgency-surface px-3 py-2 text-xs text-urgency"
+        >
+          <span>
+            Essential check open:{" "}
+            {essentialGaps.map((check) => check.label).join(", ")} — score
+            halved
+          </span>
+          {rawPct !== null && score !== null ? (
+            <span className="font-mono font-medium tabular-nums">
+              {rawPct} × ½ = {score}
+            </span>
+          ) : null}
+        </div>
+      ) : isCappedByWaiver ? (
+        <div
+          data-quality-gate="waiver-cap"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-well border border-border bg-well px-3 py-2 text-xs text-foreground"
+        >
+          <span>Capped at 99: {countLabel(exempt, "accepted exception")}</span>
+          <span className="font-mono font-medium text-muted-foreground">
+            Max 99
+          </span>
+        </div>
+      ) : null}
+      {counted > 0 || exempt > 0 || openDefects.length > 0 ? (
         <SegmentedScoreBar
           segments={segmentsFromBreakdown(breakdown)}
           label="Score by check"
@@ -363,46 +468,73 @@ export function QualityCalculation({
           </Button>
         ))}
       </fieldset>
-      {visible.length > 0 ? (
-        <ContributionLedger
-          label="Score contributions"
-          headings={LEDGER_HEADINGS}
-          className={FLUSH_LEDGER}
-        >
-          {visible.map(row)}
-        </ContributionLedger>
+      {tierGroups.length > 0 ? (
+        <div className="grid gap-2">
+          {tierGroups.map((group) => (
+            <ContributionLedger
+              key={group.key}
+              label={group.title}
+              headings={LEDGER_HEADINGS}
+              summary={
+                <>
+                  <span>{group.title}</span>
+                  <span className="font-mono tabular-nums">
+                    {
+                      group.items.filter((item) => item.state === "satisfied")
+                        .length
+                    }
+                    /{group.items.length}
+                  </span>
+                </>
+              }
+              className={FLUSH_LEDGER}
+            >
+              <li
+                aria-hidden
+                className="hidden items-center justify-between bg-well/40 px-3 py-1 text-2xs font-medium text-muted-foreground @xl/ledger:flex"
+              >
+                <span>{group.title}</span>
+                <span className="font-mono tabular-nums">
+                  {
+                    group.items.filter((item) => item.state === "satisfied")
+                      .length
+                  }
+                  /{group.items.length}
+                </span>
+              </li>
+              {group.items.map(row)}
+            </ContributionLedger>
+          ))}
+        </div>
       ) : (
         <p className="text-xs text-muted-foreground">No checks in this view.</p>
       )}
-      {counted > 0 && essentialGaps.length > 0 ? (
-        <p className="text-xs text-muted-foreground">
-          Score is halved while an essential check is open (
-          {essentialGaps.map((check) => check.label).join(", ")}).
-        </p>
-      ) : null}
       <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground tabular-nums">
         <span>
           {counted > 0
-            ? `${passed} of ${counted} passed · ${formatPoints(pointsPerCheck(counted))} pts each`
+            ? `${passed} of ${counted} passed · ${earnedWeight}/${totalWeight} weighted pts${isHalved ? " · ×½ essential gate" : ""}`
             : breakdown.summary}
-          {exempt > 0 ? ` · ${exempt} exempt, outside the count` : null}
+          {exempt > 0 ? ` · ${exempt} exempt` : null}
           {` · Rules v${revision}`}
         </span>
         <span>
           Values read <DateDisplay timestamp={evaluatedAt} />
         </span>
       </div>
-      {diagnostics.length > 0 ? (
+      {defects.length > 0 ? (
         <Disclosure
-          defaultOpen={diagnostics.some((check) => check.check === focusCheck)}
-          summary={`Outside score · ${countLabel(diagnostics.length, "diagnostic")}${openDiagnostics.length > 0 ? ` · ${openDiagnostics.length} open` : ""}`}
+          defaultOpen={
+            openDefects.length > 0 ||
+            defects.some((check) => check.check === focusCheck)
+          }
+          summary={`Defect gates · 0 pts · ${countLabel(defects.length, "gate")}${openDefects.length > 0 ? ` · ${openDefects.length} open` : " · all clean"}`}
         >
           <ContributionLedger
-            label="Diagnostic checks"
+            label="Defect gates"
             headings={LEDGER_HEADINGS}
             className={FLUSH_LEDGER}
           >
-            {diagnostics.map(row)}
+            {defects.map(row)}
           </ContributionLedger>
         </Disclosure>
       ) : null}

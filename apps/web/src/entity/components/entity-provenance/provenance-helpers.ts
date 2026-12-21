@@ -115,7 +115,7 @@ export function checksForFact(
 /** A fact's combined contribution: what its checks earn or hold back. */
 export function factContribution(
   checks: readonly ExplainedCheck[],
-  counts: { passed: number; missing: number },
+  counts: { passed: number; missing: number; expectedWeight?: number },
 ): { state: ContributionState; points: number } | null {
   const parts = checks.map((check) => contributionOf(check, counts));
   const counted = parts.filter((part) => part.state !== "diagnostic");
@@ -125,11 +125,13 @@ export function factContribution(
     (part) => part.state === "defect",
   )
     ? "defect"
-    : counted.some((part) => part.state === "gap")
-      ? "gap"
-      : counted.every((part) => part.state === "exempt")
-        ? "exempt"
-        : "pass";
+    : counted.some((part) => part.state === "essential_gap")
+      ? "essential_gap"
+      : counted.some((part) => part.state === "gap")
+        ? "gap"
+        : counted.every((part) => part.state === "exempt")
+          ? "exempt"
+          : "pass";
   return { state, points };
 }
 

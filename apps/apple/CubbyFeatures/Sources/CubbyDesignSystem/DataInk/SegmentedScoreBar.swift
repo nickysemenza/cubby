@@ -5,12 +5,13 @@ import SwiftUI
 /// A diagnostic never counted, so it is never a segment.
 package struct ScoreSegment: Identifiable, Hashable, Sendable {
     package enum State: Hashable, Sendable {
-        case pass, gap, defect, exempt
+        case pass, gap, essentialGap, defect, exempt
 
         package var label: String {
             switch self {
             case .pass: "Passed"
             case .gap: "Missing"
+            case .essentialGap: "Missing (essential)"
             case .defect: "Defect"
             case .exempt: "Exempt"
             }
@@ -38,6 +39,7 @@ package extension ScoreSegment.State {
         switch self {
         case .pass: CubbyTokens.positive
         case .gap: CubbyTokens.warning
+        case .essentialGap: CubbyTokens.urgency
         case .defect: CubbyTokens.destructive
         case .exempt: CubbyTokens.graphiteSecondary
         }
@@ -54,7 +56,7 @@ package extension ScoreSegment.State {
     var symbol: CubbyIcon {
         switch self {
         case .pass: .check
-        case .gap: .warning
+        case .gap, .essentialGap: .warning
         case .defect: .warning
         case .exempt: .excluded
         }
@@ -68,29 +70,47 @@ package enum ScorePoints {
         counted > 0 ? 100 / Double(counted) : 0
     }
 
+    package nonisolated static func share(weight: Double, totalWeight: Double) -> Double {
+        totalWeight > 0 && weight > 0 ? (100 * weight) / totalWeight : 0
+    }
+
     /// `25`, `14.3`, `8.3`: whole when it is whole, else one decimal.
     package nonisolated static func text(_ points: Double) -> String {
         ValueFormat.count(points, maxFractionDigits: 1)
     }
 
-    package nonisolated static func contribution(_ state: ScoreSegment.State?, counted: Int) -> String {
-        let points = text(each(counted: counted))
+    package nonisolated static func contribution(
+        _ state: ScoreSegment.State?, weight: Double, totalWeight: Double
+    ) -> String {
+        let points = text(share(weight: weight, totalWeight: totalWeight))
         switch state {
         case .pass: return "+\(points)"
-        case .gap, .defect: return "0/\(points)"
+        case .gap, .essentialGap: return "0/\(points)"
+        case .defect: return weight > 0 ? "0/\(points)" : "Defect"
         case .exempt: return "Exempt"
-        case nil: return "—"
+        case nil: return weight == 0 ? "Clean" : "—"
+        }
+    }
+
+    package nonisolated static func contribution(_ state: ScoreSegment.State?, counted: Int) -> String {
+        contribution(state, weight: 1, totalWeight: Double(counted))
+    }
+
+    package nonisolated static func spoken(
+        _ state: ScoreSegment.State?, weight: Double, totalWeight: Double
+    ) -> String {
+        let points = text(share(weight: weight, totalWeight: totalWeight))
+        switch state {
+        case .pass: return "earns \(points) points"
+        case .gap, .essentialGap: return "holds back \(points) points"
+        case .defect: return "forces defect band"
+        case .exempt: return "exempt from the score"
+        case nil: return "outside the score"
         }
     }
 
     package nonisolated static func spoken(_ state: ScoreSegment.State?, counted: Int) -> String {
-        let points = text(each(counted: counted))
-        switch state {
-        case .pass: return "earns \(points) points"
-        case .gap, .defect: return "holds back \(points) points"
-        case .exempt: return "exempt from the score"
-        case nil: return "outside the score"
-        }
+        spoken(state, weight: 1, totalWeight: Double(counted))
     }
 }
 
@@ -163,7 +183,7 @@ package struct SegmentedScoreBar: View {
     private func draw(_ state: ScoreSegment.State, in rect: CGRect, context: inout GraphicsContext) {
         let shape = Path(roundedRect: rect, cornerRadius: 1.5)
         switch state {
-        case .pass, .defect:
+        case .pass, .defect, .essentialGap:
             context.fill(shape, with: .color(state.fill))
         case .gap:
             // Hollow always means something is still owed (`ProgressMeter`).
@@ -188,7 +208,9 @@ package struct SegmentedScoreBar: View {
     /// Exceptions first: what is missing by name, then how much passed.
     private var summary: String {
         guard !segments.isEmpty else { return "No counted checks" }
-        let open = segments.filter { $0.state == .gap || $0.state == .defect }
+        let open = segments.filter {
+            $0.state == .gap || $0.state == .essentialGap || $0.state == .defect
+        }
         let rest: [ScoreSegment.State] = [.pass, .exempt]
         let counts = rest.compactMap { state -> String? in
             let count = segments.filter { $0.state == state }.reduce(0) { $0 + $1.weight }

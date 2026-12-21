@@ -1,7 +1,5 @@
 import {
-  completenessScore,
   dataCheck,
-  dataCheckEssential,
   dataExceptionReasonLabel,
   setDataExceptionInput,
 } from "@cubby/schemas/data-quality";
@@ -129,27 +127,20 @@ export function ExceptionControls({
         });
       }}
     >
-      {counts && check.weight > 0 && counts.missing > 0 && (
-        <p className="text-xs">
-          {counts.passed + counts.missing === 1
-            ? "All checks would be exempt. No score would be shown."
-            : `After exemption · ${completenessScore(
-                counts.passed,
-                counts.missing - 1,
-                counts.checks.some((item) => {
-                  if (
-                    item.check === check.check ||
-                    item.state !== "gap" ||
-                    item.weight <= 0
-                  )
-                    return false;
-                  const parsed = dataCheck.safeParse(item.check);
-                  return parsed.success && dataCheckEssential[parsed.data];
-                }),
-              )}/100 · ${counts.passed} of ${counts.passed + counts.missing - 1}`}{" "}
-          Applies only to this check on this record.
-        </p>
-      )}
+      {counts &&
+        (check.scoreAfterExemption !== undefined ||
+          (check.weight > 0 && counts.missing > 0)) && (
+          <p className="text-xs">
+            {check.scoreAfterExemption === null ||
+            (check.scoreAfterExemption === undefined &&
+              counts.passed + counts.missing === 1)
+              ? "All checks would be exempt. No score would be shown."
+              : check.scoreAfterExemption !== undefined
+                ? `After exemption · ${check.scoreAfterExemption}/100.`
+                : `After exemption · ${counts.passed} of ${counts.passed + counts.missing - 1}.`}{" "}
+            Applies only to this check on this record.
+          </p>
+        )}
       <div className="grid gap-1 text-xs">
         <label htmlFor={`${fieldId}-reason`}>Reason</label>
         <Picker

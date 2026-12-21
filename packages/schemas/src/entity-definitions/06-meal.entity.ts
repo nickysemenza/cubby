@@ -914,7 +914,7 @@ Rules:
             satisfiedLabel: "Manual foods include calories",
             placement: { section: "composition" },
             facet: "content",
-            scoring: "unscored",
+            tier: "polish",
             label: "Missing calories",
             message:
               "A manual food has nutrients but no calorie value. The daily total may be incomplete.",
@@ -936,6 +936,7 @@ Rules:
             satisfiedLabel: "Contents recorded",
             placement: { section: "composition" },
             facet: "content",
+            tier: "essential",
             label: "Contents",
             message:
               "No live recipes or food entries are recorded for this cooked meal.",

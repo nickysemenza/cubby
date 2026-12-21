@@ -1760,6 +1760,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Completion date recorded",
           placement: { field: "completedOn" },
           facet: "paperwork",
+          tier: "polish",
           label: "Completion date",
           message: "No completion date is recorded for a done task.",
         },

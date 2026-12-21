@@ -1418,6 +1418,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Capture date recorded",
             placement: { field: "capturedAt" },
             facet: "content",
+            tier: "polish",
             label: "Capture date",
             message: "No capture date is recorded for this image.",
           },
@@ -1426,6 +1427,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Dimensions recorded",
             placement: { field: "width" },
             facet: "integrity",
+            tier: "polish",
             label: "Dimensions",
             message: "Raster image width or height is missing or not positive.",
           },
@@ -1444,6 +1446,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Sightings recorded",
             placement: { field: "sightings" },
             facet: "provenance",
+            tier: "polish",
             label: "Sightings",
             message:
               "No live photo-library sighting is recorded for this own-sourced image.",

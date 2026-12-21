@@ -18,11 +18,7 @@ import { FailureIcon } from "~/ui/icons/failure.gen";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { VerifiedIcon } from "~/ui/icons/verified.gen";
-import {
-  formatPoints,
-  pointsPerCheck,
-  SegmentedScoreBar,
-} from "~/ui/machinery/score-contribution";
+import { SegmentedScoreBar } from "~/ui/machinery/score-contribution";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
@@ -85,21 +81,22 @@ export function DataQualityValue({
         : `${quality.score}/100 · ${quality.passed} of ${quality.passed + quality.missing}`;
     const description = [
       summary,
+      quality.halved && "halved by essential check",
       quality.exempt && `${quality.exempt} exempt`,
       label,
     ]
       .filter(Boolean)
       .join(" · ");
     const defect = quality.status === "defect";
+    const halved = quality.halved === true;
     const warning = quality.status === "needs_data";
-    const counted = quality.passed + quality.missing;
-    // Points the open checks hold back from 100.
-    const held =
-      quality.missing > 0 ? quality.missing * pointsPerCheck(counted) : 0;
+    const exemptCapped = quality.status === "complete_with_exceptions";
+    const complete = quality.status === "complete";
     const segments =
       quality.gaps && quality.exceptions
         ? segmentsFromQuality({
             passed: quality.passed,
+            earnedWeight: quality.earnedWeight,
             gaps: quality.gaps,
             exceptions: quality.exceptions,
           })
@@ -111,6 +108,17 @@ export function DataQualityValue({
         : quality.exempt
           ? VerifiedIcon
           : SuccessIcon;
+    const scoreTone = defect
+      ? "text-destructive"
+      : halved || (quality.score != null && quality.score < 60)
+        ? "text-urgency"
+        : warning
+          ? "text-warning-ink"
+          : exemptCapped
+            ? "text-muted-foreground"
+            : complete
+              ? "text-positive"
+              : "text-foreground";
     return (
       <QualityTip enabled={tooltip} content={description}>
         <span
@@ -119,23 +127,28 @@ export function DataQualityValue({
             "inline-flex min-w-0 items-center gap-1.5 text-xs tabular-nums",
             defect
               ? "text-destructive"
-              : warning
-                ? "text-warning-ink"
-                : "text-muted-foreground",
+              : halved
+                ? "text-urgency"
+                : warning
+                  ? "text-warning-ink"
+                  : "text-muted-foreground",
           )}
         >
-          {defect || !segments ? (
+          {!segments ? (
             <Icon aria-hidden className="size-3.5 shrink-0" />
           ) : null}
           <span
             aria-hidden
             data-quality-score-cell
-            className="font-mono text-foreground"
+            className={cn(
+              "min-w-6 text-right font-mono font-medium",
+              scoreTone,
+            )}
           >
             {quality.score != null ? quality.score : "—"}
           </span>
           {segments ? (
-            <span aria-hidden className="inline-flex w-12 shrink-0">
+            <span aria-hidden className="inline-flex w-14 shrink-0">
               <SegmentedScoreBar
                 variant="mini"
                 segments={segments}
@@ -143,9 +156,26 @@ export function DataQualityValue({
               />
             </span>
           ) : null}
-          {!dense && held > 0 ? (
-            <span aria-hidden className="font-mono">
-              −{formatPoints(held)}
+          {defect ? (
+            <span
+              aria-hidden
+              className="rounded-chip bg-destructive-surface px-1 py-0.5 text-2xs leading-none font-medium text-destructive"
+            >
+              Defect
+            </span>
+          ) : halved ? (
+            <span
+              aria-hidden
+              className="rounded-chip bg-urgency-surface px-1 py-0.5 font-mono text-2xs leading-none font-medium text-urgency"
+            >
+              ×½
+            </span>
+          ) : exemptCapped ? (
+            <span
+              aria-hidden
+              className="rounded-chip bg-well px-1 py-0.5 text-2xs leading-none font-medium text-muted-foreground"
+            >
+              exc
             </span>
           ) : !dense && !segments ? (
             <span aria-hidden>{summary}</span>

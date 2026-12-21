@@ -47,10 +47,5 @@ export const shopOrderChecks = defineStoredEntityChecks({
       (row: Order) => fullOrder(row) || row.vendorId !== null,
       observed((row) => row.activeVendor),
     ),
-    shoporder_display_image: qualityCheck.when(
-      (row: Order) =>
-        fullOrder(row) || row.purchaseId !== null || row.vendorId !== null,
-      qualityCheck.hasImage,
-    ),
   },
 });

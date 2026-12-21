@@ -19,18 +19,24 @@ import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { compactFieldText } from "~/entity/fields/field-text";
 import { peekEntityMetadata } from "~/entity/metadata";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
-import {
-  formatPoints,
-  pointsPerCheck,
-  SegmentedScoreBar,
-} from "~/ui/machinery/score-contribution";
+import { SegmentedScoreBar } from "~/ui/machinery/score-contribution";
 
 import { CheckOutcome } from "./check-outcome";
 import { segmentsFromQuality } from "./quality-segments";
 
 export type GlanceQuality = Pick<DataQuality, "status" | "missing"> &
   Partial<
-    Pick<DataQuality, "score" | "passed" | "exempt" | "gaps" | "exceptions">
+    Pick<
+      DataQuality,
+      | "score"
+      | "passed"
+      | "exempt"
+      | "earnedWeight"
+      | "totalWeight"
+      | "halved"
+      | "gaps"
+      | "exceptions"
+    >
   >;
 
 const MAX_ROWS = 8;
@@ -78,18 +84,23 @@ export function QualityGlance({
     passed = 0,
     missing,
     exempt = 0,
+    earnedWeight,
+    totalWeight,
+    halved,
     gaps = [],
     exceptions = [],
   } = quality;
   const counted = passed + missing;
-  const scoreHalved = gaps.some((gap) => {
-    const parsed = dataCheck.safeParse(gap.check);
-    return (
-      parsed.success &&
-      dataCheckAssessed[parsed.data] &&
-      dataCheckEssential[parsed.data]
-    );
-  });
+  const scoreHalved =
+    halved === true ||
+    gaps.some((gap) => {
+      const parsed = dataCheck.safeParse(gap.check);
+      return (
+        parsed.success &&
+        dataCheckAssessed[parsed.data] &&
+        dataCheckEssential[parsed.data]
+      );
+    });
   const flagged = new Map<
     DataCheck,
     { label: string; state: "Missing" | "Defect" | "Exempt" }
@@ -155,14 +166,21 @@ export function QualityGlance({
         </span>
         {counted > 0 ? (
           <span className="text-muted-foreground">
-            {passed} of {counted} passed ·{" "}
-            {formatPoints(pointsPerCheck(counted))} pts each
+            {passed} of {counted} passed
+            {totalWeight != null && earnedWeight != null
+              ? ` · ${earnedWeight}/${totalWeight} wt`
+              : null}
             {scoreHalved ? " · halved while essential check is open" : null}
           </span>
         ) : null}
       </div>
       <SegmentedScoreBar
-        segments={segmentsFromQuality({ passed, gaps, exceptions })}
+        segments={segmentsFromQuality({
+          passed,
+          earnedWeight,
+          gaps,
+          exceptions,
+        })}
         label="Score by check"
       />
       {shown.length > 0 ? (

@@ -2,9 +2,9 @@ import {
   dataCheck,
   qualityCheckStateLabel,
   dataCheckPresentation,
-  dataCheckAssessed,
   dataCheckKind,
   dataCheckLabel,
+  dataCheckWeight,
   type DataQuality,
   scoredEntities,
   type ScoredEntity,
@@ -70,7 +70,9 @@ export function QualityResult({
       ? "text-muted-foreground"
       : check.kind === "defect"
         ? "text-destructive"
-        : "text-warning-ink";
+        : check.weight >= 3
+          ? "text-urgency"
+          : "text-warning-ink";
   const state =
     check.state === "excepted" || check.state === "gap"
       ? check.stateLabel
@@ -266,7 +268,7 @@ function AssessedRecordQuality({
         check,
         kind,
         label: dataCheckLabel[check],
-        weight: dataCheckAssessed[check] ? 1 : 0,
+        weight: dataCheckWeight[check],
         state: gap ? "gap" : "excepted",
         stateLabel: qualityCheckStateLabel(
           check,

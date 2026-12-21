@@ -1,3 +1,4 @@
+import { dataQualityTierWeight } from "@cubby/schemas/data-quality-facets";
 import { tsModule, tsReference } from "../../artifacts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 
@@ -48,7 +49,11 @@ export const renderDataQualityArtifacts = (
           {
             from: "../data-quality-facets",
             typeOnly: true,
-            names: ["DataQualityCheckKind", "DataQualityFacetName"],
+            names: [
+              "DataQualityCheckKind",
+              "DataQualityCheckTier",
+              "DataQualityFacetName",
+            ],
           },
           {
             from: "../data-quality-helpers",
@@ -101,13 +106,39 @@ export const renderDataQualityArtifacts = (
             satisfies: "Record<DataCheck, DataQualityCheckKind>",
           },
           {
+            name: "dataCheckWeight",
+            value: byCheck((check) =>
+              check.kind === "defect" || check.scoring === "unscored"
+                ? 0
+                : dataQualityTierWeight[check.tier],
+            ),
+            satisfies: "Record<DataCheck, 0 | 1 | 2 | 3>",
+          },
+          {
+            name: "dataCheckTier",
+            value: byCheck((check) =>
+              check.kind === "defect" || check.scoring === "unscored"
+                ? null
+                : check.tier,
+            ),
+            satisfies: "Record<DataCheck, DataQualityCheckTier | null>",
+          },
+          {
             name: "dataCheckAssessed",
-            value: byCheck((check) => check.scoring !== "unscored"),
+            value: byCheck(
+              (check) =>
+                check.kind !== "defect" && check.scoring !== "unscored",
+            ),
             satisfies: "Record<DataCheck, boolean>",
           },
           {
             name: "dataCheckEssential",
-            value: byCheck((check) => check.essential),
+            value: byCheck(
+              (check) =>
+                check.kind !== "defect" &&
+                check.scoring !== "unscored" &&
+                check.tier === "essential",
+            ),
             satisfies: "Record<DataCheck, boolean>",
           },
           {

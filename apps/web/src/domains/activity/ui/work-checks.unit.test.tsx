@@ -90,7 +90,7 @@ it.each([
           },
           { check: "purchase_date", state: "passed" },
           { check: "purchase_itemization", state: "not_applicable" },
-          { check: "purchase_display_image", state: "unknown" },
+          { check: "stated_total", state: "unknown" },
         ],
         amount: null,
         date: null,

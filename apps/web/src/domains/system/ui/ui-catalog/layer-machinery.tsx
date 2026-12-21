@@ -116,18 +116,20 @@ function SourceStackSpecimen() {
 }
 
 const SCORE_SEGMENTS = [
-  { key: "name", state: "pass", label: "Product name" },
-  { key: "price", state: "gap", label: "Unit price" },
-  { key: "receipt", state: "defect", label: "Receipt match" },
-  { key: "shelf", state: "exempt", label: "Shelf location" },
+  { key: "category", state: "essential_gap", label: "Category", weight: 3 },
+  { key: "price", state: "pass", label: "Unit price", weight: 2 },
+  { key: "barcode", state: "gap", label: "Barcode", weight: 1 },
+  { key: "receipt", state: "defect", label: "Receipt match", weight: 2 },
+  { key: "shelf", state: "exempt", label: "Shelf location", weight: 1 },
 ] as const satisfies readonly ScoreSegment[];
 
 function ScoreContributionSpecimen() {
   const f = useFixture();
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const values = {
-    name: f.productName,
-    price: "Missing",
+    category: "Missing (essential)",
+    price: f.productName,
+    barcode: "Missing",
     receipt: "Amount differs",
     shelf: "Optional",
   };
@@ -143,21 +145,24 @@ function ScoreContributionSpecimen() {
         onSegmentClick={toggle}
       />
       <ContributionLedger label="Product score checks">
-        {SCORE_SEGMENTS.map(({ key, label, state }) => (
+        {SCORE_SEGMENTS.map(({ key, label, state, weight }) => (
           <ContributionRow
             key={key}
             rowKey={key}
             label={label}
             value={values[key]}
             chain={
-              key === "name" ? (
+              key === "price" ? (
                 <>
                   <LayerTag layer="member" full />
                   <LayerTag layer="evidence" peeled />
                 </>
               ) : undefined
             }
-            contribution={{ state, points: 100 / 3 }}
+            contribution={{
+              state,
+              points: state === "defect" ? 0 : (100 * weight) / 6,
+            }}
             highlighted={activeKey === key}
             expanded={activeKey === key}
             onToggle={() => toggle(key)}

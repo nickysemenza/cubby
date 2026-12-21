@@ -1,4 +1,3 @@
-import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { sql } from "drizzle-orm";
 
@@ -35,11 +34,6 @@ export const imageJobChecks = defineStoredEntityChecks({
   rulesVersion: IMAGE_JOB_QUALITY_RULES_VERSION,
   load: loadImageJobQualityRecords,
   checks: {
-    imagejob_display_image: qualityCheck.when(
-      (record: ImageJobQualityRecord) =>
-        record.imageContentType !== PDF_CONTENT_TYPE,
-      qualityCheck.hasImage,
-    ),
     // Waiting or leased work is operational state, not a quality gap.
     image_job_failed: qualityCheck.observed<ImageJobQualityRecord>(
       (record) =>

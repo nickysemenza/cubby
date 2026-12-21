@@ -30,7 +30,6 @@ export const vendorAccountChecks = defineStoredEntityChecks({
   rulesVersion: VENDOR_ACCOUNT_QUALITY_RULES_VERSION,
   load,
   checks: {
-    vendoraccount_display_image: qualityCheck.hasImage,
     vendor_account_vendor: observed((row) => row.activeVendor),
     vendor_account_member: observed((row) => row.member),
   },

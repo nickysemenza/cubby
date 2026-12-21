@@ -14,6 +14,7 @@ import { PRECEDENCE_LAYERS, type PrecedenceLayer } from "./precedence-layers";
 export type ContributionState =
   | "pass"
   | "gap"
+  | "essential_gap"
   | "defect"
   | "exempt"
   | "diagnostic";
@@ -22,13 +23,14 @@ export type ScoreSegment = {
   key: string;
   state: Exclude<ContributionState, "diagnostic"> | "unassessed";
   label: string;
-  /** Relative width; every counted check weighs the same by default. */
+  /** Relative width; reflects check tier weight (3/2/1). */
   weight?: number;
 };
 
 const SEGMENT_FILL: Record<ScoreSegment["state"], string> = {
   pass: "bg-positive",
   gap: "bg-warning",
+  essential_gap: "bg-urgency",
   defect: "bg-destructive",
   exempt: "bg-muted",
   unassessed: "bg-muted",
@@ -37,6 +39,7 @@ const SEGMENT_FILL: Record<ScoreSegment["state"], string> = {
 const SEGMENT_STATE_LABEL: Record<ScoreSegment["state"], string> = {
   pass: "Passed",
   gap: "Missing",
+  essential_gap: "Missing (essential)",
   defect: "Defect",
   exempt: "Exempt",
   unassessed: "Unassessed",
@@ -51,6 +54,10 @@ const HATCH: CSSProperties = {
 /** Each counted check is worth an equal share of 100. */
 export const pointsPerCheck = (counted: number): number =>
   counted > 0 ? 100 / counted : 0;
+
+/** A check's weighted share of 100 against the record's total denominator weight. */
+export const pointsForWeight = (weight: number, totalWeight: number): number =>
+  totalWeight > 0 && weight > 0 ? (100 * weight) / totalWeight : 0;
 
 export const formatPoints = (points: number): string =>
   points >= 10 || Number.isInteger(points)
@@ -164,19 +171,25 @@ export function ContributionPoints({
   const text =
     state === "pass"
       ? `+${formatPoints(points)}`
-      : state === "gap" || state === "defect"
+      : state === "gap" || state === "essential_gap"
         ? `0/${formatPoints(points)}`
-        : state === "exempt"
-          ? "exempt"
-          : "—";
+        : state === "defect"
+          ? points > 0
+            ? `0/${formatPoints(points)}`
+            : "defect"
+          : state === "exempt"
+            ? "exempt"
+            : "clean";
   const spoken =
     state === "pass"
       ? `earns ${formatPoints(points)} points`
-      : state === "gap" || state === "defect"
+      : state === "gap" || state === "essential_gap"
         ? `holds back ${formatPoints(points)} points`
-        : state === "exempt"
-          ? "exempt from the score"
-          : "outside the score";
+        : state === "defect"
+          ? "forces defect band"
+          : state === "exempt"
+            ? "exempt from the score"
+            : "outside the score";
   return (
     <span
       data-contribution={state}
@@ -184,11 +197,13 @@ export function ContributionPoints({
         "font-mono text-xs font-semibold whitespace-nowrap tabular-nums",
         state === "pass"
           ? "text-positive"
-          : state === "gap"
-            ? "text-warning-ink"
-            : state === "defect"
-              ? "text-destructive"
-              : "text-muted-foreground",
+          : state === "essential_gap"
+            ? "text-urgency"
+            : state === "gap"
+              ? "text-warning-ink"
+              : state === "defect"
+                ? "text-destructive"
+                : "text-muted-foreground",
         className,
       )}
     >

@@ -401,31 +401,31 @@ describe("detail-read query deduplication and data-quality parity", () => {
     // Drain everything so all snapshots are clean.
     await drainStoredDerived(db);
 
-    // Confirm clean baseline has purchase_display_image passing (not in gaps).
-    const beforePurchase = (
-      await loadDataQualities(db, "purchase", [purchase.id], "live")
-    ).get(purchase.id);
-    expect(beforePurchase).toBeDefined();
-    expect(
-      beforePurchase!.gaps.some((g) => g.check === "purchase_display_image"),
-    ).toBe(false);
+    // Confirm clean baseline has meal_display_image passing (not in gaps).
+    const beforeMeal = (
+      await loadDataQualities(db, "meal", [meal.id], "live")
+    ).get(meal.id);
+    expect(beforeMeal).toBeDefined();
+    expect(beforeMeal!.gaps.some((g) => g.check === "meal_display_image")).toBe(
+      false,
+    );
 
     // 1. Media override (EntityImagePreference coverMode = 'none') is NOT in
-    // DerivedDirtyTarget, yet must flip purchase_display_image immediately!
+    // DerivedDirtyTarget, yet must flip meal_display_image immediately!
     await q.insert(entityImagePreference).values({
-      entityKind: "purchase",
-      entityId: purchase.id,
+      entityKind: "meal",
+      entityId: meal.id,
       coverMode: "none",
     });
     const afterCoverNone = (
-      await loadDataQualities(db, "purchase", [purchase.id], "live")
-    ).get(purchase.id);
+      await loadDataQualities(db, "meal", [meal.id], "live")
+    ).get(meal.id);
     expect(
-      afterCoverNone!.gaps.some((g) => g.check === "purchase_display_image"),
+      afterCoverNone!.gaps.some((g) => g.check === "meal_display_image"),
     ).toBe(true);
     await q
       .delete(entityImagePreference)
-      .where(eq(entityImagePreference.entityId, purchase.id));
+      .where(eq(entityImagePreference.entityId, meal.id));
 
     // 2. Hiding the only image via EntityHiddenImage on clean Meal must flip
     // meal_display_image immediately!

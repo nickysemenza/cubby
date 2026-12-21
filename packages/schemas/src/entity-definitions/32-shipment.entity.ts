@@ -1123,7 +1123,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "shipment_purpose",
           facet: "identity",
-          scoring: "unscored",
+          tier: "polish",
           exceptions: "forbidden",
           label: "Unknown shipment purpose",
           satisfiedLabel: "Shipment purpose known",
@@ -1133,7 +1133,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "shipment_purchase_association",
           facet: "provenance",
-          scoring: "unscored",
+          tier: "polish",
           exceptions: "forbidden",
           label: "Unresolved purchase association",
           satisfiedLabel: "Purchase association resolved",
@@ -1153,6 +1153,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "shipment_shipped",
           facet: "provenance",
+          tier: "polish",
           label: "Shipment not evidenced",
           satisfiedLabel: "Shipment evidenced",
           message:
@@ -1162,6 +1163,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "shipment_delivered",
           facet: "provenance",
+          tier: "polish",
           label: "Delivery not yet evidenced",
           satisfiedLabel: "Delivery evidenced",
           message: "No explicit delivered event is retained.",
@@ -1170,6 +1172,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "shipment_span",
           facet: "provenance",
+          tier: "polish",
           label: "Limited event span",
           satisfiedLabel: "Event span exceeds one day",
           message:

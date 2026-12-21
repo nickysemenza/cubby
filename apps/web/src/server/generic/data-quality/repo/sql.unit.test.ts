@@ -163,43 +163,53 @@ describe("gaps and status use published quality and waiver reasons", () => {
     expect(resolve({ orderBy: "name", direction: "asc" })).toBeNull();
   });
 
-  it("spells completenessScore: null denominator, 100 only when closed, capped at 99", () => {
+  it("spells tiered completenessScore: null denominator, essential halving, 99 waiver/defect cap, 100 only when clean", () => {
     const rendered = render(scoreSql("product", product));
-    expect(rendered).toMatch(/WHEN s\.passed \+ s\.missing = 0 THEN NULL/);
-    expect(rendered).toMatch(/WHEN s\.missing = 0 THEN 100/);
+    expect(rendered).toContain('WHEN s."totalWeight" = 0 THEN NULL');
     expect(rendered).toContain(
-      "least(99, round(100.0 * s.passed / (s.passed + s.missing)))::int",
+      'WHEN s."essentialMissing" > 0 THEN least(99, round(50.0 * s."earnedWeight" / s."totalWeight"))::int',
     );
-    // Diagnostics never count toward the score's denominator, but an open
-    // diagnostic defect still ranks the record as a defect.
-    const arrays = dialect
+    expect(rendered).toContain(
+      'WHEN s."earnedWeight" < s."totalWeight" THEN least(99, round(100.0 * s."earnedWeight" / s."totalWeight"))::int',
+    );
+    expect(rendered).toContain(
+      'WHEN s."activeWaivers" > 0 OR s.defects > 0 THEN 99',
+    );
+    expect(rendered).toContain("ELSE 100 END");
+    // Weights JSON map carries assessed tiers (3/2/1) and excludes defects (weight 0).
+    const weightsJson = dialect
       .sqlToQuery(scoreSql("product", product))
-      .params.filter(
+      .params.find(
         (param): param is string =>
-          typeof param === "string" && param.startsWith("{"),
+          typeof param === "string" && param.startsWith('{"'),
       );
-    const [assessed, , defects] = arrays;
-    expect(assessed).toContain("product_name");
-    expect(assessed).not.toContain("product_orphaned");
-    expect(defects).toContain("product_orphaned");
-    expect(rendered).not.toContain("essentialMissing");
+    const weights = JSON.parse(weightsJson!) as Record<string, number>;
+    expect(weights.product_category).toBe(3);
+    expect(weights.product_brand).toBe(2);
+    expect(weights.product_external_id).toBe(1);
+    expect(weights.product_orphaned).toBeUndefined();
+    expect(weights.product_name).toBeUndefined();
 
-    // Entities with essential checks halve the score from raw counts in SQL.
+    // Entities with essential checks emit the essentialMissing halving branch.
     for (const [kind, table, essentialCheck] of [
       ["purchase", purchase, "purchase_itemization"],
       ["expense", expense, "expense_itemization"],
     ] as const) {
       const entitySql = render(scoreSql(kind, table));
       expect(entitySql).toContain(
-        'WHEN s."essentialMissing" > 0 THEN least(99, round(50.0 * s.passed / (s.passed + s.missing)))::int',
+        'WHEN s."essentialMissing" > 0 THEN least(99, round(50.0 * s."earnedWeight" / s."totalWeight"))::int',
       );
-      const entityArrays = dialect
+      const entityWeightsJson = dialect
         .sqlToQuery(scoreSql(kind, table))
-        .params.filter(
+        .params.find(
           (param): param is string =>
-            typeof param === "string" && param.startsWith("{"),
+            typeof param === "string" && param.startsWith('{"'),
         );
-      expect(entityArrays[3]).toBe(`{"${essentialCheck}"}`);
+      const entityWeights = JSON.parse(entityWeightsJson!) as Record<
+        string,
+        number
+      >;
+      expect(entityWeights[essentialCheck]).toBe(3);
     }
   });
 

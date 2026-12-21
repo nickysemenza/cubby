@@ -98,6 +98,10 @@ struct ScoreWordingTests {
         #expect(ScorePoints.contribution(.gap, counted: 4) == "0/25")
         #expect(ScorePoints.contribution(.exempt, counted: 4) == "Exempt")
         #expect(ScorePoints.contribution(nil, counted: 4) == "—")
+        #expect(ScorePoints.contribution(nil, weight: 0, totalWeight: 10) == "Clean")
+        #expect(ScorePoints.contribution(.defect, weight: 0, totalWeight: 10) == "Defect")
+        #expect(ScorePoints.contribution(.essentialGap, weight: 3, totalWeight: 10) == "0/30")
+        #expect(ScorePoints.contribution(.pass, weight: 2, totalWeight: 10) == "+20")
         #expect(ScorePoints.each(counted: 0) == 0)
     }
 

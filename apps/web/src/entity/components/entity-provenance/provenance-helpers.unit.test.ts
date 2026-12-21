@@ -230,11 +230,11 @@ describe("score contribution grammar", () => {
         ],
       }).map((segment) => [segment.key, segment.state, segment.weight]),
     ).toEqual([
+      ["product_orphaned", "defect", 2],
+      ["product_display_image", "gap", 1],
+      ["product_brand", "gap", 2],
       [PASSED_SEGMENT, "pass", 3],
-      // A diagnostic defect shows; a diagnostic missing gap stays out.
-      ["product_orphaned", "defect", undefined],
-      ["product_brand", "gap", undefined],
-      ["product_external_id", "exempt", undefined],
+      ["product_external_id", "exempt", 1],
     ]);
     expect(
       segmentsFromBreakdown({

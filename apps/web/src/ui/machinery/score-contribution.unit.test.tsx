@@ -72,9 +72,10 @@ describe("ContributionPoints", () => {
   it.each([
     ["pass", "+25", "earns 25 points"],
     ["gap", "0/25", "holds back 25 points"],
-    ["defect", "0/25", "holds back 25 points"],
+    ["essential_gap", "0/25", "holds back 25 points"],
+    ["defect", "0/25", "forces defect band"],
     ["exempt", "exempt", "exempt from the score"],
-    ["diagnostic", "—", "outside the score"],
+    ["diagnostic", "clean", "outside the score"],
   ] as const)("%s reads %s", (state, text, spoken) => {
     render(<ContributionPoints state={state} points={25} />);
     const node = document.querySelector(`[data-contribution="${state}"]`);

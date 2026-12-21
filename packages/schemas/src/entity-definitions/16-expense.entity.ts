@@ -1563,6 +1563,7 @@ Rules:
       },
     ],
     dataQuality: {
+      displayImage: false,
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
         {
@@ -1879,6 +1880,7 @@ Rules:
           satisfiedLabel: "Label recorded",
           placement: { field: "name" },
           facet: "identity",
+          kind: "defect",
           exceptions: "forbidden",
           label: "Blank label",
           message: "Expense name is empty or whitespace-only.",
@@ -1888,6 +1890,7 @@ Rules:
           satisfiedLabel: "Receipt role classified",
           placement: { field: "lineKind" },
           facet: "identity",
+          kind: "defect",
           exceptions: "forbidden",
           label: "Receipt role",
           message:
@@ -1898,6 +1901,7 @@ Rules:
           satisfiedLabel: "Cost recorded",
           placement: { field: "cost" },
           facet: "ledger",
+          tier: "essential",
           label: "Cost",
           message: "No cost is recorded for this expense.",
         },
@@ -1906,6 +1910,7 @@ Rules:
           satisfiedLabel: "Category recorded",
           placement: { field: "spendingCategoryId" },
           facet: "identity",
+          tier: "essential",
           exceptions: "forbidden",
           label: "Spending category",
           message:
@@ -1913,7 +1918,7 @@ Rules:
         },
         {
           id: "expense_itemization",
-          essential: true,
+          tier: "essential",
           satisfiedLabel: "Order itemized",
           placement: { field: "purchaseId" },
           facet: "ledger",
@@ -1934,6 +1939,7 @@ Rules:
           satisfiedLabel: "Quantity recorded",
           placement: { field: "productQuantity" },
           facet: "ledger",
+          tier: "polish",
           label: "Quantity",
           message: "This merchandise line has no unit quantity.",
         },

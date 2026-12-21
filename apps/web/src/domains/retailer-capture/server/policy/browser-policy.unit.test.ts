@@ -375,7 +375,8 @@ describe("purchase stage", () => {
       }),
     ).toMatchObject({
       stage: "itemized",
-      completenessScore: 0.5,
+      // purchase_itemization (3) / (3 + 2) = 60%
+      completenessScore: 0.6,
       openGapCount: 1,
       openGaps: ["settlement_reference"],
     });
@@ -386,12 +387,17 @@ describe("purchase stage", () => {
         checks: {
           purchase_itemization: "pass",
           settlement_reference: "pass",
-          purchase_project: "not_applicable",
-          purchase_category: "gap",
+          order_id: "gap",
+          // Removed / unknown keys are ignored instead of padding or dragging down the score.
+          removed_legacy_check: "gap",
         },
         postedMatch: true,
       }),
-    ).toMatchObject({ stage: "settled", completenessScore: 0.67 });
+    ).toMatchObject({
+      stage: "settled",
+      // (3 + 2) / (3 + 2 + 1) = 83%
+      completenessScore: 0.83,
+    });
     expect(
       purchaseStateOf({
         itemized: true,
@@ -399,7 +405,7 @@ describe("purchase stage", () => {
         checks: {},
       }).stage,
     ).toBe("needs_review");
-    // Open purchase_itemization halves completenessScore; satisfied/waived/not_applicable do not.
+    // Open purchase_itemization halves weighted completenessScore; terminal waiver caps at 0.99.
     expect(
       purchaseStateOf({
         itemized: false,
@@ -412,7 +418,7 @@ describe("purchase stage", () => {
           purchase_itemization: "gap",
         },
       }).completenessScore,
-    ).toBe(0.4);
+    ).toBe(0.31);
     expect(
       purchaseStateOf({
         itemized: false,
@@ -425,7 +431,25 @@ describe("purchase stage", () => {
           purchase_itemization: "waived",
         },
       }).completenessScore,
-    ).toBe(1);
+    ).toBe(0.99);
+    // A waiting waiver (e.g. history_expired) flips back to an open gap and halves the score.
+    expect(
+      purchaseStateOf({
+        itemized: false,
+        latestExtraction: "ok",
+        checks: {
+          purchase_vendor_account: "pass",
+          purchase_date: "pass",
+          order_id: "pass",
+          stated_total: "pass",
+          purchase_itemization: "waived",
+        },
+        waitingChecks: new Set(["purchase_itemization"]),
+      }),
+    ).toMatchObject({
+      completenessScore: 0.31,
+      openGaps: ["purchase_itemization"],
+    });
     expect(
       purchaseStateOf({
         itemized: false,
@@ -438,7 +462,7 @@ describe("purchase stage", () => {
           purchase_itemization: "not_applicable",
         },
       }).completenessScore,
-    ).toBe(0.75);
+    ).toBe(0.8);
   });
 });
 
