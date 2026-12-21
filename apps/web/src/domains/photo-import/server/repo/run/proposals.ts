@@ -119,6 +119,7 @@ import {
   entityExternalId,
 } from "~/server/db/schema";
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   resolveLiveShortcode,
@@ -641,7 +642,7 @@ export async function listPhotoGroupProposals(
   db: Database,
   runShortcode: string,
 ): Promise<PhotoGroupProposalList> {
-  return buildList(db, await loadRun(db, runShortcode));
+  return buildList(db, await loadRun(db, runShortcode, "proposals"));
 }
 
 export type PhotoRunContextImageRow = Pick<
@@ -703,12 +704,11 @@ async function loadPhotoRunContextImages(
 }
 
 function assertPhotoContextRun(run: LoadedRun) {
-  if (
-    run.deletedAt !== null ||
-    run.purpose !== "photo_inventory" ||
-    !run.ledgerPartyId
-  )
-    throw new Error("Photo-inventory run and owner were not found");
+  if (!run.ledgerPartyId)
+    throw createAppError(
+      "RUN_CONTROL_UNSUPPORTED",
+      "Photo-inventory run owner is unavailable",
+    );
   return { ledgerPartyId: run.ledgerPartyId, notes: run.notes };
 }
 
@@ -718,11 +718,7 @@ export async function listPhotoRunContextPage(
   publicId: string,
   options: { cursor: number; limit: number; withImageUrls: boolean },
 ) {
-  const run = await loadRun(db, publicId).catch((error) => {
-    if (error instanceof PhotoRunNotFoundError)
-      throw new Error("Photo-inventory run and owner were not found");
-    throw error;
-  });
+  const run = await loadRun(db, publicId, "run_context");
   const owner = assertPhotoContextRun(run);
   const roster = await loadRunImages(db, run.id);
   const live = roster.ordered.filter((row) => row.imageDeletedAt === null);
@@ -762,11 +758,7 @@ export async function readRemainingPhotoRunContextPage(
   boundaryGroup: PhotoGroupProposal | null;
 }> {
   return withTransactionDatabase(db, async (txDb) => {
-    const run = await loadRun(txDb, publicId).catch((error) => {
-      if (error instanceof PhotoRunNotFoundError)
-        throw new Error("Photo-inventory run and owner were not found");
-      throw error;
-    });
+    const run = await loadRun(txDb, publicId, "run_context");
     const owner = assertPhotoContextRun(run);
     const [locked] = await getDb(txDb)
       .select({ input: runTable.input })

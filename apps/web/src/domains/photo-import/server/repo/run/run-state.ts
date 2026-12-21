@@ -31,6 +31,7 @@ import {
   run as runTable,
   runOperation,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 
 /** A run that does not exist, or that this actor may not review; routes map it to 404. */
 export class PhotoRunNotFoundError extends Error {
@@ -57,15 +58,33 @@ const runSelection = {
   retiredAt: runTable.retiredAt,
 };
 
-export async function loadPhotoRun(db: Database, publicId: string) {
+export async function loadPhotoRun(
+  db: Database,
+  publicId: string,
+  readAction?: "run_context" | "proposals",
+) {
   const [row] = await getDb(db)
     .select(runSelection)
     .from(runTable)
     .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
     .where(eq(runTable.shortcode, runShortcode.parse(publicId)))
     .limit(1);
+  if (readAction && (!row || row.deletedAt !== null))
+    throw createAppError(
+      "RUN_NOT_FOUND",
+      `Photo-inventory run ${publicId} was not found`,
+    );
   if (!row) throw new PhotoRunNotFoundError(publicId);
-  assertRunCapability(runPurpose.parse(row.purpose), "photo_commit");
+  const purpose = runPurpose.parse(row.purpose);
+  if (readAction && purpose !== "photo_inventory") {
+    const context =
+      purpose === "purchase_repair" ? "run_read.repair_context or " : "";
+    throw createAppError(
+      "RUN_CONTROL_UNSUPPORTED",
+      `run_read.${readAction} only supports photo_inventory Runs (got ${purpose}). Use ${context}run_read.work_snapshot instead.`,
+    );
+  }
+  assertRunCapability(purpose, "photo_commit");
   return {
     ...row,
     shortcode: runShortcode.parse(row.shortcode),
