@@ -169,6 +169,7 @@ describe("field-origin provenance and guess isolation", () => {
       stored,
     );
     return {
+      input,
       predictionHash: await fieldPredictionHash(ctx.db, input),
       researchHash: await fieldResearchHash(input),
     };
@@ -672,6 +673,32 @@ describe("field-origin provenance and guess isolation", () => {
     expect(await target.guess()).toBeNull();
   });
 
+  it("reuses an exact pre-refresh expense answer without exposing it after input drift", async () => {
+    const cat = await seedSpendingCategory("Synthetic dining");
+    const { line } = await seedExpenseFixture(
+      "Synthetic cafe",
+      "Synthetic tea",
+      "2026-09-02",
+    );
+    const target = fieldTarget("expense", line.id, "spendingCategoryId");
+    const { input, predictionHash } = await currentHashes(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+    );
+    const inputHash = await fieldPredictionHash(ctx.db, input, "withIcons");
+    expect(inputHash).not.toBe(predictionHash);
+    await target.answer({ ...pick(cat), inputHash });
+    expect(await target.guess()).toMatchObject({
+      value: cat.shortcode,
+      suggestionId: inputHash,
+    });
+    await setFieldsFixture(ctx.db, "expense", line.id, {
+      name: "Different product",
+    });
+    expect(await target.guess()).toBeNull();
+  });
+
   it("preserves finance category predictions across overrides, veto release, explain, and invalidates on rename", async () => {
     const cat = await seedSpendingCategory("Synthetic dining");
     const overrideCat = await seedSpendingCategory("Synthetic snacks");
@@ -737,22 +764,26 @@ describe("field-origin provenance and guess isolation", () => {
       },
     });
 
-    // Renaming a spending category invalidates the prediction.
     const queue = captureBackgroundQueue();
     try {
-      await executeEntity(
-        entityKernelContextSchema.parse(
-          createTestRequestContext(ctx.db, {
-            auth: { userId: ctx.actor.userId },
-          }),
-        ),
-        {
+      const context = entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      );
+      const edit = (data: { emoji: string } | { name: string }) =>
+        executeEntity(context, {
           action: "update",
           entity: "spendingCategory",
           id: cat.shortcode,
-          data: { name: "Synthetic renamed dining" },
-        },
+          data,
+        });
+      await edit({ emoji: "🥗" });
+      expect(queue.messages).not.toContainEqual(
+        expect.objectContaining({ kind: "taxonomy_refresh" }),
       );
+      expect(await expenseCat.guess()).toEqual(beforeVeto);
+      await edit({ name: "Synthetic renamed dining" });
       expect(queue.messages).toContainEqual(
         expect.objectContaining({
           kind: "taxonomy_refresh",
