@@ -1,5 +1,6 @@
 import {
   dataCheckAssessed,
+  dataCheckEssential,
   dataCheckKind,
   dataChecksByEntity,
   dataQualityScoreBand,
@@ -91,33 +92,61 @@ export const storedGapCountSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
 const storedCountsSql = (
   kind: ScoredEntity,
   t: ScoredTable,
-  select: (counts: { passed: SQL; missing: SQL; defects: SQL }) => SQL,
+  select: (counts: {
+    passed: SQL;
+    missing: SQL;
+    defects: SQL;
+    essentialMissing?: SQL;
+  }) => SQL,
 ): SQL => {
   const checks = dataChecksByEntity[kind].options;
   const assessed = checks.filter((check) => dataCheckAssessed[check]);
   const defects = checks.filter((check) => dataCheckKind[check] === "defect");
+  const essential = assessed.filter((check) => dataCheckEssential[check]);
   return sql`(SELECT ${select({
     passed: sql`s.passed`,
     missing: sql`s.missing`,
     defects: sql`s.defects`,
+    ...(essential.length > 0
+      ? { essentialMissing: sql`s."essentialMissing"` }
+      : {}),
   })} FROM (SELECT
       count(*) FILTER (WHERE c.value = ${"pass"} AND c.key = ANY(${textArrayParam(assessed)})) AS passed,
       count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(assessed)})) AS missing,
-      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(defects)})) AS defects
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(defects)})) AS defects${
+        essential.length > 0
+          ? sql`,
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(essential)})) AS "essentialMissing"`
+          : sql``
+      }
     FROM "QualitySnapshot" dq, jsonb_each_text(${checklistStatesSql(kind, t)}) c
     WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind} AND dq."rulesVersion" = ${storedEntryFor(kind).rulesVersion}
   ) s)`;
 };
 
 /**
- * `completenessScore(passed, missing)` over the counts: the exact integer
- * 0..100 a row displays, null when no assessed check counts. 100 is reserved
- * for a closed denominator, so any open gap caps at 99.
+ * `completenessScore(passed, missing, essentialGap)` over the counts: the exact
+ * integer 0..100 a row displays, null when no assessed check counts. 100 is
+ * reserved for a closed denominator, so any open gap caps at 99; any open
+ * essential assessed gap halves the score once from the raw counts.
  */
-const scoreOf = ({ passed, missing }: { passed: SQL; missing: SQL }): SQL =>
+const scoreOf = ({
+  passed,
+  missing,
+  essentialMissing,
+}: {
+  passed: SQL;
+  missing: SQL;
+  essentialMissing?: SQL;
+}): SQL =>
   sql`(CASE
       WHEN ${passed} + ${missing} = 0 THEN NULL
-      WHEN ${missing} = 0 THEN 100
+      WHEN ${missing} = 0 THEN 100${
+        essentialMissing
+          ? sql`
+      WHEN ${essentialMissing} > 0 THEN least(99, round(50.0 * ${passed} / (${passed} + ${missing})))::int`
+          : sql``
+      }
       ELSE least(99, round(100.0 * ${passed} / (${passed} + ${missing})))::int END)`;
 
 /** The numeric score a row displays; see `scoreOf`. */

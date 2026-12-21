@@ -3,6 +3,14 @@ import type {
   BrowserOrderStatus,
   BrowserRecommendedAction,
 } from "@cubby/schemas/browser-companion";
+import {
+  dataCheck,
+  dataCheckAssessed,
+  dataCheckEssential,
+  dataCheckKind,
+  qualityCompleteness,
+  type QualityTerm,
+} from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { parseEntityId } from "@cubby/schemas/identifiers";
@@ -132,13 +140,24 @@ export function purchaseStateOf(input: {
     .filter(([, state]) => state === entityQualityCheckState.enum.gap)
     .map(([check]) => check)
     .sort();
-  const scored = entries.filter(
-    ([, state]) => state !== entityQualityCheckState.enum.not_applicable,
-  ).length;
-  const completenessScore =
-    input.checks === null || scored === 0
-      ? null
-      : Math.round(((scored - gaps.length) / scored) * 100) / 100;
+  const terms: QualityTerm[] = entries.map(([check, state]) => {
+    const parsed = dataCheck.safeParse(check);
+    return {
+      assessed: parsed.success ? dataCheckAssessed[parsed.data] : true,
+      defect: parsed.success ? dataCheckKind[parsed.data] === "defect" : false,
+      essential: parsed.success ? dataCheckEssential[parsed.data] : false,
+      state:
+        state === entityQualityCheckState.enum.pass
+          ? "satisfied"
+          : state === entityQualityCheckState.enum.gap
+            ? "gap"
+            : state === entityQualityCheckState.enum.waived
+              ? "excepted"
+              : "not_applicable",
+    };
+  });
+  const score = input.checks === null ? null : qualityCompleteness(terms).score;
+  const completenessScore = score === null ? null : score / 100;
   const settled =
     input.postedMatch === true &&
     input.checks?.settlement_reference === "pass" &&

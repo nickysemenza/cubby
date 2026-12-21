@@ -1,6 +1,7 @@
 import {
   completenessScore,
   dataCheck,
+  dataCheckEssential,
   dataExceptionReasonLabel,
   setDataExceptionInput,
 } from "@cubby/schemas/data-quality";
@@ -132,7 +133,20 @@ export function ExceptionControls({
         <p className="text-xs">
           {counts.passed + counts.missing === 1
             ? "All checks would be exempt. No score would be shown."
-            : `After exemption · ${completenessScore(counts.passed, counts.missing - 1)}/100 · ${counts.passed} of ${counts.passed + counts.missing - 1}`}{" "}
+            : `After exemption · ${completenessScore(
+                counts.passed,
+                counts.missing - 1,
+                counts.checks.some((item) => {
+                  if (
+                    item.check === check.check ||
+                    item.state !== "gap" ||
+                    item.weight <= 0
+                  )
+                    return false;
+                  const parsed = dataCheck.safeParse(item.check);
+                  return parsed.success && dataCheckEssential[parsed.data];
+                }),
+              )}/100 · ${counts.passed} of ${counts.passed + counts.missing - 1}`}{" "}
           Applies only to this check on this record.
         </p>
       )}

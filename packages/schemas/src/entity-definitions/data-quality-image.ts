@@ -4,6 +4,7 @@ export const displayImageQualityCheck = (entity: string) => ({
   facet: "provenance" as const,
   kind: "missing" as const,
   scoring: "unscored" as const,
+  essential: false as const,
   exceptions: "forbidden" as const,
   satisfiedLabel: "Display image available",
   placement: { section: "images" },

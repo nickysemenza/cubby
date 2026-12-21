@@ -106,6 +106,11 @@ export const renderDataQualityArtifacts = (
             satisfies: "Record<DataCheck, boolean>",
           },
           {
+            name: "dataCheckEssential",
+            value: byCheck((check) => check.essential),
+            satisfies: "Record<DataCheck, boolean>",
+          },
+          {
             name: "dataCheckExemptible",
             value: byCheck((check) => check.exceptions !== "forbidden"),
             satisfies: "Record<DataCheck, boolean>",

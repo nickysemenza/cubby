@@ -23,6 +23,7 @@ export {
   dataCheckMessage,
   dataChecksByEntity,
   dataCheckAssessed,
+  dataCheckEssential,
   dataCheckExemptible,
   dataQualityExceptionEntities,
   dataQualityFacets,

@@ -26,16 +26,19 @@ import { requireActor } from "~/server/http/request-context";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
+  createImageFixture,
   createInventoryFixture,
   createLocationFixture,
   createProductFixture,
   createProductIdentityFixture,
+  insertEntityAttachments,
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { setDataException } from "./exceptions";
 import { loadDataQualities } from "./hydrate";
 import { qualityDirtyChecks, qualityDirtyExistsSql } from "./stored";
 
@@ -172,6 +175,9 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     expect(
       expenseChecksConfig.columnScopedTables.map((entry) => entry.table),
     ).toEqual(["Purchase", "Vendor"]);
+    expect(
+      expenseChecksConfig.predicateScopedTables.map((entry) => entry.table),
+    ).toEqual(["Decision"]);
     const expensePurchaseEntry = expenseChecksConfig.columnScopedTables.find(
       (entry) => entry.table === "Purchase",
     )!;
@@ -179,6 +185,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       expect.arrayContaining([
         "deletedAt",
         "vendorId",
+        "itemizationExpectation",
         "spendingCategoryId",
         "spendingCategoryOrigin",
         "defaultProjectId",
@@ -198,6 +205,8 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
         "name",
         "spendingProfile",
         "defaultSpendingCategoryId",
+        "itemizationExpectation",
+        "orderEvidence",
       ]),
     );
     for (const col of expenseVendorEntry.columns) {
@@ -274,14 +283,14 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
   it("immediately marks quality stale and returns fresh live results when any quality-relevant Purchase column changes", async () => {
     const { req, vendorB, projectB, categoryCode, pur } = await createFixture();
 
-    // 1. itemizationExpectation -> purchase stale, expense & product clean
+    // 1. itemizationExpectation -> purchase & expense stale, product clean
     await executeEntityAs(req, "update", {
       entity: "purchase",
       id: pur.output.id,
       data: { itemizationExpectation: "not_expected" },
     });
     expect(await isDirty("purchase")).toBe(true);
-    expect(await isDirty("expense")).toBe(false);
+    expect(await isDirty("expense")).toBe(true);
     expect(await isDirty("product")).toBe(false);
     const liveAfterExp = (
       await loadDataQualities(ctx.db, "purchase", [pur.entityId], "live")
@@ -884,5 +893,201 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     expect(await expenseGaps("stored")).not.toContain(
       "expense_product_resolution",
     );
+  });
+
+  it("opens expense_itemization on whole-order principal lines, keeps both order and line low under a waiting waiver, and clears both after drain when itemized", async () => {
+    const { req, vendorA, projectA, product } = await createFixture();
+    // Category where itemization is required but productExpectation is not_expected
+    // (the exact case where expense_product_resolution is not_applicable yet items are missing).
+    const catCreated = await executeEntity(
+      req,
+      entityCommandSchema.parse({
+        action: "create",
+        entity: "spendingCategory",
+        data: {
+          name: "Synthetic Whole Order Category",
+          itemizationExpectation: "required",
+          productExpectation: "not_expected",
+        },
+      }),
+    );
+    if (catCreated.action !== "create")
+      throw new Error("Expected spendingCategory create");
+    const catCode = parseShortcodeFor("spendingCategory", catCreated.item.id);
+
+    const pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorA.id,
+      defaultProjectId: projectA.id,
+      spendingCategoryId: catCode,
+      itemizationExpectation: "required",
+      date: "2026-04-02",
+      orderId: "SYN-EXP-ITEM-1",
+      statedTotal: 110,
+    });
+    // Whole-order allocation line (principal, no Product): unitemized order.
+    const wholeOrder = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Whole Order Charge",
+        date: "2026-04-02",
+        cost: 100,
+        purchaseId: pur.output.id,
+        projectId: projectA.id,
+        spendingCategoryId: catCode,
+        lineKind: "principal",
+        lineBasis: "allocation",
+        productId: null,
+      }),
+    );
+    // Tax adjustment line on the same order: expense_itemization is not_applicable.
+    const taxLine = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Order Tax",
+        date: "2026-04-02",
+        cost: 10,
+        purchaseId: pur.output.id,
+        lineKind: "tax",
+        lineBasis: "item_line",
+        productId: null,
+      }),
+    );
+    // Future principal line on the same order: expense_itemization is not_applicable.
+    const futureLine = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Planned Line",
+        date: "2027-04-02",
+        cost: 50,
+        future: true,
+        purchaseId: pur.output.id,
+        projectId: projectA.id,
+        spendingCategoryId: catCode,
+        lineKind: "principal",
+        lineBasis: "allocation",
+        productId: null,
+      }),
+    );
+    // Standalone expense without a purchase: expense_itemization is not_applicable.
+    const standalone = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Standalone Expense",
+        date: "2026-04-02",
+        cost: 15,
+        purchaseId: null,
+        projectId: projectA.id,
+        spendingCategoryId: catCode,
+        lineKind: "principal",
+        productId: null,
+      }),
+    );
+    await drainStoredDerived(ctx.db);
+
+    const readExp = async (
+      id: typeof wholeOrder.entityId,
+      mode: "live" | "stored",
+    ) => (await loadDataQualities(ctx.db, "expense", [id], mode)).get(id);
+
+    // Whole-order principal line has open expense_itemization and halved score (< 60).
+    for (const mode of ["live", "stored"] as const) {
+      const q = await readExp(wholeOrder.entityId, mode);
+      expect(q?.gaps.map((g) => g.check)).toContain("expense_itemization");
+      expect(q?.score).toBeLessThan(60);
+      expect(q?.score).toBe(40); // 4 passed, 1 essential gap -> round(50*4/5) = 40
+    }
+    // Tax, future, and standalone lines do NOT have expense_itemization gap.
+    for (const other of [taxLine, futureLine, standalone]) {
+      const q = await readExp(other.entityId, "stored");
+      expect(q?.gaps.map((g) => g.check)).not.toContain("expense_itemization");
+      expect(q?.score).toBe(100);
+    }
+
+    // 1. Recording a waiting waiver on the Purchase keeps BOTH the order and its line open & halved (< 60).
+    await setDataException(
+      ctx.db,
+      {
+        entityId: pur.output.id,
+        check: "purchase_itemization",
+        reason: "history_expired",
+        note: "Synthetic vendor order history expired.",
+      },
+      ctx.actor,
+    );
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("purchase")).toBe(false);
+    expect(await isDirty("expense")).toBe(false);
+    for (const mode of ["live", "stored"] as const) {
+      const purWaived = (
+        await loadDataQualities(ctx.db, "purchase", [pur.entityId], mode)
+      ).get(pur.entityId);
+      expect(purWaived?.gaps.map((g) => g.check)).toContain(
+        "purchase_itemization",
+      );
+      expect(purWaived?.score).toBeLessThan(60);
+
+      const expWaived = await readExp(wholeOrder.entityId, mode);
+      expect(expWaived?.gaps.map((g) => g.check)).toContain(
+        "expense_itemization",
+      );
+      expect(expWaived?.score).toBe(40);
+    }
+
+    // 2. Attaching a receipt on a not_expected order opens expense_itemization after drain.
+    await executeEntityAs(req, "update", {
+      entity: "purchase",
+      id: pur.output.id,
+      data: { itemizationExpectation: "not_expected" },
+    });
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(
+      (await readExp(wholeOrder.entityId, "stored"))?.gaps.map((g) => g.check),
+    ).not.toContain("expense_itemization");
+
+    const receiptImage = await createImageFixture(
+      ctx.db,
+      "expense-itemization-receipt",
+    );
+    await insertEntityAttachments(ctx.db, {
+      entityId: pur.entityId,
+      imageId: receiptImage.id,
+      role: "attachment",
+      documentKind: "receipt",
+    });
+    expect(await isDirty("expense")).toBe(true);
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("expense")).toBe(false);
+    expect(
+      (await readExp(wholeOrder.entityId, "stored"))?.gaps.map((g) => g.check),
+    ).toContain("expense_itemization");
+
+    // 3. Itemizing the order (converting to item_line and linking a Product) clears both Purchase and Expense after drain.
+    await executeEntityAs(req, "update", {
+      entity: "expense",
+      id: wholeOrder.output.id,
+      data: {
+        lineBasis: "item_line",
+        productId: product.output.id,
+        productQuantity: 1,
+      },
+    });
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("purchase")).toBe(false);
+    expect(await isDirty("expense")).toBe(false);
+    const itemizedPurchase = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "stored")
+    ).get(pur.entityId);
+    expect(itemizedPurchase?.gaps.map((g) => g.check)).not.toContain(
+      "purchase_itemization",
+    );
+    const itemizedStored = await readExp(wholeOrder.entityId, "stored");
+    expect(itemizedStored?.gaps.map((g) => g.check)).not.toContain(
+      "expense_itemization",
+    );
+    expect(itemizedStored?.score).toBe(100);
   });
 });

@@ -1,4 +1,8 @@
-import { dataCheck, dataCheckPresentation } from "@cubby/schemas/data-quality";
+import {
+  dataCheck,
+  dataCheckEssential,
+  dataCheckPresentation,
+} from "@cubby/schemas/data-quality";
 import { displayImagesField } from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity";
 import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
@@ -163,6 +167,11 @@ export function QualityCalculation({
           : 3;
   const ordered = checks.toSorted((a, b) => rank(a) - rank(b));
   const assessed = ordered.filter((check) => check.weight > 0);
+  const essentialGaps = assessed.filter((check) => {
+    if (check.state !== "gap") return false;
+    const parsed = dataCheck.safeParse(check.check);
+    return parsed.success && dataCheckEssential[parsed.data];
+  });
   const diagnostics = ordered.filter((check) => check.weight === 0);
   const openDiagnostics = diagnostics.filter((check) => check.state === "gap");
   const visible = assessed.filter(
@@ -365,6 +374,12 @@ export function QualityCalculation({
       ) : (
         <p className="text-xs text-muted-foreground">No checks in this view.</p>
       )}
+      {counted > 0 && essentialGaps.length > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Score is halved while an essential check is open (
+          {essentialGaps.map((check) => check.label).join(", ")}).
+        </p>
+      ) : null}
       <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground tabular-nums">
         <span>
           {counted > 0

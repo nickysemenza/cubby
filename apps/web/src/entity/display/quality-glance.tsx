@@ -3,6 +3,7 @@ import {
   type DataCheck,
   dataCheckLabel,
   dataCheckAssessed,
+  dataCheckEssential,
   dataCheckPresentation,
   dataChecksByEntity,
   type DataQuality,
@@ -81,6 +82,14 @@ export function QualityGlance({
     exceptions = [],
   } = quality;
   const counted = passed + missing;
+  const scoreHalved = gaps.some((gap) => {
+    const parsed = dataCheck.safeParse(gap.check);
+    return (
+      parsed.success &&
+      dataCheckAssessed[parsed.data] &&
+      dataCheckEssential[parsed.data]
+    );
+  });
   const flagged = new Map<
     DataCheck,
     { label: string; state: "Missing" | "Defect" | "Exempt" }
@@ -148,6 +157,7 @@ export function QualityGlance({
           <span className="text-muted-foreground">
             {passed} of {counted} passed ·{" "}
             {formatPoints(pointsPerCheck(counted))} pts each
+            {scoreHalved ? " · halved while essential check is open" : null}
           </span>
         ) : null}
       </div>

@@ -9,7 +9,7 @@ import { getTableName, type SQL } from "drizzle-orm";
 import { alias, PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
-import { product } from "~/server/db/schema";
+import { expense, product, purchase } from "~/server/db/schema";
 
 import { storedEntryFor } from "./entry";
 import {
@@ -182,6 +182,25 @@ describe("gaps and status use published quality and waiver reasons", () => {
     expect(assessed).toContain("product_name");
     expect(assessed).not.toContain("product_orphaned");
     expect(defects).toContain("product_orphaned");
+    expect(rendered).not.toContain("essentialMissing");
+
+    // Entities with essential checks halve the score from raw counts in SQL.
+    for (const [kind, table, essentialCheck] of [
+      ["purchase", purchase, "purchase_itemization"],
+      ["expense", expense, "expense_itemization"],
+    ] as const) {
+      const entitySql = render(scoreSql(kind, table));
+      expect(entitySql).toContain(
+        'WHEN s."essentialMissing" > 0 THEN least(99, round(50.0 * s.passed / (s.passed + s.missing)))::int',
+      );
+      const entityArrays = dialect
+        .sqlToQuery(scoreSql(kind, table))
+        .params.filter(
+          (param): param is string =>
+            typeof param === "string" && param.startsWith("{"),
+        );
+      expect(entityArrays[3]).toBe(`{"${essentialCheck}"}`);
+    }
   });
 
   it("sorts unassessed records after every assessed record", () => {

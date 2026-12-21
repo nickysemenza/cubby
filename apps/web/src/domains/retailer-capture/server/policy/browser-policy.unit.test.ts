@@ -399,6 +399,46 @@ describe("purchase stage", () => {
         checks: {},
       }).stage,
     ).toBe("needs_review");
+    // Open purchase_itemization halves completenessScore; satisfied/waived/not_applicable do not.
+    expect(
+      purchaseStateOf({
+        itemized: false,
+        latestExtraction: "ok",
+        checks: {
+          purchase_vendor_account: "pass",
+          purchase_date: "pass",
+          order_id: "pass",
+          stated_total: "pass",
+          purchase_itemization: "gap",
+        },
+      }).completenessScore,
+    ).toBe(0.4);
+    expect(
+      purchaseStateOf({
+        itemized: false,
+        latestExtraction: "ok",
+        checks: {
+          purchase_vendor_account: "pass",
+          purchase_date: "pass",
+          order_id: "pass",
+          stated_total: "pass",
+          purchase_itemization: "waived",
+        },
+      }).completenessScore,
+    ).toBe(1);
+    expect(
+      purchaseStateOf({
+        itemized: false,
+        latestExtraction: "ok",
+        checks: {
+          purchase_vendor_account: "pass",
+          purchase_date: "pass",
+          order_id: "pass",
+          stated_total: "gap",
+          purchase_itemization: "not_applicable",
+        },
+      }).completenessScore,
+    ).toBe(0.75);
   });
 });
 
