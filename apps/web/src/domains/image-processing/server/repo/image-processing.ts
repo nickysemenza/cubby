@@ -45,6 +45,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { refreshImageEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { appendExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipts";
 import {
@@ -1905,21 +1906,12 @@ async function adoptSuccessfulCompletion(
   }
   const analysis = input.appleAnalysis ?? input.cloudAnalysis;
   if (analysis && outcome.kind === "describe_image") {
-    await tx
-      .insert(aiAnalysis)
-      .values({
-        entityKind: "image",
-        entityId: job.imageId,
-        feature: "image-description",
-        provider: analysis.provider,
-        model: analysis.model,
-        promptVersion: String(analysis.promptRevision),
-        resultSchemaRevision: analysis.resultSchemaRevision,
-        inputFingerprint: analysis.inputFingerprint,
-        result: outcome.description,
-        runtime: input.runtime ?? null,
-      })
-      .onConflictDoNothing();
+    await insertDescriptionAnalysis(tx, {
+      ...analysis,
+      imageId: job.imageId,
+      result: outcome.description,
+      runtime: input.runtime,
+    });
   }
   if (input.identificationAnalysis && outcome.kind === "identify_image") {
     const identification = input.identificationAnalysis;
@@ -2163,20 +2155,22 @@ export async function finalizeImageProcessingOrphans(
     .where(inArray(imageProcessingOrphan.key, [...new Set(keys)]));
 }
 
-export async function saveImageDescriptionAnalysis(
-  db: Database,
-  input: {
-    imageId: ImageId;
-    provider: string;
-    model: string;
-    promptRevision: number;
-    resultSchemaRevision: number;
-    inputFingerprint: string;
-    result: ImageDescriptionResult;
-    runtime?: AiAnalysisRuntime;
-  },
-): Promise<void> {
-  await getDb(db)
+type DescriptionAnalysis = {
+  imageId: ImageId;
+  provider: string;
+  model: string;
+  promptRevision: number;
+  resultSchemaRevision: number;
+  inputFingerprint: string;
+  result: ImageDescriptionResult;
+  runtime?: AiAnalysisRuntime | null;
+};
+
+async function insertDescriptionAnalysis(
+  db: Database | DrizzleTransaction,
+  input: DescriptionAnalysis,
+) {
+  const [created] = await unwrapDb(db)
     .insert(aiAnalysis)
     .values({
       entityKind: "image",
@@ -2190,7 +2184,16 @@ export async function saveImageDescriptionAnalysis(
       result: input.result,
       runtime: input.runtime ?? null,
     })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ id: aiAnalysis.id });
+  if (created) await refreshImageEvidence(db, input.imageId, "analysis");
+}
+
+export async function saveImageDescriptionAnalysis(
+  db: Database,
+  input: DescriptionAnalysis,
+): Promise<void> {
+  await insertDescriptionAnalysis(db, input);
   // The analysis identity retains the first response, including on provider retries.
   const result = await findCachedImageDescriptionAnalysis(db, {
     ...input,
