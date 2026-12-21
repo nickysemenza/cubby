@@ -20,6 +20,16 @@ public struct SourceStackLevel: Sendable, Hashable, Identifiable {
             case .unsupported(let raw): "Unsupported step: \(raw)"
             }
         }
+
+        /// Server row labels win; otherwise step-backed statuses show their word, while
+        /// step-less context rows (such as contributor summary rows) omit a status label.
+        public func displayLabel(serverLabel: String?, hasStep: Bool) -> String? {
+            if let serverLabel, !serverLabel.isEmpty { return serverLabel }
+            switch self {
+            case .context: return hasStep ? label : nil
+            default: return label
+            }
+        }
     }
 
     public struct Target: Sendable, Hashable {
@@ -49,23 +59,32 @@ public struct SourceStackLevel: Sendable, Hashable, Identifiable {
 }
 
 public enum SourceStack {
+    /// One row's status strictly from its primary server decision step or row state.
+    public static func status(
+        for step: FieldDecisionStep?, rowStateKind: ReportRecordsBlockRowsItemStateKind?
+    )
+        -> SourceStackLevel.Status
+    {
+        switch step?.effect {
+        case .blocked?: .blocked
+        case .used?: .deciding
+        case .fallback?: .fallback
+        case .overridden?: .overridden
+        case .context?: .context
+        case nil:
+            rowStateKind == .skipped || rowStateKind == .notReached ? .skipped : .context
+        case .unrecognized(let raw)?: .unsupported(raw)
+        }
+    }
+
     /// Resolution chain rows, each with the step that names it. A row without a step was
     /// evaluated as context only.
     public static func levels(chain: ReportRecordsBlock, steps: [FieldDecisionStep]?) -> [SourceStackLevel] {
         chain.rows.enumerated().map { index, row in
-            let status: SourceStackLevel.Status
-            switch steps?.first(where: { $0.rowIndex == index })?.effect {
-            case .blocked?: status = .blocked
-            case .used?: status = .deciding
-            case .fallback?: status = .fallback
-            case .overridden?: status = .overridden
-            case .context?: status = .context
-            case nil:
-                status = row.state?.kind == .skipped || row.state?.kind == .notReached ? .skipped : .context
-            case .unrecognized(let raw)?: status = .unsupported(raw)
-            }
+            let step = steps?.first(where: { $0.rowIndex == index })
             return SourceStackLevel(
-                id: "\(index):\(row.title)", index: index, status: status, title: row.title, target: nil)
+                id: "\(index):\(row.title)", index: index,
+                status: status(for: step, rowStateKind: row.state?.kind), title: row.title, target: nil)
         }
     }
 
