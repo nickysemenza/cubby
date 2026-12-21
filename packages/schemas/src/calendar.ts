@@ -328,7 +328,7 @@ export const calendarPurchaseItem = z.object({
   ),
 });
 
-export const calendarProjectTaskProgress = z
+const calendarProjectTaskProgress = z
   .object({
     done: z.number().int().min(0),
     total: z.number().int().min(0),
@@ -383,7 +383,7 @@ export const calendarPlantingItem = z.object({
 
 const calendarShipmentStage = z.enum(["delivered", "eta"]);
 
-export const calendarShipmentStatus = z
+const calendarShipmentStatus = z
   .enum([
     "delivered",
     "out_for_delivery",

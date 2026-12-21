@@ -2,9 +2,9 @@ import { z } from "zod";
 import type { ColorToken, EnumIcon } from "./values/enum-palette.js";
 
 export const shopOrderSource = z.enum(["shopify", "email", "shipment"]);
-export type ShopOrderSource = z.infer<typeof shopOrderSource>;
+type ShopOrderSource = z.infer<typeof shopOrderSource>;
 
-export const SHOP_ORDER_SOURCE_LABELS: Record<ShopOrderSource, string> = {
+const SHOP_ORDER_SOURCE_LABELS: Record<ShopOrderSource, string> = {
   shopify: "Shopify",
   email: "Email",
   shipment: "Shipment",
