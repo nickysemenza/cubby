@@ -272,6 +272,7 @@ export async function repairPurchaseEvidence(
         future: expense.future,
         quantity: expense.productQuantity,
         kind: expense.lineKind,
+        lineBasis: expense.lineBasis,
         catalogPolicy: captureCatalogPolicySql(),
         productId: expense.productId,
       })
@@ -457,6 +458,7 @@ export async function repairPurchaseEvidence(
             row.amountMinor !== null ? Number(row.amountMinor) / 100 : null,
           quantity: row.quantity !== null ? Number(row.quantity) : null,
           kind: row.kind,
+          lineBasis: row.lineBasis,
           productExpected: row.catalogPolicy === true,
           productShortcode: forGaps[index]!.productShortcode,
           productName: row.productId

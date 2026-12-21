@@ -7,6 +7,7 @@
  * a party, account, SQL, script, or generic mutation target. A retained ordinary
  * proposal is validated extraction data; it grants no additional write authority.
  */
+import { expenseLineBasisSchema } from "./expense-line-kind";
 import { financialReconciliationSummary } from "./financial-reconciliation";
 import { emailShortcode, imageShortcode } from "./identifier-fields";
 import {
@@ -27,6 +28,7 @@ import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
 import {
+  BROWSER_READ_BATCH_SIZE,
   browserCommandKind,
   browserCommandObservation,
   browserCommandStatus,
@@ -371,6 +373,7 @@ export const applyBrowserRepairProposalResult = z.object({
 });
 
 const repairExpenseContext = z.object({
+  lineBasis: expenseLineBasisSchema.optional(),
   productExpected: z.boolean(),
   shortcode: z.string(),
   title: z.string(),
@@ -568,7 +571,7 @@ const repairEvidenceCursor = z.object({
 });
 export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
 export const REPAIR_EVIDENCE_GUIDANCE =
-  "orderEvidence describes the vendor policy. For receipt_only use receipts. For not_expected skip missing order identifiers and links. An unset policy does not imply online history. For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. Use nextSelection for each continuation. Finish the full scan for reconciliation. For focused investigations, finish evidence for the selected orders and skip unrelated pages. Use repair_receipt for receiptAvailable=true or exact pairs in vendorAccount.unlinkedReceipts. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. When productExpected is false, skip catalog matching and linking. For refresh_all and focused investigations still check the seller’s listing for the ordered variant. linkedTransactions covers only accounts owned by this member. settlementStatus covers the whole purchase across pages. In a private repair Run, match can include verified posted payments by other owners. It does not identify the payer. Unknown or omitted means there is no complete visible verdict. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
+  "orderEvidence describes the vendor policy. For receipt_only use receipts. For not_expected skip missing order identifiers and links. An unset policy does not imply online history. For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. Use nextSelection for each continuation. Finish the full scan for reconciliation. For focused investigations, finish evidence for the selected orders and skip unrelated pages. Use repair_receipt for receiptAvailable=true or exact pairs in vendorAccount.unlinkedReceipts. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. When productExpected is false, skip catalog matching and linking. A lineBasis of allocation records spending without itemizing it. If receipts or order details show the missing breakdown, report it for review with evidence. Never add it on top of the allocation. For refresh_all and focused investigations still check the seller’s listing for the ordered variant. linkedTransactions covers only accounts owned by this member. settlementStatus covers the whole purchase across pages. In a private repair Run, match can include verified posted payments by other owners. It does not identify the payer. Unknown or omitted means there is no complete visible verdict. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
 const receiptTarget = {
   purchaseShortcode: purchaseShortcode.optional(),
   orderId: z.string().min(1).max(64).optional(),
@@ -581,20 +584,18 @@ const stagedPhoto = mailAttachmentOriginal.safeExtend({
   attachmentId: imageShortcode,
   mimeType: z.enum(["image/webp", "image/jpeg", "image/png"]),
 });
-// One read fits the coordinator's four held attachment slots.
-const photoLimit = 4;
 export const repairImageRequest = z.strictObject({
   stagedMediaKeys: z
     .array(imageShortcode)
     .min(1)
-    .max(photoLimit)
+    .max(BROWSER_READ_BATCH_SIZE)
     .refine(
       (keys) => new Set(keys).size === keys.length,
       "Use each staged photo once.",
     ),
 });
 export const repairImageResult = z.strictObject({
-  stagedPhotos: z.array(stagedPhoto).min(1).max(photoLimit),
+  stagedPhotos: z.array(stagedPhoto).min(1).max(BROWSER_READ_BATCH_SIZE),
 });
 export function repairImageText(result: z.infer<typeof repairImageResult>) {
   return JSON.stringify({

@@ -1,6 +1,7 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { aiRunUsageInput, aiRunUsageOut } from "@cubby/schemas/ai";
 import {
+  BROWSER_READ_BATCH_SIZE,
   browserRepairProposalStatus,
   browserRepairProposalPayload,
   startPurchaseRepairInput,
@@ -372,8 +373,7 @@ export const runContract = defineContract(
       output: memberBrowserPage,
     }),
     repairImage: query({
-      description:
-        "Inspect one to four distinct staged photos from completed pages of this active private repair in request order (3 MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.",
+      description: `Inspect up to ${BROWSER_READ_BATCH_SIZE} distinct staged photos from completed pages of this active private repair in request order (3 MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.`,
       readPolicy: "strong",
       cache: { tags: [] },
       input: repairImageRequest.extend({ runId: runShortcode.optional() }),
