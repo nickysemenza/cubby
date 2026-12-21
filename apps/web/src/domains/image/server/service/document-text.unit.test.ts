@@ -53,6 +53,12 @@ it("retains and returns OCR Markdown with only NUL characters removed", async ()
   };
 
   await expect(readDocumentText(db, shortcode)).resolves.toEqual(expected);
+  expect(convertPdfToMarkdown).toHaveBeenCalledWith(
+    expect.any(Blob),
+    source.filename,
+    undefined,
+    "preview",
+  );
   expect(retainDocumentText).toHaveBeenCalledExactlyOnceWith(
     db,
     source.id,

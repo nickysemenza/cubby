@@ -21,6 +21,8 @@ export async function readDocumentText(db: Database, id: ImageShortcode) {
   const extracted = await convertPdfToMarkdown(
     await response.blob(),
     source.filename,
+    undefined,
+    "preview",
   );
   // PostgreSQL JSONB rejects U+0000. The original PDF remains in object storage.
   const markdown = extracted?.markdown.replaceAll("\0", "");
