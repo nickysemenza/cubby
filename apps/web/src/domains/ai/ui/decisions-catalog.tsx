@@ -9,7 +9,7 @@ import { EntityIcon } from "~/entity/entities";
 import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -43,15 +43,79 @@ registerAttributeIcons({
   ai: AiIcon,
 });
 
-const helper = createCubbyColumnHelper<DecisionCatalogRow>();
-const decisionRowId = (row: DecisionCatalogRow) => row.key;
-const decisionScope = (row: DecisionCatalogRow) =>
+export type DecisionFieldCoverage = {
+  total: number;
+  suggested: number;
+  accepted: number | null;
+  redundant: number | null;
+  stale: number | null;
+  tbd: number;
+  abstained: number;
+};
+
+export type DecisionCatalogTableRow = DecisionCatalogRow & {
+  coverage?: DecisionFieldCoverage;
+};
+
+type CoverageMetricKey = Exclude<keyof DecisionFieldCoverage, "total">;
+
+const COVERAGE_METRICS: readonly {
+  key: CoverageMetricKey;
+  label: string;
+  size: number;
+  description: string;
+}[] = [
+  {
+    key: "suggested",
+    label: "Suggested",
+    size: 86,
+    description: "Latest saved pick, not necessarily fresh.",
+  },
+  {
+    key: "accepted",
+    label: "Accepted",
+    size: 84,
+    description: "Explicit linked acceptance only.",
+  },
+  {
+    key: "redundant",
+    label: "Redundant",
+    size: 88,
+    description: "Direct override equals effective fallback.",
+  },
+  {
+    key: "stale",
+    label: "Stale prompt",
+    size: 98,
+    description:
+      "Latest saved answer used a different prompt version; does not detect evidence changes.",
+  },
+  {
+    key: "tbd",
+    label: "TBD",
+    size: 72,
+    description: "No saved answer yet.",
+  },
+  {
+    key: "abstained",
+    label: "Abstained",
+    size: 88,
+    description: "Latest answer returned no pick.",
+  },
+];
+
+const isFieldDecision = (row: DecisionCatalogRow) =>
+  row.entity !== null && row.field !== null;
+
+const helper = createCubbyColumnHelper<DecisionCatalogTableRow>();
+const decisionRowId = (row: DecisionCatalogTableRow) => row.key;
+const decisionScope = (row: DecisionCatalogTableRow) =>
   row.entity ? entityRoster[row.entity].singular : "Feature";
 
 const catalogQuery = () => ai.decisionCatalog.queryOptions(undefined);
 
 const decisionSearch = {
-  text: (row: DecisionCatalogRow) =>
+  text: (row: DecisionCatalogTableRow) =>
     `${row.label} ${row.key} ${decisionScope(row)} ${row.model} ${row.feature}`,
   placeholder: "Search decisions, entities, models…",
 };
@@ -90,14 +154,74 @@ function BasisFieldList({
   );
 }
 
-const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
+function CoverageCell({
+  row,
+  metric,
+}: {
+  row: DecisionCatalogTableRow;
+  metric: (typeof COVERAGE_METRICS)[number];
+}) {
+  if (!isFieldDecision(row)) {
+    return (
+      <span className="text-muted-foreground" title="Not a field decision">
+        —<span className="sr-only"> Not applicable</span>
+      </span>
+    );
+  }
+  const coverage = row.coverage;
+  if (!coverage) {
+    return (
+      <span
+        className="text-muted-foreground"
+        title={`${metric.label}: unavailable`}
+      >
+        —<span className="sr-only"> {metric.label} unavailable</span>
+      </span>
+    );
+  }
+  const count = coverage[metric.key];
+  if (count === null) {
+    return (
+      <span
+        className="text-muted-foreground"
+        title={`${metric.label}: unavailable`}
+      >
+        —<span className="sr-only"> {metric.label} unavailable</span>
+      </span>
+    );
+  }
+  if (coverage.total <= 0) {
+    const ratioText = `${formatCount(count)} of 0`;
+    return (
+      <span
+        className="text-muted-foreground tabular-nums"
+        title={`${metric.label}: ${ratioText} live records. ${metric.description}`}
+      >
+        —<span className="sr-only"> ({ratioText})</span>
+      </span>
+    );
+  }
+  const pct = formatPercent(count / coverage.total);
+  const ratioText = `${formatCount(count)} of ${formatCount(coverage.total)}`;
+  return (
+    <span
+      className="tabular-nums"
+      title={`${metric.label}: ${pct} (${ratioText}). ${metric.description}`}
+    >
+      {pct}
+      <span className="sr-only"> ({ratioText})</span>
+    </span>
+  );
+}
+
+const decisionColumns = createCubbyColumnCollection<DecisionCatalogTableRow>(
   (add) => {
     add(
       helper.accessor((row) => row.label, {
         id: "decision",
         header: "Decision",
         size: 220,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           entityColumnRole: "identity",
         }),
         cell: ({ row }) => (
@@ -110,7 +234,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         id: "scope",
         header: "Entity",
         size: 128,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Entity",
           valueKind: "enum",
         }),
@@ -133,7 +257,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         id: "choiceKind",
         header: "Mode",
         size: 110,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Mode",
           valueKind: "enum",
         }),
@@ -151,7 +275,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         id: "basis",
         header: "Basis",
         size: 220,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Basis",
           prose: true,
         }),
@@ -167,7 +291,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         header: "Options",
         size: 80,
         sortDescFirst: true,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Options",
           numeric: true,
         }),
@@ -177,12 +301,43 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
             : formatCount(row.original.options.length),
       }),
     );
+    for (const metric of COVERAGE_METRICS) {
+      add(
+        helper.accessor(
+          (row) => {
+            if (
+              !isFieldDecision(row) ||
+              !row.coverage ||
+              row.coverage.total <= 0
+            ) {
+              return undefined;
+            }
+            const count = row.coverage[metric.key];
+            return count === null ? undefined : count / row.coverage.total;
+          },
+          {
+            id: `coverage_${metric.key}`,
+            header: metric.label,
+            size: metric.size,
+            sortDescFirst: true,
+            sortUndefined: "last",
+            meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
+              menuLabel: metric.label,
+              numeric: true,
+            }),
+            cell: ({ row }) => (
+              <CoverageCell row={row.original} metric={metric} />
+            ),
+          },
+        ),
+      );
+    }
     add(
       helper.accessor((row) => row.model, {
         id: "model",
         header: "Model",
         size: 160,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Model",
           prose: true,
         }),
@@ -196,7 +351,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
   },
 );
 
-const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
+const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogTableRow>[] =
   [
     {
       key: "entity",
@@ -235,7 +390,8 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
     },
   ];
 
-function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
+function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
+  const coverage = isFieldDecision(row) ? row.coverage : undefined;
   return (
     <Stack gap="md" className="text-sm">
       {row.description ? <p>{row.description}</p> : null}
@@ -247,6 +403,37 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
             ? " · guess only"
             : ""}
       </Description>
+      {coverage ? (
+        <section>
+          <h3 className="text-sm font-medium">Coverage</h3>
+          <Description size="xs" className="mt-0.5 text-muted-foreground">
+            Population: {formatCount(coverage.total)} live{" "}
+            {coverage.total === 1 ? "record" : "records"}. Metrics can overlap.
+          </Description>
+          <Facts
+            layout="list"
+            className="mt-1.5 text-xs"
+            facts={COVERAGE_METRICS.map((metric) => {
+              const count = coverage[metric.key];
+              const value =
+                count === null ? (
+                  <span className="text-muted-foreground">Unavailable</span>
+                ) : coverage.total <= 0 ? (
+                  <span>{formatCount(count)} of 0</span>
+                ) : (
+                  `${formatPercent(count / coverage.total)} (${formatCount(count)} of ${formatCount(coverage.total)})`
+                );
+              return {
+                id: metric.key,
+                label: metric.label,
+                className: "tabular-nums",
+                value,
+                caption: metric.description,
+              };
+            })}
+          />
+        </section>
+      ) : null}
       {row.basis.length > 0 ? (
         <section>
           <h3 className="text-sm font-medium">Basis</h3>
@@ -307,9 +494,11 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
 export function DecisionsCatalog({
   selected,
   onSelect,
+  coverage,
 }: {
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
+  coverage?: ReadonlyArray<DecisionFieldCoverage & { key: string }>;
 }) {
   return (
     <Stack gap="sm">
@@ -321,7 +510,11 @@ export function DecisionsCatalog({
         title="AI decisions"
         fallback={<ListLoadingSkeleton label="Loading decisions…" />}
       >
-        <DecisionsTable selected={selected} onSelect={onSelect} />
+        <DecisionsTable
+          selected={selected}
+          onSelect={onSelect}
+          coverage={coverage}
+        />
       </QuerySection>
     </Stack>
   );
@@ -330,14 +523,33 @@ export function DecisionsCatalog({
 function DecisionsTable({
   selected,
   onSelect,
+  coverage,
 }: {
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
+  coverage?: ReadonlyArray<DecisionFieldCoverage & { key: string }>;
 }) {
   const catalog = useSuspenseQuery(catalogQuery());
-  const rows = useMemo(
-    () => catalog.data.toSorted((a, b) => a.label.localeCompare(b.label)),
-    [catalog.data],
+  const coverageByKey = useMemo(() => {
+    const map = new Map<string, DecisionFieldCoverage>();
+    if (!coverage) return map;
+    for (const item of coverage) map.set(item.key, item);
+    return map;
+  }, [coverage]);
+  const rows = useMemo<DecisionCatalogTableRow[]>(
+    () =>
+      catalog.data
+        .toSorted((a, b) => a.label.localeCompare(b.label))
+        .map((row: DecisionCatalogTableRow) => {
+          if (!isFieldDecision(row)) {
+            return row.coverage === undefined
+              ? row
+              : { ...row, coverage: undefined };
+          }
+          const matched = row.coverage ?? coverageByKey.get(row.key);
+          return matched ? { ...row, coverage: matched } : row;
+        }),
+    [catalog.data, coverageByKey],
   );
   // Load entity attribute icon chunks for basis fields across mixed entities.
   useEffect(() => {
