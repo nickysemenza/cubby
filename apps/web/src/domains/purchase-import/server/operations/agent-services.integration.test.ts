@@ -4143,7 +4143,11 @@ describe("non-agent host service authority", () => {
               ? [{ shortcode: candidate.shortcode }]
               : [],
           expenses: [
-            { productExpected: scenario === "merchandise", amount: 12 },
+            {
+              lineBasis: scenario === "allocation" ? "allocation" : "item_line",
+              productExpected: scenario === "merchandise",
+              amount: 12,
+            },
           ],
         },
       });
