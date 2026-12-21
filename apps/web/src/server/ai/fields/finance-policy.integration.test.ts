@@ -546,42 +546,48 @@ describe("scoped itemization reviews", () => {
     },
   );
 
-  it("queues a named Purchase sweep and publishes no transaction plan", async () => {
-    // Record sweeps would otherwise queue a job for every transaction.
-    expect(fieldsPlanOf("financialTransaction")).toBeUndefined();
-    const { purchase } = await fixture();
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-    });
-    const sendBatch = vi.fn(async () => {});
-    await withCfEnv(fromPartial<Env>({ BACKGROUND_QUEUE: { sendBatch } }), () =>
-      rosterSuggestionTargetsPage(
-        ctx.db,
-        runId,
-        {
-          entity: "purchase",
-          fields: [FIELD],
-          filters: { ids: [purchase.shortcode] },
-        },
-        kernelCtx(ctx),
-        0,
-      ),
-    );
-    expect(sendBatch.mock.calls).toEqual([
-      [
-        [
-          {
-            body: expect.objectContaining({
-              entity: "purchase",
-              recordId: purchase.id,
+  it.each(["purchase", "financialTransaction"] as const)(
+    "queues itemization only on an explicit %s sweep",
+    async (entity) => {
+      // Record sweeps would otherwise queue a job for every transaction.
+      expect(fieldsPlanOf("financialTransaction")).toBeUndefined();
+      const f = await fixture();
+      const record = entity === "purchase" ? f.purchase : f.charge;
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "ai_suggest",
+      });
+      const sendBatch = vi.fn(async () => {});
+      await withCfEnv(
+        fromPartial<Env>({ BACKGROUND_QUEUE: { sendBatch } }),
+        () =>
+          rosterSuggestionTargetsPage(
+            ctx.db,
+            runId,
+            {
+              entity,
               fields: [FIELD],
-              runId,
-            }),
-          },
+              filters: { ids: [record.shortcode] },
+            },
+            kernelCtx(ctx),
+            0,
+          ),
+      );
+      expect(sendBatch.mock.calls).toEqual([
+        [
+          [
+            {
+              body: expect.objectContaining({
+                entity,
+                recordId: record.id,
+                fields: [FIELD],
+                runId,
+              }),
+            },
+          ],
         ],
-      ],
-    ]);
-  });
+      ]);
+    },
+  );
 
   it.each(["purchase", "financialTransaction"] as const)(
     "sends one included question for %s through the production producer",

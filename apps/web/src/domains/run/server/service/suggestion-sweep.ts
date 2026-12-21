@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import {
   canFillInBackground,
-  fieldsPlanOf,
+  namedFieldsPlanOf,
 } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
@@ -40,7 +40,7 @@ async function readFieldPage(
 ) {
   const input = sweepRunInputSchema.parse(target);
   const requested = new Set(input.fields);
-  const fields = fieldsPlanOf(input.entity)
+  const fields = namedFieldsPlanOf(input.entity)
     ?.fields.filter(
       (field) => requested.has(field.key) && canFillInBackground(field),
     )

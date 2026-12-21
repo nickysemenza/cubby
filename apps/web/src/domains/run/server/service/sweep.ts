@@ -121,6 +121,8 @@ function fieldTargets(
   const byEntity = new Map<string, string[]>();
   for (const key of suggestFieldKeys) {
     const [entity = "", field = ""] = key.split(".");
+    // A broad sweep must not opt in fields that require an explicit target.
+    if (fieldPlan(entity, field)?.field.scoped) continue;
     byEntity.set(entity, [...(byEntity.get(entity) ?? []), field]);
   }
   return [...byEntity].map(([entity, fields]) => ({
