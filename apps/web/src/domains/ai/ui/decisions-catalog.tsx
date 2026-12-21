@@ -89,9 +89,9 @@ const COVERAGE_METRICS: readonly {
   },
   {
     key: "tbd",
-    label: "TBD",
-    size: 72,
-    description: "No saved answer yet.",
+    label: "No answer",
+    size: 92,
+    description: "No saved answer, including ineligible records.",
   },
   {
     key: "abstained",

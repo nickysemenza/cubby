@@ -152,6 +152,27 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
       screen.getByRole("columnheader", { name: /Stale prompt/i }),
     ).toBeInTheDocument();
     expect(within(rowEl!).getByText("12%")).toBeVisible();
+    // Unanswered column uses "No answer" instead of "TBD" and stays distinct from abstained.
+    expect(
+      screen.getByRole("columnheader", { name: /No answer/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("columnheader", { name: /\bTBD\b/i }),
+    ).not.toBeInTheDocument();
+    expect(within(rowEl!).getByText("15%")).toBeVisible();
+    expect(within(rowEl!).getByText("(15 of 100)")).toBeInTheDocument();
+    expect(
+      within(rowEl!).getByTitle(
+        /No answer: 15% \(15 of 100\)\. No saved answer, including ineligible records/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(rowEl!).getByText("5%")).toBeVisible();
+    expect(within(rowEl!).getByText("(5 of 100)")).toBeInTheDocument();
+    expect(
+      within(rowEl!).getByTitle(
+        /Abstained: 5% \(5 of 100\)\. Latest answer returned no pick\./i,
+      ),
+    ).toBeInTheDocument();
 
     // Inspector shows compact Coverage section with denominator and stale prompt caveat.
     const inspector = screen.getByRole("complementary", {
@@ -170,7 +191,15 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
     ).toBeVisible();
     expect(within(inspector).getByText("80% (80 of 100)")).toBeVisible();
     expect(within(inspector).getByText("0% (0 of 100)")).toBeVisible();
+    expect(within(inspector).getByText("15% (15 of 100)")).toBeVisible();
+    expect(within(inspector).getByText("5% (5 of 100)")).toBeVisible();
     expect(within(inspector).getByText("Unavailable")).toBeVisible();
+    expect(
+      within(inspector).getByText(/including ineligible records/i),
+    ).toBeVisible();
+    expect(
+      within(inspector).getByText(/Latest answer returned no pick\./i),
+    ).toBeVisible();
     expect(
       within(inspector).getByText(/different prompt version/i),
     ).toBeVisible();
