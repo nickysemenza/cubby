@@ -453,7 +453,7 @@ export async function shipmentTrackingReport(
 
   const buildTimelineRow = (
     row: (typeof actualTimeline)[number],
-    omitCarrierBoilerplate: boolean,
+    options: { omitCarrierBoilerplate: boolean; includeState: boolean },
   ): ReportRecordRow => {
     const sources = row.observationIds.flatMap((id) => {
       const observation = observations.get(id);
@@ -477,16 +477,16 @@ export async function shipmentTrackingReport(
       title,
       trailing: null,
       time: eventTime(row.event, reportedAt),
-      state: timelineRowState(row.event),
+      ...(options.includeState ? { state: timelineRowState(row.event) } : {}),
       ...(badges?.length ? { badges } : {}),
       lines: [
         ...(row.event.timeBasis === "notification_received" &&
-        !omitCarrierBoilerplate
+        !options.omitCarrierBoilerplate
           ? [{ text: "Notification received", tone: "muted" as const }]
           : []),
         ...(location ? [{ text: location, tone: "muted" as const }] : []),
         ...sourceLines(sources, {
-          omitPrimaryCarrierTracking: omitCarrierBoilerplate
+          omitPrimaryCarrierTracking: options.omitCarrierBoilerplate
             ? primaryTracking
             : null,
         }),
@@ -501,7 +501,12 @@ export async function shipmentTrackingReport(
       presentation: "timeline",
       empty: "No tracking events recorded.",
       // Newest-first for scanning; receipt fallbacks remain labeled separately.
-      rows: primaryTimeline.map((row) => buildTimelineRow(row, true)),
+      rows: primaryTimeline.map((row) =>
+        buildTimelineRow(row, {
+          omitCarrierBoilerplate: true,
+          includeState: true,
+        }),
+      ),
     },
     ...(digestMentions.length > 0
       ? [
@@ -509,7 +514,12 @@ export async function shipmentTrackingReport(
             kind: "records" as const,
             disclosureLabel: `Mail digest mentions (${digestMentions.length})`,
             empty: "No mail digest mentions.",
-            rows: digestMentions.map((row) => buildTimelineRow(row, false)),
+            rows: digestMentions.map((row) =>
+              buildTimelineRow(row, {
+                omitCarrierBoilerplate: false,
+                includeState: false,
+              }),
+            ),
           },
         ]
       : []),
