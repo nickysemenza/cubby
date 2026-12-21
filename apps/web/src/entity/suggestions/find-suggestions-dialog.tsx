@@ -10,7 +10,6 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient, useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, useMemo, type ReactNode } from "react";
@@ -54,9 +53,8 @@ const FAMILY_ROWS = [
 ] as const;
 type Family = (typeof FAMILY_ROWS)[number]["family"];
 
-/** The unit of each family's first counted step, which the estimate reports. */
 const FAMILY_NOUN = {
-  field: "entity",
+  field: "record",
   reconciliation: "scope",
 } satisfies Record<SweepStartInput["families"][number]["family"], string>;
 
@@ -159,7 +157,7 @@ export function useFindSuggestionsAction({
 
 /**
  * Starts one Sweep over the chosen families and scopes. The estimate reads
- * stored coverage before anything runs; Start creates the Sweep Run, whose
+ * the filtered record count before anything runs; Start creates the Sweep Run, whose
  * Steps show each family's progress and retry.
  */
 export function FindSuggestionsDialog({
@@ -235,7 +233,10 @@ export function FindSuggestionsDialog({
                             fields: fields.length
                               ? fields
                               : entityFields.map((field) => field.value),
-                            filters: preset?.field?.filters ?? {},
+                            filters:
+                              fieldEntity === preset?.field?.entity
+                                ? (preset.field.filters ?? {})
+                                : {},
                           },
                         ],
                       }
@@ -246,10 +247,9 @@ export function FindSuggestionsDialog({
           ),
         }
       : null;
-  const [debounced] = useDebouncedValue(input, { wait: 300 });
   const estimate = useQuery({
-    ...run.sweepEstimate.queryOptions(debounced ?? { families: [] }),
-    enabled: open && debounced !== null,
+    ...run.sweepEstimate.queryOptions(input ?? { families: [] }),
+    enabled: open && input !== null,
   });
 
   return (
@@ -263,7 +263,10 @@ export function FindSuggestionsDialog({
         primary={{
           label: "Start Sweep",
           pendingLabel: "Starting…",
-          disabled: input === null,
+          disabled:
+            !input ||
+            !estimate.data?.families.some((row) => row.records > 0) ||
+            estimate.isError,
           onClick: async () => {
             if (!input) return;
             const { runId } = await run.sweep.call(input);
@@ -325,7 +328,7 @@ export function FindSuggestionsDialog({
             Estimate
             <span className="font-normal text-muted-foreground">
               {" "}
-              from stored coverage; nothing runs until you start
+              before reusing existing answers
             </span>
           </p>
           {estimate.error ? (
@@ -349,8 +352,8 @@ export function FindSuggestionsDialog({
             <p className="text-muted-foreground">Estimating…</p>
           )}
           <Description className="mt-1.5">
-            Already-covered records are skipped. Paid model calls pause at the
-            AI budget and resume in the next window.
+            Each field can ask a separate question. Cubby reuses current answers
+            and queues new field questions when included usage runs out.
           </Description>
         </div>
       </Overlay>
