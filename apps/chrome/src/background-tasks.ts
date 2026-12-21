@@ -1854,43 +1854,22 @@ function pairVisibleOrderLinks(
 ): { orderId: string; linkRef: string }[] {
   if (inspection.kind !== "order_list" || !inspection.visibleOrders.length)
     return [];
-  // Two-pass pairing across ALL visible rows (not just the first 60) so a
-  // collision with a later row is always rejected instead of keeping a
-  // colliding URL.
-  const candidates: { orderId: string; cleanHref: string }[] = [];
-  const orderIdsByHref = new Map<string, Set<string>>();
-  for (const row of inspection.visibleOrders) {
-    const cleanHref = canonicalAgentHref(
-      row.detailUrl,
-      pageUrl,
-      extraDenied,
-      row.orderId,
-    );
-    if (!cleanHref || isDenied(cleanHref, postState)) continue;
-    const orderId = row.orderId;
-    const normKey = orderKey(orderId);
-    if (!normKey) continue;
-    const set = orderIdsByHref.get(cleanHref) ?? new Set<string>();
-    set.add(normKey);
-    orderIdsByHref.set(cleanHref, set);
-    candidates.push({ orderId, cleanHref });
+  // WASM's navigable_orders already rejects conflicting IDs and raw URLs.
+  // Distinct URLs can still collapse to one visible ref after normalization.
+  // Resolve every collision before limiting the result.
+  const refs = new Map(links.map(({ href, ref }) => [href, ref]));
+  const owners = new Map<string, string | null>();
+  for (const { orderId, detailUrl } of inspection.visibleOrders) {
+    const href = canonicalAgentHref(detailUrl, pageUrl, extraDenied, orderId);
+    if (!href || isDenied(href, postState) || !orderKey(orderId)) continue;
+    const ref = refs.get(href);
+    if (ref) owners.set(ref, owners.has(ref) ? null : orderId);
   }
-
-  const refByHref = new Map<string, string>();
-  for (const l of links) refByHref.set(l.href, l.ref);
-  const byId = new Map<string, { orderId: string; linkRef: string }>();
-  for (const { orderId, cleanHref } of candidates) {
-    if (byId.size >= 60) break;
-    if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
-    const normKey = orderKey(orderId);
-    if (orderId.length > 64 || byId.has(normKey)) continue;
-    // A printed row may corroborate a visible reference, never create
-    // one outside this read's section, visibility or interaction checks.
-    const ref = refByHref.get(cleanHref);
-    if (!ref) continue;
-    byId.set(normKey, { orderId, linkRef: ref });
-  }
-  return [...byId.values()];
+  return [...owners]
+    .flatMap(([linkRef, orderId]) =>
+      orderId && orderId.length <= 64 ? [{ orderId, linkRef }] : [],
+    )
+    .slice(0, 60);
 }
 
 function observationImages(bundle: PageBundle) {
