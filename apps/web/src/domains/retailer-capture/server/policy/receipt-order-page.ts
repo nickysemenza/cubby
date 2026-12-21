@@ -82,22 +82,28 @@ export async function receiptOrderDestination(
   orderId: string,
   resolveDetail: (link: URL) => Promise<URL | null>,
 ) {
+  const home = verifiedPageUrl(website);
+  if (!home || !validOrderId(orderId)) return null;
+  const host = new URL(home).hostname;
   const labeled = new Set(
     links
-      .filter((l) => l.text.trim().replace(/^#/u, "") === orderId)
+      .filter(
+        ({ text, href }) =>
+          text.trim().replace(/^#/u, "") === orderId && !/\s/u.test(href),
+      )
       .map((l) => l.href),
   );
-  const [href] = labeled;
-  if (!href) return receiptOrderPage(text, website, orderId);
-  const home = verifiedPageUrl(website);
-  if (!home || !validOrderId(orderId) || labeled.size !== 1 || /\s/u.test(href))
-    return null;
   const direct = (value: string) => receiptOrderPage(value, website, orderId);
-  if (direct(href)) return direct(text + "\n" + href);
-  const link = receiptDetailLink(href, new URL(home).hostname);
-  if (!link) return direct(text);
+  // Compare normalized order pages. Ignore unrelated trackers even if
+  // they display the order number. Never pick between two opaque links.
+  const printed = [text, ...labeled].join("\n");
+  const page = direct(printed);
+  const [href] = labeled;
+  if (page || !href || labeled.size !== 1) return page;
+  const link = receiptDetailLink(href, host);
+  if (!link) return null;
   const next = await resolveDetail(link).catch(() => null);
   if (!next || next.origin !== link.origin || direct(next.href) !== next.href)
     return null;
-  return direct(text + "\n" + next.href);
+  return direct(printed + "\n" + next.href);
 }

@@ -135,7 +135,9 @@ export async function hydrateRetainedMailRow<T extends OrderMailContentColumns>(
   return { ...row, content };
 }
 
-async function hydrateRetainedMailRows<T extends OrderMailContentColumns>(
+export async function hydrateRetainedMailRows<
+  T extends OrderMailContentColumns,
+>(
   rows: readonly T[],
   storage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<(T & { content: RetainedMailContent })[]> {

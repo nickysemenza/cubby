@@ -59,7 +59,10 @@ async function senderWebsiteVendors(db: Db, address: string) {
 }
 
 /** Exact sender attribution, otherwise the one Vendor whose website matches. */
-async function senderProofVendors(db: Db, senders: readonly (string | null)[]) {
+export async function senderProofVendors(
+  db: Db,
+  senders: readonly (string | null)[],
+) {
   const addresses = [
     ...new Set(
       senders.flatMap((sender) => {

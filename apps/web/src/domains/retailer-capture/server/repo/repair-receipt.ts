@@ -23,13 +23,18 @@ import {
 } from "~/domains/email/server/repo/email-sql";
 import {
   RETAINED_MAIL_PROVIDERS,
+  hydrateRetainedMailRows,
   resolveOrderMailContent,
 } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { hasExcludedGmailLabel } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import {
+  senderProofVendor,
+  senderProofVendors,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
+import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -37,6 +42,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { observedParcelOrders } from "../policy/order-finding";
 import { receiptOrderDestination } from "../policy/receipt-order-page";
@@ -288,7 +294,9 @@ export async function readRepairReceipt(
 
 // A receipt can supply a navigation hint, never a saved locator. Bind the
 // immutable original and live ownership so later checks need no blob I/O.
-async function orderPageSource(
+// Bound storage reads and refuse an incomplete set rather than picking a winner.
+const maxPageReceipts = 6;
+async function orderPageSources(
   db: Database,
   member: CaptureMember,
   purchaseId: string,
@@ -312,29 +320,32 @@ async function orderPageSource(
  JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
  WHERE v."orderEvidence"=${vendorOrderEvidence.enum.online_account} AND v.website IS NOT NULL
  AND e."mailKeysChecksum"=e.checksum AND jsonb_typeof(e."orderKeys")='array'
- AND e."orderKeys" ? p."orderId" LIMIT 2`);
-  const row = rows[0];
-  if (
-    !row ||
-    rows.length !== 1 ||
-    (await senderProofVendor(db, row.sender))?.vendor.id !== row.vendorId
-  )
-    return null;
-  return row;
+ AND e."orderKeys" ? p."orderId" ORDER BY r."emailId" LIMIT ${maxPageReceipts + 1}`);
+  if (!rows.length || rows.length > maxPageReceipts) return [];
+  const senders = await senderProofVendors(
+    db,
+    rows.map((row) => row.sender),
+  );
+  return rows.filter(
+    (row) => senders.get(senderAddress(row.sender) ?? "")?.id === row.vendorId,
+  );
 }
 
-type PageSource = NonNullable<Awaited<ReturnType<typeof orderPageSource>>>;
-function pageProof(row: PageSource, url: string) {
+type PageSources = Awaited<ReturnType<typeof orderPageSources>>;
+function pageProof(rows: PageSources, url: string) {
+  // Keep the existing single-receipt proof valid across deployment.
   return sha256Hex(
     JSON.stringify([
       url,
-      row.emailId,
-      row.checksum,
-      row.contentObjectKey,
-      row.vendorId,
-      row.accountId,
-      row.website,
-      row.orderId,
+      ...rows.flatMap((row) => [
+        row.emailId,
+        row.checksum,
+        row.contentObjectKey,
+        row.vendorId,
+        row.accountId,
+        row.website,
+        row.orderId,
+      ]),
     ]),
   );
 }
@@ -345,23 +356,27 @@ export async function receiptStart(
   purchaseId: string,
   resolveDetail: (link: URL) => Promise<URL | null>,
 ) {
-  const row = await orderPageSource(db, member, purchaseId);
-  if (!row) return null;
-  const content = await resolveOrderMailContent({
-    contentObjectKey: row.contentObjectKey,
-    headers: null,
-  }).catch(() => null);
-  // Optional navigation must not prevent a Run starting when storage is unavailable.
-  if (!content) return null;
-  const { links, linksOmitted } = mailReadContent(content, {});
+  const rows = await orderPageSources(db, member, purchaseId);
+  const first = rows[0];
+  if (!first) return null;
+  const receipts = await hydrateRetainedMailRows(
+    rows.map(({ contentObjectKey }) => ({ contentObjectKey, headers: null })),
+  ).catch(() => null);
+  if (!receipts) return null;
+  // Scan before the display budgets of mail_read, which can discard a
+  // second destination. A partial set cannot establish agreement.
+  const html = receipts.flatMap(({ content }) =>
+    content.bodyHtml ? [htmlWasm.compact_email_html(content.bodyHtml)] : [],
+  );
+  if (html.some((part) => part.cue_links_omitted)) return null;
   const url = await receiptOrderDestination(
-    content.bodyText ?? "",
-    linksOmitted ? [] : links,
-    row.website,
-    row.orderId,
+    receipts.map((r) => r.content.bodyText).join("\n"),
+    html.flatMap((part) => part.links),
+    first.website,
+    first.orderId,
     resolveDetail,
   );
-  return url ? { url, proof: await pageProof(row, url) } : null;
+  return url ? { url, proof: await pageProof(rows, url) } : null;
 }
 
 export async function currentReceiptStart(
@@ -370,6 +385,6 @@ export async function currentReceiptStart(
   purchaseId: string,
   start: { url: string; proof: string },
 ) {
-  const row = await orderPageSource(db, member, purchaseId);
-  return !!row && (await pageProof(row, start.url)) === start.proof;
+  const rows = await orderPageSources(db, member, purchaseId);
+  return !!rows.length && (await pageProof(rows, start.url)) === start.proof;
 }
