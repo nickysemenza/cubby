@@ -10,6 +10,7 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
+  type PurchaseShortcode,
   type ShopOrderId,
   type VendorId,
   type RunId,
@@ -1354,8 +1355,91 @@ async function resolveRelinkPurchaseForShopOrder(
   return { purchaseId: bridged, retainAliases: false };
 }
 
+const shopOrderNeedsRelink = () =>
+  or(
+    isNull(shopOrder.linkedPurchaseId),
+    notExists(
+      sql`(SELECT 1 FROM "Purchase" p WHERE p.id = ${shopOrder.linkedPurchaseId} AND ${notDeleted("p")})`,
+    ),
+  );
+
 /**
- * Re-evaluate unlinked durable ShopOrder records against late-arriving Email,
+ * Link a materialized ShopOrder to a live Purchase, or unlink it when
+ * `purchaseShortcode` is null.
+ */
+export async function linkShopOrderPurchase(
+  db: Database,
+  shopOrderShortcode: string,
+  purchaseShortcode: string | null,
+) {
+  return withMoneyLock(db, async (tx) => {
+    const q = getDb(tx);
+    const [order] = await q
+      .select({
+        id: shopOrder.id,
+        shortcode: shopOrder.shortcode,
+        vendorId: shopOrder.vendorId,
+        linkedPurchaseId: shopOrder.linkedPurchaseId,
+      })
+      .from(shopOrder)
+      .where(
+        and(eq(shopOrder.shortcode, shopOrderShortcode), notDeleted(shopOrder)),
+      )
+      .limit(1);
+    if (!order) {
+      throw new Error(`ShopOrder not found: ${shopOrderShortcode}`);
+    }
+    let targetPurchaseId: PurchaseId | null = null;
+    let targetPurchaseShortcode: PurchaseShortcode | null = null;
+    let nextVendorId = order.vendorId;
+    if (purchaseShortcode !== null) {
+      const [target] = await q
+        .select({
+          id: purchase.id,
+          shortcode: purchase.shortcode,
+          vendorId: purchase.vendorId,
+        })
+        .from(purchase)
+        .where(
+          and(eq(purchase.shortcode, purchaseShortcode), notDeleted(purchase)),
+        )
+        .limit(1);
+      if (!target) {
+        throw new Error(`Purchase not found: ${purchaseShortcode}`);
+      }
+      targetPurchaseId = target.id;
+      targetPurchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
+      if (nextVendorId === null && target.vendorId !== null) {
+        nextVendorId = target.vendorId;
+      }
+    }
+    if (
+      order.linkedPurchaseId !== targetPurchaseId ||
+      order.vendorId !== nextVendorId
+    ) {
+      await q
+        .update(shopOrder)
+        .set({
+          linkedPurchaseId: targetPurchaseId,
+          vendorId: nextVendorId,
+          updatedAt: new Date(),
+        })
+        .where(eq(shopOrder.id, order.id));
+      await dirtyEmailStatesForFulfillmentLink(tx, {
+        shopOrderIds: [order.id],
+      });
+      await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+    }
+    return {
+      id: parseShortcodeFor("shopOrder", order.shortcode),
+      linkedPurchaseId: targetPurchaseShortcode,
+    };
+  });
+}
+
+/**
+ * Re-evaluate unlinked durable ShopOrder records (including orders whose
+ * previous linkedPurchaseId was soft-deleted) against late-arriving Email,
  * Shipment, and bank/Purchase evidence in bounded pages so orders imported
  * before their email, shipment, or statement settlement converge automatically.
  */
@@ -1388,7 +1472,7 @@ export async function relinkUnlinkedShopOrdersPage(
     .where(
       and(
         notDeleted(shopOrder),
-        isNull(shopOrder.linkedPurchaseId),
+        shopOrderNeedsRelink(),
         after ? gt(shopOrder.id, after) : undefined,
       ),
     )
@@ -1442,7 +1526,7 @@ export async function relinkUnlinkedShopOrdersPage(
           and(
             eq(shopOrder.id, order.id),
             notDeleted(shopOrder),
-            isNull(shopOrder.linkedPurchaseId),
+            shopOrderNeedsRelink(),
           ),
         )
         .limit(1);
@@ -1464,9 +1548,7 @@ export async function relinkUnlinkedShopOrdersPage(
       const updated = await q
         .update(shopOrder)
         .set({ linkedPurchaseId: resolvedPurchaseId, vendorId })
-        .where(
-          and(eq(shopOrder.id, order.id), isNull(shopOrder.linkedPurchaseId)),
-        )
+        .where(and(eq(shopOrder.id, order.id), shopOrderNeedsRelink()))
         .returning({ id: shopOrder.id });
       if (updated.length > 0) {
         await dirtyEmailStatesForFulfillmentLink(tx, {

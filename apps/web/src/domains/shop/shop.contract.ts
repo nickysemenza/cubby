@@ -130,6 +130,19 @@ export const shopContract = defineContract(
       }),
       output: z.object({ run: shortcodeSchema("run") }),
     }),
+    linkPurchase: mutation({
+      exposure: "capability",
+      description:
+        "Link a materialized ShopOrder to a live Purchase, or pass null to unlink it.",
+      input: z.strictObject({
+        id: shortcodeSchema("shopOrder"),
+        purchaseId: shortcodeSchema("purchase").nullable(),
+      }),
+      output: z.object({
+        id: shortcodeSchema("shopOrder"),
+        linkedPurchaseId: shortcodeSchema("purchase").nullable(),
+      }),
+    }),
     clearRateLimit: change(
       "Settings shortcut to clear the member's Shop rate-limit gate; MCP uses maintenance.clearProviderGate",
     ),

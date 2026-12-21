@@ -97,6 +97,75 @@ export const CURRENCY_MINOR_DIGITS: Readonly<Record<string, number>> = {
 export const currencyMinorDigits = (code: string): number =>
   CURRENCY_MINOR_DIGITS[code.trim().toUpperCase()] ?? 2;
 
+/** ISO-4217 codes that are funds, metals, or test codes, never a fiat price. */
+const NON_FIAT_CURRENCIES = new Set([
+  "XAG",
+  "XAU",
+  "XBA",
+  "XBB",
+  "XBC",
+  "XBD",
+  "XDR",
+  "XPD",
+  "XPT",
+  "XSU",
+  "XTS",
+  "XUA",
+  "XXX",
+]);
+
+let knownIsoCurrencies: ReadonlySet<string> | null | undefined;
+const isoCurrencies = (): ReadonlySet<string> | null => {
+  if (knownIsoCurrencies === undefined) {
+    try {
+      knownIsoCurrencies = new Set(Intl.supportedValuesOf("currency"));
+    } catch {
+      // SILENT: a runtime without ICU currency data falls back to code shape.
+      knownIsoCurrencies = null;
+    }
+  }
+  return knownIsoCurrencies;
+};
+
+/**
+ * True when `code` is a three-letter ISO-4217 fiat currency (excluding metals,
+ * funds, test codes, and arbitrary non-fiat loyalty/certificate units).
+ */
+export const isIso4217FiatCurrency = (code: string | null): boolean => {
+  if (code === null || !/^[A-Z]{3}$/u.test(code)) return false;
+  if (NON_FIAT_CURRENCIES.has(code)) return false;
+  return isoCurrencies()?.has(code) ?? true;
+};
+
+/**
+ * A non-USD ISO-4217 fiat code Cubby can store source amounts in and estimate
+ * through the reference-rate feed.
+ */
+export const isSupportedForeignCurrency = (code: string | null): boolean =>
+  code !== "USD" && isIso4217FiatCurrency(code);
+
+let cachedForeignCurrencies: readonly string[] | undefined;
+
+/** All supported non-USD ISO-4217 fiat currency codes (sorted). */
+export const supportedForeignCurrencies = (): readonly string[] => {
+  if (cachedForeignCurrencies === undefined) {
+    const known = isoCurrencies();
+    cachedForeignCurrencies = known
+      ? [...known].filter((code) => isSupportedForeignCurrency(code)).sort()
+      : [];
+  }
+  return cachedForeignCurrencies;
+};
+
+/** Normalize a candidate currency code, returning null for non-fiat units. */
+export const normalizeIso4217Currency = (
+  code: string | null,
+): string | null => {
+  if (code === null) return null;
+  const upper = code.trim().toUpperCase();
+  return isIso4217FiatCurrency(upper) ? upper : null;
+};
+
 const MAX_SOURCE_MINOR = 100_000_000_000_000;
 
 const assertSourceMinor = (minor: number): void => {

@@ -1,11 +1,13 @@
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
+import { supportedForeignCurrencies } from "@cubby/schemas/values/money";
 import { sql, type SQL } from "drizzle-orm";
 
 import {
   acceptedOrderLinesBoundToSql,
   acceptedOrderLinesSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
@@ -25,15 +27,22 @@ const unpricedItemizationSourceSql = (original: SQL): SQL<boolean> =>
 
 /**
  * Pricing protection follows immutable provenance, even after
- * moving/reclassifying the Expense: a foreign receipt line, or an unpriced
+ * moving/reclassifying the Expense: a foreign fiat receipt line, or an unpriced
  * itemization line whose money its aggregate Expense already carries.
+ * Non-fiat loyalty/certificate units (e.g. airline upgrade certificates) are
+ * not foreign fiat currencies and stay editable through normal USD pricing.
  */
-export const foreignExpenseOriginSql = (
-  expenseId: SQL,
-): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM ${acceptedOrderLinesSql} accepted WHERE accepted."expenseId"=${expenseId}
-  AND ((accepted.extraction#>>'{candidate,currency}' IS NOT NULL AND accepted.extraction#>>'{candidate,currency}' <> 'USD')
-    OR ${unpricedItemizationSourceSql(sql`accepted."originalOrder"`)}))`;
+export const foreignExpenseOriginSql = (expenseId: SQL): SQL<boolean> => {
+  const currencies = supportedForeignCurrencies();
+  const foreignCode =
+    currencies.length > 0
+      ? sql`(accepted.extraction #>> '{candidate,currency}') = ANY(${textArrayParam(currencies)})`
+      : sql`(accepted.extraction #>> '{candidate,currency}' IS NOT NULL AND accepted.extraction #>> '{candidate,currency}' <> 'USD')`;
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${acceptedOrderLinesSql} accepted WHERE accepted."expenseId"=${expenseId}
+    AND (${foreignCode}
+      OR ${unpricedItemizationSourceSql(sql`accepted."originalOrder"`)}))`;
+};
 
 type ExpenseLineRow = { id: SQL; purchaseId: SQL; lineKind: SQL };
 
