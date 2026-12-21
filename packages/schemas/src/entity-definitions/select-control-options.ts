@@ -104,6 +104,8 @@ const project_kindDescriptions = {
   garden:
     "Growing plants, planting, and plant care; not permanent construction",
   trip: "Travel and trip planning",
+  software:
+    "Software development, homelab infrastructure, and technical tooling",
 };
 const meal_typeDescriptions = {
   breakfast: "Morning meal",
@@ -253,6 +255,7 @@ const projectKindGlyphs = {
   renovation: "construction",
   garden: "garden",
   trip: "travel",
+  software: "terminal",
 } satisfies Record<(typeof projectKindValues)[number], Glyph>;
 
 const ledgerPartyKindGlyphs = {
@@ -368,6 +371,7 @@ export const selectControlOptions = {
         renovation: "Renovation",
         garden: "Garden",
         trip: "Trip",
+        software: "Software",
       },
       { role: "category", color: "domain-house", glyph: "project" },
       project_kindDescriptions,
@@ -382,6 +386,7 @@ export const selectControlOptions = {
       renovation: "category-5",
       garden: "domain-garden",
       trip: "category-1",
+      software: "category-3",
     } as const;
     return {
       ...option,

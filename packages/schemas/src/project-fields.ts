@@ -92,6 +92,7 @@ export const projectKindValues = [
   "renovation",
   "garden",
   "trip",
+  "software",
 ] as const;
 export const projectKindSchema = z.enum(projectKindValues);
 export type ProjectKind = z.infer<typeof projectKindSchema>;

@@ -31,7 +31,7 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 14;
+const PURCHASE_QUALITY_RULES_VERSION = 15;
 
 const linkedEmailEvidenceKinds = sqlEnumList(emailLinkEvidenceKind, [
   emailLinkEvidenceKind.enum.accepted,
@@ -346,7 +346,7 @@ async function loadPurchaseQualityRecords(
     coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft.settles AND qft.charge AND qft.status = ${financialTransactionStatus.enum.posted}), 0)::double precision AS "postedChargeTotal",
     coalesce(bool_or(qfa.id IS NOT NULL AND ${sql.raw(settlementReferencePredicate("qft", "qfa"))}), false) AS "hasSettlementReference",
     coalesce(bool_or(${settlementPartyConflictSql(sql`qfa`, sql`qft`, sql`party.member`)}) FILTER (WHERE qft.settles AND party.member IS NOT NULL), false) AS "partyConflict",
-    coalesce(bool_or(qft.charge AND coalesce(NOT (qfa.id = ANY(tender.accounts)), false)) FILTER (WHERE qft.settles), false) AS "tenderConflict"
+    coalesce(bool_or(qft.charge AND qft."amountMinor" > 0 AND coalesce(NOT (qfa.id = ANY(tender.accounts)), false)) FILTER (WHERE qft.settles), false) AS "tenderConflict"
     FROM ${settlementRows} qft
     -- includes-deleted: conflict evidence retains the allocated account; reference coverage requires liveness.
     LEFT JOIN "FinancialAccount" qfa ON qfa.id = qft."accountId"
