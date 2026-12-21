@@ -15,7 +15,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
-import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import {
+  applyFinanceCategorySuggestion,
+  loadFinanceSuggestionContext,
+} from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import {
   insertPurchaseEventRows,
@@ -47,14 +50,17 @@ import {
   product,
   purchase as purchaseTable,
   spendingCategory,
+  run as runTable,
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { runFieldFillJob } from "./fill-job";
 import { prepareFieldQuestions } from "./produce";
@@ -1052,8 +1058,107 @@ describe("reviewed linked finance category suggestions", () => {
     expect(await readReview()).toEqual(current);
   });
 
+  it("rechecks only prior spending answers for the edited vendor after commit", async () => {
+    const f = await fixture();
+    const other = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Unrelated shop",
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-02",
+      vendorId: other.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "New line",
+      purchaseId: f.purchase.id,
+      date: "2026-09-01",
+      cost: 200n,
+      trade: "other",
+      costType: "materials",
+      lineKind: "principal",
+    });
+    for (const [entity, recordId] of [
+      ["purchase", order.id],
+      ["purchase", f.purchase.id],
+      ["expense", f.line.id],
+    ] as const)
+      await runFieldFillJob(
+        ctx.db,
+        { entity, recordId, fields: ["spendingCategoryId"] },
+        { produce: async () => ({ proposal: null, outcome: "none" }) },
+      );
+    const evidence = await loadVendorSuggestionContext(
+      ctx.db,
+      f.vendor.shortcode,
+    );
+    const edit = (db = ctx.db) =>
+      applyFinanceCategorySuggestion(
+        { ...f.context, db },
+        financeCategoryApplyInput.parse({
+          entity: "vendor",
+          entityId: f.vendor.shortcode,
+          fingerprint: evidence.fingerprint,
+          defaultSpendingCategoryId: f.category.shortcode,
+          spendingProfile: "food_retail",
+        }),
+      );
+    const queue = captureBackgroundQueue();
+    try {
+      const jobs = () =>
+        queue.messages.filter(
+          (m) => m.version === 4 && m.kind === "taxonomy_refresh",
+        );
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await edit(tx);
+          expect(jobs()).toHaveLength(0);
+          throw new Error("Discard default");
+        }),
+      ).rejects.toThrow("Discard default");
+      expect(jobs()).toHaveLength(0);
+      await edit();
+      expect(jobs()).toHaveLength(1);
+      for (const job of jobs()) await executeBackgroundJobV4(ctx.db, job);
+      const runs = await getDb(ctx.db)
+        .select({ input: runTable.input })
+        .from(runTable)
+        .where(eq(runTable.cause, "evidence_changed"));
+      expect(runs).toEqual([
+        {
+          input: {
+            kind: "sweep",
+            families: [
+              {
+                family: "field",
+                scope: {
+                  targets: [
+                    {
+                      entity: "expense",
+                      fields: ["spendingCategoryId"],
+                      filters: { ids: [f.line.shortcode] },
+                    },
+                    {
+                      entity: "purchase",
+                      fields: ["spendingCategoryId"],
+                      filters: { ids: [f.purchase.shortcode] },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ]);
+    } finally {
+      queue.restore();
+    }
+  });
+
   it("isolates vendor default from its own inputs", async () => {
     const f = await fixture();
+    const linkedSubject = async () =>
+      (await loadFinanceSuggestionContext(ctx.db, "expense", f.line.shortcode))
+        .subject;
+    const beforeLine = await linkedSubject();
     const before = await loadVendorSuggestionContext(
       ctx.db,
       f.vendor.shortcode,
@@ -1068,6 +1173,7 @@ describe("reviewed linked finance category suggestions", () => {
     const after = await loadVendorSuggestionContext(ctx.db, f.vendor.shortcode);
     expect(after.fingerprint).not.toBe(before.fingerprint);
     expect(after.subject).toBe(before.subject);
+    expect(await linkedSubject()).not.toBe(beforeLine);
     expect(after.basis).toEqual(before.basis);
   });
 

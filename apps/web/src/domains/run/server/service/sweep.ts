@@ -331,6 +331,8 @@ export async function refreshTaxonomyPredictions(
   db: Database,
   job: Extract<BackgroundJobMessage, { kind: "taxonomy_refresh" }>,
 ) {
+  const linkedProducts = job.catalogs.includes("linkedSpending");
+  const vendorIds = job.vendorIds ?? [];
   const slots = fieldTargets().flatMap(({ entity, fields }) =>
     fields.flatMap((field) => {
       const catalog = predictionCatalog(entity, field);
@@ -338,14 +340,19 @@ export async function refreshTaxonomyPredictions(
         return [];
       if (job.catalogs.includes(catalog))
         return [{ entity, field, linkedOnly: false }];
-      // A product mapping can change spending evidence without changing the spending choices.
+      // Product mappings and vendor defaults change evidence without changing the choices.
       return catalog === "spendingCategory" &&
-        job.catalogs.includes("linkedSpending")
+        (linkedProducts || vendorIds.length > 0)
         ? [{ entity, field, linkedOnly: true }]
         : [];
     }),
   );
-  const rows = await previousCategoryAnswers(db, slots);
+  const rows = await previousCategoryAnswers(
+    db,
+    slots,
+    linkedProducts,
+    vendorIds,
+  );
   const targets = [];
   for (const { entity, field, ids } of rows) {
     // The list filter accepts 500 IDs and a Sweep accepts 50 targets.
