@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { type PurchaseId, parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import {
@@ -17,6 +17,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   refreshPaidPurchases,
+  refreshPriorExpenseMatches,
   enqueueSpendingPredictions,
 } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import {
@@ -203,6 +204,7 @@ const carryChargeMetadata = async (
   },
 ) => {
   const selection = {
+    vendorId: purchase.vendorId,
     vendorAccountId: purchase.vendorAccountId,
     accountPartyId: vendorAccount.ledgerPartyId,
     purchaserOverrideId: purchase.purchaserOverrideId,
@@ -391,6 +393,8 @@ const carryChargeMetadata = async (
   }
   return {
     carried,
+    deadVendorId: dead.vendorId,
+    survivorVendorId: survivor.vendorId,
     discardedStatedTotal: settledFromDead
       ? discardedStatedTotalOf(dead.statedTotal, survivor.statedTotal)
       : discardedStatedTotalOf(survivor.statedTotal, dead.statedTotal),
@@ -503,10 +507,40 @@ const foldChargeContents = async (
       actor,
     );
   }
-  const { carried, discardedStatedTotal, survivorStatedTotal } =
-    await carryChargeMetadata(tx, deadId, survivorId, options);
+  const {
+    carried,
+    deadVendorId,
+    survivorVendorId,
+    discardedStatedTotal,
+    survivorStatedTotal,
+  } = await carryChargeMetadata(tx, deadId, survivorId, options);
 
   await preservePurchaseItemAttribution(tx, [deadId], survivorId);
+
+  if (deadVendorId && deadVendorId !== survivorVendorId) {
+    // Capture the departing seller and any unlinked override repeat peers while
+    // the absorbed lines still sit on the old vendor; post-fold publish sees
+    // only the survivor's seller and soft-deletes `deadId`.
+    await enqueueSpendingPredictions(tx, "purchase", {
+      id: deadId,
+      vendorId: deadVendorId,
+    });
+    const priorUnlinkedOverrides = await tx
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, deadId),
+          isNull(expense.productId),
+          isNotNull(expense.spendingCategoryId),
+          notDeleted(expense),
+        ),
+      );
+    await refreshPriorExpenseMatches(
+      tx,
+      priorUnlinkedOverrides.map((row) => row.id),
+    );
+  }
 
   // Settlement allocations move onto the survivor, and where BOTH purchases held
   // a slice of the SAME transaction the two slices are SUMMED into one row.

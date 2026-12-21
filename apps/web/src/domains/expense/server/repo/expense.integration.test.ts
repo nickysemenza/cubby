@@ -48,7 +48,7 @@ import {
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   expense,
   project as projectTable,
@@ -61,6 +61,7 @@ import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { bulkUpdateFor } from "~/server/testing/entity-kernel";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -1745,5 +1746,144 @@ describe("expense repository — charge resolution on update", () => {
       limit: 20,
     });
     expect(audit.entries.filter((e) => e.action === "update")).toEqual([]);
+  });
+
+  it("refreshes the departing vendor profile and old unlinked override peers after a single-line vendor fold", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic vendor fold category",
+    });
+    const vendorA = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic departing vendor",
+      website: null,
+      notes: null,
+    });
+    const vendorB = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic destination vendor",
+      website: null,
+      notes: null,
+    });
+
+    const singleLinePurchaseA = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendorA.entityId,
+      date: "2026-09-10",
+    });
+    const overrideLine = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: singleLinePurchaseA.id,
+      name: "Synthetic cold brew",
+      cost: 550n,
+      date: "2026-09-10",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      spendingCategoryId: category.id,
+    });
+
+    const peerPurchaseA = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendorA.entityId,
+      date: "2026-09-09",
+    });
+    const peerAtA = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: peerPurchaseA.id,
+      name: "Synthetic cold brew",
+      cost: 550n,
+      date: "2026-09-09",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+    const unrelatedAtA = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: peerPurchaseA.id,
+      name: "Synthetic paper filters",
+      cost: 900n,
+      date: "2026-09-09",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    const peerPurchaseB = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendorB.entityId,
+      date: "2026-08-01",
+    });
+    const peerAtB = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: peerPurchaseB.id,
+      name: "Synthetic cold brew",
+      cost: 550n,
+      date: "2026-08-01",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    const queue = captureBackgroundQueue();
+    const fills = () =>
+      queue.messages.filter((m) => m.version === 4 && m.kind === "field_fill");
+    try {
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await updateExpense(
+            tx,
+            overrideLine.shortcode,
+            { vendor: "Synthetic destination vendor" },
+            ctx.actor,
+          );
+          expect(fills()).toEqual([]);
+          throw new Error("Rollback cross-vendor fold");
+        }),
+      ).rejects.toThrow("Rollback cross-vendor fold");
+      expect(fills()).toEqual([]);
+
+      await updateExpense(
+        ctx.db,
+        overrideLine.shortcode,
+        { vendor: "Synthetic destination vendor" },
+        ctx.actor,
+      );
+
+      const [movedLine] = await getDb(ctx.db)
+        .select({ purchaseId: expense.purchaseId })
+        .from(expense)
+        .where(eq(expense.id, overrideLine.id));
+      expect(movedLine?.purchaseId).not.toBeNull();
+      expect(movedLine?.purchaseId).not.toBe(singleLinePurchaseA.id);
+
+      const [foldedPurchaseA] = await getDb(ctx.db)
+        .select({ deletedAt: purchase.deletedAt })
+        .from(purchase)
+        .where(eq(purchase.id, singleLinePurchaseA.id));
+      expect(foldedPurchaseA?.deletedAt).not.toBeNull();
+
+      const targets = fills().map(({ entity, recordId }) => ({
+        entity,
+        recordId,
+      }));
+      expect(
+        new Set(targets.map((t) => `${t.entity}:${t.recordId}`)).size,
+      ).toBe(targets.length);
+      expect(targets).toEqual(
+        expect.arrayContaining([
+          { entity: "expense", recordId: peerAtA.id },
+          { entity: "expense", recordId: overrideLine.id },
+          { entity: "expense", recordId: peerAtB.id },
+          { entity: "vendor", recordId: vendorA.entityId },
+          { entity: "vendor", recordId: vendorB.entityId },
+          { entity: "purchase", recordId: movedLine!.purchaseId! },
+        ]),
+      );
+      expect(targets).not.toContainEqual({
+        entity: "expense",
+        recordId: unrelatedAtA.id,
+      });
+      expect(targets).not.toContainEqual({
+        entity: "purchase",
+        recordId: singleLinePurchaseA.id,
+      });
+      expect(targets).not.toContainEqual({
+        entity: "purchase",
+        recordId: peerPurchaseA.id,
+      });
+    } finally {
+      queue.restore();
+    }
   });
 });
