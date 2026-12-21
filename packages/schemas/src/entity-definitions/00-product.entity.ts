@@ -1896,8 +1896,7 @@ Rules:
         },
         // Read-only, list-only computed values carried on `ProductListItem`
         // (never a stored `Product` column) — each needs the override
-        // `productlist.tsx` supplies, per docs/entities.md's "declaration
-        // wins" rule.
+        // `productlist.tsx` supplies, because the entity declaration wins.
         {
           output: false,
           key: "expenseTotal",

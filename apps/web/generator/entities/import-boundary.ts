@@ -1,5 +1,5 @@
 // Generator-time guard for the transitive import boundary entity declarations
-// must respect (docs/entities.md). A declaration file
+// must respect (see README.md#working-on-it). A declaration file
 // (`packages/schemas/src/entity-definitions/*.entity.ts`) and every helper
 // module it transitively imports are the generator's INPUT: they must never
 // reach generated artifacts (`packages/schemas/src/generated/**`), canonical
@@ -7,7 +7,7 @@
 // boundary, or test-only modules.
 //
 // Walking the real transitive import graph with `oxc-parser` checks every hop
-// directly without requiring a hand-maintained allowlist in `vite.config.ts`.
+// directly without requiring a hand-maintained allowlist in `tools/vite/lint.ts`.
 // Checking specifiers before resolving files on disk guarantees the guard still
 // catches `generated/` imports on a clean checkout before codegen runs.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -228,7 +228,7 @@ export function validateEntityDeclarationImportBoundary(): void {
 
   if (violations.length > 0) {
     throw new EntityDeclarationError(
-      `Entity declarations transitively cross the generator import boundary (docs/entities.md):\n` +
+      `Entity declarations transitively cross the generator import boundary:\n` +
         violations
           .map(
             (violation) =>

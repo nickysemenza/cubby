@@ -227,7 +227,7 @@ const compileEditIntents = (
  * `editorFields` pseudo-field, since detail/table/bulk surfaces only have
  * model data), and the basis -> target edges across an entity's suggest
  * fields must stay acyclic so one request can resolve them in dependency
- * order (see `docs/entities.md`).
+ * order.
  */
 const isValidSuggestTarget = (
   field: EntityField,

@@ -97,7 +97,7 @@ public struct PlacedAction: Sendable, Hashable, Identifiable {
 }
 
 /// Where each of a record's actions appears, from the manifest, native plans and server
-/// availability (`docs/entities.md` "Native action placement"). Unavailable actions are absent
+/// availability. Unavailable actions are absent
 /// from swipes and context menus, and dimmed with their reason elsewhere.
 public struct ActionPlacement: Sendable {
     /// List quick actions, then one-tap non-destructive verbs; at most two. Full swipe runs the first.

@@ -173,7 +173,7 @@ interface TextRosterSuggestSpec extends TextRosterSuggestDecision {
 /**
  * A `control.suggest.mode: "prune"` target: instead of picking a value, it
  * proposes *removing* entries from its own current array (an implicit
- * self-basis — `docs/entities.md`). `fields/suggest.ts`'s `resolvePruneTarget`
+ * self-basis). `fields/suggest.ts`'s `resolvePruneTarget`
  * is the only reader: it parses the self-basis JSON array via `candidates`,
  * asks `deterministic` for the subset `redundantTokens` already flags at
  * probability 1, then spends at most `maxDecisionCandidates` per-tag decision binary
