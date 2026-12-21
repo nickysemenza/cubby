@@ -11,8 +11,10 @@ import { useMutation } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
 import { formatInstant } from "~/lib/date-format";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -110,6 +112,15 @@ export function FieldOriginLine({
             </time>
           ) : null}
           <span>Review only</span>
+          {origin.guess.run ? (
+            <RecordPillHost host="strip">
+              <EntityRefLink
+                entity="run"
+                id={origin.guess.run}
+                name="View run"
+              />
+            </RecordPillHost>
+          ) : null}
         </div>
       ) : empty && origin.guess ? (
         <p className="text-muted-foreground">

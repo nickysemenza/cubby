@@ -115,7 +115,7 @@ async function expenseCategorySteps(
         value: evidence?.repeat?.category ?? null,
         assigned: false,
         unavailableReason: !evidence?.repeat
-          ? "No eligible matching override"
+          ? "No eligible match"
           : evidence.repeat.count > 1
             ? `Conflicting overrides across ${evidence.repeat.count} categories`
             : "For review only",

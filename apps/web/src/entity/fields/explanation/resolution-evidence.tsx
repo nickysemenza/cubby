@@ -176,7 +176,7 @@ export function ResolutionEvidence({
   return (
     <section
       aria-label="Field sources"
-      className="grid min-w-0 gap-3 border-t border-border pt-3"
+      className="grid min-w-0 gap-1.5 border-t border-border pt-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={sectionLabelClassName}>
@@ -218,7 +218,7 @@ export function ResolutionEvidence({
       {contributors.length > 0 ? (
         <section
           aria-label="Contributing records"
-          className="grid min-w-0 gap-3 border-t border-border pt-3"
+          className="grid min-w-0 gap-1.5 border-t border-border pt-2"
         >
           <h4 className={sectionLabelClassName}>
             Contributing records ({contributors.length})
@@ -341,9 +341,6 @@ function buildLedgerEntries(
   return entries;
 }
 
-const DESKTOP_GRID =
-  "@min-[34rem]/field-ledger:grid-cols-[2rem_minmax(0,21%)_minmax(0,22%)_minmax(0,18%)_minmax(0,1fr)]";
-
 function ResolutionLedger({
   block,
   steps,
@@ -367,23 +364,10 @@ function ResolutionLedger({
           </p>
         ) : null
       ) : (
-        <div className="@container/field-ledger overflow-hidden rounded-lg border border-border bg-card">
-          <div
-            aria-hidden="true"
-            className={cn(
-              "hidden bg-muted/50 text-[11px] font-medium text-muted-foreground @min-[34rem]/field-ledger:grid",
-              DESKTOP_GRID,
-            )}
-          >
-            <span className="px-1.5 py-2 text-center">#</span>
-            <span className="px-2 py-2">Priority</span>
-            <span className="px-2 py-2">Source</span>
-            <span className="px-2 py-2">Value</span>
-            <span className="px-2 py-2 pr-3">Why</span>
-          </div>
+        <div className="min-w-0">
           <ol
             aria-label={block.title ?? "All sources in priority order"}
-            className="grid text-xs tabular-nums"
+            className="@container grid text-xs tabular-nums"
           >
             {entries.map((entry) => (
               <LedgerRowView
@@ -421,10 +405,12 @@ function ResolutionLedger({
 
 function LedgerPriorityCell({
   row,
+  rowSourceName,
   primaryStep,
 }: {
   row: ReportRecordRow;
   primaryStep: FieldDecisionStep | undefined;
+  rowSourceName: string | null;
 }) {
   const sourceSubtitle =
     primaryStep &&
@@ -440,10 +426,13 @@ function LedgerPriorityCell({
     (badge) => `${badge.tone ?? ""}:${badge.label}`,
   );
   return (
-    <div className="col-start-2 row-start-1 grid min-w-0 content-start gap-0.5 [overflow-wrap:anywhere] @min-[34rem]/field-ledger:col-auto @min-[34rem]/field-ledger:row-auto @min-[34rem]/field-ledger:px-2 @min-[34rem]/field-ledger:py-2.5">
-      <span className="font-medium text-foreground">
-        <ShortcodeProse>{row.title}</ShortcodeProse>
-      </span>
+    <div className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+      {!row.entity || !row.id || rowSourceName !== row.title ? (
+        <span className="font-medium text-foreground">
+          <ShortcodeProse>{row.title}</ShortcodeProse>
+        </span>
+      ) : null}
+      <LedgerSourceCell row={row} rowSourceName={rowSourceName} />
       {sourceSubtitle ? (
         <span className="text-[11px] text-muted-foreground">
           {sourceSubtitle}
@@ -476,18 +465,16 @@ function LedgerPriorityCell({
 
 function LedgerSourceCell({
   row,
-  primaryStep,
   rowSourceName,
 }: {
   row: ReportRecordRow;
-  primaryStep: FieldDecisionStep | undefined;
   rowSourceName: string | null;
 }) {
   const parsedRowEntity = row.entity
     ? entitySchema.safeParse(row.entity)
     : null;
   return (
-    <div className="col-span-2 col-start-2 row-start-2 grid min-w-0 content-start gap-1 [overflow-wrap:anywhere] text-muted-foreground @min-[34rem]/field-ledger:col-auto @min-[34rem]/field-ledger:row-auto @min-[34rem]/field-ledger:px-2 @min-[34rem]/field-ledger:py-2.5 @min-[34rem]/field-ledger:text-foreground">
+    <>
       {row.entity && row.id ? (
         parsedRowEntity?.success ? (
           <ExplanationEntityLink
@@ -501,10 +488,6 @@ function LedgerSourceCell({
             text={rowSourceName ?? row.id}
           />
         )
-      ) : primaryStep?.source === "self" ? (
-        <span className="text-muted-foreground">This record</span>
-      ) : !row.time && !row.at && !row.externalLink ? (
-        <span className="text-muted-foreground">—</span>
       ) : null}
 
       {row.time ? (
@@ -529,7 +512,7 @@ function LedgerSourceCell({
           <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
         </a>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -550,19 +533,17 @@ function LedgerValueCell({
   const isBlocked = status === "blocked";
   const isPreviewTarget = isNextOnReset && previewingReset;
   return (
-    <div className="col-start-3 row-start-1 grid max-w-[9.5rem] content-start gap-0.5 text-right [overflow-wrap:anywhere] @min-[34rem]/field-ledger:col-auto @min-[34rem]/field-ledger:row-auto @min-[34rem]/field-ledger:max-w-none @min-[34rem]/field-ledger:px-2 @min-[34rem]/field-ledger:py-2.5 @min-[34rem]/field-ledger:text-left">
-      <span
-        className={cn(
-          "font-medium",
-          isUsed || isPreviewTarget
-            ? "font-semibold text-positive"
-            : row.trailing
-              ? "text-foreground"
-              : "text-muted-foreground",
-        )}
-      >
-        {row.trailing ? <ShortcodeProse>{row.trailing}</ShortcodeProse> : "—"}
-      </span>
+    <div className="col-start-3 row-start-1 grid max-w-[52cqi] min-w-0 content-start text-right [overflow-wrap:anywhere]">
+      {row.trailing ? (
+        <span
+          className={cn(
+            "font-medium",
+            (isUsed || isPreviewTarget) && "font-semibold text-positive",
+          )}
+        >
+          <ShortcodeProse>{row.trailing}</ShortcodeProse>
+        </span>
+      ) : null}
       {statusLabel ? (
         <span
           className={cn(
@@ -680,8 +661,22 @@ function LedgerWhyCell({
     coverageSteps,
     (step) => `cov:${step.rowIndex}:${step.source}`,
   );
+  const reason =
+    primaryStep &&
+    primaryStep.reason !== "assigned" &&
+    primaryStep.reason !== "not_set"
+      ? primaryStep.reason
+      : null;
+  if (
+    !lines.length &&
+    !reason &&
+    !detailObservations.length &&
+    !coverageSteps.length &&
+    !row.detail
+  )
+    return null;
   return (
-    <div className="col-span-2 col-start-2 row-start-3 grid min-w-0 content-start gap-1.5 leading-5 [overflow-wrap:anywhere] @min-[34rem]/field-ledger:col-auto @min-[34rem]/field-ledger:row-auto @min-[34rem]/field-ledger:px-2 @min-[34rem]/field-ledger:py-2.5 @min-[34rem]/field-ledger:pr-3">
+    <div className="col-span-2 col-start-2 grid min-w-0 gap-1 pt-0.5 leading-snug [overflow-wrap:anywhere]">
       {lines.length > 0 ? (
         <div className="grid min-w-0 gap-0.5">
           {lines.map((line, index) => (
@@ -710,9 +705,9 @@ function LedgerWhyCell({
             </p>
           ))}
         </div>
-      ) : primaryStep ? (
+      ) : reason ? (
         <p className="text-muted-foreground">
-          {humanizeExplanationToken(primaryStep.reason)}
+          {humanizeExplanationToken(reason)}
         </p>
       ) : null}
 
@@ -795,9 +790,7 @@ function LedgerRowView({
       data-step-effect={primaryStep?.effect}
       data-next-on-reset={isNextOnReset ? "true" : undefined}
       className={cn(
-        "grid grid-cols-[24px_minmax(0,1fr)_auto] gap-x-2 gap-y-1 border-t border-border px-2.5 py-2.5 first:border-t-0",
-        "@min-[34rem]/field-ledger:gap-0 @min-[34rem]/field-ledger:p-0 @min-[34rem]/field-ledger:first:border-t",
-        DESKTOP_GRID,
+        "grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-1.5 border-t border-border py-1.5 first:border-t-0",
         isUsed && "bg-positive-surface/55",
         isBlocked && "bg-destructive-surface/25",
         isPreviewTarget && "bg-positive-surface/40",
@@ -805,16 +798,14 @@ function LedgerRowView({
     >
       <span
         className={cn(
-          "row-span-3 font-mono text-xs leading-5 text-muted-foreground",
-          "@min-[34rem]/field-ledger:row-auto @min-[34rem]/field-ledger:px-1.5 @min-[34rem]/field-ledger:py-2.5 @min-[34rem]/field-ledger:text-center",
+          "font-mono text-2xs text-muted-foreground",
           (isUsed || isPreviewTarget) && "font-semibold text-positive",
           isBlocked && "font-semibold text-destructive",
         )}
       >
         {order}
       </span>
-      <LedgerPriorityCell row={row} primaryStep={primaryStep} />
-      <LedgerSourceCell
+      <LedgerPriorityCell
         row={row}
         primaryStep={primaryStep}
         rowSourceName={rowSourceName}

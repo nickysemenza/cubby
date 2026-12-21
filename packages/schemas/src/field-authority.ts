@@ -40,6 +40,7 @@ const fieldGuess = z.object({
   fingerprint: z.string(),
   model: z.string().optional(),
   predictedAt: z.iso.datetime().optional(),
+  run: runShortcode.optional(),
   value: z.json(),
   confidence: z.number().min(0).max(1),
   runnerUp: z

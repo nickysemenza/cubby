@@ -64,8 +64,8 @@ export const selfStep = (
 });
 
 const DECISION_REASONS = {
-  assigned: "A value is assigned at this source.",
-  not_set: "No value is assigned at this source; continue to the next source.",
+  assigned: null,
+  not_set: null,
   explicit:
     "The individual owner is set on this inventory entry and overrides acquisition defaults.",
   household:
@@ -124,7 +124,7 @@ const DECISION_REASONS = {
     "The qualifying payment accounts name different individual parties. They cannot establish a single owner.",
   payment_agreement:
     "Every qualifying payment account has its inventory owner default on and all name the same live member or guest.",
-} satisfies Record<FieldDecisionStep["reason"], string>;
+} satisfies Record<FieldDecisionStep["reason"], string | null>;
 
 /** The step that supplies the value: the subject's own for explicit/none,
  * otherwise the resolution's source record, else the first assigned step
@@ -249,6 +249,7 @@ async function chainBlock(
     | undefined = model?.resolution;
   const noneLabel = resolution?.labels?.none;
   const rows: ReportRecordRow[] = steps.map((step, index) => {
+    const reason = step.decision && DECISION_REASONS[step.decision.reason];
     const effect = step.decision?.effect;
     const state: NonNullable<ReportRecordRow["state"]> = step.unavailableReason
       ? { kind: "skipped", label: step.unavailableReason }
@@ -275,20 +276,13 @@ async function chainBlock(
       title: step.title,
       lines: step.decision
         ? [
-            { text: DECISION_REASONS[step.decision.reason], tone: "muted" },
+            ...(reason ? [{ text: reason, tone: "muted" as const }] : []),
             ...step.decision.observed.flatMap((observation) => {
               const text = observationText(observation, labels);
               return text ? [{ text, tone: "muted" as const }] : [];
             }),
           ]
-        : [
-            {
-              text: step.assigned
-                ? DECISION_REASONS.assigned
-                : DECISION_REASONS.not_set,
-              tone: "muted",
-            },
-          ],
+        : [],
       trailing:
         step.decision?.source === "acquisition"
           ? null

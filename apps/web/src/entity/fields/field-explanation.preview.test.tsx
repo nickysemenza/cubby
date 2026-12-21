@@ -818,27 +818,47 @@ function buildTwelveRowLedgerExplanation() {
   });
 }
 
+function serveCategoryLedger(
+  data: ReturnType<typeof buildTwelveRowLedgerExplanation>,
+) {
+  restoreTransport = overrideOperationDispatch(async (op, input) => {
+    if (op === "fieldExplanation.explain") return { ok: true, data };
+    if (op === "entity.list")
+      return {
+        ok: true,
+        data: {
+          items: [
+            {
+              id: spendingCategoryId,
+              name: "Synthetic landscaping",
+              fields: {},
+            },
+            {
+              id: fallbackCategoryId,
+              name: "Synthetic gardening",
+              fields: {},
+            },
+          ],
+          selectedFields: z.object({ fields: z.array(z.string()) }).parse(input)
+            .fields,
+          meta: {
+            totalCount: 2,
+            pageIndex: 0,
+            pageSize: 2,
+            hasNextPage: false,
+          },
+        },
+      };
+    throw new Error(op);
+  });
+}
 for (const width of [1366, 375] as const) {
   it(`renders >10 expanded priority rows with fallback distinct from used, reset preview and actions at ${width}px`, async () => {
     await page.viewport(width, 900);
     harness = createBrowserTestHarness();
     const data = buildTwelveRowLedgerExplanation();
     let setClicked = 0;
-    restoreTransport = overrideOperationDispatch(async (op) => {
-      if (op === "fieldExplanation.explain") return { ok: true, data };
-      if (op === "entity.list")
-        return {
-          ok: true,
-          data: {
-            items: [
-              { id: spendingCategoryId, name: "Synthetic landscaping" },
-              { id: fallbackCategoryId, name: "Synthetic gardening" },
-            ],
-            total: 2,
-          },
-        };
-      throw new Error(op);
-    });
+    serveCategoryLedger(data);
     render(
       <WhyValue
         entity="expense"
@@ -1111,4 +1131,126 @@ it("renders all allocation contributors expanded without a 6-row cap and keeps n
     ).toBeVisible(),
   );
   expect(within(directPanel).getByText("Synthetic kettle")).toBeVisible();
+});
+
+it("shows a compact category ledger with the prediction's own run", async () => {
+  await page.viewport(1200, 900);
+  harness = createBrowserTestHarness();
+  const base = buildTwelveRowLedgerExplanation();
+  const rows = [
+    ["This expense", null, null],
+    ["Vendor food context", "vendor", vendorId],
+    ["Purchase default", "purchase", purchaseId],
+    ["Vendor default without a Product", "vendor", vendorId],
+    ["Matching expense overrides", null, null],
+  ].map(([title, entity, id], i) => ({
+    title,
+    entity,
+    id,
+    trailing: null,
+    state: {
+      kind: "skipped",
+      label: i === 4 ? "No eligible match" : "Not set",
+    },
+    lines: [],
+  }));
+  const run = testShortcode("run", "RUN-4K7M");
+  const data = fieldExplanationOutput.parse({
+    ...base,
+    envelope: {
+      current: {
+        assignment: { kind: "inherit" },
+        controls: {
+          kind: "editable",
+          canSetNone: false,
+          canConfirm: false,
+          reset: { kind: "unavailable" },
+        },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "empty", reason: "unset" },
+          provenance: null,
+        },
+      },
+    },
+    origin: {
+      ...base.origin,
+      holder: "open",
+      at: null,
+      guess: {
+        ...base.origin?.guess,
+        run,
+        model: "gemini-decision-2",
+        confidence: 0.69,
+      },
+    },
+    interpretation: {
+      summary: base.rule.description,
+      result: "No value determined",
+      caveats: [],
+      nextSteps: [],
+    },
+    resolutionEvidence: {
+      ...base.resolutionEvidence,
+      chain: { ...base.resolutionEvidence?.chain, rows },
+      outcome: "unset",
+      fallbackSource: null,
+      steps: rows.map((row, rowIndex) => ({
+        source: row.entity ?? "self",
+        reason: "not_set",
+        effect: "fallback",
+        rowIndex,
+        observed: [
+          {
+            entity: row.id
+              ? { entityKind: row.entity, entityId: row.id }
+              : null,
+            label: row.title,
+            value: null,
+          },
+        ],
+      })),
+    },
+  });
+  serveCategoryLedger(data);
+  render(
+    <div data-slot="popover-content">
+      <WhyValue
+        entity="expense"
+        id={expenseId}
+        field="spendingCategoryId"
+        label="Spending category"
+        onSet={() => {}}
+      />
+    </div>,
+    { wrapper: harness.wrapper },
+  );
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: /how spending category is determined/i,
+    }),
+  );
+  const list = await screen.findByRole("list", {
+    name: "All sources in priority order",
+  });
+  expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+  await waitFor(() =>
+    expect(screen.getByText("Synthetic gardening")).toBeVisible(),
+  );
+  expect(screen.queryByText("Cubby decides this")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "View run" })).toHaveAttribute(
+    "href",
+    expect.stringContaining(run),
+  );
+  for (const row of within(list).getAllByRole("listitem"))
+    expect(row.getBoundingClientRect().height).toBeLessThan(38);
+  await page.viewport(360, 780);
+  await waitFor(() => {
+    expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(360);
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+    for (const row of within(list).getAllByRole("listitem"))
+      expect(row.getBoundingClientRect().height).toBeLessThan(38);
+  });
 });
