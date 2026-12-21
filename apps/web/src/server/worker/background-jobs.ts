@@ -207,17 +207,24 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   productCoverLookupJobSchema,
   locationInventoryJobSchema,
   scheduledJobSchema,
-  z.strictObject({
-    version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-    kind: z.literal("taxonomy_refresh"),
-    catalogs: z
-      .array(z.enum(["productCategory", "spendingCategory", "linkedSpending"]))
-      .min(1)
-      .max(3),
-    userId,
-    channel: auditChannelSchema,
-    parentRunId: runEntityId.nullable(),
-  }),
+  z
+    .strictObject({
+      version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+      kind: z.literal("taxonomy_refresh"),
+      catalogs: z
+        .array(
+          z.enum(["productCategory", "spendingCategory", "linkedSpending"]),
+        )
+        .max(3),
+      vendorIds: z.array(z.uuid()).min(1).optional(),
+      userId,
+      channel: auditChannelSchema,
+      parentRunId: runEntityId.nullable(),
+    })
+    .refine(
+      (job) => job.catalogs.length > 0 || job.vendorIds !== undefined,
+      "Expected a changed taxonomy or vendor",
+    ),
   fieldFillJobSchema,
   recordAnalysisJobSchema,
   deviceRingJobSchema,

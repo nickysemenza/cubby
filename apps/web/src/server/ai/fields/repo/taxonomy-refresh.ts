@@ -8,6 +8,7 @@ import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
 import { createLogger } from "~/server/observability/log";
@@ -43,8 +44,18 @@ export async function refreshChangedTaxonomies(
   actor: ActorContext,
   entries: readonly AuditEntryInput[],
 ) {
-  const items: Catalog[] = [];
-  for (const { entityKind, action, changes } of entries) {
+  const items: (Catalog | { vendorId: string })[] = [];
+  for (const { entityKind, entityId, action, changes } of entries) {
+    if (
+      entityKind === "vendor" &&
+      action === "update" &&
+      changes &&
+      (Object.hasOwn(changes, "spendingProfile") ||
+        Object.hasOwn(changes, "defaultSpendingCategoryId"))
+    ) {
+      items.push({ vendorId: entityId });
+      continue;
+    }
     if (entityKind !== "productCategory" && entityKind !== "spendingCategory")
       continue;
     const affects = (catalog: Catalog) =>
@@ -63,12 +74,21 @@ export async function refreshChangedTaxonomies(
   await runAfterCommit(db, {
     key: "taxonomy:predictions",
     items,
-    flush: async (_db, catalogs) => {
+    flush: async (_db, changes) => {
+      const catalogs = new Set<Catalog>();
+      const vendorIds = new Set<string>();
+      for (const change of changes) {
+        if (typeof change === "string") catalogs.add(change);
+        else vendorIds.add(change.vendorId);
+      }
       try {
         await enqueueBackgroundJob({
           version: 4,
           kind: "taxonomy_refresh",
-          catalogs: [...new Set(catalogs)],
+          catalogs: [...catalogs],
+          ...(vendorIds.size && !catalogs.has("spendingCategory")
+            ? { vendorIds: [...vendorIds] }
+            : {}),
           userId: actor.userId,
           channel: actor.channel,
           parentRunId: actor.runId,
@@ -83,6 +103,8 @@ export async function refreshChangedTaxonomies(
 export async function previousCategoryAnswers(
   db: Database,
   slots: readonly { entity: string; field: string; linkedOnly: boolean }[],
+  linkedProducts: boolean,
+  vendorIds: readonly string[],
 ) {
   if (!slots.length) return [];
   const { rows } = await repositoryQueries(db).execute<{
@@ -99,10 +121,13 @@ export async function previousCategoryAnswers(
       AND (NOT slot."linkedOnly" OR (e.kind,e.id) IN (
         SELECT subject.kind,subject.id
         FROM "Expense" line
-        JOIN "Product" g ON g.id=line."productId" AND ${notDeleted("g")}
+        LEFT JOIN "Product" g ON g.id=line."productId" AND ${notDeleted("g")}
         LEFT JOIN "Purchase" p ON p.id=line."purchaseId" AND ${notDeleted("p")}
         CROSS JOIN LATERAL (VALUES (${entitySchema.enum.expense}::text,line.id),(${entitySchema.enum.purchase}::text,p.id),(${entitySchema.enum.vendor}::text,p."vendorId")) subject(kind,id)
-        WHERE ${notDeleted("line")} AND g."categoryId" IS NOT NULL
+        WHERE ${notDeleted("line")} AND (
+          (${linkedProducts} AND g."categoryId" IS NOT NULL)
+          OR (p."vendorId" = ANY(${uuidArrayParam([...vendorIds])}) AND subject.kind <> ${entitySchema.enum.vendor})
+        )
       ))
     GROUP BY e.kind, a.field ORDER BY e.kind, a.field`);
   return rows;
