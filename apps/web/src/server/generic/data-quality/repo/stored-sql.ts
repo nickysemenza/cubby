@@ -1,7 +1,7 @@
 import {
   dataCheckAssessed,
-  dataCheckEssential,
   dataCheckKind,
+  dataCheckWeight,
   dataChecksByEntity,
   dataQualityScoreBand,
   type DataCheck,
@@ -85,38 +85,49 @@ export const storedGapCountSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
         )}]::text[]))`;
 
 /**
- * Per-row published counts the numeric score and defect rank both read:
- * assessed passes and gaps (the score's denominator) and unresolved defect
- * gaps (diagnostics included, as `qualityStatusOf` counts them).
+ * Per-row published counts the numeric score and defect rank both read (ADR 0039):
+ * weighted earned and total denominator over assessed checks (weight 1..3),
+ * unresolved essential (weight 3) and defect (weight 0) gaps, and active
+ * non-waiting waivers (including waived defects, which cap score at 99).
  */
 const storedCountsSql = (
   kind: ScoredEntity,
   t: ScoredTable,
   select: (counts: {
-    passed: SQL;
-    missing: SQL;
+    earnedWeight: SQL;
+    totalWeight: SQL;
     defects: SQL;
+    activeWaivers: SQL;
     essentialMissing?: SQL;
   }) => SQL,
 ): SQL => {
   const checks = dataChecksByEntity[kind].options;
   const assessed = checks.filter((check) => dataCheckAssessed[check]);
   const defects = checks.filter((check) => dataCheckKind[check] === "defect");
-  const essential = assessed.filter((check) => dataCheckEssential[check]);
+  const hasEssential = assessed.some((check) => dataCheckWeight[check] === 3);
+  const weightsJson = JSON.stringify(
+    Object.fromEntries(
+      assessed.map((check) => [check, dataCheckWeight[check]]),
+    ),
+  );
+  const weightsParam = sql`${weightsJson}::jsonb`;
+  const waiverKeys = checks.filter(
+    (check) => dataCheckAssessed[check] || dataCheckKind[check] === "defect",
+  );
   return sql`(SELECT ${select({
-    passed: sql`s.passed`,
-    missing: sql`s.missing`,
+    earnedWeight: sql`s."earnedWeight"`,
+    totalWeight: sql`s."totalWeight"`,
     defects: sql`s.defects`,
-    ...(essential.length > 0
-      ? { essentialMissing: sql`s."essentialMissing"` }
-      : {}),
+    activeWaivers: sql`s."activeWaivers"`,
+    ...(hasEssential ? { essentialMissing: sql`s."essentialMissing"` } : {}),
   })} FROM (SELECT
-      count(*) FILTER (WHERE c.value = ${"pass"} AND c.key = ANY(${textArrayParam(assessed)})) AS passed,
-      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(assessed)})) AS missing,
-      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(defects)})) AS defects${
-        essential.length > 0
+      coalesce(sum((${weightsParam}->>c.key)::int) FILTER (WHERE c.value = ${"pass"} AND ${weightsParam} ? c.key), 0)::int AS "earnedWeight",
+      coalesce(sum((${weightsParam}->>c.key)::int) FILTER (WHERE c.value IN (${"pass"}, ${"gap"}) AND ${weightsParam} ? c.key), 0)::int AS "totalWeight",
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(defects)})) AS defects,
+      count(*) FILTER (WHERE c.value = ${"waived"} AND c.key = ANY(${textArrayParam(waiverKeys)})) AS "activeWaivers"${
+        hasEssential
           ? sql`,
-      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(essential)})) AS "essentialMissing"`
+      count(*) FILTER (WHERE c.value = ${"gap"} AND (${weightsParam}->>c.key)::int = 3) AS "essentialMissing"`
           : sql``
       }
     FROM "QualitySnapshot" dq, jsonb_each_text(${checklistStatesSql(kind, t)}) c
@@ -125,29 +136,34 @@ const storedCountsSql = (
 };
 
 /**
- * `completenessScore(passed, missing, essentialGap)` over the counts: the exact
- * integer 0..100 a row displays, null when no assessed check counts. 100 is
- * reserved for a closed denominator, so any open gap caps at 99; any open
- * essential assessed gap halves the score once from the raw counts.
+ * `completenessScore` over weighted counts (ADR 0039): exact integer 0..100,
+ * null when no assessed check counts. 100 requires a closed denominator with
+ * zero active waivers and zero open defects; any open essential gap halves
+ * the raw percentage once before rounding.
  */
 const scoreOf = ({
-  passed,
-  missing,
+  earnedWeight,
+  totalWeight,
+  defects,
+  activeWaivers,
   essentialMissing,
 }: {
-  passed: SQL;
-  missing: SQL;
+  earnedWeight: SQL;
+  totalWeight: SQL;
+  defects: SQL;
+  activeWaivers: SQL;
   essentialMissing?: SQL;
 }): SQL =>
   sql`(CASE
-      WHEN ${passed} + ${missing} = 0 THEN NULL
-      WHEN ${missing} = 0 THEN 100${
+      WHEN ${totalWeight} = 0 THEN NULL${
         essentialMissing
           ? sql`
-      WHEN ${essentialMissing} > 0 THEN least(99, round(50.0 * ${passed} / (${passed} + ${missing})))::int`
+      WHEN ${essentialMissing} > 0 THEN least(99, round(50.0 * ${earnedWeight} / ${totalWeight}))::int`
           : sql``
       }
-      ELSE least(99, round(100.0 * ${passed} / (${passed} + ${missing})))::int END)`;
+      WHEN ${earnedWeight} < ${totalWeight} THEN least(99, round(100.0 * ${earnedWeight} / ${totalWeight}))::int
+      WHEN ${activeWaivers} > 0 OR ${defects} > 0 THEN 99
+      ELSE 100 END)`;
 
 /** The numeric score a row displays; see `scoreOf`. */
 export const storedScoreSql = (kind: ScoredEntity, t: ScoredTable): SQL =>

@@ -542,6 +542,7 @@ const { definition, readSchemas } = defineEntityModel({
     delete: { mode: "soft", bulk: true },
     merge: true,
     dataQuality: {
+      displayImage: false,
       inputs: deviceImageInputs(),
       checks: [
         {
@@ -549,6 +550,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Owner recorded",
           placement: { field: "ledgerPartyId" },
           facet: "identity",
+          kind: "defect",
           label: "Owner",
           message: "No owner is recorded for this device.",
         },

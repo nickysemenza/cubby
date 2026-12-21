@@ -19,7 +19,6 @@ export const deviceChecks = defineStoredEntityChecks({
   rulesVersion: DEVICE_QUALITY_RULES_VERSION,
   load: loadDeviceQualityRecords,
   checks: {
-    device_display_image: qualityCheck.hasImage,
     // Check-in recency is operational state, not a completeness fact.
     device_owner_missing:
       qualityCheck.required<DeviceQualityRecord>("ledgerPartyId"),

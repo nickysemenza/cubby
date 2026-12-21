@@ -20,7 +20,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/purchase-paperwork";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -174,7 +173,6 @@ export const purchaseChecks = defineStoredEntityChecks({
     settlement_mismatch: observed((r) => !r.settlementMismatch),
     settlement_party_conflict: observed((r) => !r.partyConflict),
     settlement_tender_conflict: observed((r) => !r.tenderConflict),
-    purchase_display_image: observed((r) => r.hasDisplayImage),
   },
 });
 
@@ -390,7 +388,6 @@ async function loadPurchaseQualityRecords(
       hasSettlementReference: sql<boolean>`coalesce(quality_settlements."hasSettlementReference", false)`,
       partyConflict: sql<boolean>`coalesce(quality_settlements."partyConflict", false)`,
       tenderConflict: sql<boolean>`coalesce(quality_settlements."tenderConflict", false)`,
-      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("purchase", sql`${purchase.id}`)}`,
       awaitingOrderDetails: sql<boolean>`quality_waiting_for_details."purchaseId" IS NOT NULL`,
     })
     .from(purchase)

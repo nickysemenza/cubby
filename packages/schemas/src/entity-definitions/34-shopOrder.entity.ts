@@ -424,6 +424,7 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     dataQuality: {
+      displayImage: false,
       inputs: [
         {
           table: "LedgerParty",

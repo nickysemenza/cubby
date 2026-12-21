@@ -351,6 +351,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "artist_name",
           facet: "identity",
+          kind: "defect",
           label: "Name",
           placement: { field: "name" },
           satisfiedLabel: "Artist named",

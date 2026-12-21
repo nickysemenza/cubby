@@ -13,18 +13,46 @@ function makeCheck(
   check: string,
   label: string,
   state: "satisfied" | "gap" | "excepted",
-  withReason = state === "gap",
+  options: {
+    withReason?: boolean;
+    weight?: number;
+    tier?: "essential" | "core" | "polish" | null;
+    kind?: "missing" | "defect";
+    scoreAfterExemption?: number | null;
+  } = {},
 ) {
+  const {
+    withReason = state === "gap",
+    weight = 2,
+    tier = weight === 3
+      ? "essential"
+      : weight === 2
+        ? "core"
+        : weight === 1
+          ? "polish"
+          : null,
+    kind = "missing",
+    scoreAfterExemption,
+  } = options;
   return {
     check,
     label,
     facet: "ledger",
-    kind: "missing" as const,
-    weight: 1,
+    kind,
+    weight,
+    tier,
     scoreCap: 100,
     state,
     stateLabel: state === "gap" ? "Missing data" : "Satisfied",
-    weightLabel: "Check",
+    weightLabel:
+      tier === "essential"
+        ? "Essential"
+        : tier === "core"
+          ? "Core"
+          : tier === "polish"
+            ? "Polish"
+            : "Defect",
+    ...(scoreAfterExemption !== undefined ? { scoreAfterExemption } : {}),
     description: `${label} description`,
     exceptionReasons: withReason
       ? [{ reason: "not_issued" as const, label: "Never issued" }]
@@ -32,26 +60,36 @@ function makeCheck(
   };
 }
 
-describe("QualityCalculation and ExceptionControls with essential checks", () => {
-  it("explains score halving when an essential check is open", () => {
+describe("QualityCalculation and ExceptionControls with tiered weights", () => {
+  it("explains score halving and groups checks by tier when an essential check is open", () => {
     const harness = createEditorBrowserTestHarness();
     try {
       const breakdown = {
-        score: 41,
+        score: 38,
         scoreHalved: true,
-        passed: 9,
+        passed: 2,
         missing: 2,
         exempt: 0,
         status: "needs_data" as const,
         weightedScore: null,
         scoreCap: null,
-        expectedWeight: 11,
-        satisfiedWeight: 9,
+        expectedWeight: 8,
+        satisfiedWeight: 6,
         summary: "2 unresolved: Itemization, Missing order ID.",
         checks: [
-          makeCheck("purchase_itemization", "Itemization", "gap", false),
-          makeCheck("order_id", "Missing order ID", "gap"),
-          makeCheck("purchase_date", "Date recorded", "satisfied"),
+          makeCheck("purchase_itemization", "Itemization", "gap", {
+            withReason: false,
+            weight: 3,
+            tier: "essential",
+          }),
+          makeCheck("order_id", "Missing order ID", "gap", {
+            weight: 1,
+            tier: "polish",
+          }),
+          makeCheck("purchase_date", "Date recorded", "satisfied", {
+            weight: 2,
+            tier: "core",
+          }),
         ],
       };
       render(
@@ -67,7 +105,7 @@ describe("QualityCalculation and ExceptionControls with essential checks", () =>
             result: {
               kind: "live",
               decision: {
-                outcome: { kind: "value", value: 41 },
+                outcome: { kind: "value", value: 38 },
                 provenance: { kind: "computed" },
               },
             },
@@ -78,42 +116,52 @@ describe("QualityCalculation and ExceptionControls with essential checks", () =>
         />,
         { wrapper: harness.wrapper },
       );
-      expect(screen.getByText("41/100")).toBeTruthy();
+      expect(screen.getByText("38/100")).toBeTruthy();
       expect(
-        screen.getByText(
-          "Score is halved while an essential check is open (Itemization).",
-        ),
+        screen.getByText(/Essential check open: Itemization — score halved/),
       ).toBeTruthy();
+      expect(screen.getByText("75 × ½ = 38")).toBeTruthy();
+      expect(
+        screen.getAllByText("Essential · 3× weight · halves score if open")
+          .length,
+      ).toBeGreaterThan(0);
+      expect(screen.getAllByText("Core · 2× weight").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Polish · 1× weight").length).toBeGreaterThan(
+        0,
+      );
     } finally {
       harness.dispose();
     }
   });
 
-  it("keeps halving when previewing exemption of a non-essential gap and removes halving when exempting the essential gap", () => {
+  it("renders the server-computed scoreAfterExemption preview in ExceptionControls", () => {
     const harness = createEditorBrowserTestHarness();
     try {
-      const orderIdCheck = makeCheck("order_id", "Missing order ID", "gap");
-      const itemizationCheck = makeCheck(
-        "purchase_itemization",
-        "Itemization",
-        "gap",
-      );
+      const orderIdCheck = makeCheck("order_id", "Missing order ID", "gap", {
+        weight: 1,
+        tier: "polish",
+        scoreAfterExemption: 43,
+      });
+      const lastGapCheck = makeCheck("stated_total", "Order total", "gap", {
+        weight: 1,
+        tier: "polish",
+        scoreAfterExemption: 99,
+      });
       const breakdown = {
-        score: 41,
+        score: 38,
         scoreHalved: true,
-        passed: 9,
+        passed: 2,
         missing: 2,
         exempt: 0,
         status: "needs_data" as const,
         weightedScore: null,
         scoreCap: null,
-        expectedWeight: 11,
-        satisfiedWeight: 9,
+        expectedWeight: 8,
+        satisfiedWeight: 6,
         summary: "2 unresolved: Itemization, Missing order ID.",
-        checks: [itemizationCheck, orderIdCheck],
+        checks: [orderIdCheck, lastGapCheck],
       };
 
-      // Exempting non-essential `order_id`: `purchase_itemization` remains open -> 45/100 (halved).
       const first = render(
         <ExceptionControls
           entityId={purchaseId}
@@ -123,24 +171,19 @@ describe("QualityCalculation and ExceptionControls with essential checks", () =>
         { wrapper: harness.wrapper },
       );
       fireEvent.click(screen.getByRole("button", { name: "Exempt…" }));
-      expect(
-        screen.getByText(/After exemption · 45\/100 · 9 of 10/),
-      ).toBeTruthy();
+      expect(screen.getByText(/After exemption · 43\/100\./)).toBeTruthy();
       first.unmount();
 
-      // Exempting essential `purchase_itemization`: no essential gap remains -> 90/100 (not halved).
       render(
         <ExceptionControls
           entityId={purchaseId}
-          check={itemizationCheck}
+          check={lastGapCheck}
           counts={breakdown}
         />,
         { wrapper: harness.wrapper },
       );
       fireEvent.click(screen.getByRole("button", { name: "Exempt…" }));
-      expect(
-        screen.getByText(/After exemption · 90\/100 · 9 of 10/),
-      ).toBeTruthy();
+      expect(screen.getByText(/After exemption · 99\/100\./)).toBeTruthy();
     } finally {
       harness.dispose();
     }

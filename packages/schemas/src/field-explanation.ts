@@ -63,15 +63,19 @@ export const qualityBreakdown = z.object({
       label: z.string(),
       facet: z.string(),
       kind: z.enum(["missing", "defect"]),
-      /** 1 when the check counts toward suggestion, 0 for a diagnostic. */
+      /** 3 (essential), 2 (core), 1 (polish), or 0 (defect gate / diagnostic). */
       weight: z.number(),
+      /** Assessed check tier; null for defect gates and diagnostics. */
+      tier: z.enum(["essential", "core", "polish"]).nullable().optional(),
       /** Always 100; kept for shipped native builds. */
       scoreCap: z.number(),
       state: z.enum(["satisfied", "gap", "excepted"]),
       /** Display text for `state` (and `kind` when a gap): "Defect", "Missing data", … */
       stateLabel: z.string(),
-      /** Display text for what the check is: "Check" or "Diagnostic". */
+      /** Display text for what the check is: "Essential", "Core", "Polish", or "Defect gate". */
       weightLabel: z.string(),
+      /** Server-computed score if this open check were accepted as exempt (no client recomputation). */
+      scoreAfterExemption: z.int().min(0).max(100).nullable().optional(),
       description: z.string(),
       /**
        * Reasons the server accepts for `dataQuality.setException` on this

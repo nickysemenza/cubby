@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   dataQualityCheckKind,
+  dataQualityCheckTier,
   dataQualityFacetName,
 } from "../../data-quality-facets";
 import { fieldPolicyValue } from "../../field-policy-fields";
@@ -275,8 +276,8 @@ export const buildCapabilitiesSchemas = (
     kind: dataQualityCheckKind.optional().default("missing"),
     /** An `unscored` diagnostic alone never makes a record assessed. */
     scoring: z.enum(["weighted", "unscored"]).optional().default("weighted"),
-    /** While an essential assessed check is an open gap, the record's score is halved. */
-    essential: z.boolean().optional().default(false),
+    /** Quality tier for non-defect assessed checks (ADR 0039): essential (3x + halve), core (2x), polish (1x). */
+    tier: dataQualityCheckTier.optional().default("core"),
     exceptions: z.enum(exceptionPolicies).optional().default("inherit"),
     /** Result wording when the check is satisfied, never the name of a defect. */
     satisfiedLabel: nonEmptyString(),

@@ -6,9 +6,11 @@ import {
 
 /** One applicable-or-not check of one record, as TS and SQL both read it. */
 export type QualityTerm = {
-  /** False for a diagnostic, which alone never makes a record assessed. */
+  /** False for defects and unscored diagnostics, which never pad the denominator. */
   assessed: boolean;
   defect: boolean;
+  /** Weight in the score denominator: 3 (essential), 2 (core), 1 (polish), 0 (defect/unscored). */
+  weight?: number;
   /** True when an open gap on this assessed check halves the record's score. */
   essential?: boolean;
   state: "not_applicable" | "satisfied" | "gap" | "excepted";
@@ -32,39 +34,74 @@ export const qualityStatusOf = (
     : "complete";
 };
 
-/** Count each applicable assessment once. Diagnostics still determine status. */
+/**
+ * Aggregate counts and tiered weighted score (ADR 0039). Defects carry weight 0
+ * so passing defects never pad the score; waived defects still count in `exempt`
+ * so any active waiver caps the score at 99.
+ */
 export function qualityCompleteness(terms: readonly QualityTerm[]) {
   let passed = 0;
   let missing = 0;
   let exempt = 0;
+  let earnedWeight = 0;
+  let totalWeight = 0;
   let essentialGap = false;
+  let defectGap = false;
   for (const term of terms) {
-    if (!term.assessed) continue;
-    if (term.state === "satisfied") passed++;
-    if (term.state === "gap") {
-      missing++;
-      if (term.essential) essentialGap = true;
+    if (term.state === "not_applicable") continue;
+    if (term.state === "excepted") {
+      if (term.assessed || term.defect) exempt++;
+      continue;
     }
-    if (term.state === "excepted") exempt++;
+    if (term.state === "gap" && term.defect) {
+      defectGap = true;
+    }
+    if (!term.assessed) continue;
+    const weight = term.weight ?? (term.essential ? 3 : 1);
+    if (weight <= 0) continue;
+    if (term.state === "satisfied") {
+      passed++;
+      earnedWeight += weight;
+      totalWeight += weight;
+    } else if (term.state === "gap") {
+      missing++;
+      totalWeight += weight;
+      if (term.essential || weight === 3) essentialGap = true;
+    }
   }
+  const score = completenessScore(
+    earnedWeight,
+    totalWeight - earnedWeight,
+    essentialGap,
+    exempt > 0 || defectGap,
+  );
   return {
     passed,
     missing,
     exempt,
-    score: completenessScore(passed, missing, essentialGap),
+    earnedWeight,
+    totalWeight,
+    halved: essentialGap,
+    score,
   };
 }
 
+/**
+ * Exact integer 0..100 from earned and missing weight (ADR 0039).
+ * 100 is reserved for a closed denominator with zero waivers and zero defects;
+ * an open essential gap halves the raw percentage once before rounding.
+ */
 export function completenessScore(
-  passed: number,
+  earned: number,
   missing: number,
   essentialGap = false,
+  capped = false,
 ): number | null {
-  const counted = passed + missing;
+  const counted = earned + missing;
   if (counted === 0) return null;
-  if (missing === 0) return 100;
+  if (missing === 0) return capped ? 99 : 100;
   const scale = essentialGap ? 50 : 100;
-  return Math.min(99, Math.round((scale * passed) / counted));
+  return Math.min(99, Math.round((scale * earned) / counted));
 }
 
 /** The one band rule; `scoreBandCondition` in the web repo spells it in SQL. */

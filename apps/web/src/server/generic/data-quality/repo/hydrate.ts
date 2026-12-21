@@ -9,7 +9,8 @@ import {
   dataCheckLabel,
   dataCheckPresentation,
   dataCheckMessage,
-  dataCheckAssessed,
+  dataCheckTier,
+  dataCheckWeight,
   dataExceptionReasonLabel,
   scoredEntities,
   type QualityTerm,
@@ -96,6 +97,15 @@ const missingSummary = (
     : "No applicable assessed checks: quality is not assessed. Diagnostics remain visible below.";
 };
 
+const weightLabelFor = (check: DataCheck): string => {
+  if (dataCheckKind[check] === "defect") return "Defect gate";
+  const tier = dataCheckTier[check];
+  if (tier === "essential") return "Essential";
+  if (tier === "core") return "Core";
+  if (tier === "polish") return "Polish";
+  return "Diagnostic";
+};
+
 export const buildQualityBreakdown = (
   expectedChecks: readonly DataCheck[],
   unresolvedChecks: readonly DataCheck[],
@@ -119,40 +129,58 @@ export const buildQualityBreakdown = (
     activeExceptions,
   );
   const counts = qualityCompleteness(terms);
-  const scoreHalved = terms.some(
-    (term) => term.assessed && term.essential && term.state === "gap",
-  );
+  const scoreHalved = counts.halved;
+  const hasDefect = terms.some((term) => term.defect && term.state === "gap");
+  const scoreCap =
+    counts.missing === 0 &&
+    counts.totalWeight > 0 &&
+    (counts.exempt > 0 || hasDefect)
+      ? 99
+      : null;
   return qualityBreakdown.parse({
     ...counts,
     status: qualityStatusOf(terms),
     scoreHalved,
     weightedScore: null,
-    scoreCap: null,
-    expectedWeight: counts.passed + counts.missing,
-    satisfiedWeight: counts.passed,
+    scoreCap,
+    expectedWeight: counts.totalWeight,
+    satisfiedWeight: counts.earnedWeight,
     summary: missingSummary(terms),
-    checks: terms.map(({ check, state }) => ({
-      check,
-      label:
-        state === "satisfied"
-          ? dataCheckPresentation[check].satisfiedLabel
-          : dataCheckLabel[check],
-      facet: dataCheckFacet[check],
-      kind: dataCheckKind[check],
-      weight: dataCheckAssessed[check] ? 1 : 0,
-      scoreCap: 100,
-      state,
-      stateLabel: qualityCheckStateLabel(check, state, reasons.get(check)),
-      weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
-      description: dataCheckMessage[check],
-      exceptionReasons: exceptionReasonsFor(check)
+    checks: terms.map(({ check, state }) => {
+      const exceptionReasons = exceptionReasonsFor(check)
         .filter((reason) => !isWaitingQualityReason(reason, check))
         .map((reason) => ({
           reason,
           label: dataExceptionReasonLabel[reason],
-        })),
-      ...exceptionOf(recorded, check),
-    })),
+        }));
+      const scoreAfterExemption =
+        state === "gap" && exceptionReasons.length > 0
+          ? qualityCompleteness(
+              terms.map((term) =>
+                term.check === check ? { ...term, state: "excepted" } : term,
+              ),
+            ).score
+          : undefined;
+      return {
+        check,
+        label:
+          state === "satisfied"
+            ? dataCheckPresentation[check].satisfiedLabel
+            : dataCheckLabel[check],
+        facet: dataCheckFacet[check],
+        kind: dataCheckKind[check],
+        weight: dataCheckWeight[check],
+        tier: dataCheckTier[check],
+        scoreCap: 100,
+        state,
+        stateLabel: qualityCheckStateLabel(check, state, reasons.get(check)),
+        weightLabel: weightLabelFor(check),
+        ...(scoreAfterExemption !== undefined ? { scoreAfterExemption } : {}),
+        description: dataCheckMessage[check],
+        exceptionReasons,
+        ...exceptionOf(recorded, check),
+      };
+    }),
   });
 };
 

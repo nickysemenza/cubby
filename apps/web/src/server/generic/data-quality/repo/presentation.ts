@@ -10,6 +10,7 @@ import {
   dataCheckMessage,
   dataCheckAssessed,
   dataCheckEssential,
+  dataCheckWeight,
   dataCheckExemptible,
   dataQualityFacets,
   dataChecksByEntity,
@@ -58,6 +59,7 @@ export const qualityTerms = (
       check,
       assessed: dataCheckAssessed[check],
       defect: dataCheckKind[check] === "defect",
+      weight: dataCheckWeight[check],
       essential: dataCheckEssential[check],
       state,
     };

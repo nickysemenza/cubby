@@ -116,7 +116,6 @@ const purchaseCheckLabels: Record<DataCheckOf<"purchase">, string> = {
   settlement_mismatch: "Payment total differs",
   settlement_party_conflict: "Check payment owner",
   settlement_tender_conflict: "Check payment account",
-  purchase_display_image: "Missing order image",
 };
 const MAX_SHOWN_PURCHASE_GAPS = 3;
 const KIND_LABELS: Record<PageKind, string> = {
@@ -4025,7 +4024,8 @@ function renderPurchaseMemory(
   if (score != null) {
     const meter = element("div", { className: "meter" });
     const fill = element("div", {
-      className: !hasGaps && score >= 95 ? "meter-fill-pos" : "meter-fill-warn",
+      className:
+        !hasGaps && score === 100 ? "meter-fill-pos" : "meter-fill-warn",
     });
     fill.style.width = `${Math.max(4, Math.min(100, score))}%`;
     meter.append(fill);

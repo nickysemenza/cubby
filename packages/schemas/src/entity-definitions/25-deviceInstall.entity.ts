@@ -562,6 +562,7 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     dataQuality: {
+      displayImage: false,
       inputs: [
         {
           table: "Device",
@@ -576,6 +577,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "device_install_device",
           facet: "linkage",
+          kind: "defect",
           label: "Active device",
           placement: { field: "deviceId" },
           satisfiedLabel: "Active device linked",
@@ -584,6 +586,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "device_install_version",
           facet: "identity",
+          kind: "defect",
           label: "App version",
           placement: { field: "appVersion" },
           satisfiedLabel: "App version reported",

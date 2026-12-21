@@ -22,10 +22,6 @@ export const deviceInstallChecks = defineStoredEntityChecks({
   rulesVersion: DEVICE_INSTALL_QUALITY_RULES_VERSION,
   load,
   checks: {
-    deviceinstall_display_image: qualityCheck.when(
-      (r: Install) => r.hardware,
-      qualityCheck.hasImage,
-    ),
     device_install_device: qualityCheck.observed<Install>((r) => r.active),
     device_install_version: qualityCheck.required<Install>("appVersion"),
   },

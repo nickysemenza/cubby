@@ -677,6 +677,7 @@ const { definition, readSchemas } = defineEntityModel({
     merge: false,
     lifecycle: "readOnly",
     dataQuality: {
+      displayImage: false,
       inputs: [
         {
           table: "Image",
@@ -708,6 +709,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "No action needed",
           placement: { field: "state" },
           facet: "integrity",
+          kind: "defect",
           label: "Processing",
           message:
             "Processing needs attention; its last error and attempts are retained.",
@@ -717,6 +719,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Skip reason recorded",
           placement: { field: "lastError" },
           facet: "provenance",
+          kind: "defect",
           label: "Skip reason",
           message: "The job was skipped without a recorded reason.",
         },

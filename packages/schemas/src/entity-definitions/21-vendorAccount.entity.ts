@@ -443,6 +443,7 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     dataQuality: {
+      displayImage: false,
       inputs: [
         { table: "Vendor", match: { id: "vendorId" }, columns: ["deletedAt"] },
         {

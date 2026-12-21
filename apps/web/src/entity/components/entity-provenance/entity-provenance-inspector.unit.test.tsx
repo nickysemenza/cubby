@@ -448,7 +448,7 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
       [...document.querySelectorAll("[data-score-segment]")].map((segment) =>
         segment.getAttribute("data-segment-state"),
       ),
-    ).toEqual(["pass", "gap", "exempt"]);
+    ).toEqual(["essential_gap", "pass", "exempt"]);
     expect(fetchGraph).not.toHaveBeenCalled();
     expect(fetchExplanation).not.toHaveBeenCalled();
     expect(document.querySelector("[data-contribution-ledger]")).toBeNull();

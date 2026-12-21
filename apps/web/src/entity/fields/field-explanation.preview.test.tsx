@@ -344,7 +344,7 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
         check("product_name", "Name", "satisfied"),
         check("product_external_id", "Identifier", "satisfied"),
         check("product_brand", "Brand", "gap"),
-        check("product_whole_unit_mapping", "Unit mapping", "gap", 0),
+        check("product_whole_unit_mapping", "Unit mapping", "satisfied", 0),
       ],
     },
     currentQualityValues: [
@@ -398,11 +398,13 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
   expect(rows[2]).toHaveTextContent("From Synthetic supplier");
   // The card fades in from zero opacity.
   await waitFor(() =>
-    expect(ui.getByText(/Outside score · 1 diagnostic/)).toBeVisible(),
+    expect(
+      ui.getByText(/Defect gates · 0 pts · 1 gate · all clean/),
+    ).toBeVisible(),
   );
 
   const diagnostic = ui.getByRole("button", {
-    name: /Outside score · 1 diagnostic/,
+    name: /Defect gates · 0 pts · 1 gate · all clean/,
   });
   expect(diagnostic).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(diagnostic);

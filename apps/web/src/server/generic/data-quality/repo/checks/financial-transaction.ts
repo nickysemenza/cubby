@@ -54,7 +54,6 @@ export const financialTransactionChecks = defineStoredEntityChecks({
   rulesVersion: FINANCIAL_TRANSACTION_QUALITY_RULES_VERSION,
   load: loadFinancialTransactionQualityRecords,
   checks: {
-    financialtransaction_display_image: qualityCheck.hasImage,
     financial_transaction_allocation_integrity: observed(
       (r) => !r.allocationDefect,
     ),

@@ -618,6 +618,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Itemization expectation classified",
           placement: { field: "itemizationExpectation" },
           facet: "paperwork",
+          kind: "defect",
           exceptions: "forbidden",
           label: "Itemization expectation",
           message:
@@ -628,6 +629,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Product expectation classified",
           placement: { field: "productExpectation" },
           facet: "identity",
+          kind: "defect",
           exceptions: "forbidden",
           label: "Product expectation",
           message:

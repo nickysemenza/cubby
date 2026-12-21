@@ -131,6 +131,9 @@ export const qualityCounts = {
   missing: z.int().nonnegative(),
   exempt: z.int().nonnegative(),
   score: z.int().min(0).max(100).nullable(),
+  earnedWeight: z.int().nonnegative().optional(),
+  totalWeight: z.int().nonnegative().optional(),
+  halved: z.boolean().optional(),
 };
 export const dataQuality = z.object({
   status: dataQualityStatus,

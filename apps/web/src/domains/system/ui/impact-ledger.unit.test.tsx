@@ -514,7 +514,6 @@ describe("A · Impact Ledger operator UI", () => {
   it("shows Queued (not Current) for healthy-age dirty writes on daytime Quality Lineage and issues zero live reads during quiet hours", async () => {
     const baseData: QualityOverview["data"] = {
       entityScorecard: [],
-      cohortTrend: [],
       externalIdMatrix: [],
       typedEvidence: [],
       identityDisagreements: [],

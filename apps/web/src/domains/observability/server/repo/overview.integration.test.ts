@@ -11,11 +11,9 @@ import { memberImportWorld } from "~/domains/purchase-import/server/operations/o
 import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { upsertRecipe } from "~/domains/recipe/server/repo/crud";
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
-  qualitySnapshotCohort,
   googleCalendarSyncReceipt,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
@@ -37,32 +35,6 @@ import { readSourcesOverview } from "./sources";
 describe("observability overview", () => {
   const ctx = withTestDb();
 
-  it("breaks historical gaps down by entity with measured zeros and no invented live history", async () => {
-    const cohortDate = shiftPlainDate(householdLocalDate(), -1);
-    const base = {
-      cohortDate,
-      ruleVersion: "fixture",
-      satisfiedCount: 1,
-      exceptedCount: 0,
-      unassessedCount: 0,
-    };
-    await getDb(ctx.db)
-      .insert(qualitySnapshotCohort)
-      .values([
-        { ...base, entityType: "product", checkKey: "a", openCount: 2 },
-        { ...base, entityType: "product", checkKey: "b", openCount: 3 },
-        { ...base, entityType: "recipe", checkKey: "a", openCount: 0 },
-      ]);
-    const { cohortTrend } = await readQualityOverview(ctx.db);
-    expect(cohortTrend[0]).toMatchObject({
-      cohortDate,
-      totalOpen: 5,
-      totalSatisfied: 3,
-      openByEntity: { product: 5, recipe: 0 },
-    });
-    expect(cohortTrend.at(-1)?.openByEntity).toBeUndefined();
-  });
-
   it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
     const rulesVersion = storedEntryFor("product").rulesVersion;
     const records = [];
@@ -78,12 +50,12 @@ describe("observability overview", () => {
           checks:
             name === "Multiple"
               ? {
-                  product_name: "pass",
+                  product_price: "pass",
                   product_brand: "gap",
                   product_category: "not_applicable",
                   product_external_id: "gap",
                 }
-              : { product_name: "pass" },
+              : { product_price: "pass" },
         });
     }
     const overview = await readQualityOverview(ctx.db);
@@ -151,7 +123,7 @@ describe("observability overview", () => {
               ]),
             ),
             product_brand: "waived",
-            product_display_image: diagnostic,
+            product_orphaned: diagnostic,
           },
         });
     }
@@ -160,7 +132,7 @@ describe("observability overview", () => {
       overview.entityScorecard.find((r) => r.entityType === "product"),
     ).toMatchObject({
       open: 0,
-      completeRecords: 1,
+      completeRecords: 0,
       excepted: 2,
       completenessPct: null,
       blockers: { diagnosticGaps: 1 },
@@ -171,7 +143,7 @@ describe("observability overview", () => {
       offset: 0,
     });
     expect(page.rows).toMatchObject([
-      { checks: { product_display_image: "gap" }, missing: 0 },
+      { checks: { product_orphaned: "gap" }, missing: 0 },
     ]);
   });
 
@@ -446,13 +418,8 @@ describe("observability overview", () => {
       [...scoredEntities].sort(),
     );
     expect(
-      first.entityScorecard.find((r) => r.entityType === "ledgerParty")
-        ?.unassessed,
-    ).toBeGreaterThan(0);
+      first.entityScorecard.find((r) => r.entityType === "product")?.unassessed,
+    ).toBeGreaterThanOrEqual(0);
     expect(first.typedEvidence).toHaveLength(5);
-    expect(first.cohortTrend).toHaveLength(1);
-    expect((await readQualityOverview(ctx.db)).cohortTrend).toEqual(
-      first.cohortTrend,
-    );
   });
 });

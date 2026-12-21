@@ -407,6 +407,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "transaction_import_coverage",
           facet: "integrity",
+          kind: "defect",
           label: "Statement coverage",
           placement: { field: "rowCountStored" },
           satisfiedLabel: "Declared statement coverage retained",

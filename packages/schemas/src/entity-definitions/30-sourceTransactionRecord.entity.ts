@@ -1450,6 +1450,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "source_record_import",
           facet: "provenance",
+          kind: "defect",
           label: "Original import",
           placement: { field: "batchId" },
           satisfiedLabel: "Retained in the original import",
@@ -1459,6 +1460,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "source_record_event",
           facet: "linkage",
+          kind: "defect",
           label: "Original event",
           placement: { field: "eventId" },
           satisfiedLabel: "Source event retained",

@@ -4,10 +4,11 @@ import type {
   BrowserRecommendedAction,
 } from "@cubby/schemas/browser-companion";
 import {
-  dataCheck,
   dataCheckAssessed,
   dataCheckEssential,
   dataCheckKind,
+  dataCheckWeight,
+  dataChecksByEntity,
   qualityCompleteness,
   type QualityTerm,
 } from "@cubby/schemas/data-quality";
@@ -35,6 +36,11 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { isWaitingQualityReason } from "~/server/generic/data-quality/repo/exception-reasons";
+import {
+  loadExceptionsBatch,
+  qualityExceptionKey,
+} from "~/server/generic/data-quality/repo/stored";
 
 import type { CaptureMember } from "./grants";
 import { captureProductExpectedSql } from "./product-link-policy";
@@ -130,32 +136,44 @@ export function purchaseStateOf(input: {
   itemized: boolean;
   latestExtraction: string | null;
   checks: Record<string, string> | null;
+  waitingChecks?: ReadonlySet<string>;
   postedMatch?: boolean;
   unlinkedItemCount?: number;
   missingCoverCount?: number;
   hasHeldEvidence?: boolean;
 }): PurchaseState {
-  const entries = Object.entries(input.checks ?? {});
-  const gaps = entries
+  const purchaseChecks = dataChecksByEntity.purchase.options;
+  const effectiveEntries =
+    input.checks === null
+      ? []
+      : purchaseChecks.flatMap((check) => {
+          const raw = input.checks?.[check];
+          if (raw === undefined) return [];
+          const state =
+            raw === entityQualityCheckState.enum.waived &&
+            input.waitingChecks?.has(check)
+              ? entityQualityCheckState.enum.gap
+              : raw;
+          return [[check, state] as const];
+        });
+  const gaps = effectiveEntries
     .filter(([, state]) => state === entityQualityCheckState.enum.gap)
     .map(([check]) => check)
     .sort();
-  const terms: QualityTerm[] = entries.map(([check, state]) => {
-    const parsed = dataCheck.safeParse(check);
-    return {
-      assessed: parsed.success ? dataCheckAssessed[parsed.data] : true,
-      defect: parsed.success ? dataCheckKind[parsed.data] === "defect" : false,
-      essential: parsed.success ? dataCheckEssential[parsed.data] : false,
-      state:
-        state === entityQualityCheckState.enum.pass
-          ? "satisfied"
-          : state === entityQualityCheckState.enum.gap
-            ? "gap"
-            : state === entityQualityCheckState.enum.waived
-              ? "excepted"
-              : "not_applicable",
-    };
-  });
+  const terms: QualityTerm[] = effectiveEntries.map(([check, state]) => ({
+    assessed: dataCheckAssessed[check],
+    defect: dataCheckKind[check] === "defect",
+    weight: dataCheckWeight[check],
+    essential: dataCheckEssential[check],
+    state:
+      state === entityQualityCheckState.enum.pass
+        ? "satisfied"
+        : state === entityQualityCheckState.enum.gap
+          ? "gap"
+          : state === entityQualityCheckState.enum.waived
+            ? "excepted"
+            : "not_applicable",
+  }));
   const score = input.checks === null ? null : qualityCompleteness(terms).score;
   const completenessScore = score === null ? null : score / 100;
   const settled =
@@ -194,82 +212,84 @@ export async function readPurchaseStates(
   if (!ids.length) return new Map();
   const q = repositoryQueries(db);
   const brandedIds = ids.map((id) => parseEntityId("purchase", id));
-  const [lines, snapshots, extractions, held, payments] = await Promise.all([
-    q
-      .select({
-        purchaseId: expense.purchaseId,
-        lineKind: expense.lineKind,
-        productExpected: captureProductExpectedSql(),
-        productId: expense.productId,
-        covered: sql<
-          boolean | null
-        >`CASE WHEN ${expense.productId} IS NULL THEN NULL ELSE ${productHasDisplayableImageSql(sql.raw('"Expense"."productId"'))} END`,
-      })
-      .from(expense)
-      .where(
-        and(
-          inArray(expense.purchaseId, brandedIds),
-          isNull(expense.deletedAt),
-          eq(expense.lineBasis, expenseLineBasisSchema.enum.item_line),
-        ),
-      ),
-    q
-      .select({
-        entityId: qualitySnapshot.entityId,
-        checks: qualitySnapshot.checks,
-        total: member
-          ? settleableExpenseTotal(outer(purchase.id))
-          : sql<number>`0`,
-        unpriced: member
-          ? settleableUnpricedExpenseCount(outer(purchase.id))
-          : sql<number>`0`,
-      })
-      .from(qualitySnapshot)
-      .innerJoin(
-        purchase,
-        and(
-          eq(purchase.id, qualitySnapshot.entityId),
-          isNull(purchase.deletedAt),
-        ),
-      )
-      .where(
-        and(
-          inArray(qualitySnapshot.entityId, ids),
-          eq(qualitySnapshot.kind, "purchase"),
-          eq(
-            qualitySnapshot.rulesVersion,
-            storedEntryFor("purchase").rulesVersion,
+  const [lines, snapshots, exceptionsByKey, extractions, held, payments] =
+    await Promise.all([
+      q
+        .select({
+          purchaseId: expense.purchaseId,
+          lineKind: expense.lineKind,
+          productExpected: captureProductExpectedSql(),
+          productId: expense.productId,
+          covered: sql<
+            boolean | null
+          >`CASE WHEN ${expense.productId} IS NULL THEN NULL ELSE ${productHasDisplayableImageSql(sql.raw('"Expense"."productId"'))} END`,
+        })
+        .from(expense)
+        .where(
+          and(
+            inArray(expense.purchaseId, brandedIds),
+            isNull(expense.deletedAt),
+            eq(expense.lineBasis, expenseLineBasisSchema.enum.item_line),
           ),
         ),
-      ),
-    q
-      .selectDistinctOn([sourceOrderObservation.purchaseId], {
-        purchaseId: sourceOrderObservation.purchaseId,
-        status: sql<string>`${sourceOrderObservation.extraction}->>'status'`,
-      })
-      .from(sourceOrderObservation)
-      .where(inArray(sourceOrderObservation.purchaseId, brandedIds))
-      .orderBy(
-        sourceOrderObservation.purchaseId,
-        desc(sourceOrderObservation.createdAt),
-      ),
-    q
-      .selectDistinct({ purchaseId: sourceOrderObservation.purchaseId })
-      .from(sourceOrderObservation)
-      .where(
-        and(
-          inArray(sourceOrderObservation.purchaseId, brandedIds),
-          browserHoldSql(),
-        ),
-      ),
-    // History discovery only needs itemization. Never infer a payment
-    // from missing checks or from a partial view of a split tender.
-    member
-      ? loadPurchaseFinancialAggregates(db, brandedIds, {
-          tenderOwner: member.ledgerPartyId,
+      q
+        .select({
+          entityId: qualitySnapshot.entityId,
+          checks: qualitySnapshot.checks,
+          total: member
+            ? settleableExpenseTotal(outer(purchase.id))
+            : sql<number>`0`,
+          unpriced: member
+            ? settleableUnpricedExpenseCount(outer(purchase.id))
+            : sql<number>`0`,
         })
-      : undefined,
-  ]);
+        .from(qualitySnapshot)
+        .innerJoin(
+          purchase,
+          and(
+            eq(purchase.id, qualitySnapshot.entityId),
+            isNull(purchase.deletedAt),
+          ),
+        )
+        .where(
+          and(
+            inArray(qualitySnapshot.entityId, ids),
+            eq(qualitySnapshot.kind, "purchase"),
+            eq(
+              qualitySnapshot.rulesVersion,
+              storedEntryFor("purchase").rulesVersion,
+            ),
+          ),
+        ),
+      loadExceptionsBatch(db, [{ kind: "purchase", ids }]),
+      q
+        .selectDistinctOn([sourceOrderObservation.purchaseId], {
+          purchaseId: sourceOrderObservation.purchaseId,
+          status: sql<string>`${sourceOrderObservation.extraction}->>'status'`,
+        })
+        .from(sourceOrderObservation)
+        .where(inArray(sourceOrderObservation.purchaseId, brandedIds))
+        .orderBy(
+          sourceOrderObservation.purchaseId,
+          desc(sourceOrderObservation.createdAt),
+        ),
+      q
+        .selectDistinct({ purchaseId: sourceOrderObservation.purchaseId })
+        .from(sourceOrderObservation)
+        .where(
+          and(
+            inArray(sourceOrderObservation.purchaseId, brandedIds),
+            browserHoldSql(),
+          ),
+        ),
+      // History discovery only needs itemization. Never infer a payment
+      // from missing checks or from a partial view of a split tender.
+      member
+        ? loadPurchaseFinancialAggregates(db, brandedIds, {
+            tenderOwner: member.ledgerPartyId,
+          })
+        : undefined,
+    ]);
   const linesById = new Map<string, (typeof lines)[number][]>();
   for (const line of lines) {
     const id = line.purchaseId as string;
@@ -300,6 +320,13 @@ export async function readPurchaseStates(
           .filter((line) => line.productId && line.covered === false)
           .map((line) => line.productId as string),
       );
+      const waitingChecks = new Set(
+        (exceptionsByKey.get(qualityExceptionKey("purchase", id)) ?? [])
+          .filter(
+            (e) => e.waitCurrent && isWaitingQualityReason(e.reason, e.check),
+          )
+          .map((e) => e.check),
+      );
       return [
         id,
         purchaseStateOf({
@@ -307,6 +334,7 @@ export async function readPurchaseStates(
           latestExtraction: extractionById.get(id) ?? null,
           checks:
             (snapshot?.checks as Record<string, string> | undefined) ?? null,
+          waitingChecks,
           postedMatch,
           unlinkedItemCount: itemization.unlinkedItemCount,
           missingCoverCount: uncovered.size,

@@ -1886,6 +1886,7 @@ const { definition, readSchemas } = defineEntityModel({
     backgroundResultAlert: { amountField: "statedTotal" },
     suggestions: [],
     dataQuality: {
+      displayImage: false,
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
         // Mail-link Decisions name their original; its holder is whichever
@@ -2207,6 +2208,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Vendor account recorded",
           placement: { field: "vendorAccountId" },
           facet: "identity",
+          tier: "polish",
           exceptions: "forbidden",
           label: "Missing vendor account",
           message: "Purchase is not assigned to a member's vendor account.",
@@ -2224,6 +2226,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Order ID recorded",
           placement: { field: "orderId" },
           facet: "paperwork",
+          tier: "polish",
           label: "Missing order ID",
           message: "Vendor order or receipt ID is not recorded.",
         },
@@ -2232,6 +2235,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Stated total recorded",
           placement: { field: "statedTotal" },
           facet: "paperwork",
+          tier: "polish",
           label: "Missing stated total",
           message: "Literal vendor-stated total is not recorded.",
         },
@@ -2240,6 +2244,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Expenses recorded",
           placement: { section: "expenses" },
           facet: "ledger",
+          tier: "essential",
           label: "No expense lines",
           message: "Purchase has no live Expenses.",
         },
@@ -2248,6 +2253,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Fallback provenance reviewed",
           placement: { field: "spendingCategoryOrigin" },
           facet: "identity",
+          tier: "polish",
           exceptions: "forbidden",
           label: "Review legacy fallback",
           message:
@@ -2264,7 +2270,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           id: "purchase_itemization",
-          essential: true,
+          tier: "essential",
           satisfiedLabel: "Itemized",
           placement: { section: "expenses" },
           facet: "ledger",
@@ -2277,6 +2283,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Expense prices complete",
           placement: { section: "expenses" },
           facet: "ledger",
+          tier: "essential",
           label: "Unpriced expense line",
           message: "At least one linked, non-future Expense is unpriced.",
         },

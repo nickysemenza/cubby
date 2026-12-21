@@ -295,16 +295,6 @@ export const qualityOverviewData = z.object({
       }),
     }),
   ),
-  cohortTrend: z.array(
-    z.object({
-      cohortDate: z.iso.date(),
-      /** Only retained legacy cohorts, excluding the live scoring rules. */
-      openByEntity: z.record(z.string(), count).optional(),
-      totalOpen: count,
-      totalSatisfied: count,
-      totalExcepted: count,
-    }),
-  ),
   externalIdMatrix: z.array(
     z.object({
       entityType: z.string(),

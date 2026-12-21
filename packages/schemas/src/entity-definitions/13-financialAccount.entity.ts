@@ -779,6 +779,7 @@ const { definition, readSchemas } = defineEntityModel({
     delete: { mode: "soft", bulk: true },
     merge: false,
     dataQuality: {
+      displayImage: false,
       inputs: [
         {
           table: "Vendor",

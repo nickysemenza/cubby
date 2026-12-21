@@ -1,8 +1,10 @@
 import {
   dataChecksByEntity,
   dataCheckAssessed,
+  dataCheckEssential,
   dataCheckKind,
   dataCheckLabel,
+  dataCheckWeight,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
@@ -53,6 +55,7 @@ function comparisonSegments(entity: ScoredEntity, row: Row): ScoreSegment[] {
       {
         key,
         label: dataCheckLabel[key],
+        weight: dataCheckWeight[key] || 2,
         state:
           state === "pass"
             ? "pass"
@@ -60,7 +63,9 @@ function comparisonSegments(entity: ScoredEntity, row: Row): ScoreSegment[] {
               ? "exempt"
               : defect
                 ? "defect"
-                : "gap",
+                : dataCheckEssential[key]
+                  ? "essential_gap"
+                  : "gap",
       },
     ];
   });
@@ -150,7 +155,11 @@ export function QualityComparison({
                 header: (
                   <span>
                     {dataCheckLabel[key]}
-                    {!dataCheckAssessed[key] ? " (diagnostic)" : ""}
+                    {dataCheckKind[key] === "defect"
+                      ? " (defect gate)"
+                      : !dataCheckAssessed[key]
+                        ? " (diagnostic)"
+                        : ""}
                   </span>
                 ),
                 cell: (row: Row) => {

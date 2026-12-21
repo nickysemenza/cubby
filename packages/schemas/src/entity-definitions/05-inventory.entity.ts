@@ -1245,6 +1245,7 @@ const { definition, readSchemas } = defineEntityModel(
             satisfiedLabel: "Inventory verified",
             placement: { field: "verifiedAt" },
             facet: "provenance",
+            tier: "polish",
             label: "Verified",
             message: "This stock entry has never been verified.",
           },

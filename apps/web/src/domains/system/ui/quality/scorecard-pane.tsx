@@ -3,12 +3,8 @@ import { cn } from "cn";
 import { createContext, useContext, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
-import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
-import { EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -22,11 +18,9 @@ import {
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
 import { Button } from "~/ui/primitives/button";
-import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { CohortBurnDown, cohortHistory } from "./cohort-burn-down";
 import { QualityComparison } from "./quality-comparison";
 import {
   CodeLink,
@@ -39,10 +33,7 @@ import {
   type QualityData,
 } from "./shared";
 
-type ScoreRow = QualityData["entityScorecard"][number] & {
-  legacy?: { periods: string[]; values: (number | null)[] };
-};
-type Cohort = QualityData["cohortTrend"][number];
+type ScoreRow = QualityData["entityScorecard"][number];
 type Leverage = QualityData["leverageRanking"][number];
 
 /** The cohort's checks as the shared bar: passed, open, exempt and unassessed. */
@@ -178,25 +169,11 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor("open", {
       id: "open",
       header: "Scored gaps",
-      size: 152,
+      size: 112,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row: { original: item } }) => (
-        <InlineSparkCell
-          spark={
-            item.legacy ? (
-              <EChartSparkLine
-                label={item.label + " open checks under legacy rules"}
-                values={item.legacy.values}
-                periods={item.legacy.periods}
-                formatValue={formatCount}
-                width={64}
-                height={16}
-              />
-            ) : undefined
-          }
-          value={<Count value={item.open} tone="warning" />}
-        />
+        <Count value={item.open} tone="warning" />
       ),
     }),
   );
@@ -320,20 +297,8 @@ function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
   );
 }
 
-/** KPI strip summarizing open-check burn-down using SparkBars (no hand-coded SVG). */
-function BurnDownStrip({
-  cohorts,
-  scorecard,
-}: {
-  cohorts: readonly Cohort[];
-  scorecard: readonly ScoreRow[];
-}) {
-  const ordered = useMemo(
-    () => cohorts.toSorted((a, b) => a.cohortDate.localeCompare(b.cohortDate)),
-    [cohorts],
-  );
-  const first = ordered[0];
-  const last = ordered.at(-1);
+/** KPI strip summarizing current open and satisfied quality checks. */
+function BurnDownStrip({ scorecard }: { scorecard: readonly ScoreRow[] }) {
   const totals = useMemo(
     () =>
       scorecard.reduce(
@@ -348,51 +313,23 @@ function BurnDownStrip({
     [scorecard],
   );
 
-  const previous = ordered.at(-2);
-  const delta = first && previous ? previous.totalOpen - first.totalOpen : null;
-  const day = (date: string) => formatCalendarDay(date, "dateShort");
-  const rangeLabel =
-    first && previous
-      ? `Legacy rules · ${day(first.cohortDate)} → ${day(previous.cohortDate)}`
-      : undefined;
-
   return (
     <KeyNumbers
       layout="strip"
-      label="Open-check burn-down"
+      label="Quality overview"
       items={[
         {
           id: "open",
           label: "Open checks",
-          value: formatCount(last?.totalOpen ?? totals.open),
-          tone: (last?.totalOpen ?? totals.open) > 0 ? "warning" : "positive",
-          context:
-            first && previous && delta !== null ? (
-              <span className={MONO}>
-                Legacy · {formatCount(first.totalOpen)} →{" "}
-                {formatCount(previous.totalOpen)}{" "}
-                <StatusText
-                  tone={
-                    delta > 0 ? "warning" : delta < 0 ? "positive" : "muted"
-                  }
-                >
-                  ({delta > 0 ? "+" : ""}
-                  {formatCount(delta)})
-                </StatusText>
-              </span>
-            ) : (
-              "Current snapshot"
-            ),
+          value: formatCount(totals.open),
+          tone: totals.open > 0 ? "warning" : "positive",
+          context: "Current snapshot",
         },
         {
           id: "satisfied",
           label: "Satisfied",
-          value: formatCount(last?.totalSatisfied ?? totals.satisfied),
+          value: formatCount(totals.satisfied),
           tone: "positive",
-          context:
-            first && previous
-              ? `Legacy · ${formatCount(first.totalSatisfied)} → ${formatCount(previous.totalSatisfied)}`
-              : undefined,
         },
         {
           id: "needs-you",
@@ -404,8 +341,7 @@ function BurnDownStrip({
         {
           id: "excepted",
           label: "Exempt",
-          value: formatCount(last?.totalExcepted ?? totals.excepted),
-          context: rangeLabel,
+          value: formatCount(totals.excepted),
         },
       ]}
     />
@@ -545,46 +481,22 @@ function LeverageRanking({
   );
 }
 
-/** Every scored entity's checks, the daily open-check trend, and the highest-leverage fixes. */
+/** Every scored entity's checks and the highest-leverage fixes. */
 export function ScorecardPane({ data }: { data: QualityData }) {
-  const history = useMemo(
-    () => cohortHistory(data.cohortTrend),
-    [data.cohortTrend],
-  );
-  const rows = useMemo(
-    () =>
-      data.entityScorecard.map((row) => {
-        if (!history) return row;
-        const values = history.periods.map(
-          (day) =>
-            history.byDay.get(day)?.openByEntity?.[row.entityType] ?? null,
-        );
-        return values.filter((value) => value !== null).length < 2
-          ? row
-          : { ...row, legacy: { periods: history.periods, values } };
-      }),
-    [data.entityScorecard, history],
-  );
   return (
-    <SeriesCursorProvider periods={history?.periods ?? []}>
-      <Stack gap="lg">
-        <BurnDownStrip
-          cohorts={data.cohortTrend}
-          scorecard={data.entityScorecard}
-        />
-        <CohortBurnDown history={history} />
-        <Section
-          headingAs="h2"
-          title="Entity scorecard"
-          count={data.entityScorecard.length}
-        >
-          <Scorecard rows={rows} />
-        </Section>
-        <LeverageRanking
-          rows={data.leverageRanking}
-          labelFor={entityLabels(data)}
-        />
-      </Stack>
-    </SeriesCursorProvider>
+    <Stack gap="lg">
+      <BurnDownStrip scorecard={data.entityScorecard} />
+      <Section
+        headingAs="h2"
+        title="Entity scorecard"
+        count={data.entityScorecard.length}
+      >
+        <Scorecard rows={data.entityScorecard} />
+      </Section>
+      <LeverageRanking
+        rows={data.leverageRanking}
+        labelFor={entityLabels(data)}
+      />
+    </Stack>
   );
 }

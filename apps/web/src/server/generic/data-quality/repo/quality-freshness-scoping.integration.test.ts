@@ -998,14 +998,20 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       const q = await readExp(wholeOrder.entityId, mode);
       expect(q?.gaps.map((g) => g.check)).toContain("expense_itemization");
       expect(q?.score).toBeLessThan(60);
-      expect(q?.score).toBe(40); // 4 passed, 1 essential gap -> round(50*4/5) = 40
+      expect(q?.score).toBe(33); // 2 essential passed (6 wt), 1 essential gap (3 wt) -> round(50*6/9) = 33
     }
     // Tax, future, and standalone lines do NOT have expense_itemization gap.
-    for (const other of [taxLine, futureLine, standalone]) {
+    for (const other of [taxLine, standalone]) {
       const q = await readExp(other.entityId, "stored");
       expect(q?.gaps.map((g) => g.check)).not.toContain("expense_itemization");
       expect(q?.score).toBe(100);
     }
+    const futureQ = await readExp(futureLine.entityId, "stored");
+    expect(futureQ?.gaps.map((g) => g.check)).not.toContain(
+      "expense_itemization",
+    );
+    expect(futureQ?.status).toBe("not_assessed");
+    expect(futureQ?.score).toBeNull();
 
     // 1. Recording a waiting waiver on the Purchase keeps BOTH the order and its line open & halved (< 60).
     await setDataException(
@@ -1034,7 +1040,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       expect(expWaived?.gaps.map((g) => g.check)).toContain(
         "expense_itemization",
       );
-      expect(expWaived?.score).toBe(40);
+      expect(expWaived?.score).toBe(33);
     }
 
     // 2. Attaching a receipt on a not_expected order opens expense_itemization after drain.

@@ -39,27 +39,6 @@ export function periodDelta(
   return `${delta > 0 ? "+" : ""}${formatCount(delta)} ${label}`;
 }
 
-/** Default single-unit category/value axes for `PeriodChart`. */
-export function periodAxes(
-  tokens: ChartTokens,
-  periods: readonly string[],
-  label: (period: string) => string,
-) {
-  const axis = orchardAxisStyle(tokens);
-  return {
-    ...orchardBaseOption(tokens),
-    grid: { top: 12, right: 12, bottom: 26, left: 48 },
-    xAxis: {
-      ...axis,
-      type: "category",
-      data: periods,
-      splitLine: { show: false },
-      axisLabel: { ...axis.axisLabel, hideOverlap: true, formatter: label },
-    },
-    yAxis: { ...axis, type: "value", min: 0, splitNumber: 3 },
-  };
-}
-
 /**
  * Hatched `markArea` covering unretained periods `[0, firstObservedIndex - 1]`
  * with a dashed boundary line and an 11px mono label. Spread onto one series

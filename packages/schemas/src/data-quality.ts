@@ -24,6 +24,8 @@ export {
   dataChecksByEntity,
   dataCheckAssessed,
   dataCheckEssential,
+  dataCheckTier,
+  dataCheckWeight,
   dataCheckExemptible,
   dataQualityExceptionEntities,
   dataQualityFacets,

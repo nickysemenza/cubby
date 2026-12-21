@@ -413,7 +413,7 @@ describe("household Work discovery", () => {
     expect(JSON.stringify(scoped.items)).not.toContain("paperwork_mismatch");
     const checks = await readWorkCausesWith(ctx.db, composition, {
       ...viewer,
-      input: { reason: "purchase_display_image" },
+      input: { reason: "purchase_itemization_expectation" },
     });
     const detail = await readWorkCausesWith(ctx.db, composition, {
       ...viewer,
@@ -423,7 +423,7 @@ describe("household Work discovery", () => {
       (item) => item.id === invoice.shortcode,
     );
     expect(invoiceRow?.assessments).toContainEqual({
-      check: "purchase_display_image",
+      check: "purchase_itemization_expectation",
       state: "unresolved",
     });
     expect(JSON.stringify(invoiceRow?.assessments)).not.toContain(

@@ -24,11 +24,6 @@ export const financialAccountChecks = defineStoredEntityChecks({
   rulesVersion: FINANCIAL_ACCOUNT_QUALITY_RULES_VERSION,
   load: loadFinancialAccountQualityRecords,
   checks: {
-    // Cash accounts cannot link a provider vendor, so they have no logo source.
-    financialaccount_display_image: qualityCheck.when(
-      (r: FinancialAccountQualityRecord) => r.identity.kind !== "cash",
-      qualityCheck.hasImage,
-    ),
     financial_account_ledger_party: observed((r) => r.ledgerPartyId !== null),
   },
 });

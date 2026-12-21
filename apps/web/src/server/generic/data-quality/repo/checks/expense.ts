@@ -14,7 +14,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, purchase } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadExpenseQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -133,7 +132,6 @@ export const expenseChecks = defineStoredEntityChecks({
       (r) => r.productExpected,
       observed((r) => r.productId !== null),
     ),
-    expense_display_image: observed((r) => r.hasDisplayImage),
   },
 });
 
@@ -169,7 +167,6 @@ async function loadExpenseQualityRecords(
       productId: expense.productId,
       categoryMissing: sql<boolean>`coalesce(quality_category.missing, true)`,
       productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
-      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("expense", sql`${expense.id}`)}`,
     })
     .from(expense)
     .leftJoin(categories, sql`quality_category."expenseId" = ${expense.id}`)

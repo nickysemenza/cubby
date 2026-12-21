@@ -1,6 +1,7 @@
 import {
   completenessScore,
   dataCheckAssessed,
+  dataCheckKind,
   dataChecksByEntity,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
@@ -11,7 +12,6 @@ import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
-import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -26,10 +26,11 @@ const shape = qualityOverviewData.shape;
 const state = entityQualityCheckState.enum;
 const researchCheckKeys = [...researchChecks];
 export async function readCohorts(db: Database) {
-  const day = householdLocalDate();
   const entitySpecs = scoredEntities.map((kind) => {
-    const keys = dataChecksByEntity[kind].options.filter(
-      (check) => dataCheckAssessed[check],
+    const allKeys = dataChecksByEntity[kind].options;
+    const keys = allKeys.filter((check) => dataCheckAssessed[check]);
+    const defectKeys = allKeys.filter(
+      (check) => dataCheckKind[check] === "defect",
     );
     return {
       kind,
@@ -37,6 +38,7 @@ export async function readCohorts(db: Database) {
       version: storedEntryFor(kind).rulesVersion,
       checkCount: keys.length,
       keys,
+      defectKeys,
     };
   });
   // Group identical effective check sets before expanding JSON. Include the
@@ -47,9 +49,10 @@ export async function readCohorts(db: Database) {
     shape.entityScorecard.element.omit({ completenessPct: true }),
     sql`WITH specs AS (
  SELECT r.kind, r.label, r.version, r."checkCount",
-   ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys
+   ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys,
+   ARRAY(SELECT jsonb_array_elements_text(r."defectKeys")) AS defect_keys
  FROM jsonb_to_recordset(${JSON.stringify(entitySpecs)}::jsonb)
-   AS r(kind text, label text, version int, "checkCount" int, keys jsonb)),
+   AS r(kind text, label text, version int, "checkCount" int, keys jsonb, "defectKeys" jsonb)),
  records AS (
    SELECT kind, GREATEST(0, sum(n))::int AS n
    FROM (
@@ -98,16 +101,16 @@ export async function readCohorts(db: Database) {
      sum(q.copies*f.diagnostics)::int AS diagnostics,
      sum(q.copies) FILTER (WHERE f.assessed_checks > 0
        AND f.assessed_checks + f.not_applicable = s."checkCount"
-       AND f.open = 0 AND f.diagnostics = 0)::int AS complete
+       AND f.open = 0 AND f.excepted = 0 AND f.diagnostics = 0)::int AS complete
    FROM patterns q JOIN specs s ON s.kind=q.kind
    CROSS JOIN LATERAL (
      SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
        count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND c.key=ANY(s.keys)) AS open,
-       count(*) FILTER (WHERE c.val = ${state.waived} AND NOT coalesce(q.waits ? c.key, false) AND c.key=ANY(s.keys)) AS excepted,
-       count(*) FILTER (WHERE c.val = ${state.waived} AND coalesce(q.waits ? c.key, false) AND c.key=ANY(s.keys)) AS waiting,
+       count(*) FILTER (WHERE c.val = ${state.waived} AND NOT coalesce(q.waits ? c.key, false) AND (c.key=ANY(s.keys) OR c.key=ANY(s.defect_keys))) AS excepted,
+       count(*) FILTER (WHERE c.val = ${state.waived} AND coalesce(q.waits ? c.key, false) AND (c.key=ANY(s.keys) OR c.key=ANY(s.defect_keys))) AS waiting,
        count(*) FILTER (WHERE c.val = ${state.not_applicable} AND c.key=ANY(s.keys)) AS not_applicable,
        count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
-       count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND NOT c.key=ANY(s.keys)) AS diagnostics,
+       count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND c.key=ANY(s.defect_keys)) AS diagnostics,
        count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
      FROM jsonb_each_text(q.checks) AS c(key, val)
    ) f
@@ -138,34 +141,5 @@ export async function readCohorts(db: Database) {
     ...row,
     completenessPct: completenessScore(row.satisfied, row.open),
   }));
-  const historicalTrend = await reportRows(
-    db,
-    shape.cohortTrend.element,
-    sql`WITH by_entity AS (
-      SELECT "cohortDate", "entityType", sum("openCount")::int AS gaps,
-        sum("satisfiedCount")::int AS satisfied, sum("exceptedCount")::int AS exempt
-      FROM "QualitySnapshotCohort"
-      WHERE "cohortDate" BETWEEN (${day}::date - 29)::text AND (${day}::date - 1)::text
-      GROUP BY 1,2
-    )
-    SELECT "cohortDate",sum(gaps)::int AS "totalOpen",sum(satisfied)::int AS "totalSatisfied",
-      sum(exempt)::int AS "totalExcepted",jsonb_object_agg("entityType", gaps) AS "openByEntity"
-    FROM by_entity GROUP BY 1 ORDER BY 1`,
-  );
-  const cohortTrend = [
-    ...historicalTrend,
-    shape.cohortTrend.element.parse({
-      cohortDate: day,
-      totalOpen: entityScorecard.reduce((sum, row) => sum + row.open, 0),
-      totalSatisfied: entityScorecard.reduce(
-        (sum, row) => sum + row.satisfied,
-        0,
-      ),
-      totalExcepted: entityScorecard.reduce(
-        (sum, row) => sum + row.excepted,
-        0,
-      ),
-    }),
-  ];
-  return { entityScorecard, cohortTrend };
+  return { entityScorecard };
 }
