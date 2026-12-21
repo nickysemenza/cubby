@@ -15,6 +15,7 @@ package struct SpendingBreakdownView: View {
     @State private var months = 6
     @State private var display = Display.bars
     @State private var frame: PlotFrame?
+    @State private var unmatchedNote: String?
     @State private var failure: String?
     @State private var loading = false
     @State private var selection = MarkSelection()
@@ -48,10 +49,10 @@ package struct SpendingBreakdownView: View {
         .cubbyScreen()
         .task(id: months) { await load() }
         .onChange(of: display) { selection.release() }
-        // Spend changes only when an Expense does.
+        // Linking a bank transaction can change the excluded total without editing an Expense.
         .task(id: appModel.entityMutationRevision) {
             guard frame != nil, appModel.entityMutationRevision > 0,
-                appModel.entityMutationKeys.contains(.expense)
+                !appModel.entityMutationKeys.isDisjoint(with: [.expense, .purchase, .financialTransaction])
             else { return }
             await load()
         }
@@ -63,8 +64,12 @@ package struct SpendingBreakdownView: View {
                 PlotChart(
                     frame: frame, mode: mode, title: "Net spending by category", selection: $selection,
                     height: 180)
+                if let unmatchedNote {
+                    Text(unmatchedNote).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if frame.lanes.isEmpty {
-                    Text("No spending in this range.").font(.callout).foregroundStyle(.secondary)
+                    Text("No recorded expenses in this range.").font(.callout).foregroundStyle(.secondary)
                 } else {
                     PlotLegend(frame: frame, mode: mode, selection: $selection) { lane, bucket in
                         PlotDrillLink(lane: lane, frame: frame, bucket: bucket)
@@ -100,6 +105,7 @@ package struct SpendingBreakdownView: View {
             let output = try await appModel.client.plotQuery(
                 PlotQueryInput(
                     dateFrom: window.from, dateTo: window.to, granularity: .month,
+                    includeUnmatchedSpending: true,
                     series: [
                         PlotSeriesRequest(
                             metric: .expenseSpendingNet, groupBy: .value(.spendingCategory), topN: 6)
@@ -107,6 +113,7 @@ package struct SpendingBreakdownView: View {
             try Task.checkCancellation()
             guard current == generation else { return }
             frame = PlotAdapter.frame(output)
+            unmatchedNote = PlotAdapter.unmatchedSpendingNote(output)
             selection.prune(to: mode.readsBuckets ? frame?.bucketIDs ?? [] : frame?.lanes.map(\.id) ?? [])
             failure = nil
         } catch {

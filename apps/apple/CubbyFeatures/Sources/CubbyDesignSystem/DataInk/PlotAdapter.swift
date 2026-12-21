@@ -266,6 +266,15 @@ nonisolated package enum PlotAdapter {
         }
     }
 
+    /// Bank transactions awaiting reconciliation are outside the expense series.
+    package static func unmatchedSpendingNote(_ output: PlotQueryOutput) -> String? {
+        guard let summary = output.unmatchedSpending, summary.count > 0 else { return nil }
+        let count = format(Double(summary.count), unit: .count)
+        let noun = summary.count == 1 ? "transaction" : "transactions"
+        let amount = format(Double(summary.netCents), unit: .currencyCents)
+        return "\(count) unmatched bank \(noun) · \(amount) net · excluded from spending"
+    }
+
     // MARK: Values
 
     /// A value in its canonical unit, as web `formatPlotValue` prints it.
