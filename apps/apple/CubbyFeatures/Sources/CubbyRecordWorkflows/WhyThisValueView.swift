@@ -507,6 +507,32 @@ package struct WhyThisValueView: View {
         }
     }
 
+    static func allocationShares(in sources: [FieldExplanationSource]) -> [AllocationShare] {
+        sources.enumerated().compactMap { index, source in
+            AllocationShare.parse(source, index: index)
+        }
+    }
+
+    static func showsAllocationSummary(
+        evidence: FieldExplanationOutputResolutionEvidence,
+        shares: [AllocationShare]
+    ) -> Bool {
+        guard !shares.isEmpty else { return false }
+        return !(evidence.contributors?.isEmpty ?? true)
+            || evidence.outcome == .mixed
+            || evidence.chain.rows.isEmpty
+    }
+
+    static func remainingSources(
+        from sources: [FieldExplanationSource],
+        displayedShares: [AllocationShare]
+    ) -> [FieldExplanationSource] {
+        let displayed = Set(displayedShares.map(\.sourceIndex))
+        return sources.enumerated().compactMap { offset, source in
+            displayed.contains(offset) ? nil : source
+        }
+    }
+
     @ViewBuilder
     private func content(_ explanation: FieldExplanationOutput) -> some View {
         let envelope = (try? JSONValue(encoding: explanation.envelope)).flatMap(FieldEnvelope.init)
@@ -612,14 +638,38 @@ package struct WhyThisValueView: View {
                 requestLedgerTitles(in: evidence)
             }
         }
+
         let filteredSources = Self.visibleSources(explanation.sources, envelope: envelope)
-        if !filteredSources.isEmpty {
+        let allocationShares = Self.allocationShares(in: filteredSources)
+        let showsAllocationSummary =
+            evidence.map { Self.showsAllocationSummary(evidence: $0, shares: allocationShares) } ?? false
+        let remainingSources = Self.remainingSources(
+            from: filteredSources,
+            displayedShares: showsAllocationSummary ? allocationShares : [])
+        if let evidence {
+            Divider()
+            FieldResolutionLedgerView(
+                evidence: evidence,
+                subjectKey: subject.entity.rawValue,
+                nextSource: nextSource,
+                allocationShares: showsAllocationSummary ? allocationShares : [],
+                referenceName: { [appModel] entity, id in
+                    appModel.referenceTitles.name(for: entity, id: id)
+                }
+            )
+            .accessibilityIdentifier("field.explanation.chain")
+            .task(id: explanation.evaluatedAt) {
+                requestLedgerTitles(
+                    in: evidence, allocationShares: showsAllocationSummary ? allocationShares : [])
+            }
+        }
+        if !remainingSources.isEmpty {
             Divider()
             sectionLabel("Sources")
-            let levels = SourceStack.levels(sources: filteredSources, envelope: envelope)
+            let levels = SourceStack.levels(sources: remainingSources, envelope: envelope)
             SourceStackView(label: "Value sources", levels: levels) { level in
                 FieldExplanationSourceContent(
-                    source: filteredSources[level.index], subjectKey: subject.entity.rawValue)
+                    source: remainingSources[level.index], subjectKey: subject.entity.rawValue)
             }
         }
         if let imageChain = explanation.imageChain {
@@ -636,13 +686,21 @@ package struct WhyThisValueView: View {
         return nil
     }
 
-    private func requestLedgerTitles(in evidence: FieldExplanationOutputResolutionEvidence) {
+    private func requestLedgerTitles(
+        in evidence: FieldExplanationOutputResolutionEvidence,
+        allocationShares: [AllocationShare] = []
+    ) {
         let blocks = [evidence.chain] + (evidence.contributors ?? []).map(\.chain)
         for block in blocks {
             for row in block.rows {
                 if let kind = row.entity, let entity = EntityKey(rawValue: kind), let id = row.id {
                     appModel.referenceTitles.request(entity, id: id)
                 }
+            }
+        }
+        for share in allocationShares {
+            if let entity = share.entity, let id = share.entityID {
+                appModel.referenceTitles.request(entity, id: id)
             }
         }
     }
@@ -1093,6 +1151,175 @@ struct ReviewPredictionCard: View {
     }
 }
 
+// MARK: - Allocation shares
+
+/// Parsed summary of a `"Category share"` or `"Unclassified share"` explanation source.
+struct AllocationShare: Equatable, Identifiable {
+    let id: String
+    let sourceIndex: Int
+    let entity: EntityKey?
+    let entityID: String?
+    let label: String
+    let amount: Double?
+    let basis: String?
+    let incomplete: Bool
+
+    var displayBasis: String? {
+        guard let basis else { return nil }
+        let trimmed = basis.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return FieldKeyWords.spaced(trimmed).capitalized
+    }
+
+    var formattedAmount: String? {
+        amount.map { ValueFormat.currency($0) }
+    }
+
+    var compactSummaryText: String {
+        [formattedAmount, displayBasis].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func parse(_ source: FieldExplanationSource, index: Int) -> AllocationShare? {
+        guard source.label == "Category share" || source.label == "Unclassified share",
+            let object = source.value.objectValue
+        else { return nil }
+        guard object["amount"] != nil || object["basis"] != nil || object["incomplete"] != nil else {
+            return nil
+        }
+        let entity = source.entity?.entityKind
+        let entityID = source.entity?.entityId
+        return AllocationShare(
+            id: "\(index):\(entity?.rawValue ?? "unclassified"):\(entityID ?? source.label)",
+            sourceIndex: index,
+            entity: entity,
+            entityID: entityID,
+            label: entity == nil ? "Unclassified" : source.label,
+            amount: object["amount"]?.doubleValue,
+            basis: object["basis"]?.stringValue,
+            incomplete: object["incomplete"]?.boolValue ?? false)
+    }
+}
+
+/// Compact rounded well listing allocation shares on single horizontal lines (stacked at
+/// accessibility Dynamic Type sizes).
+private struct AllocationShareSummaryWell: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let shares: [AllocationShare]
+    var referenceName: (EntityKey, String) -> String? = { _, _ in nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            ForEach(shares) { share in
+                row(share)
+            }
+        }
+        .padding(CubbyTokens.Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                .fill(CubbyTokens.well)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("field.explanation.allocation-shares")
+    }
+
+    @ViewBuilder
+    private func row(_ share: AllocationShare) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                shareTitle(share, singleLine: false)
+                shareMetrics(share)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    shareTitle(share, singleLine: true)
+                    Spacer(minLength: CubbyTokens.Space.xs)
+                    shareMetrics(share).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    shareTitle(share, singleLine: false)
+                    shareMetrics(share)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func shareTitle(_ share: AllocationShare, singleLine: Bool) -> some View {
+        if let entity = share.entity, let id = share.entityID {
+            let link = RecordReferenceLink(
+                ref: RecordReference(entity: entity, id: id, title: referenceName(entity, id)),
+                showsMark: true
+            )
+            .font(.callout)
+            if singleLine {
+                link.lineLimit(1).truncationMode(.tail)
+            } else {
+                link.fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text(share.label)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .lineLimit(singleLine ? 1 : nil)
+                .truncationMode(.tail)
+        }
+    }
+
+    private func shareMetrics(_ share: AllocationShare) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            if let amount = share.formattedAmount {
+                Text(amount)
+                    .font(.callout.monospacedDigit().weight(.medium))
+                    .foregroundStyle(CubbyTokens.foreground)
+            }
+            if let basis = share.displayBasis {
+                Text(share.formattedAmount == nil ? basis : "· \(basis)")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            if share.incomplete {
+                AllocationIncompleteBadge()
+            }
+        }
+    }
+}
+
+/// Compact one-line rendering for a share source rendered outside the top summary well.
+struct AllocationShareInlineSummary: View {
+    let share: AllocationShare
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            if !share.compactSummaryText.isEmpty {
+                Text(share.compactSummaryText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foreground)
+            }
+            if share.incomplete {
+                AllocationIncompleteBadge()
+            }
+        }
+    }
+}
+
+private struct AllocationIncompleteBadge: View {
+    var body: some View {
+        Text("Partly unclassified")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(
+                Capsule().fill(CubbyTokens.surface)
+            )
+            .accessibilityIdentifier("field.explanation.share-incomplete")
+    }
+}
+
 // MARK: - Resolution ledger
 
 /// Fully expanded priority ledger backed directly by `resolutionEvidence.chain`, `steps`, and
@@ -1102,38 +1329,54 @@ struct FieldResolutionLedgerView: View {
     let evidence: FieldExplanationOutputResolutionEvidence
     let subjectKey: String
     var nextSource: FieldEnvelope.Source? = nil
+    var allocationShares: [AllocationShare] = []
     var referenceName: (EntityKey, String) -> String? = { _, _ in nil }
+
+    private var hasAllocationSummary: Bool {
+        WhyThisValueView.showsAllocationSummary(evidence: evidence, shares: allocationShares)
+    }
+
+    private var suppressesEmptyChainBoilerplate: Bool {
+        hasAllocationSummary && evidence.chain.rows.isEmpty
+    }
+
+    private var contributionCountLabel: String? {
+        guard hasAllocationSummary else { return nil }
+        let count = evidence.contributors?.count ?? allocationShares.count
+        guard count > 0 else { return nil }
+        return count == 1 ? "Follows 1 contributing item" : "Follows \(count) contributing items"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                InspectorSectionLabel(evidence.chain.title ?? "All sources in priority order")
-                Spacer(minLength: 0)
-                if evidence.outcome == .mixed {
-                    Text("Mixed")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.warningInk)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule().fill(CubbyTokens.warningSurface)
+            if hasAllocationSummary {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    outcomeBadge
+                    if let summary = contributionCountLabel {
+                        Text(
+                            evidence.outcome == .mixed || evidence.outcome == .blocked
+                                ? "· \(summary)" : summary
                         )
-                        .accessibilityIdentifier("field.explanation.outcome.mixed")
-                } else if evidence.outcome == .blocked {
-                    Text("Blocked")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.destructive)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule().fill(CubbyTokens.destructiveSurface)
-                        )
-                        .accessibilityIdentifier("field.explanation.outcome.blocked")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                AllocationShareSummaryWell(shares: allocationShares, referenceName: referenceName)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    InspectorSectionLabel(evidence.chain.title ?? "All sources in priority order")
+                    Spacer(minLength: 0)
+                    outcomeBadge
                 }
             }
             coverage(evidence.coverage, noun: "evaluation rows")
             coverage(evidence.branches, noun: "inventory entries")
-            chain(evidence.chain, steps: evidence.steps, nextSource: nextSource)
+            if !suppressesEmptyChainBoilerplate {
+                chain(evidence.chain, steps: evidence.steps, nextSource: nextSource)
+            } else if let links = evidence.chain.links, !links.isEmpty {
+                chainLinks(links)
+            }
             if let contributors = evidence.contributors, !contributors.isEmpty {
                 Divider()
                 InspectorSectionLabel("Contributing records (\(contributors.count))")
@@ -1162,15 +1405,48 @@ struct FieldResolutionLedgerView: View {
     }
 
     @ViewBuilder
+    private var outcomeBadge: some View {
+        if evidence.outcome == .mixed {
+            Text("Mixed")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(CubbyTokens.warningInk)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(CubbyTokens.warningSurface)
+                )
+                .accessibilityIdentifier("field.explanation.outcome.mixed")
+        } else if evidence.outcome == .blocked {
+            Text("Blocked")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(CubbyTokens.destructive)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(CubbyTokens.destructiveSurface)
+                )
+                .accessibilityIdentifier("field.explanation.outcome.blocked")
+        }
+    }
+
+    @ViewBuilder
     private func chain(
         _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?,
         nextSource: FieldEnvelope.Source? = nil
     ) -> some View {
         let entries = FieldLedgerEntry.entries(
             block: block, steps: steps, nextSource: nextSource, referenceName: referenceName)
+        chainEntries(entries, empty: block.empty, footer: block.footer, links: block.links)
+    }
+
+    @ViewBuilder
+    private func chainEntries(
+        _ entries: [FieldLedgerEntry], empty: String, footer: String?,
+        links: [ReportRecordsBlockLinksItem]?
+    ) -> some View {
         if entries.isEmpty {
-            if !block.empty.isEmpty {
-                Text(block.empty).font(.caption).foregroundStyle(.secondary)
+            if !empty.isEmpty {
+                Text(empty).font(.caption).foregroundStyle(.secondary)
             }
         } else {
             VStack(alignment: .leading, spacing: 0) {
@@ -1180,15 +1456,19 @@ struct FieldResolutionLedgerView: View {
                 }
             }
         }
-        if let footer = block.footer, !footer.isEmpty {
+        if let footer, !footer.isEmpty {
             Text(footer).font(.caption).foregroundStyle(.secondary)
         }
-        if let links = block.links, !links.isEmpty {
-            HStack(spacing: CubbyTokens.Space.md) {
-                ForEach(Array(links.enumerated()), id: \.offset) { _, link in
-                    if let url = URL(string: link.href) {
-                        Link(link.label, destination: url).font(.caption)
-                    }
+        if let links, !links.isEmpty {
+            chainLinks(links)
+        }
+    }
+
+    private func chainLinks(_ links: [ReportRecordsBlockLinksItem]) -> some View {
+        HStack(spacing: CubbyTokens.Space.md) {
+            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                if let url = URL(string: link.href) {
+                    Link(link.label, destination: url).font(.caption)
                 }
             }
         }
@@ -1198,23 +1478,104 @@ struct FieldResolutionLedgerView: View {
         _ contributor: FieldExplanationOutputResolutionEvidenceContributorsItem
     ) -> some View {
         let block = contributor.chain
+        let parts = FieldLedgerEntry.contributorParts(contributor, referenceName: referenceName)
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if let title = block.title, !title.isEmpty, title != block.rows.first?.title {
+            if let headerTitle = parts.headerTitle {
+                Text(headerTitle)
+                    .font(parts.summaryRow == nil ? .callout.weight(.medium) : .caption.weight(.medium))
+                    .foregroundStyle(
+                        parts.summaryRow == nil ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let summary = parts.summaryRow {
+                contributorSummaryHeader(summary)
+            }
+            chainEntries(parts.entries, empty: block.empty, footer: block.footer, links: block.links)
+            coverage(contributor.coverage, noun: "evaluation rows")
+        }
+    }
+
+    private func contributorSummaryHeader(_ summary: ReportPresentation.RecordRow) -> some View {
+        let isResolvedTrailing: Bool = {
+            guard let trailing = summary.trailing, !trailing.isEmpty else { return false }
+            let lowered = trailing.lowercased()
+            return lowered != "not set" && lowered != "uncategorized" && lowered != "unclassified"
+                && lowered != "none"
+        }()
+        return VStack(alignment: .leading, spacing: 2) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    contributorSummaryTitle(summary, singleLine: false)
+                    contributorSummaryTrailing(summary.trailing, positive: isResolvedTrailing)
+                }
+            } else {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    Text(title)
-                        .font(.callout.weight(.medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    if let trailing = block.rows.first?.trailing, !trailing.isEmpty {
-                        Text(trailing)
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    }
+                    contributorSummaryTitle(summary, singleLine: true)
+                    Spacer(minLength: CubbyTokens.Space.xs)
+                    contributorSummaryTrailing(summary.trailing, positive: isResolvedTrailing)
+                        .fixedSize()
                 }
             }
-            chain(block, steps: contributor.steps)
-            coverage(contributor.coverage, noun: "evaluation rows")
+            if !summary.lines.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(summary.lines.enumerated()), id: \.offset) { _, line in
+                        if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
+                            RecordReferenceLink(
+                                ref: RecordReference(entity: entity, id: ref.id, title: line.text))
+                        } else if let url = line.url {
+                            Link(line.text, destination: url)
+                        } else {
+                            Text(line.text)
+                                .foregroundStyle(
+                                    line.tone == nil
+                                        ? CubbyTokens.graphiteSecondary
+                                        : FieldLedgerRow.toneColor(line.tone))
+                        }
+                    }
+                }
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("field.explanation.contributor-header")
+    }
+
+    @ViewBuilder
+    private func contributorSummaryTitle(_ summary: ReportPresentation.RecordRow, singleLine: Bool)
+        -> some View
+    {
+        if let entity = summary.entity, let id = summary.recordID {
+            let title = referenceName(entity, id) ?? summary.title
+            let link = RecordReferenceLink(
+                ref: RecordReference(entity: entity, id: id, title: title),
+                showsMark: true
+            )
+            .font(.callout.weight(.medium))
+            if singleLine {
+                link.lineLimit(1).truncationMode(.tail)
+            } else {
+                link.fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text(summary.title)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(CubbyTokens.foreground)
+                .lineLimit(singleLine ? 1 : nil)
+                .truncationMode(.tail)
+        }
+    }
+
+    @ViewBuilder
+    private func contributorSummaryTrailing(_ trailing: String?, positive: Bool) -> some View {
+        if let trailing, !trailing.isEmpty {
+            Text(trailing)
+                .font(.callout.monospacedDigit().weight(positive ? .semibold : .medium))
+                .foregroundStyle(positive ? CubbyTokens.positive : CubbyTokens.graphiteSecondary)
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
         }
     }
 
@@ -1237,6 +1598,7 @@ struct FieldResolutionLedgerView: View {
                 value: row?.trailing,
                 isNextOnReset: entry.isNextOnReset,
                 badges: entry.rowBadges,
+                modeTag: entry.modeTag,
                 branch: branch,
                 externalLink: externalLink)
             ledgerFacts(entry)
@@ -1323,7 +1685,10 @@ struct FieldResolutionLedgerView: View {
             observation.entity != nil
             && observation.entity?.entityKind == row?.entity
             && observation.entity?.entityId == row?.recordID
-        let showHeading = observation.label != name || observation.entity == nil || sameAsRowSource
+        let repeatsRowTitle = sameAsRowSource && observation.label == row?.title
+        let showHeading =
+            !repeatsRowTitle
+            && (observation.label != name || observation.entity == nil || sameAsRowSource)
         let facts = FieldExplanationSourceContent.facts(
             observation.value, reference: observation.entity?.entityId)
         let showFacts: Bool = {
@@ -1384,6 +1749,11 @@ struct FieldResolutionLedgerView: View {
     ) -> Bool {
         if let fields = observation.fields, !fields.isEmpty { return false }
         let row = entry.row
+        if FieldLedgerEntry.isModeBindingObservation(
+            observation, rowEntity: row?.entity, rowID: row?.recordID)
+        {
+            return true
+        }
         let sameEntity =
             observation.entity?.entityKind == row?.entity
             && observation.entity?.entityId == row?.recordID
@@ -1398,8 +1768,6 @@ struct FieldResolutionLedgerView: View {
                 || row?.trailing.map { ValueFormat.number(number) == $0 || String(number) == $0 } ?? false
         case .bool:
             return isGenericAssignment
-        case .object(let object):
-            return isGenericAssignment && Set(object.keys) == ["mode", "category"]
         default:
             return false
         }
@@ -1412,24 +1780,28 @@ private struct FieldExplanationSourceContent: View {
     let subjectKey: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if let reference = source.entity {
-                ForEach(source.fields ?? [], id: \.self) { key in
-                    if let sourceField = EntityCatalog[reference.entityKind].field(key) {
-                        FieldExplanationLabel(
-                            field: sourceField,
-                            subject: EntityRef(entity: reference.entityKind, id: reference.entityId)
-                        )
-                        .font(.caption)
+        if let share = AllocationShare.parse(source, index: 0) {
+            AllocationShareInlineSummary(share: share)
+        } else {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if let reference = source.entity {
+                    ForEach(source.fields ?? [], id: \.self) { key in
+                        if let sourceField = EntityCatalog[reference.entityKind].field(key) {
+                            FieldExplanationLabel(
+                                field: sourceField,
+                                subject: EntityRef(entity: reference.entityKind, id: reference.entityId)
+                            )
+                            .font(.caption)
+                        }
                     }
                 }
-            }
-            if source.value != .null || source.entity == nil {
-                ExplanationEvidenceValue(
-                    value: Self.facts(source.value, reference: source.entity?.entityId),
-                    subjectKey: subjectKey
-                )
-                .font(.caption)
+                if source.value != .null || source.entity == nil {
+                    ExplanationEvidenceValue(
+                        value: Self.facts(source.value, reference: source.entity?.entityId),
+                        subjectKey: subjectKey
+                    )
+                    .font(.caption)
+                }
             }
         }
     }

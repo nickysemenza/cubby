@@ -22,10 +22,60 @@ struct FieldLedgerEntry: Identifiable {
     let showsTitleBesideReference: Bool
     let isNextOnReset: Bool
     let rowBadges: [Badge]
+    let modeTag: String?
 
     var primaryStep: FieldDecisionStep? { steps.first }
     var referenceTitle: String? { reference?.title }
     var referenceID: String? { reference?.id }
+
+    struct ContributorParts {
+        let headerTitle: String?
+        let summaryRow: ReportPresentation.RecordRow?
+        let entries: [FieldLedgerEntry]
+    }
+
+    /// Splits a contributor block into an optional merged summary header (row 0) and priority
+    /// entries numbered from 1. Prepended server summary rows carry no decision step for row 0
+    /// and either shift subsequent steps by +1 or omit a row state.
+    static func contributorParts(
+        _ contributor: FieldExplanationOutputResolutionEvidenceContributorsItem,
+        referenceName: (EntityKey, String) -> String? = { _, _ in nil }
+    ) -> ContributorParts {
+        let block = contributor.chain
+        let steps = contributor.steps ?? []
+        let hasStepAtZero = steps.contains { $0.rowIndex == 0 }
+        let mergesSummary =
+            block.rows.count > 1
+            && !hasStepAtZero
+            && (!steps.isEmpty || block.rows[0].state == nil)
+        guard mergesSummary else {
+            let title =
+                block.title.flatMap { title in
+                    !title.isEmpty && title != block.rows.first?.title ? title : nil
+                }
+            return ContributorParts(
+                headerTitle: title,
+                summaryRow: nil,
+                entries: entries(block: block, steps: contributor.steps, referenceName: referenceName))
+        }
+        let presented = ReportPresentation.records(block).rows
+        let summary = presented[0]
+        let headerTitle =
+            block.title.flatMap { title in
+                !title.isEmpty && title != summary.title ? title : nil
+            }
+        let remaining = Array(presented.dropFirst())
+        let remainingRaw = Array(block.rows.dropFirst())
+        let shiftedEntries = buildEntries(
+            presented: remaining,
+            rawRows: remainingRaw,
+            steps: steps,
+            rowIndexShift: 1,
+            nextSource: nil,
+            offset: 0,
+            referenceName: referenceName)
+        return ContributorParts(headerTitle: headerTitle, summaryRow: summary, entries: shiftedEntries)
+    }
 
     /// Flatten contributors into one numbered ledger only when every contributor is a single-row
     /// leaf with no distinct heading, footer, decision steps, or omitted rows (e.g., direct
@@ -50,12 +100,31 @@ struct FieldLedgerEntry: Identifiable {
         offset: Int = 0,
         referenceName: (EntityKey, String) -> String? = { _, _ in nil }
     ) -> [FieldLedgerEntry] {
-        let presented = ReportPresentation.records(block).rows
+        buildEntries(
+            presented: ReportPresentation.records(block).rows,
+            rawRows: block.rows,
+            steps: steps ?? [],
+            rowIndexShift: 0,
+            nextSource: nextSource,
+            offset: offset,
+            referenceName: referenceName)
+    }
+
+    private static func buildEntries(
+        presented: [ReportPresentation.RecordRow],
+        rawRows: [ReportRecordsBlockRowsItem],
+        steps: [FieldDecisionStep],
+        rowIndexShift: Int,
+        nextSource: FieldEnvelope.Source?,
+        offset: Int,
+        referenceName: (EntityKey, String) -> String?
+    ) -> [FieldLedgerEntry] {
         var stepsByRow: [Int: [FieldDecisionStep]] = [:]
         var orphanSteps: [FieldDecisionStep] = []
-        for step in steps ?? [] {
-            if step.rowIndex >= 0 && step.rowIndex < presented.count {
-                stepsByRow[step.rowIndex, default: []].append(step)
+        for step in steps {
+            let shiftedIndex = step.rowIndex - rowIndexShift
+            if shiftedIndex >= 0 && shiftedIndex < presented.count {
+                stepsByRow[shiftedIndex, default: []].append(step)
             } else {
                 orphanSteps.append(step)
             }
@@ -63,7 +132,7 @@ struct FieldLedgerEntry: Identifiable {
         var result: [FieldLedgerEntry] = []
         result.reserveCapacity(presented.count + orphanSteps.count)
         for (index, row) in presented.enumerated() {
-            let rawRow = block.rows[index]
+            let rawRow = rawRows[index]
             let rowSteps = stepsByRow[index] ?? []
             let primary = rowSteps.first
             let status = SourceStack.status(for: primary, rowStateKind: rawRow.state?.kind)
@@ -80,6 +149,8 @@ struct FieldLedgerEntry: Identifiable {
                     label: $0.label,
                     tone: $0.tone.flatMap { ReportPresentation.Tone(rawValue: $0.rawValue) })
             }
+            let modeTag = Self.extractedModeTag(
+                steps: rowSteps, rowEntity: row.entity, rowID: row.recordID)
             result.append(
                 FieldLedgerEntry(
                     id: "\(offset + index):\(rawRow.key ?? row.recordID ?? row.title)",
@@ -92,7 +163,8 @@ struct FieldLedgerEntry: Identifiable {
                     reference: reference,
                     showsTitleBesideReference: showsTitle,
                     isNextOnReset: isNextOnReset,
-                    rowBadges: badges))
+                    rowBadges: badges,
+                    modeTag: modeTag))
         }
         for (orphanOffset, step) in orphanSteps.enumerated() {
             let rank = offset + result.count + 1
@@ -114,9 +186,45 @@ struct FieldLedgerEntry: Identifiable {
                     reference: reference,
                     showsTitleBesideReference: showsTitle,
                     isNextOnReset: false,
-                    rowBadges: []))
+                    rowBadges: [],
+                    modeTag: nil))
         }
         return result
+    }
+
+    static func isModeBindingObservation(
+        _ observation: FieldExplanationSource,
+        rowEntity: EntityKey?,
+        rowID: String?
+    ) -> Bool {
+        guard observation.fields?.isEmpty ?? true else { return false }
+        guard let rowEntity, let rowID,
+            observation.entity?.entityKind == rowEntity,
+            observation.entity?.entityId == rowID,
+            let object = observation.value.objectValue
+        else { return false }
+        let keys = Set(object.keys)
+        guard keys == ["mode", "category"] || keys == ["mode"] else { return false }
+        return object["mode"]?.stringValue != nil
+    }
+
+    static func extractedModeTag(
+        steps: [FieldDecisionStep],
+        rowEntity: EntityKey?,
+        rowID: String?
+    ) -> String? {
+        for step in steps {
+            for observation in step.observed
+            where isModeBindingObservation(observation, rowEntity: rowEntity, rowID: rowID) {
+                guard
+                    let raw = observation.value["mode"]?.stringValue?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                    !raw.isEmpty
+                else { continue }
+                return FieldKeyWords.spaced(raw).lowercased()
+            }
+        }
+        return nil
     }
 
     static func observationName(_ observation: FieldExplanationSource) -> String? {
@@ -175,6 +283,7 @@ struct FieldLedgerRow: View {
     var value: String? = nil
     var isNextOnReset = false
     var badges: [FieldLedgerEntry.Badge] = []
+    var modeTag: String? = nil
     var branch: RecordReference? = nil
     var externalLink: (label: String, url: URL, hint: String?)? = nil
 
@@ -182,6 +291,12 @@ struct FieldLedgerRow: View {
 
     private var isUsed: Bool { status == .deciding }
     private var isBlocked: Bool { status == .blocked }
+    private var isDimmed: Bool {
+        switch status {
+        case .fallback, .skipped: true
+        case .deciding, .blocked, .unsupported, .overridden, .context: false
+        }
+    }
     private var hasTrailing: Bool {
         (value != nil && !(value?.isEmpty ?? true))
             || (statusLabel != nil && !(statusLabel?.isEmpty ?? true))
@@ -224,6 +339,7 @@ struct FieldLedgerRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .opacity(isDimmed ? 0.78 : 1)
         .accessibilityElement(children: .contain)
     }
 
@@ -246,29 +362,30 @@ struct FieldLedgerRow: View {
                 if showsTitleBesideReference {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                            Text(title).font(.callout.weight(.medium)).fixedSize()
+                            Text(title)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(
+                                    isDimmed ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                                )
+                                .fixedSize()
                             RecordReferenceLink(ref: reference, style: .chip).fixedSize()
+                            modeTagView
                         }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(title).font(.callout.weight(.medium))
+                            Text(title)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(
+                                    isDimmed ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                                )
                                 .fixedSize(horizontal: false, vertical: true)
-                            RecordReferenceLink(ref: reference, showsMark: true)
-                                .font(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
+                            referenceWithModeTag(reference)
                         }
                     }
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        RecordReferenceLink(ref: reference, style: .chip).fixedSize()
-                        RecordReferenceLink(ref: reference, showsMark: true)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(.callout)
+                    referenceWithModeTag(reference)
                 }
             } else {
-                Text(title)
-                    .font(.callout.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
+                titleWithModeTag
             }
             if let branch {
                 RecordReferenceLink(ref: branch, showsMark: true)
@@ -292,6 +409,75 @@ struct FieldLedgerRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func referenceWithModeTag(_ reference: RecordReference) -> some View {
+        if let modeTag, !modeTag.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    RecordReferenceLink(ref: reference, style: .chip).fixedSize()
+                    modeTagView
+                }
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    RecordReferenceLink(ref: reference, showsMark: true)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    modeTagView
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    RecordReferenceLink(ref: reference, showsMark: true)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    modeTagView
+                }
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                RecordReferenceLink(ref: reference, style: .chip).fixedSize()
+                RecordReferenceLink(ref: reference, showsMark: true)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.callout)
+        }
+    }
+
+    @ViewBuilder
+    private var titleWithModeTag: some View {
+        let label = Text(title)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(isDimmed ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
+        if let modeTag, !modeTag.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    label.fixedSize()
+                    modeTagView
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    label.fixedSize(horizontal: false, vertical: true)
+                    modeTagView
+                }
+            }
+        } else {
+            label.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var modeTagView: some View {
+        if let modeTag, !modeTag.isEmpty {
+            Text(modeTag)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(CubbyTokens.well)
+                )
+                .fixedSize()
+                .accessibilityIdentifier("field.explanation.mode-tag")
+        }
     }
 
     private func trailingView(alignment: HorizontalAlignment) -> some View {

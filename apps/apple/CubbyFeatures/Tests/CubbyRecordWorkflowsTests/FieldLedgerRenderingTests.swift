@@ -423,6 +423,199 @@ struct FieldLedgerRenderingTests {
         #expect(kitEntries.map(\.rank) == [1, 2])
         #expect(kitEntries[0].statusLabel == "Price sample")
         #expect(kitEntries[1].statusLabel == nil)
+        // Step-less Price sample contributor keeps row 0 as a normal row rather than merging it.
+        let kitParts = FieldLedgerEntry.contributorParts(priceContributors[1])
+        #expect(kitParts.summaryRow == nil)
+        #expect(kitParts.entries.map(\.rank) == [1, 2])
+    }
+
+    @Test func contributorSummaryRowMergesIntoHeaderAndRenumbersRemainingStepsFromOne() throws {
+        let allocated = try Self.allocatedProjectEvidence()
+        let contributors = try #require(allocated.contributors)
+        let parts = FieldLedgerEntry.contributorParts(contributors[0])
+
+        let summary = try #require(parts.summaryRow)
+        #expect(summary.entity == .expense)
+        #expect(summary.recordID == "EXP-1K7M")
+        #expect(summary.trailing == "Synthetic project 1")
+        #expect(summary.lines.map(\.text) == ["$10.00; positive allocation basis"])
+        #expect(parts.headerTitle == nil)
+        #expect(parts.entries.count == 1)
+        #expect(parts.entries[0].rank == 1)
+        #expect(parts.entries[0].title == "Principal item override")
+        #expect(parts.entries[0].status == .deciding)
+        #expect(parts.entries[0].statusLabel == "Used")
+
+        // Server contributors whose prepended summary carries a state (e.g., inventory owners)
+        // still merge row 0 when decision steps start at rowIndex 1.
+        let statefulContributor = try JSONValue.object([
+            "chain": [
+                "kind": "records", "presentation": "timeline",
+                "title": "Synthetic shelf", "empty": "No owner",
+                "rows": [
+                    [
+                        "entity": "purchase", "id": "PUR-9Z1A",
+                        "title": "Synthetic shelf", "trailing": "Synthetic member",
+                        "state": ["kind": "done", "label": "Direct"],
+                    ],
+                    [
+                        "entity": .null, "id": .null,
+                        "title": "Purchase owner", "trailing": "Synthetic member",
+                        "state": ["kind": "done", "label": "Used"],
+                    ],
+                ],
+            ],
+            "steps": [
+                [
+                    "source": "purchase", "reason": "assigned", "effect": "used", "rowIndex": 1,
+                    "observed": [["label": "Purchase owner", "entity": .null, "value": "MEM-1"]],
+                ]
+            ],
+        ]).decoded(FieldExplanationOutputResolutionEvidenceContributorsItem.self)
+        let statefulParts = FieldLedgerEntry.contributorParts(statefulContributor)
+        #expect(statefulParts.summaryRow?.recordID == "PUR-9Z1A")
+        #expect(statefulParts.entries.map(\.rank) == [1])
+        #expect(statefulParts.entries[0].status == .deciding)
+    }
+
+    @Test func modeBindingObservationsExtractInlineTagAndSuppressSubBlockRegardlessOfReason() throws {
+        let evidence = try Self.categoryLedgerEvidence()
+        let entries = FieldLedgerEntry.entries(block: evidence.chain, steps: evidence.steps)
+        #expect(entries[2].modeTag == "inherit")
+        let obs = try #require(entries[2].primaryStep?.observed.first)
+        #expect(
+            FieldResolutionLedgerView.isTrivialDuplicateObservation(
+                obs, step: try #require(entries[2].primaryStep), entry: entries[2]))
+
+        // Non-generic step reason and distinct observation label still extract modeTag and suppress.
+        let mappedEvidence = try Self.decodeEvidence([
+            "chain": [
+                "kind": "records", "presentation": "timeline", "empty": "Nothing",
+                "rows": [
+                    [
+                        "entity": "productCategory", "id": "PCT-9A1B",
+                        "title": "Synthetic food category", "trailing": "Synthetic groceries",
+                        "state": ["kind": "done", "label": "Used"], "lines": [],
+                    ],
+                    [
+                        "entity": "productCategory", "id": "PCT-2C3D",
+                        "title": "Synthetic candy category", "trailing": .null,
+                        "state": ["kind": "skipped", "label": "Not set"], "lines": [],
+                    ],
+                    [
+                        "entity": "productCategory", "id": "PCT-4E5F",
+                        "title": "Synthetic nested field category", "trailing": .null,
+                        "state": ["kind": "skipped", "label": "Continue"], "lines": [],
+                    ],
+                ],
+            ],
+            "steps": [
+                [
+                    "source": "productCategory", "reason": "explicit", "effect": "used", "rowIndex": 0,
+                    "observed": [
+                        [
+                            "label": "Category binding",
+                            "entity": ["entityKind": "productCategory", "entityId": "PCT-9A1B"],
+                            "value": ["mode": "mapped", "category": "SPC-1A2B"],
+                        ]
+                    ],
+                ],
+                [
+                    "source": "productCategory", "reason": "vendor_disabled", "effect": "fallback",
+                    "rowIndex": 1,
+                    "observed": [
+                        [
+                            "label": "Parent binding",
+                            "entity": ["entityKind": "productCategory", "entityId": "PCT-2C3D"],
+                            "value": ["mode": "inherit"],
+                        ]
+                    ],
+                ],
+                [
+                    "source": "productCategory", "reason": "assigned", "effect": "fallback",
+                    "rowIndex": 2,
+                    "observed": [
+                        [
+                            "label": "Linked binding",
+                            "entity": ["entityKind": "productCategory", "entityId": "PCT-4E5F"],
+                            "fields": ["spendingCategoryId"],
+                            "value": ["mode": "none", "category": .null],
+                        ]
+                    ],
+                ],
+            ],
+            "fallbackSource": .null,
+            "outcome": "resolved",
+        ])
+        let mappedEntries = FieldLedgerEntry.entries(
+            block: mappedEvidence.chain, steps: mappedEvidence.steps)
+        #expect(mappedEntries[0].modeTag == "mapped")
+        #expect(mappedEntries[1].modeTag == "inherit")
+        #expect(mappedEntries[2].modeTag == nil)
+
+        #expect(
+            FieldResolutionLedgerView.isTrivialDuplicateObservation(
+                try #require(mappedEntries[0].primaryStep?.observed.first),
+                step: try #require(mappedEntries[0].primaryStep),
+                entry: mappedEntries[0]))
+        #expect(
+            FieldResolutionLedgerView.isTrivialDuplicateObservation(
+                try #require(mappedEntries[1].primaryStep?.observed.first),
+                step: try #require(mappedEntries[1].primaryStep),
+                entry: mappedEntries[1]))
+        #expect(
+            !FieldResolutionLedgerView.isTrivialDuplicateObservation(
+                try #require(mappedEntries[2].primaryStep?.observed.first),
+                step: try #require(mappedEntries[2].primaryStep),
+                entry: mappedEntries[2]))
+    }
+
+    @Test func allocationShareSourcesParseSummarizeAndExcludeFromBottomSources() throws {
+        let sources: [FieldExplanationSource] = try [
+            JSONValue.object([
+                "label": "Category share",
+                "entity": ["entityKind": "spendingCategory", "entityId": "SPC-1K7M"],
+                "value": ["amount": 0, "basis": "positive", "incomplete": false],
+            ]).decoded(FieldExplanationSource.self),
+            JSONValue.object([
+                "label": "Unclassified share",
+                "entity": .null,
+                "value": ["amount": 12.5, "basis": "positive", "incomplete": true],
+            ]).decoded(FieldExplanationSource.self),
+            JSONValue.object([
+                "label": "Purchase",
+                "entity": ["entityKind": "purchase", "entityId": "PUR-1K7M"],
+                "value": .null,
+            ]).decoded(FieldExplanationSource.self),
+        ]
+
+        let shares = WhyThisValueView.allocationShares(in: sources)
+        #expect(shares.count == 2)
+        #expect(shares[0].entity == .spendingCategory)
+        #expect(shares[0].formattedAmount == "$0")
+        #expect(shares[0].displayBasis == "Positive")
+        #expect(!shares[0].incomplete)
+        #expect(shares[0].compactSummaryText == "$0 · Positive")
+        #expect(shares[1].entity == nil)
+        #expect(shares[1].label == "Unclassified")
+        #expect(shares[1].formattedAmount == "$12.50")
+        #expect(shares[1].incomplete)
+
+        let evidence = try Self.allocatedProjectEvidence()
+        #expect(WhyThisValueView.showsAllocationSummary(evidence: evidence, shares: shares))
+        let remaining = WhyThisValueView.remainingSources(from: sources, displayedShares: shares)
+        #expect(remaining.count == 1)
+        #expect(remaining[0].label == "Purchase")
+
+        // Inline share summary renders cleanly without crashing across complete/incomplete states.
+        for share in shares {
+            let view = AllocationShareInlineSummary(share: share)
+                .padding(CubbyTokens.Space.xs)
+                .background(CubbyTokens.surface)
+                .environment(AppModel.preview(signedIn: true))
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            #expect(image.width > 0 && image.height > 0)
+        }
     }
 
     @Test func singleRowUnitPriceContributorsFlattenIntoContinuousNumbering() throws {
@@ -639,5 +832,45 @@ struct FieldLedgerRenderingTests {
         let singleHeight = try #require(singleRenderer.cgImage).height
         let multiHeight = try #require(multiRenderer.cgImage).height
         #expect(multiHeight > singleHeight)
+    }
+
+    @Test(arguments: [
+        (CGFloat(248), DynamicTypeSize.large),
+        (CGFloat(343), DynamicTypeSize.large),
+        (CGFloat(343), DynamicTypeSize.accessibility3),
+    ])
+    func allocatedSharesWellAndMergedContributorsRenderCleanly(
+        width: CGFloat, typeSize: DynamicTypeSize
+    ) throws {
+        let evidence = try Self.allocatedProjectEvidence()
+        let shares = try WhyThisValueView.allocationShares(
+            in: [
+                JSONValue.object([
+                    "label": "Category share",
+                    "entity": ["entityKind": "spendingCategory", "entityId": "SPC-1K7M"],
+                    "value": ["amount": 0, "basis": "positive", "incomplete": false],
+                ]).decoded(FieldExplanationSource.self),
+                JSONValue.object([
+                    "label": "Unclassified share",
+                    "entity": .null,
+                    "value": ["amount": 12.5, "basis": "positive", "incomplete": true],
+                ]).decoded(FieldExplanationSource.self),
+            ])
+        let view = FieldResolutionLedgerView(
+            evidence: evidence,
+            subjectKey: "expense",
+            allocationShares: shares
+        )
+        .padding(CubbyTokens.Space.md)
+        .frame(width: width)
+        .background(Self.previewCanvasColor(for: .light))
+        .environment(AppModel.preview(signedIn: true))
+        .environment(\.dynamicTypeSize, typeSize)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        #expect(image.width == Int(width * renderer.scale))
+        #expect(image.height > 0)
     }
 }
