@@ -61,7 +61,7 @@ export type DebugSnapshot = {
     | "invalid_or_conflicting"
     | "changed"
     | "origin"
-    | "legacy"
+    | "config"
     | "both";
   orderAccount?:
     | "recognized"

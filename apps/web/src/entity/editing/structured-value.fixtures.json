@@ -536,12 +536,14 @@
         "ordersListUrl": "https://example.test/orders",
         "pagination": "Next link at the bottom",
         "orderLinkPattern": "/orders/",
+        "trackingUrlTemplate": null,
         "notes": ["Sign in first", "Orders load lazily"]
       },
       "input": {
         "ordersListUrl": "https://example.test/orders",
         "pagination": "Next link at the bottom",
         "orderLinkPattern": "/orders/",
+        "trackingUrlTemplate": null,
         "notes": ["Sign in first", "Orders load lazily"]
       }
     },

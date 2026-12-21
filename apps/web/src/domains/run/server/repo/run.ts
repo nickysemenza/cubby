@@ -486,11 +486,9 @@ const runRead = {
         )
           continue;
         const suffix = data.approval.orderNumber.slice(-4);
-        const outcome = data.result.receipt
-          ? "Receipt preview saved"
-          : data.result.orderFound
-            ? "Found in order history"
-            : "Not found on the pages checked";
+        const outcome = data.result.orderFound
+          ? "Found in order history"
+          : "Not found on the pages checked";
         hints.set(record.id, `Order ending in ${suffix} · ${outcome}`);
       }
       return hints;

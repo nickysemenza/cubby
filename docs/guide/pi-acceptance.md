@@ -305,21 +305,14 @@ with the deployed routing.
 J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)
 exercise explicit pickup and continuation with a synthetic store. The
 [server tests](../../apps/web/src/domains/retailer-capture/server/repo/browser-evidence.integration.test.ts)
-keep an unrelated manual order pending and change the profile, address and
-Run independently.
+cover origin-bound history discovery, tracking-origin grants, and profile,
+address, and Run transitions independently.
 
 J3 · [Capture access tests](../../apps/chrome/tests/browser-evidence.spec.ts)
-hold the claim lock and the account lock in turn. Switching a saved sign-in
-to the open order history must leave the original enrollment intact in
-both cases. A withdrawn sign-in cannot be restored by a stale click.
-The local native probe must distinguish a paused account from a denied
-site or missing Chrome permission without returning the account ID,
-history path, or digest. Web pages cannot call the probe.
-
-Before retiring the previous routes, verify the installed extension on
-each enrolled account. Confirm that a different sign-in cannot read the
-same history, that the intended order can still be found, and that
-no outstanding Run depends on the old route. These checks remain open.
+verify origin-based tracking grants, one-time migration from legacy carrier
+slugs, and local native probes that distinguish a paused account from a denied
+site or missing Chrome permission without returning the account ID, history
+path, or digest. Web pages cannot call the probe.
 
 The initial local checks below ran against the code in `b7ca7e3c4e`.
 

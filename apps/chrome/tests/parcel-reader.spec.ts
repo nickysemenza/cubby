@@ -19,10 +19,10 @@ import { readEvidenceDocument } from "../src/background-evidence.ts";
 
 const target = {
   kind: "carrier_tracking",
-  carrier: "fedex",
+  destinationUrl: "https://carrier.example/track?id=999000000001",
   trackingNumber: "999000000001",
 } as const;
-const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true,${JSON.stringify(parcelIdentifierSource)})`;
+const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},true,${JSON.stringify(parcelIdentifierSource)})`;
 test("parcel disclosures stay with the progress indicator", async ({
   page,
 }) => {
@@ -165,11 +165,11 @@ test("the report guard recognizes a postal identifier and refuses a second parce
 }) => {
   const postal = {
     kind: "carrier_tracking",
-    carrier: "usps",
+    destinationUrl: "https://postal.example/track?id=AA123456789US",
     trackingNumber: "AA123456789US",
   } as const;
   const finalUrl = browserEvidenceDestination(postal)!.origin;
-  const inspect = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(postal)},false,false,${JSON.stringify(parcelIdentifierSource)})`;
+  const inspect = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(postal)},false,${JSON.stringify(parcelIdentifierSource)})`;
   for (const printed of ["AA123456789US", "AA 123 456 789 US"]) {
     await page.setContent(
       `<article><p>Tracking ID: ${printed}</p><p>In transit</p></article>`,

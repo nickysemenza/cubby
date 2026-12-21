@@ -109,6 +109,7 @@ export const agentHintsLabel = (hints: {
   ordersListUrl: string | null;
   pagination: string | null;
   orderLinkPattern: string | null;
+  trackingUrlTemplate?: string | null;
   notes: readonly string[];
 }): string | null =>
   joined(
@@ -116,6 +117,7 @@ export const agentHintsLabel = (hints: {
       hints.ordersListUrl && `Orders: ${hints.ordersListUrl}`,
       hints.pagination && `Pagination: ${hints.pagination}`,
       hints.orderLinkPattern && `Order links: ${hints.orderLinkPattern}`,
+      hints.trackingUrlTemplate && `Tracking: ${hints.trackingUrlTemplate}`,
       ...hints.notes,
     ].filter((part): part is string => Boolean(part)),
     "\n",

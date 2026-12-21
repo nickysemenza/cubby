@@ -161,7 +161,6 @@ result count, it leaves an unmatched order unresolved at the end of the list.
 A miss on an unfiltered enrolled history means only that Capture did
 not find the order on the pages it checked. If the history shows the number
 but Capture cannot verify the matching order, the check stays unresolved.
-A saved sign-in limited to a single preview leaves misses unresolved.
 Capture never sends the sought order number as a search query.
 
 When the order number is part of a detail link’s path, Capture checks
@@ -196,33 +195,24 @@ Explicit checks can run during quiet hours. Capture checks pause state,
 permissions and the signed-in account on every page. Use **Reconcile now** on the Vendor Account to review a
 wider period.
 
-**Saved sign-in** identifies an older enrollment tied to this browser and
-the original store account. For newer enrollments, Capture shows the vendor
-name when Cubby confirms that the open page matches the saved Vendor Account.
-To switch a saved sign-in to account-based checks, open the original
-account’s order list and choose **Use this order history**. Capture verifies
-the account twice and saves the page on this browser. The switch keeps
-paused checks paused. To resume a paused check, open
-the original store account and choose **Verify this account**. Stopping a
-check removes its enrollment. To enable it again, use the signed-in order
-list and matching Cubby Vendor Account.
+Capture shows the vendor name when Cubby confirms that the open page matches
+the saved Vendor Account. To resume a paused check, open the original store
+account and choose **Verify this account**. Stopping a check removes its
+enrollment. To enable it again, use the signed-in order list and matching
+Cubby Vendor Account.
 
-A miss means
-the check did not find the order in the pages it read. If receipt preview is
-requested, a matching delivered order with
-one unambiguous structured USD receipt can supply up to 20 item lines.
-Quantities and unit prices, plus supported explicit charges or discounts,
-must reconcile to the total. An order match can be reported without a
-receipt preview.
+A miss means the check did not find the order in the pages it read.
 
-Under **Check incoming packages**, expand **Manage sites** to enable UPS,
-USPS or FedEx individually. Once one or more carriers are selected, use
-**Pause package checks** or **Resume package checks** to pause or resume
-parcel checks while preserving your selected sites.
+Under **Check incoming packages**, expand **Manage sites** to enable each
+tracking site configured on your Vendors individually (exact HTTPS origin).
+Once one or more tracking sites are selected, use **Pause package checks**
+or **Resume package checks** to pause or resume parcel checks while preserving
+your selected sites. Existing grants migrate once from legacy carrier slugs
+to their exact HTTPS origins.
 When your Shop order includes a direct tracking link for that exact package,
-Capture can use it on the approved carrier site. The link must carry only
+Capture can use it on an enabled tracking origin. The link must carry only
 the tracking number. Cubby checks the link again before accepting evidence.
-If no link qualifies, Capture uses the existing carrier tracking page.
+If no link qualifies, Capture uses the Vendor's tracking URL template.
 
 A carrier check can submit the matching tracking number and parcel excerpt
 for Pi to interpret using the connected subscription. The dedicated carrier
@@ -331,9 +321,9 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   reconnect an explicitly disabled installation.
 - Local extension storage holds the installation ID, connection status,
   cached config and index, pause setting, up to 40 recent activity entries,
-  and account and carrier enrollment and check state scoped to the grant.
-  Activity can include order IDs, totals and item previews. Session storage
-  holds runner state, active Runs, verification tabs and recent receipt
+  and order history and tracking-origin enrollment and check state scoped to
+  the grant. Activity can include order IDs, totals and item previews. Session
+  storage holds runner state, active Runs, verification tabs and recent receipt
   fingerprints. Chrome clears session storage on exit. Both areas are
   restricted to trusted extension contexts.
 

@@ -12,7 +12,6 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
-import { browserCarrierOrigins } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
@@ -93,8 +92,8 @@ import {
 import {
   dismissActiveRun,
   evidencePaused,
-  effectiveCarriers,
-  orderEnrollments,
+  effectiveTrackingOrigins,
+  orderHistoryProfiles,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
@@ -275,8 +274,8 @@ async function refreshCarrierBadge() {
     grantId &&
     (
       await Promise.all(
-        (await effectiveCarriers(grantId)).map((site) =>
-          evidencePaused(grantId, browserCarrierOrigins[site]),
+        (await effectiveTrackingOrigins(grantId)).map((origin) =>
+          evidencePaused(grantId, origin),
         ),
       )
     ).some(Boolean);
@@ -296,6 +295,7 @@ if (BROWSER_TARGET === "chrome") {
         (key) =>
           key === "connection" ||
           key === "config" ||
+          key.startsWith("trackingOrigins:") ||
           key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),
@@ -1094,9 +1094,9 @@ async function inspectChecks(
   ]);
   const { sites } = await carrierEligibility(grantId, state);
   const orders = await Promise.all(
-    (await orderEnrollments(grantId)).map(async (entry) => ({
-      origin: "site" in entry ? entry.origin : new URL(entry.historyUrl).origin,
-      enrollment: "site" in entry ? "saved_sign_in" : "history",
+    (await orderHistoryProfiles(grantId)).map(async (entry) => ({
+      origin: new URL(entry.historyUrl).origin,
+      enrollment: "history" as const,
       status: await orderCheckAccess(grantId, state, entry),
     })),
   );

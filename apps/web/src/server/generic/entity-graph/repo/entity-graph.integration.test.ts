@@ -272,6 +272,7 @@ describe("entity graph repository", () => {
           ordersListUrl: null,
           pagination: null,
           orderLinkPattern: null,
+          trackingUrlTemplate: null,
           notes: [],
         },
         notes: null,

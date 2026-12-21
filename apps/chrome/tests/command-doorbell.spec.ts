@@ -166,7 +166,9 @@ test("picks up commands immediately on ring without open tabs, even during quiet
     const options = await connect(harness);
     await harness.worker.evaluate(
       (grantId) =>
-        chrome.storage.local.set({ [`parcelReview:${grantId}`]: ["usps"] }),
+        chrome.storage.local.set({
+          [`trackingOrigins:${grantId}`]: ["https://carrier.example"],
+        }),
       mock.config.grant.id,
     );
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);

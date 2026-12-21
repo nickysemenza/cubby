@@ -229,7 +229,117 @@ for (const [scenario, markup, valid] of [
   });
 }
 
-for (const origin of ["https://www.amazon.com", "https://www.ebay.com"]) {
+test("generic configured customerId proof binds to origin, skips content/JSON scripts, and never breaks origin-bound enrollments", async ({
+  page,
+}) => {
+  const origin = "https://www.store.example";
+  const url = origin + "/orders";
+  await page.route("**/*", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main>Orders</main>" }),
+  );
+  await page.goto(url);
+  const read = (target: object) =>
+    page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+    );
+  const configDigest = await sha256Hex(
+    JSON.stringify([origin, "config", "ACCT98765432"]),
+  );
+  await page.setContent(
+    `<script type="text/javascript">window.cfg = { customerId: "ACCT98765432" };</script>`,
+  );
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity: configDigest,
+  });
+  expect(await read({ kind: "inspect_order" })).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "config",
+    accountSignals: {
+      selfLink: false,
+      accountId: false,
+      person: false,
+      identifier: false,
+    },
+  });
+  // External scripts, JSON blocks, JSON-LD, and scripts inside main/content must be ignored.
+  await page.setContent(
+    `<script src="/app.js">var x = { customerId: "ACCT98765432" };</script>` +
+      `<script type="application/json">{"customerId":"ACCT98765432"}</script>` +
+      `<script type="application/ld+json">{"customerId":"ACCT98765432"}</script>` +
+      `<main><script>window.reviewer = { customerId: "ACCT98765432" };</script></main>`,
+  );
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "refused",
+    reason: "identity",
+  });
+  // Placeholders (letters-only or digits-only) must be refused.
+  for (const bad of ["ANONYMOUSID", "000000000000"]) {
+    await page.setContent(
+      `<script>const cfg = { customerId: "${bad}" };</script>`,
+    );
+    expect(await read({ kind: "enroll_order" })).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+  }
+  // Conflicting customerId declarations fail closed.
+  await page.setContent(
+    `<script>const a = { customerId: "ACCT11111111" }; const b = { customerId: "ACCT22222222" };</script>`,
+  );
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "refused",
+    reason: "identity",
+  });
+  expect(await read({ kind: "inspect_order" })).toMatchObject({
+    kind: "access",
+    accountProof: "invalid_or_conflicting",
+  });
+  // Matching origin-bound profile prefers origin digest and accepts config digest on recheck.
+  const matchedNav =
+    '<nav data-account-id="ACCT98765432" aria-label="My account"><a rel="me" href="/members/ACCT98765432">Profile</a></nav>';
+  await page.setContent(
+    matchedNav +
+      `<script>window.cfg = { customerId: "ACCT98765432" };</script>`,
+  );
+  const originDigest = await sha256Hex(
+    JSON.stringify([origin, "/members/ACCT98765432"]),
+  );
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity: originDigest,
+  });
+  expect(
+    await read({ kind: "enroll_order", accountIdentityDigest: configDigest }),
+  ).toEqual({
+    kind: "profile",
+    identity: configDigest,
+  });
+  expect(await read({ kind: "inspect_order" })).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "both",
+  });
+  // An unrelated customerId script must never break a valid origin-bound enrollment,
+  // while rejecting the mismatched config digest itself.
+  await page.setContent(
+    nav + `<script>window.cfg = { customerId: "ACCT98765432" };</script>`,
+  );
+  const navDigest = await digest(origin);
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity: navDigest,
+  });
+  expect(
+    await read({ kind: "enroll_order", accountIdentityDigest: configDigest }),
+  ).toEqual({
+    kind: "refused",
+    reason: "identity",
+  });
+});
+
+for (const origin of ["https://store-a.example", "https://store-b.example"]) {
   test(
     "origin-bound account proof survives a navigation redesign at " + origin,
     async ({ page }) => {
@@ -277,136 +387,10 @@ for (const origin of ["https://www.amazon.com", "https://www.ebay.com"]) {
   );
 }
 
-test("a matching older marker cannot displace the enrolled origin and path", async ({
+test("an older account marker does not match without generic proof", async ({
   page,
 }) => {
-  const origin = "https://www.ebay.com";
-  const url = origin + "/orders";
-  const previous =
-    '<nav id="gh-ug"><a href="/usr/customer-42">Profile</a></nav>';
-  const orders =
-    '<main><h1>Orders</h1><a href="/orders/SO-4567">Order #SO-4567</a></main>';
-  await page.route("**/*", (route) =>
-    route.fulfill({ contentType: "text/html", body: nav + orders }),
-  );
-  await page.goto(url);
-  const read = (target: object) =>
-    page.evaluate(
-      `(${readEvidenceDocument.toString()})("${url}",${JSON.stringify(target)})`,
-    );
-  const identity = await digest(origin);
-  const enrollment = { kind: "enroll_order", accountIdentityDigest: identity };
-  const target = {
-    kind: "missing_order",
-    orderNumber: "SO-4567",
-    page: 1,
-    history: { origin, key: await sha256Hex(url) },
-    vendorAccount: "VACCT-2ABC",
-    accountIdentityDigest: identity,
-  };
-  expect(await read({ kind: "enroll_order" })).toEqual({
-    kind: "profile",
-    identity,
-  });
-  expect(await read({ ...target, accountIdentityDigest: undefined })).toEqual({
-    kind: "refused",
-    reason: "identity",
-  });
-  await page.setContent(previous + nav + orders);
-  expect(await read(target)).toMatchObject({
-    kind: "order",
-    identity,
-    orderFound: true,
-  });
-  expect(await read(enrollment)).toEqual({ kind: "profile", identity });
-  const legacy = await sha256Hex("ebay:customer-42");
-  expect(
-    await read({ ...target, accountIdentityDigest: legacy }),
-  ).toMatchObject({ kind: "order", identity: legacy, orderFound: true });
-  for (const markup of [
-    previous,
-    previous + nav.replace("/members/", "/different/"),
-    previous + nav.replaceAll("customer-42", "customer-99"),
-  ]) {
-    await page.setContent(markup + orders);
-    expect(await read(target)).toEqual({ kind: "refused", reason: "identity" });
-    expect(await read(enrollment)).toEqual({
-      kind: "refused",
-      reason: "identity",
-    });
-  }
-});
-
-test("an older account grant cannot override a conflicting current profile", async ({
-  page,
-}) => {
-  const url = "https://www.ebay.com/orders";
-  const legacy = '<nav id="gh-ug"><a href="/usr/customer-42">Profile</a></nav>';
-  await page.route("**/*", (route) =>
-    route.fulfill({ contentType: "text/html", body: legacy + nav }),
-  );
-  await page.goto(url);
-  const read = (target: object) =>
-    page.evaluate(
-      `(${readEvidenceDocument.toString()})("${url}",${JSON.stringify(target)})`,
-    );
-  const identity = await sha256Hex("ebay:customer-42");
-  expect(await read({ kind: "enroll_order" })).toEqual({
-    kind: "profile",
-    identity: await digest(new URL(url).origin),
-    previousIdentity: identity,
-  });
-  expect(
-    await read({ kind: "enroll_order", accountIdentityDigest: identity }),
-  ).toEqual({
-    kind: "profile",
-    identity,
-  });
-  expect(await read({ kind: "inspect_order" })).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "both",
-  });
-  await page.setContent(legacy);
-  expect(await read({ kind: "inspect_order" })).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "legacy",
-    accountSignals: {
-      selfLink: false,
-      accountId: false,
-      person: false,
-      identifier: false,
-    },
-  });
-  for (const marker of [
-    nav.replaceAll("customer-42", "customer-99"),
-    nav.replace(
-      'data-account-id="customer-42"',
-      'data-account-id="customer-99"',
-    ),
-    nav + nav.replaceAll("customer-42", "customer-99"),
-  ]) {
-    await page.setContent(legacy + marker);
-    expect(await read({ kind: "enroll_order" })).toEqual({
-      kind: "refused",
-      reason: "identity",
-    });
-    expect(
-      await read({
-        kind: "missing_order",
-        page: 1,
-        orderNumber: "SO-4567",
-        accountIdentityDigest: identity,
-      }),
-    ).toEqual({ kind: "refused", reason: "identity" });
-  }
-});
-
-test("a generic profile cannot resolve conflicting previous identities", async ({
-  page,
-}) => {
-  const url = "https://www.ebay.com/orders";
+  const url = "https://store.example/orders";
   await page.route("**/*", (route) =>
     route.fulfill({
       contentType: "text/html",
@@ -420,12 +404,15 @@ test("a generic profile cannot resolve conflicting previous identities", async (
     await page.evaluate(
       `(${readEvidenceDocument.toString()})("${url}",{kind:"enroll_order"})`,
     ),
-  ).toEqual({ kind: "refused", reason: "identity" });
+  ).toEqual({
+    kind: "profile",
+    identity: await digest("https://store.example"),
+  });
 });
 
 for (const origin of [
-  "https://www.amazon.com",
-  "https://www.ebay.com",
+  "https://store-a.example",
+  "https://store-b.example",
   "https://studio.example",
 ]) {
   test(
@@ -613,7 +600,7 @@ test("an enrolled shared history cannot confirm another storefront's order", asy
   const read = async (body: string, boundary = history) => {
     await page.setContent(nav + body);
     return page.evaluate(
-      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},false,false,undefined,false,${JSON.stringify(boundary)})`,
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},false,undefined,${JSON.stringify(boundary)})`,
     );
   };
   const card = (index: string, id = "SO-4567") =>
@@ -693,7 +680,7 @@ test("an unscoped shared order index cannot enroll or prove a hit or miss", asyn
       };
       expect(
         await page.evaluate(
-          `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(request)},false,false,undefined,false,${JSON.stringify(url)})`,
+          `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(request)},false,undefined,${JSON.stringify(url)})`,
         ),
       ).toEqual({ kind: "refused", reason: "unavailable" });
     }

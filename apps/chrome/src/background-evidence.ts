@@ -1,6 +1,5 @@
 import type {
   BrowserEvidenceResult,
-  BrowserReceiptPreview as Receipt,
   BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
 import type { DebugSnapshot } from "./messages.ts";
@@ -18,13 +17,12 @@ type DomRead =
       accountSignals?: DebugSnapshot["accountSignals"];
       accountProof?: DebugSnapshot["accountProof"];
     }
-  | { kind: "profile"; identity: string; previousIdentity?: string }
+  | { kind: "profile"; identity: string }
   | {
       kind: "order";
       identity: string;
       orderFound: boolean;
       nextPageUrl: string | null;
-      receipt?: Receipt;
     }
   | { kind: "expanded" }
   | { kind: "parcel_page"; trackingNumber: string; excerpt: string }
@@ -43,10 +41,8 @@ export async function readEvidenceDocument(
     | { kind: "enroll_order"; accountIdentityDigest?: string }
     | { kind: "inspect_access" }
     | { kind: "inspect_order" },
-  allowReceipt = false,
   allowDisclosure = false,
   identifierSource?: string,
-  legacyPaging?: boolean,
   sharedHistory?: string | null,
   orderDomain?: string | null,
 ): Promise<DomRead> {
@@ -157,14 +153,6 @@ export async function readEvidenceDocument(
       }
       return true;
     };
-    const amazon = expected.origin === "https://www.amazon.com";
-    // Preserve the digest namespace of existing opt-ins. New markers
-    // bind the full HTTPS origin and an explicit, self-identified profile.
-    const previousNamespace = amazon
-      ? "amazon"
-      : expected.origin === "https://www.ebay.com"
-        ? "ebay"
-        : null;
     // A referenced heading takes precedence over aria-label. Accept one
     // visible label owned by this navigation, never an order or seller card.
     const accountMenu = (nav: Element) => {
@@ -320,65 +308,64 @@ export async function readEvidenceDocument(
       if (declared && [...unclaimed].some((path) => !paths.has(path))) return;
       return paths;
     };
-    // The signed-in account menu owns the stable profile link. Names and
-    // customer links elsewhere in the document never establish identity.
-    const previousAccountIds = () => {
-      // On current Your Orders pages the signed-in navigation publishes
-      // customerId in its own configuration instead of a public profile link.
-      const profiles = new Set(
-        [
-          ...document.querySelectorAll<HTMLAnchorElement>(
-            amazon
-              ? "#nav-al-your-account a[href], a#nav-link-accountList[href]"
-              : "#gh-eb-My a[href], #gh-ug a[href], #gh-ug-flex a[href]",
-          ),
-        ].flatMap((anchor) => {
-          const url = URL.parse(anchor.href);
-          if (url?.origin !== expected.origin || url.username || url.password)
-            return [];
-          const id = amazon
-            ? /^\/gp\/profile\/(amzn1\.account\.[A-Z0-9]{10,64})\/?$/u.exec(
-                url.pathname,
-              )?.[1]
-            : /^\/usr\/([a-z0-9_.-]{3,64})\/?$/iu
-                .exec(url.pathname)?.[1]
-                ?.toLowerCase();
-          return id ? [id] : [];
-        }),
-      );
-      if (!amazon || profiles.size) return profiles;
+    // Scan inline JavaScript outside page content regions for explicit
+    // customerId declarations. Skip external scripts, JSON data blocks, and
+    // content regions; require both ASCII letter and digit; fail closed on conflict.
+    const configuredAccountIds = () => {
       const ids = new Set<string>();
-      for (const script of document.querySelectorAll(
-        "#a-page > script[type='text/javascript']",
-      )) {
+      const allowedTypes = new Set([
+        "",
+        "text/javascript",
+        "application/javascript",
+      ]);
+      for (const script of document.querySelectorAll("script")) {
+        if (
+          script.hasAttribute("src") ||
+          script.closest(
+            "main,article,aside,footer,[role=main],[role=article],[contenteditable]",
+          )
+        )
+          continue;
+        const type = (script.getAttribute("type") ?? "")
+          .trim()
+          .toLowerCase()
+          .split(";")[0]!
+          .trim();
+        if (!allowedTypes.has(type)) continue;
         const content = script.textContent ?? "";
-        if (!content.includes("$Nav.declare('config.fixedBarBeacon'")) continue;
         for (const match of content.matchAll(
-          /\bcustomerId\s*:\s*["'](A[A-Z0-9]{8,20})["']/gu,
-        ))
-          ids.add(match[1]!);
+          /(?:^|[{,;\s])["']?customerId["']?\s*:\s*["']([A-Z0-9][A-Z0-9_.-]{7,63})["']/gu,
+        )) {
+          const id = match[1]!;
+          if (/[A-Za-z]/u.test(id) && /[0-9]/u.test(id)) ids.add(id);
+        }
       }
       return ids;
     };
-    // Both designs can be visible during a store rollout. Check them for
-    // conflicts first. A saved grant must still prove its exact original
-    // binding, including the full path for an origin-bound enrollment.
+    // Both markers can be visible during a store rollout. An explicit
+    // origin-bound account marker always takes precedence so an unrelated
+    // analytics or page-config script cannot break a valid enrollment.
     const accountProofs = () => {
       const paths = accountMarkers();
       if (!paths || paths.size > 1) return;
       const [path] = paths;
       const proofs: string[] = [];
-      if (previousNamespace) {
-        const ids = previousAccountIds();
-        if (ids.size > 1) return;
-        const [id] = ids;
-        if (id) {
-          if (path && path.split("/").at(-1) !== id) return;
-          proofs.push(previousNamespace + ":" + id);
+      const ids = configuredAccountIds();
+      if (path) {
+        if (ids.size === 1) {
+          const [id] = ids;
+          if (id && path.split("/").at(-1) === id) {
+            proofs.push(JSON.stringify([expected.origin, "config", id]));
+          }
         }
+        proofs.push(JSON.stringify([expected.origin, path]));
+        return { proofs, originBound: true };
       }
-      if (path) proofs.push(JSON.stringify([expected.origin, path]));
-      return { proofs, originBound: !!path };
+      if (ids.size !== 1)
+        return ids.size > 1 ? undefined : { proofs, originBound: false };
+      const [id] = ids;
+      if (id) proofs.push(JSON.stringify([expected.origin, "config", id]));
+      return { proofs, originBound: false };
     };
     // Local inspection only. Presence helps distinguish absent markup from
     // conflicting evidence. These flags never establish account identity.
@@ -443,11 +430,11 @@ export async function readEvidenceDocument(
             ? "both"
             : markers.originBound
               ? "origin"
-              : "legacy",
+              : "config",
       };
     }
-    // Prefer the origin-bound proof for new enrollments. The old digest
-    // is only for checking duplicates locally, never for a second grant.
+    // Prefer the origin-bound proof for new enrollments. The config digest
+    // stays accepted only when re-checking an existing binding.
     const identity =
       target.kind === "enroll_order" &&
       target.accountIdentityDigest === undefined
@@ -460,236 +447,14 @@ export async function readEvidenceDocument(
       return {
         kind: "profile",
         identity,
-        ...(!target.accountIdentityDigest && digests.length === 2
-          ? { previousIdentity: digests[0] }
-          : {}),
       };
     const orderNumber = target.orderNumber;
-    const readReceipt = (history: Element): Receipt | undefined => {
-      const record = (value: unknown) =>
-        value && typeof value === "object" && !Array.isArray(value)
-          ? (value as Record<string, unknown>)
-          : undefined;
-      const schemaContext = (value: unknown) =>
-        value === "https://schema.org" || value === "https://schema.org/";
-      const isType = (value: unknown, type: string) =>
-        value === type || value === `https://schema.org/${type}`;
-      const minor = (value: unknown, allowZero = false) => {
-        if (typeof value !== "string" && typeof value !== "number") return;
-        const match = /^(\d{1,6})(?:\.(\d{1,2}))?$/u.exec(String(value));
-        if (!match) return;
-        const cents =
-          Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-        return cents >= (allowZero ? 0 : 1) && cents <= 99_999_999
-          ? cents
-          : undefined;
-      };
-      const kinds = ["tax", "shipping", "fee", "tip", "discount"] as const;
-      const hasAdjustment = (
-        value: Record<string, unknown>,
-        allowCharges = false,
-      ) =>
-        Object.keys(value).some(
-          (key) =>
-            !(allowCharges && kinds.some((kind) => kind === key)) &&
-            /discount|coupon|refund|return|cancel|credit|adjust|replac|substitut|chargeback|tax|gift|shipping|surcharge|fee|^tip|gratuity|rebate|deliveryCharge|priceComponent/iu.test(
-              key,
-            ),
-        );
-
-      const orders: Record<string, unknown>[] = [];
-      let budget = 100_000;
-      // A competing Order anywhere in the bounded document vetoes a
-      // receipt. Only the original document, graph and main entity can
-      // supply one. Walk iteratively so depth never hides a conflict.
-      const collect = (root: unknown) => {
-        const pending = [{ node: root, context: false, eligible: true }];
-        while (pending.length) {
-          const { node, context, eligible } = pending.pop()!;
-          if (Array.isArray(node)) {
-            for (const item of node)
-              pending.push({ node: item, context, eligible });
-            continue;
-          }
-          const value = record(node);
-          if (!value) continue;
-          const trustedContext = Object.hasOwn(value, "@context")
-            ? schemaContext(value["@context"])
-            : context;
-          const types: unknown[] = Array.isArray(value["@type"])
-            ? value["@type"]
-            : [value["@type"]];
-          if (
-            types.some((type) => isType(type, "Order")) &&
-            value.orderNumber === orderNumber
-          )
-            orders.push(
-              eligible && trustedContext && types.length === 1 ? value : {},
-            );
-          for (const [key, child] of Object.entries(value)) {
-            if (child && typeof child === "object")
-              pending.push({
-                node: child,
-                context: trustedContext,
-                eligible:
-                  eligible && (key === "@graph" || key === "mainEntity"),
-              });
-          }
-        }
-      };
-      for (const script of document.querySelectorAll(
-        'script[type="application/ld+json"]',
-      )) {
-        if (!document.head.contains(script) && !history.contains(script))
-          continue;
-        const source = script.textContent ?? "";
-        budget -= source.length;
-        if (budget < 0) return;
-        try {
-          collect(JSON.parse(source));
-        } catch {
-          return;
-        }
-      }
-      const [order] = orders;
-      if (
-        orders.length !== 1 ||
-        !order ||
-        !isType(order.orderStatus, "OrderDelivered") ||
-        hasAdjustment(order, true) ||
-        order.acceptedOffer !== undefined ||
-        order.partOfInvoice !== undefined
-      )
-        return;
-      const due = record(order.totalPaymentDue);
-      if (
-        Object.hasOwn(order, "totalPaymentDue") &&
-        (!due ||
-          !isType(due["@type"], "PriceSpecification") ||
-          due["@context"] !== undefined ||
-          hasAdjustment(due))
-      )
-        return;
-      const totalMinor = due ? minor(due.price) : minor(order.price);
-      if (
-        !totalMinor ||
-        (due ?? order).priceCurrency !== "USD" ||
-        (Object.hasOwn(order, "price") && minor(order.price) !== totalMinor) ||
-        (Object.hasOwn(order, "priceCurrency") && order.priceCurrency !== "USD")
-      )
-        return;
-
-      // Interpret only explicit order-level magnitudes. A currency-less
-      // scalar inherits the order currency. Nested prices must state it.
-      const chargesMinor: NonNullable<Receipt["chargesMinor"]> = {};
-      for (const kind of kinds) {
-        if (!Object.hasOwn(order, kind)) continue;
-        const raw = order[kind];
-        const specification = record(raw);
-        if (
-          specification &&
-          (!isType(specification["@type"], "PriceSpecification") ||
-            specification.priceCurrency !== "USD" ||
-            Object.keys(specification).some(
-              (key) => !["@type", "price", "priceCurrency"].includes(key),
-            ))
-        )
-          return;
-        const value = minor(specification ? specification.price : raw, true);
-        if (value === undefined) return;
-        if (value) chargesMinor[kind] = value;
-      }
-
-      const items: unknown[] = Array.isArray(order.orderedItem)
-        ? order.orderedItem
-        : [order.orderedItem];
-      if (!items.length || items.length > 20) return;
-      const lines: Receipt["lines"] = [];
-      const titles = new Set<string>();
-      const parseLine = (item: unknown) => {
-        const line = record(item);
-        const product = record(line?.orderedItem);
-        const price = record(line?.priceSpecification);
-        if (
-          !line ||
-          !isType(line["@type"], "OrderItem") ||
-          line["@context"] !== undefined ||
-          hasAdjustment(line) ||
-          (line.orderItemStatus !== undefined &&
-            !isType(line.orderItemStatus, "OrderDelivered")) ||
-          !product ||
-          !isType(product["@type"], "Product") ||
-          product["@context"] !== undefined ||
-          !price ||
-          !isType(price["@type"], "UnitPriceSpecification") ||
-          price["@context"] !== undefined ||
-          hasAdjustment(price) ||
-          price.priceCurrency !== "USD" ||
-          Object.hasOwn(price, "referenceQuantity") ||
-          Object.hasOwn(price, "minPrice") ||
-          Object.hasOwn(price, "maxPrice")
-        )
-          return;
-        const quantity = line.orderQuantity;
-        const unitMinor = minor(price.price);
-        const title = product.name;
-        if (
-          typeof quantity !== "number" ||
-          !Number.isInteger(quantity) ||
-          quantity < 1 ||
-          quantity > 999 ||
-          !unitMinor ||
-          typeof title !== "string" ||
-          !title.trim() ||
-          title.length > 160 ||
-          /[<>@\p{C}]|:\/\/|\bwww\.|(?:\d[ .()+-]*){7}|\b(?:ship(?:ping)? to|billing address|account number|p\.?\s*o\.?\s*box|post office box|custom(?:ized)? (?:label|print|name)|personalized)\b/iu.test(
-            title,
-          ) ||
-          /\b\d+\s+(?:[\p{L}\d.]+\s+){1,4}(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct)\b/iu.test(
-            title,
-          )
-        )
-          return;
-        const cleanTitle = title.trim();
-        return { title: cleanTitle, quantity, unitMinor };
-      };
-      for (const item of items) {
-        const parsed = parseLine(item);
-        if (!parsed) return;
-        const key = parsed.title.normalize("NFKC").toLowerCase();
-        if (titles.has(key)) return;
-        titles.add(key);
-        lines.push(parsed);
-      }
-      const itemTotal = lines.reduce(
-        (sum, line) => sum + line.quantity * line.unitMinor,
-        0,
-      );
-      const chargeTotal = kinds.reduce(
-        (sum, kind) =>
-          sum + (kind === "discount" ? -1 : 1) * (chargesMinor[kind] ?? 0),
-        0,
-      );
-      if (itemTotal + chargeTotal !== totalMinor) return;
-      return {
-        orderNumber,
-        currency: "USD",
-        totalMinor,
-        lines,
-        ...(Object.keys(chargesMinor).length ? { chargesMinor } : {}),
-      };
-    };
-    const foundOrder = (history: Element, exactLink: boolean): DomRead => {
-      const receipt =
-        allowReceipt && exactLink ? readReceipt(history) : undefined;
-      return {
-        kind: "order",
-        identity,
-        orderFound: true,
-        nextPageUrl: null,
-        ...(receipt ? { receipt } : {}),
-      };
-    };
+    const foundOrder = (): DomRead => ({
+      kind: "order",
+      identity,
+      orderFound: true,
+      nextPageUrl: null,
+    });
     const detailLabel =
       /^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu;
     const printedNumber = (text: string) =>
@@ -1032,7 +797,7 @@ export async function readEvidenceDocument(
           !detailDestination(address)
         )
           return { kind: "refused", reason: "unavailable" };
-        return foundOrder(main, true);
+        return foundOrder();
       }
     };
     const readLabeledOrder = (): DomRead | undefined => {
@@ -1040,7 +805,7 @@ export async function readEvidenceDocument(
         const paired = links.filter(pairedReference);
         if (paired.length > 1)
           return { kind: "refused", reason: "unavailable" };
-        if (paired.length) return foundOrder(main, false);
+        if (paired.length) return foundOrder();
       }
       if (nested) return { kind: "refused", reason: "unavailable" };
       const proof = target.history && structuredOrder(main);
@@ -1055,11 +820,7 @@ export async function readEvidenceDocument(
     });
     const matches = orderLinks.filter((link) => link.reference === orderNumber);
     const [match] = matches;
-    if (match)
-      return foundOrder(
-        main,
-        matches.every((link) => link.href === match.href),
-      );
+    if (match) return foundOrder();
     // A filtered list can prove a hit or lead to the next page, but it
     // cannot establish a terminal miss. Do not retain search terms.
     const partialHistory = () => {
@@ -1132,7 +893,7 @@ export async function readEvidenceDocument(
         unresolvedTarget ||
         !(main instanceof HTMLElement) ||
         mentionsTarget(main.innerText) ||
-        (!target.history && !legacyPaging)
+        !target.history
       )
         return { kind: "refused", reason: "unavailable" };
       // A live cursor or an unfinished render cannot establish the end of
@@ -1606,9 +1367,7 @@ export async function inspectEvidenceAccess(
     url,
     store ? { kind: "inspect_order" } : { kind: "inspect_access" },
     false,
-    false,
     "",
-    false,
     sharedHistory,
   ];
   const [read] = await chrome.scripting
@@ -1622,7 +1381,7 @@ export async function inspectEvidenceAccess(
   if (result?.kind === "access" && result.accountProof) {
     const proof = result.accountProof;
     const recognized =
-      proof === "origin" || proof === "both" || proof === "legacy";
+      proof === "origin" || proof === "both" || proof === "config";
     return {
       orderAccount: recognized
         ? ("recognized" as const)

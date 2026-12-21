@@ -191,6 +191,18 @@ export const browserCompanionConfig = z.object({
     startHour: z.int().min(0).max(23),
     endHour: z.int().min(0).max(23),
   }),
+  /** Data-driven tracking sites configured on the member's carrier Vendors. */
+  trackingSites: z
+    .array(
+      z.strictObject({
+        origin: z
+          .url({ protocol: /^https$/u })
+          .refine((value) => URL.parse(value)?.origin === value),
+        label: z.string().trim().min(1).max(120),
+      }),
+    )
+    .max(20)
+    .optional(),
 });
 export type BrowserCompanionConfig = z.infer<typeof browserCompanionConfig>;
 

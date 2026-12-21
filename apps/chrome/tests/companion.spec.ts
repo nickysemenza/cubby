@@ -698,7 +698,6 @@ function pageIndependent(call: Call) {
       parcelPaths: true,
       parcelReview: true,
       profilePause: true,
-      receiptCharges: true,
     },
   });
   return true;
