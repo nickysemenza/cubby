@@ -16,7 +16,8 @@ import type { PurchaseEventTable } from "./purchase-event-records";
 
 const log = createLogger("spending-predictions");
 type Change = {
-  entity: PurchaseEventTable | "financialTransaction" | "product";
+  entity: PurchaseEventTable | "financialTransaction" | "product" | "vendor";
+  renamed?: boolean;
   id: string;
   purchaseId?: string | null;
   vendorId?: string | null;
@@ -31,9 +32,17 @@ async function publish(db: Database, changes: Change[]) {
   const lines = new Set<string>();
   const vendors = new Set<string>();
   const products = new Set<string>();
+  const sellers = new Set<string>();
+  const brands = new Set<string>();
+  const brandedProducts = new Set<string>();
   const payments = new Set<string>();
   const corrections = new Set<string>();
   for (const change of changes) {
+    if (change.entity === "vendor") {
+      sellers.add(change.id);
+      if (change.renamed) brands.add(change.id);
+      continue;
+    }
     if (change.entity === "product") {
       products.add(change.id);
       continue;
@@ -69,39 +78,60 @@ async function publish(db: Database, changes: Change[]) {
       orders.add(purchaseId);
     }
   }
-  if (orders.size) {
+  if (brands.size) {
+    const related = await repositoryQueries(db).execute<{ id: string }>(sql`
+      SELECT g.id FROM "Product" g
+      WHERE g."brandId" = ANY(${uuidArrayParam([...brands])}) AND ${notDeleted("g")}
+    `);
+    for (const { id } of related.rows) brandedProducts.add(id);
+  }
+  if (orders.size || sellers.size) {
     const related = await repositoryQueries(db).execute<{
+      purchaseId: string;
       vendorId: string | null;
       expenseId: string | null;
     }>(sql`
-      SELECT p."vendorId", e.id AS "expenseId" FROM "Purchase" p
+      SELECT p.id AS "purchaseId", p."vendorId", e.id AS "expenseId" FROM "Purchase" p
       LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
-      WHERE p.id = ANY(${uuidArrayParam([...orders])}) AND ${notDeleted("p")}
+      WHERE (p.id = ANY(${uuidArrayParam([...orders])}) OR p."vendorId" = ANY(${uuidArrayParam([...sellers])})) AND ${notDeleted("p")}
     `);
     for (const row of related.rows) {
+      orders.add(row.purchaseId);
       if (row.expenseId) lines.add(row.expenseId);
-      if (row.vendorId) vendors.add(row.vendorId);
+      if (row.vendorId && !sellers.has(row.vendorId)) vendors.add(row.vendorId);
     }
   }
   // Product facts feed the linked line, its order and the seller's profile.
   // Sibling lines use only their own product evidence.
-  if (products.size) {
+  if (products.size || brandedProducts.size) {
     const related = await repositoryQueries(db).execute<{
       expenseId: string;
+      productId: string;
       purchaseId: string;
       vendorId: string | null;
     }>(sql`
-      SELECT e.id AS "expenseId", p.id AS "purchaseId", p."vendorId"
+      SELECT e.id AS "expenseId", e."productId", p.id AS "purchaseId", p."vendorId"
       FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
-      WHERE e."productId" = ANY(${uuidArrayParam([...products])}) AND ${notDeleted("e")}
+      WHERE e."productId" = ANY(${uuidArrayParam([...products, ...brandedProducts])}) AND ${notDeleted("e")}
     `);
     for (const row of related.rows) {
       lines.add(row.expenseId);
       orders.add(row.purchaseId);
-      if (row.vendorId) vendors.add(row.vendorId);
+      // Vendor profiles include product facts but omit the brand.
+      if (
+        row.vendorId &&
+        products.has(row.productId) &&
+        !sellers.has(row.vendorId)
+      )
+        vendors.add(row.vendorId);
     }
   }
-  const targets = { purchase: orders, expense: lines, vendor: vendors };
+  const targets = {
+    purchase: orders,
+    expense: lines,
+    vendor: vendors,
+    product: brandedProducts,
+  };
   await enqueueBackgroundJobs(
     Object.entries(targets).flatMap(([entity, ids]) =>
       [...ids].map((recordId) => ({
@@ -109,9 +139,14 @@ async function publish(db: Database, changes: Change[]) {
         kind: "field_fill" as const,
         entity,
         recordId,
-        fields: [
-          ...financeReviewFields(entity === "vendor" ? "vendor" : "finance"),
-        ],
+        fields:
+          entity === "product"
+            ? ["categoryId"]
+            : [
+                ...financeReviewFields(
+                  entity === "vendor" ? "vendor" : "finance",
+                ),
+              ],
       })),
     ),
   );
@@ -215,11 +250,18 @@ export async function refreshPaidPurchases(
   );
 }
 
-export async function refreshProductEvidence(
-  tx: DrizzleTransaction,
+export async function refreshLinkedEvidence(
+  tx: Database,
+  entity: "product" | "vendor",
   id: string,
   changedFields: readonly string[],
 ) {
+  if (entity === "vendor") {
+    const renamed = changedFields.includes("name");
+    if (renamed || changedFields.includes("notes"))
+      await schedule(tx, [{ entity, id, renamed }]);
+    return;
+  }
   if (
     ["name", "brandId", "model", "notes", "categoryId"].some((key) =>
       changedFields.includes(key),
