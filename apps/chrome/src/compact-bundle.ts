@@ -2640,8 +2640,7 @@ export function compactPageBundle(
 
   // A card enclosing a row is not another item. Walk each shared ancestor
   // once instead of comparing every pair of rows.
-  const innermost = (elements: Element[]) => {
-    const parents = new Set<Element>();
+  const innermost = (elements: Element[], parents = new Set<Element>()) => {
     for (const element of elements) {
       for (
         let node = element.parentElement;
@@ -2714,7 +2713,7 @@ export function compactPageBundle(
   const collectEvidenceContainers = (
     allCandidates: Set<Element>,
     collapsedContainerSet: ReadonlyMap<Element, BundleLine>,
-  ): Element[] => {
+  ) => {
     // Hidden rows require a validated item card.
     const validContainers = [...allCandidates].filter((element) => {
       const isVisible = visible(element);
@@ -2736,7 +2735,8 @@ export function compactPageBundle(
         !isRecommendationRow(element, text)
       );
     });
-    return innermost(validContainers);
+    const parents = new Set<Element>();
+    return { rows: new Set(innermost(validContainers, parents)), parents };
   };
 
   const PRIVATE_NON_BUTTON =
@@ -2799,23 +2799,8 @@ export function compactPageBundle(
     const MAX_BLOCKS = 160;
     const MAX_LINKS = 120;
     const MAX_IMAGES = 60;
-    const itemContainers = collectEvidenceContainers(candidates, collapsed);
-    const itemContainerSet = new Set(itemContainers);
+    const { rows, parents } = collectEvidenceContainers(candidates, collapsed);
     const groupIds = new Map<Element, string>();
-    const groupIdFor = (element: Element): string | undefined => {
-      let current: Element | null = element;
-      for (let depth = 0; current && depth < 12; depth++) {
-        const existing = groupIds.get(current);
-        if (existing) return existing;
-        if (itemContainerSet.has(current)) {
-          const assigned = `g${groupIds.size + 1}`;
-          groupIds.set(current, assigned);
-          return assigned;
-        }
-        current = current.parentElement;
-      }
-      return undefined;
-    };
 
     const blocks: BundleEvidenceBlock[] = [];
     const links: BundleEvidenceLink[] = [];
@@ -2902,15 +2887,6 @@ export function compactPageBundle(
       return { blockLinkIds, blockImageIds };
     };
 
-    const insideEmitted = (element: Element, emitted: Set<Element>) => {
-      let ancestor = element.parentElement;
-      while (ancestor) {
-        if (emitted.has(ancestor)) return true;
-        ancestor = ancestor.parentElement;
-      }
-      return false;
-    };
-
     const seenBlockText = new Set<string>();
     const emittedContainers = new Set<Element>();
     const controlledRoots = collectControlledDisclosures();
@@ -2937,8 +2913,17 @@ export function compactPageBundle(
       )
         continue;
 
-      const isContainer = itemContainerSet.has(element);
-      if (!isContainer && insideEmitted(element, emittedContainers)) continue;
+      // The innermost containers cannot nest. A child of a skipped
+      // container can still cite its group, but never repeat an emitted row.
+      let owner: Element | null = element;
+      let depth = 0;
+      while (owner && !rows.has(owner)) {
+        owner = owner.parentElement;
+        depth++;
+      }
+      if (owner && emittedContainers.has(owner)) continue;
+      const isContainer = owner === element;
+      const container = depth < 12 ? owner : null;
 
       if (
         isCollapsed &&
@@ -2953,14 +2938,18 @@ export function compactPageBundle(
       if (
         !isContainer &&
         (element.querySelector("h1,h2,h3,h4,p,li,tr,table,section,article") ||
-          itemContainers.some((container) => element.contains(container)))
+          parents.has(element))
       )
         continue;
 
       const text = sliceSafe(clean(walkText(element, isCollapsed)), 600);
       if (text.length < 2 || isRecommendationRow(element, text)) continue;
 
-      const groupId = groupIdFor(element);
+      let groupId = container ? groupIds.get(container) : undefined;
+      if (container && !groupId) {
+        groupId = `g${groupIds.size + 1}`;
+        groupIds.set(container, groupId);
+      }
       const { blockLinkIds, blockImageIds } =
         isContainer || groupId || element.matches("tr, li, [role='row']")
           ? collectBlockAssets(element, groupId, isCollapsed)
