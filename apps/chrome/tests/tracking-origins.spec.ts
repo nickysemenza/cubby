@@ -61,13 +61,13 @@ for (const scenario of [
           const state: typeof import("../src/state.ts") = await import(
             chrome.runtime.getURL("state.js")
           );
-          const first = await state.enabledTrackingOrigins(grantId);
+          const first = (await state.trackingOriginsSnapshot(grantId)).enabled;
           const afterFirst = await chrome.storage.local.get([
             legacyKey,
             originsKey,
           ]);
           const effective = await state.effectiveTrackingOrigins(grantId);
-          const second = await state.enabledTrackingOrigins(grantId);
+          const second = (await state.trackingOriginsSnapshot(grantId)).enabled;
           const afterSecond = await chrome.storage.local.get([
             legacyKey,
             originsKey,
@@ -120,7 +120,7 @@ test("rollback re-selection replaces legacy origins without resurrecting revoked
         const state: typeof import("../src/state.ts") = await import(
           chrome.runtime.getURL("state.js")
         );
-        const migrated = await state.enabledTrackingOrigins(grantId);
+        const migrated = (await state.trackingOriginsSnapshot(grantId)).enabled;
         const stored = await chrome.storage.local.get([legacyKey, originsKey]);
         return { migrated, stored };
       },

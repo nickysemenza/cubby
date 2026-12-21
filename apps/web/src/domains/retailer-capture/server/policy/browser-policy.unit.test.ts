@@ -2,10 +2,21 @@ import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   updateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
-import { originCoversDomain } from "@cubby/schemas/values/browser-domains";
+import {
+  canonicalOrderId as sharedCanonicalOrderId,
+  normalizeOrderKey as sharedNormalizeOrderKey,
+} from "@cubby/schemas/purchase-order-identity";
+import {
+  knownOrderIndexKey,
+  originCoversDomain,
+} from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  canonicalOrderId,
+  normalizeOrderKey,
+} from "~/domains/purchase-money/server/policy/order-identity";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { purchaseStateOf } from "../repo/purchase-state";
@@ -97,6 +108,19 @@ describe("domains", () => {
     expect(etagMatches("*", 'W/"abc"')).toBe(true);
     expect(etagMatches('W/"abd"', 'W/"abc"')).toBe(false);
     expect(etagMatches(null, 'W/"abc"')).toBe(false);
+  });
+
+  it("builds normalized known-index order keys from the shared order-identity helpers", () => {
+    expect(canonicalOrderId).toBe(sharedCanonicalOrderId);
+    expect(normalizeOrderKey).toBe(sharedNormalizeOrderKey);
+    expect(knownOrderIndexKey("  VACCT-SYN1  ", "Order ID: #syn-1234-2")).toBe(
+      "order:VACCT-SYN1:SYN-1234-2",
+    );
+    expect(knownOrderIndexKey("VACCT-SYN1", "   #abc-99  ")).toBe(
+      "order:VACCT-SYN1:ABC-99",
+    );
+    expect(knownOrderIndexKey("   ", "SYN-1234")).toBeNull();
+    expect(knownOrderIndexKey("VACCT-SYN1", "Order ID: #  ")).toBeNull();
   });
 });
 

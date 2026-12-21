@@ -1,3 +1,4 @@
+import { normalizeOrderKey } from "../purchase-order-identity";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -162,7 +163,25 @@ export function extractUrlAsin(raw: string | null | undefined): string | null {
   return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
 }
 
-/** 16-hex-char SHA-256 prefix for one offline `knownIndex` key (`url:...`, `asin:...`, `gtin:...`). */
+/** Offline `knownIndex` key for one member-owned order, or null when incomplete. */
+export function knownOrderIndexKey(
+  vendorAccount: string,
+  orderId: string,
+): string | null {
+  const account = vendorAccount.trim();
+  const key = normalizeOrderKey(orderId);
+  return account && key ? `order:${account}:${key}` : null;
+}
+
+/** Opaque `knownIndex` sentinel indicating at least one order is indexed for this account. */
+export function knownOrderAccountSentinelKey(
+  vendorAccount: string,
+): string | null {
+  const account = vendorAccount.trim();
+  return account ? `order-account:${account}` : null;
+}
+
+/** 16-hex-char SHA-256 prefix for one offline `knownIndex` key (`url:...`, `asin:...`, `gtin:...`, `order:...`, `order-account:...`). */
 export async function knownIndexHash(key: string): Promise<string> {
   return (await sha256Hex(key)).slice(0, 16);
 }

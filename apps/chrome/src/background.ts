@@ -12,6 +12,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
+import { browserHistoryProfile } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
@@ -21,6 +22,7 @@ import {
   type ClipIntent,
   type InvestigateRequest,
   type InvestigateResponse,
+  type PageContext,
   type QuickActionRequest,
   type QuickActionResponse,
   type RunDecisionRequest,
@@ -50,7 +52,11 @@ import {
   wakeAgentCommandsBurst,
   waitForTabDom,
 } from "./background-tasks.ts";
-import { inspectEvidenceAccess } from "./background-evidence.ts";
+import {
+  inspectEvidenceAccess,
+  readEvidenceDocument,
+  supportsBrowserEvidence,
+} from "./background-evidence.ts";
 import { BROWSER_TARGET, UPDATER_ENABLED } from "./capture-origins.ts";
 import {
   clipBundle,
@@ -77,13 +83,24 @@ import {
   sendHeartbeat,
   syncConfig,
 } from "./config-sync.ts";
-import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
+import {
+  hostOf,
+  isDeniedUrl,
+  isSharedCommercePage,
+  safeOrderDetailUrl,
+} from "./deny-list.ts";
+import type { PageBundle } from "./compact-bundle.ts";
 import {
   inspectBundle,
   receiptFingerprint,
   reviewKind,
   showsOrder,
+  type PageInspection,
 } from "./inspect.ts";
+import {
+  canonicalAutoHistoryUrl,
+  matchesKnownAccountOrders,
+} from "./order-history.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -91,9 +108,14 @@ import {
   type ExtractedStatementRow,
 } from "./statement-extract.ts";
 import {
+  appendActivity,
+  canAutoResumeOrderHistory,
   dismissActiveRun,
   evidencePaused,
   effectiveTrackingOrigins,
+  isOrderHistoryAccountOptedOut,
+  isOrderHistoryManuallyPaused,
+  isOrderHistoryOptedOut,
   orderHistoryProfiles,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
@@ -106,6 +128,7 @@ import {
   runningExtensionVersion,
   sameConnection,
   selectActiveRun,
+  updateOrderHistoryProfile,
   upsertActiveRun,
   writeConnection,
   type CachedConfig,
@@ -272,12 +295,13 @@ async function refreshCarrierBadge() {
     !connection.refusedAt &&
     !connection.signedOut &&
     config?.config.grant.id;
+  const automaticOrigins = config?.config.automaticSetup?.trackingOrigins;
   const paused =
     grantId &&
     (
       await Promise.all(
-        (await effectiveTrackingOrigins(grantId)).map((origin) =>
-          evidencePaused(grantId, origin),
+        (await effectiveTrackingOrigins(grantId, automaticOrigins)).map(
+          (origin) => evidencePaused(grantId, origin),
         ),
       )
     ).some(Boolean);
@@ -297,10 +321,15 @@ if (BROWSER_TARGET === "chrome") {
         (key) =>
           key === "connection" ||
           key === "config" ||
+          key === "packagesPaused" ||
           key.startsWith("trackingOrigins:") ||
+          key.startsWith("trackingChoice:") ||
+          key.startsWith("historyOff:") ||
+          key.startsWith("historyPaused:") ||
           key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
-          key.startsWith("evidencePause:"),
+          key.startsWith("evidencePause:") ||
+          key.startsWith("evidencePauseAuto:"),
       )
     )
       void refreshCarrierBadge().catch(() => {});
@@ -555,6 +584,427 @@ async function passiveStillValid(
     : "navigated";
 }
 
+const AUTO_ENROLL_FAIL_TTL_MS = 6 * 60 * 60_000;
+const AUTO_ENROLL_FAIL_KEY = "autoEnrollFailed";
+const autoEnrollInFlight = new Set<string>();
+
+async function hasRecentAutoEnrollFailure(origin: string): Promise<boolean> {
+  const stored = (await chrome.storage.session.get(AUTO_ENROLL_FAIL_KEY))[
+    AUTO_ENROLL_FAIL_KEY
+  ] as Record<string, number> | undefined;
+  const failedAt = stored?.[origin];
+  return (
+    typeof failedAt === "number" &&
+    Number.isFinite(failedAt) &&
+    Date.now() - failedAt < AUTO_ENROLL_FAIL_TTL_MS
+  );
+}
+
+async function recordAutoEnrollFailure(origin: string): Promise<void> {
+  const now = Date.now();
+  const stored = ((await chrome.storage.session.get(AUTO_ENROLL_FAIL_KEY))[
+    AUTO_ENROLL_FAIL_KEY
+  ] ?? {}) as Record<string, number>;
+  const kept = Object.fromEntries(
+    Object.entries(stored).filter(
+      ([, at]) =>
+        typeof at === "number" &&
+        Number.isFinite(at) &&
+        now - at < AUTO_ENROLL_FAIL_TTL_MS,
+    ),
+  );
+  kept[origin] = now;
+  await chrome.storage.session.set({ [AUTO_ENROLL_FAIL_KEY]: kept });
+}
+
+const LIVE_PROOF_TIMEOUT_MS = 3_000;
+
+async function readLiveOrderProof(
+  tabId: number,
+  rawUrl: string,
+  historyUrl: string,
+  accountIdentityDigest?: string,
+  documentId?: string,
+) {
+  const proofArgs: Parameters<typeof readEvidenceDocument> = [
+    rawUrl,
+    {
+      kind: "enroll_order",
+      ...(accountIdentityDigest ? { accountIdentityDigest } : {}),
+    },
+    false,
+    "",
+    isSharedCommercePage(historyUrl) ? historyUrl : null,
+    null,
+    true,
+  ];
+  const execute = chrome.scripting
+    .executeScript({
+      target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
+      func: readEvidenceDocument,
+      args: proofArgs,
+    })
+    .then(([read]) => read ?? null)
+    .catch(() => null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      execute,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), LIVE_PROOF_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function autoEnrollStillAllowed(
+  tabId: number,
+  rawUrl: string,
+  historyUrl: string,
+  connection: Connection,
+  grantId: string,
+  state: ExtensionState,
+  vendorAccount?: string,
+  options: { alreadyEnrolled?: boolean } = {},
+): Promise<boolean> {
+  if (
+    isUpdateActivating() ||
+    activeManualClips > 0 ||
+    state.paused ||
+    !state.connection ||
+    state.connection.refusedAt ||
+    state.connection.signedOut ||
+    !sameConnection(state.connection, connection) ||
+    state.config?.config.grant.id !== grantId ||
+    !state.config?.config.automaticSetup ||
+    isDenied(historyUrl, state) ||
+    onCubby(historyUrl, state.connection.origin)
+  ) {
+    return false;
+  }
+  const origin = new URL(historyUrl).origin;
+  if (options.alreadyEnrolled) {
+    if (
+      vendorAccount &&
+      ((await isOrderHistoryAccountOptedOut(vendorAccount)) ||
+        (await isOrderHistoryManuallyPaused(vendorAccount)))
+    ) {
+      return false;
+    }
+  } else if (
+    (await isOrderHistoryOptedOut(origin, vendorAccount)) ||
+    (vendorAccount && (await isOrderHistoryManuallyPaused(vendorAccount)))
+  ) {
+    return false;
+  }
+  if (!(await hasHostPermission(historyUrl))) return false;
+  const liveTab = await chrome.tabs.get(tabId).catch(() => null);
+  return Boolean(
+    liveTab &&
+    !liveTab.incognito &&
+    !liveTab.pendingUrl &&
+    liveTab.url === rawUrl,
+  );
+}
+
+async function maybeAutoResumeOrderHistory(
+  tabId: number,
+  rawUrl: string,
+  profile: NonNullable<
+    Awaited<ReturnType<typeof orderHistoryProfiles>>[number]
+  >,
+  connection: Connection,
+  grantId: string,
+  visibleOrderIds: readonly string[],
+): Promise<void> {
+  const digest = profile.accountIdentityDigest;
+  if (
+    (await isOrderHistoryAccountOptedOut(profile.vendorAccount)) ||
+    (await isOrderHistoryManuallyPaused(profile.vendorAccount)) ||
+    !(await canAutoResumeOrderHistory(grantId, digest))
+  ) {
+    return;
+  }
+  const proof = await readLiveOrderProof(
+    tabId,
+    rawUrl,
+    profile.historyUrl,
+    digest,
+  );
+  if (
+    proof?.result?.kind !== "profile" ||
+    proof.result.identity !== digest ||
+    !proof.documentId
+  ) {
+    return;
+  }
+  if (proof.result.accountProof === "config") {
+    const state = await readState();
+    const knownHashes = new Set(state.config?.config.knownIndex.hashes ?? []);
+    const overlap = await matchesKnownAccountOrders(
+      knownHashes,
+      profile.vendorAccount,
+      visibleOrderIds,
+      true,
+    );
+    if (!overlap.ok) return;
+  }
+  const documentId = proof.documentId;
+  const outcome = await updateOrderHistoryProfile(
+    grantId,
+    profile,
+    "resume",
+    async (live) => {
+      if (
+        !(await autoEnrollStillAllowed(
+          tabId,
+          rawUrl,
+          profile.historyUrl,
+          connection,
+          grantId,
+          live,
+          profile.vendorAccount,
+          { alreadyEnrolled: true },
+        ))
+      ) {
+        return false;
+      }
+      const latest = await readLiveOrderProof(
+        tabId,
+        rawUrl,
+        profile.historyUrl,
+        digest,
+        documentId,
+      );
+      if (
+        latest?.result?.kind !== "profile" ||
+        latest.result.identity !== digest
+      ) {
+        return false;
+      }
+      if (latest.result.accountProof === "config") {
+        const knownHashes = new Set(
+          live.config?.config.knownIndex.hashes ?? [],
+        );
+        const overlap = await matchesKnownAccountOrders(
+          knownHashes,
+          profile.vendorAccount,
+          visibleOrderIds,
+          true,
+        );
+        return overlap.ok;
+      }
+      return true;
+    },
+    { automatic: true },
+  );
+  if (outcome !== "updated") return;
+  await appendActivity(
+    connection,
+    {
+      key: `auto-resume:${profile.vendorAccount}`,
+      kind: "background",
+      at: new Date().toISOString(),
+      title: `${new URL(profile.historyUrl).hostname} · Order checks resumed`,
+      outcome: "saved",
+      detail: "Signed-in account verified on visit.",
+    },
+    grantId,
+  );
+}
+
+function canAttemptAutoEnroll(
+  cached: ExtensionState,
+  probe: PageBundle,
+  probeInspection: PageInspection,
+): {
+  connection: Connection;
+  grantId: string;
+  visibleOrderIds: string[];
+} | null {
+  const connection = cached.connection;
+  const grantId = cached.config?.config.grant.id;
+  if (
+    !supportsBrowserEvidence ||
+    !cached.config?.config.automaticSetup ||
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    !grantId ||
+    cached.paused ||
+    isUpdateActivating() ||
+    activeManualClips > 0
+  ) {
+    return null;
+  }
+  const visibleOrderIds = probeInspection.visibleOrders.map(
+    (row) => row.orderId,
+  );
+  if (
+    probeInspection.kind !== "order_list" ||
+    probe.challenge ||
+    probeInspection.challenge ||
+    probe.passiveContext?.multiRecordView ||
+    visibleOrderIds.length < 1
+  ) {
+    return null;
+  }
+  return { connection, grantId, visibleOrderIds };
+}
+
+async function maybeAutoEnrollOrderHistory(
+  tabId: number,
+  rawUrl: string,
+  cached: ExtensionState,
+  probe: PageBundle,
+  probeInspection: PageInspection,
+): Promise<"retry_spa" | null> {
+  const gate = canAttemptAutoEnroll(cached, probe, probeInspection);
+  if (!gate) return null;
+  const { connection, grantId, visibleOrderIds } = gate;
+
+  const historyUrl = canonicalAutoHistoryUrl(rawUrl);
+  if (!historyUrl) return null;
+  const origin = new URL(historyUrl).origin;
+
+  const profiles = await orderHistoryProfiles(grantId);
+  const exact = profiles.find((entry) => entry.historyUrl === historyUrl);
+  if (exact) {
+    if (await evidencePaused(grantId, exact.accountIdentityDigest)) {
+      await maybeAutoResumeOrderHistory(
+        tabId,
+        rawUrl,
+        exact,
+        connection,
+        grantId,
+        visibleOrderIds,
+      );
+    }
+    return null;
+  }
+  if (await isOrderHistoryOptedOut(origin)) return null;
+  if (profiles.some((entry) => new URL(entry.historyUrl).origin === origin)) {
+    return null;
+  }
+  if (
+    autoEnrollInFlight.has(origin) ||
+    (await hasRecentAutoEnrollFailure(origin))
+  ) {
+    return null;
+  }
+
+  autoEnrollInFlight.add(origin);
+  try {
+    const proof = await readLiveOrderProof(tabId, rawUrl, historyUrl);
+    if (!proof?.result) return "retry_spa";
+    if (proof.result.kind === "refused") {
+      return proof.result.reason === "identity" ? "retry_spa" : null;
+    }
+    if (
+      proof.result.kind !== "profile" ||
+      !proof.result.identity ||
+      !proof.documentId
+    ) {
+      return "retry_spa";
+    }
+    const identity = proof.result.identity;
+    const documentId = proof.documentId;
+    const configOnly = proof.result.accountProof === "config";
+
+    const context = await cubby<PageContext>(connection, "context", {
+      body: { url: `${origin}/` },
+      expectedGrantId: grantId,
+    }).catch(() => null);
+    if (!context?.ok) return null;
+    const vendorAccount = context.body.vendorAccount?.shortcode;
+    if (
+      !vendorAccount ||
+      (await isOrderHistoryOptedOut(origin, vendorAccount)) ||
+      (await isOrderHistoryManuallyPaused(vendorAccount))
+    ) {
+      await recordAutoEnrollFailure(origin);
+      return null;
+    }
+
+    const latestState = await readState();
+    const knownHashes = new Set(
+      latestState.config?.config.knownIndex.hashes ?? [],
+    );
+    const overlap = await matchesKnownAccountOrders(
+      knownHashes,
+      vendorAccount,
+      visibleOrderIds,
+      configOnly,
+    );
+    if (!overlap.ok) {
+      await recordAutoEnrollFailure(origin);
+      return null;
+    }
+
+    const parsedProfile = browserHistoryProfile.safeParse({
+      vendorAccount,
+      historyUrl,
+      accountIdentityDigest: identity,
+    });
+    if (!parsedProfile.success) {
+      await recordAutoEnrollFailure(origin);
+      return null;
+    }
+    const profile = parsedProfile.data;
+    const outcome = await updateOrderHistoryProfile(
+      grantId,
+      profile,
+      "enroll",
+      async (live) => {
+        if (
+          !(await autoEnrollStillAllowed(
+            tabId,
+            rawUrl,
+            historyUrl,
+            connection,
+            grantId,
+            live,
+            vendorAccount,
+          ))
+        ) {
+          return false;
+        }
+        const latest = await readLiveOrderProof(
+          tabId,
+          rawUrl,
+          historyUrl,
+          undefined,
+          documentId,
+        );
+        return (
+          latest?.result?.kind === "profile" &&
+          latest.result.identity === identity
+        );
+      },
+      { automatic: true },
+    );
+    if (outcome === "updated") {
+      await appendActivity(
+        connection,
+        {
+          key: `auto-enroll:${vendorAccount}`,
+          kind: "background",
+          at: new Date().toISOString(),
+          title: `${new URL(historyUrl).hostname} · Order checks turned on`,
+          outcome: "saved",
+          detail: "Turned on automatically from your signed-in order history.",
+        },
+        grantId,
+      );
+    }
+    return null;
+  } finally {
+    autoEnrollInFlight.delete(origin);
+  }
+}
+
 /**
  * Evaluates a settled HTTPS tab locally first (zero network traffic on
  * ordinary pages):
@@ -610,9 +1060,18 @@ async function onPageSettled(
         "Looks like an order — save it to Cubby",
       );
     }
-    // Only wait for SPA hydration when the page is still an incomplete shell or
-    // an order page that hasn't finished rendering its receipt details.
+    const autoEnroll = await maybeAutoEnrollOrderHistory(
+      tabId,
+      url,
+      cached,
+      probe,
+      probeInspection,
+    ).catch(() => null);
+    // Only wait for SPA hydration when the page is still an incomplete shell,
+    // an order page that hasn't finished rendering its receipt details, or an
+    // order-history page waiting for its account proof to render.
     const mayHydrateOrder =
+      autoEnroll === "retry_spa" ||
       probe.readiness?.ready === false ||
       probeInspection.kind === "order" ||
       (probeInspection.kind === "page" && decision.action === "suggest");

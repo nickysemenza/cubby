@@ -10,6 +10,8 @@ import { isSharedCommercePage } from "./deny-list.ts";
 // bridge has no browser Origin and can still poll for regular Pi commands.
 export const supportsBrowserEvidence = BROWSER_TARGET === "chrome";
 
+type AccountProofKind = "path" | "microdata" | "config";
+
 type DomRead =
   | {
       kind: "access";
@@ -17,12 +19,18 @@ type DomRead =
       accountSignals?: DebugSnapshot["accountSignals"];
       accountProof?: DebugSnapshot["accountProof"];
     }
-  | { kind: "profile"; identity: string }
+  | {
+      kind: "profile";
+      identity: string;
+      accountProof?: AccountProofKind | null;
+    }
   | {
       kind: "order";
       identity: string;
       orderFound: boolean;
       nextPageUrl: string | null;
+      accountProof?: AccountProofKind | null;
+      visibleOrderIds?: string[];
     }
   | { kind: "expanded" }
   | { kind: "parcel_page"; trackingNumber: string; excerpt: string }
@@ -45,6 +53,7 @@ export async function readEvidenceDocument(
   identifierSource?: string,
   sharedHistory?: string | null,
   orderDomain?: string | null,
+  includeProofDetails = false,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -306,7 +315,11 @@ export async function readEvidenceDocument(
         paths.add(path);
       }
       if (declared && [...unclaimed].some((path) => !paths.has(path))) return;
-      return paths;
+      const originKind: "path" | "microdata" = declared ? "microdata" : "path";
+      return {
+        paths,
+        originKind,
+      };
     };
     // Scan inline JavaScript outside page content regions for explicit
     // customerId declarations. Skip external scripts, JSON data blocks, and
@@ -346,9 +359,9 @@ export async function readEvidenceDocument(
     // origin-bound account marker always takes precedence so an unrelated
     // analytics or page-config script cannot break a valid enrollment.
     const accountProofs = () => {
-      const paths = accountMarkers();
-      if (!paths || paths.size > 1) return;
-      const [path] = paths;
+      const markerResult = accountMarkers();
+      if (!markerResult || markerResult.paths.size > 1) return;
+      const [path] = markerResult.paths;
       const proofs: string[] = [];
       const ids = configuredAccountIds();
       if (path) {
@@ -359,13 +372,19 @@ export async function readEvidenceDocument(
           }
         }
         proofs.push(JSON.stringify([expected.origin, path]));
-        return { proofs, originBound: true };
+        return {
+          proofs,
+          originBound: true,
+          originKind: markerResult.originKind,
+        };
       }
       if (ids.size !== 1)
-        return ids.size > 1 ? undefined : { proofs, originBound: false };
+        return ids.size > 1
+          ? undefined
+          : { proofs, originBound: false, originKind: "config" as const };
       const [id] = ids;
       if (id) proofs.push(JSON.stringify([expected.origin, "config", id]));
-      return { proofs, originBound: false };
+      return { proofs, originBound: false, originKind: "config" as const };
     };
     // Local inspection only. Presence helps distinguish absent markup from
     // conflicting evidence. These flags never establish account identity.
@@ -443,18 +462,30 @@ export async function readEvidenceDocument(
     if (!identity || !digests.includes(identity) || !stable)
       return { kind: "refused", reason: "identity" };
 
+    const proofKind: AccountProofKind =
+      markers.originBound && identity === digests.at(-1)
+        ? markers.originKind
+        : "config";
     if (target.kind === "enroll_order")
-      return {
-        kind: "profile",
-        identity,
-      };
+      return includeProofDetails
+        ? { kind: "profile", identity, accountProof: proofKind }
+        : { kind: "profile", identity };
     const orderNumber = target.orderNumber;
-    const foundOrder = (): DomRead => ({
-      kind: "order",
-      identity,
-      orderFound: true,
-      nextPageUrl: null,
-    });
+    const foundOrder = (): DomRead =>
+      includeProofDetails
+        ? {
+            kind: "order",
+            identity,
+            orderFound: true,
+            nextPageUrl: null,
+            accountProof: proofKind,
+          }
+        : {
+            kind: "order",
+            identity,
+            orderFound: true,
+            nextPageUrl: null,
+          };
     const detailLabel =
       /^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu;
     const printedNumber = (text: string) =>
@@ -967,11 +998,24 @@ export async function readEvidenceDocument(
       );
       if (!orderLinks.length && !explicitEmpty)
         return { kind: "refused", reason: "unavailable" };
+      if (!includeProofDetails) {
+        return {
+          kind: "order",
+          identity,
+          orderFound: false,
+          nextPageUrl,
+        };
+      }
+      const visibleOrderIds = [
+        ...new Set(orderLinks.map((link) => link.reference)),
+      ].slice(0, 60);
       return {
         kind: "order",
         identity,
         orderFound: false,
         nextPageUrl,
+        accountProof: proofKind,
+        ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
       };
     };
     return readOrderMiss();

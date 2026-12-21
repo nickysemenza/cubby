@@ -5,6 +5,7 @@ import {
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { resolveTrackingOriginEnabled } from "./order-history.ts";
 /**
  * What the extension keeps on this Chrome profile, and nothing more.
  *
@@ -726,9 +727,21 @@ const LEGACY_PARCEL_ORIGINS: Readonly<Record<string, string>> = Object.freeze({
   fedex: "https://www.fedex.com",
 });
 const trackingOriginsKey = (grantId: string) => "trackingOrigins:" + grantId;
+const trackingChoicesMigratedKey = (grantId: string) =>
+  "trackingChoicesMigrated:" + grantId;
 const legacyParcelReviewKey = (grantId: string) => "parcelReview:" + grantId;
+const TRACKING_CHOICE_PREFIX = "trackingChoice:";
+const trackingChoiceKey = (origin: string) => TRACKING_CHOICE_PREFIX + origin;
+const PACKAGES_PAUSED_KEY = "packagesPaused";
+const HISTORY_OFF_PREFIX = "historyOff:";
+const historyOffOriginKey = (origin: string) => HISTORY_OFF_PREFIX + origin;
+const historyOffAccountKey = (vendorAccount: string) =>
+  HISTORY_OFF_PREFIX + vendorAccount;
+const HISTORY_PAUSED_PREFIX = "historyPaused:";
+const historyPausedKey = (vendorAccount: string) =>
+  HISTORY_PAUSED_PREFIX + vendorAccount;
 
-function parseTrackingOrigins(raw: unknown): string[] {
+function parseValidTrackingOrigins(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const valid: string[] = [];
@@ -737,10 +750,13 @@ function parseTrackingOrigins(raw: unknown): string[] {
     if (parsed.success && !seen.has(parsed.data)) {
       seen.add(parsed.data);
       valid.push(parsed.data);
-      if (valid.length === MAX_TRACKING_ORIGINS) break;
     }
   }
   return valid;
+}
+
+function parseTrackingOrigins(raw: unknown): string[] {
+  return parseValidTrackingOrigins(raw).slice(0, MAX_TRACKING_ORIGINS);
 }
 
 function mapLegacyParcelSlugs(raw: unknown): string[] {
@@ -774,64 +790,300 @@ function mergeLegacyTrackingOrigins(
   ]);
 }
 
-export async function enabledTrackingOrigins(
+function extractTrackingChoices(
+  all: Record<string, unknown>,
+): Record<string, "on" | "off"> {
+  const choices: Record<string, "on" | "off"> = {};
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith(TRACKING_CHOICE_PREFIX)) continue;
+    if (value === "on" || value === "off") {
+      choices[key.slice(TRACKING_CHOICE_PREFIX.length)] = value;
+    }
+  }
+  return choices;
+}
+
+async function migrateLegacyParcelReviewUnlocked(
   grantId: string,
 ): Promise<string[]> {
   const key = trackingOriginsKey(grantId);
   const legacyKey = legacyParcelReviewKey(grantId);
-  const stored = await chrome.storage.local.get([key, legacyKey]);
-  const existing = parseTrackingOrigins(stored[key]);
-  if (!Array.isArray(stored[legacyKey])) return existing;
-  return writeInOrder(async () => {
-    const latest = await chrome.storage.local.get([key, legacyKey]);
-    const current = parseTrackingOrigins(latest[key]);
-    if (!Array.isArray(latest[legacyKey])) return current;
-    const migrated = mergeLegacyTrackingOrigins(current, latest[legacyKey]);
-    if (isActiveGrant(await readState(), null, grantId)) {
-      // Single atomic write clears legacy parcelReview to null alongside the
-      // migrated origin set so a mid-write crash cannot resurrect revoked origins.
-      await chrome.storage.local.set({ [key]: migrated, [legacyKey]: null });
-    }
-    return migrated;
-  });
+  const latest = await chrome.storage.local.get([key, legacyKey]);
+  const current = parseTrackingOrigins(latest[key]);
+  if (!Array.isArray(latest[legacyKey])) return current;
+  const migrated = mergeLegacyTrackingOrigins(current, latest[legacyKey]);
+  if (isActiveGrant(await readState(), null, grantId)) {
+    // Single atomic write clears legacy parcelReview to null alongside the
+    // migrated origin set so a mid-write crash cannot resurrect revoked origins.
+    await chrome.storage.local.set({ [key]: migrated, [legacyKey]: null });
+  }
+  return migrated;
 }
 
-export async function setEnabledTrackingOrigins(
+function migrateLegacyParcelReviewLocked(grantId: string): Promise<string[]> {
+  return writeInOrder(() => migrateLegacyParcelReviewUnlocked(grantId));
+}
+
+async function migrateEmptyTrackingToPausedUnlocked(
   grantId: string,
-  origins: readonly string[],
-): Promise<string[]> {
-  const next = parseTrackingOrigins(origins);
-  // Submit immediately in one atomic write so a rapid popup close or Check now
-  // cannot race the toggle or resurrect a cleared legacy parcelReview entry.
+): Promise<boolean> {
+  const key = trackingOriginsKey(grantId);
+  const pausedKey = parcelChecksPausedKey(grantId);
+  const all = await chrome.storage.local.get(null);
+  const choices = extractTrackingChoices(all);
+  const raw = all[key];
+  if (
+    !Array.isArray(raw) ||
+    raw.length > 0 ||
+    all[PACKAGES_PAUSED_KEY] !== undefined ||
+    Object.keys(choices).length > 0
+  ) {
+    return all[PACKAGES_PAUSED_KEY] === true;
+  }
+  if (!isActiveGrant(await readState(), null, grantId)) return false;
   await chrome.storage.local.set({
-    [trackingOriginsKey(grantId)]: next,
-    [legacyParcelReviewKey(grantId)]: null,
+    [PACKAGES_PAUSED_KEY]: true,
+    [pausedKey]: true,
+    [trackingChoicesMigratedKey(grantId)]: true,
   });
-  return next;
+  return true;
+}
+
+function migrateEmptyTrackingToPausedLocked(grantId: string): Promise<boolean> {
+  return writeInOrder(() => migrateEmptyTrackingToPausedUnlocked(grantId));
+}
+
+async function migrateLegacyGrantPauseUnlocked(
+  grantId: string,
+): Promise<boolean> {
+  const pausedKey = parcelChecksPausedKey(grantId);
+  const stored = await chrome.storage.local.get([
+    pausedKey,
+    PACKAGES_PAUSED_KEY,
+  ]);
+  if (stored[pausedKey] !== true || stored[PACKAGES_PAUSED_KEY] !== undefined) {
+    return stored[PACKAGES_PAUSED_KEY] === true;
+  }
+  if (!isActiveGrant(await readState(), null, grantId)) return false;
+  await chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: true });
+  return true;
+}
+
+function migrateLegacyGrantPauseLocked(grantId: string): Promise<boolean> {
+  return writeInOrder(() => migrateLegacyGrantPauseUnlocked(grantId));
+}
+
+async function migrateLegacyTrackingChoicesUnlocked(
+  grantId: string,
+  automaticOrigins: readonly string[],
+): Promise<Record<string, "on" | "off">> {
+  const key = trackingOriginsKey(grantId);
+  const migratedKey = trackingChoicesMigratedKey(grantId);
+  const all = await chrome.storage.local.get(null);
+  const choices = extractTrackingChoices(all);
+  const rawLegacy = all[key];
+  if (
+    all[migratedKey] === true ||
+    !Array.isArray(rawLegacy) ||
+    rawLegacy.length === 0
+  ) {
+    return choices;
+  }
+  if (!isActiveGrant(await readState(), null, grantId)) return choices;
+  const legacySet = new Set(parseTrackingOrigins(rawLegacy));
+  const updates: Record<string, unknown> = { [migratedKey]: true };
+  for (const origin of parseValidTrackingOrigins(automaticOrigins)) {
+    if (Object.hasOwn(choices, origin)) continue;
+    const value: "on" | "off" = legacySet.has(origin) ? "on" : "off";
+    updates[trackingChoiceKey(origin)] = value;
+    choices[origin] = value;
+  }
+  await chrome.storage.local.set(updates);
+  return choices;
+}
+
+function migrateLegacyTrackingChoicesLocked(
+  grantId: string,
+  automaticOrigins: readonly string[],
+): Promise<Record<string, "on" | "off">> {
+  return writeInOrder(() =>
+    migrateLegacyTrackingChoicesUnlocked(grantId, automaticOrigins),
+  );
+}
+
+export type TrackingOriginsSnapshot = {
+  enabled: string[];
+  paused: boolean;
+  choices: Record<string, "on" | "off">;
+  legacyList: string[];
+};
+
+async function trackingOriginsSnapshotInner(
+  grantId: string,
+  automaticOrigins: readonly string[] | undefined,
+  heldLock: boolean,
+): Promise<TrackingOriginsSnapshot> {
+  const key = trackingOriginsKey(grantId);
+  const legacyKey = legacyParcelReviewKey(grantId);
+  const pausedKey = parcelChecksPausedKey(grantId);
+  const migratedKey = trackingChoicesMigratedKey(grantId);
+  const all = await chrome.storage.local.get(null);
+
+  let legacyRaw: unknown = all[key];
+  if (Array.isArray(all[legacyKey])) {
+    legacyRaw = heldLock
+      ? await migrateLegacyParcelReviewUnlocked(grantId)
+      : await migrateLegacyParcelReviewLocked(grantId);
+  }
+  let choices = extractTrackingChoices(all);
+  let globalPaused: unknown = all[PACKAGES_PAUSED_KEY];
+  let grantPaused = all[pausedKey] === true;
+  if (grantPaused && globalPaused === undefined) {
+    const migratedGrantPause = heldLock
+      ? await migrateLegacyGrantPauseUnlocked(grantId)
+      : await migrateLegacyGrantPauseLocked(grantId);
+    if (migratedGrantPause) globalPaused = true;
+  }
+  if (
+    automaticOrigins !== undefined &&
+    Array.isArray(legacyRaw) &&
+    legacyRaw.length === 0 &&
+    globalPaused === undefined &&
+    Object.keys(choices).length === 0
+  ) {
+    const migratedPaused = heldLock
+      ? await migrateEmptyTrackingToPausedUnlocked(grantId)
+      : await migrateEmptyTrackingToPausedLocked(grantId);
+    if (migratedPaused) {
+      globalPaused = true;
+      grantPaused = true;
+    }
+  } else if (
+    automaticOrigins &&
+    automaticOrigins.length > 0 &&
+    Array.isArray(legacyRaw) &&
+    legacyRaw.length > 0 &&
+    all[migratedKey] !== true
+  ) {
+    choices = heldLock
+      ? await migrateLegacyTrackingChoicesUnlocked(grantId, automaticOrigins)
+      : await migrateLegacyTrackingChoicesLocked(grantId, automaticOrigins);
+  }
+  const hasLegacyList = Array.isArray(legacyRaw);
+  const legacyList = parseTrackingOrigins(legacyRaw);
+  const legacySet = new Set(legacyList);
+  const autoList = parseValidTrackingOrigins(automaticOrigins ?? []);
+  const autoSet = new Set(autoList);
+  const candidates = new Set<string>([...legacyList, ...autoList]);
+  for (const [choiceOrigin, choiceValue] of Object.entries(choices)) {
+    if (choiceValue === "on" && httpsOrigin.safeParse(choiceOrigin).success) {
+      candidates.add(choiceOrigin);
+    }
+  }
+  const enabled: string[] = [];
+  for (const origin of candidates) {
+    if (
+      resolveTrackingOriginEnabled({
+        origin,
+        choice: choices[origin],
+        hasLegacyList,
+        inLegacyList: legacySet.has(origin),
+        inAutomatic: autoSet.has(origin),
+      })
+    ) {
+      enabled.push(origin);
+      if (enabled.length === MAX_TRACKING_ORIGINS) break;
+    }
+  }
+  return {
+    enabled,
+    paused: globalPaused === true || grantPaused,
+    choices,
+    legacyList,
+  };
+}
+
+export function trackingOriginsSnapshot(
+  grantId: string,
+  automaticOrigins?: readonly string[],
+): Promise<TrackingOriginsSnapshot> {
+  return trackingOriginsSnapshotInner(grantId, automaticOrigins, false);
+}
+
+async function enabledTrackingOrigins(
+  grantId: string,
+  automaticOrigins?: readonly string[],
+): Promise<string[]> {
+  return (await trackingOriginsSnapshot(grantId, automaticOrigins)).enabled;
+}
+
+export async function setTrackingOriginChoice(
+  grantId: string,
+  origin: string,
+  enabled: boolean,
+  automaticOrigins?: readonly string[],
+  selectedOrigins?: readonly string[],
+): Promise<string[]> {
+  const parsed = httpsOrigin.safeParse(origin);
+  if (!parsed.success) {
+    return enabledTrackingOrigins(grantId, automaticOrigins);
+  }
+  const normalized = parsed.data;
+  if (selectedOrigins) {
+    // Submit immediately in one atomic write so a rapid popup close or Check now
+    // cannot race the toggle or resurrect a cleared legacy parcelReview entry.
+    const next = parseTrackingOrigins(selectedOrigins);
+    await chrome.storage.local.set({
+      [trackingChoiceKey(normalized)]: enabled ? "on" : "off",
+      [trackingOriginsKey(grantId)]: next,
+      [legacyParcelReviewKey(grantId)]: null,
+    });
+    return next;
+  }
+  return writeInOrder(async () => {
+    const snapshot = await trackingOriginsSnapshotInner(
+      grantId,
+      automaticOrigins,
+      true,
+    );
+    const nextSet = new Set(snapshot.enabled);
+    if (enabled) nextSet.add(normalized);
+    else nextSet.delete(normalized);
+    const next = [...nextSet].slice(0, MAX_TRACKING_ORIGINS);
+    await chrome.storage.local.set({
+      [trackingChoiceKey(normalized)]: enabled ? "on" : "off",
+      [trackingOriginsKey(grantId)]: next,
+      [legacyParcelReviewKey(grantId)]: null,
+    });
+    return next;
+  });
 }
 
 const parcelChecksPausedKey = (grantId: string) =>
   "parcelChecksPaused:" + grantId;
-export async function parcelChecksPaused(grantId: string): Promise<boolean> {
-  const key = parcelChecksPausedKey(grantId);
-  return (await chrome.storage.local.get(key))[key] === true;
-}
 export function setParcelChecksPaused(grantId: string, paused: boolean) {
   const key = parcelChecksPausedKey(grantId);
   // Submit the stop immediately, even if the popup closes on the next tick.
   // Resuming requires the same grant to still be active.
-  if (paused) return chrome.storage.local.set({ [key]: true });
+  if (paused) {
+    return chrome.storage.local.set({
+      [PACKAGES_PAUSED_KEY]: true,
+      [key]: true,
+    });
+  }
   return writeInOrder(async () => {
-    if (isActiveGrant(await readState(), null, grantId))
+    if (isActiveGrant(await readState(), null, grantId)) {
+      await chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: false });
       await chrome.storage.local.remove(key);
+    }
   });
 }
 export async function effectiveTrackingOrigins(
   grantId: string,
+  automaticOrigins?: readonly string[],
 ): Promise<string[]> {
-  return (await parcelChecksPaused(grantId))
-    ? []
-    : enabledTrackingOrigins(grantId);
+  const snapshot = await trackingOriginsSnapshot(grantId, automaticOrigins);
+  return snapshot.paused ? [] : snapshot.enabled;
 }
 
 const MAX_ORDER_HISTORY_PROFILES = 20;
@@ -902,22 +1154,187 @@ export const RUNNER_LOCK = "cubby-runner";
 export const evidenceScopeLock = (origin: string, digest: string) =>
   `cubby-evidence:${origin}:${digest}`;
 
+const AUTO_RESUME_THROTTLE_MS = 24 * 60 * 60_000;
+
+function evidencePauseAutoKey(grantId: string, scope: string) {
+  return "evidencePauseAuto:" + grantId + ":" + scope;
+}
+
+function evidenceAutoResumeAtKey(grantId: string, scope: string) {
+  return "evidenceAutoResumeAt:" + grantId + ":" + scope;
+}
+
+type AutoPauseMeta = { reason: string; pausedAt: number };
+
+function isAutoPauseMeta(value: unknown): value is AutoPauseMeta {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    typeof (value as AutoPauseMeta).reason === "string" &&
+    typeof (value as AutoPauseMeta).pausedAt === "number",
+  );
+}
+
+export async function isOrderHistoryOptedOut(
+  origin: string,
+  vendorAccount?: string | null,
+): Promise<boolean> {
+  const keys = [historyOffOriginKey(origin)];
+  if (vendorAccount) keys.push(historyOffAccountKey(vendorAccount));
+  const stored = await chrome.storage.local.get(keys);
+  return keys.some((key) => stored[key] === true);
+}
+
+export async function isOrderHistoryAccountOptedOut(
+  vendorAccount: string,
+): Promise<boolean> {
+  const key = historyOffAccountKey(vendorAccount);
+  return (await chrome.storage.local.get(key))[key] === true;
+}
+
+const LEGACY_HISTORY_PAUSE_MIGRATED_KEY = "legacyHistoryPauseMigrated";
+
+async function migrateLegacyOrderHistoryPausesUnlocked(): Promise<void> {
+  const all = await chrome.storage.local.get(null);
+  if (all[LEGACY_HISTORY_PAUSE_MIGRATED_KEY] === true) return;
+  const updates: Record<string, unknown> = {
+    [LEGACY_HISTORY_PAUSE_MIGRATED_KEY]: true,
+  };
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith("orderHistoryProfiles:") || !Array.isArray(value))
+      continue;
+    const oldGrantId = key.slice("orderHistoryProfiles:".length);
+    if (!oldGrantId) continue;
+    for (const raw of value) {
+      const parsed = browserHistoryProfile.safeParse(raw);
+      if (!parsed.success) continue;
+      const pauseKey = evidencePauseKey(
+        oldGrantId,
+        parsed.data.accountIdentityDigest,
+      );
+      const pauseAutoKey = evidencePauseAutoKey(
+        oldGrantId,
+        parsed.data.accountIdentityDigest,
+      );
+      const manualKey = historyPausedKey(parsed.data.vendorAccount);
+      if (
+        all[pauseKey] === true &&
+        !isAutoPauseMeta(all[pauseAutoKey]) &&
+        all[manualKey] === undefined
+      ) {
+        updates[manualKey] = true;
+      }
+    }
+  }
+  await chrome.storage.local.set(updates);
+}
+
+export async function isOrderHistoryManuallyPaused(
+  vendorAccount: string,
+): Promise<boolean> {
+  const key = historyPausedKey(vendorAccount);
+  const stored = await chrome.storage.local.get([
+    key,
+    LEGACY_HISTORY_PAUSE_MIGRATED_KEY,
+  ]);
+  if (stored[LEGACY_HISTORY_PAUSE_MIGRATED_KEY] !== true) {
+    await writeInOrder(migrateLegacyOrderHistoryPausesUnlocked);
+    return (await chrome.storage.local.get(key))[key] === true;
+  }
+  return stored[key] === true;
+}
+
+export async function listOptedOutHistoryOrigins(): Promise<string[]> {
+  const all = await chrome.storage.local.get(null);
+  const origins: string[] = [];
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith(HISTORY_OFF_PREFIX) || value !== true) continue;
+    const parsed = httpsOrigin.safeParse(key.slice(HISTORY_OFF_PREFIX.length));
+    if (parsed.success) origins.push(parsed.data);
+  }
+  return origins.sort();
+}
+
+export function markOrderHistoryAutoPaused(
+  grantId: string,
+  digest: string,
+  reason: string,
+): Promise<boolean> {
+  const pauseKey = evidencePauseKey(grantId, digest);
+  const pauseAutoKey = evidencePauseAutoKey(grantId, digest);
+  return writeInOrder(async () => {
+    const stored = await chrome.storage.local.get(pauseKey);
+    if (stored[pauseKey] === true) return false;
+    await chrome.storage.local.set({
+      [pauseKey]: true,
+      [pauseAutoKey]: { reason, pausedAt: Date.now() } satisfies AutoPauseMeta,
+    });
+    return true;
+  });
+}
+
+export async function canAutoResumeOrderHistory(
+  grantId: string,
+  digest: string,
+  now = Date.now(),
+): Promise<boolean> {
+  const pauseKey = evidencePauseKey(grantId, digest);
+  const pauseAutoKey = evidencePauseAutoKey(grantId, digest);
+  const resumeAtKey = evidenceAutoResumeAtKey(grantId, digest);
+  const stored = await chrome.storage.local.get([
+    pauseKey,
+    pauseAutoKey,
+    resumeAtKey,
+  ]);
+  if (stored[pauseKey] !== true || !isAutoPauseMeta(stored[pauseAutoKey])) {
+    return false;
+  }
+  const lastResumedAt = stored[resumeAtKey];
+  return (
+    typeof lastResumedAt !== "number" ||
+    !Number.isFinite(lastResumedAt) ||
+    now - lastResumedAt >= AUTO_RESUME_THROTTLE_MS
+  );
+}
+
 export function updateOrderHistoryProfile(
   grantId: string,
   profile: BrowserHistoryProfile,
   action: "enroll" | "pause" | "resume" | "revoke",
   validate?: (state: ExtensionState) => Promise<boolean>,
+  options: { automatic?: boolean } = {},
 ) {
   return writeInOrder(
     async (): Promise<"changed" | "updated" | "limit" | "enrolled"> => {
+      await migrateLegacyOrderHistoryPausesUnlocked();
       const stored = await orderHistoryProfiles(grantId);
       const digest = profile.accountIdentityDigest;
       const pauseKey = evidencePauseKey(grantId, digest);
+      const pauseAutoKey = evidencePauseAutoKey(grantId, digest);
+      const resumeAtKey = evidenceAutoResumeAtKey(grantId, digest);
+      const origin = new URL(profile.historyUrl).origin;
+      const offOriginKey = historyOffOriginKey(origin);
+      const offAccountKey = historyOffAccountKey(profile.vendorAccount);
+      const manualPausedKey = historyPausedKey(profile.vendorAccount);
       const existing = stored.find(
         (entry) => entry.vendorAccount === profile.vendorAccount,
       );
       if (action === "enroll") {
         if (!browserHistoryProfile.safeParse(profile).success) return "changed";
+        if (options.automatic) {
+          const optOut = await chrome.storage.local.get([
+            offOriginKey,
+            offAccountKey,
+            manualPausedKey,
+          ]);
+          if (
+            optOut[offOriginKey] === true ||
+            optOut[offAccountKey] === true ||
+            optOut[manualPausedKey] === true
+          ) {
+            return "changed";
+          }
+        }
         if (
           existing ||
           stored.some((entry) => entry.accountIdentityDigest === digest)
@@ -930,6 +1347,15 @@ export function updateOrderHistoryProfile(
         existing.accountIdentityDigest !== digest
       )
         return "changed";
+      if (action === "resume" && options.automatic) {
+        if (
+          (await chrome.storage.local.get(manualPausedKey))[manualPausedKey] ===
+            true ||
+          !(await canAutoResumeOrderHistory(grantId, digest))
+        ) {
+          return "changed";
+        }
+      }
       const state = await readState();
       if (!isActiveGrant(state, null, grantId)) return "changed";
       if (
@@ -944,13 +1370,35 @@ export function updateOrderHistoryProfile(
           [key]: [...stored, profile],
           [pauseKey]: false,
         });
+        const toRemove = [pauseAutoKey];
+        if (!options.automatic) {
+          toRemove.push(offOriginKey, offAccountKey, manualPausedKey);
+        }
+        await chrome.storage.local.remove(toRemove);
       } else if (action === "revoke") {
         await chrome.storage.local.set({
           [key]: stored.filter((entry) => entry !== existing),
+          [offOriginKey]: true,
+          [offAccountKey]: true,
         });
-        await chrome.storage.local.remove(pauseKey);
+        await chrome.storage.local.remove([
+          pauseKey,
+          pauseAutoKey,
+          manualPausedKey,
+        ]);
+      } else if (action === "pause") {
+        await chrome.storage.local.set({
+          [pauseKey]: true,
+          [manualPausedKey]: true,
+        });
+        await chrome.storage.local.remove(pauseAutoKey);
       } else {
-        await chrome.storage.local.set({ [pauseKey]: action === "pause" });
+        const updates: Record<string, unknown> = { [pauseKey]: false };
+        if (options.automatic) updates[resumeAtKey] = Date.now();
+        await chrome.storage.local.set(updates);
+        const toRemove = [pauseAutoKey];
+        if (!options.automatic) toRemove.push(manualPausedKey);
+        await chrome.storage.local.remove(toRemove);
       }
       return "updated";
     },

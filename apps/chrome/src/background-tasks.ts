@@ -51,6 +51,10 @@ import {
   supportsBrowserEvidence,
 } from "./background-evidence.ts";
 import {
+  hasAnyKnownAccountOrder,
+  hasIndexedOrdersForAccount,
+} from "./order-history.ts";
+import {
   bareUrl,
   cubby,
   isHttpsUrl,
@@ -109,6 +113,9 @@ import {
   rememberHistoryPage,
   evidencePauseKey,
   evidencePaused,
+  isOrderHistoryAccountOptedOut,
+  isOrderHistoryOptedOut,
+  markOrderHistoryAutoPaused,
   effectiveTrackingOrigins,
   appendActivity,
   readSession,
@@ -1543,6 +1550,7 @@ async function commitOrderHistoryEnrollment(input: {
     profile,
     "enroll",
     verifyLive,
+    { automatic: true },
   );
   if (outcome === "updated") {
     return {
@@ -1595,6 +1603,79 @@ async function commitOrderHistoryEnrollment(input: {
         ? "You can enable checks for up to 20 accounts."
         : "Order history page or access changed.",
   };
+}
+
+async function resolveEnrollAccountContext(
+  connection: Connection,
+  grantId: string,
+  origin: string,
+  expectedVendorAccount: string | undefined,
+  existingProfiles: readonly BrowserHistoryProfile[],
+): Promise<{ ok: true; vendorAccount: string } | { ok: false; error: string }> {
+  const hasExistingForOrigin = existingProfiles.some(
+    (entry) => new URL(entry.historyUrl).origin === origin,
+  );
+  if (!hasExistingForOrigin && (await isOrderHistoryOptedOut(origin))) {
+    return {
+      ok: false,
+      error:
+        "Automatic checks are turned off for this store in Capture settings.",
+    };
+  }
+  const context = await cubby<PageContext>(connection, "context", {
+    body: { url: `${origin}/` },
+    expectedGrantId: grantId,
+  });
+  const resolvedVendorAccount = context.ok
+    ? context.body.vendorAccount?.shortcode
+    : undefined;
+  if (!resolvedVendorAccount) {
+    return {
+      ok: false,
+      error: "The Cubby account for this store could not be verified.",
+    };
+  }
+  const isExistingAccount = existingProfiles.some(
+    (entry) => entry.vendorAccount === resolvedVendorAccount,
+  );
+  const optedOut = isExistingAccount
+    ? await isOrderHistoryAccountOptedOut(resolvedVendorAccount)
+    : await isOrderHistoryOptedOut(origin, resolvedVendorAccount);
+  if (optedOut) {
+    return {
+      ok: false,
+      error:
+        "Automatic checks are turned off for this store in Capture settings.",
+    };
+  }
+  if (
+    expectedVendorAccount !== undefined &&
+    resolvedVendorAccount !== expectedVendorAccount
+  ) {
+    return {
+      ok: false,
+      error:
+        "The Cubby account for this store does not match the requested vendorAccount.",
+    };
+  }
+  return { ok: true, vendorAccount: resolvedVendorAccount };
+}
+
+async function isUnverifiedConfigOnlyMiss(
+  vendorAccount: string,
+  visibleOrderIds: readonly string[] | undefined,
+): Promise<boolean> {
+  if (!visibleOrderIds?.length) return false;
+  const liveState = await readState();
+  const knownHashes = new Set(liveState.config?.config.knownIndex.hashes ?? []);
+  if (!(await hasIndexedOrdersForAccount(knownHashes, vendorAccount))) {
+    return false;
+  }
+  return !(await hasAnyKnownAccountOrder(
+    knownHashes,
+    vendorAccount,
+    visibleOrderIds,
+  ));
 }
 
 export async function enrollOrderHistoryInBackground(
@@ -1703,31 +1784,17 @@ export async function enrollOrderHistoryInBackground(
     }
 
     const origin = new URL(historyUrl).origin;
-    const context = await cubby<PageContext>(connection, "context", {
-      body: { url: `${origin}/` },
-      expectedGrantId: grantId,
-    });
-    const resolvedVendorAccount = context.ok
-      ? context.body.vendorAccount?.shortcode
-      : undefined;
-    if (!resolvedVendorAccount) {
-      return {
-        ok: false,
-        error: "The Cubby account for this store could not be verified.",
-      };
-    }
-    if (
-      expectedVendorAccount !== undefined &&
-      resolvedVendorAccount !== expectedVendorAccount
-    ) {
-      return {
-        ok: false,
-        error:
-          "The Cubby account for this store does not match the requested vendorAccount.",
-      };
-    }
-
     const storedProfiles = await orderHistoryProfiles(grantId);
+    const resolvedAccount = await resolveEnrollAccountContext(
+      connection,
+      grantId,
+      origin,
+      expectedVendorAccount,
+      storedProfiles,
+    );
+    if (!resolvedAccount.ok) return resolvedAccount;
+    const resolvedVendorAccount = resolvedAccount.vendorAccount;
+
     const existing = storedProfiles.find(
       (entry) => entry.vendorAccount === resolvedVendorAccount,
     );
@@ -2937,9 +3004,13 @@ async function executeEvidenceClaim(
       ? await observedPage(profile.historyUrl, order.page)
       : destination.href;
   const url = observed ?? destination.href;
+  const initialAutomaticOrigins = (await readState()).config?.config
+    .automaticSetup?.trackingOrigins;
   if (
     claim.target.kind === "carrier_tracking" &&
-    !(await effectiveTrackingOrigins(grantId)).includes(new URL(url).origin)
+    !(
+      await effectiveTrackingOrigins(grantId, initialAutomaticOrigins)
+    ).includes(new URL(url).origin)
   )
     return;
   async function enrolled() {
@@ -2967,9 +3038,12 @@ async function executeEvidenceClaim(
         !(await evidencePaused(grantId, scope))) &&
       ((order && (await enrolled())) ||
         (claim.target.kind === "carrier_tracking" &&
-          (await effectiveTrackingOrigins(grantId)).includes(
-            new URL(url).origin,
-          ))) &&
+          (
+            await effectiveTrackingOrigins(
+              grantId,
+              state.config?.config.automaticSetup?.trackingOrigins,
+            )
+          ).includes(new URL(url).origin))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
       (!claim.automatic ||
         selectedEvidence ||
@@ -3121,9 +3195,13 @@ async function executeEvidenceClaim(
         (order && reason === "identity"))
     ) {
       if (!(await localGrant()) || !stillOwnsTab()) return;
-      await chrome.storage.local.set({
-        [evidencePauseKey(grantId, scope)]: true,
-      });
+      if (order) {
+        await markOrderHistoryAutoPaused(grantId, scope, reason);
+      } else {
+        await chrome.storage.local.set({
+          [evidencePauseKey(grantId, scope)]: true,
+        });
+      }
       paused = true;
     }
     if (
@@ -3389,6 +3467,7 @@ async function executeEvidenceClaim(
               claim.target.kind === "missing_order"
                 ? (orderLinkDomain(url) ?? null)
                 : null,
+              true,
             ],
           })
           .catch(() => []);
@@ -3454,6 +3533,18 @@ async function executeEvidenceClaim(
         if (observation.kind !== "order") return;
         if (claim.target.kind !== "missing_order") return;
         if (history && !observation.orderFound) return "miss";
+        if (
+          claim.target.page === 1 &&
+          !observation.orderFound &&
+          observation.accountProof === "config" &&
+          (await isUnverifiedConfigOnlyMiss(
+            claim.target.vendorAccount,
+            observation.visibleOrderIds,
+          ))
+        ) {
+          await refuse("unavailable");
+          return;
+        }
         if (!(await verifyContinuation(observation.nextPageUrl))) return;
         await report({
           kind: "missing_order",

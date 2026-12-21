@@ -142,8 +142,17 @@ edits or decisions.
 
 ## Order and parcel evidence opt-ins
 
-Open a signed-in order list in Chrome. In **Capture settings → Order history**,
-choose **Enable checks for this account**. The control requires a matching
+When Cubby enables automatic setup in Capture's config, opening a signed-in
+order history automatically enrolls that store account if its visible orders
+match Cubby's local order index and you have not stopped checks for that store
+or account. Automatic pauses (for example after a temporary sign-in challenge)
+can resume on your next signed-in visit when the same account is verified,
+at most once every 24 hours. Manual pauses and **Stop checking** always stay
+in effect across browser re-enables and config refreshes.
+
+You can also enroll or re-enable manually: open a signed-in order list in
+Chrome and, in **Capture settings → Order history**, choose
+**Enable checks for this account**. The control requires a matching
 Cubby Vendor Account and a history address without a query or fragment.
 Chrome keeps the history path locally. The enrollment sent to Cubby contains
 the account reference, site origin and digests for the profile and address.
@@ -203,11 +212,13 @@ Cubby Vendor Account.
 
 A miss means the check did not find the order in the pages it read.
 
-Under **Check incoming packages**, expand **Manage sites** to enable each
-tracking site configured on your Vendors individually (exact HTTPS origin).
-Once one or more tracking sites are selected, use **Pause package checks**
+Under **Check incoming packages**, Cubby turns on tracking sites supplied by
+automatic setup by default (up to 20 exact HTTPS origins). Expand
+**Manage sites** to turn individual sites on or off; turning a site off stores
+a browser-wide opt-out that persists across reloads and browser re-enables.
+Once one or more tracking sites are active, use **Pause package checks**
 or **Resume package checks** to pause or resume parcel checks while preserving
-your selected sites. Existing grants migrate once from legacy carrier slugs
+your choices. Existing grants migrate once from legacy carrier slugs
 to their exact HTTPS origins.
 When your Shop order includes a direct tracking link for that exact package,
 Capture can use it on an enabled tracking origin. The link must carry only
