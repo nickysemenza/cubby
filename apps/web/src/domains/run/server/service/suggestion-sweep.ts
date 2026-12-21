@@ -31,6 +31,53 @@ export type RosterSuggestionTargetsPageResult = {
   hasMore: boolean;
 };
 
+/** Preview and dispatch must use the same member, filters and eligible fields. */
+async function readFieldPage(
+  target: z.output<typeof sweepFieldTargets.element>,
+  context: EntityKernelContext,
+  pageIndex: number,
+  pageSize: number,
+) {
+  const input = sweepRunInputSchema.parse(target);
+  const requested = new Set(input.fields);
+  const fields = fieldsPlanOf(input.entity)
+    ?.fields.filter(
+      (field) => requested.has(field.key) && canFillInBackground(field),
+    )
+    .map((field) => field.key);
+  if (!fields?.length) return null;
+  const command = entityCommandSchema.parse({
+    action: "list",
+    entity: input.entity,
+    filters: input.filters,
+    pagination: { pageIndex, pageSize },
+  });
+  const listed = await executeEntity(context, command);
+  if (listed.action !== "list")
+    throw new Error("Suggestion sweep target read returned a non-list result");
+  const items = z.array(sweepListRowSchema).parse(listed.items);
+  const totalCount = z.number().parse(listed.meta.totalCount);
+  return { input, fields, items, totalCount };
+}
+
+export async function estimateFieldRecords(
+  context: EntityKernelContext,
+  targets: z.output<typeof sweepFieldTargets>,
+) {
+  // A record counts once per requested scope, even for several fields.
+  // Bound concurrent list reads when the member selects all entities.
+  let count = 0;
+  for (let i = 0; i < targets.length; i += 3) {
+    const pages = await Promise.all(
+      targets
+        .slice(i, i + 3)
+        .map((target) => readFieldPage(target, context, 0, 1)),
+    );
+    for (const page of pages) count += page?.totalCount ?? 0;
+  }
+  return count;
+}
+
 /**
  * Queues the `fields` job for one bounded page of listed records, owned by
  * the Sweep.
@@ -43,26 +90,9 @@ export async function rosterSuggestionTargetsPage(
   pageIndex: number,
   pageSize = SUGGESTION_SWEEP_PAGE_SIZE,
 ): Promise<RosterSuggestionTargetsPageResult> {
-  const input = sweepRunInputSchema.parse(target);
-  const requested = new Set(input.fields);
-  const fields = fieldsPlanOf(input.entity)
-    ?.fields.filter(
-      (field) => requested.has(field.key) && canFillInBackground(field),
-    )
-    .map((field) => field.key);
-  if (!fields?.length)
-    return { queued: 0, rowsSeen: 0, totalCount: 0, hasMore: false };
-  const command = entityCommandSchema.parse({
-    action: "list",
-    entity: input.entity,
-    filters: input.filters,
-    pagination: { pageIndex, pageSize },
-  });
-  const listed = await executeEntity(context, command);
-  if (listed.action !== "list")
-    throw new Error("Suggestion sweep target read returned a non-list result");
-  const items = z.array(sweepListRowSchema).parse(listed.items);
-  const totalCount = z.number().parse(listed.meta.totalCount);
+  const page = await readFieldPage(target, context, pageIndex, pageSize);
+  if (!page) return { queued: 0, rowsSeen: 0, totalCount: 0, hasMore: false };
+  const { input, fields, items, totalCount } = page;
   const rowsSeen = pageIndex * pageSize + items.length;
   const recordIds = await resolveLiveShortcodes(
     db,

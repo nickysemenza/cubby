@@ -18,6 +18,7 @@ import {
   fieldsPlanOf,
 } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   resolveEntityIdentity,
   resolveEntityIdentityById,
@@ -34,7 +35,10 @@ import { ensureRun } from "../repo/ensure-run";
 import { runFieldAnswerCount } from "../repo/run-field-answers";
 import type { StepRunOwner } from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
-import { rosterSuggestionTargetsPage } from "./suggestion-sweep";
+import {
+  estimateFieldRecords,
+  rosterSuggestionTargetsPage,
+} from "./suggestion-sweep";
 
 /**
  * Starts a Sweep: the declared steps of each family in scope, run by the
@@ -70,19 +74,21 @@ export async function startSweep(
   return runId;
 }
 
-/**
- * What a Sweep would look at: each family's first counted step, the same
- * COUNT that step freezes when it starts. Nothing runs.
- */
+/** Count matching records before answer reuse, without starting a run. */
 export async function estimateSweep(
-  db: Database,
+  context: EntityKernelContext,
   families: readonly SweepFamilyScope[],
 ) {
-  const boundary = new Date().toISOString();
   return Promise.all(
     families.map(async (entry) => ({
       family: entry.family,
-      records: await countFamilyInput(db, entry, boundary),
+      records:
+        entry.family === "field"
+          ? await estimateFieldRecords(
+              context,
+              fieldTargets(entry.scope.targets),
+            )
+          : reconciliationSelection(entry.scope).length,
     })),
   );
 }
@@ -104,33 +110,6 @@ function scopeOf<F extends SweepFamily>(
   // SAFETY: the discriminant matched, so the scope is this family's.
   return entry.scope as FamilyScope<F>;
 }
-
-/** Each family's first counted step: its frozen COUNT and the Sweep estimate. */
-const familyInputCount = {
-  // Targets come from the Sweep's own input, a closed population.
-  field: async (_db, scope) => fieldTargets(scope.targets).length,
-  reconciliation: async (_db, scope) => reconciliationSelection(scope).length,
-} satisfies {
-  [F in SweepFamily]: (
-    db: Database,
-    scope: FamilyScope<F>,
-    boundary: string,
-  ) => Promise<number>;
-};
-
-const countFamilyInput = (
-  db: Database,
-  entry: SweepFamilyScope,
-  boundary: string,
-) =>
-  // SAFETY: the entry's discriminant selects the counter for its own scope.
-  (
-    familyInputCount[entry.family] as (
-      db: Database,
-      scope: SweepFamilyScope["scope"],
-      boundary: string,
-    ) => Promise<number>
-  )(db, entry.scope, boundary);
 
 /** The entity × decision-field targets a field Sweep covers. */
 function fieldTargets(
@@ -162,8 +141,8 @@ const fieldRosterCursorSchema = z.union([
 ]);
 
 const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
-  count: async ({ db, run }) => ({
-    total: await familyInputCount.field(db, scopeOf(run, "field")),
+  count: async ({ run }) => ({
+    total: fieldTargets(scopeOf(run, "field").targets).length,
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
@@ -227,11 +206,8 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
 };
 
 const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
-  count: async ({ db, run }) => ({
-    total: await familyInputCount.reconciliation(
-      db,
-      scopeOf(run, "reconciliation"),
-    ),
+  count: async ({ run }) => ({
+    total: reconciliationSelection(scopeOf(run, "reconciliation")).length,
     boundary: null,
   }),
   page: async ({ db, run, step, attempt }) => {

@@ -695,7 +695,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   sweepEstimate: async (context, input) => {
     await memberParty(context);
     return {
-      families: await estimateSweep(context.db, sweepScopes(input)),
+      families: await estimateSweep(context, sweepScopes(input)),
     };
   },
   retryStep: async (context, { runId, stepKey }) => {
