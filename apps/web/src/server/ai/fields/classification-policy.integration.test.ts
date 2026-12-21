@@ -724,6 +724,8 @@ describe("reviewed linked finance category suggestions", () => {
       const edit = (
         change:
           | { spendingCategoryId: typeof f.category.id | null }
+          | { future: boolean }
+          | { economicRole: "vendor" | "reimbursement" }
           | { productId: null; productQuantity: null }
           | "remove",
         rollback = false,
@@ -773,8 +775,16 @@ describe("reviewed linked finance category suggestions", () => {
         recordId: match.id,
         fields: ["spendingCategoryId"],
       };
-      for (const value of [f.category.id, null, f.category.id]) {
-        await edit({ spendingCategoryId: value });
+      for (const change of [
+        { spendingCategoryId: f.category.id },
+        { spendingCategoryId: null },
+        { spendingCategoryId: f.category.id },
+        { future: true },
+        { future: false },
+        { economicRole: "reimbursement" },
+        { economicRole: "vendor" },
+      ] as const) {
+        await edit(change);
         expect(messages).toContainEqual(fill);
         expect(messages).not.toContainEqual({ ...fill, recordId: other.id });
         messages.length = 0;

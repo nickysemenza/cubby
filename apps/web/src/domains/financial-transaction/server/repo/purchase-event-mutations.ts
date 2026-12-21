@@ -592,6 +592,8 @@ export async function updatePurchaseEventRecordsReturning<
             "name",
             "cost",
             "lineKind",
+            "future",
+            "economicRole",
             "bookingTransactionCode",
             "offsetsExpenseId",
             "deletedAt",
