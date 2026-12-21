@@ -56,6 +56,7 @@ import {
 import {
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
+  listOptedOutHistoryOrigins,
   readSession,
   readState,
   setPaused,
@@ -69,7 +70,7 @@ import {
   orderHistoryProfiles,
   evidencePaused,
   updateOrderHistoryProfile,
-  setEnabledTrackingOrigins,
+  setTrackingOriginChoice,
   setParcelChecksPaused,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
@@ -1079,7 +1080,10 @@ async function renderOrderHistoryControls(
     byId("order-history-message").textContent = "";
     return;
   }
-  const profiles = await orderHistoryProfiles(grantId);
+  const [profiles, optedOutOrigins] = await Promise.all([
+    orderHistoryProfiles(grantId),
+    listOptedOutHistoryOrigins(),
+  ]);
   const access = await Promise.all(
     profiles.map(async (profile) => {
       const status = await orderCheckAccess(grantId, state, profile);
@@ -1224,6 +1228,18 @@ async function renderOrderHistoryControls(
     row.append(button("Stop checking", () => change("revoke")));
     list.append(row);
   }
+  const enrolledOrigins = new Set(
+    profiles.map((entry) => new URL(entry.historyUrl).origin),
+  );
+  for (const origin of optedOutOrigins) {
+    if (enrolledOrigins.has(origin)) continue;
+    const row = element("div", { className: "actions" });
+    row.append(
+      element("span", { text: displayDomain(origin) + " order history" }),
+      element("span", { className: "muted", text: "Off" }),
+    );
+    list.append(row);
+  }
   if (
     info &&
     target &&
@@ -1310,6 +1326,7 @@ async function renderEvidenceControls(
     );
     if (signal.aborted || version !== revision) return;
     const labelByOrigin = new Map(sites.map((s) => [s.origin, s.label]));
+    const runnableCount = sites.filter((s) => s.status === "eligible").length;
     trackingControls.hidden = !enabled.length && !packagesPaused;
     if (trackingControls.hidden) {
       trackingControls.replaceChildren();
@@ -1322,8 +1339,14 @@ async function renderEvidenceControls(
         trackingControls.querySelector("span") ??
         element("span", { className: "muted" });
       label.textContent = packagesPaused
-        ? "Package checks paused (" + selected + ")"
-        : "Selected sites · " + selected;
+        ? enabled.length
+          ? "Package checks paused (" + selected + ")"
+          : "Package checks paused (No sites selected)"
+        : runnableCount === 0
+          ? "No sites active"
+          : "On for " +
+            runnableCount +
+            (runnableCount === 1 ? " site" : " sites");
       // Check now and storage events can refresh the page mid-press.
       // Replace the button only when the grant or the action changes.
       const action = packagesPaused
@@ -1382,14 +1405,20 @@ async function renderEvidenceControls(
           box.type = "checkbox";
           box.value = origin;
           box.addEventListener("change", () => {
-            const selected = Array.from(
-              trackingSiteList.querySelectorAll<HTMLInputElement>(
-                "input:checked",
+            const grantId = trackingSiteList.dataset.grant;
+            if (!grantId) return;
+            const selected = [
+              ...trackingSiteList.querySelectorAll<HTMLInputElement>(
+                "input[type=checkbox]:checked",
               ),
-              (input) => input.value,
+            ].map((input) => input.value);
+            void setTrackingOriginChoice(
+              grantId,
+              origin,
+              box!.checked,
+              undefined,
+              selected,
             );
-            if (trackingSiteList.dataset.grant === currentGrantId)
-              void setEnabledTrackingOrigins(currentGrantId, selected);
           });
           label.append(box, " " + siteLabel);
           trackingSiteList.append(label);
@@ -1403,11 +1432,13 @@ async function renderEvidenceControls(
       }
     }
 
-    for (const { origin, label: carrier, status } of sites) {
+    for (const { origin, label: carrier, status, userChosen } of sites) {
       if (
         status === "disabled" ||
         status === "package_paused" ||
-        status === "eligible"
+        status === "eligible" ||
+        (!userChosen &&
+          (status === "denied" || status === "permission_missing"))
       )
         continue;
       const denied = status === "denied";
@@ -6445,12 +6476,22 @@ chrome.storage.onChanged.addListener((changes, area) => {
     (area === "local" &&
       Object.keys(changes).some(
         (key) =>
-          ["connection", "config", "paused", "activity"].includes(key) ||
+          [
+            "connection",
+            "config",
+            "paused",
+            "activity",
+            "packagesPaused",
+          ].includes(key) ||
           key.startsWith("orderHistoryProfiles:") ||
           key.startsWith("trackingOrigins:") ||
+          key.startsWith("trackingChoice:") ||
+          key.startsWith("historyOff:") ||
+          key.startsWith("historyPaused:") ||
           key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
-          key.startsWith("evidencePause:"),
+          key.startsWith("evidencePause:") ||
+          key.startsWith("evidencePauseAuto:"),
       )) ||
     (area === "session" &&
       (Object.hasOwn(changes, "evidenceHandoff") ||

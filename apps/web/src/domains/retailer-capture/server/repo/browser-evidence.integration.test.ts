@@ -17,7 +17,10 @@ import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-impo
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { readRun } from "~/domains/run/server/repo/run";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
-import { listTrackingSites } from "~/domains/shipment/server/repo/browser-carrier-target";
+import {
+  listTrackingSiteConfig,
+  listTrackingSites,
+} from "~/domains/shipment/server/repo/browser-carrier-target";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   admissionClockOffset,
@@ -1155,5 +1158,118 @@ describe("browser evidence acquisition", () => {
       throw new Error("Expected superseded Run");
     expect(superseded.claim.run).not.toBe(pendingClaim.claim.run);
     expect(actor.userId && party.id).toBeTruthy();
+  });
+
+  it("includes only verified non-platform Vendor domains in automaticTrackingOrigins", async () => {
+    const { db } = ctx;
+    await insert(db, "vendor", {
+      name: "Postal Example",
+      website: "https://www.usps.example",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate:
+          "https://tools.usps.example/track?id={trackingNumber}",
+        notes: [],
+      },
+    });
+    await insert(db, "vendor", {
+      name: "Parcel Example",
+      browserDomains: ["parcel.example"],
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate: "https://track.parcel.example/p/{trackingNumber}",
+        notes: [],
+      },
+    });
+    await insert(db, "vendor", {
+      name: "Mismatch Carrier",
+      website: "https://unrelated.example",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate:
+          "https://tracker.mismatch.example/t/{trackingNumber}",
+        notes: [],
+      },
+    });
+    await insert(db, "vendor", {
+      name: "Missing Domain Carrier",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate:
+          "https://unverified.carrier.example/t/{trackingNumber}",
+        notes: [],
+      },
+    });
+    await insert(db, "vendor", {
+      name: "MyShopify Carrier",
+      browserDomains: ["acme.myshopify.com"],
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate:
+          "https://acme.myshopify.com/track/{trackingNumber}",
+        notes: [],
+      },
+    });
+    await insert(db, "vendor", {
+      name: "Shopify Carrier",
+      website: "https://shopify.com",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate: "https://shop.shopify.com/track/{trackingNumber}",
+        notes: [],
+      },
+    });
+    // Unverified duplicate alphabetically before a verified Vendor sharing the same origin.
+    await insert(db, "vendor", {
+      name: "Alpha Alias Carrier",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate: "https://track.shared.example/t/{trackingNumber}",
+        notes: [],
+      },
+    });
+    await insert(db, "vendor", {
+      name: "Zulu Owner Carrier",
+      website: "https://www.shared.example",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate: "https://track.shared.example/t/{trackingNumber}",
+        notes: [],
+      },
+    });
+
+    const siteConfig = await listTrackingSiteConfig(db);
+    expect(siteConfig.trackingSites.map((site) => site.origin)).toEqual(
+      expect.arrayContaining([
+        "https://tools.usps.example",
+        "https://track.parcel.example",
+        "https://tracker.mismatch.example",
+        "https://unverified.carrier.example",
+        "https://acme.myshopify.com",
+        "https://shop.shopify.com",
+        "https://track.shared.example",
+      ]),
+    );
+    expect(siteConfig.automaticTrackingOrigins.toSorted()).toEqual([
+      "https://tools.usps.example",
+      "https://track.parcel.example",
+      "https://track.shared.example",
+    ]);
   });
 });

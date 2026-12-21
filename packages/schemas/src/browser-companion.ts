@@ -167,6 +167,10 @@ export type BrowserCompanionOverview = z.infer<typeof browserCompanionOverview>;
 // Config sync and heartbeat (extension)
 // ---------------------------------------------------------------------------
 
+const httpsOrigin = z
+  .url({ protocol: /^https$/u })
+  .refine((value) => URL.parse(value)?.origin === value);
+
 /** `GET /api/capture/config` (ETag / If-None-Match). */
 export const browserCompanionConfig = z.object({
   labelReview: z.literal(true).optional(),
@@ -179,8 +183,10 @@ export const browserCompanionConfig = z.object({
   /**
    * Compact offline lookup index of 16-hex-char SHA-256 prefixes for the
    * member's known Products (URLs, ASINs, GTIN-14s), Recipes (source URLs),
-   * and Orders (`domain:orderKey`). Enables instant 0ms toolbar `✓` badges
-   * with zero network requests and zero readable catalog data in storage.
+   * order detail URLs, and member-scoped Orders
+   * (`order:<vendorAccountShortcode>:<orderKey>`). Enables instant 0ms toolbar
+   * `✓` badges with zero network requests and zero readable catalog data in
+   * storage.
    */
   knownIndex: z.object({
     hashes: z.array(z.string().regex(/^[a-f0-9]{16}$/u)),
@@ -195,13 +201,17 @@ export const browserCompanionConfig = z.object({
   trackingSites: z
     .array(
       z.strictObject({
-        origin: z
-          .url({ protocol: /^https$/u })
-          .refine((value) => URL.parse(value)?.origin === value),
+        origin: httpsOrigin,
         label: z.string().trim().min(1).max(120),
       }),
     )
     .max(20)
+    .optional(),
+  /** Server rollout gate for zero-click order-history and carrier-tracking setup. */
+  automaticSetup: z
+    .strictObject({
+      trackingOrigins: z.array(httpsOrigin).max(20),
+    })
     .optional(),
 });
 export type BrowserCompanionConfig = z.infer<typeof browserCompanionConfig>;

@@ -22,8 +22,7 @@ import {
 } from "./api.ts";
 import { displayDomain, isDeniedUrl } from "./deny-list.ts";
 import {
-  enabledTrackingOrigins,
-  parcelChecksPaused,
+  trackingOriginsSnapshot,
   evidencePaused,
   isAllowedCaptureOrigin,
   isCurrentConfig,
@@ -272,16 +271,18 @@ type CarrierEligibility = {
   origin: string;
   label: string;
   status: ParcelSiteStatus;
+  userChosen: boolean;
 };
 
 export async function carrierEligibility(
   grantId: string,
   state: ExtensionState,
 ) {
-  const [enabled, packagesPaused] = await Promise.all([
-    enabledTrackingOrigins(grantId),
-    parcelChecksPaused(grantId),
-  ]);
+  const automaticOrigins = state.config?.config.automaticSetup?.trackingOrigins;
+  const snapshot = await trackingOriginsSnapshot(grantId, automaticOrigins);
+  const { enabled, paused: packagesPaused, choices, legacyList } = snapshot;
+  const enabledSet = new Set(enabled);
+  const legacySet = new Set(legacyList);
   const siteMap = new Map<string, string>();
   for (const site of state.config?.config.trackingSites ?? []) {
     siteMap.set(site.origin, site.label);
@@ -291,11 +292,14 @@ export async function carrierEligibility(
   }
   const entries: CarrierEligibility[] = [];
   for (const [origin, label] of siteMap) {
+    const choice = choices[origin];
+    const userChosen =
+      choice === "on" || (choice === undefined && legacySet.has(origin));
     let status: ParcelSiteStatus;
-    if (!enabled.includes(origin)) status = "disabled";
+    if (!enabledSet.has(origin)) status = "disabled";
     else if (packagesPaused) status = "package_paused";
     else status = await checkAccess(grantId, state, origin, origin);
-    entries.push({ origin, label, status });
+    entries.push({ origin, label, status, userChosen });
   }
   return { enabled, packagesPaused, sites: entries };
 }

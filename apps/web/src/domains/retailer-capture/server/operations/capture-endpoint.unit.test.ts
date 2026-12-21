@@ -423,6 +423,28 @@ describe("GET /api/capture/config", () => {
     expect(changed.headers.get("etag")).not.toBe(etag);
   });
 
+  it("passes automaticSetup through when present and validates when omitted", async () => {
+    const { handlers, deps } = harness();
+    const omitted = await get(handlers);
+    expect(omitted.status).toBe(200);
+    expect(omitted.body).not.toHaveProperty("automaticSetup");
+
+    deps.config.mockResolvedValueOnce({
+      ...config,
+      automaticSetup: {
+        trackingOrigins: ["https://tools.usps.example"],
+      },
+    });
+    const present = await get(handlers);
+    expect(present.status).toBe(200);
+    expect(present.body).toMatchObject({
+      automaticSetup: {
+        trackingOrigins: ["https://tools.usps.example"],
+      },
+    });
+    expect(present.headers.get("etag")).not.toBe(omitted.headers.get("etag"));
+  });
+
   it("refuses a revoked key", async () => {
     const { handlers, deps } = harness("revoked");
     expect((await get(handlers)).status).toBe(401);

@@ -3,8 +3,14 @@ import {
   parcelSourceDestination,
   trackingTemplateOrigin,
 } from "@cubby/schemas/browser-repair";
+import {
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+  browserHostMatchesDomain,
+  normalizeBrowserDomain,
+} from "@cubby/schemas/values/browser-domains";
 import { eq, and, asc, desc, isNotNull, sql } from "drizzle-orm";
 
+import { registrableDomain } from "~/domains/retailer-capture/server/policy/domain-scope";
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
 import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -270,28 +276,98 @@ export async function carrierCandidates(
   );
 }
 
-/** Data-driven tracking sites configured on non-deleted carrier Vendors. */
-export async function listTrackingSites(
-  db: Database,
-): Promise<Array<{ origin: string; label: string }>> {
+function domainFromVendorWebsite(website: string | null): string | null {
+  if (!website) return null;
+  const trimmed = website.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes("://")) {
+    const parsed = URL.parse(trimmed);
+    if (
+      !parsed ||
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
+    return registrableDomain(parsed.hostname);
+  }
+  return registrableDomain(trimmed);
+}
+
+function isAutomaticTrackingOrigin(
+  origin: string,
+  row: { website: string | null; browserDomains: readonly string[] },
+): boolean {
+  const originHost = URL.parse(origin)?.hostname;
+  if (!originHost) return false;
+  const normalizedHost = normalizeBrowserDomain(originHost);
+  const originDomain = registrableDomain(originHost);
+  if (!normalizedHost || !originDomain) return false;
+  if (
+    SHARED_COMMERCE_PLATFORM_DOMAINS.some(
+      (platform) =>
+        browserHostMatchesDomain(originDomain, platform) ||
+        browserHostMatchesDomain(normalizedHost, platform),
+    )
+  ) {
+    return false;
+  }
+  if (domainFromVendorWebsite(row.website) === originDomain) return true;
+  return row.browserDomains.some(
+    (domain) => registrableDomain(domain) === originDomain,
+  );
+}
+
+/**
+ * Data-driven tracking sites configured on non-deleted carrier Vendors, plus
+ * the subset whose origin matches the Vendor's own registrable domain and is
+ * not a shared commerce platform.
+ */
+export async function listTrackingSiteConfig(db: Database): Promise<{
+  trackingSites: Array<{ origin: string; label: string }>;
+  automaticTrackingOrigins: string[];
+}> {
   const rows = await repositoryQueries(db)
     .select({
       name: vendor.name,
+      website: vendor.website,
+      browserDomains: vendor.browserDomains,
       trackingUrlTemplate: trackingTemplateSql,
     })
     .from(vendor)
     .where(and(notDeleted(vendor), sql`${trackingTemplateSql} is not null`))
     .orderBy(asc(vendor.name));
   const seen = new Set<string>();
-  const sites: Array<{ origin: string; label: string }> = [];
+  const automaticSet = new Set<string>();
+  const trackingSites: Array<{ origin: string; label: string }> = [];
   for (const row of rows) {
     const origin = trackingTemplateOrigin(row.trackingUrlTemplate);
-    if (!origin || seen.has(origin)) continue;
-    seen.add(origin);
-    const label =
-      row.name.trim().slice(0, 120).trim() || new URL(origin).hostname;
-    sites.push({ origin, label });
-    if (sites.length >= 20) break;
+    if (!origin) continue;
+    if (!seen.has(origin) && trackingSites.length < 20) {
+      seen.add(origin);
+      const label =
+        row.name.trim().slice(0, 120).trim() || new URL(origin).hostname;
+      trackingSites.push({ origin, label });
+    }
+    if (
+      seen.has(origin) &&
+      !automaticSet.has(origin) &&
+      automaticSet.size < 20 &&
+      isAutomaticTrackingOrigin(origin, row)
+    ) {
+      automaticSet.add(origin);
+    }
   }
-  return sites;
+  return {
+    trackingSites,
+    automaticTrackingOrigins: [...automaticSet],
+  };
+}
+
+/** Data-driven tracking sites configured on non-deleted carrier Vendors. */
+export async function listTrackingSites(
+  db: Database,
+): Promise<Array<{ origin: string; label: string }>> {
+  return (await listTrackingSiteConfig(db)).trackingSites;
 }

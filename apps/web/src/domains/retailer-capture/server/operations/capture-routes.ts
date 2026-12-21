@@ -48,7 +48,7 @@ import {
   findLiveRecipeByShortcode,
   findLiveRecipesBySourceUrls,
 } from "~/domains/recipe/server/repo/source-url";
-import { listTrackingSites } from "~/domains/shipment/server/repo/browser-carrier-target";
+import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
@@ -1377,10 +1377,10 @@ export function captureDepsForDatabase(
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
-      const [settings, knownIndex, trackingSites] = await Promise.all([
+      const [settings, knownIndex, trackingSiteConfig] = await Promise.all([
         readMemberSettings(db, grant.member),
         buildKnownIndex(db, grant.member),
-        listTrackingSites(db),
+        listTrackingSiteConfig(db),
       ]);
       return {
         version: BROWSER_COMPANION_CONFIG_VERSION,
@@ -1395,7 +1395,10 @@ export function captureDepsForDatabase(
           startHour: QUIET_HOURS_START,
           endHour: QUIET_HOURS_END,
         },
-        trackingSites,
+        trackingSites: trackingSiteConfig.trackingSites,
+        automaticSetup: {
+          trackingOrigins: trackingSiteConfig.automaticTrackingOrigins,
+        },
       };
     },
     heartbeat: (grant, input) =>
