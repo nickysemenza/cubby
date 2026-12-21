@@ -38,7 +38,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { clearDataException, setDataException } from "./exceptions";
+import { setDataException } from "./exceptions";
 import { loadDataQualities } from "./hydrate";
 import { qualityDirtyChecks, qualityDirtyExistsSql } from "./stored";
 
@@ -185,7 +185,6 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       expect.arrayContaining([
         "deletedAt",
         "vendorId",
-        "orderId",
         "itemizationExpectation",
         "spendingCategoryId",
         "spendingCategoryOrigin",
@@ -896,7 +895,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     );
   });
 
-  it("opens expense_itemization on whole-order principal lines and clears it after drain when itemized or waived on the order", async () => {
+  it("opens expense_itemization on whole-order principal lines, keeps both order and line low under a waiting waiver, and clears both after drain when itemized", async () => {
     const { req, vendorA, projectA, product } = await createFixture();
     // Category where itemization is required but productExpectation is not_expected
     // (the exact case where expense_product_resolution is not_applicable yet items are missing).
@@ -1008,7 +1007,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       expect(q?.score).toBe(100);
     }
 
-    // 1. Waiving purchase_itemization on the Purchase clears expense_itemization after drain.
+    // 1. Recording a waiting waiver on the Purchase keeps BOTH the order and its line open & halved (< 60).
     await setDataException(
       ctx.db,
       {
@@ -1019,34 +1018,26 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       },
       ctx.actor,
     );
-    expect(await isDirty("expense")).toBe(true);
-    expect(
-      (await readExp(wholeOrder.entityId, "live"))?.gaps.map((g) => g.check),
-    ).not.toContain("expense_itemization");
     await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("purchase")).toBe(false);
     expect(await isDirty("expense")).toBe(false);
-    const waivedStored = await readExp(wholeOrder.entityId, "stored");
-    expect(waivedStored?.gaps.map((g) => g.check)).not.toContain(
-      "expense_itemization",
-    );
-    expect(waivedStored?.score).toBe(100);
+    for (const mode of ["live", "stored"] as const) {
+      const purWaived = (
+        await loadDataQualities(ctx.db, "purchase", [pur.entityId], mode)
+      ).get(pur.entityId);
+      expect(purWaived?.gaps.map((g) => g.check)).toContain(
+        "purchase_itemization",
+      );
+      expect(purWaived?.score).toBeLessThan(60);
 
-    // 2. Clearing the waiver on the Purchase reopens expense_itemization after drain.
-    await clearDataException(
-      ctx.db,
-      { entityId: pur.output.id, check: "purchase_itemization" },
-      ctx.actor,
-    );
-    expect(await isDirty("expense")).toBe(true);
-    await drainFixtureDerivedWrites(ctx.db);
-    expect(await isDirty("expense")).toBe(false);
-    const reopenedStored = await readExp(wholeOrder.entityId, "stored");
-    expect(reopenedStored?.gaps.map((g) => g.check)).toContain(
-      "expense_itemization",
-    );
-    expect(reopenedStored?.score).toBe(40);
+      const expWaived = await readExp(wholeOrder.entityId, mode);
+      expect(expWaived?.gaps.map((g) => g.check)).toContain(
+        "expense_itemization",
+      );
+      expect(expWaived?.score).toBe(40);
+    }
 
-    // 3. Attaching a receipt on a not_expected order opens expense_itemization after drain.
+    // 2. Attaching a receipt on a not_expected order opens expense_itemization after drain.
     await executeEntityAs(req, "update", {
       entity: "purchase",
       id: pur.output.id,
@@ -1074,7 +1065,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       (await readExp(wholeOrder.entityId, "stored"))?.gaps.map((g) => g.check),
     ).toContain("expense_itemization");
 
-    // 4. Itemizing the order (converting to item_line and linking a Product) clears expense_itemization after drain.
+    // 3. Itemizing the order (converting to item_line and linking a Product) clears both Purchase and Expense after drain.
     await executeEntityAs(req, "update", {
       entity: "expense",
       id: wholeOrder.output.id,
@@ -1085,7 +1076,14 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       },
     });
     await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("purchase")).toBe(false);
     expect(await isDirty("expense")).toBe(false);
+    const itemizedPurchase = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "stored")
+    ).get(pur.entityId);
+    expect(itemizedPurchase?.gaps.map((g) => g.check)).not.toContain(
+      "purchase_itemization",
+    );
     const itemizedStored = await readExp(wholeOrder.entityId, "stored");
     expect(itemizedStored?.gaps.map((g) => g.check)).not.toContain(
       "expense_itemization",

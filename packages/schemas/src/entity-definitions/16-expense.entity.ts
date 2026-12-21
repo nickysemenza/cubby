@@ -1772,22 +1772,11 @@ Rules:
           ],
         },
         // Purchase-level itemization inputs (`expense_itemization`): primary
-        // receipts, itemization waivers, linked goods, and accepted receipt
-        // observations/reimports.
+        // receipts, linked goods, and accepted receipt observations/reimports.
         {
           table: "EntityAttachment",
           match: { entityId: "purchaseId" },
           columns: ["deletedAt", "imageId", "documentKind"],
-          where: { entityKind: "purchase" },
-        },
-        {
-          table: "DataException",
-          match: { entityId: "purchaseId" },
-          where: { entityKind: "purchase", check: "purchase_itemization" },
-        },
-        {
-          table: "EntityExternalId",
-          match: { entityId: "purchaseId" },
           where: { entityKind: "purchase" },
         },
         {

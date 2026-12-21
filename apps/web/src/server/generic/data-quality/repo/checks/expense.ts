@@ -30,7 +30,6 @@ const EXPENSE_QUALITY_RULES_VERSION = 4;
 const EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
   "deletedAt",
   "vendorId",
-  "orderId",
   "itemizationExpectation",
   "spendingCategoryId",
   "spendingCategoryOrigin",
@@ -122,8 +121,7 @@ export const expenseChecks = defineStoredEntityChecks({
       (r) =>
         !r.future &&
         r.lineKind === "principal" &&
-        r.purchaseItemizationExpected &&
-        !(r.purchaseItemizationWaived && !r.purchaseItemized),
+        r.purchaseItemizationExpected,
       observed((r) => r.productId !== null || r.purchaseItemized),
     ),
     // Only merchandise expected by the domain policy feeds the unit ledger.
@@ -150,7 +148,6 @@ async function loadExpenseQualityRecords(
     purchaseHasItemizationSql,
     purchaseHasPrimaryDocumentSql,
     purchaseItemizationExpectationSql,
-    liveWaiver,
   } = await loadExpenseQualityCheckHooks();
   // Resolve allocations and inherited category policy for this page only. The
   // domain owners retain sibling weighting, rounding and ancestor precedence.
@@ -196,7 +193,7 @@ async function loadExpenseQualityRecords(
   }
   const purchaseState = new Map<
     string,
-    { expected: boolean; waived: boolean; itemized: boolean }
+    { expected: boolean; itemized: boolean }
   >();
   if (targetPurchases.size > 0) {
     const purchaseIds = [...targetPurchases.keys()];
@@ -210,27 +207,24 @@ async function loadExpenseQualityRecords(
     const evaluated = await unwrapDb(db).execute<{
       purchaseId: string;
       expected: boolean;
-      waived: boolean;
       itemized: boolean;
     }>(
       sql`SELECT "Purchase".id::text AS "purchaseId",
           policy.expected,
-          policy.waived,
-          CASE
+          ${
+            needsItemizationIds.length > 0
+              ? sql`CASE
             WHEN policy.expected
-              AND (${
-                needsItemizationIds.length > 0
-                  ? sql`"Purchase".id = ANY(${uuidArrayParam(needsItemizationIds)}) OR policy.waived`
-                  : sql`policy.waived`
-              })
+              AND "Purchase".id = ANY(${uuidArrayParam(needsItemizationIds)})
             THEN ${purchaseHasItemizationSql("Purchase")}
             ELSE false
-          END AS itemized
+          END`
+              : sql`false`
+          } AS itemized
         FROM "Purchase"
         CROSS JOIN LATERAL (
           SELECT (${purchaseHasPrimaryDocumentSql("Purchase")}
-                  OR ${purchaseItemizationExpectationSql("Purchase")} = ${required}) AS expected,
-                 ${liveWaiver("purchase", "purchase_itemization", purchase)} AS waived
+                  OR ${purchaseItemizationExpectationSql("Purchase")} = ${required}) AS expected
         ) policy
         WHERE ${notDeleted(purchase)}
           AND "Purchase".id = ANY(${uuidArrayParam(purchaseIds)})`,
@@ -239,7 +233,6 @@ async function loadExpenseQualityRecords(
     for (const item of evaluated) {
       purchaseState.set(item.purchaseId, {
         expected: item.expected,
-        waived: item.waived,
         itemized: item.itemized,
       });
     }
@@ -251,7 +244,6 @@ async function loadExpenseQualityRecords(
     return {
       ...row,
       purchaseItemizationExpected: order?.expected ?? false,
-      purchaseItemizationWaived: order?.waived ?? false,
       purchaseItemized: order?.itemized ?? false,
     };
   });

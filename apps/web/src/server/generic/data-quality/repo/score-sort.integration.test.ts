@@ -5,6 +5,8 @@ import {
   qualityScoreBand,
 } from "@cubby/schemas/data-quality";
 import type { EntityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
@@ -17,6 +19,10 @@ import {
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { expense, product, purchase } from "~/server/db/schema";
+import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
+import { requireActor } from "~/server/http/request-context";
+import { drainStoredDerived } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createProductFixture,
@@ -24,8 +30,10 @@ import {
   makeExpenseInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { storedEntryFor } from "./entry";
+import { setDataException } from "./exceptions";
 import { loadDataQualities } from "./hydrate";
 import { qualitySortKeySql, scoreBandSql, scoreSql } from "./sql";
 
@@ -409,5 +417,152 @@ describe("data quality: numeric score sort and score bands", () => {
     expect(sqlExpenses.rows[1]?.band).toBe("partial");
     expect(tsExpenses.get(expenses.complete.entityId)?.score).toBe(100);
     expect(sqlExpenses.rows[2]?.band).toBe("complete");
+  });
+
+  it("halves a Purchase with a waiting purchase_itemization waiver identically across SQL, list, detail, and band", async () => {
+    const req = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const vendorId = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic Waiting Waiver Vendor",
+    );
+    const v = await readVendorById(ctx.db, vendorId);
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic Waiting Waiver Project",
+      defaultTrade: "building",
+    });
+    const cat = await executeEntity(
+      req,
+      entityCommandSchema.parse({
+        action: "create",
+        entity: "spendingCategory",
+        data: {
+          name: "Synthetic Waiting Waiver Category",
+          itemizationExpectation: "required",
+          productExpectation: "not_expected",
+        },
+      }),
+    );
+    if (cat.action !== "create")
+      throw new Error("Expected spendingCategory create");
+    const catCode = parseShortcodeFor("spendingCategory", cat.item.id);
+
+    const pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: v.id,
+      defaultProjectId: project.id,
+      spendingCategoryId: catCode,
+      itemizationExpectation: "required",
+      date: "2026-04-03",
+      orderId: "SYN-WAIT-1",
+      statedTotal: 50,
+    });
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Waiting Allocation Line",
+        date: "2026-04-03",
+        cost: 50,
+        purchaseId: pur.output.id,
+        projectId: project.id,
+        spendingCategoryId: catCode,
+        lineKind: "principal",
+        lineBasis: "allocation",
+        productId: null,
+      }),
+    );
+    await drainStoredDerived(ctx.db);
+
+    await setDataException(
+      ctx.db,
+      {
+        entityId: pur.output.id,
+        check: "purchase_itemization",
+        reason: "history_expired",
+        note: "Synthetic order history expired.",
+      },
+      ctx.actor,
+    );
+    await drainStoredDerived(ctx.db);
+
+    // Confirm the persisted snapshot stores "waived" (which checklistStatesSql rewrites to "gap").
+    const [rawSnapshot] = await unwrapDb(ctx.db).execute<{
+      state: string | null;
+    }>(
+      sql`SELECT checks->>'purchase_itemization' AS state
+        FROM "QualitySnapshot"
+        WHERE "entityId" = ${pur.entityId}
+          AND kind = ${"purchase"}
+          AND "rulesVersion" = ${storedEntryFor("purchase").rulesVersion}`,
+      "objects",
+    );
+    expect(rawSnapshot?.state).toBe("waived");
+
+    // 1. SQL score and band (via checklistStatesSql).
+    const [sqlRow] = await unwrapDb(ctx.db).execute<{
+      score: number | null;
+      band: string | null;
+    }>(
+      sql`SELECT ${scoreSql("purchase", purchase)} AS score,
+          ${scoreBandSql("purchase", purchase)} AS band
+        FROM ${purchase}
+        WHERE ${purchase.id} = ${pur.entityId}`,
+      "objects",
+    );
+
+    // 2. TS stored & live hydration (via qualityTerms).
+    const tsStored = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "stored")
+    ).get(pur.entityId)!;
+    const tsLive = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "live")
+    ).get(pur.entityId)!;
+
+    // 3. Real list query filtered by dataScoreBand: ["low"] and detail get query.
+    const lowList = await executeEntityAs(req, "list", {
+      entity: "purchase",
+      filters: { ids: [pur.output.id], dataScoreBand: ["low"] },
+      pageIndex: 0,
+      pageSize: 10,
+    });
+    const partialList = await executeEntityAs(req, "list", {
+      entity: "purchase",
+      filters: { ids: [pur.output.id], dataScoreBand: ["partial"] },
+      pageIndex: 0,
+      pageSize: 10,
+    });
+    const detail = await executeEntityAs(req, "get", {
+      entity: "purchase",
+      id: pur.output.id,
+      missing: "error",
+    });
+    if (!detail.item) throw new Error("Expected purchase item");
+
+    const expectedHalved = completenessScore(
+      tsStored.passed,
+      tsStored.missing,
+      true,
+    );
+    expect(expectedHalved).not.toBeNull();
+    expect(expectedHalved!).toBeLessThan(60);
+    expect(sqlRow?.score).toBe(expectedHalved);
+    expect(sqlRow?.band).toBe("low");
+    expect(tsStored.score).toBe(expectedHalved);
+    expect(tsLive.score).toBe(expectedHalved);
+    expect(qualityScoreBand(tsStored.status, tsStored.score)).toBe("low");
+    expect(qualityScoreBand(tsLive.status, tsLive.score)).toBe("low");
+    expect(tsStored.gaps.map((g) => g.check)).toContain("purchase_itemization");
+    expect(tsLive.gaps.map((g) => g.check)).toContain("purchase_itemization");
+    expect(lowList.items).toHaveLength(1);
+    expect(fieldValueOf(lowList.items[0]!.fields.dataQuality)?.score).toBe(
+      expectedHalved,
+    );
+    expect(partialList.items).toHaveLength(0);
+    expect(fieldValueOf(detail.item.fields.dataQuality)?.score).toBe(
+      expectedHalved,
+    );
   });
 });

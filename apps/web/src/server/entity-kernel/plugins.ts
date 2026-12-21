@@ -562,11 +562,9 @@ export async function loadExpenseQualityCheckHooks() {
       purchaseHasPrimaryDocumentSql,
       purchaseItemizationExpectationSql,
     },
-    { liveWaiver },
   ] = await Promise.all([
     import("~/domains/expense/server/repo/expense-derived-read"),
     import("~/domains/purchase/server/repo/purchase-evidence-policy"),
-    import("~/server/generic/data-quality/repo/sql"),
   ]);
   return {
     expenseDerivedReadSql,
@@ -574,7 +572,6 @@ export async function loadExpenseQualityCheckHooks() {
     purchaseHasItemizationSql,
     purchaseHasPrimaryDocumentSql,
     purchaseItemizationExpectationSql,
-    liveWaiver,
   };
 }
 
