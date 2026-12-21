@@ -4,6 +4,7 @@ import {
   type EntityCalendarItemKind,
 } from "@cubby/schemas/calendar";
 import { calendarItemEvent } from "@cubby/schemas/calendar-kind-spec";
+import { metadata as outingMetadata } from "@cubby/schemas/compiler/generated/entity-metadata/outing";
 import { dataQuality } from "@cubby/schemas/data-quality-shape";
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -15,18 +16,17 @@ import {
   hasKnownEstimate,
   type MeasureEstimate,
 } from "@cubby/schemas/nutrition";
-import { OUTING_KIND_LABELS } from "@cubby/schemas/outing-fields";
 import { TRADE_LABELS, type Trade } from "@cubby/schemas/project";
 import {
   PROJECT_STATUS_LABELS,
   type ProjectStatus,
 } from "@cubby/schemas/project-fields";
+import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import {
   TASK_STATUS_LABELS,
   type TaskStatus,
 } from "@cubby/schemas/task-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { capitalize } from "@cubby/schemas/values/text-case";
 import { differenceInCalendarDays } from "date-fns";
 
 import { mealTypeIcon } from "~/domains/meal/ui/meal-options";
@@ -45,6 +45,7 @@ import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialo
 import { formatCurrency } from "~/lib/number-format";
 import { compactCostText, compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { Icon } from "~/ui/icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { InProgressIcon } from "~/ui/icons/in-progress.gen";
@@ -84,6 +85,7 @@ type CalendarCardLines = {
   markLabel?: string;
   /** Whether the record's display image replaces the glyph. */
   image: boolean;
+  kindOption?: CalendarKindOption;
   money: { text: string; tone: CalendarMoneyTone; icon?: Icon } | null;
   context: string | null;
   /** Render `context` in SF Mono tabular numerals (e.g. tail-truncated tracking numbers). */
@@ -209,6 +211,84 @@ function qualityGap(item: ItemOf<"meal">): string | null {
   return countLabel(gaps.length, "gap");
 }
 
+type CalendarKindOption = { label: string; glyph?: string; color?: string };
+
+export function CalendarKindGlyph({
+  card,
+  color,
+  className,
+}: {
+  card: CalendarCardLines;
+  color?: string;
+  className: string;
+}) {
+  const glyph = optionGlyphName(card.kindOption?.glyph);
+  if (glyph) {
+    return (
+      <OptionGlyph
+        name={glyph}
+        color={card.kindOption?.color}
+        className={className}
+      />
+    );
+  }
+  const Mark = card.mark;
+  return (
+    <Mark
+      className={className}
+      style={{ color }}
+      role={card.markLabel ? "img" : undefined}
+      aria-label={card.markLabel}
+      aria-hidden={card.markLabel ? undefined : true}
+    />
+  );
+}
+
+const outingKindOptions =
+  outingMetadata.fields.fields.find((field) => field.key === "kind")?.control
+    ?.options ?? [];
+
+function projectKindOption(
+  item: ItemOf<"project">,
+): CalendarKindOption | undefined {
+  const kind = fieldValueOf(item.source.fields.kind);
+  const option = selectControlOptions.projectKind.find(
+    ({ value }) => value === kind,
+  );
+  return option && { ...option, color: `var(--brand-${option.color})` };
+}
+
+const shipmentStatuses = {
+  delivered: "Delivered",
+  out_for_delivery: "Out for delivery",
+  in_transit: "In transit",
+  delayed: "Delayed",
+  exception: "Delivery exception",
+  pending: "Label created",
+} satisfies Record<NonNullable<ItemOf<"shipment">["status"]>, string>;
+
+export function calendarShipmentStatusKey(item: ItemOf<"shipment">) {
+  if (item.status) return item.status;
+  switch (item.statusLabel) {
+    case "Delivered":
+      return "delivered";
+    case "Out for delivery":
+      return "out_for_delivery";
+    case "Delayed":
+      return "delayed";
+    case "Delivery attempt":
+    case "Delivery exception":
+    case "Exception":
+      return "exception";
+    case "In transit":
+    case "With carrier":
+    case "Shipped":
+      return "in_transit";
+    default:
+      return "pending";
+  }
+}
+
 const calendarKindRegistry = {
   meal: {
     create: (date) => mealCaptureRequest({ date }),
@@ -326,20 +406,18 @@ const calendarKindRegistry = {
   },
   project: {
     create: (date) => projectCaptureRequest({ date }),
-    card: (item, today) => ({
-      mark: STATUS_MARKS[item.status],
-      markLabel: PROJECT_STATUS_LABELS[item.status],
-      image: false,
-      money: null,
-      context: join([
-        PROJECT_STATUS_LABELS[item.status],
-        fieldValueOf(item.source.fields.kind)
-          ? capitalize(fieldValueOf(item.source.fields.kind) ?? "")
-          : null,
-      ]),
-      detail: itemSpanLabel(item, today || undefined),
-      gap: null,
-    }),
+    card: (item, today) => {
+      const kindOption = projectKindOption(item);
+      return {
+        mark: KIND_ICONS.project,
+        kindOption,
+        image: true,
+        money: null,
+        context: join([PROJECT_STATUS_LABELS[item.status], kindOption?.label]),
+        detail: itemSpanLabel(item, today || undefined),
+        gap: null,
+      };
+    },
   },
   planting: {
     // No `create`: a planting only ever starts from the Garden surface — see
@@ -359,7 +437,11 @@ const calendarKindRegistry = {
   shipment: {
     card: (item, today) => {
       const isEta = item.stage === "eta";
-      const isOutForDelivery = item.statusLabel === "Out for delivery";
+      const status = calendarShipmentStatusKey(item);
+      const statusLabel =
+        item.status && item.statusLabel !== "Delivery reported"
+          ? shipmentStatuses[status]
+          : item.statusLabel;
       const reportOnly = item.reportOnly;
       const isPastEta =
         isEta &&
@@ -373,23 +455,27 @@ const calendarKindRegistry = {
         );
       const money: CalendarCardLines["money"] = !isEta
         ? {
-            text: item.statusLabel ?? "Delivered",
+            text: statusLabel ?? "Delivered",
             tone: "positive",
             icon: CheckIcon,
           }
-        : isPastEta
-          ? { text: "Late", tone: "warning", icon: WarningIcon }
-          : isTodayEta || reportOnly
-            ? isOutForDelivery
-              ? { text: "Out for delivery", tone: "accent" }
-              : {
-                  text:
-                    item.statusLabel && item.statusLabel !== "Delivered"
-                      ? item.statusLabel
-                      : "Arriving today",
-                  tone: "muted",
-                }
-            : { text: "Expected", tone: "muted" };
+        : status === "delayed" || status === "exception"
+          ? { text: statusLabel ?? "Late", tone: "warning", icon: WarningIcon }
+          : status === "out_for_delivery"
+            ? { text: "Out for delivery", tone: "accent" }
+            : isPastEta
+              ? { text: "Late", tone: "warning", icon: WarningIcon }
+              : isTodayEta ||
+                  reportOnly ||
+                  (item.status && status === "in_transit")
+                ? {
+                    text:
+                      statusLabel && status !== "delivered"
+                        ? statusLabel
+                        : "Arriving today",
+                    tone: "muted",
+                  }
+                : { text: "Expected", tone: "muted" };
       const tentative: CalendarCardLines["tentative"] =
         !isEta || (reportOnly && !isTodayEta)
           ? undefined
@@ -422,14 +508,20 @@ const calendarKindRegistry = {
     },
   },
   outing: {
-    card: (item) => ({
-      mark: KIND_ICONS.outing,
-      image: false,
-      money: null,
-      context: join([OUTING_KIND_LABELS[item.outingKind], item.placeName]),
-      detail: item.setCount > 0 ? countLabel(item.setCount, "set") : null,
-      gap: null,
-    }),
+    card: (item) => {
+      const kindOption = outingKindOptions.find(
+        ({ value }) => value === item.outingKind,
+      );
+      return {
+        mark: KIND_ICONS.outing,
+        kindOption,
+        image: false,
+        money: null,
+        context: join([kindOption?.label, item.placeName]),
+        detail: item.setCount > 0 ? countLabel(item.setCount, "set") : null,
+        gap: null,
+      };
+    },
   },
 } satisfies {
   [K in EntityCalendarItemKind]: CalendarKindSpec<K>;

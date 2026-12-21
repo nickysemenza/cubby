@@ -1,8 +1,8 @@
+import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
-import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
+import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { capitalize } from "@cubby/schemas/values/text-case";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -43,6 +43,8 @@ import { EChartBulletBar } from "~/ui/data-ink/spark-echarts";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
+import { KindTag } from "~/ui/domain/option-glyph";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { DateIcon } from "~/ui/icons/date.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { ProjectIcon } from "~/ui/icons/project.gen";
@@ -546,6 +548,12 @@ function ProjectCard({
 }) {
   const effectiveProjectEmoji = fieldValueOf(project.fields.emoji);
   const effectiveProjectKind = fieldValueOf(project.fields.kind);
+  const kindOption = selectControlOptions.projectKind.find(
+    ({ value }) => value === effectiveProjectKind,
+  );
+  const statusOption = selectControlOptions.projectStatus.find(
+    ({ value }) => value === project.status,
+  );
   const effectiveProjectLocations = fieldValueOf(project.fields.locations);
 
   // subtree degenerates to the project's own numbers for a leaf project (see
@@ -611,10 +619,9 @@ function ProjectCard({
         </Link>
       }
       caption={
-        <span className="inline-flex items-center gap-2">
-          <StatusIcon status={project.status} />
-          {PROJECT_STATUS_LABELS[project.status]}
-        </span>
+        statusOption && (
+          <StateBadge option={statusOption} phase={optionPhase(statusOption)} />
+        )
       }
       data-current={current || undefined}
       className={cn(
@@ -653,9 +660,7 @@ function ProjectCard({
         </div>
       ) : null}
       <Row wrap gap="sm">
-        {effectiveProjectKind && (
-          <Badge variant="secondary">{capitalize(effectiveProjectKind)}</Badge>
-        )}
+        {kindOption && <KindTag option={kindOption} />}
         {effectiveProjectLocations?.length ? (
           <ProjectSiteList names={effectiveProjectLocations} />
         ) : null}

@@ -137,6 +137,18 @@ describe("Calendar Shipment card presentation", () => {
     expect(futurePres.card.tentative).toBe("future");
     expect(futurePres.event.dashed).toBe(true);
 
+    const outForDelivery = {
+      ...futureEta,
+      status: "out_for_delivery" as const,
+      statusLabel: "In transit",
+    };
+    expect(
+      calendarItemPresentation(outForDelivery, "2026-10-10").card.money,
+    ).toEqual({
+      text: "Out for delivery",
+      tone: "accent",
+    });
+
     const range = {
       ...futureEta,
       etaBounds: { from: "2026-10-14", until: "2026-10-17" },
