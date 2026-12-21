@@ -223,6 +223,7 @@ const { definition, readSchemas } = defineEntityModel(
         actionLabel: "Create Location",
       },
       detail: {
+        primarySection: "inventory",
         quickFields: ["type"],
         summary: [
           {

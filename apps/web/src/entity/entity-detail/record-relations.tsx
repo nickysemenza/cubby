@@ -232,7 +232,11 @@ function ConnectionMap({
   const query = useQuery(connectionsPreviewOptions(entity, recordId));
   const views = query.data?.views ?? [];
   const linked = views.filter((view) => view.totalCount > 0);
-  useSectionCount(query.data ? linked.length : undefined);
+  useSectionCount(
+    query.data
+      ? linked.reduce((sum, view) => sum + view.totalCount, 0)
+      : undefined,
+  );
   useSectionEmpty(query.isSuccess && linked.length === 0);
   if (query.isError)
     return (
@@ -445,7 +449,7 @@ function GraphLink({
 
 /**
  * The record's connection map as its band, the reserved `relations` anchor:
- * its count is the number of linked kinds. Null for an entity without a
+ * its count matches the total across linked kinds in the rail. Null for an entity without a
  * graph. `relations` are the record's declared web relation sections in
  * declared order; a kind one of them lists jumps to it.
  */

@@ -20,16 +20,12 @@ import { Row } from "~/ui/surfaces/row";
 
 const repositoryUrl = "https://github.com/nickysemenza/cubby";
 
-export type SidebarBuildMetadata = BuildMetadata & {
-  fullCommit?: string | null;
-};
-
 export function SidebarBuildPopover({
   metadata,
   expanded,
   anchor,
 }: {
-  metadata: SidebarBuildMetadata;
+  metadata: BuildMetadata;
   expanded: boolean;
   anchor: RefObject<HTMLDivElement | null>;
 }) {

@@ -10,7 +10,7 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      min-block-size: 40px;
+      min-block-size: var(--app-sidebar-header-height);
       gap: 0.25rem 0.5rem;
       padding: 0.125rem 1rem;
       border-block-end: 1px solid var(--border);
@@ -19,6 +19,11 @@
 
     & .record-identity-desktop {
       display: inline-flex;
+    }
+
+    & .record-identity-domain,
+    & .record-identity-default-mark {
+      display: none;
     }
 
     & .record-identity-path {
@@ -44,6 +49,7 @@
     }
 
     & .record-identity-title {
+      font-size: var(--text-xl);
       max-inline-size: min(28vw, 100%);
       overflow-wrap: anywhere;
     }

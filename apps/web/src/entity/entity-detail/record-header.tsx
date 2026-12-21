@@ -7,6 +7,7 @@ import { displayItem } from "@cubby/schemas/entity-definitions/label-field";
 import { type CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { runWaitingOn, type RunWaitingOn } from "@cubby/schemas/execution";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   recordStage as kernelStage,
   type RecordStage as KernelStage,
@@ -20,6 +21,9 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { entityMetadata } from "~/entity/metadata";
+import { formatInstant } from "~/lib/date-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
+import { knownStockValue } from "~/lib/pricing-counts";
 import { NotRecordedValue } from "~/ui/domain/facts";
 
 import { readPathValue } from "../read-path";
@@ -217,6 +221,54 @@ export function RecordContextLines<E extends GenericDetailEntity>({
   record: DetailRecordOf<E>;
 }) {
   const queryClient = useQueryClient();
+  if (
+    entity === "location" &&
+    "valuation" in record.fields &&
+    "lastBulkInventory" in record
+  ) {
+    const valuation = fieldValueOf(record.fields.valuation);
+    const value = valuation
+      ? knownStockValue(
+          valuation.totalValuation,
+          valuation.totalItemCount,
+          valuation.total,
+        )
+      : null;
+    return (
+      <>
+        {valuation ? (
+          <span>
+            {formatCount(valuation.directItemCount)} here ·{" "}
+            {formatCount(valuation.totalItemCount)} total
+          </span>
+        ) : null}
+        {value !== null ? (
+          <span>
+            <span className="font-mono text-foreground">
+              {formatCurrency(value)}
+            </span>{" "}
+            known
+          </span>
+        ) : null}
+        {record.lastBulkInventory ? (
+          <span>
+            Checked {formatInstant(record.lastBulkInventory, "dateShort")}
+          </span>
+        ) : null}
+      </>
+    );
+  }
+  if (
+    entity === "purchase" &&
+    "statedTotal" in record &&
+    typeof record.statedTotal === "number"
+  ) {
+    return (
+      <span className="font-mono text-foreground">
+        {formatCurrency(record.statedTotal)}
+      </span>
+    );
+  }
   return headerLinesOf(queryClient, entity, record).map((line) => (
     <span key={line.label} className="min-w-0">
       {line.label}{" "}

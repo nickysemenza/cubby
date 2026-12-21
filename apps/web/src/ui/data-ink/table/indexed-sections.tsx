@@ -42,6 +42,8 @@ export interface IndexedSection {
   mountWhenVisible?: boolean;
   /** The gutter's commands: Add, Open all, a toolbar, a rolled-up stat. */
   headerAction?: ReactNode;
+  /** A dedicated table owns its actions and empty state, even with zero direct rows. */
+  workbench?: boolean;
   /** Resolved emptiness for data already in the record: the band is a ghost. */
   empty?: boolean;
   /** Row count for rows already loaded; async lists report theirs through
@@ -58,6 +60,8 @@ export interface IndexedSection {
   bare?: boolean;
   /** Primary domain content: stays on Overview instead of moving into its own tab. */
   overview?: boolean;
+  /** Keep this band beside the collection when the entity leads with a relation. */
+  featured?: boolean;
   /**
    * Pairs side by side with an adjacent small band, in reading order:
    * `always` (a short fact group), or `one-row` once it lists one record.
@@ -206,28 +210,37 @@ function SectionBand({
 }) {
   const report = useSectionReport(section);
   const waiting = section.pending === true && report.count === undefined;
-  const ghost = !section.bare && (report.empty || waiting);
+  const workbench = solo && section.workbench;
+  const ghost = !workbench && !section.bare && (report.empty || waiting);
   const titleId = `${section.id}-title`;
   return report.provide(
-    <BandContext value={{ empty: report.empty, count: report.count, solo }}>
+    <BandContext
+      value={{
+        empty: report.empty,
+        count: report.count,
+        solo,
+        toolbarActions: workbench ? section.headerAction : undefined,
+      }}
+    >
       <section
         id={section.id}
         tabIndex={-1}
-        aria-labelledby={section.bare ? undefined : titleId}
-        aria-label={section.bare ? section.title : undefined}
+        aria-labelledby={section.bare || workbench ? undefined : titleId}
+        aria-label={section.bare || workbench ? section.title : undefined}
         aria-busy={waiting || undefined}
         data-detail-section
+        data-solo={solo || undefined}
         data-section-title={section.title}
         data-band={
           section.bare ? "bare" : waiting ? "pending" : ghost ? "ghost" : "band"
         }
-        data-span={span}
+        data-span={solo ? "full" : span}
         data-anchor={section.anchor}
         style={order === undefined ? undefined : { order }}
         hidden={hidden}
         className="record-band"
       >
-        {section.bare ? null : (
+        {section.bare || workbench ? null : (
           <header className="record-band-gutter">
             <Heading id={titleId} className="record-band-title">
               {section.title}
@@ -267,7 +280,7 @@ function SectionBand({
           {section.description != null ? (
             <p className="record-band-caption">{section.description}</p>
           ) : null}
-          {report.mount && !(hidden && section.mountWhenVisible)
+          {(workbench || report.mount) && !(hidden && section.mountWhenVisible)
             ? section.content
             : null}
         </div>

@@ -268,6 +268,7 @@ function declaredSections<E extends GenericDetailEntity>(
             id: section.id,
             title: section.title,
             pairs: "one-row",
+            workbench: true,
             headerAction: (
               <RelationSectionActions
                 plan={plan}
@@ -334,7 +335,8 @@ function declaredSections<E extends GenericDetailEntity>(
             id: section.id,
             title,
             bare: section.title === null,
-            overview: true,
+            overview: !detail.primarySection || !section.explanationField,
+            featured: !!section.explanationField,
             headerAction: section.explanationField ? (
               <WhyValue
                 entity={entity}
@@ -736,6 +738,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   );
   const bag = detailRecordSchema.parse(record);
   const { detail } = presentationOf(queryClient, entity);
+  const summary = page ? aiSummaryOf(queryClient, entity, record) : null;
   const map = connectionMapBand(queryClient, {
     entity,
     recordId: bag.id,
@@ -794,6 +797,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
             (section) =>
               section.kind === "slot" &&
               section.group === "standalone" &&
+              !(detail.primarySection && section.explanationField) &&
               onDetailSurface(section, "web"),
           )
           .map((section) => section.id)
@@ -838,24 +842,40 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         visibleFields={renderedFields}
       >
         <DetailSections
+          primarySection={detail.primarySection}
+          onOpenSummary={onOpenSummary}
           leadingSections={leadingSections}
           facts={factBands(queryClient, entity, record)}
           sections={bodySections}
           rawData={record}
           compact={compact}
           figures={
-            Overview ? (
-              <>
-                <Suspense fallback={<BandPending />}>
-                  <Overview record={record as never} />
-                </Suspense>
-                <Disclosure summary="Progress, budget and other metrics">
-                  <RecordGlance entity={entity} record={record} />
-                </Disclosure>
-              </>
-            ) : (
-              <RecordGlance entity={entity} record={record} />
-            )
+            <>
+              {summary ? (
+                <div className="basis-full">
+                  <RecordAiSummary
+                    text={summary.text}
+                    attribution={
+                      summary.writtenAt
+                        ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                        : "Summary by Cubby"
+                    }
+                  />
+                </div>
+              ) : null}
+              {Overview ? (
+                <>
+                  <Suspense fallback={<BandPending />}>
+                    <Overview record={record as never} />
+                  </Suspense>
+                  <Disclosure summary="Progress, budget and other metrics">
+                    <RecordGlance entity={entity} record={record} />
+                  </Disclosure>
+                </>
+              ) : (
+                <RecordGlance entity={entity} record={record} />
+              )}
+            </>
           }
           needs={
             page ? undefined : (
@@ -869,9 +889,6 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               activity={!timeline}
               includeNeeds={page}
             />
-          }
-          lifecycle={
-            page ? <RecordStatus entity={entity} record={record} /> : null
           }
           activity={
             timeline ? (
@@ -1072,6 +1089,9 @@ function DetailIdentityMark<E extends GenericDetailEntity>({
     if (glyph || iconDef) {
       return (
         <IconTile
+          className={
+            !glyph && !iconField ? "record-identity-default-mark" : undefined
+          }
           size={compact ? "xs" : "sm"}
           domain={domain}
           variant="solid"
@@ -1112,12 +1132,15 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const { detail, titleField, singular } = presentationOf(queryClient, entity);
-  const { lens, setLens } = useDetailLens(entity, detail.defaultLens);
+  const primarySection = detail.primarySection;
+  const { lens, setLens } = useDetailLens(
+    entity,
+    primarySection ? "record" : detail.defaultLens,
+  );
   const bag = detailRecordSchema.parse(record);
   const title =
     readRecordField(record, titleField, z.string().catch("")) || bag.id;
   const status = headerStatus(queryClient, entity, record);
-  const summary = aiSummaryOf(queryClient, entity, record);
   // A hosted native workspace confines navigation to this record; list links
   // in the trail would be dead there, and native evidence hosts expect the
   // declared RecordDetailBody bands directly rather than web lenses.
@@ -1179,7 +1202,11 @@ function FullEntityDetail<E extends GenericDetailEntity>({
     // control reads "Edit Ingredient" to assistive tech and tests.
     primary: (
       <span className="inline-flex items-center gap-2">
-        {hosted ? null : lensToggle}
+        {hosted ? null : effectiveLens === "summary" ? (
+          lensToggle
+        ) : (
+          <span className="record-mobile-lens">{lensToggle}</span>
+        )}
         {editable ? (
           <Button
             variant="outline"
@@ -1245,7 +1272,16 @@ function FullEntityDetail<E extends GenericDetailEntity>({
           heroImages={heroImages}
           heroDisplayImage={heroDisplayImage}
           heroNo={bag.id}
-          status={status}
+          status={
+            effectiveLens === "record" ? (
+              <>
+                {status}
+                <RecordStatus entity={entity} record={record} />
+              </>
+            ) : (
+              status
+            )
+          }
           summary={
             <>
               <RecordContextLines entity={entity} record={record} />
@@ -1254,18 +1290,6 @@ function FullEntityDetail<E extends GenericDetailEntity>({
                   {absorbedRecordNotice(absorbed)}{" "}
                   <EntityRefLink entity={entity} id={bag.id} name={title} />
                 </p>
-              ) : null}
-              {summary && effectiveLens === "record" ? (
-                <div className="basis-full">
-                  <RecordAiSummary
-                    text={summary.text}
-                    attribution={
-                      summary.writtenAt
-                        ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
-                        : "Summary by Cubby"
-                    }
-                  />
-                </div>
               ) : null}
             </>
           }

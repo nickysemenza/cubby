@@ -13,10 +13,7 @@ import {
 import { z } from "zod";
 
 import { preloadCommandMenu } from "~/domains/command-menu/ui/command-menu-loader";
-import {
-  SidebarBuildPopover,
-  type SidebarBuildMetadata,
-} from "~/domains/shell/ui/app-footer";
+import { SidebarBuildPopover } from "~/domains/shell/ui/app-footer";
 import { MainNav } from "~/domains/shell/ui/main-nav";
 import {
   AuthenticatedShellAccount,
@@ -51,6 +48,7 @@ import {
 } from "~/entity/navigation/sidebar-rail-group";
 import { ShellWorkStatus } from "~/entity/navigation/work-nav-status";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
+import type { BuildMetadata } from "~/lib/build-metadata";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import {
@@ -78,7 +76,7 @@ const ShellAccount = AuthenticatedShellAccount;
 
 type AuthenticatedAppShellProps = {
   children: ReactNode;
-  buildMetadata: SidebarBuildMetadata;
+  buildMetadata: BuildMetadata;
   mainContentId: string;
   navigationProgress: ReactNode;
   onSearchClick: () => void;
@@ -247,7 +245,7 @@ function WorkspaceSidebar({
   onToggle,
   onSearchClick,
 }: {
-  buildMetadata: SidebarBuildMetadata;
+  buildMetadata: BuildMetadata;
   expanded: boolean;
   onToggle: () => void;
   onSearchClick: () => void;
@@ -275,7 +273,7 @@ function WorkspaceSidebar({
     >
       <div
         className={cn(
-          "flex h-10 shrink-0 items-center justify-center border-b border-border bg-sidebar px-2",
+          "flex h-(--app-sidebar-header-height) shrink-0 items-center justify-center border-b border-border bg-sidebar px-2",
           expanded && "lg:justify-between",
         )}
       >

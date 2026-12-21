@@ -2,6 +2,7 @@ import { getSourceRelease } from "~/server/cf-env";
 
 export interface SourceRelease {
   commit: string;
+  fullCommit?: string | null;
   branch: string;
   date: string | null;
   sentryRelease: string;

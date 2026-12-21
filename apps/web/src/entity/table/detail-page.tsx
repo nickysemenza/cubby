@@ -7,6 +7,8 @@ import { RecordWorkspace } from "~/ui/data-ink/table/record-workspace";
 import JsonRenderer from "~/ui/primitives/json-renderer";
 
 interface DetailSectionsProps {
+  primarySection?: string;
+  onOpenSummary?: () => void;
   /** Leading standalone workspace bands declared ahead of fact bands. */
   leadingSections?: IndexedSection[];
   /** The record's fact bands, in declared order. */
@@ -24,8 +26,6 @@ interface DetailSectionsProps {
   strip?: ReactNode;
   /** The record's cover, title and state on the sticky line. */
   compact?: ReactNode;
-  /** The stateful record's lifecycle, under its identity on its own page. */
-  lifecycle?: ReactNode;
   /** The record's timeline: the dossier's Activity tab on its own page. */
   activity?: ReactNode;
   /**
@@ -41,6 +41,8 @@ interface DetailSectionsProps {
  * panel's width.
  */
 export const DetailSections: FC<DetailSectionsProps> = ({
+  primarySection,
+  onOpenSummary,
   leadingSections = [],
   facts = [],
   sections,
@@ -50,7 +52,6 @@ export const DetailSections: FC<DetailSectionsProps> = ({
   machinery,
   strip,
   compact,
-  lifecycle,
   activity,
   page = true,
 }) => {
@@ -64,6 +65,8 @@ export const DetailSections: FC<DetailSectionsProps> = ({
     throw new Error("Detail section ids must be unique within a record page");
   return (
     <RecordWorkspace
+      primarySection={primarySection}
+      onOpenSummary={onOpenSummary}
       title={pageDetail?.identity}
       compact={compact}
       figures={figures}
@@ -75,7 +78,6 @@ export const DetailSections: FC<DetailSectionsProps> = ({
       strip={strip}
       keys={pageDetail !== undefined}
       tabs={pageDetail !== undefined}
-      lifecycle={pageDetail ? lifecycle : undefined}
       activity={activity}
       footer={
         isDebugEnabled ? (

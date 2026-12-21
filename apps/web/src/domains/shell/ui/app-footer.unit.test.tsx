@@ -92,7 +92,7 @@ it("labels an abbreviated commit accurately when the rail has no full SHA", asyn
   const trigger = screen.getByRole("button", {
     name: "Build details for example@0123456",
   });
-  expect(trigger).toHaveTextContent(/^$/);
+  expect(trigger.textContent).toBe("");
   fireEvent.click(trigger);
   fireEvent.click(
     await screen.findByRole("button", { name: "Copy short commit SHA" }),

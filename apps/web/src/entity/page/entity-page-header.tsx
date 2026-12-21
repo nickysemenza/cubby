@@ -177,14 +177,20 @@ function DetailBreadcrumb({
           </li>
         ) : (
           leadingLabel && (
-            <li className="inline-flex items-center">
+            <li className="record-identity-domain inline-flex items-center">
               <span>{leadingLabel}</span>
             </li>
           )
         )}
         {!listIsHubRoot && (
           <li className="inline-flex items-center gap-x-1">
-            {(hub || leadingLabel) && <Separator />}
+            {hub ? (
+              <Separator />
+            ) : leadingLabel ? (
+              <span className="record-identity-domain">
+                <Separator />
+              </span>
+            ) : null}
             <Link
               to={def.routes.list}
               aria-current={crumbs.length === 0 && !heroNo ? "page" : undefined}
@@ -490,14 +496,18 @@ export function ListPageHeader({
         data-workbench-tabs
         className={cn(
           "flex max-w-full min-w-0 overflow-hidden empty:hidden",
-          onHubTab ? "-my-2 self-stretch max-md:basis-full" : "-mb-2",
+          onHubTab ? "-my-2 self-stretch max-md:basis-full" : "-mb-2 md:-mb-1",
         )}
       />
     );
     return (
       <div
         data-workbench-band
-        className="border-b border-border bg-card px-2 py-2 max-md:sticky max-md:top-[var(--app-chrome-top)] max-md:z-20 md:px-4"
+        className={cn(
+          "border-b border-border bg-card px-2 py-2 max-md:sticky max-md:top-[var(--app-chrome-top)] max-md:z-20 md:px-4",
+          !onHubTab &&
+            "md:min-h-(--app-sidebar-header-height) md:bg-sidebar md:py-1",
+        )}
       >
         {hiddenHeading}
         <PageHeader

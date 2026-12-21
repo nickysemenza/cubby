@@ -854,6 +854,7 @@ function RelationWorkbench({
     onRowHover,
     onRowHoverEnd,
   } = list.inspection;
+  const actions = useBand()?.toolbarActions;
   const filtered = list.workbench.table.state.columnFilters.length > 0;
   return (
     <ListWorkbench<RelationRow>
@@ -864,15 +865,20 @@ function RelationWorkbench({
       ariaLabel={title}
       fillViewport={fillViewport}
       contextualStatus={
-        descendants ? (
-          <Button
-            size="sm"
-            variant={descendants.included ? "secondary" : "outline"}
-            aria-pressed={descendants.included}
-            onClick={() => descendants.setIncluded(!descendants.included)}
-          >
-            Include descendants
-          </Button>
+        actions || descendants ? (
+          <div className="flex items-center gap-1">
+            {actions}
+            {descendants ? (
+              <Button
+                size="sm"
+                variant={descendants.included ? "secondary" : "outline"}
+                aria-pressed={descendants.included}
+                onClick={() => descendants.setIncluded(!descendants.included)}
+              >
+                Include descendants
+              </Button>
+            ) : null}
+          </div>
         ) : undefined
       }
       emptyState={
