@@ -180,7 +180,7 @@ describe("durable Mail attachment upload reservations", () => {
         .where(eq(orderMailAttachment.id, f.attachment.id));
       expect(await f.read()).toMatchObject({
         mimeType: "application/pdf",
-        dataBase64: bytes.toString("base64"),
+        bytes,
       });
       const [retained] = await getDb(ctx.db)
         .select()
@@ -292,9 +292,7 @@ describe("durable Mail attachment upload reservations", () => {
     f.put.mockImplementation(f.storage.put);
     f.remove.mockImplementation(f.storage.delete);
     await correctEmailRelevance(ctx.db, f.input, ctx.actor);
-    expect((await f.read()).dataBase64).toBe(
-      Buffer.from("new").toString("base64"),
-    );
+    expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
     await getDb(ctx.db)
       .update(imageProcessingOrphan)
       .set({ createdAt: old })
@@ -303,9 +301,7 @@ describe("durable Mail attachment upload reservations", () => {
       1,
     );
     expect(f.objects.has(key)).toBe(false);
-    expect((await f.read()).dataBase64).toBe(
-      Buffer.from("new").toString("base64"),
-    );
+    expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
     expect(await getDb(ctx.db).select().from(imageProcessingOrphan)).toEqual(
       [],
     );

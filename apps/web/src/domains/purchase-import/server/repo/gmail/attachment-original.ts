@@ -1,7 +1,6 @@
 import {
   MAIL_ATTACHMENT_MAX_BYTES,
   mailAttachmentOriginal,
-  type MailAttachmentOriginal,
 } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq } from "drizzle-orm";
@@ -43,7 +42,7 @@ export async function loadMailAttachmentOriginal(
     expectedObjectKey?: string;
   },
   read: MailAttachmentReader = readOriginal,
-): Promise<MailAttachmentOriginal> {
+) {
   const [source] = await getDb(db)
     .select({ attachment: orderMailAttachment, imageKey: image.key })
     .from(orderMailAttachment)
@@ -81,7 +80,7 @@ export async function loadMailAttachmentOriginal(
   if (input.expectedChecksum && attachment.checksum !== input.expectedChecksum)
     throw new Error("Attachment original checksum changed.");
   const descriptor = mailAttachmentOriginal
-    .omit({ dataBase64: true, mimeType: true })
+    .omit({ dataBase64: true, mimeType: true, markdownText: true })
     .parse({
       attachmentId: attachment.providerAttachmentId,
       filename: attachment.filename,
@@ -122,11 +121,11 @@ export async function loadMailAttachmentOriginal(
     checksum: attachment.checksum,
     expectedMimeType: input.expectedMimeType,
   });
-  return mailAttachmentOriginal.parse({
+  return {
     ...descriptor,
-    mimeType: contentType,
-    dataBase64: Buffer.from(bytes).toString("base64"),
-  });
+    mimeType: mailAttachmentOriginal.shape.mimeType.parse(contentType),
+    bytes,
+  };
 }
 
 async function assertMailAttachmentOriginal(

@@ -7847,7 +7847,7 @@ describe("non-agent host service authority", () => {
       });
       assertNoRawLeak(JSON.stringify(pdfPage));
     }
-    expect(toMarkdown).toHaveBeenCalled();
+    expect(toMarkdown).toHaveBeenCalledWith(pdfBytes, "private-invoice.pdf");
 
     storage.mockClear();
     for (const fetchReceipt of [direct, read]) {

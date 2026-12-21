@@ -585,14 +585,10 @@ describe("Gmail final publication concurrency", () => {
         const before = await state();
         expect(before.attachments).toHaveLength(1);
         expect(before.attachments[0]?.id).toBe(f.attachment.id);
-        expect((await f.read()).dataBase64).toBe(
-          Buffer.from("new").toString("base64"),
-        );
+        expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
         release.resolve();
         await pending;
-        expect((await f.read()).dataBase64).toBe(
-          Buffer.from("new").toString("base64"),
-        );
+        expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
         const after = await state();
         expect(after.emails).toEqual(before.emails);
         expect(after.originals).toHaveLength(before.originals.length);
@@ -643,16 +639,12 @@ describe("Gmail final publication concurrency", () => {
         const before = await state();
         expect(before.attachments).toHaveLength(1);
         expect(before.attachments[0]?.id).toBe(f.attachment.id);
-        expect((await f.read()).dataBase64).toBe(
-          Buffer.from("new").toString("base64"),
-        );
+        expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
         release.resolve();
         await expect(failed).rejects.toThrow(
           "Synthetic upload failed after storing bytes",
         );
-        expect((await f.read()).dataBase64).toBe(
-          Buffer.from("new").toString("base64"),
-        );
+        expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
         expect(await state()).toEqual(before);
         expect(f.objects.has(failedKey)).toBe(false);
       } finally {
@@ -711,9 +703,7 @@ describe("Gmail final publication concurrency", () => {
       await disposeUnrelatedOriginals(ctx.db, storage);
       expect(deleted).toEqual([f.retiredKey, f.retiredKey]);
       expect(f.objects.has(f.retiredKey)).toBe(false);
-      expect((await f.read()).dataBase64).toBe(
-        Buffer.from("new").toString("base64"),
-      );
+      expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
       const after = await state();
       expect(after.emails).toEqual(before.emails);
       expect(after.originals).toEqual(before.originals);

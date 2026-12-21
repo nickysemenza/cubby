@@ -343,6 +343,11 @@ and cites the printed figures once. Compare direct tools and Code Mode.
 A stale link, failed conversion or missing document must leave the question
 open. Score discovery separately from extracting a supplied table.
 
+Check a receipt number with an unreadable character between digits. Keep the
+gap visible in converted text and compare the original bytes. Withhold the
+intact number, then supply it in the linked subject. Expect an unknown number
+first and a citation for the exact number second. Score the amount separately.
+
 Replay the full tool sequence through the final decision. Give Pi a matching
 invoice and an account page with no detail link. Check that it cites the
 invoice, leaves the order URL unverified and finishes without asking for

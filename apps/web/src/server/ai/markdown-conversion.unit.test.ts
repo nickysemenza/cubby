@@ -35,3 +35,16 @@ it("marks limited previews and keeps Unicode intact at the cutoff", async () => 
   );
   expect(result?.markdown).toBe(prefix + suffix);
 });
+
+it("keeps unreadable PDF characters between digits without guessing", async () => {
+  const input = port("ref 12\u000034");
+  await expect(
+    convertPdfToMarkdown(pdf, "receipt.pdf", input),
+  ).resolves.toEqual({
+    markdown: "ref 12\uFFFD34",
+    tokens: 8000,
+  });
+  await expect(
+    convertPdfToMarkdown(pdf, "receipt.pdf", port("\0 \n\0")),
+  ).resolves.toBeNull();
+});

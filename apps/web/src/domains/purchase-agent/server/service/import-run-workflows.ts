@@ -84,6 +84,8 @@ citations. Cubby applies the member’s policy.
    In that same script, return short excerpts around all requested fields for
    each Email. Collapse whitespace first. Keep values intact across line breaks
    and decimal points. A period in a price is not a sentence boundary.
+   For unreadable characters (�), use a fully
+   legible match elsewhere and cite it. Otherwise leave value and source unknown.
    Cite each Email shortcode and matching facts in the rationale or finding detail.
    After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers.
    Check linkedOrders too. These email reports give ordered quantities and
