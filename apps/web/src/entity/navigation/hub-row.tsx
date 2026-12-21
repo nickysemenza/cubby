@@ -125,7 +125,7 @@ export function HubRow() {
     >
       {/* Phones name the hub in the top bar. The page's own title stays its
           H1 (visually hidden), so the hub name is not a second heading. */}
-      <p className="shrink-0 self-center text-xl/7 font-semibold text-foreground-strong max-md:hidden">
+      <p className="shrink-0 self-center heading-page max-md:hidden">
         {hub.label}
       </p>
       <RouteTabs

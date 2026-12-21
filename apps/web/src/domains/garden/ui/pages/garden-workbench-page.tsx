@@ -12,7 +12,12 @@ export function GardenWorkbenchPage() {
   const [currentYear] = useState(() => new Date().getUTCFullYear());
   const year = search.year ?? currentYear;
   return (
-    <Page variant="list" title="Garden workbench" layout="full">
+    <Page
+      variant="list"
+      title="Garden workbench"
+      layout="full"
+      bodyGutter="standard"
+    >
       <GardenWorkbench
         mode={search.mode ?? "timing"}
         year={year}

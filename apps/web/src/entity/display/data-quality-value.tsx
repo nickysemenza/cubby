@@ -182,8 +182,15 @@ export function DataQualityValue({
   }
   if (quality.missing === 0) {
     const isExcepted = quality.status === "complete_with_exceptions";
-    const Icon = isExcepted ? VerifiedIcon : SuccessIcon;
-    const tone = isExcepted ? "text-muted-foreground" : "text-positive/85";
+    // Some reads carry the status without its gap count.
+    const [Icon, tone] =
+      quality.status === "defect"
+        ? [FailureIcon, "text-destructive"]
+        : quality.status === "needs_data"
+          ? [ErrorIcon, "text-warning-ink"]
+          : isExcepted
+            ? [VerifiedIcon, "text-muted-foreground"]
+            : [SuccessIcon, "text-positive/85"];
     if (dense) {
       return (
         <QualityTip enabled={tooltip} content={label}>
@@ -239,10 +246,13 @@ export function EntityQualityFact({
   entity,
   id,
   envelope,
+  compact,
 }: {
   entity: Entity;
   id: string;
   envelope?: ReadableFieldEnvelope;
+  /** Icon only, for a row whose column already names the fact. */
+  compact?: boolean;
 }) {
   const parsed = envelope
     ? dataQuality.safeParse(fieldValueOf(envelope)).data
@@ -253,6 +263,7 @@ export function EntityQualityFact({
       <FieldValueMark envelope={envelope}>
         <DataQualityValue
           quality={quality}
+          compact={compact}
           scored={z.enum(scoredEntities).safeParse(entity).success}
         />
       </FieldValueMark>

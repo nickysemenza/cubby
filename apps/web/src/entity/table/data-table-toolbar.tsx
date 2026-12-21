@@ -15,10 +15,7 @@ import {
   isLockedColumn,
 } from "~/ui/data-ink/table/column-layout";
 import { FieldPresentationMark } from "~/ui/data-ink/table/column-presentation";
-import {
-  ColumnVisibilityList,
-  DataTableViewOptions,
-} from "~/ui/data-ink/table/data-table-view-options";
+import { ColumnVisibilityList } from "~/ui/data-ink/table/data-table-view-options";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
 import { sortableFields } from "~/ui/data-ink/table/table-meta";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
@@ -82,6 +79,8 @@ interface DataTableToolbarProps<TData extends RowData> {
   /** Embedded relationship ledgers keep query tools but omit page-owned views. */
   variant?: "page" | "embedded";
   embeddedGroupLabel?: string;
+  /** The row-height switch, shown as a row of the Display menu. */
+  densityControl?: ReactNode;
   /**
    * Extra items appended to the page-mode `Actions ▾` menu, after a
    * separator — the caller's inspector toggle and grouped-list toggle, which
@@ -360,6 +359,7 @@ function QueryTierFieldset<TData extends RowData>({
   isTransitioning,
   isPage,
   embeddedGroupLabel,
+  densityControl,
   problemStatus,
   additionalContent,
   filterOptionHints,
@@ -373,6 +373,7 @@ function QueryTierFieldset<TData extends RowData>({
   isTransitioning: boolean;
   isPage: boolean;
   embeddedGroupLabel?: string;
+  densityControl?: ReactNode;
   actionsTarget: HTMLDivElement | null;
   tabsTarget: HTMLDivElement | null;
   problemStatus: ReactNode;
@@ -393,31 +394,38 @@ function QueryTierFieldset<TData extends RowData>({
     Boolean(table.options.meta?.grouping?.active);
   const hasSort = sortableFields(table).length > 0;
   const displaySections = listQuery?.displaySections ?? ownSections;
-  const display = !isPage ? null : (
-    <DisplayMenu
-      customized={customized}
-      hiddenColumnCount={
-        table
-          .getAllLeafColumns()
-          .filter(
-            (column) =>
-              !isLockedColumn(column) &&
-              column.getCanHide() &&
-              !column.getIsVisible(),
-          ).length
-      }
-      columns={
-        showViewOptions ? <ColumnVisibilityList table={table} /> : undefined
-      }
-    >
-      {displaySections}
-      {hasSort && (
-        <DisplayRow label="Sort">
-          <SortMenu table={table} />
-        </DisplayRow>
-      )}
-    </DisplayMenu>
-  );
+  const display =
+    !isPage && !showViewOptions ? null : (
+      <DisplayMenu
+        customized={customized}
+        hiddenColumnCount={
+          table
+            .getAllLeafColumns()
+            .filter(
+              (column) =>
+                !isLockedColumn(column) &&
+                column.getCanHide() &&
+                !column.getIsVisible(),
+            ).length
+        }
+        columns={
+          showViewOptions ? <ColumnVisibilityList table={table} /> : undefined
+        }
+      >
+        {displaySections}
+        {hasSort && (
+          <DisplayRow label="Sort">
+            <SortMenu table={table} />
+          </DisplayRow>
+        )}
+        {densityControl && (
+          // Touch keeps the comfortable row, so the choice is desktop only.
+          <div className="hidden md:pointer-fine:block">
+            <DisplayRow label="Rows">{densityControl}</DisplayRow>
+          </div>
+        )}
+      </DisplayMenu>
+    );
   const menu = isPage ? (
     <fieldset disabled={isTransitioning}>
       <ActionsMenu
@@ -441,15 +449,22 @@ function QueryTierFieldset<TData extends RowData>({
         wrap
         className={isPage ? "min-w-0 flex-1" : undefined}
       >
-        {isPage && problemStatus}
+        {problemStatus}
         {additionalContent && (
           <fieldset disabled={isTransitioning} className="contents">
             {additionalContent}
           </fieldset>
         )}
+        {!isPage && <GroupMenu table={table} label={embeddedGroupLabel} />}
         {/* A 12rem basis wraps the filters onto their own row on a narrow
-            pane instead of squeezing their chips under the controls. */}
-        <div className="min-w-0 flex-[1_1_12rem]">
+            pane instead of squeezing their chips under the controls. An
+            embedded search stays a control's width beside its table's tools. */}
+        <div
+          className={cn(
+            "min-w-0",
+            isPage ? "flex-[1_1_12rem]" : "ms-auto max-w-80 flex-[1_1_15rem]",
+          )}
+        >
           <LedgerFilters
             table={table}
             entity={entity}
@@ -459,7 +474,6 @@ function QueryTierFieldset<TData extends RowData>({
         </div>
         {display}
         {isPage && <CopyViewLink />}
-        {!isPage && <GroupMenu table={table} label={embeddedGroupLabel} />}
         {isPage && tabsTarget
           ? createPortal(
               <SavedViewTabs table={table} entity={entity} />,
@@ -490,6 +504,7 @@ export function DataTableToolbar<TData extends RowData>({
   portalWorkbenchUtilities = false,
   variant = "page",
   embeddedGroupLabel,
+  densityControl,
   actionsMenuExtra,
 }: DataTableToolbarProps<TData>) {
   const workbenchTarget = usePageWorkbenchTarget();
@@ -509,12 +524,6 @@ export function DataTableToolbar<TData extends RowData>({
       sorting={table.state.sorting}
     />
   );
-  // Embedded keeps its own compact "Columns" trigger to the left of the query
-  // tier — page-mode folds the equivalent control into `Display` instead.
-  const embeddedUtilities = !isPage && showViewOptions && (
-    <DataTableViewOptions table={table} />
-  );
-
   const fieldset = (
     <QueryTierFieldset
       actionsTarget={actionsTarget}
@@ -524,6 +533,7 @@ export function DataTableToolbar<TData extends RowData>({
       isTransitioning={isTransitioning}
       isPage={isPage}
       embeddedGroupLabel={embeddedGroupLabel}
+      densityControl={densityControl}
       problemStatus={problemStatus}
       additionalContent={additionalContent}
       filterOptionHints={filterOptionHints}
@@ -557,14 +567,6 @@ export function DataTableToolbar<TData extends RowData>({
         variant === "embedded" ? "min-h-8 gap-1" : "min-h-10 gap-2",
         className,
       )}
-      start={
-        !isPage && (
-          <Row align="center" gap="xs" className="shrink-0">
-            {problemStatus}
-            {embeddedUtilities}
-          </Row>
-        )
-      }
       end={<div className="min-w-0 flex-1">{fieldset}</div>}
     />
   );

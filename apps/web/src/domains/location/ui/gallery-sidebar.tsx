@@ -48,7 +48,7 @@ export function GallerySidebar({
         collapsed ? "md:w-9" : "md:w-56 xl:w-64",
       )}
     >
-      <div className="flex min-h-9 items-center justify-between border-b border-border px-1">
+      <div className="flex min-h-7 items-center justify-between border-b border-border px-1">
         {collapsed && (
           <span className="px-1 text-xs font-medium md:hidden">Locations</span>
         )}
@@ -62,6 +62,14 @@ export function GallerySidebar({
             All locations
           </button>
         )}
+        {!collapsed && (
+          <span
+            className="ms-auto pe-1 text-2xs text-muted-foreground"
+            title="Inventory entries including descendants"
+          >
+            Items
+          </span>
+        )}
         <Button
           variant="ghost"
           size="icon"
@@ -70,7 +78,7 @@ export function GallerySidebar({
             collapsed ? "Show location navigation" : "Hide location navigation"
           }
           aria-expanded={!collapsed}
-          className="size-8"
+          className="size-6 max-md:size-11"
         >
           <SidebarIcon aria-hidden className="size-3.5" />
         </Button>
@@ -80,12 +88,6 @@ export function GallerySidebar({
           ref={outlineRef}
           className="max-h-56 min-h-0 overflow-y-auto md:max-h-none md:flex-1"
         >
-          <div
-            className="px-2 pt-1 text-right text-2xs text-muted-foreground"
-            title="Inventory entries including descendants"
-          >
-            Items
-          </div>
           {locations.length ? (
             <LocationOutline
               locations={locations}

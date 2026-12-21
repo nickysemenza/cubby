@@ -103,7 +103,7 @@ export function WorkStatusLine() {
   const meta = pulse.data?.meta;
   const retained = pulse.isError || meta?.fromCache;
   return (
-    <span className="inline-flex flex-col gap-0.5">
+    <span className="inline-flex flex-col gap-x-3 gap-y-0.5 md:flex-row md:flex-wrap md:items-center">
       <Line>
         <Dot tone={retained ? "quiet" : data.statusTone} />
         {phrases.map((phrase, index) => {

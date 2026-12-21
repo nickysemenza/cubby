@@ -307,7 +307,7 @@ function ViewTabs({
                 variant="ghost"
                 size="xs"
                 aria-label={`All ${label.toLowerCase()}`}
-                className="mb-1 shrink-0 gap-1 text-xs text-muted-foreground hover:text-foreground"
+                className="shrink-0 gap-1 self-center text-xs text-muted-foreground hover:text-foreground"
               />
             }
           >

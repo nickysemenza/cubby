@@ -145,9 +145,21 @@ export function SummaryMasthead({
   if (!eyebrow && !title && !dek && !hasMetaRow && !subModeSwitcher)
     return null;
   return (
-    <header className={cn("flex min-w-0 flex-col gap-2", className)}>
+    <header
+      className={cn(
+        "flex min-w-0 flex-col gap-2",
+        !title && !dek && !hasMetaRow && !subModeSwitcher && "md:hidden",
+        className,
+      )}
+    >
       {eyebrow || subModeSwitcher ? (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div
+          className={cn(
+            "flex min-w-0 flex-wrap items-center justify-between gap-2",
+            // The desktop record header already names the type.
+            !subModeSwitcher && "md:hidden",
+          )}
+        >
           {eyebrow ? (
             <p className="text-xs font-medium text-muted-foreground">
               {eyebrow}
@@ -851,17 +863,17 @@ export function ReceiptLedger({
 }) {
   if (!lines.length) return null;
   return (
-    <div className="min-w-0 border-t border-border py-2 text-sm">
+    <div className="@container min-w-0 border-t border-border py-2 text-sm">
       {title ? (
         <div className="pb-1.5 text-xs font-medium text-muted-foreground">
           {title}
         </div>
       ) : null}
-      <dl className="divide-y divide-hairline-soft">
+      <dl className="divide-y divide-hairline-soft @4xl:grid @4xl:grid-cols-2 @4xl:gap-x-8 @4xl:divide-y-0">
         {lines.map((line) => (
           <div
             key={line.id}
-            className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-baseline gap-x-2 py-1 text-[0.8125rem] leading-5 pointer-coarse:py-1.5"
+            className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-baseline gap-x-2 border-hairline-soft py-1 text-[0.8125rem] leading-5 @md:grid-cols-[minmax(7rem,12rem)_minmax(0,1fr)] @4xl:border-b pointer-coarse:py-1.5"
           >
             <dt className="min-w-0 wrap-anywhere text-muted-foreground">
               {line.icon ? (
@@ -872,7 +884,7 @@ export function ReceiptLedger({
               ) : null}
               {line.label}
             </dt>
-            <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums">
+            <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums @md:text-left">
               {line.value}
             </dd>
           </div>

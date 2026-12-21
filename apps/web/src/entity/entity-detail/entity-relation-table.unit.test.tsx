@@ -347,9 +347,13 @@ describe("EntityRelationTable", () => {
       "full",
     );
     expect(tools.getByRole("button", { name: "Add item" })).toBeVisible();
-    expect(tools.getByRole("button", { name: /^Columns/ })).toBeVisible();
     expect(tools.getByRole("button", { name: "Filters" })).toBeVisible();
-    expect(tools.getByRole("button", { name: "Compact" })).toBeVisible();
+    fireEvent.click(tools.getByRole("button", { name: "Display" }));
+    expect(
+      await screen.findByRole("button", { name: "Compact" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Columns/ })).toBeVisible();
+    fireEvent.click(tools.getByRole("button", { name: "Display" }));
     const breakdown = tools.getByRole("button", { name: "Breakdown: None" });
     fireEvent.click(toggle);
     await waitFor(() =>

@@ -849,7 +849,6 @@ function RelationWorkbench({
     preview,
     floatingInspector,
     closePreview,
-    inspectorToggle,
     onRowClick,
     onRowHover,
     onRowHoverEnd,
@@ -867,7 +866,6 @@ function RelationWorkbench({
       contextualStatus={
         actions || descendants ? (
           <div className="flex items-center gap-1">
-            {actions}
             {descendants ? (
               <Button
                 size="sm"
@@ -878,6 +876,7 @@ function RelationWorkbench({
                 Include descendants
               </Button>
             ) : null}
+            {actions}
           </div>
         ) : undefined
       }
@@ -891,7 +890,6 @@ function RelationWorkbench({
         onRowHover,
         onRowHoverEnd,
         currentRowId: preview?.rowKey ?? preview?.id,
-        inspectorToggle,
         inspector: {
           title: preview?.name ?? title,
           content: floatingInspector,

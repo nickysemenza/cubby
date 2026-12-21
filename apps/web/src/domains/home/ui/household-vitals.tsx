@@ -89,7 +89,7 @@ export function HouseholdVitals() {
   return (
     <nav
       aria-label="Household vitals"
-      className="flex flex-wrap items-center gap-y-1 border-y border-hairline-soft py-1.5 text-xs text-muted-foreground"
+      className="flex flex-wrap items-center gap-y-1 border-b border-hairline-soft pb-1.5 text-xs text-muted-foreground max-md:border-t max-md:pt-1.5"
     >
       {items.map((item, index) => (
         <Fragment key={item.key}>

@@ -11,7 +11,7 @@
       flex-wrap: wrap;
       align-items: center;
       min-block-size: var(--app-sidebar-header-height);
-      gap: 0.25rem 0.5rem;
+      gap: 0.25rem 0.25rem;
       padding: 0.125rem 1rem;
       border-block-end: 1px solid var(--border);
       background: var(--sidebar);
@@ -37,7 +37,7 @@
     & .record-identity-main {
       flex: 1 1 24rem;
       align-items: center;
-      gap: 0.25rem 0.5rem;
+      gap: 0.25rem 0.25rem;
     }
 
     & .record-identity-details {
@@ -49,15 +49,21 @@
     }
 
     & .record-identity-title {
-      font-size: var(--text-xl);
-      max-inline-size: min(28vw, 100%);
-      overflow-wrap: anywhere;
+      max-inline-size: min(36vw, 100%);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    & .record-identity-code {
+      background: none;
+      padding-inline: 0;
     }
 
     & .record-identity-cover {
       /* Preserve the MediaCover request size and mobile thumbnail. */
-      inline-size: 28px !important;
-      block-size: 28px !important;
+      inline-size: 24px !important;
+      block-size: 24px !important;
       border-radius: var(--radius-chip);
     }
 
@@ -71,7 +77,6 @@
       flex: 1 1 12rem;
       align-items: center;
       column-gap: 0.75rem;
-      border-inline-start: 1px solid var(--border);
       padding-inline-start: 0.5rem;
       overflow-wrap: anywhere;
     }

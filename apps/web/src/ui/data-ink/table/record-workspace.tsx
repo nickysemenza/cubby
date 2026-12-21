@@ -8,6 +8,8 @@ import {
   useState,
 } from "react";
 
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import {
   OVERFLOW_FADE_X,
   useOverflowFade,
@@ -44,15 +46,8 @@ const isHosted = () =>
 
 /** A fine-pointer desktop outside a hosted native workspace: the page has keys. */
 function useFineDesktop() {
-  const [fine, setFine] = useState(false);
-  useEffect(() => {
-    const media = window.matchMedia?.(FINE_DESKTOP);
-    const update = () => setFine((media?.matches ?? true) && !isHosted());
-    media?.addEventListener("change", update);
-    update();
-    return () => media?.removeEventListener("change", update);
-  }, []);
-  return fine;
+  const [hosted] = useState(isHosted);
+  return useMediaQuery(FINE_DESKTOP) && !hosted;
 }
 
 interface Cursor {
@@ -563,6 +558,7 @@ export function RecordWorkspace({
 }) {
   const [hosted] = useState(isHosted);
   const fine = useFineDesktop();
+  const hydrated = useHydrated();
   const {
     workspaceRef,
     bodyRef,
@@ -668,6 +664,11 @@ export function RecordWorkspace({
           ref={bodyRef}
           className="record-sheet"
           data-machinery={showMachinery || undefined}
+          // The server cannot tell a desktop from a phone, so it draws
+          // Overview; a desktop holds that paint until its own tab is known.
+          data-landing-pending={
+            (tabs && primarySection !== undefined && !hydrated) || undefined
+          }
         >
           {strip != null ? <div className="record-strip">{strip}</div> : null}
           <div className="record-bands">

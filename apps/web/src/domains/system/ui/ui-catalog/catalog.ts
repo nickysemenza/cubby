@@ -260,7 +260,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "data-table-view-options",
-      "DataTableViewOptions and ColumnVisibilityList",
+      "ColumnVisibilityList",
       { files: ["ui/data-ink/table/data-table-view-options.tsx"] },
     ],
     [

@@ -10,6 +10,7 @@ export function RecordTitle({
 }) {
   return (
     <h1
+      title={typeof children === "string" ? children : undefined}
       className={cn(
         "min-w-0 heading-page leading-tight break-words text-foreground-strong",
         className,
