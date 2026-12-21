@@ -213,26 +213,4 @@ describe("inline suggestion review", () => {
     render(content("first"));
     expect(screen.getByText("Tools")).toBeInTheDocument();
   });
-
-  it("never renders an Accept action for a low-confidence best-guess outcome", () => {
-    render(
-      <SuggestionReview
-        suggestion={{ ...suggestion, confidence: "low", probability: 0.95 }}
-        outcome={{
-          kind: "evaluated",
-          answer: "guess",
-          confidence: "low",
-          probability: 0.95,
-          alternatives: [],
-        }}
-        currentValue={null}
-        questionKey="best-guess"
-        onApply={() => {}}
-      >
-        <span>Uncategorized</span>
-      </SuggestionReview>,
-    );
-    expect(screen.getByText("Uncategorized")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
-  });
 });

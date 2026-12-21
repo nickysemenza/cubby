@@ -236,8 +236,6 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     };
   }, []);
   const suggestion = context?.suggestions[field] ?? null;
-  const outcome = context?.outcomeFor(field) ?? null;
-  const isGuess = outcome?.kind === "evaluated" && outcome.answer === "guess";
   const resolution = context?.resolutionFor(field) ?? null;
   const autoApplyAllowed =
     context !== null && applyPolicy(context.entity, field) === "auto";
@@ -261,8 +259,6 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
           fieldValueOf(resolution) === null
         )) ||
       !suggestion?.value ||
-      isGuess ||
-      suggestion.confidence === "low" ||
       suggestion.probability == null ||
       suggestion.probability < HIGH_CONFIDENCE_PROBABILITY ||
       applied
@@ -295,7 +291,6 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     disabled,
     autoApplyAllowed,
     isDirty,
-    isGuess,
     suggestion,
     applied,
     form,
@@ -324,7 +319,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
       suggestion?.financeReview ||
       isDirty ||
       context.isFetching ||
-      (suggestion?.value && !isGuess) ||
+      suggestion?.value ||
       !context.isAutoFilled(field)
     ) {
       return;
@@ -344,7 +339,6 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     disabled,
     autoApplyAllowed,
     isDirty,
-    isGuess,
     suggestion,
     form,
     name,

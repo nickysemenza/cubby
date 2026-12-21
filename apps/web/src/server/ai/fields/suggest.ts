@@ -673,7 +673,7 @@ async function resolveReferenceTarget(
           (entry) => !ancestorIds.has(spec.idOf(entry.candidate)),
         );
         const [top, ...rest] = ranked;
-        if (top) {
+        if (top && top.probability > 0) {
           const alternatives = mapAlternatives(
             rest.slice(0, 3),
             spec.idOf,
