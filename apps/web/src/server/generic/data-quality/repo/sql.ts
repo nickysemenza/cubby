@@ -136,7 +136,7 @@ export const currentQualityException = (visible?: PurchaseVisibility) => {
     WHERE change."entityId" = ${entityId}
       AND change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
       AND change."createdAt" > ${updatedAt}
-      AND ${changedAuditFields(sql`CASE ${dataExceptionRecord.check}
+      AND ${changedAuditFields(sql`CASE ${outer(dataExceptionRecord.check)}
         WHEN ${dataCheck.enum.product_external_id} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
         WHEN ${dataCheck.enum.product_unpurchased} THEN ${textArrayParam(["acquisitionOrigin", "brandId", "model"])}
         WHEN ${dataCheck.enum.order_id} THEN ${textArrayParam(["vendorId", "vendorAccountId", "orderId"])}
@@ -147,33 +147,33 @@ export const currentQualityException = (visible?: PurchaseVisibility) => {
   -- includes-deleted: an identifier withdrawn later still disproves never issued
   AND NOT EXISTS (
     SELECT FROM "EntityExternalId" evidence
-    WHERE ${dataExceptionRecord.check} = ${dataCheck.enum.product_external_id}
+    WHERE ${outer(dataExceptionRecord.check)} = ${dataCheck.enum.product_external_id}
       AND evidence."entityId" = ${entityId} AND evidence."createdAt" > ${updatedAt}
   )
   -- includes-deleted: a removed acquisition calls for fresh confirmation
   AND NOT EXISTS (
-    SELECT FROM "Expense" line WHERE ${dataExceptionRecord.check}=${dataCheck.enum.product_unpurchased}
+    SELECT FROM "Expense" line WHERE ${outer(dataExceptionRecord.check)}=${dataCheck.enum.product_unpurchased}
       AND ${visible ? sql`${visible.expense(sql`line."purchaseId"`, sql`line."bookingTransactionCode"`)} AND` : sql``} line."productId"=${entityId} AND line."createdAt" > ${updatedAt}
   )
   -- includes-deleted: an unlinked purchase supersedes the original absence assertion
   AND NOT EXISTS (
-    SELECT FROM "EntityLink" link WHERE ${dataExceptionRecord.check}=${dataCheck.enum.product_unpurchased}
+    SELECT FROM "EntityLink" link WHERE ${outer(dataExceptionRecord.check)}=${dataCheck.enum.product_unpurchased}
       AND ${visible ? sql`${visible.includes(sql`link."fromEntityId"`)} AND` : sql``} link.kind=${"purchaseProduct"} AND ${entityId} IN (link."fromEntityId",link."toEntityId")
       AND link."createdAt" > ${updatedAt}
   )
   -- includes-deleted: a withdrawn bank record requires fresh transfer review
   AND NOT EXISTS (
-    SELECT FROM "FinancialTransaction" charge WHERE ${dataExceptionRecord.check}=${dataCheck.enum.ledger_transfer_transaction}
+    SELECT FROM "FinancialTransaction" charge WHERE ${outer(dataExceptionRecord.check)}=${dataCheck.enum.ledger_transfer_transaction}
       AND charge."ledgerTransferId"=${entityId} AND charge."createdAt" > ${updatedAt}
       AND charge.status <> ${financialTransactionStatus.enum.void}
   )`;
   // This predicate only interpolates code-owned constants and SQL identifiers.
-  return sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDistinctReason} THEN EXISTS (
+  return sql<boolean>`CASE WHEN ${outer(dataExceptionRecord.reason)} = ${researchDistinctReason} THEN EXISTS (
       SELECT FROM "Decision" answer JOIN "Product" peer ON
         'product:' || peer.id::text = CASE WHEN answer.subject = 'product:' || ${entityId}::text
           THEN answer.slot ELSE answer.subject END
-      WHERE answer.id = CASE WHEN pg_input_is_valid(split_part(${dataExceptionRecord.note}, 'Decision ', 2), ${"uuid"})
-        THEN split_part(${dataExceptionRecord.note}, 'Decision ', 2)::uuid END
+      WHERE answer.id = CASE WHEN pg_input_is_valid(split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2), ${"uuid"})
+        THEN split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2)::uuid END
         AND answer.kind = ${"distinct"} AND answer.channel = ${"identity"} AND ${notDeleted("peer")}
         AND NOT EXISTS (SELECT FROM "Decision" newer WHERE newer.channel = answer.channel
           AND newer.subject = answer.subject AND newer.slot = answer.slot
@@ -181,9 +181,9 @@ export const currentQualityException = (visible?: PurchaseVisibility) => {
         AND NOT EXISTS (SELECT FROM "AuditLog" change
           WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > ${updatedAt}
             AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
-    ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
+    ) WHEN ${outer(dataExceptionRecord.reason)} = ${researchDuplicateReason}
         THEN ${openResearchDuplicateSql(outer(dataExceptionRecord.entityKind), outer(dataExceptionRecord.entityId))}
-        WHEN ${dataExceptionRecord.reason} = ${"not_issued"} THEN ${absenceStillCurrent}
+        WHEN ${outer(dataExceptionRecord.reason)} = ${"not_issued"} THEN ${absenceStillCurrent}
         WHEN ${waitingQualitySql(sql`"DataException"`)} THEN NOT (
           EXISTS (SELECT FROM "AuditLog" change
             WHERE change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
@@ -191,7 +191,7 @@ export const currentQualityException = (visible?: PurchaseVisibility) => {
               AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND change.provenance IS NULL
               AND NOT ${ownWrite(sql`change."createdAt"`, sql`change."runId"`)}
-              AND (${changedAuditFields(sql`${textArrayParam(["name", "description", "notes", "aliases"])} || CASE ${dataExceptionRecord.check}
+              AND (${changedAuditFields(sql`${textArrayParam(["name", "description", "notes", "aliases"])} || CASE ${outer(dataExceptionRecord.check)}
                   WHEN ${"product_brand"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
                   WHEN ${"product_external_id"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
                   WHEN ${"product_category"} THEN ${textArrayParam(["categoryId", "model", "externalIds"])}
