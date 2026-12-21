@@ -4,6 +4,8 @@ import {
   type FinanceCategoryApplyInput,
   financeCategoryReviewSchema,
 } from "@cubby/schemas/ai";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   financeReviewFields,
   isFinanceReviewEntity,
@@ -28,7 +30,7 @@ import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -40,26 +42,11 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 const evidenceRow = z.record(z.string(), z.json());
 const rowsSchema = z.array(evidenceRow);
 const financeTables = {
-  financialTransaction: "FinancialTransaction",
   purchase: "Purchase",
   expense: "Expense",
 } as const;
 type FinanceEntity = keyof typeof financeTables;
 const rootFields = {
-  financialTransaction: [
-    "shortcode",
-    "merchant",
-    "rawDescription",
-    "sourceCategory",
-    "kind",
-    "notes",
-    "amount",
-    "transactionDate",
-    "postedDate",
-    "status",
-    "purchaseId",
-    "spendingCategoryId",
-  ],
   purchase: [
     "shortcode",
     "name",
@@ -172,23 +159,42 @@ export async function loadFinanceSuggestionContext(
     entity === "expense"
       ? sql`(SELECT to_jsonb(r."categoryCodes") FROM (${expenseCategoryRepeatsSql(undefined, sql`saved.id`)}) r)`
       : sql`NULL`;
+  // Other items give receipt context, never their assigned or inherited answers.
+  // Keep the target separate even when another line sorts ahead of it.
+  const otherItems =
+    entity === "expense"
+      ? sql`(
+    SELECT jsonb_agg(to_jsonb(item) ORDER BY item.shortcode)
+    FROM (
+      SELECT e.shortcode, e.name, ${minorToDollarsSql(sql`e."costMinor"`, "float8")} AS cost,
+        e."productQuantity"
+      FROM "Expense" e
+      WHERE e."purchaseId" = saved."purchaseId" AND e.id <> saved.id AND ${notDeleted("e")}
+        AND e."lineKind" = ${expenseLineKindSchema.enum.principal}
+        AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+        AND ${sql.raw(actualExpenseSql("e"))} AND e."costMinor" > 0 AND e."offsetsExpenseId" IS NULL
+      ORDER BY e.shortcode LIMIT 200
+    ) item
+  )`
+      : sql`NULL`;
   const rootRows = z
     .array(
       z.object({
         data: evidenceRow,
+        otherItems: rowsSchema.nullable(),
         repeatCodes: z.array(z.string()).nullable(),
       }),
     )
     .parse(
       await database.execute(
         sql`
-    SELECT to_jsonb(saved) AS data, ${repeatCodes} AS "repeatCodes" FROM ${sql.identifier(financeTables[entity])} saved WHERE id = ${id} AND ${notDeleted("saved")}
+    SELECT to_jsonb(saved) AS data, ${otherItems} AS "otherItems", ${repeatCodes} AS "repeatCodes" FROM ${sql.identifier(financeTables[entity])} saved WHERE id = ${id} AND ${notDeleted("saved")}
   `,
         "objects",
       ),
     );
   const row = rootRows[0]?.data;
-  if (!row || (entity === "financialTransaction" && row.status === "void"))
+  if (!row)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Finance category suggestions require a live saved record.",
@@ -196,16 +202,8 @@ export async function loadFinanceSuggestionContext(
   const root = Object.fromEntries(
     rootFields[entity].map((key) => [key, row[key] ?? null]),
   );
-  // UNION folds the legacy purchase pointer and live allocations without
-  // multiplying receipt lines. Each signed allocation remains separate evidence.
-  const links =
-    entity === "financialTransaction"
-      ? sql`
-    SELECT p.id FROM "Purchase" p WHERE p.id = ${row.purchaseId ?? null} AND ${notDeleted("p")}
-    UNION SELECT p.id FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id = a."purchaseId"
-    WHERE a."transactionId" = ${id} AND ${notDeleted("a")} AND ${notDeleted("p")}
-  `
-      : sql`SELECT p.id FROM "Purchase" p WHERE p.id = ${entity === "purchase" ? id : (row.purchaseId ?? null)} AND ${notDeleted("p")}`;
+  const purchaseId = entity === "purchase" ? id : (row.purchaseId ?? null);
+  const links = sql`SELECT p.id FROM "Purchase" p WHERE p.id = ${purchaseId} AND ${notDeleted("p")}`;
   const purchases = rowsSchema.parse(
     await database.execute(
       sql`
@@ -266,7 +264,7 @@ export async function loadFinanceSuggestionContext(
     JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")}
     JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")}
     WHERE ${notDeleted("a")} AND t.status <> ${"void"}
-      AND ${entity === "financialTransaction" ? sql`t.id = ${id}` : sql`p.id IN (${links})`}
+      AND p.id IN (${links})
     ORDER BY p.shortcode, t.shortcode LIMIT 101
   `,
       "objects",
@@ -284,11 +282,15 @@ export async function loadFinanceSuggestionContext(
           )
         ).get(parseEntityId("expense", id)) ?? [])
       : [];
+  const siblings = rootRows[0]?.otherItems ?? [];
   const truncated =
-    purchases.length > 100 || lines.length > 200 || allocations.length > 100;
+    purchases.length > 100 ||
+    lines.length + siblings.length > 200 ||
+    allocations.length > 100;
   const matches = rootRows[0]?.repeatCodes;
   const evidence = {
     ...(matches?.length ? { matchingOverrides: matches } : {}),
+    ...(siblings.length ? { otherItems: siblings } : {}),
     savedRecord: root,
     categoryAllocations,
     purchases: purchases.slice(0, 100),
@@ -308,6 +310,11 @@ export async function loadFinanceSuggestionContext(
             categoryPath.get(code),
           ),
           conflictingExamples: matches.length > 1,
+        }
+      : {}),
+    ...(siblings.length
+      ? {
+          otherItems: siblings.map((item) => promptRow(item, evidenceIds.line)),
         }
       : {}),
     savedRecord: promptRow(root, evidenceIds.root),

@@ -12,10 +12,12 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import {
   insertPurchaseEventRows,
+  rejectPurchaseEventWhere,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
@@ -317,6 +319,7 @@ describe("reviewed linked finance category suggestions", () => {
       purchase,
       good,
       line,
+      account,
       charge,
       allocation,
       decisionPort,
@@ -578,6 +581,168 @@ describe("reviewed linked finance category suggestions", () => {
     }
   });
 
+  it("keeps only this receipt's signed share of a split refund", async () => {
+    const f = await fixture();
+    const other = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: f.vendor.id,
+      date: "2026-09-02",
+    });
+    const refund = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: f.account.id,
+      kind: "refund",
+      status: "posted",
+      amount: moneyToMinor(-7.25),
+      rawDescription: "Fixture combined refund",
+      postedDate: "2026-09-03",
+    });
+    for (const [order, amount] of [
+      [f.purchase, -2.25],
+      [other, -5],
+    ] as const)
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: refund.id,
+        purchaseId: order.id,
+        amountMinor: moneyToMinor(amount),
+      });
+    await f.suggest();
+    const state = f.decisionPort.mock.calls.at(-1)![0].state;
+    expect(state).toContain("Fixture combined refund");
+    expect(state).toContain('"amount":-2.25');
+    expect(state).not.toContain('"amount":-5');
+    expect(state).not.toContain('"amount":-7.25');
+  });
+
+  it("includes other receipt items without copying categories or changing the target", async () => {
+    const f = await fixture();
+    const read = async () => {
+      const result = await f.suggest();
+      return {
+        fingerprint:
+          result.suggestions.spendingCategoryId?.financeReview?.fingerprint,
+        state: f.decisionPort.mock.calls.at(-1)![0].state,
+      };
+    };
+    const before = await read();
+    const sibling = await insertWithShortcode(ctx.db, "expense", {
+      lineKind: "principal",
+      name: "Fixture cotton scarf",
+      cost: 1250n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      purchaseId: f.purchase.id,
+      spendingCategoryId: f.explicit.id,
+    });
+    const after = await read();
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(after.state).toContain("Fixture cotton scarf");
+    expect(after.state).toContain('"cost":12.5');
+    expect(after.state).not.toContain(sibling.shortcode);
+    expect(after.state).not.toContain(f.explicit.name);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { spendingCategoryId: null },
+      eq(expense.id, sibling.id),
+    );
+    expect(await read()).toEqual(after);
+  });
+
+  it.each(["reject", "delete"])(
+    "refreshes prior and current expense matches after correction, reset, move and %s",
+    async (removal) => {
+      const f = await fixture();
+      const another = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: f.vendor.id,
+        date: "2026-09-02",
+      });
+      const item = (name: string, productId: typeof f.good.entityId | null) =>
+        insertWithShortcode(ctx.db, "expense", {
+          purchaseId: another.id,
+          name,
+          productId,
+          cost: 1500n,
+          lineKind: "principal",
+          costType: "materials",
+          date: "2026-09-02",
+        });
+      const match = await item("Different label", f.good.entityId);
+      const other = await item("Fixture crew shirt line", null);
+      const messages: unknown[] = [];
+      const edit = (
+        change:
+          | { spendingCategoryId: typeof f.category.id | null }
+          | { productId: null; productQuantity: null }
+          | "remove",
+        rollback = false,
+      ) =>
+        withCfEnv(
+          fromPartial<Env>({
+            BACKGROUND_QUEUE: {
+              sendBatch: async (batch: Iterable<{ body: unknown }>) => {
+                for (const { body } of batch) messages.push(body);
+              },
+            },
+          }),
+          () =>
+            withTransactionDatabase(ctx.db, async (tx) => {
+              if (change === "remove" && removal === "delete")
+                await deleteExpensesWithPurchaseEffects(
+                  tx,
+                  [f.line.shortcode],
+                  ctx.actor,
+                );
+              else if (change === "remove")
+                await rejectPurchaseEventWhere(
+                  tx,
+                  "expense",
+                  eq(expense.id, f.line.id),
+                  ctx.actor,
+                );
+              else
+                await updatePurchaseEventWhere(
+                  tx,
+                  "expense",
+                  change,
+                  eq(expense.id, f.line.id),
+                );
+              expect(messages).toEqual([]);
+              if (rollback) throw new Error("Discard correction");
+            }),
+        );
+      await expect(
+        edit({ spendingCategoryId: f.category.id }, true),
+      ).rejects.toThrow("Discard correction");
+      expect(messages).toEqual([]);
+      const fill = {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: match.id,
+        fields: ["spendingCategoryId"],
+      };
+      for (const value of [f.category.id, null, f.category.id]) {
+        await edit({ spendingCategoryId: value });
+        expect(messages).toContainEqual(fill);
+        expect(messages).not.toContainEqual({ ...fill, recordId: other.id });
+        messages.length = 0;
+      }
+      const detach = { productId: null, productQuantity: null };
+      await expect(edit(detach, true)).rejects.toThrow("Discard correction");
+      expect(messages).toEqual([]);
+      await edit(detach);
+      expect(messages).toContainEqual(fill);
+      expect(messages).toContainEqual({ ...fill, recordId: other.id });
+      messages.length = 0;
+      await expect(edit("remove", true)).rejects.toThrow("Discard correction");
+      expect(messages).toEqual([]);
+      await edit("remove");
+      expect(messages).toContainEqual({ ...fill, recordId: other.id });
+      expect(messages).not.toContainEqual({ ...fill, recordId: f.line.id });
+      expect(messages).not.toContainEqual(fill);
+    },
+  );
+
   it.each(["payment", "line", "product"])(
     "publishes scoped spending work after a committed %s edit only",
     async (edit) => {
@@ -643,7 +808,7 @@ describe("reviewed linked finance category suggestions", () => {
           (message) =>
             message.kind === "field_fill" && message.entity !== "product",
         ),
-      ).toHaveLength(edit === "payment" ? 4 : 3);
+      ).toHaveLength(edit === "product" ? 3 : 4);
       expect(messages).toContainEqual({
         version: 4,
         kind: "field_fill",
@@ -653,7 +818,7 @@ describe("reviewed linked finance category suggestions", () => {
       });
       for (const [entity, recordId] of [
         ["expense", f.line.id],
-        ...(edit === "payment" ? [["expense", sibling.id]] : []),
+        ...(edit === "product" ? [] : [["expense", sibling.id]]),
         ["purchase", f.purchase.id],
       ]) {
         expect(messages).toContainEqual({

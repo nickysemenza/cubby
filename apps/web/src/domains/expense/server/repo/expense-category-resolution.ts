@@ -34,6 +34,7 @@ import {
 } from "~/server/db/computed/declared-chain";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -208,26 +209,8 @@ const storedExpenseSpendingCategorySql = (
 const matchDescription = (text: SQL) =>
   sql`trim(regexp_replace(lower(${text}), '(?<![0-9])[[:punct:]]|[[:punct:]](?![0-9])|[[:space:]]+', ' ', 'g'))`;
 
-/** A read-only projection of exact correction reuse. Group overrides before
- * joining targets, so a common item never builds a pair per prior purchase.
- * Two distinct source IDs per category suffice to exclude the target itself.
- * A product identity always takes precedence over a potentially ambiguous name.
- * A booking label can identify a payee instead of an item. Returns and offsets
- * need their original line even when they carry a product identifier. */
-export function expenseCategoryRepeatsSql(
-  draft?: ExpenseSpendingCategoryResolutionDraft,
-  subject?: SQL,
-): SQL {
-  const direct = storedExpenseSpendingCategorySql("line", draft);
-  // Only the inspected line needs a match. Other lines without an
-  // override cannot contribute, so skip them before normalizing names.
-  const scope = subject
-    ? sql`JOIN "Expense" subject ON subject.id=${subject}
-    AND (line.id=${subject} OR ${direct} IS NOT NULL)
-    JOIN "Purchase" origin ON origin.id=subject."purchaseId"
-    AND (line."productId"=subject."productId" OR
-      (subject."productId" IS NULL AND line."productId" IS NULL AND p."vendorId"=origin."vendorId"))`
-    : sql``;
+/** Shared key eligibility for both prediction evidence and its invalidation. */
+function repeatKeys(direct: SQL, scope: SQL) {
   const normalized = (value: SQL) =>
     sql`regexp_replace(${matchDescription(value)}, '[[:space:]]+', ' ', 'g')`;
   return sql`WITH items AS (
@@ -252,7 +235,44 @@ export function expenseCategoryRepeatsSql(
         ~ '[[:alpha:]]{3}'
       THEN "vendorId"::text || ':' || description END AS key
     FROM items
-  ), examples AS (
+  )`;
+}
+
+/** Start from the changed records, including a reset that now has no
+ * category. Restrict name normalization to their sellers and products. */
+export function expenseRepeatPeersSql(ids: string[]) {
+  const scope = sql`JOIN (
+    SELECT DISTINCT e."productId", CASE WHEN e."productId" IS NULL THEN p."vendorId" END AS seller
+    FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId"
+    WHERE e.id = ANY(${uuidArrayParam(ids)})
+  ) affected ON (affected."productId"=line."productId" OR
+    (line."productId" IS NULL AND affected.seller=p."vendorId"))`;
+  return sql`${repeatKeys(sql`NULL::uuid`, scope)}
+    SELECT id FROM keyed WHERE key IN (SELECT key FROM keyed WHERE id = ANY(${uuidArrayParam(ids)}))
+    AND NOT (id = ANY(${uuidArrayParam(ids)}))`;
+}
+
+/** A read-only projection of exact correction reuse. Group overrides before
+ * joining targets, so a common item never builds a pair per prior purchase.
+ * Two distinct source IDs per category suffice to exclude the target itself.
+ * A product identity always takes precedence over a potentially ambiguous name.
+ * A booking label can identify a payee instead of an item. Returns and offsets
+ * need their original line even when they carry a product identifier. */
+export function expenseCategoryRepeatsSql(
+  draft?: ExpenseSpendingCategoryResolutionDraft,
+  subject?: SQL,
+): SQL {
+  const direct = storedExpenseSpendingCategorySql("line", draft);
+  // Only the inspected line needs a match. Other lines without an
+  // override cannot contribute, so skip them before normalizing names.
+  const scope = subject
+    ? sql`JOIN "Expense" subject ON subject.id=${subject}
+    AND (line.id=${subject} OR ${direct} IS NOT NULL)
+    JOIN "Purchase" origin ON origin.id=subject."purchaseId"
+    AND (line."productId"=subject."productId" OR
+      (subject."productId" IS NULL AND line."productId" IS NULL AND p."vendorId"=origin."vendorId"))`
+    : sql``;
+  return sql`${repeatKeys(direct, scope)}, examples AS (
     SELECT k.key,c.id AS category,c.shortcode AS code,min(k.shortcode) AS first,max(k.shortcode) AS last
     FROM keyed k JOIN ${spendingCategoryCatalogSql(draft)} c ON c.id=k.category AND ${notDeleted("c")}
     WHERE k.key IS NOT NULL GROUP BY k.key,c.id,c.shortcode

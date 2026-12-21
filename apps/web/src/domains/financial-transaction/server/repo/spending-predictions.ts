@@ -2,6 +2,7 @@ import { financeReviewFields } from "@cubby/schemas/field-suggestion-policy";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
+import { expenseRepeatPeersSql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
@@ -20,6 +21,7 @@ type Change = {
   purchaseId?: string | null;
   vendorId?: string | null;
   removed?: boolean;
+  correction?: boolean;
 };
 
 /** The same committed order may arrive from a settlement, its receipt and
@@ -28,9 +30,9 @@ async function publish(db: Database, changes: Change[]) {
   const orders = new Set<string>();
   const lines = new Set<string>();
   const vendors = new Set<string>();
-  const includeLines = new Set<string>();
   const products = new Set<string>();
   const payments = new Set<string>();
+  const corrections = new Set<string>();
   for (const change of changes) {
     if (change.entity === "product") {
       products.add(change.id);
@@ -42,13 +44,19 @@ async function publish(db: Database, changes: Change[]) {
     }
     const order = change.entity === "purchase" ? change.id : change.purchaseId;
     if (change.entity === "expense") {
+      if (change.correction) corrections.add(change.id);
       if (change.removed) lines.delete(change.id);
       else lines.add(change.id);
     }
     if (change.vendorId) vendors.add(change.vendorId);
     if (!order) continue;
     orders.add(order);
-    if (change.entity !== "expense") includeLines.add(order);
+  }
+  if (corrections.size) {
+    const peers = await repositoryQueries(db).execute<{ id: string }>(
+      expenseRepeatPeersSql([...corrections]),
+    );
+    for (const peer of peers.rows) lines.add(peer.id);
   }
   if (payments.size) {
     const allocations = await repositoryQueries(db).execute<{
@@ -59,7 +67,6 @@ async function publish(db: Database, changes: Change[]) {
     `);
     for (const { purchaseId } of allocations.rows) {
       orders.add(purchaseId);
-      includeLines.add(purchaseId);
     }
   }
   if (orders.size) {
@@ -69,7 +76,6 @@ async function publish(db: Database, changes: Change[]) {
     }>(sql`
       SELECT p."vendorId", e.id AS "expenseId" FROM "Purchase" p
       LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
-        AND p.id = ANY(${uuidArrayParam([...includeLines])})
       WHERE p.id = ANY(${uuidArrayParam([...orders])}) AND ${notDeleted("p")}
     `);
     for (const row of related.rows) {
@@ -129,6 +135,48 @@ async function schedule(db: Database | DrizzleTransaction, items: Change[]) {
   });
 }
 
+/** Resolve the former group while the old identity is still readable.
+ * Only the IDs survive commit. The worker reloads all facts from scratch. */
+export async function refreshPriorExpenseMatches(
+  tx: Database | DrizzleTransaction,
+  ids: string[],
+) {
+  if (!ids.length || !getBackgroundQueue()) return;
+  const peers = await repositoryQueries(tx).execute<{ id: string }>(
+    expenseRepeatPeersSql(ids),
+  );
+  await schedule(
+    tx,
+    peers.rows.map(({ id }) => ({ entity: "expense", id })),
+  );
+}
+
+export async function beforeExpenseRemoval(
+  tx: DrizzleTransaction,
+  ids: string[],
+) {
+  if (!getBackgroundQueue()) return;
+  const removed = await repositoryQueries(tx).execute<{
+    id: string;
+    purchaseId: string | null;
+    assigned: boolean;
+  }>(sql`SELECT id, "purchaseId", "spendingCategoryId" IS NOT NULL AS assigned
+    FROM "Expense" WHERE id=ANY(${uuidArrayParam(ids)})`);
+  await refreshPriorExpenseMatches(
+    tx,
+    removed.rows.filter((row) => row.assigned).map((row) => row.id),
+  );
+  await schedule(
+    tx,
+    removed.rows.map(({ id, purchaseId }) => ({
+      entity: "expense",
+      id,
+      purchaseId,
+      removed: true,
+    })),
+  );
+}
+
 export async function enqueueSpendingPredictions(
   db: Database | DrizzleTransaction,
   entity: PurchaseEventTable,
@@ -138,6 +186,7 @@ export async function enqueueSpendingPredictions(
     vendorId?: string | null;
     removed?: boolean;
   },
+  correction = false,
 ) {
   if (entity === "ExpenseAttribution" || !row.id) return;
   await schedule(db, [
@@ -147,6 +196,7 @@ export async function enqueueSpendingPredictions(
       purchaseId: row.purchaseId,
       vendorId: row.vendorId,
       removed: row.removed,
+      correction,
     },
   ]);
 }
