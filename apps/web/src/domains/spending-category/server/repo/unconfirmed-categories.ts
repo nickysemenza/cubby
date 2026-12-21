@@ -132,15 +132,21 @@ const transactionSql = sql`SELECT t.merchant, t."rawDescription" AS description,
     LEFT JOIN "Vendor" provider ON provider.id = account."providerVendorId"
     WHERE t.shortcode = e."bookingTransactionCode" AND ${notDeleted("t")}`;
 
+/** Every charge at the page's one seller, read once for all its refunds. */
+const sellerChargesSql = sql`SELECT charge.id, charge.shortcode, charge.name, charge.date, charge."costMinor"
+    FROM "Purchase" bought JOIN "Expense" charge ON charge."purchaseId" = bought.id
+    WHERE EXISTS (SELECT 1 FROM page WHERE page."costMinor" < 0)
+      AND bought."vendorId" = ANY(ARRAY(
+        SELECT identity.id FROM "Entity" identity JOIN (SELECT "vendorId" FROM page LIMIT 1) seller
+          ON seller."vendorId" IN (identity.id, identity."mergedIntoId")))
+      AND charge."costMinor" > 0 AND charge."lineKind" = ${principal} AND ${sql.raw(actualExpenseSql("charge"))}
+      AND ${notDeleted("bought")} AND ${notDeleted("charge")}`;
+
 /** The latest charge at the seller of refund `line` that could be its origin. */
 const possibleOriginSql = sql`SELECT charge.shortcode AS id, charge.name, charge.date,
       charge."costMinor" / 100.0 AS amount
-    FROM "Purchase" bought JOIN "Expense" charge ON charge."purchaseId" = bought.id
+    FROM charge
     WHERE line."costMinor" < 0 AND charge."costMinor" >= -line."costMinor" AND charge.date <= line.date
-      AND bought."vendorId" = ANY(ARRAY(
-        SELECT id FROM "Entity" WHERE id = line."vendorId" OR "mergedIntoId" = line."vendorId"))
-      AND charge."lineKind" = ${principal} AND ${sql.raw(actualExpenseSql("charge"))}
-      AND ${notDeleted("bought")} AND ${notDeleted("charge")}
     ORDER BY charge.date DESC, charge."costMinor", charge.id LIMIT 1`;
 
 export const unconfirmedExpensesSql = (
@@ -151,6 +157,8 @@ export const unconfirmedExpensesSql = (
     SELECT * FROM line ORDER BY ${largestFirst} LIMIT ${UNCONFIRMED_PAGE_SIZE} OFFSET ${offset}
   ), answered AS MATERIALIZED (
     ${savedCategorySuggestionsSql(sql`SELECT id AS "expenseId" FROM page`, { runnerUp: true })}
+  ), charge AS MATERIALIZED (
+    ${sellerChargesSql}
   )
   SELECT (SELECT ${sellerJsonSql} FROM seller ${sellerDetailsSql}) AS seller,
     (SELECT COALESCE(jsonb_agg(jsonb_build_object(
