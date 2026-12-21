@@ -141,6 +141,8 @@ import {
   runOperation,
   shipment,
   shipmentSourceCapture,
+  shipmentObservationCapture,
+  shipmentObservation,
   shipmentItem,
   shopOrder as shopOrderTable,
   vendorAccount,
@@ -1914,6 +1916,23 @@ describe("non-agent host service authority", () => {
     expect((await read()).structuredContent).toMatchObject({
       text: "Order TEST-495",
     });
+    const editMail = async (patch: Partial<typeof emailTable.$inferInsert>) =>
+      db.update(emailTable).set(patch).where(eq(emailTable.id, mail.id));
+    await editMail({ labelIds: ["TRASH"] });
+    expect.soft((await read()).isError).toBe(true);
+    await editMail({ labelIds: [], latestOutcome: "unrelated" });
+    expect.soft((await read()).isError).toBe(true);
+    await editMail({ latestOutcome: null });
+    const [observation] = await db
+      .select()
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, parcel.id));
+    await db
+      .delete(shipmentObservationCapture)
+      .where(eq(shipmentObservationCapture.observationId, observation!.id));
+    expect
+      .soft((await read()).structuredContent)
+      .toMatchObject({ text: "Order TEST-495" });
     const capture = eq(shipmentSourceCapture.emailId, mail.id);
     await db
       .update(shipmentSourceCapture)
@@ -1924,13 +1943,29 @@ describe("non-agent host service authority", () => {
       .update(shipmentSourceCapture)
       .set({ checksum: original.rawChecksum })
       .where(capture);
-    expect((await read()).isError).not.toBe(true);
+    expect.soft((await read()).isError).not.toBe(true);
     await trackedBox(order.shortcode, "TESTTRACKD", "2026-01-06", source);
     expect((await load()).purchase?.emails).toHaveLength(1);
     await db
       .update(shipment)
       .set({ purchaseId: null })
       .where(eq(shipment.id, parcel.id));
+    expect.soft((await read()).isError).toBe(true);
+    // Older originals may still have a live parcel under a prior checksum.
+    const [prior] = await db
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: "email:" + mail.id,
+        emailId: mail.id,
+        checksum: "b".repeat(64),
+        source: { ...source, checksum: "b".repeat(64) },
+        actorUserId: ctx.actor.userId,
+      })
+      .returning();
+    await db
+      .update(shipmentObservation)
+      .set({ sourceCaptureId: prior!.id })
+      .where(eq(shipmentObservation.id, observation!.id));
     expect((await read()).isError).toBe(true);
   });
 

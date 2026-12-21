@@ -11,13 +11,13 @@ import {
 import type { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
-import { and, asc, eq, sql, type SQL } from "drizzle-orm";
+import { and, arrayOverlaps, asc, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
 import {
   emailMemberClassificationSql,
-  emailPurchaseAssociationsSql,
+  emailAcceptedEvidenceSql,
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
@@ -28,7 +28,7 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import { normalizedAttachmentMimeType } from "~/domains/purchase-import/server/repo/gmail/attachment-original";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
-import { hasExcludedGmailLabel } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
+import { EXCLUDED_GMAIL_LABELS } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
@@ -41,7 +41,12 @@ import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { image, orderMailAttachment, purchase } from "~/server/db/schema";
+import {
+  email,
+  image,
+  orderMailAttachment,
+  purchase,
+} from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { htmlWasm } from "~/server/wasm-html";
 
@@ -51,27 +56,44 @@ import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
-const withoutOrderBinding = sql` NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
- AND NOT EXISTS (${emailPurchaseAssociationsSql(true, "ignore")})`;
-
-// A current observation binds the original to its parcel. A matching tracking
-// key alone cannot do that. Keep parcel mail out of automatic navigation.
-const parcelReceipts = (requested: SQL) => sql`
- SELECT s."purchaseId", c."emailId"
- FROM "Shipment" s
- JOIN "ShipmentObservation" o ON o."shipmentId"=s.id AND o."supersededById" IS NULL
- JOIN "ShipmentObservationCapture" oc ON oc."observationId"=o.id
- JOIN "ShipmentSourceCapture" c ON c.id=oc."captureId"
- JOIN "Email" ON "Email".id=c."emailId" AND "Email".checksum=c.checksum
- WHERE s."purchaseId" IN (${requested}) AND ${notDeleted("s")}
- AND NOT EXISTS (
-   SELECT 1 FROM "ShipmentObservationCapture" other
-   JOIN "ShipmentObservation" obs ON obs.id=other."observationId" AND obs."supersededById" IS NULL
-   JOIN "Shipment" parcel ON parcel.id=obs."shipmentId" AND ${notDeleted("parcel")}
-   WHERE other."captureId"=c.id AND parcel."purchaseId" IS DISTINCT FROM s."purchaseId"
- )
- AND ${withoutOrderBinding}
+const unboundReceipt = sql`
+ NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
+ AND NOT EXISTS (${emailAcceptedEvidenceSql(true, "ignore")})
+ AND NOT coalesce(${arrayOverlaps(email.labelIds, [...EXCLUDED_GMAIL_LABELS])}, false)
+ AND "Email"."latestOutcome" IS DISTINCT FROM ${emailImportOutcome.enum.unrelated}
+ AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
 `;
+
+// Current observations can name an original directly or through the capture
+// table. Require a current checksum for access, but check every revision for
+// conflicting assignments. Tracking matches alone are not evidence here.
+const parcelReceipts = (requested: SQL, member: CaptureMember) => sql`(
+ WITH observed AS MATERIALIZED (
+   SELECT o."shipmentId", o."sourceCaptureId" AS "captureId"
+   FROM "ShipmentObservation" o WHERE o."supersededById" IS NULL
+   UNION ALL
+   SELECT o."shipmentId", oc."captureId"
+   FROM "ShipmentObservation" o JOIN "ShipmentObservationCapture" oc ON oc."observationId"=o.id
+   WHERE o."supersededById" IS NULL
+ ), candidates AS MATERIALIZED (
+   SELECT DISTINCT s."purchaseId", c."emailId"
+   FROM "Shipment" s JOIN observed o ON o."shipmentId"=s.id
+   JOIN "ShipmentSourceCapture" c ON c.id=o."captureId"
+   JOIN "Email" e ON e.id=c."emailId" AND e.checksum=c.checksum
+   WHERE s."purchaseId" IN (${requested}) AND ${notDeleted("s")}
+     AND e."ledgerPartyId"=${member.ledgerPartyId} AND ${notDeleted("e")}
+ ), assignments AS MATERIALIZED (
+   SELECT DISTINCT c."emailId", parcel."purchaseId"
+   FROM "ShipmentSourceCapture" c JOIN observed o ON o."captureId"=c.id
+   JOIN "Shipment" parcel ON parcel.id=o."shipmentId" AND ${notDeleted("parcel")}
+   WHERE c."emailId" IN (SELECT "emailId" FROM candidates)
+ )
+ SELECT candidate.* FROM candidates candidate JOIN "Email" ON "Email".id=candidate."emailId"
+ WHERE ${unboundReceipt} AND NOT EXISTS (
+   SELECT 1 FROM assignments a
+   WHERE a."emailId"=candidate."emailId" AND a."purchaseId" IS DISTINCT FROM candidate."purchaseId"
+ )
+)`;
 
 export const repairReceiptSourcesSql = (
   requested: SQL,
@@ -79,7 +101,7 @@ export const repairReceiptSourcesSql = (
   purpose: "read" | "navigate" = "read",
 ) => sql` SELECT source."purchaseId",source."emailId",m.id AS "orderMailId","Email".shortcode,"Email".checksum,m."contentObjectKey"
  FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}
- ${purpose === "read" ? sql`UNION ${parcelReceipts(requested)}` : sql``}) source
+ ${purpose === "read" ? sql`UNION ${parcelReceipts(requested, member)}` : sql``}) source
  JOIN "Email" ON "Email".id=source."emailId"
  JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
  JOIN "Purchase" p ON p.id=source."purchaseId"
@@ -150,12 +172,11 @@ export async function observedReceiptSources(
   const rows = await repositoryQueries(db).execute<{
     shortcode: string;
     sender: string | null;
-    labelIds: string[] | null;
     checksum: string;
     contentObjectKey: string;
     orderId: string;
   }>(sql`
- SELECT "Email".shortcode,"Email".sender,"Email"."labelIds","Email".checksum,m."contentObjectKey", k.key AS "orderId"
+ SELECT "Email".shortcode,"Email".sender,"Email".checksum,m."contentObjectKey", k.key AS "orderId"
  FROM "Email" JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
  JOIN unnest(${textArrayParam(keys)}) AS k(key) ON "Email"."orderKeys" ? k.key
  WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId} AND ${notDeleted("Email")}
@@ -163,13 +184,11 @@ export async function observedReceiptSources(
  AND "Email".provider = ANY(${textArrayParam([...RETAINED_MAIL_PROVIDERS])})
  AND "Email"."classificationVersion" IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
  AND "Email".classification=${mailboxClassification.enum.related} AND "Email".status=${emailStatus.enum.unsettled}
- AND "Email"."latestOutcome" IS DISTINCT FROM ${emailImportOutcome.enum.unrelated}
- AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
  AND "Email"."contentClearedAt" IS NULL AND NOT ${historyHeldEmailSql()}
  AND "Email"."mailKeysChecksum"="Email".checksum AND jsonb_typeof("Email"."orderKeys")='array'
  AND "Email"."orderKeys" ?| ${textArrayParam(keys)}
  AND m."contentObjectKey" IS NOT NULL AND m."hasRetainedText" AND (m."vendorId" IS NULL OR m."vendorId"=${target.vendorId})
- AND ${withoutOrderBinding}
+ AND ${unboundReceipt}
  AND NOT EXISTS (
    SELECT 1 FROM ${purchase}
    WHERE ${purchase.vendorId}=${target.vendorId} AND ${notDeleted("Purchase")}
@@ -182,7 +201,6 @@ export async function observedReceiptSources(
   const matches = [];
   for (const row of rows.rows) {
     if (
-      hasExcludedGmailLabel(row.labelIds) ||
       (await senderProofVendor(db, row.sender))?.vendor.id !== target.vendorId
     )
       continue;
