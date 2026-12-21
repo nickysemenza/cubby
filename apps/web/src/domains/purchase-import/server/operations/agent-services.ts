@@ -471,7 +471,10 @@ export function runServicesFor(
     withAgentDatabase(async (db, _service, _operation, scope) => {
       if (publicResearchProductId(scope.repairInput))
         throw new Error("This Run is scoped to public product research.");
-      return fn(db, await loadBrowserRepair());
+      return withExternalOAuthMember(
+        async () => scope.ledgerPartyId,
+        async () => fn(db, await loadBrowserRepair()),
+      );
     });
   const productResearch = publicProductResearchService({
     async withTarget(generation, operation) {

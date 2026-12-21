@@ -24,6 +24,7 @@ export async function verifyCoverOnce(
     runId: RunId;
     stagedMediaKey: string;
     digest: string;
+    verifier?: string;
     contentType: string;
     expectedProduct: string;
   },
@@ -33,8 +34,9 @@ export async function verifyCoverOnce(
   const fingerprint = await sha256Hex(
     JSON.stringify([
       "product-photo-v1",
-      FAST_VISION_DECISION_MODEL,
-      VISION_DECISION_MODEL,
+      ...(input.verifier
+        ? ["included", input.verifier]
+        : [FAST_VISION_DECISION_MODEL, VISION_DECISION_MODEL]),
       input.digest,
       input.contentType,
       input.expectedProduct,

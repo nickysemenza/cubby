@@ -178,6 +178,7 @@ export function planStructuredRun<T = unknown>(
       // No member waits on automatic work, so it takes the half-price tier.
       flex: !ctx.interactive,
       requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
+      beforeIncludedRequest: ctx.beforeIncludedRequest,
       beforePaidRequest: ctx.beforePaidRequest,
       beforePlanRequest: withPlanAvailability(
         ctx.db,
