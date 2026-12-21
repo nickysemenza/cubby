@@ -75,9 +75,7 @@ describe("vendor account run activity", () => {
         })
       ).causes;
     await publishQualityFixtures(ctx.db, "vendorAccount");
-    expect((await current())?.reasonKeys).toEqual([
-      "vendoraccount_display_image",
-    ]);
+    expect(await current()).toBeUndefined();
     await getDb(ctx.db)
       .update(vendorTable)
       .set({ deletedAt: new Date() })

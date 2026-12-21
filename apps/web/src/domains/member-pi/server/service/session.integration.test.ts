@@ -325,6 +325,7 @@ describe("member Pi sessions", () => {
     });
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Secret synthetic merchant",
+      deletedAt: new Date(),
     });
     const leasedAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
       vendorId: vendor.id,
@@ -391,13 +392,13 @@ describe("member Pi sessions", () => {
       entity: "vendorAccount",
       id: leasedAccount.shortcode,
       href: `/vendor-accounts/${leasedAccount.shortcode}`,
-      checks: expect.arrayContaining(["vendoraccount_display_image"]),
+      checks: expect.arrayContaining(["vendor_account_vendor"]),
     });
     expect(directPayload.counts.checks).toBeGreaterThanOrEqual(1);
     expect(directPayload.counts.rows).toBeGreaterThanOrEqual(1);
     expect(replies[1]).toContain("refused");
     expect(replies[2]).toContain("refused");
-    expect(replies[3]).toContain("vendoraccount_display_image");
+    expect(replies[3]).toContain("vendor_account_vendor");
     expect(replies[3]).toContain(`/vendor-accounts/${leasedAccount.shortcode}`);
     const serialized = JSON.stringify(session.messages);
     expect(serialized).not.toContain("Secret synthetic merchant");

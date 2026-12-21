@@ -230,7 +230,10 @@ describe("Work causes MCP", () => {
     });
     const accounts = [];
     for (const name of ["Synthetic store A", "Synthetic store B"]) {
-      const vendor = await insertFieldsFixture(ctx.db, "vendor", { name });
+      const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+        name,
+        deletedAt: new Date(),
+      });
       accounts.push(
         await insertFieldsFixture(ctx.db, "vendorAccount", {
           vendorId: vendor.id,
@@ -270,7 +273,7 @@ describe("Work causes MCP", () => {
         )
       ).isError,
     ).toBe(true);
-    const filter = { reason: "vendoraccount_display_image" };
+    const filter = { reason: "vendor_account_vendor" };
     const summary = output.parse((await read(filter)).structuredContent);
     expect(summary.causes).toHaveLength(1);
     const [group] = summary.causes;
@@ -286,7 +289,7 @@ describe("Work causes MCP", () => {
     expect(detail).not.toHaveProperty("reasons");
     const first = output.parse(detail);
     expect(first.items[0]?.gaps).toContainEqual({
-      check: "vendoraccount_display_image",
+      check: "vendor_account_vendor",
       message: expect.any(String),
     });
     expect(first.items).toMatchObject([
@@ -294,8 +297,7 @@ describe("Work causes MCP", () => {
     ]);
     expect(first.items[0]?.assessments).toEqual(
       expect.arrayContaining([
-        { check: "vendoraccount_display_image", state: "unresolved" },
-        { check: "vendor_account_vendor", state: "passed" },
+        { check: "vendor_account_vendor", state: "unresolved" },
         { check: "vendor_account_member", state: "passed" },
       ]),
     );
@@ -373,6 +375,7 @@ describe("Work causes MCP", () => {
     });
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Private synthetic vendor",
+      deletedAt: new Date(),
     });
     const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
       vendorId: vendor.id,
@@ -409,7 +412,7 @@ describe("Work causes MCP", () => {
       entity: "vendorAccount",
       id: account.shortcode,
       href: `/vendor-accounts/${account.shortcode}`,
-      checks: expect.arrayContaining(["vendoraccount_display_image"]),
+      checks: expect.arrayContaining(["vendor_account_vendor"]),
     });
     expect(JSON.stringify(mine)).not.toContain("Private synthetic vendor");
     expect(JSON.stringify(mine)).not.toContain("Synthetic check owner");
