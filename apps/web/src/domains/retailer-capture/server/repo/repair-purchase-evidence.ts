@@ -138,11 +138,12 @@ async function repairSources(
       subject: string | null;
       receiptAvailable: boolean;
     }>(sql`
+WITH receipts AS MATERIALIZED (${repairReceiptSourcesSql(requested, member)})
 SELECT source."purchaseId","Email".shortcode,left("Email".subject,240) AS subject,
  receipt."emailId" IS NOT NULL AS "receiptAvailable"
-FROM (${purchaseEmailSourcesSql(requested)}) source
+FROM (${purchaseEmailSourcesSql(requested)} UNION SELECT "purchaseId","emailId" FROM receipts) source
 JOIN "Email" ON "Email".id=source."emailId" AND ${notDeleted("Email")}
-LEFT JOIN (${repairReceiptSourcesSql(requested, member)}) receipt ON receipt."purchaseId"=source."purchaseId" AND receipt."emailId"=source."emailId"
+LEFT JOIN receipts receipt ON receipt."purchaseId"=source."purchaseId" AND receipt."emailId"=source."emailId"
 WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId} AND NOT ${historyHeldEmailSql()}
 ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
     q

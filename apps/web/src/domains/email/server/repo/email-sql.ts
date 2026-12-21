@@ -15,7 +15,6 @@ import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { sql, type SQL } from "drizzle-orm";
 
 import {
-  emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailSql,
   emailLinkDecisionsForPurchasesSql,
   emailReviewsForEmailSql,
@@ -104,7 +103,7 @@ const emailLinkedDecisionPurchasesSql = (
   includeDeleted = false,
   accountOwnerScope: "respect" | "ignore" = "respect",
 ): SQL => sql`
- SELECT p.id AS "purchaseId" FROM ${emailLinkDecisionsForEmailSql(sql`"Email".id`)} decision
+ SELECT DISTINCT p.id AS "purchaseId" FROM ${emailLinkDecisionsForEmailSql(sql`"Email".id`)} decision
  JOIN "Purchase" p ON p.id=decision."purchaseId" AND ${includeDeleted ? sql`true` : notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
  WHERE decision."emailId"="Email".id AND decision.active AND decision.decision=${emailPurchaseLinkState.enum.linked}
@@ -117,19 +116,6 @@ const emailLinkedDecisionPurchasesSql = (
          })
        : sql`true`
    }
- UNION SELECT p.id FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey"="Email".id::text`)} bound
- JOIN "Purchase" p ON p.id=bound."purchaseId" AND ${includeDeleted ? sql`true` : notDeleted("p")}
- LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
- WHERE ${
-   accountOwnerScope === "respect"
-     ? purchaseOwnerMatchesPartySql({
-         purchaserOverrideId: sql`p."purchaserOverrideId"`,
-         accountPartyId: sql`account."ledgerPartyId"`,
-         partyId: sql`"Email"."ledgerPartyId"`,
-       })
-     : sql`true`
- }
-
 `;
 export const emailPurchaseAssociationsSql = (
   includeDeleted = false,
@@ -158,10 +144,7 @@ export const purchaseEmailSourcesSql = (
  ${
    options?.currentEvidenceOnly
      ? sql`AND EXISTS (SELECT FROM "Email" linked WHERE linked.id=decision."emailId" AND ${notDeleted("linked")} AND linked.checksum=decision."evidenceChecksum")`
-     : sql`
- UNION
- SELECT bound."purchaseId", bound."emailId"
- FROM ${emailAutomaticBindingsSql(sql`coalesce(target."mergedIntoId", target.id) IN (SELECT id FROM requested_purchases)`)} bound`
+     : sql``
  }
 `;
 

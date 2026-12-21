@@ -51,13 +51,35 @@ import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
-// The hint and the read require the same current link, including its evidence
-// checksum. Automatic associations alone can supply a subject but no body.
+const withoutOrderBinding = sql` NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
+ AND NOT EXISTS (${emailPurchaseAssociationsSql(true, "ignore")})`;
+
+// A current observation binds the original to its parcel. A matching tracking
+// key alone cannot do that. Keep parcel mail out of automatic navigation.
+const parcelReceipts = (requested: SQL) => sql`
+ SELECT s."purchaseId", c."emailId"
+ FROM "Shipment" s
+ JOIN "ShipmentObservation" o ON o."shipmentId"=s.id AND o."supersededById" IS NULL
+ JOIN "ShipmentObservationCapture" oc ON oc."observationId"=o.id
+ JOIN "ShipmentSourceCapture" c ON c.id=oc."captureId"
+ JOIN "Email" ON "Email".id=c."emailId" AND "Email".checksum=c.checksum
+ WHERE s."purchaseId" IN (${requested}) AND ${notDeleted("s")}
+ AND NOT EXISTS (
+   SELECT 1 FROM "ShipmentObservationCapture" other
+   JOIN "ShipmentObservation" obs ON obs.id=other."observationId" AND obs."supersededById" IS NULL
+   JOIN "Shipment" parcel ON parcel.id=obs."shipmentId" AND ${notDeleted("parcel")}
+   WHERE other."captureId"=c.id AND parcel."purchaseId" IS DISTINCT FROM s."purchaseId"
+ )
+ AND ${withoutOrderBinding}
+`;
+
 export const repairReceiptSourcesSql = (
   requested: SQL,
   member: CaptureMember,
+  purpose: "read" | "navigate" = "read",
 ) => sql` SELECT source."purchaseId",source."emailId",m.id AS "orderMailId","Email".shortcode,"Email".checksum,m."contentObjectKey"
- FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}) source
+ FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}
+ ${purpose === "read" ? sql`UNION ${parcelReceipts(requested)}` : sql``}) source
  JOIN "Email" ON "Email".id=source."emailId"
  JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
  JOIN "Purchase" p ON p.id=source."purchaseId"
@@ -147,8 +169,7 @@ export async function observedReceiptSources(
  AND "Email"."mailKeysChecksum"="Email".checksum AND jsonb_typeof("Email"."orderKeys")='array'
  AND "Email"."orderKeys" ?| ${textArrayParam(keys)}
  AND m."contentObjectKey" IS NOT NULL AND m."hasRetainedText" AND (m."vendorId" IS NULL OR m."vendorId"=${target.vendorId})
- AND NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
- AND NOT EXISTS (${emailPurchaseAssociationsSql(true, "ignore")})
+ AND ${withoutOrderBinding}
  AND NOT EXISTS (
    SELECT 1 FROM ${purchase}
    WHERE ${purchase.vendorId}=${target.vendorId} AND ${notDeleted("Purchase")}
@@ -437,7 +458,7 @@ async function orderPageSources(
     accountId: string | null;
   }>(sql`SELECT DISTINCT r."emailId",r.checksum,r."contentObjectKey",e.sender,
  p."vendorId",v.website,p."orderId",p."vendorAccountId" AS "accountId"
- FROM (${repairReceiptSourcesSql(requested, member)}) r
+ FROM (${repairReceiptSourcesSql(requested, member, "navigate")}) r
  JOIN "Email" e ON e.id=r."emailId"
  JOIN "Purchase" p ON p.id=r."purchaseId"
  JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}

@@ -182,7 +182,7 @@ citations. Cubby applies the member’s policy.
        \`existingProductShortcode\` when a catalog Product clearly matches; else
        \`createProduct\` with exact observed title, brand/SKU if printed,
        and optional \`productUrl\`).
-     - Missing \`orderLocatorUrl\` or \`orderId\` → \`update_purchase_metadata\`. Inspect the full order detail and match its printed number to the Purchase or its saved detail. Leave uncertain matches for review.
+     - Propose \`update_purchase_metadata\` for a missing \`orderId\` proven by a matching receipt or order detail. Require verified order detail for \`orderLocatorUrl\`. Report conflicts without acting.
      - Use listing URLs, images and identifiers only for the exact purchased variant.
        If the listing defaults to another size or package, omit its URL and image.
        Preserve the receipt's printed SKU separately with its source for review.

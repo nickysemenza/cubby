@@ -34,10 +34,7 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import {
-  emailAutomaticBindingsSql,
-  emailLinkDecisionsForEmailSql,
-} from "~/domains/email/server/repo/email-decision-sql";
+import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersForEmailSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -224,18 +221,6 @@ const directEmailPurchaseAssociationsSql = (): SQL => sql`
       partyId: sql`"Email"."ledgerPartyId"`,
       mode: "allowUnowned",
     })}
-  UNION
-  SELECT p.id AS "purchaseId"
-  FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey" = "Email".id::text`)} bound
-  JOIN "Purchase" p ON p.id = bound."purchaseId" AND ${notDeleted("p")}
-  LEFT JOIN "VendorAccount" account
-    ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-  WHERE ${purchaseOwnerMatchesPartySql({
-    purchaserOverrideId: sql`p."purchaserOverrideId"`,
-    accountPartyId: sql`account."ledgerPartyId"`,
-    partyId: sql`"Email"."ledgerPartyId"`,
-    mode: "allowUnowned",
-  })}
 `;
 
 export interface ShopOrderShipmentBridgeInput {
@@ -252,8 +237,8 @@ export interface ShopOrderShipmentBridgeInput {
  * (a) `purchase.vendorId === shopOrderRow.vendorId` (both non-null), OR
  * (b) either `purchase.vendorId` or `shopOrderRow.vendorId` is `null`, OR
  * (c) a shared live `Email` owned by the same party confirms both (associated
- *     with the Purchase via accepted source / active link decision / automatic
- *     binding AND attached to the Shipment's captures or tracking number).
+ *     with the Purchase via accepted source / active link decision AND attached
+ *     to the Shipment's captures or tracking number).
  *
  * Returns `null` when multiple distinct Purchases match ambiguously.
  */
@@ -1316,34 +1301,12 @@ export async function propagateShipmentPurchaseToShopOrders(
   return { linkedShopOrderIds };
 }
 
-export interface EmailShipmentPurchaseLink {
-  emailId: EmailId;
-  purchaseId: PurchaseId;
-  shipmentId: ShipmentId;
-  shopOrderId: ShopOrderId | null;
-}
-
-/**
- * Traverses `Email -> ShipmentSourceCapture -> ShipmentObservation /
- * ShipmentObservationCapture -> Shipment -> Purchase` AND
- * `Shipment -> ShopOrder -> linkedPurchaseId` to return live, owner-compatible
- * Purchases proving fulfillment linkage for a batch of Emails.
- */
+// Several parcels and Shop orders can establish the same Email–Purchase link.
 export async function findPurchasesForEmailViaShipment(
   db: RepositoryQueryInput,
-  emailIds: readonly string[],
-): Promise<Map<EmailId, EmailShipmentPurchaseLink[]>> {
-  const uniqueIds = [...new Set(emailIds)];
-  const out = new Map<EmailId, EmailShipmentPurchaseLink[]>();
-  if (uniqueIds.length === 0) return out;
-
-  const q = repositoryQueries(db);
-  const rows = await q.execute<{
-    emailId: string;
-    purchaseId: string;
-    shipmentId: string;
-    shopOrderId: string | null;
-  }>(sql`
+  emailId: EmailId,
+): Promise<PurchaseId[]> {
+  const rows = await repositoryQueries(db).execute<{ purchaseId: string }>(sql`
     WITH email_shipments AS (
       SELECT DISTINCT
         ssc."emailId",
@@ -1351,14 +1314,14 @@ export async function findPurchasesForEmailViaShipment(
       FROM "ShipmentSourceCapture" ssc
       JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
       JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-      WHERE ssc."emailId" = ANY(${uuidArrayParam(uniqueIds)})
+      WHERE ssc."emailId" = ${emailId}::uuid
       UNION
       SELECT DISTINCT
         ssc."emailId",
         ob."shipmentId"
       FROM "ShipmentSourceCapture" ssc
       JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-      WHERE ssc."emailId" = ANY(${uuidArrayParam(uniqueIds)})
+      WHERE ssc."emailId" = ${emailId}::uuid
       UNION
       SELECT DISTINCT
         e_tk.id AS "emailId",
@@ -1374,7 +1337,7 @@ export async function findPurchasesForEmailViaShipment(
         ON ${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}
            = ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}
        AND ${notDeleted("s_tk")}
-      WHERE e_tk.id = ANY(${uuidArrayParam(uniqueIds)})
+      WHERE e_tk.id = ${emailId}::uuid
         AND ${notDeleted("e_tk")}
         AND NULLIF(${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}, '') IS NOT NULL
         AND NULLIF(${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}, '') IS NOT NULL
@@ -1396,8 +1359,6 @@ export async function findPurchasesForEmailViaShipment(
     shipment_purchases AS (
       SELECT
         es."emailId",
-        s.id AS "shipmentId",
-        NULL::uuid AS "shopOrderId",
         s."purchaseId"
       FROM email_shipments es
       JOIN "Shipment" s ON s.id = es."shipmentId" AND ${notDeleted("s")}
@@ -1405,8 +1366,6 @@ export async function findPurchasesForEmailViaShipment(
       UNION
       SELECT
         es."emailId",
-        s.id AS "shipmentId",
-        so.id AS "shopOrderId",
         so."linkedPurchaseId" AS "purchaseId"
       FROM email_shipments es
       JOIN "Shipment" s ON s.id = es."shipmentId" AND ${notDeleted("s")}
@@ -1416,11 +1375,7 @@ export async function findPurchasesForEmailViaShipment(
       WHERE so."linkedPurchaseId" IS NOT NULL
         AND so."ledgerPartyId" = e_party."ledgerPartyId"
     )
-    SELECT DISTINCT
-      sp."emailId",
-      sp."purchaseId",
-      sp."shipmentId",
-      sp."shopOrderId"
+    SELECT DISTINCT sp."purchaseId"
     FROM shipment_purchases sp
     JOIN "Email" e ON e.id = sp."emailId" AND ${notDeleted("e")}
     JOIN "Purchase" p ON p.id = sp."purchaseId" AND ${notDeleted("p")}
@@ -1434,21 +1389,7 @@ export async function findPurchasesForEmailViaShipment(
     })}
   `);
 
-  for (const row of rows.rows) {
-    const emailId = parseEntityId("email", row.emailId);
-    const list = out.get(emailId) ?? [];
-    list.push({
-      emailId,
-      purchaseId: parseEntityId("purchase", row.purchaseId),
-      shipmentId: parseEntityId("shipment", row.shipmentId),
-      shopOrderId: row.shopOrderId
-        ? parseEntityId("shopOrder", row.shopOrderId)
-        : null,
-    });
-    out.set(emailId, list);
-  }
-
-  return out;
+  return rows.rows.map((row) => parseEntityId("purchase", row.purchaseId));
 }
 
 /**
