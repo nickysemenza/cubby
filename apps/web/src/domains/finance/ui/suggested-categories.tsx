@@ -15,21 +15,53 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
+import type {
+  RowSelectionState,
+  SortingState,
+  Updater,
+} from "@tanstack/react-table";
 import { cn } from "cn";
-import { type ReactNode, type Ref, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  type ReactNode,
+  type Ref,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
+import {
+  createCurrencyColumn,
+  createNameColumn,
+} from "~/entity/table/column-helpers";
+import {
+  ListWorkbench,
+  useBoundedListWorkbench,
+} from "~/entity/table/list-workbench";
 import { spendingClassification } from "~/integrations/tanstack-query/generated/domains/spendingClassification.gen";
+import { formatCalendarDay } from "~/lib/date-format";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatCurrency, formatPercent } from "~/lib/number-format";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
+import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Picker } from "~/ui/forms/picker";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
@@ -58,7 +90,7 @@ type AssignmentRequest = Extract<
 type CategoryItem = ComboboxItem<SpendingCategoryShortcode>;
 /**
  * Kept in this page until reviewed, with the suggestion shown at the time, so
- * the server can refuse if that changed. A skipped expense is never sent.
+ * the server can refuse if that changed. An expense without one is never sent.
  */
 type Decision =
   | { kind: "accept"; shown: SpendingCategoryShortcode }
@@ -66,8 +98,7 @@ type Decision =
       kind: "choose";
       shown: SpendingCategoryShortcode | null;
       category: CategoryItem;
-    }
-  | { kind: "skip" };
+    };
 type AcceptAll = NonNullable<UnconfirmedSeller["acceptAll"]>;
 type AcceptedSellers = ReadonlyMap<VendorShortcode, AcceptAll>;
 type Saved = {
@@ -376,106 +407,469 @@ export function SellerList({
   );
 }
 
-function ExpenseRow({
-  expense,
-  decision,
-  disabled,
-  onDecide,
-}: {
-  expense: UnconfirmedExpense;
-  decision: Decision | undefined;
+/** Below this the guess is a real question, so its runner-up is offered too. */
+const SURE = 0.7;
+/** Too narrow, or touched rather than clicked: choices move under the row. */
+const COMPACT = "(width < 64rem), (pointer: coarse)";
+
+const fold = (text: string | null | undefined) =>
+  (text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+/** Whether `text` says more than the values already on screen. */
+function addsTo(known: readonly (string | null | undefined)[], text: string) {
+  let left = fold(text);
+  for (const value of known.map(fold)) {
+    if (value.includes(left)) return false;
+    left = left.replace(value, "");
+  }
+  return !/^(?:from|to|paidyou)*$/u.test(left);
+}
+
+type ReviewRow = UnconfirmedExpense & {
+  /** Everything else worth reading before deciding, most useful first. */
+  facts: string[];
+};
+
+/** Names a row by what it was for, rather than repeating the seller. */
+function reviewRow(
+  expense: UnconfirmedExpense,
+  seller: string | undefined,
+): ReviewRow {
+  const { paymentApp, transaction, orderId, notes, possibleOrigin } = expense;
+  const repeatsSeller = (name: string) =>
+    seller !== undefined && fold(name) === fold(seller);
+  const moneyIn = (expense.amount ?? 0) < 0;
+  const { person, memo } = paymentApp ?? { person: null, memo: null };
+  const name =
+    memo ??
+    (repeatsSeller(expense.name)
+      ? moneyIn
+        ? "Refund"
+        : "Purchase"
+      : expense.name);
+  const known = [name, person, memo, seller];
+  const facts = person ? [`${moneyIn ? "From" : "To"} ${person}`] : [];
+  for (const text of [
+    expense.name,
+    transaction?.description,
+    transaction?.notes,
+    notes,
+  ])
+    if (text && addsTo(known, text)) {
+      facts.push(text);
+      known.push(text);
+    }
+  if (orderId) facts.push(`Order ${orderId}`);
+  return {
+    ...expense,
+    name,
+    facts,
+    possibleOrigin: possibleOrigin && {
+      ...possibleOrigin,
+      name: repeatsSeller(possibleOrigin.name)
+        ? "Purchase"
+        : possibleOrigin.name,
+    },
+  };
+}
+
+/** Read through context, so a decision never remounts the cell it is made in. */
+const ReviewContext = createContext<{
+  decisionOn: (row: UnconfirmedExpense) => Decision | undefined;
+  decide: (row: UnconfirmedExpense, decision: Decision | undefined) => void;
   disabled: boolean;
-  onDecide: (decision: Decision | undefined) => void;
+  compact: boolean;
+  shows: { bank: boolean; account: boolean };
+} | null>(null);
+
+function useReview() {
+  const review = useContext(ReviewContext);
+  if (!review) throw new Error("A review row needs its ReviewContext.");
+  return review;
+}
+
+function GuessButton({
+  name,
+  source,
+  probability,
+  pressed,
+  onClick,
+}: {
+  name: string;
+  /** Where the guess came from: beside it, or on hover where width is short. */
+  source?: string;
+  probability: number | null;
+  pressed: boolean;
+  onClick: () => void;
 }) {
-  const { suggestion } = expense;
-  const shown = suggestion?.spendingCategoryId ?? null;
-  const toggle = (next: Decision) =>
-    onDecide(decision?.kind === next.kind ? undefined : next);
+  const { compact, disabled } = useReview();
+  const percent =
+    probability === null
+      ? null
+      : formatPercent(probability, { maximumFractionDigits: 0 });
   return (
-    <li
+    <Button
+      size={compact ? "sm" : "xs"}
+      className={cn("max-w-full min-w-0 shrink text-xs", compact && "h-11")}
+      variant={pressed ? "default" : "outline"}
+      title={source ? `${name}, from ${source}` : name}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <span className="truncate">{name}</span>
+      <span className={cn("tabular-nums", !pressed && "text-muted-foreground")}>
+        {[compact ? source : null, percent].filter(Boolean).join(" ")}
+      </span>
+    </Button>
+  );
+}
+
+function CategoryChoice({ row }: { row: ReviewRow }) {
+  const { decisionOn, decide, disabled, compact } = useReview();
+  const { suggestion } = row;
+  const decision = decisionOn(row);
+  const shown = suggestion?.spendingCategoryId ?? null;
+  const chosen = decision?.kind === "choose" ? decision.category : null;
+  const second =
+    suggestion?.probability != null && suggestion.probability < SURE
+      ? suggestion.runnerUp
+      : null;
+  const secondChosen =
+    second !== null && chosen?.id === second?.spendingCategoryId;
+  return (
+    <fieldset
+      aria-label={`Category for ${row.name}`}
       className={cn(
-        "grid gap-x-4 gap-y-2 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_23rem] md:items-center",
-        decision?.kind === "skip" && "bg-well",
+        "flex min-w-0 items-center gap-1.5",
+        compact && "flex-wrap",
       )}
     >
-      <div className="flex min-w-0 items-start justify-between gap-3">
-        <div className="min-w-0 text-sm">
-          <EntityRefLink entity="expense" id={expense.id} name={expense.name} />
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {expense.date ? (
-              <DateDisplay start={expense.date} stacked={false} />
-            ) : (
-              "No date"
-            )}
-          </div>
-        </div>
-        <span className="shrink-0 text-sm tabular-nums">
-          {expense.amount === null ? "No amount" : cents(expense.amount)}
-        </span>
-      </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-        {suggestion ? (
-          <>
-            <span>Suggested</span>
-            <SpendingCategoryLabel
-              id={suggestion.spendingCategoryId}
-              name={suggestion.name}
-            />
-            <span className="tabular-nums">
-              {SOURCE_LABELS[suggestion.source]}
-              {suggestion.probability !== null &&
-                ` · ${formatPercent(suggestion.probability, { maximumFractionDigits: 0 })}`}
-            </span>
-          </>
-        ) : (
-          "No suggestion"
-        )}
-      </div>
-      <fieldset
-        aria-label={`Category for ${expense.name}`}
-        className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap md:justify-end"
-      >
-        {suggestion && (
-          <Button
-            size="sm"
-            className="min-w-20"
-            variant={decision?.kind === "accept" ? "secondary" : "outline"}
-            aria-pressed={decision?.kind === "accept"}
-            disabled={disabled}
-            onClick={() =>
-              toggle({ kind: "accept", shown: suggestion.spendingCategoryId })
-            }
-          >
-            {decision?.kind === "accept" ? "Accepted" : "Accept"}
-          </Button>
-        )}
-        <div className="min-w-0 grow basis-40 md:grow-0 md:basis-48">
-          <EntityReferencePicker
-            entity="spendingCategory"
-            label={`Choose another category for ${expense.name}`}
-            placeholder={suggestion ? "Choose another" : "Choose category"}
-            value={decision?.kind === "choose" ? decision.category : null}
-            disabled={disabled}
-            clearable
-            setValue={(category) =>
-              onDecide(
-                category ? { kind: "choose", shown, category } : undefined,
-              )
-            }
-          />
-        </div>
-        <Button
-          size="sm"
-          className="min-w-18"
-          variant={decision?.kind === "skip" ? "secondary" : "ghost"}
-          aria-pressed={decision?.kind === "skip"}
+      {suggestion && (
+        <GuessButton
+          name={suggestion.name}
+          source={SOURCE_LABELS[suggestion.source]}
+          probability={suggestion.probability}
+          pressed={decision?.kind === "accept"}
+          onClick={() =>
+            decide(
+              row,
+              decision?.kind === "accept"
+                ? undefined
+                : { kind: "accept", shown: suggestion.spendingCategoryId },
+            )
+          }
+        />
+      )}
+      {second && (
+        <GuessButton
+          name={second.name}
+          probability={second.probability}
+          pressed={secondChosen}
+          onClick={() =>
+            decide(
+              row,
+              secondChosen
+                ? undefined
+                : {
+                    kind: "choose",
+                    shown,
+                    category: {
+                      id: second.spendingCategoryId,
+                      name: second.name,
+                    },
+                  },
+            )
+          }
+        />
+      )}
+      <div className={compact ? "min-w-0 grow basis-40" : "w-28 shrink-0"}>
+        <EntityReferencePicker
+          entity="spendingCategory"
+          label={`Choose another category for ${row.name}`}
+          placeholder={suggestion ? "Other" : "Choose"}
+          value={secondChosen ? null : chosen}
           disabled={disabled}
-          onClick={() => toggle({ kind: "skip" })}
-        >
-          {decision?.kind === "skip" ? "Skipped" : "Skip"}
-        </Button>
-      </fieldset>
-    </li>
+          compact={!compact}
+          clearable
+          setValue={(category) =>
+            decide(
+              row,
+              category ? { kind: "choose", shown, category } : undefined,
+            )
+          }
+        />
+      </div>
+    </fieldset>
+  );
+}
+
+/** What the columns cannot hold: who, why, and where a refund may be from. */
+function RowEvidence({ row }: { row: ReviewRow }) {
+  const { compact, shows, decisionOn } = useReview();
+  const { possibleOrigin: origin, transaction, date } = row;
+  const facts = [
+    ...row.facts,
+    compact && shows.bank && transaction?.category
+      ? `Bank says ${transaction.category}`
+      : null,
+    shows.account && transaction ? transaction.account : null,
+  ].filter((fact) => fact !== null);
+  return (
+    <div
+      className={cn(
+        "min-h-(--table-row-height) space-y-1.5 border-b border-hairline-soft px-2 pb-1.5 text-xs whitespace-normal text-muted-foreground",
+        compact ? "pb-3" : "pl-10",
+        decisionOn(row) && "bg-(--row-selected)",
+      )}
+    >
+      <p className="[overflow-wrap:anywhere]">
+        {compact && (date ? formatCalendarDay(date, "dateShort") : "No date")}
+        {compact && facts.length > 0 && " · "}
+        {facts.join(" · ")}
+        {origin && (
+          <span className={cn((compact || facts.length > 0) && "block")}>
+            Could be from{" "}
+            <EntityRefLink
+              entity="expense"
+              id={origin.id}
+              name={origin.name}
+              bare
+              className="align-baseline"
+            />
+            , <CurrencyValue value={origin.amount} interactive={false} /> on{" "}
+            {formatCalendarDay(origin.date, "dateShort")}
+          </span>
+        )}
+      </p>
+      {compact && <CategoryChoice row={row} />}
+    </div>
+  );
+}
+
+const helper = createCubbyColumnHelper<ReviewRow>();
+const selectColumn = buildSelectColumn<ReviewRow>();
+const NoSelectAll = () => <span className="sr-only">Accept</span>;
+
+/** `selectAll` only where every guess agrees, so no one accepts a mixture. */
+const reviewColumns = (selectAll: boolean) =>
+  createCubbyColumnCollection<ReviewRow>((add) => {
+    add(
+      selectAll
+        ? selectColumn
+        : { ...selectColumn, id: "select", header: NoSelectAll },
+    );
+    add(
+      createNameColumn(helper, "expense", "name", {
+        header: "What",
+        enableSorting: false,
+      }),
+    );
+    add(
+      helper.accessor((row) => row.date ?? undefined, {
+        id: "date",
+        header: "Date",
+        sortUndefined: "last",
+        sortDescFirst: true,
+        meta: { className: "w-28", valueKind: "date" },
+        cell: ({ row: { original } }) =>
+          original.date ? (
+            formatCalendarDay(original.date, "dateShort")
+          ) : (
+            <NoneValue />
+          ),
+      }),
+    );
+    add({
+      ...createCurrencyColumn(helper, "amount", { header: "Amount" }),
+      // By size, as the server orders them: a large refund matters as much.
+      sortFn: (a, b) =>
+        Math.abs(a.original.amount ?? 0) - Math.abs(b.original.amount ?? 0),
+    });
+    add(
+      helper.accessor((row) => row.suggestion?.name, {
+        id: "category",
+        header: "Category",
+        sortUndefined: "last",
+        minSize: 550,
+        meta: { className: "w-[34.375rem]" },
+        cell: ({ row }) => <CategoryChoice row={row.original} />,
+      }),
+    );
+    add(
+      helper.accessor((row) => row.transaction?.category, {
+        id: "bank",
+        header: "Bank says",
+        enableSorting: false,
+        meta: { className: "w-36" },
+        cell: (info) => info.getValue() ?? <NoneValue />,
+      }),
+    );
+  });
+
+const LARGEST_FIRST: SortingState = [{ id: "amount", desc: true }];
+const SORTS = [
+  { value: "amount", label: "Largest first" },
+  { value: "date", label: "Newest first" },
+  { value: "category", label: "Category A to Z" },
+];
+
+function resolve<T>(updater: Updater<T>, previous: T): T {
+  // SAFETY: TanStack passes either the next state or a function of the last
+  // one, and none of the states used here is itself a function.
+  return typeof updater === "function"
+    ? (updater as (value: T) => T)(previous)
+    : updater;
+}
+
+function ExpenseTable({
+  rows,
+  seller,
+  total,
+  disabled,
+  decisionOn,
+  onDecide,
+}: {
+  rows: readonly ReviewRow[];
+  seller: UnconfirmedSeller;
+  total: number;
+  disabled: boolean;
+  decisionOn: (row: UnconfirmedExpense) => Decision | undefined;
+  onDecide: (
+    decisions: readonly (readonly [ExpenseShortcode, Decision | undefined])[],
+  ) => void;
+}) {
+  const compact = useMediaQuery(COMPACT);
+  const [sorting, setSorting] = useState(LARGEST_FIRST);
+  const guesses = new Set(
+    rows.flatMap((row) => row.suggestion?.spendingCategoryId ?? []),
+  );
+  const agrees = seller.vendor !== null && guesses.size === 1;
+  const columns = useMemo(() => reviewColumns(agrees), [agrees]);
+  // A column that only repeats another one, or nothing, is left out.
+  const says = (
+    value: (row: ReviewRow) => string | undefined | null,
+    repeats: (row: ReviewRow) => string | undefined,
+  ) =>
+    rows.some((row) => {
+      const text = fold(value(row));
+      return text !== "" && text !== fold(repeats(row));
+    });
+  const bank = says(
+    (row) => row.transaction?.category,
+    (row) => row.suggestion?.name,
+  );
+  const account = says(
+    (row) => row.transaction?.account,
+    () => seller.vendor?.name,
+  );
+  const review = useMemo(
+    () => ({
+      decisionOn,
+      decide: (row: UnconfirmedExpense, decision: Decision | undefined) =>
+        onDecide([[row.id, decision]]),
+      disabled,
+      compact,
+      shows: { bank, account },
+    }),
+    [decisionOn, onDecide, disabled, compact, bank, account],
+  );
+  const rowSelection: RowSelectionState = Object.fromEntries(
+    rows.flatMap((row) =>
+      decisionOn(row)?.kind === "accept" ? [[row.id, true]] : [],
+    ),
+  );
+  const data = useMemo(() => [...rows], [rows]);
+  const workbench = useBoundedListWorkbench({
+    entity: "expense",
+    data,
+    columns,
+    getRowId: (row) => row.id,
+    enableRowSelection: (row) => !disabled && row.original.suggestion !== null,
+    state: {
+      sorting,
+      rowSelection,
+      columnVisibility: {
+        select: !compact,
+        date: !compact,
+        category: !compact,
+        bank: !compact && bank,
+      },
+    },
+    onSortingChange: (updater) =>
+      setSorting((current) => resolve(updater, current)),
+    // Selecting a row is accepting its suggestion.
+    onRowSelectionChange: (updater) => {
+      const next = resolve(updater, rowSelection);
+      onDecide(
+        rows.flatMap((row) => {
+          const selected = next[row.id] === true;
+          if (!row.suggestion || selected === (rowSelection[row.id] === true))
+            return [];
+          const shown = row.suggestion.spendingCategoryId;
+          return [
+            [row.id, selected ? { kind: "accept", shown } : undefined] as const,
+          ];
+        }),
+      );
+    },
+  });
+  const openIds = new Set<string>(
+    rows.flatMap((row) =>
+      compact ||
+      row.facts.length > 0 ||
+      row.possibleOrigin ||
+      (account && row.transaction)
+        ? [row.id]
+        : [],
+    ),
+  );
+  const [sort] = sorting;
+  const partial =
+    rows.length < total && sort && !(sort.id === "amount" && sort.desc);
+  return (
+    <ReviewContext value={review}>
+      {(compact || partial) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+          {compact && (
+            <Picker
+              mode="choose"
+              label="Sort expenses"
+              className="w-44"
+              options={SORTS}
+              value={sort?.id ?? null}
+              onValueChange={(id) =>
+                setSorting(id ? [{ id, desc: id !== "category" }] : [])
+              }
+            />
+          )}
+          {partial && (
+            <output>
+              Sorts only the {rows.length} expenses loaded, of {total}.
+            </output>
+          )}
+        </div>
+      )}
+      <div className="border-y border-border [&_button]:scroll-mb-32 [&_input]:scroll-mb-32">
+        <ListWorkbench
+          model={workbench}
+          mode="embedded"
+          ariaLabel="Expenses"
+          withoutImages="Rows are category decisions, and each links to its expense."
+          rowDetail={{
+            openIds,
+            render: (row) => <RowEvidence row={row.original} />,
+          }}
+          getRowClassName={(row) =>
+            cn(
+              openIds.has(row.id) && "[&>td]:bg-none!",
+              decisionOn(row.original) &&
+                "[--table-row-surface:var(--row-selected)]",
+            )
+          }
+        />
+      </div>
+    </ReviewContext>
   );
 }
 
@@ -486,17 +880,15 @@ const currentDecision = (
   expense: UnconfirmedExpense,
   decision: Decision | undefined,
 ) =>
-  decision &&
-  decision.kind !== "skip" &&
-  decision.shown !== (expense.suggestion?.spendingCategoryId ?? null)
-    ? undefined
-    : decision;
+  decision?.shown === (expense.suggestion?.spendingCategoryId ?? null)
+    ? decision
+    : undefined;
 
 function stagedAssignment(
   expense: UnconfirmedExpense,
   decision: Decision | undefined,
 ): Assignment[] {
-  if (!decision || decision.kind === "skip") return [];
+  if (!decision) return [];
   return [
     {
       expenseId: expense.id,
@@ -509,15 +901,17 @@ function stagedAssignment(
 
 function sellerNote(seller: UnconfirmedSeller, leftOut: boolean) {
   if (!seller.suggestions.length)
-    return "Nothing is suggested here. Choose a category for each expense, or skip it.";
-  if (!seller.vendor)
-    return "These expenses have no seller, so review them one at a time.";
+    return "Nothing is suggested here. Choose a category for the expenses you know. The rest stay as they are.";
+  const each =
+    "Select an expense to accept its suggestion, or choose another category. The rest stay as they are.";
+  if (!seller.vendor) return `These expenses have no seller. ${each}`;
   if (seller.suggestions.length > 1)
-    return "This seller has more than one suggested category, so review its expenses one at a time.";
+    return `This seller has more than one suggested category. ${each}`;
   return [
     seller.unsuggestedCount
-      ? "Accept all covers only the suggested expenses. The rest stay as they are."
+      ? "Accept all covers only the suggested expenses."
       : "Every expense here has the same suggested category.",
+    each,
     suggestedCount(seller) > SUGGESTED_REVIEW_LIMIT &&
       `One review takes ${SUGGESTED_REVIEW_LIMIT} expenses, largest first.`,
     leftOut && "Expenses you decided on below are left out of Accept all.",
@@ -640,6 +1034,14 @@ export function SellerReview({
   const [decisions, setDecisions] = useState<
     ReadonlyMap<ExpenseShortcode, Decision>
   >(new Map());
+  const pages = query.data?.pages;
+  const rows = useMemo(
+    () =>
+      pages?.flatMap((page) =>
+        page.expenses.map((row) => reviewRow(row, page.seller?.vendor?.name)),
+      ) ?? [],
+    [pages],
+  );
   const flow = useReviewFlow({
     refetch: query.refetch,
     savedNotice,
@@ -650,8 +1052,23 @@ export function SellerReview({
       );
     },
   });
+  const decisionOn = useCallback(
+    (row: UnconfirmedExpense) => currentDecision(row, decisions.get(row.id)),
+    [decisions],
+  );
+  const decide = useCallback(
+    (changes: readonly (readonly [ExpenseShortcode, Decision | undefined])[]) =>
+      setDecisions((current) => {
+        const next = new Map(current);
+        for (const [id, decision] of changes)
+          if (decision) next.set(id, decision);
+          else next.delete(id);
+        return next;
+      }),
+    [],
+  );
 
-  const [first] = query.data?.pages ?? [];
+  const [first] = pages ?? [];
   if (!first)
     return query.isError ? (
       <ErrorDisplay
@@ -670,9 +1087,6 @@ export function SellerReview({
       </EmptyState>
     );
 
-  const rows = query.data?.pages.flatMap((page) => page.expenses) ?? [];
-  const decisionOn = (row: UnconfirmedExpense) =>
-    currentDecision(row, decisions.get(row.id));
   const staged = rows.flatMap((row) => stagedAssignment(row, decisionOn(row)));
   const batch = staged.slice(0, SUGGESTED_REVIEW_LIMIT);
   // Accept all never touches an expense someone decided on by itself.
@@ -723,27 +1137,14 @@ export function SellerReview({
         )}
       </p>
       {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
-      <ul
-        aria-label="Expenses"
-        className="divide-y divide-border border-y border-border [&_button]:scroll-mb-32 [&_input]:scroll-mb-32"
-      >
-        {rows.map((row) => (
-          <ExpenseRow
-            key={row.id}
-            expense={row}
-            decision={decisionOn(row)}
-            disabled={flow.busy}
-            onDecide={(decision) =>
-              setDecisions((current) => {
-                const next = new Map(current);
-                if (decision) next.set(row.id, decision);
-                else next.delete(row.id);
-                return next;
-              })
-            }
-          />
-        ))}
-      </ul>
+      <ExpenseTable
+        rows={rows}
+        seller={seller}
+        total={seller.expenseCount}
+        disabled={flow.busy}
+        decisionOn={decisionOn}
+        onDecide={decide}
+      />
       <ShowMore query={query}>Show more expenses</ShowMore>
       {staged.length > 0 && (
         <ReviewBar
@@ -910,7 +1311,13 @@ export function SuggestedCategoriesPage() {
       title="Suggested categories"
       layout="full"
     >
-      <Stack gap="md" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
+      <Stack
+        gap="md"
+        className={cn(
+          "mx-auto w-full px-4 py-4 md:px-6",
+          seller ? "max-w-7xl" : "max-w-5xl",
+        )}
+      >
         {seller && (
           <Link
             to="/categories/suggested"

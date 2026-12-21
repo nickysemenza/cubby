@@ -8,17 +8,23 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { HISTORY_CATEGORY_SUGGESTION_FEATURE } from "~/domains/expense/server/repo/expense-category-suggestion-sql";
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
-import { answer } from "~/server/db/tables/field-provenance";
+import {
+  financialTransaction,
+  spendingCategory,
+  vendor as vendorTable,
+} from "~/server/db/schema";
+import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -103,6 +109,7 @@ describe("unconfirmed categories by seller", () => {
     value: string,
     source: "model" | "history" = "history",
     confidence = 0.6,
+    runnerUp: { value: string; confidence: number } | null = null,
   ) =>
     getDb(ctx.db)
       .insert(answer)
@@ -117,7 +124,12 @@ describe("unconfirmed categories by seller", () => {
         field: "spendingCategoryId",
         recordKey: `expense:${id}`,
         output: {
-          proposal: { value, label: null, confidence, runnerUp: null },
+          proposal: {
+            value,
+            label: null,
+            confidence,
+            runnerUp: runnerUp && { ...runnerUp, label: null },
+          },
           outcome: "guess",
         },
         createdAt: sql`clock_timestamp()`,
@@ -229,6 +241,7 @@ describe("unconfirmed categories by seller", () => {
       name: "Synthetic coffee",
       source: "history",
       probability: 0.6,
+      runnerUp: null,
     });
     // The line without a suggestion is never part of accepting them all.
     expect(opened.seller?.acceptAll?.expenseIds).toEqual([first.code]);
@@ -237,6 +250,202 @@ describe("unconfirmed categories by seller", () => {
     expect(
       mixed.expenses.find(({ id }) => id === charge.code)?.suggestion,
     ).toMatchObject({ source: "model", probability: 0.4 });
+  });
+
+  it("shows the bank transaction, and the person and memo of a payment app", async () => {
+    const app = await seller("Venmo");
+    const account = async (name: string, kind: "stored_value" | "checking") =>
+      insertFieldsFixture(ctx.db, "financialAccount", {
+        name,
+        identity:
+          kind === "stored_value"
+            ? { kind }
+            : { kind: "bank_account", accountType: kind },
+      });
+    const balance = await account("Synthetic Venmo balance", "stored_value");
+    const checking = await account("Synthetic checking", "checking");
+    const booked = async (
+      accountId: typeof balance.id,
+      amount: bigint,
+      values: Partial<Parameters<typeof seedBankTransaction>[1]>,
+    ) => {
+      const transaction = await seedBankTransaction(ctx.db, {
+        accountId,
+        kind: "purchase",
+        status: "posted",
+        amount,
+        transactionDate: "2026-09-01",
+        postedDate: "2026-09-01",
+        ...values,
+      });
+      const expense = await line(app.purchaseId, amount, {
+        bookingTransactionCode: transaction.shortcode,
+      });
+      return { ...expense, transactionId: transaction.id };
+    };
+    const quoted = await booked(balance.id, 5000n, {
+      merchant: "Robin Example",
+      rawDescription: 'Robin Example "Cabin"',
+      sourceCategory: "Transfer",
+    });
+    const noted = await booked(balance.id, 4000n, {
+      merchant: "Robin Example",
+      rawDescription: "Robin Example",
+      notes: "Synthetic picnic",
+    });
+    const unnamed = await booked(balance.id, 3000n, { merchant: "Venmo" });
+    const card = await booked(checking.id, 2000n, {
+      rawDescription: "VENMO *ROBIN EXAMPLE",
+    });
+    const removed = await booked(balance.id, 1000n, { merchant: "Robin" });
+    await getDb(ctx.db)
+      .update(financialTransaction)
+      .set({ deletedAt: new Date() })
+      .where(eq(financialTransaction.id, removed.transactionId));
+
+    const { expenses } = await unconfirmedExpenses(ctx.db, {
+      vendorId: app.code,
+    });
+    const shown = new Map(expenses.map((row) => [row.id, row]));
+    expect(shown.get(quoted.code)).toMatchObject({
+      paymentApp: { person: "Robin Example", memo: "Cabin" },
+      transaction: {
+        description: 'Robin Example "Cabin"',
+        category: "Transfer",
+        account: "Synthetic Venmo balance",
+        notes: null,
+      },
+    });
+    expect(shown.get(noted.code)?.paymentApp).toEqual({
+      person: "Robin Example",
+      memo: "Synthetic picnic",
+    });
+    expect(shown.get(unnamed.code)?.paymentApp).toEqual({
+      person: null,
+      memo: null,
+    });
+    // A card charge that names the app was not paid from its balance.
+    expect(shown.get(card.code)).toMatchObject({
+      paymentApp: null,
+      transaction: { account: "Synthetic checking" },
+    });
+    expect(shown.get(removed.code)).toMatchObject({
+      paymentApp: null,
+      transaction: null,
+    });
+  });
+
+  it("offers the winning answer's runner-up only while it can be chosen", async () => {
+    const coffee = await category("coffee");
+    const tools = await category("tools");
+    const garden = await category("garden");
+    const shop = await seller("shop");
+    const one = await line(shop.purchaseId, 3000n);
+    const vetoed = await line(shop.purchaseId, 2000n);
+    const second = { value: tools.id, confidence: 0.3 };
+    // The losing answer's second choice must never be shown.
+    await suggest(one.id, garden.id, "model", 0.4, {
+      value: garden.id,
+      confidence: 0.2,
+    });
+    await suggest(one.id, coffee.id, "history", 0.6, second);
+    await suggest(vetoed.id, coffee.id, "history", 0.6, second);
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "veto",
+        kind: "veto",
+        subject: `expense:${vetoed.id}`,
+        slot: "spendingCategoryId",
+        field: "spendingCategoryId",
+        value: tools.id,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    const suggestions = async () =>
+      (await unconfirmedExpenses(ctx.db, { vendorId: shop.code })).expenses.map(
+        (row) => row.suggestion,
+      );
+    const runnerUps = async () =>
+      (await suggestions()).map((suggestion) => {
+        expect(suggestion?.spendingCategoryId).toBe(coffee.code);
+        return suggestion?.runnerUp ?? null;
+      });
+    const offered = {
+      spendingCategoryId: tools.code,
+      name: "Synthetic tools",
+      probability: 0.3,
+    };
+    expect(await runnerUps()).toEqual([offered, null]);
+    const change = (values: Partial<typeof spendingCategory.$inferInsert>) =>
+      getDb(ctx.db)
+        .update(spendingCategory)
+        .set(values)
+        .where(eq(spendingCategory.id, tools.id));
+    await change({ groupOnly: true });
+    expect(await runnerUps()).toEqual([null, null]);
+    await change({ groupOnly: false, deletedAt: new Date() });
+    expect(await runnerUps()).toEqual([null, null]);
+    await change({ deletedAt: null });
+    expect(await runnerUps()).toEqual([offered, null]);
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "spendingCategory",
+      data: { keepId: coffee.code, mergeIds: [tools.code] },
+    });
+    // The veto follows the merge, so the second line now has no suggestion.
+    expect(await suggestions()).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: coffee.code,
+        runnerUp: null,
+      }),
+      null,
+    ]);
+  });
+
+  it("hints at the latest earlier charge large enough to be a refund's origin", async () => {
+    const shop = await seller("shop");
+    const donor = await seller("donor");
+    const other = await seller("other");
+    const at = (date: string) => ({ date });
+    await line(shop.purchaseId, 9000n, at("2026-08-01"));
+    const origin = await line(donor.purchaseId, 5000n, at("2026-08-20"));
+    await line(shop.purchaseId, 3999n, at("2026-08-25"));
+    await line(shop.purchaseId, 8000n, at("2026-09-02"));
+    await line(shop.purchaseId, 8000n, { ...at("2026-08-26"), future: true });
+    await line(shop.purchaseId, 8000n, {
+      ...at("2026-08-26"),
+      lineKind: "tax",
+    });
+    await line(other.purchaseId, 8000n, at("2026-08-26"));
+    const refund = await line(shop.purchaseId, -4000n, at("2026-09-01"));
+    const huge = await line(shop.purchaseId, -9900n, at("2026-09-01"));
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "vendor",
+      data: { keepId: shop.code, mergeIds: [donor.code] },
+    });
+    const origins = async () =>
+      new Map(
+        (
+          await unconfirmedExpenses(ctx.db, { vendorId: shop.code })
+        ).expenses.map((row) => [row.id, row.possibleOrigin]),
+      );
+    const shown = await origins();
+    expect(shown.get(refund.code)).toEqual({
+      id: origin.code,
+      name: "Synthetic line 5000",
+      date: "2026-08-20",
+      amount: 50,
+    });
+    expect(shown.get(huge.code)).toBeNull();
+    expect(shown.get(origin.code)).toBeNull();
+    // Money back through a payment app repays a person, not a charge.
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ name: "Venmo" })
+      .where(eq(vendorTable.shortcode, shop.code));
+    expect((await origins()).get(refund.code)).toBeNull();
   });
 
   it("accepts a seller's suggestions and undoes them exactly, with money unchanged", async () => {

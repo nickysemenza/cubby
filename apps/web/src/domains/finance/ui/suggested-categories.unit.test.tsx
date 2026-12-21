@@ -92,8 +92,17 @@ const page = (secondCategory: typeof coffee): Page => {
     name: spendingCategoryId === coffee ? "Coffee" : "Tools",
     source: "history" as const,
     probability: 0.6,
+    runnerUp: null,
   });
-  const line = { date: "2026-09-01", amount: 10 };
+  const line = {
+    date: "2026-09-01",
+    amount: 10,
+    notes: null,
+    orderId: null,
+    transaction: null,
+    paymentApp: null,
+    possibleOrigin: null,
+  };
   return {
     seller: {
       vendor: { id: vendorId, name: "Synthetic shop" },
@@ -160,10 +169,13 @@ it("sends only accepted lines, each marked as the suggestion shown", async () =>
   );
   expect(await screen.findByText(/more than one suggested/u)).toBeVisible();
   expect(screen.queryByRole("button", { name: /Accept all/u })).toBeNull();
-  const [skip] = screen.getAllByRole("button", { name: "Skip" });
-  fireEvent.click(skip!);
+  // The guesses differ, so each row is accepted by itself.
+  expect(screen.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  const select = screen.getByRole("checkbox", { name: "Select row 2, Filter" });
+  fireEvent.click(select);
+  fireEvent.click(select);
   expect(screen.queryByRole("button", { name: /Review/u })).toBeNull();
-  fireEvent.click(screen.getAllByRole("button", { name: "Accept" }).at(-1)!);
+  fireEvent.click(select);
   fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
   expect(await screen.findByRole("dialog")).toBeVisible();
   expect(requests).toEqual([
@@ -192,7 +204,7 @@ it("drops an accept and Accept all when the suggestions change", async () => {
   expect(
     await screen.findByRole("button", { name: "Accept all 2 suggested" }),
   ).toBeVisible();
-  fireEvent.click(screen.getAllByRole("button", { name: "Accept" }).at(-1)!);
+  fireEvent.click(screen.getAllByRole("button", { name: /^Coffee/u }).at(-1)!);
   fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
   expect(await screen.findByText(/changed since you saw it/u)).toBeVisible();
   await waitFor(() =>
@@ -200,7 +212,8 @@ it("drops an accept and Accept all when the suggestions change", async () => {
   );
   expect(screen.getByText(/more than one suggested/u)).toBeVisible();
   // The row now suggests something nobody accepted.
-  expect(screen.queryByRole("button", { name: "Accepted" })).toBeNull();
+  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
+  expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -226,7 +239,9 @@ it("leaves individually decided lines out of Accept all", async () => {
     },
   );
   await screen.findByRole("button", { name: "Accept all 3 suggested" });
-  fireEvent.click(screen.getAllByRole("button", { name: "Skip" })[0]!);
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Select row 1, Beans" }),
+  );
   const picker = screen.getByRole("combobox", {
     name: "Choose another category for Mug",
   });
@@ -239,8 +254,9 @@ it("leaves individually decided lines out of Accept all", async () => {
   expect(await screen.findByRole("dialog")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   // Both decisions are still there, and the choice carries what was shown.
-  expect(await screen.findByRole("button", { name: "Skipped" })).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review 2 changes" }),
+  );
   await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests).toEqual([
     {
@@ -254,11 +270,109 @@ it("leaves individually decided lines out of Accept all", async () => {
       request: {
         action: "expenseAssignments",
         assignments: [
+          { expenseId: first, spendingCategoryId: coffee, suggested: coffee },
           { expenseId: third, spendingCategoryId: tools, suggested: coffee },
         ],
       },
     },
   ]);
+});
+
+it("saves a runner-up as a choice made against the suggestion shown", async () => {
+  const requests: unknown[] = [];
+  const full = page(coffee);
+  const runnerUp = {
+    spendingCategoryId: tools,
+    name: "Tools",
+    probability: 0.2,
+  };
+  open(
+    () => ({
+      ...full,
+      expenses: full.expenses.map((row, index) => ({
+        ...row,
+        // Only the uncertain guess offers its second choice.
+        suggestion: {
+          ...row.suggestion!,
+          probability: index ? 0.9 : 0.6,
+          runnerUp,
+        },
+      })),
+    }),
+    (request) => {
+      requests.push(request);
+      return reviewed(request);
+    },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /^Tools/u }));
+  expect(
+    screen.getByRole("checkbox", { name: "Select row 1, Beans" }),
+  ).not.toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests).toEqual([
+    {
+      request: {
+        action: "expenseAssignments",
+        assignments: [
+          { expenseId: first, spendingCategoryId: tools, suggested: coffee },
+        ],
+      },
+    },
+  ]);
+});
+
+it("selects all only the rows with a suggestion, and names each by its evidence", async () => {
+  const full = page(coffee);
+  const [beans, filter] = full.expenses;
+  open(
+    () => ({
+      ...full,
+      expenses: [
+        {
+          ...beans!,
+          name: "Synthetic shop",
+          amount: -10,
+          possibleOrigin: {
+            id: third,
+            name: "Grinder",
+            date: "2026-08-20",
+            amount: 50,
+          },
+        },
+        {
+          ...filter!,
+          paymentApp: { person: "Robin Example", memo: "Cabin" },
+          transaction: {
+            description: 'Robin Example "Cabin"',
+            category: "Transfer",
+            account: "Synthetic shop",
+            notes: null,
+          },
+        },
+        { ...beans!, id: third, name: "Mug", suggestion: null },
+      ],
+    }),
+    reviewed,
+  );
+  expect(await screen.findByRole("link", { name: "Refund" })).toBeVisible();
+  expect(screen.getByText("−$10.00")).toHaveClass("text-positive");
+  expect(screen.getByText(/Could be from/u).textContent).toMatch(
+    /Grinder, \$50(?:\.00)? on Aug 20/u,
+  );
+  expect(screen.getByRole("link", { name: "Cabin" })).toBeVisible();
+  // The raw text only repeats the person and the memo.
+  expect(screen.getByText(/To Robin Example/u).textContent).toBe(
+    "To Robin Example · Filter",
+  );
+  expect(
+    screen.getByRole("columnheader", { name: /Bank says/u }),
+  ).toBeVisible();
+  // The account only repeats the seller.
+  expect(screen.queryByRole("columnheader", { name: /Paid with/u })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /Mug/u })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+  expect(screen.getByText("2 expenses ready to review")).toBeVisible();
 });
 
 it("collects sellers into one review and says when the next will not fit", async () => {
