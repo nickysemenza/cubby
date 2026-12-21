@@ -11,13 +11,20 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { FilterRefLink } from "~/entity/components/ref-link/leaf";
 import { entities } from "~/entity/entities";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
-import { formatCalendarDay } from "~/lib/date-format";
+import {
+  formatCalendarDay,
+  formatLocalWallTime,
+  localWallTimeDay,
+} from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Image } from "~/ui/domain/image";
 import {
   RecordDetail,
   RecordDot,
+  type RecordDotEmphasis,
+  RecordGroup,
   RecordHeading,
   RecordList,
   RecordRow,
@@ -26,6 +33,7 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /** Cloudflare mark from Simple Icons (CC0), rendered in the control's ink. */
 function CloudflareIcon() {
@@ -89,14 +97,35 @@ const rowKeys = (rows: readonly ReportRecordRow[]) => {
   });
 };
 
+/** The row's calendar day (`YYYY-MM-DD`) in household or local calendar space, if dated. */
+export function rowCalendarDay(row: ReportRecordRow): string | null {
+  if (row.time) {
+    switch (row.time.kind) {
+      case "instant": {
+        const ms = Date.parse(row.time.value);
+        return Number.isFinite(ms) ? householdLocalDate(new Date(ms)) : null;
+      }
+      case "date":
+        return row.time.value;
+      case "local":
+        return localWallTimeDay(row.time.value);
+      case "unknown":
+        return null;
+    }
+  }
+  if (row.at && !Number.isNaN(new Date(row.at).getTime())) {
+    return householdLocalDate(new Date(row.at));
+  }
+  return null;
+}
+
 /** A shared household day for the records heading; null when rows span days. */
 export function ledgerDay(rows: readonly ReportRecordRow[]) {
   const days = new Set(
-    rows.flatMap((row) =>
-      row.at && !Number.isNaN(new Date(row.at).getTime())
-        ? [householdLocalDate(new Date(row.at))]
-        : [],
-    ),
+    rows.flatMap((row) => {
+      const day = rowCalendarDay(row);
+      return day ? [day] : [];
+    }),
   );
   return days.size === 1 ? [...days][0]! : null;
 }
@@ -166,7 +195,13 @@ export function ReportRowText({ row }: { row: ReportRecordRow }) {
 }
 
 /** A row's title, as the chip of the record it opens when it opens one. */
-function RowTitle({ row }: { row: ReportRecordRow }) {
+function RowTitle({
+  row,
+  prominent = false,
+}: {
+  row: ReportRecordRow;
+  prominent?: boolean;
+}) {
   const entity = routedEntity(row.entity);
   // A report lists whatever records its section found, so each names its type.
   if (entity !== null && row.id !== null)
@@ -177,36 +212,97 @@ function RowTitle({ row }: { row: ReportRecordRow }) {
     );
   if (row.title === "") return null;
   return (
-    <span className="font-medium whitespace-pre-line">
+    <span
+      className={cn(
+        "whitespace-pre-line",
+        prominent ? "font-semibold text-foreground" : "font-medium",
+      )}
+    >
       <ShortcodeProse>{row.title}</ShortcodeProse>
     </span>
   );
 }
 
 /** Render precision without converting a local wall time or calendar day to an instant. */
-export function ReportTimeDisplay({ time }: { time: ReportTime }) {
+export function ReportTimeDisplay({
+  time,
+  clockOnly = false,
+}: {
+  time: ReportTime;
+  /** Omit the calendar date when the surrounding group heading already prints it. */
+  clockOnly?: boolean;
+}) {
+  // oxlint-disable-next-line react/purity -- server and pre-subscription fallback until the shared display clock ticks
+  const now = useDisplayNow() ?? Date.now();
+  const currentYear = householdLocalDate(new Date(now)).slice(0, 4);
   switch (time.kind) {
     case "instant":
-      return <DateDisplay timestamp={time.value} stacked={false} />;
-    case "date":
       return (
-        <span>{formatCalendarDay(time.value, "dateShort")} (date only)</span>
+        <DateDisplay
+          timestamp={time.value}
+          stacked={false}
+          clock={clockOnly ? "time" : "day"}
+        />
       );
-    case "local":
+    case "date": {
+      const sameYear = time.value.startsWith(currentYear);
+      const label = clockOnly
+        ? "Date only"
+        : formatCalendarDay(time.value, sameYear ? "monthDay" : "dateShort");
       return (
-        <span>
-          {time.value} ({time.timezone ?? "timezone unknown"})
-        </span>
+        <LazyTooltip
+          content={
+            <>
+              <p>{formatCalendarDay(time.value, "dateShort")}</p>
+              <p className="opacity-70">Date only (no clock time reported)</p>
+            </>
+          }
+        >
+          <span className="cursor-default tabular-nums">{label}</span>
+        </LazyTooltip>
       );
+    }
+    case "local": {
+      const formatted = formatLocalWallTime(time.value, {
+        omitDate: clockOnly,
+        currentYear,
+      });
+      const zoneHint = time.timezone ?? "local";
+      return (
+        <LazyTooltip
+          content={
+            <>
+              <p className="font-mono">{time.value}</p>
+              <p className="opacity-70">
+                {time.timezone
+                  ? `Local time (${time.timezone})`
+                  : "Local wall-clock time (timezone not reported)"}
+              </p>
+            </>
+          }
+        >
+          <span className="inline-flex cursor-default items-baseline gap-1 tabular-nums">
+            <span>{formatted}</span>
+            <span className="text-2xs text-muted-foreground/75">
+              {zoneHint}
+            </span>
+          </span>
+        </LazyTooltip>
+      );
+    }
     case "unknown":
       return (
         <span>
-          Event time unknown
+          Time unknown
           {time.receiptAt ? (
             <>
               {" "}
-              · Email received{" "}
-              <DateDisplay timestamp={time.receiptAt} stacked={false} />
+              · Received{" "}
+              <DateDisplay
+                timestamp={time.receiptAt}
+                stacked={false}
+                clock="day"
+              />
             </>
           ) : null}
         </span>
@@ -241,7 +337,7 @@ function RowTrailing({
       ) : null}
       {row.trailing && (row.time || row.at) ? " " : null}
       {row.time ? (
-        <ReportTimeDisplay time={row.time} />
+        <ReportTimeDisplay time={row.time} clockOnly={sharedDay} />
       ) : row.at ? (
         <DateDisplay timestamp={row.at} clock={sharedDay ? "time" : "day"} />
       ) : null}
@@ -326,9 +422,17 @@ export interface LedgerContext {
 function ReportRecordLine({
   row,
   context,
+  timeline = false,
+  groupedDay = false,
+  emphasis,
+  prominent = false,
 }: {
   row: ReportRecordRow;
   context: LedgerContext;
+  timeline?: boolean;
+  groupedDay?: boolean;
+  emphasis?: RecordDotEmphasis | undefined;
+  prominent?: boolean;
 }) {
   // A command that needs input opens beneath its row instead of standing open on every row.
   const [open, setOpen] = useState<string | null>(null);
@@ -358,6 +462,7 @@ function ReportRecordLine({
   const blockText = lineCount > 1 || (lineCount === 1 && isLoud(row));
   return (
     <RecordRow
+      stacked={timeline}
       leading={
         row.imageUrl ? (
           <a href={row.imageUrl} target="_blank" rel="noreferrer">
@@ -374,6 +479,7 @@ function ReportRecordLine({
         ) : context.marks ? (
           <RecordDot
             state={row.state?.kind}
+            emphasis={emphasis}
             label={row.state?.label}
             spoken={row.state?.kind === "done"}
           />
@@ -381,29 +487,40 @@ function ReportRecordLine({
       }
       primary={
         // min-w-0 lets a long record chip shrink to the row instead of pushing past it.
-        <span className="flex min-w-0 flex-wrap items-center gap-1">
-          <RowTitle row={row} />
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-1">
+          <RowTitle row={row} prominent={prominent} />
           {/* A done mark needs no word; any other state also says what it is. */}
           {row.state && row.state.kind !== "done" ? (
             <Badge variant={STATE_VARIANT[row.state.kind]}>
               {row.state.label}
             </Badge>
           ) : null}
-          {(row.badges ?? []).map((badge) => (
-            <Badge
-              key={badge.label}
-              variant={badge.tone ? BADGE_VARIANT[badge.tone] : "secondary"}
-            >
-              {badge.label}
-            </Badge>
-          ))}
+          {(row.badges ?? [])
+            .filter(
+              (badge) =>
+                !(
+                  row.state &&
+                  row.state.kind !== "done" &&
+                  badge.label.toLowerCase() === row.state.label.toLowerCase()
+                ),
+            )
+            .map((badge) => (
+              <Badge
+                key={badge.label}
+                variant={badge.tone ? BADGE_VARIANT[badge.tone] : "secondary"}
+              >
+                {badge.label}
+              </Badge>
+            ))}
         </span>
       }
       clip={false}
       secondary={
         lineCount === 1 && !blockText ? <ReportRowText row={row} /> : null
       }
-      trailing={<RowTrailing row={row} sharedDay={context.day !== null} />}
+      trailing={
+        <RowTrailing row={row} sharedDay={groupedDay || context.day !== null} />
+      }
       actions={
         hasLinks || verbs.length > 0 ? (
           // Phone rows put commands under the text, aligned with it; wide rows end the line.
@@ -456,32 +573,123 @@ function ReportRecordLine({
   );
 }
 
+type DayGroup = {
+  day: string | null;
+  entries: Array<{ row: ReportRecordRow; key: string; index: number }>;
+};
+
+function groupTimelineByDay(
+  rows: readonly ReportRecordRow[],
+  keys: readonly string[],
+): { groups: DayGroup[]; descending: boolean } | null {
+  const dated = rows.map(rowCalendarDay);
+  const distinctDays = new Set(dated.filter((d): d is string => d !== null));
+  if (distinctDays.size < 2) return null;
+  const groups: DayGroup[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    const day = dated[index] ?? null;
+    const last = groups.at(-1);
+    if (last && last.day === day) {
+      last.entries.push({ row, key: keys[index]!, index });
+    } else {
+      groups.push({ day, entries: [{ row, key: keys[index]!, index }] });
+    }
+  }
+  const firstDay = dated.find((d): d is string => d !== null);
+  const lastDay = [...dated].reverse().find((d): d is string => d !== null);
+  const descending = Boolean(firstDay && lastDay && firstDay > lastDay);
+  return { groups, descending };
+}
+
 /**
  * Every `records` block's rows: one aligned line per row (mark or thumbnail, title and badges,
  * text, figure and time, commands), each column as narrow as its content. A `timeline` block draws
- * a rail through its ordered stages. Rows that share `day` print only their time; an untitled
- * block prints that day as its first line (a titled block prints it in its heading). Phone rows
- * keep identity and time on the first line and drop the text and commands beneath.
+ * a rail through its ordered stages, automatically grouping multi-day dated timelines under quiet
+ * day headings so each row prints only its clock time. Rows that share `day` print only their time;
+ * an untitled block prints that day as its first line (a titled block prints it in its heading).
  */
 export function RecordLedger({
   rows,
   context,
   timeline = false,
   dayHeading = false,
+  emphasisFor,
 }: {
   rows: readonly ReportRecordRow[];
   context: LedgerContext;
   timeline?: boolean;
   dayHeading?: boolean;
+  /** Optional per-row timeline mark emphasis (e.g., latest active scan vs milestone vs routine). */
+  emphasisFor?: (
+    row: ReportRecordRow,
+    index: number,
+  ) => RecordDotEmphasis | undefined;
 }) {
+  // oxlint-disable-next-line react/purity -- server and pre-subscription fallback until the shared display clock ticks
+  const now = useDisplayNow() ?? Date.now();
+  const currentYear = householdLocalDate(new Date(now)).slice(0, 4);
   const keys = rowKeys(rows);
+  const grouped = timeline ? groupTimelineByDay(rows, keys) : null;
+  if (grouped) {
+    return (
+      <RecordList variant="timeline">
+        {grouped.groups.map((group, groupIndex) => {
+          const label = group.day
+            ? formatCalendarDay(
+                group.day,
+                group.day.startsWith(currentYear)
+                  ? "weekdayMonthDay"
+                  : "dateShort",
+              )
+            : "Undated";
+          return (
+            <RecordGroup
+              key={`${group.day ?? "undated"}:${group.entries[0]?.key ?? ""}`}
+              label={label}
+              trailing={
+                groupIndex === 0 && grouped.descending
+                  ? "Newest first"
+                  : undefined
+              }
+            >
+              {group.entries.map(({ row, key, index }) => (
+                <ReportRecordLine
+                  key={key}
+                  row={row}
+                  context={context}
+                  timeline
+                  groupedDay={group.day !== null}
+                  emphasis={emphasisFor?.(row, index)}
+                  prominent={grouped.descending && index === 0}
+                />
+              ))}
+            </RecordGroup>
+          );
+        })}
+      </RecordList>
+    );
+  }
   return (
     <RecordList variant={timeline ? "timeline" : "plain"}>
       {context.day && dayHeading ? (
-        <RecordHeading label={<DateDisplay start={context.day} />} />
+        <RecordHeading
+          label={formatCalendarDay(
+            context.day,
+            context.day.startsWith(currentYear)
+              ? "weekdayMonthDay"
+              : "dateShort",
+          )}
+        />
       ) : null}
       {rows.map((row, index) => (
-        <ReportRecordLine key={keys[index]} row={row} context={context} />
+        <ReportRecordLine
+          key={keys[index]}
+          row={row}
+          context={context}
+          timeline={timeline}
+          emphasis={emphasisFor?.(row, index)}
+        />
       ))}
     </RecordList>
   );

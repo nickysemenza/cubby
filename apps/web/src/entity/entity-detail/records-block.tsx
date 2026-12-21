@@ -141,9 +141,12 @@ function RecordsRows({
   if (block.rows.length === 0)
     return block.empty ? <Description>{block.empty}</Description> : null;
   // Choice sets must remain complete while the member submits answers.
+  // Short event timelines (e.g., package scans, pipeline stages) should scan
+  // cleanly without a search bar interrupting the flow.
   const recipes = block.rows.every((row) => row.entity === "recipe");
+  const searchThreshold = block.presentation === "timeline" ? 25 : 8;
   const searchable =
-    (recipes || block.rows.length >= 8) &&
+    (recipes || block.rows.length >= searchThreshold) &&
     !block.rows.some((row) => row.choice);
   const needle = searchable ? search.trim().toLocaleLowerCase() : "";
   const rows = needle

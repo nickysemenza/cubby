@@ -50,6 +50,133 @@ const observationLabel = (event: ShipmentObservationInput) =>
       : `Estimated: ${eventLabels[event.kind].toLowerCase()}`
     : eventLabels[event.kind];
 
+/** Replace bare machine tokens (`in_transit`, `pre_transit`) with readable stage labels. */
+function humanizeTimelineTitle(event: ShipmentObservationInput): string {
+  const trimmed = event.rawStatus.trim();
+  if (/^[a-z]+(?:_[a-z]+)+$/.test(trimmed)) {
+    return observationLabel(event);
+  }
+  return trimmed;
+}
+
+const REGION_CODES = new Set([
+  "US",
+  "USA",
+  "UK",
+  "AU",
+  "CA",
+  "AL",
+  "AK",
+  "AZ",
+  "AR",
+  "CO",
+  "CT",
+  "DE",
+  "FL",
+  "GA",
+  "HI",
+  "ID",
+  "IL",
+  "IN",
+  "IA",
+  "KS",
+  "KY",
+  "LA",
+  "ME",
+  "MD",
+  "MA",
+  "MI",
+  "MN",
+  "MS",
+  "MO",
+  "MT",
+  "NE",
+  "NV",
+  "NH",
+  "NJ",
+  "NM",
+  "NY",
+  "NC",
+  "ND",
+  "OH",
+  "OK",
+  "OR",
+  "PA",
+  "RI",
+  "SC",
+  "SD",
+  "TN",
+  "TX",
+  "UT",
+  "VT",
+  "VA",
+  "WA",
+  "WV",
+  "WI",
+  "WY",
+  "DC",
+  "PR",
+  "NSW",
+  "VIC",
+  "QLD",
+]);
+
+/** Clean ALL-CAPS carrier scan locations ("EXAMPLE CITY CA" -> "Example City, CA") while preserving mixed-case text. */
+function formatCarrierLocation(location: string): string {
+  const trimmed = location.trim().replace(/\s+/g, " ");
+  if (!trimmed || trimmed !== trimmed.toUpperCase() || !/[A-Z]/.test(trimmed)) {
+    return trimmed;
+  }
+  const normalized = trimmed.replace(
+    /^([A-Z][A-Z .'-]+?)\s+([A-Z]{2})$/,
+    (full, city: string, code: string) =>
+      REGION_CODES.has(code) ? `${city}, ${code}` : full,
+  );
+  return normalized
+    .split(", ")
+    .map((segment) =>
+      segment
+        .split(" ")
+        .map((word) => {
+          if (REGION_CODES.has(word)) return word;
+          return word.charAt(0) + word.slice(1).toLowerCase();
+        })
+        .join(" "),
+    )
+    .join(", ");
+}
+
+/** Stages that carry enough meaning to show a chip on a scan row (skipping routine transit/unknown noise and states already badged by `state`). */
+const SIGNAL_TIMELINE_KINDS = new Set<ShipmentObservationInput["kind"]>([
+  "carrier_possession",
+  "out_for_delivery",
+  "delivered",
+  "returned",
+  "cancelled",
+]);
+
+function timelineRowBadges(
+  event: ShipmentObservationInput,
+  title: string,
+): ReportRecordRow["badges"] {
+  if (!SIGNAL_TIMELINE_KINDS.has(event.kind)) return [];
+  const label = observationLabel(event);
+  if (title.toLowerCase() === label.toLowerCase()) return [];
+  const tone =
+    event.kind === "delivered" ? ("positive" as const) : ("muted" as const);
+  return [{ label, tone }];
+}
+
+function timelineRowState(
+  event: ShipmentObservationInput,
+): NonNullable<ReportRecordRow["state"]> {
+  if (event.kind === "exception")
+    return { kind: "failed", label: observationLabel(event) };
+  if (event.kind === "delayed" || event.kind === "delivery_attempt")
+    return { kind: "warning", label: observationLabel(event) };
+  return { kind: "done", label: observationLabel(event) };
+}
+
 const eventTime = (
   event: ShipmentObservationInput,
   receiptAt?: string,
@@ -60,7 +187,11 @@ const eventTime = (
 
 const sourceLines = (
   rows: Observation[],
+  options?: { omitPrimaryCarrierTracking?: string | null },
 ): NonNullable<ReportRecordRow["lines"]> => {
+  const primaryTracking = options?.omitPrimaryCarrierTracking
+    ?.replaceAll(/\s/g, "")
+    .toUpperCase();
   const lines = new Map<
     string,
     NonNullable<ReportRecordRow["lines"]>[number]
@@ -78,11 +209,15 @@ const sourceLines = (
       });
     else if (source.kind === "tracking_page")
       lines.set(source.url, { text: "Carrier tracking", url: source.url });
-    else if (source.kind === "carrier_api")
+    else if (source.kind === "carrier_api") {
+      const normalized = source.trackingNumber
+        .replaceAll(/\s/g, "")
+        .toUpperCase();
+      if (primaryTracking && normalized === primaryTracking) continue;
       lines.set(`${source.provider}:${source.trackingNumber}`, {
         text: `Parcel · ${source.carrierCode} ${source.trackingNumber}`,
       });
-    else if (source.kind === "sms_message")
+    } else if (source.kind === "sms_message")
       lines.set(sourceCaptureId, {
         text: `SMS message from ${source.sender}`,
       });
@@ -290,51 +425,94 @@ export async function shipmentTrackingReport(
   const actualTimeline = report.timeline.filter(
     (row) => row.event.timeBasis !== "estimate",
   );
+  const primaryTracking =
+    report.observations.find(
+      (obs) => !obs.superseded && obs.source.kind === "carrier_api",
+    )?.trackingNumber ??
+    report.observations.find((obs) => !obs.superseded && obs.trackingNumber)
+      ?.trackingNumber ??
+    null;
+  const hasStatedCarrierScans = actualTimeline.some(
+    (row) =>
+      row.event.timeBasis !== "notification_received" &&
+      row.event.kind !== "unknown",
+  );
+  const isLowSignalDigest = (row: (typeof actualTimeline)[number]) =>
+    hasStatedCarrierScans &&
+    row.event.timeBasis === "notification_received" &&
+    (row.event.kind === "unknown" || row.event.kind === "label_created") &&
+    row.observationIds.every(
+      (id) => observations.get(id)?.source.kind === "email",
+    );
+  const primaryTimeline = actualTimeline
+    .filter((row) => !isLowSignalDigest(row))
+    .toReversed();
+  const digestMentions = actualTimeline
+    .filter((row) => isLowSignalDigest(row))
+    .toReversed();
+
+  const buildTimelineRow = (
+    row: (typeof actualTimeline)[number],
+    omitCarrierBoilerplate: boolean,
+  ): ReportRecordRow => {
+    const sources = row.observationIds.flatMap((id) => {
+      const observation = observations.get(id);
+      return observation ? [observation] : [];
+    });
+    const reportedAt = sources
+      .flatMap((source) => {
+        const receipt = reportingTime(source);
+        return receipt ? [receipt] : [];
+      })
+      .sort()[0];
+    const title = humanizeTimelineTitle(row.event);
+    const location = row.event.location
+      ? formatCarrierLocation(row.event.location)
+      : null;
+    const badges = timelineRowBadges(row.event, title);
+    return {
+      entity: null,
+      id: null,
+      key: row.observationIds.join(":"),
+      title,
+      trailing: null,
+      time: eventTime(row.event, reportedAt),
+      state: timelineRowState(row.event),
+      ...(badges?.length ? { badges } : {}),
+      lines: [
+        ...(row.event.timeBasis === "notification_received" &&
+        !omitCarrierBoilerplate
+          ? [{ text: "Notification received", tone: "muted" as const }]
+          : []),
+        ...(location ? [{ text: location, tone: "muted" as const }] : []),
+        ...sourceLines(sources, {
+          omitPrimaryCarrierTracking: omitCarrierBoilerplate
+            ? primaryTracking
+            : null,
+        }),
+      ],
+    };
+  };
+
   return [
     ...deliveryForecastBlock(report.observations, emailSenders),
     {
       kind: "records",
       presentation: "timeline",
       empty: "No tracking events recorded.",
-      // Preserve the reconciler's ordering; receipt fallbacks are not carrier event times.
-      rows: actualTimeline.map((row): ReportRecordRow => {
-        const sources = row.observationIds.flatMap((id) => {
-          const observation = observations.get(id);
-          return observation ? [observation] : [];
-        });
-        const reportedAt = sources
-          .flatMap((source) => {
-            const receipt = reportingTime(source);
-            return receipt ? [receipt] : [];
-          })
-          .sort()[0];
-        return {
-          entity: null,
-          id: null,
-          key: row.observationIds.join(":"),
-          title: row.event.rawStatus,
-          trailing: null,
-          time: eventTime(row.event, reportedAt),
-          state: {
-            kind: row.event.kind === "exception" ? "warning" : "done",
-            label: observationLabel(row.event),
-          },
-          badges: [
-            {
-              label: observationLabel(row.event),
-              tone: row.event.kind === "exception" ? "warning" : "muted",
-            },
-          ],
-          lines: [
-            ...(row.event.timeBasis === "notification_received"
-              ? [{ text: "Notification received", tone: "muted" as const }]
-              : []),
-            ...(row.event.location ? [{ text: row.event.location }] : []),
-            ...sourceLines(sources),
-          ],
-        };
-      }),
+      // Newest-first for scanning; receipt fallbacks remain labeled separately.
+      rows: primaryTimeline.map((row) => buildTimelineRow(row, true)),
     },
+    ...(digestMentions.length > 0
+      ? [
+          {
+            kind: "records" as const,
+            disclosureLabel: `Mail digest mentions (${digestMentions.length})`,
+            empty: "No mail digest mentions.",
+            rows: digestMentions.map((row) => buildTimelineRow(row, false)),
+          },
+        ]
+      : []),
     {
       kind: "records",
       disclosureLabel: `Retained observations (${report.observations.length})`,

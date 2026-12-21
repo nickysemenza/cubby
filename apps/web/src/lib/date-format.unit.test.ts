@@ -7,8 +7,10 @@ import {
   formatCalendarDay,
   formatCompactRelative,
   formatInstant,
+  formatLocalWallTime,
   formatPlainDate,
   formatRelative,
+  localWallTimeDay,
 } from "./date-format";
 import { relativeDay } from "./date-span";
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "./household-date";
@@ -224,5 +226,26 @@ describe("formatPlainDate edge cases", () => {
         }
       }
     }
+  });
+});
+
+describe("formatLocalWallTime", () => {
+  it("formats ISO local wall-clock strings without timezone conversion", () => {
+    expect(
+      formatLocalWallTime("2026-12-13T14:15", { currentYear: "2026" }),
+    ).toBe("Dec 13, 2:15 PM");
+    expect(
+      formatLocalWallTime("2025-12-13T00:05:30", { currentYear: "2026" }),
+    ).toBe("Dec 13, 2025, 12:05 AM");
+    expect(formatLocalWallTime("2026-12-20T09:33:01", { omitDate: true })).toBe(
+      "9:33 AM",
+    );
+    expect(formatLocalWallTime("June 5 morning")).toBe("June 5 morning");
+  });
+
+  it("extracts literal calendar days for valid local wall-clock strings only", () => {
+    expect(localWallTimeDay("2026-12-20T09:33:01")).toBe("2026-12-20");
+    expect(localWallTimeDay("2026-02-30T09:33")).toBeNull();
+    expect(localWallTimeDay("June 5 morning")).toBeNull();
   });
 });

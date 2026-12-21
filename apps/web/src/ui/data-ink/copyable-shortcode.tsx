@@ -19,11 +19,13 @@ export function CopyableShortcode({
   code,
   className,
   hoverIcon = false,
+  title = "Copy shortcode",
 }: {
   code: string;
   className?: string;
   /** Keep the clipboard icon hidden until hover and omit its SVG during SSR. */
   hoverIcon?: boolean;
+  title?: string;
 }) {
   const [copied, setCopied] = useCopiedFlag();
   const hydrated = useHydrated();
@@ -33,7 +35,7 @@ export function CopyableShortcode({
     <>
       <button
         type="button"
-        title="Copy shortcode"
+        title={title}
         className={cn(
           "inline-flex items-center gap-1 font-mono transition-colors hover:text-foreground focus-visible:text-foreground",
           hoverIcon &&

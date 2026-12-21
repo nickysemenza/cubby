@@ -125,6 +125,33 @@ describe("shipment evidence reconciliation", () => {
     ]);
   });
 
+  it("combines duplicate local wall-clock scans with matching status, location, and carrier", () => {
+    const first: ShipmentObservationInput = {
+      ...event("carrier_possession", "2026-12-13T00:00:00Z"),
+      sourceEventKey: "December 13, 2026 2:15 PM|Acceptance|SYNTHETIC PORT",
+      time: { kind: "local", value: "2026-12-13T14:15", timezone: null },
+      rawStatus: "Acceptance",
+      location: "SYNTHETIC PORT",
+    };
+    const duplicate: ShipmentObservationInput = {
+      ...first,
+      sourceEventKey: "2026-12-13 14:15|Acceptance|SYNTHETIC PORT",
+      time: { kind: "local", value: "2026-12-13T14:15:00", timezone: null },
+    };
+    const distinct: ShipmentObservationInput = {
+      ...first,
+      time: { kind: "local", value: "2026-12-13T15:00", timezone: null },
+    };
+    const result = reconcileShipmentTimeline([
+      { id: "one", event: first, superseded: false },
+      { id: "two", event: duplicate, superseded: false },
+      { id: "three", event: distinct, superseded: false },
+    ]);
+    expect(result).toHaveLength(2);
+    expect(result[0]?.observationIds).toEqual(["one", "two"]);
+    expect(result[1]?.observationIds).toEqual(["three"]);
+  });
+
   it("retains repeated scans with unknown times as separate occurrences", () => {
     const scan: ShipmentObservationInput = {
       ...event("in_transit", "2026-06-03T09:00:00Z"),

@@ -91,6 +91,8 @@ export const DAYS_PER_MONTH = 30.4375;
 export const DAYS_PER_YEAR = 365.2425;
 
 const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LOCAL_WALL_TIME =
+  /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
 const MONTH_NAMES = [
   "Jan",
@@ -106,6 +108,47 @@ const MONTH_NAMES = [
   "Nov",
   "Dec",
 ] as const;
+
+/** Extract the literal calendar day (`YYYY-MM-DD`) of a local wall-clock string without zone math. */
+export function localWallTimeDay(value: string): string | null {
+  const match = LOCAL_WALL_TIME.exec(value.trim());
+  if (!match) return null;
+  const day = match[1]!;
+  return formatPlainDate(day) === day ? null : day;
+}
+
+/**
+ * Format a printed local wall-clock string (`YYYY-MM-DDTHH:mm[:ss]`) purely by
+ * its lexical components — never converting to an instant or inventing a zone.
+ * Unparseable freeform strings return unchanged.
+ */
+export function formatLocalWallTime(
+  value: string,
+  options?: { omitDate?: boolean; currentYear?: string },
+): string {
+  const match = LOCAL_WALL_TIME.exec(value.trim());
+  if (!match) return value;
+  const day = match[1]!;
+  if (formatPlainDate(day) === day) return value;
+  const hourRaw = match[2];
+  const minuteRaw = match[3];
+  const clock = (() => {
+    if (hourRaw === undefined || minuteRaw === undefined) return null;
+    const hour = Number(hourRaw);
+    const minute = Number(minuteRaw);
+    if (hour > 23 || minute > 59) return null;
+    const period = hour >= 12 ? "PM" : "AM";
+    const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+    return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
+  })();
+  if (options?.omitDate) {
+    return clock ?? formatCalendarDay(day, "monthDay");
+  }
+  const sameYear =
+    options?.currentYear !== undefined && day.startsWith(options.currentYear);
+  const datePart = formatCalendarDay(day, sameYear ? "monthDay" : "dateShort");
+  return clock ? `${datePart}, ${clock}` : datePart;
+}
 
 /**
  * A real Gregorian `YYYY-MM-DD` day as `MMM d, yyyy` (the year unpadded);

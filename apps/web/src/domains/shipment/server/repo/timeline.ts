@@ -154,6 +154,13 @@ function compareTimelineSortKeys(
   return 0;
 }
 
+function normalizedLocalTimeKey(value: string): string | null {
+  const match = ISO_LOCAL_SORT.exec(value.trim());
+  if (!match || !match[2]) return null;
+  const seconds = match[3] && match[3] !== "00" ? `:${match[3]}` : "";
+  return `${match[1]}T${match[2]}${seconds}`;
+}
+
 export function reconcileShipmentTimeline(
   events: readonly {
     id: string;
@@ -168,11 +175,16 @@ export function reconcileShipmentTimeline(
   for (const observation of events) {
     if (observation.superseded) continue;
     const event = observation.event;
-    // Coarse or unknown timestamps cannot prove two similar scans describe the same occurrence.
+    // Coarse date-only or unknown timestamps cannot prove two similar scans describe
+    // the same occurrence; exact instants and exact local wall-clock scans with the
+    // same status, location, and carrier can.
+    const localKey =
+      event.time.kind === "local"
+        ? normalizedLocalTimeKey(event.time.value)
+        : null;
     const key =
-      event.time.kind !== "instant"
-        ? observation.id
-        : canonicalJson(
+      event.time.kind === "instant"
+        ? canonicalJson(
             jsonSnapshot.parse({
               kind: event.kind,
               timeBasis: event.timeBasis ?? "stated_event",
@@ -186,7 +198,23 @@ export function reconcileShipmentTimeline(
                 ? { rawStatus: event.rawStatus }
                 : {}),
             }),
-          );
+          )
+        : event.time.kind === "local" && localKey !== null
+          ? canonicalJson(
+              jsonSnapshot.parse({
+                kind: event.kind,
+                timeBasis: event.timeBasis ?? "stated_event",
+                localTime: localKey,
+                timezone: event.time.timezone ?? null,
+                carrier: event.carrierId ?? event.carrierName,
+                location: event.location?.trim().toLowerCase() ?? null,
+                trackingNumber:
+                  event.trackingNumber?.replaceAll(/\s/g, "").toUpperCase() ??
+                  null,
+                rawStatus: event.rawStatus.trim().toLowerCase(),
+              }),
+            )
+          : observation.id;
     const prior = groups.get(key);
     if (prior) prior.observationIds.push(observation.id);
     else groups.set(key, { event, observationIds: [observation.id] });

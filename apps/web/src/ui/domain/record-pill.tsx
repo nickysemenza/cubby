@@ -115,9 +115,10 @@ export function RecordPill({
       data-state={state}
       className={cn(
         // Entity pill: recessed tonal fill on chip radius without noisy outer
-        // chrome, led by the record's domain mark.
+        // chrome, led by the record's domain mark. Keep the mark inline beside
+        // the title so short labels never drop onto a second line under it.
         "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
-        dense ? "overflow-hidden" : "flex-wrap py-0.5",
+        dense ? "overflow-hidden" : "py-0.5",
         state === "deleted" &&
           "border-dashed border-border bg-transparent text-muted-foreground",
         state === "current" && "bg-fill-3 font-medium",
@@ -151,7 +152,7 @@ export function RecordPill({
             "min-w-0",
             dense
               ? "flex items-baseline gap-1"
-              : "grow basis-16 leading-4 wrap-anywhere whitespace-normal",
+              : "leading-4 wrap-anywhere whitespace-normal",
           )}
         >
           <span
@@ -180,9 +181,7 @@ export function RecordPill({
           className={cn(
             "min-w-0",
             state === "deleted" && "line-through",
-            dense
-              ? "truncate"
-              : "grow basis-16 leading-4 wrap-anywhere whitespace-normal",
+            dense ? "truncate" : "leading-4 wrap-anywhere whitespace-normal",
           )}
         >
           {name}
