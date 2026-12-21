@@ -160,6 +160,7 @@ describe("step-ledger Runs", () => {
     const transactions = await getDb(ctx.db)
       .select({ id: financialTransaction.shortcode })
       .from(financialTransaction);
+    const queue = captureBackgroundQueue();
     const id = await startSweep(ctx.db, ctx.actor, {
       trigger: "manual",
       families: [
@@ -174,6 +175,14 @@ describe("step-ledger Runs", () => {
         },
       ],
     });
+    expect(
+      queue.messages.filter(
+        (message) =>
+          "kind" in message &&
+          message.kind === "run_step" &&
+          message.runId === id,
+      ),
+    ).toHaveLength(1);
     await advanceStepRun(ctx.db, {
       runId: id,
       attempt: attemptOf(await readRun(id)),

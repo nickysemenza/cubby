@@ -5,7 +5,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { emailScaffold } from "~/domains/email/server/repo/email";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -20,6 +20,7 @@ import {
 } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
   user,
@@ -33,6 +34,7 @@ import {
   purchase as purchaseTable,
   run,
 } from "~/server/db/schema";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductFixture,
   makeProductInput,
@@ -58,11 +60,21 @@ describe("Email review report", () => {
       classification: "uncertain",
       status: "pending",
     });
+    const queue = captureBackgroundQueue();
+    onTestFinished(() => setCfEnv(undefined));
     const classifier = await queueSearchClassification(
       ctx.db,
       ctx.actor,
       email,
     );
+    expect(
+      queue.messages.filter(
+        (message) =>
+          "kind" in message &&
+          message.kind === "run_step" &&
+          message.runId === classifier.id,
+      ),
+    ).toHaveLength(1);
     await getDb(ctx.db)
       .update(run)
       .set({
