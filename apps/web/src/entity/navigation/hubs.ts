@@ -229,6 +229,13 @@ export const HUBS: readonly Hub[] = [
         icon: GridIcon,
         aliases: ["Category allocation matrix", "Category pivot"],
       },
+      {
+        to: "/categories/suggested",
+        label: "Suggested",
+        name: "Suggested categories",
+        icon: HandledIcon,
+        aliases: ["Uncategorized expenses", "Review categories by seller"],
+      },
       entityList("productCategory", "/product-categories", "Item categories"),
       entityList(
         "spendingCategory",

@@ -83,6 +83,14 @@ export function CategorySpendingRemainders({
                   </li>
                 );
               })}
+              <li>
+                <Link
+                  className="underline underline-offset-4"
+                  to="/categories/suggested"
+                >
+                  Review suggested categories by seller
+                </Link>
+              </li>
             </ul>
           ) : (
             <Description>

@@ -693,6 +693,16 @@ export const effectiveExpenseSpendingCategoriesSql = (
     category_id IS NOT NULL AND override_id IS NULL AND fallback_id IS NULL AS suggested
   FROM chosen`;
 
+/** Each principal line in `source` that no person, mapping or default has
+ * categorized, with the saved suggestion it shows, if any. */
+export const unconfirmedExpenseCategoriesSql = (
+  source: SQL,
+): SQL => sql`${expenseSpendingCategoryChoiceSql("e", undefined, false, source)}
+  SELECT "expenseId", category_id AS "suggestedCategoryId",
+    CASE WHEN category_id IS NOT NULL THEN suggestion_producer END AS "suggestionProducer",
+    CASE WHEN category_id IS NOT NULL THEN suggestion_confidence END AS "suggestionConfidence"
+  FROM chosen WHERE principal AND override_id IS NULL AND fallback_id IS NULL`;
+
 /** Count resettable overrides using the same batched choices as expense reports. */
 export const redundantExpenseCategoriesSql = (): SQL => sql`(
   ${expenseSpendingCategoryChoiceSql(
