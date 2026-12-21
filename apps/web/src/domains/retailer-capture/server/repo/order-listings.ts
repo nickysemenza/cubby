@@ -16,7 +16,7 @@ import {
   sourceOrderObservation as observation,
   vendor,
 } from "~/server/db/schema";
-import { decisionCurrentState as assignment } from "~/server/db/tables/field-provenance";
+import { decisionCurrentState as state } from "~/server/db/tables/field-provenance";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 import type { CaptureMember } from "./grants";
@@ -54,7 +54,31 @@ export async function orderListings(
   requestedUrl?: string,
 ) {
   const url = sql<string>`${observation.extraction} #>> ARRAY[${"candidate"}::text,${"lines"}::text,binding->>'lineIndex','productUrl']`;
-  const rows = await repositoryQueries(db)
+  // Keep the exact subject index lookup separate. An OR with the legacy
+  // prefix makes Postgres scan every matching slot for each line/Expense pair.
+  const q = repositoryQueries(db);
+  const assignments = (subject: SQL) =>
+    q
+      .select({ subject: state.subject, slot: state.slot, value: state.value })
+      .from(state)
+      .where(
+        and(
+          eq(state.channel, "assignment"),
+          eq(state.kind, "set"),
+          sql`${state.slot} = 'line-record:' || coalesce(binding->>'stableLineId',binding->>'lineIndex')`,
+          subject,
+        ),
+      );
+  const assignment = assignments(
+    sql`${state.subject} = 'purchaseEvent:order:vendor:' || ${vendor.id} || ':' || ${observation.orderScopeKey}`,
+  )
+    .unionAll(
+      assignments(
+        sql`${observation.orderScopeKey} is null and starts_with(${state.subject}, 'purchaseEvent:order:')`,
+      ),
+    )
+    .as("assignment");
+  const rows = await q
     .select({
       purchaseId: purchase.id,
       subject: assignment.subject,
@@ -94,16 +118,7 @@ export async function orderListings(
       sql`lateral jsonb_array_elements(${observation.productBindings}) as lines(binding)`,
       sql`true`,
     )
-    .innerJoin(
-      assignment,
-      and(
-        eq(assignment.channel, "assignment"),
-        eq(assignment.kind, "set"),
-        sql`(${assignment.subject} = 'purchaseEvent:order:vendor:' || ${vendor.id} || ':' || ${observation.orderScopeKey}
-           OR (${observation.orderScopeKey} IS NULL AND starts_with(${assignment.subject}, 'purchaseEvent:order:')))`,
-        sql`${assignment.slot} = 'line-record:' || coalesce(binding->>'stableLineId',binding->>'lineIndex')`,
-      ),
-    )
+    .innerJoinLateral(assignment, sql`true`)
     .innerJoin(
       expense,
       and(
