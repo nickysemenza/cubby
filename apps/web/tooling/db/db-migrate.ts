@@ -9,11 +9,13 @@ import { parseArgs } from "node:util";
 import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
-import { answerProducer } from "@cubby/schemas/field-provenance";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { contributionRole } from "@cubby/schemas/ledger-party-fields";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
-import { spendingCategoryAllocationSchema } from "@cubby/schemas/spending-classification";
+import {
+  spendingCategoryAllocationSchema,
+  spendingCategoryMappingMode,
+} from "@cubby/schemas/spending-classification";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -22,6 +24,7 @@ import { migrate } from "drizzle-orm/pg-core/async";
 import { retryWithBackoff } from "../../src/lib/retry.ts";
 import { z } from "zod";
 
+import { savedCategorySuggestionsSql } from "../../src/domains/expense/server/repo/expense-category-suggestion-sql";
 import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
 
@@ -833,30 +836,32 @@ export async function refreshNegativeAdjustmentShares(
 
 // Saved AI suggestions became the last source of an Expense's category without
 // any row changing, so nothing captured them. Request the stored principal
-// shares that have no category while a live one is suggested. A republished
-// share has its category and is not selected again; a line whose Product
-// mapping is blocked stays empty, and requesting it again changes nothing.
+// shares that have no category while a saved answer supplies one. Every line
+// requested gets its category, so a later deploy requests nothing: the shared
+// read already drops weak guesses and vetoed or unassignable categories, and a
+// line whose Product mapping is blocked, which no suggestion fills, is skipped.
 export async function refreshSuggestedCategoryShares(
   db: Pick<NodePgDatabase, "execute">,
 ) {
+  const mode = spendingCategoryMappingMode.enum;
   await db.execute(sql`
     INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, "dirtyAt")
     SELECT 'table:Expense', e.id, ${derivedWriteOpSchema.enum.update},
       ARRAY['spendingCategoryId']::text[], clock_timestamp() - interval '15 minutes'
-    FROM "ExpenseShare" s
-    JOIN "Expense" e ON e.id = s."expenseId" AND e."deletedAt" IS NULL
-    CROSS JOIN LATERAL (
-      SELECT a.output->'proposal'->>'value' AS value FROM "Answer" a
-      WHERE a."recordKey" = 'expense:' || e.id::text AND a.feature = 'field-suggestion'
-        AND a.producer = ${answerProducer.enum.model} AND a.field = 'spendingCategoryId'
-      ORDER BY a."createdAt" DESC NULLS LAST, a."inputHash" DESC LIMIT 1
-    ) latest
-    JOIN "Entity" proposed ON proposed.id =
-      CASE WHEN pg_input_is_valid(latest.value, 'uuid') THEN latest.value::uuid END
-    JOIN "SpendingCategory" c ON c.id = COALESCE(proposed."mergedIntoId", proposed.id)
-      AND c."deletedAt" IS NULL
-    WHERE s."spendingCategoryId" IS NULL
-      AND s.basis = ${spendingCategoryAllocationSchema.shape.basis.enum.principal}
+    FROM (${savedCategorySuggestionsSql(sql`SELECT s."expenseId" FROM "ExpenseShare" s
+      WHERE s."spendingCategoryId" IS NULL
+        AND s.basis = ${spendingCategoryAllocationSchema.shape.basis.enum.principal}`)}) suggested
+    JOIN "Expense" e ON e.id = suggested."expenseId" AND e."deletedAt" IS NULL
+    WHERE ${mode.blocked} IS DISTINCT FROM (
+      WITH RECURSIVE mapping AS (
+        SELECT c."parentId", c."spendingCategoryMode"::text AS mode, 0 AS depth
+        FROM "Product" g JOIN "ProductCategory" c ON c.id = g."categoryId" AND c."deletedAt" IS NULL
+        WHERE g.id = e."productId" AND g."deletedAt" IS NULL
+        UNION ALL
+        SELECT c."parentId", c."spendingCategoryMode"::text, m.depth + 1
+        FROM mapping m JOIN "ProductCategory" c ON c.id = m."parentId" AND c."deletedAt" IS NULL
+        WHERE m.mode = ${mode.inherit} AND m.depth < 3
+      ) SELECT mode FROM mapping WHERE mode <> ${mode.inherit} ORDER BY depth LIMIT 1)
     ON CONFLICT (compute, "entityId") DO UPDATE SET
       version = DEFAULT,
       columns = CASE

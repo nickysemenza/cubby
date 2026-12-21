@@ -1,3 +1,6 @@
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { fieldEnvelope } from "@cubby/schemas/field-envelope";
+import { fieldMatchesReset } from "@cubby/schemas/field-envelope-presentation";
 import { answerProducer } from "@cubby/schemas/field-provenance";
 import type { ExpenseId, SpendingCategoryId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -23,6 +26,7 @@ import {
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { readDecisionRedundancy } from "~/server/ai/fields/repo/decision-redundancy";
+import { describeFieldOrigin } from "~/server/ai/fields/repo/field-origin";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import {
@@ -44,7 +48,9 @@ import {
   effectiveExpenseSpendingCategorySql,
   expenseSpendingCategoryResolutionSql,
 } from "./expense-category-resolution";
+import { loadPurchaseSpendingCategorySummaries } from "./expense-category-summary";
 import { refreshExpenseShares } from "./expense-share-store";
+import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
 import { expenseScaffold } from "./lookup";
 
 const planNode = z.object({
@@ -69,8 +75,12 @@ describe("AI suggestion as the last Expense category source", () => {
       }),
       actorContext: ctx.actor,
     });
-  const proposal = (value: string, outcome = "pick") => ({
-    proposal: { value, label: null, confidence: 0.4, runnerUp: null },
+  const proposal = (
+    value: string,
+    outcome = "pick",
+    confidence: number | null = 0.4,
+  ) => ({
+    proposal: { value, label: null, confidence, runnerUp: null },
     outcome,
   });
   const category = (name: string) =>
@@ -81,7 +91,12 @@ describe("AI suggestion as the last Expense category source", () => {
   async function suggest(
     id: ExpenseId,
     value: string,
-    options: { at?: Date; feature?: string; outcome?: string } = {},
+    options: {
+      at?: Date;
+      feature?: string;
+      outcome?: string;
+      confidence?: number | null;
+    } = {},
   ) {
     await getDb(ctx.db)
       .insert(answer)
@@ -93,7 +108,7 @@ describe("AI suggestion as the last Expense category source", () => {
         model: "synthetic-model",
         field: "spendingCategoryId",
         recordKey: `expense:${id}`,
-        output: proposal(value, options.outcome),
+        output: proposal(value, options.outcome, options.confidence),
         ...(options.at ? { createdAt: options.at } : {}),
       });
   }
@@ -170,6 +185,37 @@ describe("AI suggestion as the last Expense category source", () => {
       )
     ).rows;
   const settle = () => drainFixtureDerivedWrites(ctx.db);
+  const queued = async () =>
+    (
+      await getDb(ctx.db).execute<{ id: string }>(
+        sql`SELECT "entityId"::text AS id FROM "DerivedDirtyTarget" WHERE compute='table:Expense'`,
+      )
+    ).rows.map(({ id }) => id);
+  /** Forget pending refreshes, so the next read serves stored shares. */
+  const servesStored = () =>
+    getDb(ctx.db).execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+  const veto = (id: ExpenseId, value: string) =>
+    getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "veto",
+        kind: "veto",
+        subject: `expense:${id}`,
+        slot: "spendingCategoryId",
+        field: "spendingCategoryId",
+        value,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+  const allocations = async (id: ExpenseId) =>
+    ((await loadExpenseSpendingAllocations(ctx.db, [id])).get(id) ?? [])
+      .map((row) => ({
+        category: row.spendingCategoryId,
+        amount: row.amount,
+        incomplete: row.incomplete,
+        suggested: row.suggested ?? false,
+      }))
+      .sort((a, b) => (b.amount ?? 0) - (a.amount ?? 0));
 
   it("applies only when every other source is empty, and each of them beats it", async () => {
     const f = await fixture();
@@ -271,16 +317,7 @@ describe("AI suggestion as the last Expense category source", () => {
     for (const line of [unclassified, tax, vetoed])
       await suggest(line.id, f.guess.id);
     await suggest(malformed.id, "not a category");
-    await db.insert(decision).values({
-      channel: "veto",
-      kind: "veto",
-      subject: `expense:${vetoed.id}`,
-      slot: "spendingCategoryId",
-      field: "spendingCategoryId",
-      value: f.guess.id,
-      actorKind: "member",
-      actorId: ctx.actor.userId,
-    });
+    await veto(vetoed.id, f.guess.id);
     for (const line of [unclassified, tax, malformed, vetoed])
       expect(await effective(line.id)).toEqual(none);
 
@@ -344,7 +381,7 @@ describe("AI suggestion as the last Expense category source", () => {
     expect(await readDecisionRedundancy(ctx.db)).toMatchObject({
       "expense.spendingCategoryId": 0,
     });
-    // The reset preview must not offer the suggestion as an equal fallback.
+    // A reset removes the confirmation, and the preview says what is left.
     const accepted = await explain();
     expect(accepted.envelope).toMatchObject({
       result: {
@@ -356,11 +393,275 @@ describe("AI suggestion as the last Expense category source", () => {
       current: {
         controls: {
           reset: {
-            preview: { result: { decision: { outcome: { kind: "empty" } } } },
+            preview: {
+              result: {
+                decision: {
+                  outcome: { kind: "value", value: f.guess.shortcode },
+                  provenance: { kind: "default", source: null },
+                },
+              },
+            },
           },
         },
       },
     });
+    const labels = entityFieldModels.expense.fields.find(
+      ({ key }) => key === "spendingCategoryId",
+    )?.resolution?.labels;
+    const acceptedEnvelope = fieldEnvelope(z.unknown(), z.unknown()).parse(
+      accepted.envelope,
+    );
+    expect(fieldMatchesReset(acceptedEnvelope, labels)).toBe(false);
+    // The same match against an unlabelled default would be redundant.
+    expect(fieldMatchesReset(acceptedEnvelope, null)).toBe(true);
+
+    await updatePurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [{ id: f.expense.id, values: { spendingCategoryId: null } }],
+      ctx.actor,
+    );
+    expect(await effective(f.expense.id)).toEqual({
+      category: f.guess.id,
+      suggested: true,
+    });
+  });
+
+  it("counts a guess from ten percent up, a pick always, and only the latest answer", async () => {
+    const f = await fixture();
+    const none = { category: null, suggested: false };
+    const guessed = { category: f.guess.id, suggested: true };
+    const cases = [
+      { outcome: "guess", confidence: 0.09, expected: none },
+      { outcome: "guess", confidence: 0.1, expected: guessed },
+      { outcome: "guess", confidence: null, expected: none },
+      { outcome: "pick", confidence: null, expected: guessed },
+      { outcome: "pick", confidence: 0.05, expected: guessed },
+    ];
+    const lines = [];
+    for (const [index, { expected, ...answered }] of cases.entries()) {
+      const line = await f.line(`case ${index}`, 5);
+      await suggest(line.id, f.guess.id, answered);
+      expect({ ...answered, ...(await effective(line.id)) }).toEqual({
+        ...answered,
+        ...expected,
+      });
+      lines.push(line);
+    }
+    // A weak latest answer never falls back to the strong one before it.
+    await suggest(f.expense.id, f.guess.id, { at: new Date("2026-09-01") });
+    expect(await effective(f.expense.id)).toEqual(guessed);
+    await suggest(f.expense.id, f.real.id, {
+      at: new Date("2026-09-02"),
+      outcome: "guess",
+      confidence: 0.09,
+    });
+    expect(await effective(f.expense.id)).toEqual(none);
+
+    // The after-deploy step applies the same rule.
+    await refreshExpenseShares(ctx.db, [f.expense.id]);
+    const db = getDb(ctx.db);
+    await db.execute(sql`UPDATE "ExpenseShare" SET "spendingCategoryId"=NULL`);
+    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+    await refreshSuggestedCategoryShares(db);
+    expect((await queued()).sort()).toEqual(
+      lines
+        .filter((_, index) => cases[index]!.expected === guessed)
+        .map(({ id }) => id)
+        .sort(),
+    );
+  });
+
+  it("keeps a weak guess in the inspector as a prediction, and drops the baseline when it supersedes one", async () => {
+    const f = await fixture();
+    await suggest(f.expense.id, f.guess.id, { at: new Date("2026-09-01") });
+    await refreshExpenseShares(ctx.db, [f.expense.id]);
+    await servesStored();
+    await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "expense",
+        recordId: f.expense.id,
+        fields: ["spendingCategoryId"],
+      },
+      { produce: async () => proposal(f.real.id, "guess", 0.05) },
+    );
+    await settle();
+    expect(await shares(f.expense.id)).toEqual([
+      { category: null, incomplete: true },
+    ]);
+    const origin = await describeFieldOrigin(
+      ctx.db,
+      "expense",
+      f.expense.id,
+      "spendingCategoryId",
+    );
+    expect(origin?.guess).toMatchObject({
+      value: f.real.shortcode,
+      confidence: 0.05,
+    });
+  });
+
+  it("honours a veto across a category merge, in both directions", async () => {
+    const f = await fixture();
+    const none = { category: null, suggested: false };
+    const intoVetoed = await f.line("suggested into vetoed", 5);
+    await suggest(intoVetoed.id, f.guess.id);
+    await veto(intoVetoed.id, f.real.id);
+    const vetoedAway = await f.line("vetoed into suggested", 5);
+    await suggest(vetoedAway.id, f.real.id);
+    await veto(vetoedAway.id, f.guess.id);
+    expect((await effective(intoVetoed.id)).category).toBe(f.guess.id);
+    expect((await effective(vetoedAway.id)).category).toBe(f.real.id);
+
+    // A previewed merge reads the same way as the merge itself.
+    const drafted = await unwrapDb(ctx.db).execute(
+      sql`SELECT bulk."spendingCategoryId" AS category
+        FROM (${effectiveExpenseSpendingCategoriesSql(sql`"Expense"`, {
+          categoryRedirects: [{ id: f.guess.id, keepId: f.real.id }],
+        })}) bulk WHERE bulk."expenseId" IN (${intoVetoed.id}, ${vetoedAway.id})`,
+      "objects",
+    );
+    expect(drafted).toEqual([{ category: null }, { category: null }]);
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "spendingCategory",
+      data: { keepId: f.real.shortcode, mergeIds: [f.guess.shortcode] },
+    });
+    expect(await effective(intoVetoed.id)).toEqual(none);
+    expect(await effective(vetoedAway.id)).toEqual(none);
+  });
+
+  it("keeps a refund open when a suggestion is what gives its order one category", async () => {
+    const f = await fixture();
+    const order = await createPurchaseEventRecord(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: f.vendor.id,
+    });
+    const on = { purchaseId: order.id };
+    await f.line("confirmed", 10, { ...on, spendingCategoryId: f.real.id });
+    const free = await f.line("free", 0, on);
+    const refund = await f.line("tax refund", -1, { ...on, lineKind: "tax" });
+    const open = {
+      category: null,
+      amount: -1,
+      incomplete: true,
+      suggested: false,
+    };
+    expect(await allocations(refund.id)).toEqual([open]);
+    await suggest(free.id, f.real.id);
+    const suggested = { ...open, category: f.real.id, suggested: true };
+    // Stored and live reads agree.
+    await refreshExpenseShares(ctx.db, [refund.id]);
+    expect(await allocations(refund.id)).toEqual([suggested]);
+    await servesStored();
+    expect(await allocations(refund.id)).toEqual([suggested]);
+
+    await updatePurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [{ id: free.id, values: { spendingCategoryId: f.real.id } }],
+      ctx.actor,
+    );
+    expect(await allocations(refund.id)).toEqual([
+      { ...suggested, incomplete: false, suggested: false },
+    ]);
+  });
+
+  it("marks only the shares that follow a suggested line", async () => {
+    const f = await fixture();
+    const order = async () => {
+      const { id, shortcode } = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { date: "2026-09-01", vendorId: f.vendor.id },
+      );
+      return { on: { purchaseId: id }, id, shortcode };
+    };
+    // Half of this tax follows a suggested line and half an unknown one.
+    const split = await order();
+    const guessedLine = await f.line("split guess", 10, split.on);
+    await f.line("split unknown", 10, split.on);
+    const splitTax = await f.line("split tax", 2, {
+      ...split.on,
+      lineKind: "tax",
+    });
+    await suggest(guessedLine.id, f.guess.id);
+    // This fee follows the confirmed line, not the return suggested the same.
+    const mixed = await order();
+    await f.line("kept", 10, { ...mixed.on, spendingCategoryId: f.guess.id });
+    const returned = await f.line("returned", -4, mixed.on);
+    const fee = await f.line("fee", 1, { ...mixed.on, lineKind: "fee" });
+    const back = await f.line("tax back", -1, { ...mixed.on, lineKind: "tax" });
+    // An unknown line role keeps the whole order open without making the
+    // confirmed line's share a suggestion.
+    await f.line("unknown role", 1, {
+      ...mixed.on,
+      lineKind: "unclassified",
+      trade: null,
+    });
+    await suggest(returned.id, f.guess.id);
+
+    const check = async () => {
+      expect(await allocations(splitTax.id)).toEqual(
+        expect.arrayContaining([
+          {
+            category: f.guess.id,
+            amount: 1,
+            incomplete: true,
+            suggested: true,
+          },
+          { category: null, amount: 1, incomplete: true, suggested: false },
+        ]),
+      );
+      expect(await allocations(fee.id)).toEqual([
+        {
+          category: f.guess.id,
+          amount: 1,
+          incomplete: true,
+          suggested: false,
+        },
+      ]);
+      expect(await allocations(back.id)).toEqual([
+        { category: f.guess.id, amount: -1, incomplete: true, suggested: true },
+      ]);
+      const summary = (
+        await loadPurchaseSpendingCategorySummaries(ctx.db, [split.id])
+      ).get(split.id);
+      expect(summary).toMatchObject({
+        state: "partial",
+        categories: [{ id: f.guess.shortcode, amount: 11, suggested: true }],
+        categorizedLineCount: 0,
+      });
+      // A record read builds the same summary through its own query.
+      const read = await executeEntity(context(), {
+        action: "get",
+        entity: "purchase",
+        id: split.shortcode,
+        missing: "error",
+      });
+      expect(read).toMatchObject({
+        item: {
+          fields: {
+            spendingCategorySummary: {
+              result: {
+                decision: {
+                  outcome: {
+                    value: {
+                      categories: [{ id: f.guess.shortcode, suggested: true }],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+    await check();
+    await settle();
+    await servesStored();
+    await check();
   });
 
   it("never shows a suggestion to the model as a category", async () => {
@@ -548,18 +849,48 @@ describe("AI suggestion as the last Expense category source", () => {
       .update(spendingCategory)
       .set({ deletedAt: new Date() })
       .where(eq(spendingCategory.id, removed.id));
+    // None of these can take a suggestion, on this deploy or the next.
+    const vetoed = await f.line("vetoed", 5);
+    await suggest(vetoed.id, f.guess.id);
+    await veto(vetoed.id, f.guess.id);
+    const weak = await f.line("weak", 5);
+    await suggest(weak.id, f.guess.id, { outcome: "guess", confidence: 0.02 });
+    const group = await category("group");
+    const grouped = await f.line("group only", 5);
+    await suggest(grouped.id, group.id);
+    await executeEntity(context(), {
+      action: "update",
+      entity: "spendingCategory",
+      id: group.shortcode,
+      data: { groupOnly: true },
+    });
+    const parent = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic blocked goods",
+      spendingCategoryMode: spendingCategoryMappingMode.enum.blocked,
+    });
+    const child = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic blocked kind",
+      parentId: parent.id,
+    });
+    const blockedProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic blocked item",
+      categoryId: child.id,
+    });
+    const blocked = await f.line("blocked", 5, {
+      productId: blockedProduct.id,
+    });
+    await suggest(blocked.id, f.guess.id);
+    for (const line of [vetoed, weak, grouped, blocked, gone])
+      expect(await effective(line.id)).toEqual({
+        category: null,
+        suggested: false,
+      });
     await refreshExpenseShares(ctx.db, [f.expense.id]);
     // The stored rows as the previous release left them.
     await db.execute(
       sql`UPDATE "ExpenseShare" SET "spendingCategoryId"=NULL,"categoryIncomplete"=true`,
     );
     await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
-    const queued = async () =>
-      (
-        await db.execute<{ id: string }>(
-          sql`SELECT "entityId"::text AS id FROM "DerivedDirtyTarget" WHERE compute='table:Expense'`,
-        )
-      ).rows.map(({ id }) => id);
     await refreshSuggestedCategoryShares(db);
     expect(await queued()).toEqual([f.expense.id]);
     await settle();

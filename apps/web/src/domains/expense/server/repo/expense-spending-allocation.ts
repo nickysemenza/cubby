@@ -39,7 +39,8 @@ type RawSpendingAllocationRow = Omit<
 export const expenseSpendingAllocationSql = (
   expenseIds?: ExpenseIdSelection,
   draft?: ExpenseSpendingCategoryResolutionDraft,
-): SQL => expenseDerivedReadSql("categories", { expenseIds, draft });
+): SQL =>
+  expenseDerivedReadSql("categories", { expenseIds, draft, suggested: true });
 
 export async function loadExpenseSpendingAllocations(
   db: Database | DrizzleTransaction,

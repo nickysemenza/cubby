@@ -122,7 +122,8 @@ extension FieldEnvelope {
     }
 
     /// The marker for the result's provenance. An own value equal to the ready reset preview is
-    /// redundant unless the declaration pins matching values on purpose.
+    /// redundant unless the declaration pins matching values on purpose, or the reset only offers
+    /// a labelled default such as an AI suggestion: accepting one is a decision.
     public func state(field: FieldDescriptor) -> FieldValueState {
         if let kind = unsupportedKinds.first {
             return .init(
@@ -145,7 +146,7 @@ extension FieldEnvelope {
             return .init(tone: .computed, label: "Calculated", icon: .computed)
         case .own?:
             if field.resolution?.redundancy == "eligible", case .value(let stored, _) = assignment,
-                resetPreview?.value == stored
+                resetPreview?.value == stored, labelledResetDefault(field: field) == nil
             {
                 return .init(tone: .redundant, label: "Redundant", icon: .warning)
             }
@@ -174,6 +175,12 @@ extension FieldEnvelope {
 
     public static func noneLabel(field: FieldDescriptor) -> String {
         field.resolution?.labels?.none ?? "None"
+    }
+
+    /// The field's own name for the default a reset gives, when no record supplies it.
+    public func labelledResetDefault(field: FieldDescriptor) -> String? {
+        guard case .default(nil)? = resetPreview?.decision?.provenance else { return nil }
+        return field.resolution?.labels?.defaultLabel
     }
 
     /// A default whose source is not a record, such as a saved AI suggestion.

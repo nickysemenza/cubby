@@ -465,6 +465,7 @@ const purchaseCategoryRowSchema = z.object({
   spendingCategoryName: z.string().nullable(),
   amount: z.number().nullable(),
   incomplete: z.boolean().nullable(),
+  suggested: z.boolean().nullable(),
 });
 
 const decodePurchaseImages = (raw: unknown): RawPurchaseOut["images"] => {
@@ -573,6 +574,7 @@ const summarizePurchaseCategoryRows = (
         id: categoryId,
         name: row.spendingCategoryName,
         amount,
+        ...(row.suggested || existing?.suggested ? { suggested: true } : {}),
       });
     }
   }
@@ -1134,7 +1136,8 @@ const loadPurchaseHydrationRows = async (
               'spendingCategoryShortcode', a."spendingCategoryShortcode",
               'spendingCategoryName', a."spendingCategoryName",
               'amount', a.amount,
-              'incomplete', a.incomplete
+              'incomplete', a.incomplete,
+              'suggested', a.suggested
             )
             ORDER BY e.id
           ) AS rows

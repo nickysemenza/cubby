@@ -87,6 +87,8 @@ export type ExpenseJointAllocationRow = ExpenseProjectAllocationRow & {
   spendingCategoryShortcode: string | null;
   spendingCategoryName: string | null;
   categoryIncomplete: boolean;
+  /** The category is only a saved AI suggestion. Null unless the read asks. */
+  suggested: boolean | null;
   productCategoryId: ProductCategoryId | null;
   productCategoryShortcode: string | null;
   productCategoryName: string | null;
@@ -123,6 +125,7 @@ export const expenseJointAllocationSql = (
     trades = categories,
     projects = true,
     principals = true,
+    suggested = false,
     actualVendorPrincipalsOnly = false,
   }: {
     categories?: boolean;
@@ -130,6 +133,8 @@ export const expenseJointAllocationSql = (
     trades?: boolean;
     projects?: boolean;
     principals?: boolean;
+    /** Say which shares rest on a saved AI suggestion. */
+    suggested?: boolean;
     /** Keep planned purchases and reimbursements out of confirmed vendor shares. */
     actualVendorPrincipalsOnly?: boolean;
   } = {},
@@ -218,6 +223,7 @@ export const expenseJointAllocationSql = (
       coalesce(bool_or(cost_cents < 0), false) AS has_negative,
       bool_or(cost_cents IS NULL) AS has_unpriced_principal,
       coalesce(bool_or(has_unclassified), false) AS has_unclassified,
+      coalesce(bool_or(category_suggested), false) AS has_suggested_category,
       ${
         categories
           ? sql`count(DISTINCT "spendingCategoryId") AS distinct_spending_categories,
@@ -298,7 +304,10 @@ export const expenseJointAllocationSql = (
         WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleSpendingCategory}) THEN NULL
         ELSE w."spendingCategoryId"
       END AS "spendingCategoryId",
-      coalesce(w.category_suggested, false) AS category_suggested,
+      -- A refund takes the one category every line shares, so a suggestion on
+      -- any line, even one without a weight, leaves the refund open too.
+      coalesce(w.category_suggested, false)
+        OR coalesce(d.has_suggested_category AND ${positiveOnlyNegativeAdjustment}, false) AS category_suggested,
       -- Incomplete item evidence leaves ancillary Product identity unknown;
       -- existing weights still conserve the same cents across the other axes.
       CASE WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleProductCategory})
@@ -353,7 +362,8 @@ export const expenseJointAllocationSql = (
       f.cost_cents AS attributed_cents, ${allocationBasis.principal}::text AS basis,
       f.cost_cents IS NULL OR coalesce(d.has_unclassified, false) AS incomplete,
       -- A category that is only an AI suggestion is still open for review.
-      f."spendingCategoryId" IS NULL OR f.category_suggested OR coalesce(d.has_unclassified, false) AS category_incomplete
+      f."spendingCategoryId" IS NULL OR f.category_suggested OR coalesce(d.has_unclassified, false) AS category_incomplete,
+      f.category_suggested
     FROM principal_fact f LEFT JOIN purchase_direction d USING ("purchaseId")
     UNION ALL
     SELECT e."id" AS "expenseId", e."purchaseId", NULL::uuid AS "principalExpenseId",
@@ -362,7 +372,8 @@ export const expenseJointAllocationSql = (
       NULL::text AS trade, e."costType"::text AS "costType",
       e."costMinor" AS source_cents,
       e."costMinor" AS attributed_cents,
-      ${expenseLineKindSchema.enum.unclassified}::text AS basis, true AS incomplete, true AS category_incomplete
+      ${expenseLineKindSchema.enum.unclassified}::text AS basis, true AS incomplete, true AS category_incomplete,
+      false AS category_suggested
     FROM "Expense" e
     WHERE ${notDeleted("e")} AND e."lineKind" = ${expenseLineKindSchema.enum.unclassified}
       ${expenseIds ? sql`AND e."id" IN (SELECT "id" FROM selected_expense)` : sql``}
@@ -379,7 +390,7 @@ export const expenseJointAllocationSql = (
         OR (r.basis = ${allocationBasis.default} AND EXISTS (SELECT 1 FROM "Expense" unknown_role
           WHERE unknown_role."purchaseId" = r."purchaseId" AND ${notDeleted("unknown_role")}
             AND unknown_role."lineKind" = ${expenseLineKindSchema.enum.unclassified}))
-        AS category_incomplete
+        AS category_incomplete, r.category_suggested
     FROM adjustment_ranked r
   )
   SELECT a."expenseId", a."purchaseId", a."principalExpenseId", a."projectId",
@@ -389,6 +400,7 @@ export const expenseJointAllocationSql = (
     a."spendingCategoryId", ${categories ? sql`c."shortcode"` : sql`NULL::text`} AS "spendingCategoryShortcode", ${categories ? sql`c."name"` : sql`NULL::text`} AS "spendingCategoryName",
     a.source_cents::text AS "sourceCents", a.attributed_cents::text AS "attributedCents",
     a.basis, a.incomplete, a.category_incomplete AS "categoryIncomplete",
+    ${suggested ? sql`a.category_suggested AND a."spendingCategoryId" IS NOT NULL` : sql`NULL::boolean`} AS suggested,
     a.trade, a."costType"
   FROM allocated a
   ${projects ? sql`LEFT JOIN "Project" p ON p."id" = a."projectId" AND ${notDeleted("p")}` : sql``}

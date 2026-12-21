@@ -6,6 +6,13 @@ export const MEMBER_CANCELLED_AI_WORK = "Cancelled by a member";
 /** Public confidence labels and eligible empty-field filling share one boundary. */
 export const HIGH_CONFIDENCE_PROBABILITY = 0.85;
 
+/** The least probability at which a best guess stands in for a value nobody
+ * has set. Below it, the guess is only a prediction to review. */
+export const BASELINE_GUESS_PROBABILITY = 0.1;
+
+/** How the model answered: a confident pick, its best guess, or nothing. */
+export const suggestionAnswer = z.enum(["pick", "guess", "none"]);
+
 const aiDependencyStamp = z
   .object({
     feature: z.string().min(1),

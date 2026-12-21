@@ -873,6 +873,8 @@ package struct WhyThisValueView: View {
                     }
                 }
                 .accessibilityIdentifier("field.explanation.fallback-source")
+            } else if let label = envelope.labelledResetDefault(field: field) {
+                Text(label).foregroundStyle(.secondary)
             }
         }
         .font(.caption)

@@ -40,7 +40,7 @@ const BROAD_SHARE_TABLES = [
   },
   {
     compute: "table:SpendingCategory",
-    columns: ["deletedAt"],
+    columns: ["deletedAt", "groupOnly"],
   },
 ] as const;
 
@@ -206,7 +206,9 @@ export async function refreshExpenseSharesForPurchases(
  * `storedOrLive` joint-allocation reader: serves materialized `"ExpenseShare"`
  * rows for fresh Purchases and unions an ID-scoped live computation strictly
  * for Purchases/Expenses currently dirty in `"DerivedDirtyTarget"` or missing
- * materialization. Preview drafts always run live.
+ * materialization. Preview drafts always run live. A stored share does not
+ * say whether its category is a suggestion, so a read that asks also computes
+ * the shares that have a category but are still open.
  */
 export function expenseSharesStoredOrLiveSql(
   expenseIds?: ExpenseIdSelection,
@@ -217,6 +219,7 @@ export function expenseSharesStoredOrLiveSql(
     trades?: boolean;
     projects?: boolean;
     principals?: boolean;
+    suggested?: boolean;
   } = {},
 ): SQL {
   const {
@@ -224,6 +227,7 @@ export function expenseSharesStoredOrLiveSql(
     productCategories = categories,
     trades = categories,
     projects = true,
+    suggested = false,
   } = dimensions;
   if (draft !== undefined) {
     return expenseJointAllocationSql(expenseIds, draft, dimensions);
@@ -301,6 +305,15 @@ export function expenseSharesStoredOrLiveSql(
         FROM "Expense" sibling
         WHERE ${notDeleted("sibling")}
           AND sibling."purchaseId" IN (SELECT "purchaseId" FROM dirty_purchases)
+        ${
+          suggested
+            ? sql`UNION
+        SELECT open_share."expenseId" FROM "ExpenseShare" open_share
+        JOIN "Expense" e ON e.id = open_share."expenseId" AND ${notDeleted("e")}
+        WHERE open_share."categoryIncomplete" AND open_share."spendingCategoryId" IS NOT NULL
+          ${expenseIds ? sql`AND open_share."expenseId" IN (SELECT id FROM requested_ids)` : sql``}`
+            : sql``
+        }
       ) expanded
       ${expenseIds ? sql`WHERE expanded.id IN (SELECT id FROM requested_ids)` : sql``}
     )
@@ -323,6 +336,7 @@ export function expenseSharesStoredOrLiveSql(
       s.basis,
       s.incomplete,
       ${categories ? sql`s."categoryIncomplete"` : sql`true`} AS "categoryIncomplete",
+      ${suggested ? sql`false` : sql`NULL::boolean`} AS suggested,
       ${trades ? sql`s.trade` : sql`NULL::text`} AS trade,
       s."costType"
     FROM "ExpenseShare" s

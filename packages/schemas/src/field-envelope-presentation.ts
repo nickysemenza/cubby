@@ -3,6 +3,7 @@ import type {
   RecordActor as KernelActor,
   RecordStage as KernelStage,
 } from "./field-provenance";
+import { isEqual } from "es-toolkit";
 import { z } from "zod";
 import {
   fieldDecisionOf,
@@ -45,6 +46,43 @@ export function fieldNoneLabel(labels?: Labels | null): string {
 /** Twin of Swift `FieldEnvelope.defaultLabel(field:)`: a default with no source record. */
 export function fieldDefaultLabel(labels?: Labels | null): string {
   return labels?.default ?? "Default";
+}
+
+/** The field's own name for a default with no source record, such as "AI
+ * suggestion"; null for any other result. */
+export function fieldLabelledDefault(
+  envelope: Envelope,
+  labels?: Labels | null,
+): string | null {
+  const provenance = fieldDecisionOf(envelope)?.provenance;
+  return provenance?.kind === "default" && provenance.source === null
+    ? (labels?.default ?? null)
+    : null;
+}
+
+/** Whether a saved value only repeats what a reset gives. A labelled default
+ * is not a fallback: accepting a suggestion is a decision, so an equal value
+ * is never redundant.
+ * Twin of the redundant case in Swift `FieldEnvelope.state(field:)`. */
+export function fieldMatchesReset(
+  envelope: ReadableFieldEnvelope,
+  labels?: Labels | null,
+): boolean {
+  const { assignment, controls } = envelope.current;
+  if (
+    assignment?.kind !== "value" ||
+    controls.kind !== "editable" ||
+    controls.reset.kind !== "available" ||
+    controls.reset.preview.kind !== "ready"
+  )
+    return false;
+  const { result } = controls.reset.preview;
+  const { outcome } = result.decision;
+  return (
+    outcome.kind === "value" &&
+    isEqual(assignment.value, outcome.value) &&
+    fieldLabelledDefault({ result }, labels) === null
+  );
 }
 
 /** Twin of Swift `FieldEnvelope.label(for:field:)`. */

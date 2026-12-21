@@ -12,12 +12,13 @@ import {
   fieldDecidingLine,
   fieldDefaultLabel,
   fieldEmptyLabel,
+  fieldLabelledDefault,
+  fieldMatchesReset,
   fieldNoneLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { isEqual } from "es-toolkit";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
@@ -145,10 +146,10 @@ function ResultValue({
   );
 }
 
-/** Server-computed reset preview and whether the saved override matches it. */
+/** Server-computed reset preview and the record it would come from. */
 export function readyResetPreview(envelope: ReadableFieldEnvelope | null) {
   if (!envelope) return null;
-  const { assignment, controls } = envelope.current;
+  const { controls } = envelope.current;
   if (
     controls.kind !== "editable" ||
     controls.reset.kind !== "available" ||
@@ -161,11 +162,7 @@ export function readyResetPreview(envelope: ReadableFieldEnvelope | null) {
     provenance?.kind === "inherited" || provenance?.kind === "default"
       ? provenance.source
       : null;
-  const isRedundant =
-    assignment?.kind === "value" &&
-    result.decision.outcome.kind === "value" &&
-    isEqual(assignment.value, result.decision.outcome.value);
-  return { result, source, isRedundant };
+  return { result, source };
 }
 
 function DecidingOwnerLine({
@@ -283,6 +280,7 @@ export function FieldDecisionSummary({
     ? writerName(origin.writer, session.data?.user.name)
     : null;
   const resetPreview = readyResetPreview(envelope);
+  const labels = resolutionPolicyFor(queryClient, entity, field)?.labels;
   const showingPreview = Boolean(previewingReset && resetPreview);
   const displayedEnvelope = showingPreview
     ? { result: resetPreview!.result }
@@ -400,7 +398,7 @@ export function FieldDecisionSummary({
             </p>
           ) : (
             <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5">
-              {resetPreview.isRedundant ? (
+              {fieldMatchesReset(envelope, labels) ? (
                 <strong className="font-semibold text-foreground-strong">
                   Redundant override.
                 </strong>
@@ -424,7 +422,11 @@ export function FieldDecisionSummary({
                     name={resetPreview.source.name}
                   />
                 </span>
-              ) : null}
+              ) : (
+                <span className="text-muted-foreground">
+                  {fieldLabelledDefault(resetPreview, labels)}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -537,6 +539,7 @@ function OwnLevel({
             field={field}
             value={fieldValueOf({ result: resetPreview })}
           />
+          <span>{fieldLabelledDefault({ result: resetPreview }, labels)}</span>
         </div>
       ) : null}
     </div>

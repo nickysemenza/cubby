@@ -1127,7 +1127,7 @@ Rules:
             table: "SpendingCategory",
             match: { id: "id" },
             targetWhere: { deletedAt: null },
-            columns: ["deletedAt"],
+            columns: ["deletedAt", "groupOnly"],
           },
         ],
       },

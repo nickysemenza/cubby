@@ -85,7 +85,12 @@ function summarize(
         !monetary || row.amount === null || existing?.amount === null
           ? null
           : dollars(cents(existing?.amount ?? 0) + cents(row.amount));
-      categories.set(id, { id, name: row.spendingCategoryName, amount });
+      categories.set(id, {
+        id,
+        name: row.spendingCategoryName,
+        amount,
+        ...(row.suggested || existing?.suggested ? { suggested: true } : {}),
+      });
     }
   }
   const uncategorizedLineCount = lineIds.length - categorizedLineCount;

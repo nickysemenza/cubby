@@ -1,7 +1,7 @@
 import { runPurpose } from "./activity-fields";
 import { suggestionChildHandle } from "./suggestion-reference";
 import { aiCallCostFields, aiCostSummaryFields } from "./ai-cost";
-import { HIGH_CONFIDENCE_PROBABILITY } from "./ai-evaluation";
+import { HIGH_CONFIDENCE_PROBABILITY, suggestionAnswer } from "./ai-evaluation";
 import { vendorSpendingProfile } from "./spending-classification";
 import type {
   FinanceReviewEntity,
@@ -799,7 +799,7 @@ const fieldSuggestionOutcomeSchema = z
       semanticUnavailable: optionalAiUnavailableSchema.optional(),
       reviewStatus: z.literal("rejected").optional(),
       suggestionId: suggestionChildHandle.optional(),
-      answer: z.enum(["pick", "guess", "none"]),
+      answer: suggestionAnswer,
       confidence,
       /** Calibrated probability of `answer` — the winner's for a pick, the
        * top real alternative's for a guess, or `none`'s for a decline. Null on

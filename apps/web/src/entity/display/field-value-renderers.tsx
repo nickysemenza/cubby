@@ -806,15 +806,15 @@ function renderFieldValue<TRecord extends object>(
     return surface === "detail" ? "Not recorded" : <NoneValue />;
   }
   const browse = referenceBrowse(queryClient, record, field);
-  const unclassified = (reference.incomplete || reference.suggested) && (
+  const suggestionLabel = resolutionPolicyFor(queryClient, entity, field.key)
+    ?.labels?.default;
+  const unclassified = reference.incomplete && (
     <Badge
       variant="outline"
       size="xs"
       className="font-normal text-muted-foreground"
     >
-      {reference.suggested
-        ? resolutionPolicyFor(queryClient, entity, field.key)?.labels?.default
-        : partialReferenceLabel}
+      {partialReferenceLabel}
     </Badge>
   );
   const allocationAmount = (amount: number | null | undefined) =>
@@ -864,7 +864,21 @@ function renderFieldValue<TRecord extends object>(
           },
         }}
         renderItem={(item) => {
-          const link = referenceLink(reference.entity, item, singleLine);
+          const target = referenceLink(reference.entity, item, singleLine);
+          const link = item.suggested ? (
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+              {target}
+              <Badge
+                variant="outline"
+                size="xs"
+                className="shrink-0 font-normal text-muted-foreground"
+              >
+                {suggestionLabel}
+              </Badge>
+            </span>
+          ) : (
+            target
+          );
           return surface === "detail" ? (
             <span className="flex max-w-full min-w-0 items-center gap-2">
               {link}

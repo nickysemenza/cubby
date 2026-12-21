@@ -7,6 +7,7 @@ import {
 import {
   FIELD_RESET_LABEL,
   fieldAssignmentActions,
+  fieldMatchesReset,
 } from "@cubby/schemas/field-envelope-presentation";
 import { expenseShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
@@ -16,7 +17,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { isEqual } from "es-toolkit";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -59,19 +59,10 @@ function redundantResetCandidates(
 
 function redundantResetPatch(
   envelope: ReadableFieldEnvelope,
-  reset: ResolutionPatch,
+  policy: NonNullable<EntityFieldModel["fields"][number]["resolution"]>,
 ): ResolutionPatch | null {
-  const { assignment, controls } = envelope.current;
-  if (
-    assignment?.kind !== "value" ||
-    controls.kind !== "editable" ||
-    controls.reset.kind !== "available" ||
-    controls.reset.preview.kind !== "ready"
-  )
-    return null;
-  const preview = controls.reset.preview.result.decision.outcome;
-  return preview.kind === "value" && isEqual(assignment.value, preview.value)
-    ? reset
+  return fieldMatchesReset(envelope, policy.labels)
+    ? resolutionPatchSchema.parse(policy.reset)
     : null;
 }
 
@@ -133,10 +124,7 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
                 }),
                 staleTime: 0,
               });
-              const patch = redundantResetPatch(
-                envelope,
-                resolutionPatchSchema.parse(field.resolution.reset),
-              );
+              const patch = redundantResetPatch(envelope, field.resolution);
               return patch && { id, field, patch };
             },
           );

@@ -1,11 +1,6 @@
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
-import {
-  answerProducer,
-  decisionChannel,
-  decisionKind,
-} from "@cubby/schemas/field-provenance";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import {
   fieldResolutionSchema,
@@ -44,6 +39,12 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+import {
+  categoryAnswerSql,
+  mergedCategorySql,
+  savedCategorySuggestionsSql,
+} from "./expense-category-suggestion-sql";
 
 const blockedMode = sqlEnumConstant(
   spendingCategoryMappingMode,
@@ -93,12 +94,6 @@ const restaurantProfile = sqlEnumConstant(
   vendorSpendingProfile,
   vendorSpendingProfile.enum.restaurant,
 );
-const modelProducer = sqlEnumConstant(
-  answerProducer,
-  answerProducer.enum.model,
-);
-const vetoChannel = sqlEnumConstant(decisionChannel, decisionChannel.enum.veto);
-const vetoed = sqlEnumConstant(decisionKind, decisionKind.enum.veto);
 const sourceOrigin = sqlEnumConstant(
   purchaseSpendingCategoryOrigin,
   purchaseSpendingCategoryOrigin.enum.source,
@@ -194,7 +189,7 @@ export const spendingCategoryCatalogSql = (
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL =>
   draft?.categories?.length
-    ? sql`(SELECT id,shortcode,name,"deletedAt" FROM "SpendingCategory" UNION ALL SELECT id,shortcode,name,NULL::timestamptz FROM jsonb_to_recordset(${JSON.stringify(draft.categories)}::jsonb) AS draft_category(id uuid,shortcode text,name text))`
+    ? sql`(SELECT id,shortcode,name,"deletedAt","groupOnly" FROM "SpendingCategory" UNION ALL SELECT id,shortcode,name,NULL::timestamptz,false FROM jsonb_to_recordset(${JSON.stringify(draft.categories)}::jsonb) AS draft_category(id uuid,shortcode text,name text))`
     : sql`"SpendingCategory"`;
 
 function projectedValue<T extends { id: string }>(
@@ -373,47 +368,23 @@ const readsSuggestions = (
   draft: ExpenseSpendingCategoryResolutionDraft | undefined,
 ): boolean => !draft?.withoutSuggestions && !draft?.prospectivePurchase;
 
-const suggestionAnswer = (
-  alias: string,
-) => sql`${column(alias, "feature")} = 'field-suggestion'
-  AND ${column(alias, "producer")} = ${modelProducer} AND ${column(alias, "field")} = 'spendingCategoryId'`;
-
-/** The proposed SpendingCategory of an Answer, followed through a merge. */
-const proposedCategorySql = (value: SQL): SQL => sql`(
-  SELECT COALESCE(identity."mergedIntoId", identity.id) FROM "Entity" identity
-  WHERE identity.id = CASE WHEN pg_input_is_valid(${value}, 'uuid') THEN (${value})::uuid END)`;
-
-/**
- * The latest saved model answer for each undecided principal line in
- * `candidates`, resolved to a live category. It is read, never stored, so a
- * newer answer or any real decision replaces it. A vetoed value is not
- * offered, matching the guess the field ledger shows.
- */
-function suggestionSql(
+/** The saved suggestion of each undecided principal line in `candidates`. It
+ * is read, never stored, so a newer answer or any real decision replaces it. */
+const suggestionSql = (
   draft: ExpenseSpendingCategoryResolutionDraft | undefined,
-): SQL {
-  return sql`latest_answer AS (
-      SELECT DISTINCT ON (f."expenseId") f."expenseId", a."recordKey",
-        a.output->'proposal'->>'value' AS value
-      FROM candidates f
-      JOIN "Answer" a ON a."recordKey" = 'expense:' || f."expenseId"::text AND ${suggestionAnswer("a")}
-      WHERE f.principal AND ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: ["suggestion"] })} IS NULL
-      ORDER BY f."expenseId", a."createdAt" DESC NULLS LAST, a."inputHash" DESC
-    ), suggested AS (
-      SELECT latest."expenseId", category.id
-      FROM latest_answer latest
-      JOIN ${spendingCategoryCatalogSql(draft)} category
-        ON category.id = ${redirectedCategory(proposedCategorySql(sql`latest.value`), draft)} AND ${notDeleted("category")}
-      WHERE NOT EXISTS (
-        SELECT 1 FROM "DecisionCurrentState" veto
-        WHERE veto.channel = ${vetoChannel} AND veto.field = 'spendingCategoryId'
-          AND veto.subject = latest."recordKey" AND veto.kind = ${vetoed}
-          AND veto.value #>> '{}' = latest.value)
+): SQL => sql`suggested AS (
+      ${savedCategorySuggestionsSql(
+        sql`SELECT f."expenseId" FROM candidates f
+        WHERE f.principal AND ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: ["suggestion"] })} IS NULL`,
+        {
+          catalog: spendingCategoryCatalogSql(draft),
+          redirect: (value) => redirectedCategory(value, draft),
+        },
+      )}
     ), offered AS (
       SELECT f.*, suggested.id AS suggestion_id
       FROM candidates f LEFT JOIN suggested ON suggested."expenseId" = f."expenseId"
     )`;
-}
 
 /** Expenses with any saved suggestion naming one of these categories. A
  * superset: an older answer or a decided line may match too. */
@@ -421,8 +392,8 @@ export const expensesSuggestedIntoSql = (
   categoryIds: readonly SpendingCategoryId[],
 ): SQL => sql`SELECT e.id FROM "Answer" a
   JOIN "Expense" e ON a."recordKey" = 'expense:' || e.id::text
-  WHERE ${suggestionAnswer("a")}
-    AND ${proposedCategorySql(sql`(a.output->'proposal'->>'value')`)} = ANY(${uuidArrayParam(categoryIds)})`;
+  WHERE ${categoryAnswerSql}
+    AND ${mergedCategorySql(sql`(a.output->'proposal'->>'value')`)} = ANY(${uuidArrayParam(categoryIds)})`;
 
 /** Stored Purchase defaults are inputs; derived Purchase summaries never are. */
 function expenseSpendingCategoryChoiceSql(
@@ -683,27 +654,6 @@ export const effectiveExpenseSpendingCategoriesSql = (
   SELECT "expenseId", category_id AS "spendingCategoryId",
     category_id IS NOT NULL AND override_id IS NULL AND fallback_id IS NULL AS suggested
   FROM chosen`;
-
-/**
- * Whether an allocation share's category is only an AI suggestion: its own,
- * or that of a principal line it follows. A stored share says only that its
- * category is still open, so just those shares are resolved here.
- */
-export const suggestedShareSql = (
-  alias: string,
-  draft?: ExpenseSpendingCategoryResolutionDraft,
-): SQL => {
-  if (draft?.withoutSuggestions) return sql`false`;
-  const category = column(alias, "spendingCategoryId");
-  return sql`CASE WHEN ${column(alias, "categoryIncomplete")} AND ${category} IS NOT NULL THEN EXISTS (
-    SELECT 1 FROM "Expense" principal
-    WHERE (principal.id = ${column(alias, "expenseId")}
-        OR (${column(alias, "basis")} <> ${principalLine} AND principal."purchaseId" = ${column(alias, "purchaseId")}))
-      AND principal."lineKind" = ${principalLine} AND ${notDeleted("principal")}
-      AND ${decidedExpenseSpendingCategorySql("principal")} IS NULL
-      AND ${effectiveExpenseSpendingCategorySql("principal")} = ${category}
-  ) ELSE false END`;
-};
 
 /** Count resettable overrides using the same batched choices as expense reports. */
 export const redundantExpenseCategoriesSql = (): SQL => sql`(

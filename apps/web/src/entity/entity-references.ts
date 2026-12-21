@@ -24,6 +24,8 @@ export interface ReferenceItem {
   name: string | null;
   emoji?: string | null;
   amount?: number | null;
+  /** This target is only a saved AI suggestion, for some or all of its share. */
+  suggested?: true;
 }
 
 export interface ReferenceFieldValue {
@@ -214,9 +216,8 @@ export function readDisplayReferenceField<TRecord extends object>(
   field: ReferenceField,
 ):
   | (ReferenceFieldValue & {
+      /** Some share has no target, or is open for more than a suggestion. */
       incomplete?: boolean;
-      /** Every open share has a value, and it is only a saved AI suggestion. */
-      suggested?: boolean;
       unclassifiedAllocations?: { amount?: number | null }[];
     })
   | null {
@@ -238,15 +239,16 @@ export function readDisplayReferenceField<TRecord extends object>(
     suggested: readRecordField(share, "suggested", optionalBoolean) ?? false,
     amount: readRecordField(share, "amount", optionalNumber),
   }));
-  const suggested =
-    shares.every((share) => share.id) &&
-    shares.some((share) => share.suggested);
+  const suggestedIds = new Set(
+    shares.flatMap((share) => (share.suggested ? [share.id] : [])),
+  );
   if (decision?.provenance?.kind === "allocated") {
     const items = new Map<string, ReferenceItem>();
     for (const share of shares)
       if (share.id) {
         const item: ReferenceItem = { id: share.id, name: share.name };
         if (share.amount !== undefined) item.amount = share.amount;
+        if (suggestedIds.has(share.id)) item.suggested = true;
         items.set(share.id, item);
       }
     return {
@@ -257,8 +259,9 @@ export function readDisplayReferenceField<TRecord extends object>(
         .map((share) => ({ amount: share.amount })),
       incomplete:
         shares.length === 0 ||
-        shares.some((share) => !share.id || share.incomplete),
-      ...(suggested ? { suggested } : {}),
+        shares.some(
+          (share) => !share.id || (share.incomplete && !share.suggested),
+        ),
     };
   }
   const provenance = decision?.provenance;
@@ -270,9 +273,9 @@ export function readDisplayReferenceField<TRecord extends object>(
   // enriches those targets with allocation or provenance labels.
   return {
     ...normalized,
-    ...(suggested ? { suggested } : {}),
     items: normalized.items.map((item) => ({
       ...item,
+      ...(suggestedIds.has(item.id) ? { suggested: true } : {}),
       name:
         shares.find((share) => share.id === item.id)?.name ??
         item.name ??
