@@ -2409,6 +2409,47 @@ test("product reads keep the visible label with its exact image variant", async 
   }
 });
 
+test("repair stages linked compact receipt photos beyond the gallery preview", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/71005";
+    await harness.context.route(
+      "https://cdn.shop.example/photos/**",
+      async (route) => {
+        const { PNG } = await import("./mock-cubby.ts");
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    await harness.serve(
+      url,
+      `<title>Order #71005</title><main><h1>Order #71005</h1>
+      <p>Order placed March 1, 2026</p>
+      ${Array.from({ length: 5 }, (_, i) => `<a href="/listing/${i}"><img width="90" height="90" alt="Mug ${i}" src="https://cdn.shop.example/photos/${i}.png"></a>`).join("")}
+      <p>Order total $50.00</p></main>`,
+    );
+    queueRead(mock, url, "store.example");
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing receipt");
+    expect(result.observation.kind).toBe("order");
+    const { images } = result.observation;
+    expect(images).toHaveLength(5);
+    expect(images.every((image) => image.stagedMediaKey)).toBe(true);
+    expect(mock.uploads.size).toBe(5);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("repair keeps linked gallery labels past the preview without staging the whole page", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
@@ -2718,6 +2759,52 @@ test("shopping memory reads only a unique selected one-time offer", async ({
   ).toBeUndefined();
   expect(await read(choice("") + price)).toBe(16);
   expect(await read('<meta itemprop="price" content="28.25">')).toBe(28.25);
+});
+
+test("investigation keeps repeated photo positions without recognized order cards", async () => {
+  const harness = await launch("consented");
+  try {
+    const { mock } = harness;
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/history";
+    const { PNG } = await import("./mock-cubby.ts");
+    await harness.context.route("https://cdn.shop.example/item.png", (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        body: PNG,
+        headers: { "Access-Control-Allow-Origin": "*" },
+      }),
+    );
+    await harness.serve(
+      url,
+      `<title>Orders</title><main><h1>Order history</h1></main>
+      <script>for (const id of ["1001","1002"]) {
+        document.querySelector("main").insertAdjacentHTML("beforeend",
+          '<article>Order #SYN-'+id+' · Total $12.00 <a href="/products/'+id+'">View product details</a><img width="120" height="120" srcset="https://cdn.shop.example/item.png 2x" alt="Kettle"></article>');
+      }</script>`,
+    );
+    queueRead(mock, url, "store.example");
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw Error("Missing history");
+    const { kind, visibleOrders, positions, links, images } =
+      result.observation;
+    expect(kind).toBe("order_list");
+    expect(visibleOrders).toBeUndefined();
+    expect(images).toHaveLength(1);
+    expect(links).toHaveLength(2);
+    expect(positions?.map((p) => p.ref)).toEqual([
+      links[0]?.ref,
+      images[0]?.ref,
+      links[1]?.ref,
+      images[0]?.ref,
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 test("query order numbers require a complete printed identifier", async ({

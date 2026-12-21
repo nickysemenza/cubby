@@ -1992,6 +1992,41 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
     ["l3", "l2"],
     ["i1", "i1"],
   ]);
+  // A history can have rendered positions without any recognized order cards.
+  const unpaired = { ...observation, positions, visibleOrders: undefined };
+  for (const compact of [true, "auto"] as const) {
+    const { preview: large } = await readHistoryPreview(
+      unpaired,
+      order1Url,
+      compact,
+    );
+    expect(large.flow).toEqual(preview.flow);
+    const { preview: short } = await readHistoryPreview(
+      {
+        ...unpaired,
+        truncated: false,
+        text: observation.text.slice(0, third! + 7),
+      },
+      order1Url,
+      compact,
+    );
+    expect(short.flow?.filter(Array.isArray)).toEqual(
+      preview.flow?.filter(Array.isArray),
+    );
+    expect(short.truncated).toBe(false);
+    expect(short.visibleOrders).toBeUndefined();
+    expect(short.links[0]).toHaveProperty("href", order1Url);
+    const { preview: partial } = await readHistoryPreview(
+      {
+        ...unpaired,
+        visibleOrders: observation.visibleOrders.slice(0, 1),
+        text: observation.text.slice(0, third! + 7),
+      },
+      order1Url,
+      compact,
+    );
+    expect(partial.flow).toEqual(short.flow);
+  }
   expect(JSON.stringify(preview.flow)).not.toContain("https://");
   expect(
     await browserFollow.execute(
