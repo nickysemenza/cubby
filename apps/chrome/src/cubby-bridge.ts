@@ -7,6 +7,8 @@
  * requests from the Cubby web app to the service worker. Never reads storage or
  * tokens directly.
  */
+declare const __CUBBY_EXTENSION_VERSION__: string | undefined;
+
 (() => {
   const BRIDGE_CHANNEL = "cubby-capture-bridge";
   const BRIDGE_PROTOCOL = 2;
@@ -25,7 +27,11 @@
   const hostWindow = window as BridgeWindow;
   let version: string;
   try {
-    version = chrome.runtime.getManifest().version;
+    version =
+      typeof __CUBBY_EXTENSION_VERSION__ === "string" &&
+      __CUBBY_EXTENSION_VERSION__
+        ? __CUBBY_EXTENSION_VERSION__
+        : chrome.runtime.getManifest().version;
     // Retire the previous listener before publishing this installation.
     hostWindow[CLEANUP_KEY]?.();
     document.documentElement.dataset["cubbyCaptureVersion"] = version;

@@ -59,6 +59,8 @@ export type PurchaseState = {
   stage: BrowserOrderStage;
   completenessScore: number | null;
   openGapCount: number;
+  /** Unwaived gaps from raw stored checks (excludes parked waiting waivers). */
+  repairableGapCount: number;
   openGaps: string[];
   itemized: boolean;
   /** Lines missing a Product under the expense quality policy. */
@@ -160,6 +162,12 @@ export function purchaseStateOf(input: {
     .filter(([, state]) => state === entityQualityCheckState.enum.gap)
     .map(([check]) => check)
     .sort();
+  const repairableGapCount =
+    input.checks === null
+      ? 0
+      : purchaseChecks.filter(
+          (check) => input.checks?.[check] === entityQualityCheckState.enum.gap,
+        ).length;
   const terms: QualityTerm[] = effectiveEntries.map(([check, state]) => ({
     assessed: dataCheckAssessed[check],
     defect: dataCheckKind[check] === "defect",
@@ -194,6 +202,7 @@ export function purchaseStateOf(input: {
     stage,
     completenessScore,
     openGapCount: gaps.length,
+    repairableGapCount,
     openGaps: gaps,
     itemized: input.itemized,
     unlinkedItemCount: input.unlinkedItemCount ?? 0,

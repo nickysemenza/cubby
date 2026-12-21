@@ -30,6 +30,7 @@ import {
   nextConfigSyncSeq,
   readState,
   recordConfigSyncRevoked,
+  runningExtensionVersion,
   writeConfig,
   type CachedConfig,
   type Connection,
@@ -138,7 +139,7 @@ async function grantedOrigins(): Promise<string[]> {
 export async function sendHeartbeat(connection: Connection) {
   try {
     const body: HeartbeatRequest = {
-      extensionVersion: chrome.runtime.getManifest().version,
+      extensionVersion: runningExtensionVersion(),
       grantedOrigins: await grantedOrigins(),
     };
     await cubby<Record<never, never>>(connection, "heartbeat", { body });

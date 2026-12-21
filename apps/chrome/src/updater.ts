@@ -5,7 +5,7 @@
  * Playwright test profiles so tests never touch the host binary.
  */
 import { UPDATER_ENABLED } from "./capture-origins.ts";
-import { readSession, RUNNER_LOCK } from "./state.ts";
+import { readSession, RUNNER_LOCK, runningExtensionVersion } from "./state.ts";
 
 const UPDATER_HOST = "com.cubby.capture.updater";
 const ACTIVE_RUN_STALE_MS = 30 * 60_000;
@@ -57,7 +57,7 @@ function callHost(cmd: NativeCmd): Promise<UpdaterStatus | null> {
   if (!UPDATER_ENABLED || typeof sendNative !== "function") {
     return Promise.resolve(null);
   }
-  const runningVersion = chrome.runtime.getManifest().version;
+  const runningVersion = runningExtensionVersion();
   return new Promise((resolve) => {
     try {
       sendNative(UPDATER_HOST, { cmd }, (raw) => {
@@ -130,6 +130,7 @@ export async function tryActivateStagedUpdate(
   options: {
     sender?: chrome.runtime.MessageSender;
     resetToRelease?: boolean;
+    automatic?: boolean;
   } = {},
 ): Promise<{ ok: boolean; deferred?: boolean; message?: string }> {
   if (!UPDATER_ENABLED) return { ok: false, message: "Updater disabled." };
@@ -186,6 +187,14 @@ export async function tryActivateStagedUpdate(
             message: result?.message ?? "Could not activate update.",
           };
         }
+        if (options.automatic && diskUpdateReady && result.installedVersion) {
+          // Record the attempted disk reload in persistent storage so a copy
+          // loaded from another directory (e.g. local dist/) never loops.
+          await markAutoReloaded(
+            result.runningVersion,
+            result.installedVersion,
+          );
+        }
         chrome.runtime.reload();
         return { ok: true };
       } finally {
@@ -198,6 +207,41 @@ export async function tryActivateStagedUpdate(
 // Persist only a deferred automatic attempt across service-worker eviction.
 // A popup's manual check never opts a different build into this retry.
 const retryKey = "deferredCaptureUpdate";
+const autoReloadedKey = "autoReloadedCaptureVersion";
+
+async function readAutoReloaded(): Promise<{
+  from: string;
+  to: string;
+} | null> {
+  const entry = (await chrome.storage.local.get(autoReloadedKey))[
+    autoReloadedKey
+  ];
+  return entry &&
+    typeof entry === "object" &&
+    "from" in entry &&
+    "to" in entry &&
+    typeof entry.from === "string" &&
+    typeof entry.to === "string"
+    ? { from: entry.from, to: entry.to }
+    : null;
+}
+
+async function markAutoReloaded(from: string, to: string): Promise<void> {
+  await chrome.storage.local.set({ [autoReloadedKey]: { from, to } });
+}
+
+async function syncAutoReloaded(
+  runningVersion: string,
+): Promise<{ from: string; to: string } | null> {
+  const entry = await readAutoReloaded();
+  if (!entry) return null;
+  if (entry.to === runningVersion || entry.from !== runningVersion) {
+    await chrome.storage.local.remove(autoReloadedKey);
+    return null;
+  }
+  return entry;
+}
+
 export async function deferredUpdate(): Promise<{
   version: string;
   reason: string;
@@ -215,7 +259,7 @@ export async function deferredUpdate(): Promise<{
 }
 
 async function activateAutomatic(version: string, isBusy: () => boolean) {
-  const result = await tryActivateStagedUpdate(isBusy);
+  const result = await tryActivateStagedUpdate(isBusy, { automatic: true });
   if (result.deferred) {
     await chrome.storage.session.set({
       [retryKey]: { version, reason: result.message ?? "Busy." },
@@ -230,9 +274,16 @@ export async function retryDeferredUpdate(isBusy: () => boolean) {
   if (!pending || isUpdateActivating() || isBusy()) return;
   const current = await getUpdaterStatus();
   if (!current?.ok) return;
+  const attempted = await syncAutoReloaded(current.runningVersion);
+  const matchesStaged = current.stagedVersion === pending.version;
+  const matchesInstalledOnly =
+    !current.stagedVersion && current.installedVersion === pending.version;
   if (
-    current.stagedVersion !== pending.version ||
-    current.runningVersion === pending.version
+    current.runningVersion === pending.version ||
+    (!matchesStaged && !matchesInstalledOnly) ||
+    (matchesInstalledOnly &&
+      attempted?.from === current.runningVersion &&
+      attempted.to === pending.version)
   ) {
     await chrome.storage.session.remove(retryKey);
     return;
@@ -248,12 +299,24 @@ export async function checkAndMaybeActivateUpdate(
   if (!UPDATER_ENABLED) return null;
   const checked = await callHost("check");
   if (!checked?.ok) return checked;
-  if (
-    options.autoActivate !== false &&
-    checked.stagedVersion &&
-    checked.stagedVersion !== checked.runningVersion
-  ) {
-    await activateAutomatic(checked.stagedVersion, isBusy);
+  const attempted = await syncAutoReloaded(checked.runningVersion);
+  const stagedTarget =
+    checked.stagedVersion && checked.stagedVersion !== checked.runningVersion
+      ? checked.stagedVersion
+      : null;
+  const installedTarget =
+    !checked.stagedVersion &&
+    checked.installedVersion &&
+    checked.installedVersion !== checked.runningVersion &&
+    !(
+      attempted?.from === checked.runningVersion &&
+      attempted.to === checked.installedVersion
+    )
+      ? checked.installedVersion
+      : null;
+  const targetVersion = stagedTarget ?? installedTarget;
+  if (options.autoActivate !== false && targetVersion) {
+    await activateAutomatic(targetVersion, isBusy);
   }
   return checked;
 }

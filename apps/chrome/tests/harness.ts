@@ -89,6 +89,7 @@ export async function launch(
     activeTab?: boolean;
     updater?: boolean;
     nativeProbe?: boolean;
+    extensionVersion?: string;
   } = {},
 ): Promise<Harness> {
   const scratch = await mkdtemp(join(tmpdir(), "cubby-capture-test-"));
@@ -97,7 +98,8 @@ export async function launch(
     variant === "restricted" ||
     options.activeTab ||
     options.updater ||
-    options.nativeProbe
+    options.nativeProbe ||
+    options.extensionVersion
   ) {
     extensionDir = join(scratch, "extension");
     await cp(dist, extensionDir, { recursive: true });
@@ -124,6 +126,16 @@ export async function launch(
         (await readFile(originsPath, "utf8")).replace(
           "UPDATER_ENABLED = false",
           "UPDATER_ENABLED = true",
+        ),
+      );
+    }
+    if (options.extensionVersion) {
+      const originsPath = join(extensionDir, "capture-origins.js");
+      await writeFile(
+        originsPath,
+        (await readFile(originsPath, "utf8")).replace(
+          /export const EXTENSION_VERSION = ".*";/u,
+          `export const EXTENSION_VERSION = ${JSON.stringify(options.extensionVersion)};`,
         ),
       );
     }

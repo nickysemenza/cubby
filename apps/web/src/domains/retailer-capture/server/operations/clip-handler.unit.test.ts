@@ -104,6 +104,7 @@ const state = (patch: Partial<PurchaseState> = {}): PurchaseState => ({
   stage: "settled",
   completenessScore: 1,
   openGapCount: 0,
+  repairableGapCount: 0,
   openGaps: [],
   itemized: true,
   unlinkedItemCount: 0,
@@ -2065,6 +2066,7 @@ describe("round 2 containment", () => {
         hasHeldEvidence: false,
         completenessScore: 0.8,
         openGapCount: 0,
+        repairableGapCount: 0,
         openGaps: [],
       };
       expect(

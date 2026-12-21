@@ -183,6 +183,9 @@ await build({
   bundle: true,
   format: "iife",
   platform: "browser",
+  define: {
+    __CUBBY_EXTENSION_VERSION__: JSON.stringify(version),
+  },
 });
 await build({
   entryPoints: [join(repo, "packages/schemas/src/browser-evidence.ts")],
@@ -216,6 +219,7 @@ await writeFile(
     `export const BROWSER_TARGET = ${JSON.stringify(target)};`,
     `export const BROWSER_NAME = ${JSON.stringify(browserName)};`,
     `export const UPDATER_ENABLED = ${JSON.stringify(updaterEnabled)};`,
+    `export const EXTENSION_VERSION = ${JSON.stringify(version)};`,
   ].join("\n") + "\n",
 );
 await mkdir(join(dist, "wasm"));

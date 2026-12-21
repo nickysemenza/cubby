@@ -57,12 +57,14 @@ import {
   expense,
   financialTransactionAllocation,
   purchase,
+  qualitySnapshot,
   shipment,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { image } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { verifyR2Grant } from "~/server/http/r2-grants";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
@@ -2871,6 +2873,80 @@ describe("Browser Companion guards", () => {
       expect(
         (await resolveStoreVendor(db, a.key, "www.bazaar.example.test")).kind,
       ).toBe("ambiguous");
+    });
+
+    it("readPurchaseStates halves completenessScore for waiting unavailable waivers and leaves permanent waivers unhalved", async () => {
+      const { db, first: a } = await setup();
+      const waitingOrder = await a.ownPurchase("SYN-WAIT-ITEM");
+      const permanentOrder = await a.ownPurchase("SYN-PERM-WAIVE");
+      const rulesVersion = storedEntryFor("purchase").rulesVersion;
+
+      await getDb(db)
+        .insert(qualitySnapshot)
+        .values([
+          {
+            entityId: waitingOrder.id,
+            kind: "purchase",
+            rulesVersion,
+            checks: {
+              purchase_vendor_account: "pass",
+              purchase_date: "pass",
+              order_id: "pass",
+              stated_total: "pass",
+              purchase_itemization: "waived",
+            },
+          },
+          {
+            entityId: permanentOrder.id,
+            kind: "purchase",
+            rulesVersion,
+            checks: {
+              purchase_vendor_account: "pass",
+              purchase_date: "pass",
+              order_id: "pass",
+              stated_total: "pass",
+              purchase_itemization: "pass",
+              settlement_reference: "waived",
+            },
+          },
+        ]);
+
+      await getDb(db)
+        .insert(dataExceptionRecord)
+        .values([
+          {
+            entityKind: "purchase",
+            entityId: waitingOrder.id,
+            check: "purchase_itemization",
+            reason: "unavailable",
+            note: "Synthetic receipt detail unavailable.",
+          },
+          {
+            entityKind: "purchase",
+            entityId: permanentOrder.id,
+            check: "settlement_reference",
+            reason: "not_applicable",
+            note: "Synthetic permanent waiver.",
+          },
+        ]);
+
+      const states = await readPurchaseStates(db, [
+        waitingOrder.id,
+        permanentOrder.id,
+      ]);
+
+      expect(states.get(waitingOrder.id)).toMatchObject({
+        completenessScore: 0.31,
+        openGapCount: 1,
+        repairableGapCount: 0,
+        openGaps: ["purchase_itemization"],
+      });
+      expect(states.get(permanentOrder.id)).toMatchObject({
+        completenessScore: 0.99,
+        openGapCount: 0,
+        repairableGapCount: 0,
+        openGaps: [],
+      });
     });
   });
 });
