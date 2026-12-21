@@ -608,6 +608,34 @@ describe("reviewed linked finance category suggestions", () => {
     },
   );
 
+  it("treats the vendor's undecided placeholder as an abstention", async () => {
+    const f = await fixture();
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const decisionPort = pickFirst();
+    const result = await suggestFields(
+      ctx.db,
+      { runId },
+      {
+        entity: "vendor",
+        entityId: f.vendor.shortcode,
+        basisMode: "provided",
+        targets: ["spendingProfile"],
+        basis: { name: "Synthetic shop" },
+      },
+      { decisionPort },
+    );
+    expect(
+      Object.values(
+        decisionPort.mock.calls[0]![0].questions.selection.criteria,
+      )[0],
+    ).toMatch(/unspecified|insufficient evidence/i);
+    expect(result.outcomes?.spendingProfile).toMatchObject({
+      kind: "evaluated",
+      answer: "none",
+    });
+    expect(result.suggestions.spendingProfile).toBeNull();
+  });
+
   it("requires finance review for each saved spending field, including the vendor profile", async () => {
     const f = await fixture();
     for (const target of [

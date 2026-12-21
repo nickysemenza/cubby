@@ -36,7 +36,10 @@ import {
   fieldSuggestionResolutionEvidence,
   type FieldSuggestionResolutionEvidence,
 } from "@cubby/schemas/field-suggestion";
-import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
+import {
+  financeReviewContext,
+  undecidedFieldValue,
+} from "@cubby/schemas/field-suggestion-policy";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
@@ -1359,9 +1362,11 @@ export async function suggestFields(
       const { suggestion, outcome } = await resolveOrFail(resolve);
       if (
         suggestion &&
-        linkedContext &&
-        "declinesSuggestion" in linkedContext &&
-        linkedContext.declinesSuggestion(target, String(suggestion.value))
+        ((suggestion.operation === "set" &&
+          undecidedFieldValue(input.entity, target, suggestion.value)) ||
+          (linkedContext &&
+            "declinesSuggestion" in linkedContext &&
+            linkedContext.declinesSuggestion(target, String(suggestion.value))))
       ) {
         suggestions[target] = null;
         outcomes[target] = {
