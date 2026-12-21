@@ -197,7 +197,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   shop: {
     description:
-      "Start or join Shop account sync and historical backfill Runs for the calling member.",
+      "Start or join Shop account sync and historical backfill Runs for the calling member, or link a materialized ShopOrder to its live Purchase.",
   },
   observability_read: {
     description:

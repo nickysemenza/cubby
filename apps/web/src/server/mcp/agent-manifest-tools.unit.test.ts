@@ -33,7 +33,10 @@ describe("household action catalog", () => {
     ]);
     const shop = MCP_TOOL_BINDINGS.shop;
     expect(shop).toMatchObject({ readOnly: false, openWorld: true });
-    expect(Object.keys(shop.actions).sort()).toEqual(["sync_now"]);
+    expect(Object.keys(shop.actions).sort()).toEqual([
+      "link_purchase",
+      "sync_now",
+    ]);
     expect(
       MCP_TOOL_BINDINGS.product_enrichment_read.actions.lookup_shopify_variant,
     ).toMatchObject({

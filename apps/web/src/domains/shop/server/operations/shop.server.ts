@@ -8,6 +8,7 @@ import type { ShopRead, ShopOrders } from "../policy/read";
 import { scrubRecord } from "../policy/scrub";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
 import { memberShopAccount } from "./member-account";
+import { linkShopOrderPurchase } from "./order-intake";
 import { startShopSync } from "./sync";
 
 async function liveResult(read: Promise<ShopRead<ShopOrders>>) {
@@ -51,6 +52,8 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     if (!owner) throw new Error("Shop sync could not start.");
     return { run: parseShortcodeFor("run", owner.shortcode) };
   },
+  linkPurchase: async (context, { id, purchaseId }) =>
+    linkShopOrderPurchase(context.db, id, purchaseId),
   orderPayload: async (context, { id }) =>
     readShopOrderRawPayload(context.db, id),
   status: async (context) => (await memberShopAccount(context)).status(),
