@@ -6,7 +6,10 @@ import {
   financialTransactionAllocation,
 } from "~/server/db/schema";
 import { loadFinancialTransactionQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import {
+  hasOpenNeedsYouQuestionSql,
+  qualityCheck,
+} from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const loadFinancialTransactionQualityRecords = qualityCheck.records(
@@ -24,6 +27,12 @@ const loadFinancialTransactionQualityRecords = qualityCheck.records(
       status: financialTransaction.status,
       kind: financialTransaction.kind,
       merchant: financialTransaction.merchant,
+      postedDate: financialTransaction.postedDate,
+      transactionDate: financialTransaction.transactionDate,
+      hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(
+        "financialTransaction",
+        outer(financialTransaction.id),
+      ),
       allocationDefect: sql<boolean>`${allocationIntegrityDefectSql(quotedTable(financialTransaction))}`,
       hasAllocation: related(
         financialTransactionAllocation,
@@ -39,7 +48,7 @@ const loadFinancialTransactionQualityRecords = qualityCheck.records(
 );
 
 /** Bump when the rules or their declared scoring metadata change. */
-const FINANCIAL_TRANSACTION_QUALITY_RULES_VERSION = 3;
+const FINANCIAL_TRANSACTION_QUALITY_RULES_VERSION = 4;
 type FinancialTransactionQualityRecord = Awaited<
   ReturnType<typeof loadFinancialTransactionQualityRecords>
 >[number];
@@ -57,6 +66,11 @@ export const financialTransactionChecks = defineStoredEntityChecks({
     financial_transaction_allocation_integrity: observed(
       (r) => !r.allocationDefect,
     ),
+    financial_transaction_date: when(
+      (r) => r.status !== "void",
+      observed((r) => r.postedDate !== null || r.transactionDate !== null),
+    ),
+    financial_transaction_needs_you: observed((r) => !r.hasOpenNeedsYou),
     financial_transaction_classification: when(
       (r) => r.status !== "void",
       observed((r) => r.kind !== "other"),

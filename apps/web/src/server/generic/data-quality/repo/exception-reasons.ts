@@ -41,6 +41,11 @@ const EXCEPTION_REASONS = {
   stated_total: ["not_issued", "unavailable"],
   empty_expenses: ["unavailable", "history_expired"],
   purchase_itemization: ["unavailable", "history_expired"],
+  purchase_primary_evidence: [
+    "unavailable",
+    "history_expired",
+    "not_applicable",
+  ],
   financial_transaction_itemization: ["unavailable", "history_expired"],
   financial_transaction_products: ["unavailable", "insufficient_detail"],
   settlement_reference: ["not_applicable", "insufficient_detail"],
@@ -66,7 +71,9 @@ const EXCEPTION_REASONS = {
   // A subject may not lift from its photo, and some stock never needs a cutout.
   product_cutout: ["unavailable", "not_applicable"],
   // A regional or defunct vendor can have no mark or site worth recording.
+  vendor_logo: ["not_applicable", "not_issued"],
   vendor_website: ["not_applicable"],
+  vendor_capture_routing: ["not_applicable"],
   vendor_order_evidence: ["not_applicable"],
   // A price that enrichment could not find stays unknowable; a freebie or
   // sample has none to find.
@@ -76,6 +83,7 @@ const EXCEPTION_REASONS = {
   // a market stall or hand-me-down recorded under another origin.
   product_unpurchased: ["not_issued", "unavailable"],
   // Ingredient-linked foods without a public nutrition source or priced by count.
+  product_food_ingredient: ["not_applicable"],
   product_nutrition: ["unavailable", "not_applicable"],
   product_package_size: ["unavailable", "not_applicable"],
   // Heuristic integrity checks: a genuinely countable item the category
@@ -85,6 +93,7 @@ const EXCEPTION_REASONS = {
   purchase_date: ["unavailable"],
   unpriced_expense: ["unavailable", "history_expired"],
   expense_cost: ["unavailable", "history_expired"],
+  expense_purchase: ["not_applicable"],
   expense_product_resolution: ["unavailable", "insufficient_detail"],
   // A receipt that prices a line without counting it (by weight, a bundle).
   expense_quantity: ["unavailable", "insufficient_detail"],

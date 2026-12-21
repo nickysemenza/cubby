@@ -1227,6 +1227,25 @@ const { definition, readSchemas } = defineEntityModel(
             { table: "InventoryEntry", from: "locationId", to: "id" },
           ]),
           { table: "Location", match: { id: "locationId" } },
+          {
+            table: "Product",
+            match: { id: "productId" },
+            columns: [
+              "stockTracked",
+              "acquisitionOrigin",
+              "categoryId",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "ProductCategory",
+            match: { id: "id" },
+            columns: ["parentId", "stockTracked", "deletedAt"],
+            path: [
+              { table: "Product", from: "categoryId", to: "id" },
+              { table: "InventoryEntry", from: "productId", to: "id" },
+            ],
+          },
         ],
         checks: [
           {
@@ -1247,7 +1266,17 @@ const { definition, readSchemas } = defineEntityModel(
             facet: "provenance",
             tier: "polish",
             label: "Verified",
-            message: "This stock entry has never been verified.",
+            message: "This stock-tracked entry has never been verified.",
+          },
+          {
+            id: "inventory_source",
+            satisfiedLabel: "Acquisition source linked",
+            placement: { field: "sourcePurchaseId" },
+            facet: "provenance",
+            tier: "polish",
+            label: "Acquisition source",
+            message:
+              "No acquisition purchase or expense is recorded for this inventory entry.",
           },
         ],
       },

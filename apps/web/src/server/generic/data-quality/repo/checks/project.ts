@@ -10,7 +10,7 @@ const loadProjectQualityRecords = qualityCheck.records("project", project, {
 });
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PROJECT_QUALITY_RULES_VERSION = 1;
+const PROJECT_QUALITY_RULES_VERSION = 2;
 
 type ProjectQualityRecord = Awaited<
   ReturnType<typeof loadProjectQualityRecords>
@@ -36,6 +36,12 @@ export const projectChecks = defineStoredEntityChecks({
         record.status === "in_progress" || record.status === "done",
       qualityCheck.observed<ProjectQualityRecord>(
         (record) => record.startDate !== null,
+      ),
+    ),
+    project_end_date: qualityCheck.when(
+      (record: ProjectQualityRecord) => record.status === "done",
+      qualityCheck.observed<ProjectQualityRecord>(
+        (record) => record.endDate !== null,
       ),
     ),
     project_date_order: qualityCheck.when(

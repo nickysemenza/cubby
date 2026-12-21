@@ -23,7 +23,7 @@ const mealRecipeCost = effectiveMealRecipeCostSql(
   "dq_recipe_cost",
 );
 
-const MEAL_QUALITY_RULES_VERSION = 3;
+const MEAL_QUALITY_RULES_VERSION = 4;
 
 type MealQualityRecord = Awaited<
   ReturnType<typeof loadMealQualityRecords>
@@ -53,9 +53,8 @@ export const mealChecks = defineStoredEntityChecks({
     meal_recipe_cost_incomplete: observed(
       (record) => !record.hasIncompleteRecipeCost,
     ),
-    meal_contents: when(
-      (record) => record.mealKind === "cooked",
-      observed((record) => record.hasRecipe || record.hasFoodEntry),
+    meal_contents: observed(
+      (record) => record.hasRecipe || record.hasFoodEntry,
     ),
   },
 });

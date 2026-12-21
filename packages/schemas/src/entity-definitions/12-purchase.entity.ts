@@ -2199,6 +2199,18 @@ const { definition, readSchemas } = defineEntityModel({
           match: { sourceOrderId: "id" },
           path: [{ table: "ImportSourceOrder", from: "id", to: "purchaseId" }],
         },
+        {
+          table: "NeedsYouQuestion",
+          match: { primaryEntityId: "id" },
+          columns: ["status", "primaryEntity", "primaryEntityId"],
+          where: { primaryEntity: "purchase" },
+        },
+        {
+          table: "NeedsYouQuestion",
+          match: { secondaryEntityId: "id" },
+          columns: ["status", "secondaryEntity", "secondaryEntityId"],
+          where: { secondaryEntity: "purchase" },
+        },
       ],
       exceptions: true,
       related: ["product", "expense"],
@@ -2277,6 +2289,26 @@ const { definition, readSchemas } = defineEntityModel({
           label: "Itemization",
           message:
             "The order is not yet broken into item lines with their Products.",
+        },
+        {
+          id: "purchase_primary_evidence",
+          satisfiedLabel: "Order document recorded",
+          placement: { section: "reconciliation" },
+          facet: "paperwork",
+          label: "Order document",
+          message:
+            "No email, receipt, or imported order document is linked for this purchase.",
+        },
+        {
+          id: "purchase_needs_you",
+          satisfiedLabel: "No open questions",
+          placement: { section: "reconciliation" },
+          facet: "integrity",
+          kind: "defect",
+          exceptions: "forbidden",
+          label: "Open question",
+          message:
+            "An open question for a household member needs a decision on this purchase.",
         },
         {
           id: "unpriced_expense",

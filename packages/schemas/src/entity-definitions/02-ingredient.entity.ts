@@ -1013,6 +1013,18 @@ const { definition, readSchemas } = defineEntityModel(
               { table: "Ingredient", from: "id", to: "id" },
             ],
           },
+          {
+            table: "NeedsYouQuestion",
+            match: { primaryEntityId: "id" },
+            columns: ["status", "primaryEntity", "primaryEntityId"],
+            where: { primaryEntity: "ingredient" },
+          },
+          {
+            table: "NeedsYouQuestion",
+            match: { secondaryEntityId: "id" },
+            columns: ["status", "secondaryEntity", "secondaryEntityId"],
+            where: { secondaryEntity: "ingredient" },
+          },
         ],
         checks: [
           {
@@ -1034,6 +1046,17 @@ const { definition, readSchemas } = defineEntityModel(
             label: "Product price outlier",
             message:
               "Linked products' unit prices ($/100 g or $/100 ml) differ by more than 5x. One is usually mislinked, such as a prepared dip linked to fresh garlic, or has a wrong package size. Compare the linked products' unit prices and relink or fix the outlier.",
+          },
+          {
+            id: "ingredient_needs_you",
+            satisfiedLabel: "No open questions",
+            placement: { section: "nutrition-product" },
+            facet: "integrity",
+            kind: "defect",
+            exceptions: "forbidden",
+            label: "Open question",
+            message:
+              "An open question for a household member needs a decision on this ingredient.",
           },
         ],
       },

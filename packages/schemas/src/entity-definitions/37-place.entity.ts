@@ -506,6 +506,15 @@ const { definition, readSchemas } = defineEntityModel({
           message:
             "Place has no city, region, or country (direct or inherited).",
         },
+        {
+          id: "place_address_geo",
+          facet: "identity",
+          tier: "polish",
+          label: "Address or coordinates",
+          placement: { field: "address" },
+          satisfiedLabel: "Address or coordinates recorded",
+          message: "Venue or restaurant has no street address or coordinates.",
+        },
       ],
     },
   },

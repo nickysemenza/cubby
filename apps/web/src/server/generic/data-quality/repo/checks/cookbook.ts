@@ -18,7 +18,7 @@ const coverRole = sqlEnumConstant(
   imageAssociationRole.enum.cover,
 );
 
-const COOKBOOK_QUALITY_RULES_VERSION = 2;
+const COOKBOOK_QUALITY_RULES_VERSION = 3;
 
 type CookbookQualityRecord = Awaited<
   ReturnType<typeof loadCookbookQualityRecords>
@@ -38,6 +38,7 @@ export const cookbookChecks = defineStoredEntityChecks({
       (record) => record.sourceRecipeCount <= record.liveRecipeCount,
     ),
     cookbook_cover: observed((record) => record.hasDisplayableCover),
+    cookbook_product: observed((record) => record.productId !== null),
   },
 });
 
@@ -52,6 +53,7 @@ async function loadCookbookQualityRecords(
     .select({
       id: cookbook.id,
       shortcode: cookbook.shortcode,
+      productId: cookbook.productId,
       sourceRecipeCount: cookbookSourceRecipeCountSql(cookbook.rawJson),
       liveRecipeCount: sql<number>`(
         SELECT count(DISTINCT coalesce(

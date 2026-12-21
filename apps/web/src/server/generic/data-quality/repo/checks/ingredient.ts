@@ -9,7 +9,10 @@ import { ingredient } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { loadIngredientQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import {
+  hasOpenNeedsYouQuestionSql,
+  qualityCheck,
+} from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 import { getProductDisplays } from "~/server/lib/product-display";
 
@@ -20,7 +23,7 @@ import {
   siblingPriceVerdict,
 } from "./food-mapping-signals";
 
-const INGREDIENT_QUALITY_RULES_VERSION = 3;
+const INGREDIENT_QUALITY_RULES_VERSION = 4;
 
 type IngredientQualityRecord = Awaited<
   ReturnType<typeof loadIngredientQualityRecords>
@@ -51,6 +54,7 @@ export const ingredientChecks = defineStoredEntityChecks({
       (record) => record.siblingPrice !== "insufficient",
       observed((record) => record.siblingPrice === "consistent"),
     ),
+    ingredient_needs_you: observed((record) => !record.hasOpenNeedsYou),
   },
 });
 
@@ -177,6 +181,10 @@ async function loadIngredientRows(
         "ingredient",
         ingredientColumn("id"),
       )}`,
+      hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(
+        "ingredient",
+        ingredientColumn("id"),
+      ),
     })
     .from(ingredient)
     .where(

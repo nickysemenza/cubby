@@ -1,11 +1,16 @@
 import { sql } from "drizzle-orm";
 
+import { hasText } from "~/lib/text-whitespace";
 import { place } from "~/server/db/schema";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 import { liveAliasSql } from "~/server/lib/live-row";
 
 const loadPlaceQualityRecords = qualityCheck.records("place", place, {
+  kind: place.kind,
+  address: place.address,
+  latitude: place.latitude,
+  longitude: place.longitude,
   hasLocality: sql<boolean>`(
     WITH RECURSIVE anc AS (
       SELECT p."id", p."parentPlaceId", p."city", p."region", p."country", ARRAY[p."id"] AS path
@@ -24,7 +29,7 @@ const loadPlaceQualityRecords = qualityCheck.records("place", place, {
   )`,
 });
 
-const PLACE_QUALITY_RULES_VERSION = 1;
+const PLACE_QUALITY_RULES_VERSION = 2;
 
 type PlaceQualityRecord = Awaited<
   ReturnType<typeof loadPlaceQualityRecords>
@@ -38,6 +43,15 @@ export const placeChecks = defineStoredEntityChecks({
   checks: {
     place_locality: qualityCheck.observed<PlaceQualityRecord>(
       (record) => record.hasLocality,
+    ),
+    place_address_geo: qualityCheck.when(
+      (record: PlaceQualityRecord) =>
+        record.kind === "venue" || record.kind === "restaurant",
+      qualityCheck.observed<PlaceQualityRecord>(
+        (record) =>
+          hasText(record.address) ||
+          (record.latitude !== null && record.longitude !== null),
+      ),
     ),
   },
 });
