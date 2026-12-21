@@ -10,6 +10,7 @@ import { parseEntityId, type ExpenseId } from "@cubby/schemas/identifiers";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { isPaymentAppVendorName } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
@@ -56,6 +57,7 @@ const targetBatchRowSchema = z.object({
   expenseId: z.string().nullable(),
   purchaseId: z.string().nullable(),
   canonicalVendorId: z.string().nullable(),
+  canonicalVendorName: z.string().nullable(),
   costMinor: z.string().nullable(),
   targetDate: z.string().nullable(),
 });
@@ -84,9 +86,10 @@ const priorHistoryRowSchema = z.object({
 /**
  * Set-based batch query for one keyset page of qualifying target expenses:
  * live, non-future principal lines whose decided category is null (not
- * blocked). A line without a live seller stays in: it has no evidence, so any
- * earlier guess is retired. A model pick does not exclude a line, because the
- * pick may be vetoed or name a category that is gone.
+ * blocked). Lines without a live seller or at a payment-app seller stay in:
+ * they get no evidence, so any earlier guess is retired. A model pick does not
+ * exclude a line, because the pick may be vetoed or name a category that is
+ * gone.
  */
 export function selectHistorySuggestionTargetBatchSql(
   afterId: ExpenseId | null,
@@ -103,7 +106,8 @@ export function selectHistorySuggestionTargetBatchSql(
         e."costMinor",
         e.date AS "expenseDate",
         p.date AS "purchaseDate",
-        cv.id AS "canonicalVendorId"
+        cv.id AS "canonicalVendorId",
+        cv.name AS "canonicalVendorName"
       FROM "Expense" e
       LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN "Entity" ve ON ve.id = p."vendorId"
@@ -131,6 +135,7 @@ export function selectHistorySuggestionTargetBatchSql(
         p.id AS "expenseId",
         p."purchaseId",
         p."canonicalVendorId",
+        p."canonicalVendorName",
         p."costMinor"::text AS "costMinor",
         COALESCE(p."purchaseDate", p."expenseDate")::text AS "targetDate"
       FROM page p
@@ -143,6 +148,7 @@ export function selectHistorySuggestionTargetBatchSql(
       u."expenseId",
       u."purchaseId",
       u."canonicalVendorId",
+      u."canonicalVendorName",
       u."costMinor",
       u."targetDate"
     FROM page_bounds pb
@@ -278,8 +284,10 @@ export type HistorySuggestionPageResult = {
 
 /**
  * Compute and persist changed seller-history category suggestions for one
- * bounded keyset page of qualifying Expenses, requesting a derived share
- * refresh only for Expenses whose stored Answer actually changed.
+ * bounded keyset page of qualifying Expenses, skipping evidence for
+ * payment-app sellers so any earlier guess is retired, and requesting a
+ * derived share refresh only for Expenses whose stored Answer actually
+ * changed.
  */
 export async function refreshHistoryCategorySuggestionsPage(
   db: Database,
@@ -322,7 +330,9 @@ export async function refreshHistoryCategorySuggestionsPage(
           {
             expenseId: parseEntityId("expense", row.expenseId),
             purchaseId: row.purchaseId,
-            canonicalVendorId: row.canonicalVendorId,
+            canonicalVendorId: isPaymentAppVendorName(row.canonicalVendorName)
+              ? null
+              : row.canonicalVendorId,
             amountMinor: row.costMinor === null ? null : Number(row.costMinor),
             date: row.targetDate,
           },
@@ -347,7 +357,9 @@ export async function refreshHistoryCategorySuggestionsPage(
   const targetSubjects = targetIds.map((id) => recordScopeKey("expense", id));
 
   const [rawEvidence, rawVetoes, rawPrior] = await Promise.all([
-    q.execute(selectSellerHistoryEvidenceSql(vendorIds), "objects"),
+    vendorIds.length > 0
+      ? q.execute(selectSellerHistoryEvidenceSql(vendorIds), "objects")
+      : Promise.resolve([]),
     q.execute(
       sql`
         SELECT

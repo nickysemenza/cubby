@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isPaymentAppVendorName,
   isStoredValueP2pAccount,
   matchHouseholdMemberP2p,
   matchP2pReimbursementToPurchase,
@@ -44,6 +45,19 @@ describe("payment-app accounts", () => {
     expect(
       isStoredValueP2pAccount({ kind: "checking", names: ["Venmo"] }),
     ).toBe(false);
+  });
+
+  it("matches exact payment-app vendor names without matching merchants paid through one", () => {
+    expect(isPaymentAppVendorName("Venmo")).toBe(true);
+    expect(isPaymentAppVendorName("  apple   cash ")).toBe(true);
+    expect(isPaymentAppVendorName("PAYPAL")).toBe(true);
+    expect(isPaymentAppVendorName("Splitwise")).toBe(true);
+    expect(isPaymentAppVendorName("PP*Synthetic Shop")).toBe(false);
+    expect(isPaymentAppVendorName("PayPal *Synthetic Shop")).toBe(false);
+    expect(isPaymentAppVendorName("Venmo Coffee")).toBe(false);
+    expect(isPaymentAppVendorName("")).toBe(false);
+    expect(isPaymentAppVendorName(null)).toBe(false);
+    expect(isPaymentAppVendorName(undefined)).toBe(false);
   });
 });
 

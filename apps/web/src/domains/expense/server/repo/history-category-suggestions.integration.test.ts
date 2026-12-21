@@ -61,7 +61,10 @@ import {
   effectiveExpenseSpendingCategorySql,
   expenseSpendingCategoryResolutionSql,
 } from "./expense-category-resolution";
-import { HISTORY_CATEGORY_SUGGESTION_FEATURE } from "./expense-category-suggestion-sql";
+import {
+  HISTORY_CATEGORY_SUGGESTION_FEATURE,
+  HISTORY_CATEGORY_SUGGESTION_PROMPT_VERSION,
+} from "./expense-category-suggestion-sql";
 import {
   refreshHistoryCategorySuggestionsPage,
   selectHistorySuggestionTargetBatchSql,
@@ -675,6 +678,141 @@ describe("seller-history expense category suggestions", () => {
       category: null,
       suggested: false,
     });
+  });
+
+  it("skips seller-history guesses for payment-app sellers and retires existing ones while keeping merchant sellers", async () => {
+    const catPast = await makeCategory("payment app past");
+
+    const venmo = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Venmo",
+    });
+    const absorbedIntoVenmo = await makeVendor("absorbed payment app");
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "vendor",
+      data: {
+        keepId: venmo.shortcode,
+        mergeIds: [absorbedIntoVenmo.shortcode],
+      },
+    });
+
+    const ordinaryVendor = await makeVendor("ordinary shop");
+    const paypalNamedVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "PayPal *Synthetic Roasters",
+    });
+    const ppPrefixVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "PP*Synthetic Market",
+    });
+
+    // Categorized past orders at each seller.
+    for (const vendor of [
+      venmo,
+      ordinaryVendor,
+      paypalNamedVendor,
+      ppPrefixVendor,
+    ]) {
+      const past = await makePurchase(vendor.id, "2026-06-01");
+      await makeLine(past.id, `past ${vendor.name}`, 45, {
+        spendingCategoryId: catPast.id,
+      });
+    }
+
+    // Undecided targets at the payment app (fresh, merged-vendor, and stale with saved guess).
+    const venmoFresh = await makeLine(
+      (await makePurchase(venmo.id, "2026-06-02")).id,
+      "venmo fresh",
+      45,
+    );
+    const venmoMergedTarget = await makeLine(
+      (await makePurchase(absorbedIntoVenmo.id, "2026-06-02")).id,
+      "venmo merged",
+      45,
+    );
+    const venmoStale = await makeLine(
+      (await makePurchase(venmo.id, "2026-06-02")).id,
+      "venmo stale",
+      45,
+    );
+    await getDb(ctx.db)
+      .insert(answer)
+      .values({
+        inputHash: `synthetic:history:${crypto.randomUUID()}`,
+        feature: HISTORY_CATEGORY_SUGGESTION_FEATURE,
+        producer: answerProducer.enum.source,
+        promptVersion: HISTORY_CATEGORY_SUGGESTION_PROMPT_VERSION,
+        field: "spendingCategoryId",
+        recordKey: `expense:${venmoStale.id}`,
+        output: {
+          outcome: "guess",
+          evidenceCount: 1,
+          proposal: {
+            value: catPast.id,
+            label: null,
+            confidence: 0.95,
+            runnerUp: null,
+          },
+        },
+      });
+
+    // Undecided targets at the ordinary seller and merchants naming a payment app.
+    const ordinaryTarget = await makeLine(
+      (await makePurchase(ordinaryVendor.id, "2026-06-02")).id,
+      "ordinary target",
+      45,
+    );
+    const paypalNamedTarget = await makeLine(
+      (await makePurchase(paypalNamedVendor.id, "2026-06-02")).id,
+      "paypal named target",
+      45,
+    );
+    const ppPrefixTarget = await makeLine(
+      (await makePurchase(ppPrefixVendor.id, "2026-06-02")).id,
+      "pp prefix target",
+      45,
+    );
+
+    expect(await effective(venmoStale.id)).toEqual({
+      category: catPast.id,
+      suggested: true,
+    });
+
+    const run = await refreshAllHistoryCategorySuggestions(ctx.db);
+    await drainFixtureDerivedWrites(ctx.db);
+
+    expect(run.retired).toBe(1);
+    expect(run.saved).toBe(4);
+    expect(await countHistoryAnswers(venmoFresh.id)).toBe(0);
+    expect(await countHistoryAnswers(venmoMergedTarget.id)).toBe(0);
+    expect(await countHistoryAnswers(venmoStale.id)).toBe(2);
+
+    expect(await effective(venmoFresh.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
+    expect(await effective(venmoMergedTarget.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
+    expect(await effective(venmoStale.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
+    expect(await effective(ordinaryTarget.id)).toEqual({
+      category: catPast.id,
+      suggested: true,
+    });
+    expect(await effective(paypalNamedTarget.id)).toEqual({
+      category: catPast.id,
+      suggested: true,
+    });
+    expect(await effective(ppPrefixTarget.id)).toEqual({
+      category: catPast.id,
+      suggested: true,
+    });
+
+    const second = await refreshAllHistoryCategorySuggestions(ctx.db);
+    expect(second.saved).toBe(0);
+    expect(second.retired).toBe(0);
   });
 
   it("does not read a restaurant's default category as evidence", async () => {
