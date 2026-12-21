@@ -399,8 +399,10 @@ the case ID when comparing results.
 The native host accepts
 `{"command":"inspectUrl","payload":{"url":"https://shop.example/orders","corpus":true}}`.
 It returns simplified rendered HTML in `data.snapshot.html` locally. The
-extension omits scripts, controls and hidden elements. Treat the remaining
-text as private. The command never publishes a case.
+extension omits scripts, controls and hidden elements. Same-origin HTTPS
+links keep readable paths, including short counts between words. A link
+keeps its query only when it contains a single numeric `variant` value.
+Treat the remaining text as private. The command never publishes a case.
 
 The private development repository stores a JSON index and one file per
 case under the SHA-256 digest of the account's user ID. Each case has
@@ -456,7 +458,8 @@ exit. Restart for other source or archive changes. Only the first pass checks
 the snapshot and placeholders. Test loading and staging in the extension.
 
 Chromium opens the archive offline with page scripts disabled. The command
-prints counts for each archive. Chrome may save only the photo selected
+prints counts for each archive. `snapshotLinks` counts links in the simplified
+HTML using the HTTPS address saved in the archive. Chrome may save only the photo selected
 for the original screen density. Local archive replies report that density
 as `archive.scale`. Pass `--scale=2` before the paths to
 replay a 2× capture (default 1, range 1–4). Compare `orderPhotos.candidates`

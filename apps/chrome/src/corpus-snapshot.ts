@@ -6,9 +6,12 @@ export const CORPUS_HTML_BUDGET = MAX_NATIVE_FRAME_BYTES - 16 * 1024;
 
 // Keep ordinary merchant paths and order numbers. Refuse encoded paths and
 // common credential routes or opaque path components.
-export const CORPUS_PATH_PATTERN =
-  /^(?!.*(?:^|[/._~-])(?:auth|oauth2?|sso|session|token|secret|password|credentials?|verify|reset|magic|signin|sign-in|login|log-in|challenge|checkpoint)(?:[/._~-]|$))(?!.*[a-z0-9_~-]{32})(?:\/[a-z0-9._~-]*)*$/iu
-    .source;
+export const CORPUS_PATH_PATTERN = {
+  path: /^(?!.*(?:^|[/._~-])(?:auth|oauth2?|sso|session|token|secret|password|credentials?|verify|reset|magic|signin|sign-in|login|log-in|challenge|checkpoint)(?:[/._~-]|$))(?:\/[a-z0-9._~-]*)*$/iu
+    .source,
+  // Bound each word separately so a short pack count can appear anywhere.
+  slug: /^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}$/u.source,
+};
 
 export function corpusPageUrl(value: string | undefined): string | null {
   const bare = bareUrl(value);
@@ -16,11 +19,20 @@ export function corpusPageUrl(value: string | undefined): string | null {
   const url = new URL(bare);
   // A detail page may have an opaque order key. Keep it out of the reply
   // and continue verifying the actual document by its exact URL and ID.
-  url.pathname = url.pathname.replace(
-    /\/[a-z0-9_~-]{32,}(?=\/|$)/giu,
-    "/_opaque",
-  );
-  return new RegExp(CORPUS_PATH_PATTERN, "iu").test(url.pathname)
+  const slug = new RegExp(CORPUS_PATH_PATTERN.slug, "u");
+  url.pathname = url.pathname
+    .split("/")
+    .map((part) =>
+      /^[a-z0-9_~-]{32,}$/iu.test(part) &&
+      !slug.test(part.replace(/^\d{1,3}-|-\d{1,3}(?=-|$)/u, ""))
+        ? "_opaque"
+        : part,
+    )
+    .join("/");
+  return new RegExp(CORPUS_PATH_PATTERN.path, "iu").test(url.pathname) &&
+    !url.pathname
+      .split("/")
+      .some((part) => part.includes(".") && /[a-z0-9_~-]{32}/iu.test(part))
     ? url.href
     : null;
 }
@@ -34,13 +46,16 @@ export type CorpusSnapshot = {
 /** Chrome serializes this function into the isolated world. */
 export function readCorpusHtml(
   expectedUrl: string,
-  pathPattern: string,
+  pathPattern: typeof CORPUS_PATH_PATTERN,
   byteBudget: number,
 ): { html: string } | { error: "oversize" | "unreadable" } {
   if (location.href !== expectedUrl || !document.body)
     return { error: "unreadable" };
 
-  const safePath = new RegExp(pathPattern, "iu");
+  const route = new RegExp(pathPattern.path, "iu");
+  const slug = new RegExp(pathPattern.slug, "u");
+  const opaque = /[a-z0-9_~-]{32}/iu;
+  const safePath = (path: string) => route.test(path) && !opaque.test(path);
   const omit = new Set(
     "script style template noscript iframe frame object embed svg math canvas video audio input textarea option button datalist output meter progress".split(
       " ",
@@ -73,7 +88,7 @@ export function readCorpusHtml(
     chunks.push(chunk);
     return true;
   }
-  function safeHref(raw: string): string | null {
+  function safeHref(raw: string, allowVariant = false): string | null {
     if (raw.length > 2_000 || raw.trimStart().startsWith("#")) return null;
     // Ignore the page's <base> element. Only keep same-origin HTTPS links.
     const url = URL.parse(raw, expectedUrl);
@@ -83,10 +98,21 @@ export function readCorpusHtml(
       url.origin !== location.origin ||
       url.username ||
       url.password ||
-      !safePath.test(url.pathname)
+      !route.test(url.pathname) ||
+      url.pathname
+        .split("/")
+        .some(
+          (part) =>
+            opaque.test(part) &&
+            !slug.test(part.replace(/^\d{1,3}-|-\d{1,3}(?=-|$)/u, "")),
+        )
     )
       return null;
-    return url.origin + url.pathname;
+    const query =
+      allowVariant && /^\?variant=\d{1,20}$/u.test(url.search)
+        ? url.search
+        : "";
+    return url.origin + url.pathname + query;
   }
   function scrubText(value: string): string {
     return value
@@ -116,7 +142,7 @@ export function readCorpusHtml(
   // Count separators as word breaks only in a sized photo name or a
   // directory corroborated by the rendered label. Recheck the whole path.
   function safeImagePath(path: string, alt: string): boolean {
-    if (safePath.test(path)) return true;
+    if (safePath(path)) return true;
     if (
       !/\.(?:jpe?g|webp|avif|png)$/iu.test(path) ||
       /(?:^|[/._~-])(?:sig|signature|key|code|bearer|access|refresh|api)(?:[/._~-]|$)/iu.test(
@@ -140,7 +166,7 @@ export function readCorpusHtml(
           part.toLowerCase().startsWith(label) &&
           /^(?:-[a-z]{2,10}){0,2}$/iu.test(suffix)
         )
-          return safePath.test(
+          return safePath(
             path.replace(
               "/" + part + "/",
               "/" + part.replaceAll("-", ".") + "/",
@@ -152,7 +178,7 @@ export function readCorpusHtml(
     return (
       /^[a-z0-9]{1,16}(?:[_-]{1,2}[a-z]{2,16}[0-9]{0,2}){3,10}(?:[_-]\d{1,6})?[_-]\d{2,4}x\d{2,4}\.(?:jpe?g|webp|avif|png)$/iu.test(
         name,
-      ) && safePath.test(path.slice(0, dir) + name.replace(/[_-]/gu, "."))
+      ) && safePath(path.slice(0, dir) + name.replace(/[_-]/gu, "."))
     );
   }
   function safeImageSrc(image: HTMLImageElement): string | null {
@@ -322,7 +348,7 @@ export function readCorpusHtml(
       let attrs = "";
       if (tag === "a") {
         const raw = node.getAttribute("href");
-        const href = raw ? safeHref(raw) : null;
+        const href = raw ? safeHref(raw, true) : null;
         if (href) attrs = ` href="${escape(href)}"`;
       }
       if (tag === "td" || tag === "th") {
