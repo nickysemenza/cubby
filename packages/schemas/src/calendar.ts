@@ -50,8 +50,11 @@ import { MAX_CALENDAR_RANGE_DAYS } from "@cubby/schemas/values/calendar-layout/p
 import { dataQuality } from "./data-quality";
 import { money, moneyNullable } from "./money";
 import {
+  locationShortcode,
   mealShortcode,
   outingShortcode,
+  placeShortcode,
+  plantShortcode,
   plantingShortcode,
   projectShortcode,
   expenseShortcode,
@@ -229,8 +232,10 @@ export const calendarTaskItem = z.object({
   due: storedDateRangeSchema.nullable(),
   status: taskStatusSchema,
   source: calendarTaskSource,
+  projectId: projectShortcode.nullable().optional(),
   projectName: z.string().nullable(),
   assignedProjectName: z.string().nullable().optional(),
+  subjectProductId: productShortcode.nullable().optional(),
   subjectProductName: z.string().nullable(),
 });
 
@@ -286,7 +291,9 @@ export const calendarExpenseItem = z.object({
   future: z.boolean(),
   cost: moneyNullable,
   source: calendarExpenseSource,
+  projectId: projectShortcode.nullable().optional(),
   projectName: z.string().nullable(),
+  productId: productShortcode.nullable().optional(),
   productName: z.string().nullable(),
   spendingContext: calendarSpendingContext.optional(),
 });
@@ -321,10 +328,19 @@ export const calendarPurchaseItem = z.object({
   ),
 });
 
+export const calendarProjectTaskProgress = z
+  .object({
+    done: z.number().int().min(0),
+    total: z.number().int().min(0),
+  })
+  .meta({ id: "CalendarProjectTaskProgress" });
+
 export const calendarProjectItem = z.object({
   kind: z.literal("project"),
   id: projectShortcode,
   title: z.string(),
+  emoji: z.string().nullable().optional(),
+  taskProgress: calendarProjectTaskProgress.nullable().optional(),
   ...calendarItemBase,
   interaction: z.literal("read-only"),
   status: projectStatusSchema,
@@ -357,6 +373,8 @@ export const calendarPlantingItem = z.object({
   id: plantingShortcode,
   milestone: calendarPlantingMilestone,
   title: z.string(),
+  plantId: plantShortcode.nullable().optional(),
+  locationId: locationShortcode.nullable().optional(),
   locationName: z.string().nullable(),
   plannedWindow: z.string().nullable(),
   ...calendarItemBase,
@@ -365,12 +383,24 @@ export const calendarPlantingItem = z.object({
 
 const calendarShipmentStage = z.enum(["delivered", "eta"]);
 
+export const calendarShipmentStatus = z
+  .enum([
+    "delivered",
+    "out_for_delivery",
+    "in_transit",
+    "delayed",
+    "exception",
+    "pending",
+  ])
+  .meta({ id: "CalendarShipmentStatus" });
+
 export const calendarShipmentItem = z.object({
   kind: z.literal("shipment"),
   source: calendarShipmentSource,
   id: shipmentShortcode,
   title: z.string(),
   stage: calendarShipmentStage,
+  status: calendarShipmentStatus.optional(),
   reportOnly: z.boolean().optional(),
   carrierId: vendorShortcode.nullable(),
   carrierName: z.string().nullable(),
@@ -393,6 +423,7 @@ export const calendarOutingItem = z.object({
   id: outingShortcode,
   title: z.string(),
   outingKind: outingKindSchema,
+  placeId: placeShortcode.nullable().optional(),
   placeName: z.string().nullable(),
   setCount: z.number().int().min(0),
   memberIds: z.array(ledgerPartyShortcode),

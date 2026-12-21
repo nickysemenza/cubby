@@ -210,7 +210,9 @@ const calendarTaskRead = rawTaskOut.pick({
   trade: true,
   assigneeId: true,
   fieldResolutions: true,
+  projectId: true,
   projectName: true,
+  subjectProductId: true,
   subjectProductName: true,
 });
 const calendarExpenseRead = rawExpenseOut.pick({
@@ -222,7 +224,9 @@ const calendarExpenseRead = rawExpenseOut.pick({
   trade: true,
   vendor: true,
   fieldResolutions: true,
+  projectId: true,
   projectName: true,
+  productId: true,
   productName: true,
 });
 
@@ -433,16 +437,49 @@ const loadCalendarProjects = async (
 ) => {
   if (!calendarSourceMatches("project", input)) return [];
   const condition = await calendarSourceWhere(db, input, "project");
-  return getDb(db)
+  const rows = await getDb(db)
     .select({
       id: project.id,
       shortcode: project.shortcode,
       name: project.name,
+      emoji: project.emoji,
       status: project.status,
       kind: project.kind,
     })
     .from(project)
     .where(condition);
+  if (rows.length === 0) return [];
+  const counts = await getDb(db)
+    .select({
+      projectId: task.projectId,
+      total: sql<number>`count(*)::int`,
+      done: sql<number>`count(*) filter (where ${eq(task.status, "done")})::int`,
+    })
+    .from(task)
+    .where(
+      and(
+        inArray(
+          task.projectId,
+          rows.map((row) => row.id),
+        ),
+        notDeleted(task),
+      ),
+    )
+    .groupBy(task.projectId);
+  const progressByProject = new Map(
+    counts
+      .filter((row): row is typeof row & { projectId: string } =>
+        Boolean(row.projectId),
+      )
+      .map((row) => [
+        row.projectId,
+        row.total > 0 ? { done: row.done, total: row.total } : null,
+      ]),
+  );
+  return rows.map((row) => ({
+    ...row,
+    taskProgress: progressByProject.get(row.id) ?? null,
+  }));
 };
 
 const mapMealItems = async (
@@ -481,11 +518,13 @@ const mapTaskItems = (
             due: value.due,
             status: value.status,
             source: rawCalendarTaskSource.parse(value),
+            projectId: value.projectId,
             projectName: value.projectName,
             assignedProjectName:
               value.fieldResolutions?.projectId?.mode === "explicit"
                 ? value.projectName
                 : null,
+            subjectProductId: value.subjectProductId,
             subjectProductName: value.subjectProductName,
             displayImages: [],
           },
@@ -511,7 +550,9 @@ const mapExpenseItems = (
             future: value.future,
             cost: value.cost,
             source: rawCalendarExpenseSource.parse(value),
+            projectId: value.projectId,
             projectName: value.projectName,
+            productId: value.productId,
             productName: value.productName,
             displayImages: [],
           },
@@ -544,6 +585,8 @@ const mapProjectItems = async (
             displayImages: [],
             id: parseShortcodeFor("project", row.shortcode),
             title: row.name,
+            emoji: row.emoji ?? null,
+            taskProgress: row.taskProgress ?? null,
             startDate,
             endDateExclusive: shiftPlainDate(endDate, 1),
             interaction: "read-only" as const,

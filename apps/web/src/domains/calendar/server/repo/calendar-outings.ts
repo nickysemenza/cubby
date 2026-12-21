@@ -46,6 +46,7 @@ export async function loadCalendarOutingItems(
       kind: outing.kind,
       startDate: outing.startDate,
       endDate: outing.endDate,
+      placeShortcode: place.shortcode,
       placeName: place.name,
     })
     .from(outing)
@@ -105,6 +106,9 @@ export async function loadCalendarOutingItems(
     id: parseShortcodeFor("outing", row.shortcode),
     title: row.name,
     outingKind: row.kind,
+    placeId: row.placeShortcode
+      ? parseShortcodeFor("place", row.placeShortcode)
+      : null,
     placeName: row.placeName ?? null,
     setCount: setCountByOuting.get(row.id) ?? 0,
     memberIds: membersByOuting.get(row.id) ?? [],

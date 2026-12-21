@@ -373,7 +373,21 @@ export const selectControlOptions = {
       project_kindDescriptions,
     ),
     projectKindGlyphs,
-  ),
+  ).map((option) => {
+    const colorByKind = {
+      furniture: "category-2",
+      workshop: "category-7",
+      household: "domain-house",
+      residence: "category-6",
+      renovation: "category-5",
+      garden: "domain-garden",
+      trip: "category-1",
+    } as const;
+    return {
+      ...option,
+      color: colorByKind[option.value],
+    };
+  }),
   taskStatus: labeled(taskStatusValues, TASK_STATUS_LABELS, {
     not_started: {
       stage: "waiting",
