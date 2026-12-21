@@ -4,6 +4,7 @@ import {
   type FieldSuggestionsInput,
 } from "@cubby/schemas/ai";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { Trade } from "@cubby/schemas/project";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -106,6 +107,64 @@ const pickFirst = () =>
 // gate blocks an unclassified Product, which the ingredient link classifies.
 describe("decision targets follow classification field policies", () => {
   const ctx = withTestDb();
+
+  it("excludes the target expense from its own project dates and trade counts", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const project = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic workshop",
+    });
+    const second = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic garage",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic hardware",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-01-01",
+    });
+    const line = (name: string, date: string, trade: Trade) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        date,
+        trade,
+        projectId: project.id,
+        purchaseId: purchase.id,
+        lineKind: "principal",
+        cost: 200n,
+        costType: "materials",
+      });
+    await line("Independent fixture", "2026-01-01", "plumbing");
+    const target = await line("Synthetic panel", "2026-02-02", "electrical");
+    const ask = async (entityId?: string) => {
+      const decisionPort = pickFirst();
+      await suggestFields(
+        ctx.db,
+        { runId },
+        {
+          entity: "expense",
+          entityId,
+          basisMode: "provided",
+          targets: ["projectId"],
+          basis: {
+            lineKind: "principal",
+            name: "Synthetic panel",
+            date: "2026-02-02",
+          },
+        },
+        { decisionPort },
+      );
+      expect(decisionPort).toHaveBeenCalledOnce();
+      return decisionPort.mock.calls[0]![0].questions.selection.criteria;
+    };
+    const before = await ask(target.shortcode);
+    await setFieldsFixture(ctx.db, "expense", target.id, {
+      projectId: second.id,
+    });
+    expect(await ask(target.shortcode)).toEqual(before);
+    expect(Object.values(await ask()).join(" ")).toContain("2026-02-02");
+    expect(Object.values(before).join(" ")).toContain("Plumbing 1");
+  });
 
   async function suggestIngredient(
     categoryId: string | null,

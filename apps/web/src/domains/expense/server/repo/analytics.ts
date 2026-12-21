@@ -21,6 +21,7 @@ import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
  * same identity as this file's `net`).
  */
 import {
+  type ExpenseId,
   type ProjectShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
@@ -303,22 +304,10 @@ export async function expenseAnalytics(
   };
 }
 
-/**
- * How often each project has been charged for each trade — the learned signal
- * behind the "which project does this expense belong to?" suggestion.
- *
- * Date overlap alone is far too coarse to rank on: concurrent sub-projects mean
- * the median unassigned expense sits inside ~9 live project windows. Weighting
- * those candidates by the project's existing same-trade expenses is what makes
- * the suggestion sharp — backtested over the already-linked ledger it picks the
- * correct project first 77% of the time, and within its top three 89%.
- *
- * One grouped aggregate over the whole ledger, not per-expense: the caller
- * ranks many rows against this single matrix rather than issuing a query each.
- * It stays small — projects x trades actually used, which is sparse.
- */
+/** Project trade history from other principal lines only. */
 export async function expenseTradeAffinity(
   db: Database,
+  excludeExpenseId?: ExpenseId,
 ): Promise<{ projectId: ProjectShortcode; trade: Trade; count: number }[]> {
   const inherited = principalExpenseInheritanceSql("e", "live_purchase");
   const { rows } = await getDb(db).execute<{
@@ -333,6 +322,7 @@ export async function expenseTradeAffinity(
         ON live_purchase."id" = e."purchaseId" AND ${notDeleted("live_purchase")}
       ${inherited.joins}
       WHERE ${notDeleted("e")} AND e."lineKind" = ${expenseLineKindSchema.enum.principal}
+        ${excludeExpenseId ? sql`AND e.id <> ${excludeExpenseId}` : sql.empty()}
     )
     SELECT p."shortcode" AS "projectShortcode", principal.trade, count(*)::int AS count
     FROM principal

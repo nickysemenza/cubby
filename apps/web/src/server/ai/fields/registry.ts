@@ -72,6 +72,7 @@ import {
   findLexicalSearchCandidates,
   type InternalSearchCandidate,
 } from "~/server/generic/search/service/search.service";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 function hasCreditCardIdentity(basis: ResolvedBasis): boolean {
   if (!basis.identity) return false;
@@ -224,19 +225,18 @@ interface ExpenseProjectOption extends ProjectOptionsOut {
   tradeAffinity: readonly { trade: Trade; count: number }[];
 }
 
-/**
- * The expense→project roster carries the same project × trade matrix
- * `rankProjectSuggestions` weights by. The basis cannot include the
- * expense's own `trade` (the reverse edge of `expense.trade`'s basis would
- * be cyclic), so each line lists the project's trade tallies and the decision model matches
- * the expense against them.
- */
+/** Exclude the saved assignment from both signals, even when suggesting
+ * from an edited draft. Other lines still supply dates and trade history. */
 async function expenseProjectRoster(
   db: Database,
+  expenseCode?: string,
 ): Promise<ExpenseProjectOption[]> {
+  const excluded = expenseCode
+    ? await resolveLiveShortcode(db, expenseCode, "expense")
+    : null;
   const [projects, affinity] = await Promise.all([
-    projectNameOptions(db),
-    expenseTradeAffinity(db),
+    projectNameOptions(db, excluded ?? undefined),
+    expenseTradeAffinity(db, excluded ?? undefined),
   ]);
   const byProject = new Map<string, { trade: Trade; count: number }[]>();
   for (const cell of affinity) {
@@ -534,7 +534,7 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies ReferenceSuggestSpec<InternalSearchCandidate>,
   "expense.projectId": {
     ...FIELD_SUGGEST_DECISIONS["expense.projectId"],
-    roster: expenseProjectRoster,
+    roster: (db) => expenseProjectRoster(db),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
     detailOf: projectOptionDetail,
@@ -617,6 +617,7 @@ export function fieldSuggestSpecFor(
   entity: string,
   field: string,
   categories?: readonly SpendingCategoryCandidate[],
+  entityId?: string,
 ): FieldSuggestSpec | undefined {
   if (
     field === "emoji" &&
@@ -624,6 +625,11 @@ export function fieldSuggestSpecFor(
   )
     return emojiDecision(entity);
   const key = `${entity}.${field}`;
+  if (entityId && key === "expense.projectId")
+    return {
+      ...FIELD_SUGGEST_REGISTRY[key],
+      roster: (db: Database) => expenseProjectRoster(db, entityId),
+    };
   // SAFETY: `Object.hasOwn` just proved `key` names one of
   // `FIELD_SUGGEST_REGISTRY`'s own declared keys, not an arbitrary string.
   if (!Object.hasOwn(FIELD_SUGGEST_REGISTRY, key)) return undefined;
