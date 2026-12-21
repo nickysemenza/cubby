@@ -21,7 +21,7 @@ Use **Cubby**, direct practical language, and a household tone. This is a daily 
 ## Design evidence
 
 - [DESIGN.md](DESIGN.md) owns web appearance and interaction; [native design](../apple/DESIGN.md) owns the Apple experience.
-- [Terminology](../../docs/guide/terminology.md) and [GLOSSARY.md](../../GLOSSARY.md) own domain and background-work language.
+- [Terminology](../../docs/guide/terminology.md) owns domain and background-work language.
 - [GitHub Issues](https://github.com/nickysemenza/cubby/issues) owns future work; existing routes are evidence of implementation, not installed-client acceptance.
 
 ## Product principles

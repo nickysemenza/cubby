@@ -44,6 +44,7 @@ function createSyntheticCheckout(root: string): void {
   write("package.json", '{"name":"cubby"}\n');
   write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
   write("vite.config.ts", "export default {};\n");
+  write("tools/vite/tasks.ts", "export const run = {};\n");
   write("Cargo.toml", "[workspace]\nmembers = []\n");
   write("Cargo.lock", "version = 4\n");
   write("README.md", "# Cubby\n");

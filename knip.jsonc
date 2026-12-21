@@ -8,18 +8,18 @@
     ".": {
       "entry": [
         // Invoked by .vite-hooks/commit-msg and .vite-hooks/pre-push.
-        "tools/check-public-shortcodes.ts"
+        "tools/check-public-shortcodes.ts",
       ],
       "project": [
         "**/*.{ts,mts,js,mjs}",
-        "!**/{.*,dist,coverage,artifacts,DerivedData,DerivedData-*,SourcePackages}/**"
+        "!**/{.*,dist,coverage,artifacts,DerivedData,DerivedData-*,SourcePackages}/**",
       ],
       "ignoreDependencies": [
         // Filtered Apple builds run the web generator without apps/web/node_modules.
         "@faker-js/faker",
         "cf",
-        "drizzle-orm"
-      ]
+        "drizzle-orm",
+      ],
     },
     "apps/chrome": {
       "entry": [
@@ -27,9 +27,9 @@
         "src/cubby-bridge.ts!",
         "src/options.ts!",
         "scripts/*.ts",
-        "tests/**/*.ts"
+        "tests/**/*.ts",
       ],
-      "project": ["src/**/*.ts", "scripts/*.ts", "tests/**/*.ts"]
+      "project": ["src/**/*.ts", "scripts/*.ts", "tests/**/*.ts"],
     },
     "apps/web": {
       "entry": [
@@ -76,7 +76,7 @@
         "tooling/workerd/calendar-test-worker.ts!",
         "tooling/workerd/catalog-input.ts!",
         "tooling/workerd/workers-test.cloudflare.config.ts!",
-        "tooling/db/drizzle/*.config.ts!"
+        "tooling/db/drizzle/*.config.ts!",
       ],
       // Production mode drops every pattern without `!`, so dev-only trees
       // are listed by name. It also leaves out test seams and the read
@@ -90,23 +90,23 @@
         "!src/server/testing/**!",
         "!src/domains/purchase-import/server/service/agent-model-eval.score.ts!",
         "!src/domains/purchase-import/server/service/mail-replay-report.ts!",
-        "!src/server/entity-reads/{list,detail}-contracts.ts!"
+        "!src/server/entity-reads/{list,detail}-contracts.ts!",
       ],
       "ignoreDependencies": [
         // The registry CLI behind `shadcn add` for src/ui/primitives.
-        "shadcn"
+        "shadcn",
       ],
       "vitest": { "config": "vitest.config.ts" },
       // Analyze vite.config.ts without executing its local startup guards.
       "vite": { "config": [] },
-      "playwright": { "config": "playwright.config.ts" }
+      "playwright": { "config": "playwright.config.ts" },
     },
     "packages/schemas": {
       // Private package: an export no workspace imports is dead, not public API.
       "includeEntryExports": true,
       "entry": ["src/**/*.typecheck.ts!"],
-      "project": ["src/**/*.ts!"]
-    }
+      "project": ["src/**/*.ts!"],
+    },
   },
   // Generated per-entity schema wrappers, contracts, and named shortcodes
   // publish the uniform surface for every entity deterministically instead of
@@ -115,10 +115,10 @@
     "packages/schemas/src/generated/entities/*.gen.ts": ["exports", "types"],
     "packages/schemas/src/generated/entity-contracts.*.gen.ts": [
       "exports",
-      "types"
+      "types",
     ],
     "packages/schemas/src/generated/entity-metadata.*.gen.ts": ["exports"],
-    "packages/schemas/src/values/shortcode-named.ts": ["exports", "types"]
+    "packages/schemas/src/values/shortcode-named.ts": ["exports", "types"],
   },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.
@@ -130,6 +130,6 @@
   "typescript": true,
   "rules": {
     "duplicates": "error",
-    "cycles": "error"
-  }
+    "cycles": "error",
+  },
 }

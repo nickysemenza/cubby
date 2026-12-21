@@ -451,6 +451,7 @@ function createSyntheticPrepareWebCheckout(root: string): void {
   write("package.json", '{"name":"cubby"}\n');
   write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
   write("vite.config.ts", "export default {};\n");
+  write("tools/vite/tasks.ts", "export const run = {};\n");
   write("Cargo.toml", "[workspace]\nmembers = []\n");
   write("apps/web/package.json", '{"name":"@cubby/web"}\n');
   write("apps/web/tsconfig.json", "{}\n");

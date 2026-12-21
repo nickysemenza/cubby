@@ -107,7 +107,6 @@ export function buildPreviewStampSpec(
     path.join(profile.repoRoot, "tsconfig.json"),
     path.join(profile.repoRoot, "pnpm-workspace.yaml"),
     path.join(profile.repoRoot, ".gitignore"),
-    path.join(profile.repoRoot, ".npmrc"),
     ...listAppPackageJsonFiles(profile.repoRoot),
     ...listDotEnvFiles(profile.repoRoot),
     ...listDotEnvFiles(profile.webRoot),

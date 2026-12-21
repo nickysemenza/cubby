@@ -9,22 +9,13 @@ allowBuilds:
   "@embedded-postgres/linux-arm64@17.12.0-beta.19": true
   "@embedded-postgres/linux-x64@17.12.0-beta.19": true
   "@google/genai": false
-  "@openrouter/sdk": false
-  "@prisma/client": false
-  "@prisma/engines": false
-  "@sentry/cli": false
-  "@swc/core": false
-  better-sqlite3: set this to true or false
-  better-sqlite3@12.11.1: true
   # v13 bundles native binaries; binding.gyp otherwise triggers an implicit
   # node-gyp rebuild even though no install script is needed.
-  better-sqlite3@13.0.3: false
+  better-sqlite3: false
   core-js: false
   core-js-pure: false
   esbuild: true
   ffmpeg-static@5.3.0: true
-  msw: false
-  prisma: false
   protobufjs: false
   workerd: false
 strictDepBuilds: false
@@ -35,24 +26,18 @@ overrides:
   agent-device: 0.22.4
   # Native Cloudflare configuration and Build Output are a single cutover.
   "@cloudflare/vite-plugin": 2.0.1
-  # GHSA-6qxp-vccf-f47h: bind MCP OAuth credentials to their issuer.
-  "@modelcontextprotocol/sdk": ^1.32.1
   # Patched recursive brace parsing used by transitive minimatch.
   # Covers GHSA-qhr7-859c-m2p7, GHSA-6j4f-fj2g-mc7p, GHSA-q2hr-2g5m-vwhr.
   brace-expansion: ^5.0.12
   esbuild: ^0.28.2
   # GHSA-7p8r-x3mc-p8w7 / GHSA-v2hh-gcrm-f6hx (host confusion). Transitive via
-  # ajv under @modelcontextprotocol/sdk; in-major patch bump from 3.1.3.
+  # ajv; in-major patch bump from 3.1.3.
   fast-uri: ^4.2.2
   # GHSA-mwp4-54f8-5fhr (leading-zero octets decoded as decimal -> SSRF).
-  # Transitive via express-rate-limit under @modelcontextprotocol/sdk; in-major
-  # bump from 10.2.0.
+  # Transitive via express-rate-limit; in-major bump from 10.2.0.
   ip-address: ^10.7.4
   lodash: ^4.18.1
-  next: ^16.4.1
   postcss: ^8.5.30
-  qs: ^6.16.1
-  rollup: ^4.64.6
   seroval: ^1.6.9
   # GHSA-f88m-g3jw-g9cj / GHSA-rgj7-g3m4-5g8c. The pinned Cloudflare plugin
   # accepts this patched Sharp release even though its last-green lockfile
@@ -65,10 +50,6 @@ overrides:
   # GHSA-4cwx-7wf7-3272 and related Undici 7 advisories. Miniflare pins 7.28;
   # force the maintained major.
   undici@7.28.0: 8.14.0
-  # GHSA-rfgv-xxqx-mfg5 / GHSA-w293-vg96-wgc3. guarded-fetch (via the agent's
-  # pi/Agents SDK tree) pins 7.29.0; keep it on the patched 7.x line.
-  undici@7.29.0: 7.30.0
-  webpack: ^5.111.1
   wrangler: 4.173.1
   vite@*: "catalog:"
   vitest@*: "catalog:"
@@ -90,9 +71,6 @@ packageExtensions:
   miniflare:
     dependencies:
       "@types/ws": ^8.5.7
-  "@nivo/line":
-    dependencies:
-      lodash: ^4.18.0
   "@testing-library/jest-dom":
     peerDependencies:
       vitest: "*"
@@ -126,14 +104,10 @@ optimisticRepeatInstall: false
 # hook, because hosted Renovate resolves with --ignore-pnpmfile.
 addMissingPeerTypes: true
 permissions:
-  "@mongodb-js/zstd":
-    build: false
   "@tanstack/react-start":
     skills: true
   "@tanstack/react-table":
     skills: true
-  node-liblzma:
-    build: false
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest: 5.1.2

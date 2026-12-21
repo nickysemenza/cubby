@@ -1,7 +1,7 @@
 import { defineRule } from "vite-plus/lint/plugins";
 
 /**
- * Server code imports statically (ADR 0019). `vite.config.ts` exempts Worker
+ * Server code imports statically (ADR 0019). `tools/vite/lint.ts` exempts Worker
  * entries, Durable Object shells and composition roots by file; any other lazy
  * seam carries an inline disable that names why the target loads late.
  */

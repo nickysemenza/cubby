@@ -38,7 +38,7 @@ import { noPnpmInTestsRule } from "./rules/test-hygiene.ts";
 /**
  * Cubby-specific Oxlint rules for DB/Worker safety, architecture, and
  * design-system invariants. Bans a built-in rule can express (elements,
- * imports, properties, globals, vi methods) live in `vite.config.ts`.
+ * imports, properties, globals, vi methods) live in `tools/vite/lint.ts`.
  */
 const cubbyPlugin = eslintCompatPlugin({
   meta: { name: "cubby" },

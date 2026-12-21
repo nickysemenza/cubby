@@ -171,7 +171,7 @@ which it depends, the responsible actor and the actions the writer will accept.
 Read these from the same scope state used for execution. A view does not start
 a reconciliation. A domain owner can settle a proved outcome through its normal
 writer. The [Work guide](../guide/work-queue.md) owns the visible queues,
-choices and waits. The [glossary](../../GLOSSARY.md) defines the actors and
+choices and waits. The [terminology guide](../guide/terminology.md#background-work) defines the actors and
 standing facts.
 
 ### Changes that would rewrite history

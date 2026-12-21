@@ -1,9 +1,7 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
-/.pnp
-.pnp.js
+node_modules/
 
 # testing
 /coverage
@@ -16,9 +14,6 @@
 *.pem
 
 # debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
 .pnpm-debug.log*
 
 # Local credentials; keep the synthetic apps/web/.env.example tracked.
@@ -28,13 +23,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 
-# idea files
-.idea
-
 tsconfig.vitest-temp.json
 
 # Playwright
-node_modules/
 /test-results/
 /playwright-report/
 /playwright/.cache/
@@ -73,7 +64,6 @@ apps/apple/**/.swiftpm/
 apps/apple/**/*.xcodeproj/
 apps/apple/**/xcuserdata/
 *.xcuserstate
-apps/apple/.build/
 apps/apple/CubbyKit/Frameworks/
 
 # Sentry auth token for the Apple dSYM upload phase lives in ~/.sentryclirc; never in the tree.
@@ -104,8 +94,6 @@ apps/web/.e2e/
 # UniFFI bindings, written by apps/apple/tooling/build-rust.sh.
 /apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
 .cubby-dev/
-
-# Isolated macOS import acceptance runs, including failed milestones.
 
 # Cargo workspace build output (CI builds into the repo root)
 /target

@@ -330,6 +330,7 @@ export function buildPrepareWebStampSpec(
       join(root, "package.json"),
       join(root, "pnpm-lock.yaml"),
       join(root, "vite.config.ts"),
+      join(root, "tools/vite/tasks.ts"),
       join(root, "Cargo.toml"),
       join(root, "apps/web/package.json"),
       join(root, "apps/web/tsconfig.json"),
@@ -651,6 +652,7 @@ export function buildCaptureWebStampSpec(
     ],
     requiredFiles: [
       join(root, "vite.config.ts"),
+      join(root, "tools/vite/tasks.ts"),
       join(root, "Cargo.toml"),
       join(root, "tools/ensure.ts"),
       join(root, "tools/wasm.ts"),
