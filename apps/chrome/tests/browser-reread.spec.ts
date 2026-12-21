@@ -1096,6 +1096,42 @@ test("animated page chrome does not delay a ready page or fake hydration", async
   expect(result.primaryChars).toBeGreaterThanOrEqual(200);
 });
 
+test("a repainting carousel cannot hide late receipt hydration or block settling", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.setContent(
+    "<style>.pending { display:none }</style><main><div>Promo</div>" +
+      "Synthetic details ".repeat(10) +
+      '<section class="pending"><img alt="Cup"></section></main>',
+  );
+  await page.evaluate(() => {
+    const carousel = document.querySelector("div")!;
+    const row = document.querySelector("section")!;
+    setInterval(() => {
+      carousel.style.transform = carousel.classList.toggle("active")
+        ? "translateX(4px)"
+        : "none";
+    }, 20);
+    setTimeout(() => row.classList.add("entering"), 40);
+    setTimeout(() => row.classList.remove("pending"), 160);
+    setTimeout(() => row.append("Cup quantity 3"), 300);
+  });
+  const settled = page.evaluate(waitForStableDom, {
+    quietMs: 200,
+    maxWaitMs: 1200,
+  });
+  await page.clock.runFor(1250);
+  expect(await settled).toMatchObject({
+    ready: true,
+    settled: true,
+    primaryChars: (await page.locator("main").innerText())
+      .replace(/\s+/gu, " ")
+      .trim().length,
+  });
+});
+
 test("a labelled overlay pairs the order link with visible text only", async ({
   page,
 }) => {
