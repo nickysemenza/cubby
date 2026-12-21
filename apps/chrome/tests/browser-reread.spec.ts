@@ -9,7 +9,11 @@ import {
 } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
-import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
+import {
+  compactPageBundle,
+  type PageProbe,
+  waitForStableDom,
+} from "../src/compact-bundle.ts";
 import type { DebugSnapshot } from "../src/messages.ts";
 
 function queueRead(mock: MockCubby, url: string, expectedHost: string) {
@@ -2952,7 +2956,10 @@ test("a challenge probe and the full read agree on visible gates", async ({
     reason: "captcha" | "login_required" | null,
   ) => {
     await page.setContent(html);
-    expect(await page.evaluate<typeof reason>(compactPageBundle)).toBe(reason);
+    expect(await page.evaluate<PageProbe>(compactPageBundle)).toEqual({
+      reason,
+      url: page.url(),
+    });
     const bundle = await page.evaluate(compactPageBundle, {
       mode: "investigation" as const,
       text: 4000,

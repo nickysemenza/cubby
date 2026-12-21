@@ -239,11 +239,12 @@ type BundleLimits = {
 
 // Chrome serializes injected functions without their closures. The no-argument
 // probe uses the same detector and returns before collecting page evidence.
-export function compactPageBundle(): ChallengeReason | null;
+export type PageProbe = { url: string; reason: ChallengeReason | null };
+export function compactPageBundle(): PageProbe;
 export function compactPageBundle(limits: BundleLimits): PageBundle;
 export function compactPageBundle(
   limits?: BundleLimits,
-): PageBundle | ChallengeReason | null {
+): PageBundle | PageProbe {
   const detectChallenge = (): ChallengeReason | null => {
     const path = location.pathname;
     const title = document.title.trim();
@@ -292,7 +293,7 @@ export function compactPageBundle(
     return "captcha";
   };
   const challengeReason = detectChallenge();
-  if (!limits) return challengeReason;
+  if (!limits) return { url: location.href, reason: challengeReason };
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
   /** Slice up to `max` UTF-16 code units without splitting a surrogate pair. */
