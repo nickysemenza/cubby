@@ -5,6 +5,7 @@ import type {
   SpendingCategoryShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import { contributionRole } from "@cubby/schemas/ledger-party";
 import {
   categorySuggestionSource,
   SUGGESTED_REVIEW_LIMIT,
@@ -20,10 +21,16 @@ import { z } from "zod";
 import { unconfirmedExpenseCategoriesSql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { savedCategorySuggestionsSql } from "~/domains/expense/server/repo/expense-category-suggestion-sql";
 import {
+  effectiveExpenseOutingSql,
+  effectiveExpenseProjectSql,
+} from "~/domains/expense/server/repo/expense-inheritance";
+import {
   isStoredValueP2pAccount,
   parseP2pDescriptor,
   isPaymentAppVendorName,
 } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
+import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -78,10 +85,11 @@ const unconfirmedLinesSql = (where: SQL): SQL => sql`candidate AS MATERIALIZED (
  */
 const sellersSql = sql`by_category AS (
     SELECT "vendorId", "suggestedCategoryId", count(*)::int AS "expenseCount",
-      COALESCE(sum(abs("costMinor")), 0) AS minor
+      COALESCE(sum(abs("costMinor")), 0) AS minor,
+      COALESCE(sum("costMinor") FILTER (WHERE "costMinor" > 0), 0) AS spent
     FROM line GROUP BY "vendorId", "suggestedCategoryId"
   ), seller AS (
-    SELECT g."vendorId", sum(g."expenseCount")::int AS "expenseCount", sum(g.minor) AS minor,
+    SELECT g."vendorId", sum(g."expenseCount")::int AS "expenseCount", sum(g.minor) AS minor, sum(g.spent) AS spent,
       COALESCE(sum(g."expenseCount") FILTER (WHERE c.id IS NULL), 0)::int AS "unsuggestedCount",
       COALESCE(jsonb_agg(jsonb_build_object(
         'spendingCategoryId', c.shortcode, 'name', c.name, 'expenseCount', g."expenseCount")
@@ -105,7 +113,7 @@ const sellersSql = sql`by_category AS (
   )`;
 const sellerJsonSql = sql`jsonb_build_object(
     'vendor', CASE WHEN v.id IS NOT NULL THEN jsonb_build_object('id', v.shortcode, 'name', v.name) END,
-    'expenseCount', seller."expenseCount", 'amount', seller.minor / 100.0,
+    'expenseCount', seller."expenseCount", 'spent', seller.spent / 100.0, 'back', (seller.minor - seller.spent) / 100.0,
     'unsuggestedCount', seller."unsuggestedCount", 'suggestions', seller.suggestions, 'acceptAll', agreed."acceptAll")`;
 const sellerDetailsSql = sql`LEFT JOIN "Vendor" v ON v.id = seller."vendorId"
     LEFT JOIN agreed ON agreed."vendorId" = seller."vendorId"`;
@@ -123,7 +131,8 @@ export const unconfirmedSellersSql = (offset: number): SQL => sql`
 
 /** The bank transaction and balance `e` was booked from, read by key. */
 const transactionSql = sql`SELECT t.merchant, t."rawDescription" AS description,
-      t."sourceCategory" AS category, t.notes, account.name AS account,
+      t."sourceCategory" AS category, t.notes,
+      jsonb_build_object('id', account.shortcode, 'name', account.name) AS account,
       account.identity->>'kind' AS "accountKind",
       jsonb_build_array(account.name, provider.name) || COALESCE(
         (SELECT jsonb_agg(alias->'alias') FROM jsonb_array_elements(account."sourceAliases") alias), '[]'::jsonb) AS "accountNames"
@@ -131,6 +140,21 @@ const transactionSql = sql`SELECT t.merchant, t."rawDescription" AS description,
     JOIN "FinancialAccount" account ON account.id = t."accountId"
     LEFT JOIN "Vendor" provider ON provider.id = account."providerVendorId"
     WHERE t.shortcode = e."bookingTransactionCode" AND ${notDeleted("t")}`;
+
+/** The effective buyer of each order on the page. */
+const purchasersSql = sql`SELECT buyer.id, party.shortcode, party.name
+    FROM (${purchasePurchasersSql(sql`${purchaseRowSql(sql`p`)} FROM "Purchase" p
+      WHERE p.id IN (SELECT e."purchaseId" FROM page JOIN "Expense" e ON e.id = page.id)`)}) buyer
+    JOIN "LedgerParty" party ON party.shortcode = buyer.value AND ${notDeleted("party")}`;
+
+/** Who `line` was for, from its materialized shares. */
+const beneficiariesSql = sql`SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'party', CASE WHEN party.id IS NOT NULL THEN jsonb_build_object('id', party.shortcode, 'name', party.name) END,
+      'basis', share.basis) ORDER BY share.weight DESC, share."allocationKey"), '[]'::jsonb)
+    FROM "ExpenseContribution" share
+    LEFT JOIN "LedgerParty" party ON party.id = share."ledgerPartyId" AND ${notDeleted("party")}
+    WHERE share."expenseId" = line.id
+      AND share.role = ${sqlEnumConstant(contributionRole, contributionRole.enum.beneficiary)}`;
 
 /** Every charge at the page's one seller, read once for all its refunds. */
 const sellerChargesSql = sql`SELECT charge.id, charge.shortcode, charge.name, charge.date, charge."costMinor"
@@ -157,6 +181,8 @@ export const unconfirmedExpensesSql = (
     SELECT * FROM line ORDER BY ${largestFirst} LIMIT ${UNCONFIRMED_PAGE_SIZE} OFFSET ${offset}
   ), answered AS MATERIALIZED (
     ${savedCategorySuggestionsSql(sql`SELECT id AS "expenseId" FROM page`, { runnerUp: true })}
+  ), purchaser AS MATERIALIZED (
+    ${purchasersSql}
   ), charge AS MATERIALIZED (
     ${sellerChargesSql}
   )
@@ -164,6 +190,13 @@ export const unconfirmedExpensesSql = (
     (SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'id', line.shortcode, 'name', line.name, 'date', line.date, 'amount', line."costMinor" / 100.0,
         'notes', e.notes, 'orderId', p."orderId",
+        'purchaser', CASE WHEN purchaser.id IS NOT NULL THEN
+          jsonb_build_object('id', purchaser.shortcode, 'name', purchaser.name) END,
+        'beneficiaries', (${beneficiariesSql}),
+        'project', (SELECT jsonb_build_object('id', project.shortcode, 'name', project.name)
+          FROM "Project" project WHERE project.id = ${effectiveExpenseProjectSql("e")}),
+        'outing', (SELECT jsonb_build_object('id', outing.shortcode, 'name', outing.name)
+          FROM "Outing" outing WHERE outing.id = ${effectiveExpenseOutingSql("e")}),
         'transaction', to_jsonb(booked_from), 'possibleOrigin', to_jsonb(origin),
         'suggestion', CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
           'spendingCategoryId', c.shortcode, 'name', c.name,
@@ -174,6 +207,7 @@ export const unconfirmedExpensesSql = (
             'probability', answered."runnerUpConfidence") END) END) ORDER BY ${largestFirst}), '[]'::jsonb)
       FROM page line JOIN "Expense" e ON e.id = line.id
       LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN purchaser ON purchaser.id = p.id
       LEFT JOIN "SpendingCategory" c ON c.id = line."suggestedCategoryId"
       LEFT JOIN answered ON answered."expenseId" = line.id AND answered.id = c.id
       LEFT JOIN "SpendingCategory" second ON second.id = answered."runnerUpId"

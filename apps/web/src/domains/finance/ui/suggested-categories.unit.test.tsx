@@ -99,6 +99,10 @@ const page = (secondCategory: typeof coffee): Page => {
     amount: 10,
     notes: null,
     orderId: null,
+    purchaser: null,
+    beneficiaries: [],
+    project: null,
+    outing: null,
     transaction: null,
     paymentApp: null,
     possibleOrigin: null,
@@ -107,7 +111,8 @@ const page = (secondCategory: typeof coffee): Page => {
     seller: {
       vendor: { id: vendorId, name: "Synthetic shop" },
       expenseCount: 2,
-      amount: 20,
+      spent: 20,
+      back: 0,
       unsuggestedCount: 0,
       suggestions: agree
         ? [{ spendingCategoryId: coffee, name: "Coffee", expenseCount: 2 }]
@@ -144,6 +149,8 @@ function open(
       return { ok: true, data: onPreview(input) };
     if (operation === "entity.list")
       return { ok: true, data: vocabulary(input) };
+    if (operation === "entityMedia.displayImages")
+      return { ok: true, data: {} };
     if (operation === "spendingClassification.apply") applied.push(input);
     throw new Error(`Unexpected synthetic operation ${operation}`);
   });
@@ -167,7 +174,8 @@ it("sends only accepted lines, each marked as the suggestion shown", async () =>
       return reviewed(request);
     },
   );
-  expect(await screen.findByText(/more than one suggested/u)).toBeVisible();
+  // Each suggested category is counted, and no button covers them all.
+  expect(await screen.findByText("Coffee", { selector: "li *" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Accept all/u })).toBeNull();
   // The guesses differ, so each row is accepted by itself.
   expect(screen.queryByRole("checkbox", { name: "Select all" })).toBeNull();
@@ -202,7 +210,7 @@ it("drops an accept and Accept all when the suggestions change", async () => {
     },
   );
   expect(
-    await screen.findByRole("button", { name: "Accept all 2 suggested" }),
+    await screen.findByRole("button", { name: "Accept all 2 as Coffee" }),
   ).toBeVisible();
   fireEvent.click(screen.getAllByRole("button", { name: /^Coffee/u }).at(-1)!);
   fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
@@ -210,7 +218,6 @@ it("drops an accept and Accept all when the suggestions change", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /Accept all/u })).toBeNull(),
   );
-  expect(screen.getByText(/more than one suggested/u)).toBeVisible();
   // The row now suggests something nobody accepted.
   expect(screen.queryByRole("button", { pressed: true })).toBeNull();
   expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
@@ -238,7 +245,7 @@ it("leaves individually decided lines out of Accept all", async () => {
       return reviewed(request);
     },
   );
-  await screen.findByRole("button", { name: "Accept all 3 suggested" });
+  await screen.findByRole("button", { name: "Accept all 3 as Coffee" });
   fireEvent.click(
     screen.getByRole("checkbox", { name: "Select row 1, Beans" }),
   );
@@ -249,7 +256,7 @@ it("leaves individually decided lines out of Accept all", async () => {
   fireEvent.keyDown(picker, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "Tools" }));
   fireEvent.click(
-    await screen.findByRole("button", { name: "Accept 1 of 3 suggested" }),
+    await screen.findByRole("button", { name: "Accept 1 of 3 as Coffee" }),
   );
   expect(await screen.findByRole("dialog")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -322,9 +329,26 @@ it("saves a runner-up as a choice made against the suggestion shown", async () =
   ]);
 });
 
-it("selects all only the rows with a suggestion, and names each by its evidence", async () => {
+it("gives a fact a column where rows differ, and says a shared one once", async () => {
   const full = page(coffee);
   const [beans, filter] = full.expenses;
+  const robin = {
+    id: testShortcode("ledgerParty", "PTY-4K7M"),
+    name: "Robin Example",
+  };
+  const household = {
+    id: testShortcode("ledgerParty", "PTY-5K7M"),
+    name: "Synthetic household",
+  };
+  const transaction = {
+    description: "SYNTHETIC SHOP",
+    category: "Transfer",
+    account: {
+      id: testShortcode("financialAccount", "FAC-4K7M"),
+      name: "Synthetic card",
+    },
+    notes: null,
+  };
   open(
     () => ({
       ...full,
@@ -333,6 +357,9 @@ it("selects all only the rows with a suggestion, and names each by its evidence"
           ...beans!,
           name: "Synthetic shop",
           amount: -10,
+          purchaser: robin,
+          beneficiaries: [{ party: robin, basis: "recorded" }],
+          transaction,
           possibleOrigin: {
             id: third,
             name: "Grinder",
@@ -342,34 +369,45 @@ it("selects all only the rows with a suggestion, and names each by its evidence"
         },
         {
           ...filter!,
-          paymentApp: { person: "Robin Example", memo: "Cabin" },
-          transaction: {
-            description: 'Robin Example "Cabin"',
-            category: "Transfer",
-            account: "Synthetic shop",
-            notes: null,
-          },
+          purchaser: robin,
+          beneficiaries: [{ party: household, basis: "assumed_household" }],
+          paymentApp: { person: null, memo: "Cabin" },
+          transaction,
         },
-        { ...beans!, id: third, name: "Mug", suggestion: null },
+        {
+          ...beans!,
+          id: third,
+          name: "Mug",
+          purchaser: robin,
+          transaction,
+          suggestion: null,
+        },
       ],
     }),
     reviewed,
   );
-  expect(await screen.findByRole("link", { name: "Refund" })).toBeVisible();
+  expect(await screen.findByRole("link", { name: /^Refund/u })).toBeVisible();
   expect(screen.getByText("−$10.00")).toHaveClass("text-positive");
-  expect(screen.getByText(/Could be from/u).textContent).toMatch(
-    /Grinder, \$50(?:\.00)? on Aug 20/u,
+  expect(screen.getByRole("link", { name: /^Cabin · Filter/u })).toBeVisible();
+  const headers = screen
+    .getAllByRole("columnheader")
+    .map((header) => header.textContent);
+  for (const header of ["For", "Possible refund of"])
+    expect(headers).toContain(header);
+  // Every row shares these, so each is said once and has no column.
+  for (const label of ["Bought by", "Bank says", "Paid with", "Bank record"]) {
+    expect(headers).not.toContain(label);
+    expect(screen.getAllByText(label)).toHaveLength(1);
+  }
+  expect(screen.getAllByRole("link", { name: /Synthetic card/u })).toHaveLength(
+    1,
   );
-  expect(screen.getByRole("link", { name: "Cabin" })).toBeVisible();
-  // The raw text only repeats the person and the memo.
-  expect(screen.getByText(/To Robin Example/u).textContent).toBe(
-    "To Robin Example · Filter",
-  );
-  expect(
-    screen.getByRole("columnheader", { name: /Bank says/u }),
-  ).toBeVisible();
-  // The account only repeats the seller.
-  expect(screen.queryByRole("columnheader", { name: /Paid with/u })).toBeNull();
+  // No row has one.
+  expect(screen.queryByText("Project")).toBeNull();
+  // An assumed share is never shown as a recorded person.
+  expect(screen.getByText("The buyer")).toBeVisible();
+  expect(screen.getByText("Household")).toBeVisible();
+  expect(screen.queryByText("Synthetic household")).toBeNull();
   expect(screen.queryByRole("checkbox", { name: /Mug/u })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
   expect(screen.getByText("2 expenses ready to review")).toBeVisible();
@@ -393,7 +431,8 @@ it("collects sellers into one review and says when the next will not fit", async
   ) => ({
     vendor: { id: testShortcode("vendor", id), name },
     expenseCount,
-    amount: 10,
+    spent: 10,
+    back: 0,
     unsuggestedCount: 0,
     suggestions: [{ spendingCategoryId: coffee, name: "Coffee", expenseCount }],
     acceptAll,
@@ -414,6 +453,8 @@ it("collects sellers into one review and says when the next will not fit", async
       requests.push(input);
       return { ok: true, data: reviewed(input) };
     }
+    if (operation === "entity.list")
+      return { ok: true, data: vocabulary(input) };
     throw new Error(`Unexpected synthetic operation ${operation}`);
   });
   function List() {

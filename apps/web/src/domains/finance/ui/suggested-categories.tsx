@@ -15,11 +15,7 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import type {
-  RowSelectionState,
-  SortingState,
-  Updater,
-} from "@tanstack/react-table";
+import type { RowSelectionState, Updater } from "@tanstack/react-table";
 import { cn } from "cn";
 import {
   createContext,
@@ -33,18 +29,23 @@ import {
 } from "react";
 import { z } from "zod";
 
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { RecordEmoji } from "~/entity/components/record-emoji";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { Page } from "~/entity/page/page";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
-import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
+import {
+  SpendingCategoryLabel,
+  useSpendingCategoryIdentity,
+} from "~/entity/presentation/spending-category-label";
 import {
   createCurrencyColumn,
+  createImageColumn,
   createNameColumn,
 } from "~/entity/table/column-helpers";
-import {
-  ListWorkbench,
-  useBoundedListWorkbench,
-} from "~/entity/table/list-workbench";
+import { ListWorkbench } from "~/entity/table/list-workbench";
+import { useTableState } from "~/entity/table/use-table-state";
 import { spendingClassification } from "~/integrations/tanstack-query/generated/domains/spendingClassification.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
@@ -56,14 +57,17 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
+import { useTableConfig } from "~/ui/data-ink/table/use-table-config";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Picker } from "~/ui/forms/picker";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
+import { PageHeader } from "~/ui/surfaces/page-header";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { CategoryDeltas } from "./spending-classification-review";
@@ -142,6 +146,22 @@ function ShowMore({
       {query.isFetchingNextPage ? "Loading…" : children}
     </Button>
   ) : null;
+}
+
+/** A category's emoji and name, for buttons that name one. */
+function CategoryName({ id, name }: { id: string; name: string }) {
+  const { leaf, emoji } = useSpendingCategoryIdentity({ id, name });
+  return (
+    <>
+      <RecordEmoji
+        entity="spendingCategory"
+        emoji={emoji}
+        size={12}
+        className="me-0.5"
+      />
+      <span className="truncate">{leaf}</span>
+    </>
+  );
 }
 
 function SellerName({ seller }: { seller: UnconfirmedSeller }) {
@@ -233,7 +253,12 @@ function SellerRow({
         {seller.acceptAll && <SuggestionBasis acceptAll={seller.acceptAll} />}
       </div>
       <div className="text-right text-sm tabular-nums">
-        {cents(seller.amount)}
+        {cents(seller.spent)}
+        {seller.back > 0 && (
+          <span className="block text-xs text-positive">
+            {cents(seller.back)} back
+          </span>
+        )}
         <span className="block text-xs text-muted-foreground">
           {expenses(seller.expenseCount)}
         </span>
@@ -355,8 +380,7 @@ export function SellerList({
         {expenses(first.expenseCount)} from{" "}
         {countLabel(first.sellerCount, "seller", { formatted: true })} have no
         confirmed category. Accept covers only a seller&apos;s suggested
-        expenses. Categories you confirm guide later suggestions for the same
-        seller. Refunds add to the amount shown.
+        expenses.
       </p>
       {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
       <ul
@@ -410,7 +434,7 @@ export function SellerList({
 /** Below this the guess is a real question, so its runner-up is offered too. */
 const SURE = 0.7;
 /** Too narrow, or touched rather than clicked: choices move under the row. */
-const COMPACT = "(width < 64rem), (pointer: coarse)";
+const COMPACT = "(width < 72rem), (pointer: coarse)";
 
 const fold = (text: string | null | undefined) =>
   (text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -425,45 +449,31 @@ function addsTo(known: readonly (string | null | undefined)[], text: string) {
   return !/^(?:from|to|paidyou)*$/u.test(left);
 }
 
-type ReviewRow = UnconfirmedExpense & {
-  /** Everything else worth reading before deciding, most useful first. */
-  facts: string[];
-};
-
 /** Names a row by what it was for, rather than repeating the seller. */
 function reviewRow(
   expense: UnconfirmedExpense,
   seller: string | undefined,
-): ReviewRow {
-  const { paymentApp, transaction, orderId, notes, possibleOrigin } = expense;
+): UnconfirmedExpense {
+  const { paymentApp, transaction, notes, possibleOrigin } = expense;
   const repeatsSeller = (name: string) =>
     seller !== undefined && fold(name) === fold(seller);
-  const moneyIn = (expense.amount ?? 0) < 0;
   const { person, memo } = paymentApp ?? { person: null, memo: null };
-  const name =
-    memo ??
-    (repeatsSeller(expense.name)
-      ? moneyIn
+  const name = memo
+    ? addsTo([memo, person, seller], expense.name)
+      ? `${memo} · ${expense.name}`
+      : memo
+    : repeatsSeller(expense.name)
+      ? (expense.amount ?? 0) < 0
         ? "Refund"
         : "Purchase"
-      : expense.name);
-  const known = [name, person, memo, seller];
-  const facts = person ? [`${moneyIn ? "From" : "To"} ${person}`] : [];
-  for (const text of [
-    expense.name,
-    transaction?.description,
-    transaction?.notes,
-    notes,
-  ])
-    if (text && addsTo(known, text)) {
-      facts.push(text);
-      known.push(text);
-    }
-  if (orderId) facts.push(`Order ${orderId}`);
+      : expense.name;
+  const noted = [notes, transaction?.notes].filter(
+    (text) => text != null && addsTo([name, person], text),
+  );
   return {
     ...expense,
     name,
-    facts,
+    notes: [...new Set(noted)].join(" · ") || null,
     possibleOrigin: possibleOrigin && {
       ...possibleOrigin,
       name: repeatsSeller(possibleOrigin.name)
@@ -473,13 +483,162 @@ function reviewRow(
   };
 }
 
+type Fact = {
+  id: string;
+  /** Heads the column, and labels the value outside one. */
+  label: string;
+  /** What two rows must share to say the same thing; null says nothing. */
+  key: (row: UnconfirmedExpense) => string | null | undefined;
+  value: (row: UnconfirmedExpense) => ReactNode;
+  minSize?: number;
+  maxSize: number;
+};
+
+/** One line in a column; a narrow row has no hover to read the rest by. */
+function FactText({ text }: { text: string }) {
+  const { compact } = useReview();
+  return (
+    <span
+      className={cn(
+        "min-w-0 text-foreground",
+        compact ? "wrap-anywhere" : "truncate",
+      )}
+      title={text}
+    >
+      {text}
+    </span>
+  );
+}
+
+const textFact = (
+  id: string,
+  label: string,
+  key: Fact["key"],
+  maxSize = 240,
+): Fact => ({
+  id,
+  label,
+  key,
+  value: (row) => <FactText text={key(row) ?? ""} />,
+  maxSize,
+});
+const refFact = (
+  id: "project" | "outing" | "ledgerParty" | "financialAccount",
+  label: string,
+  ref: (
+    row: UnconfirmedExpense,
+  ) => { id: string; name: string } | null | undefined,
+): Fact => ({
+  id,
+  label,
+  key: (row) => ref(row)?.id,
+  value: (row) => {
+    const record = ref(row);
+    return record && <EntityRefLink entity={id} {...record} />;
+  },
+  maxSize: 260,
+});
+
+const isForBuyer = ({ purchaser, beneficiaries }: UnconfirmedExpense) =>
+  purchaser !== null &&
+  beneficiaries.length === 1 &&
+  beneficiaries[0]?.party?.id === purchaser.id;
+
+const forWhom: Fact = {
+  id: "for",
+  label: "For",
+  key: (row) =>
+    isForBuyer(row)
+      ? "buyer"
+      : row.beneficiaries.some(({ party }) => party)
+        ? JSON.stringify(row.beneficiaries)
+        : null,
+  value: (row) =>
+    isForBuyer(row) ? (
+      <span className="text-muted-foreground">The buyer</span>
+    ) : (
+      <span className="flex min-w-0 items-center gap-1">
+        {row.beneficiaries.map(({ party, basis }) =>
+          party && basis !== "assumed_household" ? (
+            <EntityRefLink key={party.id} entity="ledgerParty" {...party} />
+          ) : (
+            <span
+              key={basis}
+              className="truncate text-muted-foreground"
+              title={party ? "Assumed. Nobody is recorded." : undefined}
+            >
+              {party ? "Household" : "Not recorded"}
+            </span>
+          ),
+        )}
+      </span>
+    ),
+  maxSize: 260,
+};
+
+const refundOf: Fact = {
+  id: "refundOf",
+  // Nothing links the two, so the label must not claim it.
+  label: "Possible refund of",
+  key: (row) => row.possibleOrigin?.id,
+  value: ({ possibleOrigin: origin }) =>
+    origin && (
+      <span className="flex min-w-0 items-center gap-1.5 max-md:flex-wrap">
+        <EntityRefLink entity="expense" id={origin.id} name={origin.name} />
+        <CurrencyValue value={origin.amount} interactive={false} />
+        <span className="shrink-0 text-muted-foreground">
+          {formatCalendarDay(origin.date, "dateShort")}
+        </span>
+      </span>
+    ),
+  // Rare, so the rows the table measures may not hold one.
+  minSize: 290,
+  maxSize: 320,
+};
+
+/** In the order the columns stand, and give way where width is short. */
+const FACTS: readonly Fact[] = [
+  textFact("with", "With", (row) => row.paymentApp?.person),
+  refFact("project", "Project", (row) => row.project),
+  refFact("ledgerParty", "Bought by", (row) => row.purchaser),
+  refundOf,
+  forWhom,
+  textFact("bank", "Bank says", (row) => row.transaction?.category),
+  textFact("notes", "Notes", (row) => row.notes, 320),
+  refFact("financialAccount", "Paid with", (row) => row.transaction?.account),
+  textFact("record", "Bank record", (row) => row.transaction?.description, 360),
+  refFact("outing", "Outing", (row) => row.outing),
+  textFact("order", "Order", (row) => row.orderId),
+];
+
+/** Facts worth a column, and those every row shares, which are said once. */
+function factsOf(rows: readonly UnconfirmedExpense[]) {
+  const varying: Fact[] = [];
+  const shared: Fact[] = [];
+  for (const fact of FACTS) {
+    const keys = new Set(rows.map((row) => fact.key(row) || null));
+    if (keys.size > 1 || (rows.length === 1 && !keys.has(null)))
+      varying.push(fact);
+    else if (!keys.has(null)) shared.push(fact);
+  }
+  return { varying, shared };
+}
+
+function LabelledFact({ fact, row }: { fact: Fact; row: UnconfirmedExpense }) {
+  return (
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+      <span className="shrink-0">{fact.label}</span>
+      {fact.value(row)}
+    </span>
+  );
+}
+
 /** Read through context, so a decision never remounts the cell it is made in. */
 const ReviewContext = createContext<{
   decisionOn: (row: UnconfirmedExpense) => Decision | undefined;
   decide: (row: UnconfirmedExpense, decision: Decision | undefined) => void;
   disabled: boolean;
   compact: boolean;
-  shows: { bank: boolean; account: boolean };
 } | null>(null);
 
 function useReview() {
@@ -489,12 +648,14 @@ function useReview() {
 }
 
 function GuessButton({
+  id,
   name,
   source,
   probability,
   pressed,
   onClick,
 }: {
+  id: SpendingCategoryShortcode;
   name: string;
   /** Where the guess came from: beside it, or on hover where width is short. */
   source?: string;
@@ -517,7 +678,7 @@ function GuessButton({
       disabled={disabled}
       onClick={onClick}
     >
-      <span className="truncate">{name}</span>
+      <CategoryName id={id} name={name} />
       <span className={cn("tabular-nums", !pressed && "text-muted-foreground")}>
         {[compact ? source : null, percent].filter(Boolean).join(" ")}
       </span>
@@ -525,16 +686,26 @@ function GuessButton({
   );
 }
 
-function CategoryChoice({ row }: { row: ReviewRow }) {
+const runnerUpOf = ({ suggestion }: UnconfirmedExpense) =>
+  suggestion?.probability != null && suggestion.probability < SURE
+    ? suggestion.runnerUp
+    : null;
+
+/** The width one row's choices need. The table cannot measure a live picker. */
+const choiceWidth = (row: UnconfirmedExpense) =>
+  [row.suggestion, runnerUpOf(row)].reduce(
+    (width, guess) =>
+      guess ? width + 72 + Math.min(guess.name.length, 24) * 6.5 : width,
+    128,
+  );
+
+function CategoryChoice({ row }: { row: UnconfirmedExpense }) {
   const { decisionOn, decide, disabled, compact } = useReview();
   const { suggestion } = row;
   const decision = decisionOn(row);
   const shown = suggestion?.spendingCategoryId ?? null;
   const chosen = decision?.kind === "choose" ? decision.category : null;
-  const second =
-    suggestion?.probability != null && suggestion.probability < SURE
-      ? suggestion.runnerUp
-      : null;
+  const second = runnerUpOf(row);
   const secondChosen =
     second !== null && chosen?.id === second?.spendingCategoryId;
   return (
@@ -547,6 +718,7 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
     >
       {suggestion && (
         <GuessButton
+          id={suggestion.spendingCategoryId}
           name={suggestion.name}
           source={SOURCE_LABELS[suggestion.source]}
           probability={suggestion.probability}
@@ -563,6 +735,7 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
       )}
       {second && (
         <GuessButton
+          id={second.spendingCategoryId}
           name={second.name}
           probability={second.probability}
           pressed={secondChosen}
@@ -604,60 +777,53 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
   );
 }
 
-/** What the columns cannot hold: who, why, and where a refund may be from. */
-function RowEvidence({ row }: { row: ReviewRow }) {
-  const { compact, shows, decisionOn } = useReview();
-  const { possibleOrigin: origin, transaction, date } = row;
-  const facts = [
-    ...row.facts,
-    compact && shows.bank && transaction?.category
-      ? `Bank says ${transaction.category}`
-      : null,
-    shows.account && transaction ? transaction.account : null,
-  ].filter((fact) => fact !== null);
+/** A narrow row's facts and choices, under its name and amount. */
+function CompactRow({
+  row,
+  facts,
+}: {
+  row: UnconfirmedExpense;
+  facts: readonly Fact[];
+}) {
+  const { decisionOn } = useReview();
   return (
     <div
       className={cn(
-        "min-h-(--table-row-height) space-y-1.5 border-b border-hairline-soft px-2 pb-1.5 text-xs whitespace-normal text-muted-foreground",
-        compact ? "pb-3" : "pl-10",
+        "space-y-2 border-b border-hairline-soft px-2 pb-3 text-xs whitespace-normal text-muted-foreground",
         decisionOn(row) && "bg-(--row-selected)",
       )}
     >
-      <p className="[overflow-wrap:anywhere]">
-        {compact && (date ? formatCalendarDay(date, "dateShort") : "No date")}
-        {compact && facts.length > 0 && " · "}
-        {facts.join(" · ")}
-        {origin && (
-          <span className={cn((compact || facts.length > 0) && "block")}>
-            Could be from{" "}
-            <EntityRefLink
-              entity="expense"
-              id={origin.id}
-              name={origin.name}
-              bare
-              className="align-baseline"
-            />
-            , <CurrencyValue value={origin.amount} interactive={false} /> on{" "}
-            {formatCalendarDay(origin.date, "dateShort")}
-          </span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span>
+          {row.date ? formatCalendarDay(row.date, "dateShort") : "No date"}
+        </span>
+        {facts.map((fact) =>
+          fact.key(row) ? (
+            <LabelledFact key={fact.id} fact={fact} row={row} />
+          ) : null,
         )}
-      </p>
-      {compact && <CategoryChoice row={row} />}
+      </div>
+      <CategoryChoice row={row} />
     </div>
   );
 }
 
-const helper = createCubbyColumnHelper<ReviewRow>();
-const selectColumn = buildSelectColumn<ReviewRow>();
+const helper = createCubbyColumnHelper<UnconfirmedExpense>();
+const selectColumn = buildSelectColumn<UnconfirmedExpense>();
 const NoSelectAll = () => <span className="sr-only">Accept</span>;
 
 /** `selectAll` only where every guess agrees, so no one accepts a mixture. */
-const reviewColumns = (selectAll: boolean) =>
-  createCubbyColumnCollection<ReviewRow>((add) => {
+const reviewColumns = (selectAll: boolean, categoryWidth: number) =>
+  createCubbyColumnCollection<UnconfirmedExpense>((add) => {
     add(
       selectAll
         ? selectColumn
         : { ...selectColumn, id: "select", header: NoSelectAll },
+    );
+    add(
+      createImageColumn(helper, {
+        imageRef: (row) => ({ entityKind: "expense", entityId: row.id }),
+      }),
     );
     add(
       createNameColumn(helper, "expense", "name", {
@@ -691,23 +857,39 @@ const reviewColumns = (selectAll: boolean) =>
         id: "category",
         header: "Category",
         sortUndefined: "last",
-        minSize: 550,
-        meta: { className: "w-[34.375rem]" },
+        size: categoryWidth,
+        minSize: categoryWidth,
+        enableHiding: false,
         cell: ({ row }) => <CategoryChoice row={row.original} />,
       }),
     );
-    add(
-      helper.accessor((row) => row.transaction?.category, {
-        id: "bank",
-        header: "Bank says",
-        enableSorting: false,
-        meta: { className: "w-36" },
-        cell: (info) => info.getValue() ?? <NoneValue />,
-      }),
-    );
+    for (const { id, label, key, value, minSize, maxSize } of FACTS)
+      add(
+        helper.accessor((row) => key(row) || undefined, {
+          id,
+          header: label,
+          enableSorting: false,
+          minSize,
+          maxSize,
+          meta: { prose: true },
+          cell: ({ row: { original } }) =>
+            key(original) ? value(original) : <NoneValue />,
+        }),
+      );
   });
 
-const LARGEST_FIRST: SortingState = [{ id: "amount", desc: true }];
+const TABLE_STATE = {
+  initialSort: "amount",
+  initialSortDesc: true,
+  initialPagination: { pageIndex: 0, pageSize: Number.MAX_SAFE_INTEGER },
+  readUrlState: false,
+};
+const PRIORITY = ["date", "amount", "category", ...FACTS.map(({ id }) => id)];
+const WIDE_COLUMNS = {
+  priority: PRIORITY,
+  forceVisible: ["date", "amount", "category"],
+};
+const COMPACT_COLUMNS = { priority: PRIORITY, forceVisible: ["amount"] };
 const SORTS = [
   { value: "amount", label: "Largest first" },
   { value: "date", label: "Newest first" },
@@ -730,7 +912,7 @@ function ExpenseTable({
   decisionOn,
   onDecide,
 }: {
-  rows: readonly ReviewRow[];
+  rows: readonly UnconfirmedExpense[];
   seller: UnconfirmedSeller;
   total: number;
   disabled: boolean;
@@ -740,28 +922,29 @@ function ExpenseTable({
   ) => void;
 }) {
   const compact = useMediaQuery(COMPACT);
-  const [sorting, setSorting] = useState(LARGEST_FIRST);
+  const tableState = useTableState(TABLE_STATE);
+  const { sorting, setSorting } = tableState;
   const guesses = new Set(
     rows.flatMap((row) => row.suggestion?.spendingCategoryId ?? []),
   );
   const agrees = seller.vendor !== null && guesses.size === 1;
-  const columns = useMemo(() => reviewColumns(agrees), [agrees]);
-  // A column that only repeats another one, or nothing, is left out.
-  const says = (
-    value: (row: ReviewRow) => string | undefined | null,
-    repeats: (row: ReviewRow) => string | undefined,
-  ) =>
-    rows.some((row) => {
-      const text = fold(value(row));
-      return text !== "" && text !== fold(repeats(row));
-    });
-  const bank = says(
-    (row) => row.transaction?.category,
-    (row) => row.suggestion?.name,
+  const mixed = !seller.acceptAll && seller.suggestions.length > 0;
+  const categoryWidth = Math.max(...rows.map(choiceWidth));
+  const columns = useMemo(
+    () => reviewColumns(agrees, categoryWidth),
+    [agrees, categoryWidth],
   );
-  const account = says(
-    (row) => row.transaction?.account,
-    () => seller.vendor?.name,
+  const { varying, shared } = useMemo(() => factsOf(rows), [rows]);
+  const columnVisibility = useMemo(
+    () => ({
+      select: !compact,
+      date: !compact,
+      category: !compact,
+      ...Object.fromEntries(
+        FACTS.map((fact) => [fact.id, !compact && varying.includes(fact)]),
+      ),
+    }),
+    [compact, varying],
   );
   const review = useMemo(
     () => ({
@@ -770,9 +953,8 @@ function ExpenseTable({
         onDecide([[row.id, decision]]),
       disabled,
       compact,
-      shows: { bank, account },
     }),
-    [decisionOn, onDecide, disabled, compact, bank, account],
+    [decisionOn, onDecide, disabled, compact],
   );
   const rowSelection: RowSelectionState = Object.fromEntries(
     rows.flatMap((row) =>
@@ -780,24 +962,19 @@ function ExpenseTable({
     ),
   );
   const data = useMemo(() => [...rows], [rows]);
-  const workbench = useBoundedListWorkbench({
-    entity: "expense",
+  const table = useTableConfig({
     data,
     columns,
+    tableState,
+    manualSorting: false,
+    manualFiltering: false,
+    completeLocalData: rows.length === total,
+    initialColumnVisibility: columnVisibility,
+    columnVisibility,
+    adaptiveColumns: compact ? COMPACT_COLUMNS : WIDE_COLUMNS,
     getRowId: (row) => row.id,
     enableRowSelection: (row) => !disabled && row.original.suggestion !== null,
-    state: {
-      sorting,
-      rowSelection,
-      columnVisibility: {
-        select: !compact,
-        date: !compact,
-        category: !compact,
-        bank: !compact && bank,
-      },
-    },
-    onSortingChange: (updater) =>
-      setSorting((current) => resolve(updater, current)),
+    rowSelection,
     // Selecting a row is accepting its suggestion.
     onRowSelectionChange: (updater) => {
       const next = resolve(updater, rowSelection);
@@ -814,16 +991,7 @@ function ExpenseTable({
       );
     },
   });
-  const openIds = new Set<string>(
-    rows.flatMap((row) =>
-      compact ||
-      row.facts.length > 0 ||
-      row.possibleOrigin ||
-      (account && row.transaction)
-        ? [row.id]
-        : [],
-    ),
-  );
+  const openIds = new Set<string>(compact ? rows.map((row) => row.id) : []);
   const [sort] = sorting;
   const partial =
     rows.length < total && sort && !(sort.id === "amount" && sort.desc);
@@ -852,13 +1020,29 @@ function ExpenseTable({
       )}
       <div className="border-y border-border [&_button]:scroll-mb-32 [&_input]:scroll-mb-32">
         <ListWorkbench
-          model={workbench}
+          model={{ subjectEntity: "expense", table }}
           mode="embedded"
           ariaLabel="Expenses"
-          withoutImages="Rows are category decisions, and each links to its expense."
+          showColumnMenu={!compact}
+          contextualStatus={
+            <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
+              {mixed && <SellerSuggestions seller={seller} />}
+              {shared.length > 0 && (
+                <p className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <span>
+                    All {rows.length}
+                    {rows.length < total && " loaded"}:
+                  </span>
+                  {shared.map((fact) => (
+                    <LabelledFact key={fact.id} fact={fact} row={rows[0]!} />
+                  ))}
+                </p>
+              )}
+            </div>
+          }
           rowDetail={{
             openIds,
-            render: (row) => <RowEvidence row={row.original} />,
+            render: (row) => <CompactRow row={row.original} facts={varying} />,
           }}
           getRowClassName={(row) =>
             cn(
@@ -899,25 +1083,86 @@ function stagedAssignment(
   ];
 }
 
-function sellerNote(seller: UnconfirmedSeller, leftOut: boolean) {
-  if (!seller.suggestions.length)
-    return "Nothing is suggested here. Choose a category for the expenses you know. The rest stay as they are.";
-  const each =
-    "Select an expense to accept its suggestion, or choose another category. The rest stay as they are.";
-  if (!seller.vendor) return `These expenses have no seller. ${each}`;
-  if (seller.suggestions.length > 1)
-    return `This seller has more than one suggested category. ${each}`;
-  return [
-    seller.unsuggestedCount
-      ? "Accept all covers only the suggested expenses."
-      : "Every expense here has the same suggested category.",
-    each,
-    suggestedCount(seller) > SUGGESTED_REVIEW_LIMIT &&
-      `One review takes ${SUGGESTED_REVIEW_LIMIT} expenses, largest first.`,
-    leftOut && "Expenses you decided on below are left out of Accept all.",
-  ]
-    .filter(Boolean)
-    .join(" ");
+/** Said only where Accept all would cover less than it seems to. */
+function acceptNote(seller: UnconfirmedSeller, leftOut: boolean) {
+  if (!seller.acceptAll) return null;
+  if (leftOut) return "Accept leaves out the expenses you decided on below.";
+  return suggestedCount(seller) > SUGGESTED_REVIEW_LIMIT
+    ? `One review takes ${SUGGESTED_REVIEW_LIMIT} expenses, largest first.`
+    : null;
+}
+
+function SellerMark({ id, name }: { id: VendorShortcode; name: string }) {
+  const displayImage = useEntityDisplayImage({
+    entityKind: "vendor",
+    entityId: id,
+  });
+  return (
+    <EntityIdentityMark
+      entity="vendor"
+      id={id}
+      name={name}
+      displayImage={displayImage}
+      size="row"
+    />
+  );
+}
+
+function SellerHeader({
+  seller,
+  action,
+  note,
+}: {
+  seller?: UnconfirmedSeller;
+  action?: ReactNode;
+  note?: string | null;
+}) {
+  return (
+    <PageHeader
+      layout="inline"
+      headingAs="h2"
+      lead={
+        <Link
+          to="/categories/suggested"
+          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:basis-full"
+        >
+          <ChevronLeftIcon aria-hidden className="size-3.5" />
+          All sellers
+        </Link>
+      }
+      title={
+        seller &&
+        (seller.vendor ? (
+          <span className="flex min-w-0 items-center gap-2">
+            <SellerMark {...seller.vendor} />
+            <EntityRefLink entity="vendor" {...seller.vendor} bare />
+          </span>
+        ) : (
+          "No seller"
+        ))
+      }
+      facts={
+        seller && [
+          expenses(seller.expenseCount),
+          `${cents(seller.spent)} spent`,
+          ...(seller.back > 0
+            ? [
+                <span key="back" className="text-positive">
+                  {cents(seller.back)} back
+                </span>,
+              ]
+            : []),
+          ...(seller.acceptAll && seller.unsuggestedCount > 0
+            ? [`${seller.unsuggestedCount} without a suggestion`]
+            : []),
+        ]
+      }
+      actions={action}
+      below={
+        note && <p className="mt-2 text-xs text-muted-foreground">{note}</p>
+      }
+    />
+  );
 }
 
 /** The only way this page saves: preview, confirm, apply, then offer Undo. */
@@ -1070,21 +1315,29 @@ export function SellerReview({
 
   const [first] = pages ?? [];
   if (!first)
-    return query.isError ? (
-      <ErrorDisplay
-        error={query.error}
-        title="this seller's expenses"
-        onRetry={() => void query.refetch()}
-      />
-    ) : (
-      <LoadingRows />
+    return (
+      <Stack gap="md">
+        <SellerHeader />
+        {query.isError ? (
+          <ErrorDisplay
+            error={query.error}
+            title="this seller's expenses"
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <LoadingRows />
+        )}
+      </Stack>
     );
   const { seller } = first;
   if (!seller)
     return (
-      <EmptyState size="page">
-        Nothing is left to confirm for this seller.
-      </EmptyState>
+      <Stack gap="md">
+        <SellerHeader />
+        <EmptyState size="page">
+          Nothing is left to confirm for this seller.
+        </EmptyState>
+      </Stack>
     );
 
   const staged = rows.flatMap((row) => stagedAssignment(row, decisionOn(row)));
@@ -1099,43 +1352,42 @@ export function SellerReview({
   const suggested = suggestedCount(seller);
   return (
     <Stack gap="md">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold">
-            <SellerName seller={seller} />
-          </h2>
-          <p className="mt-0.5 text-sm text-muted-foreground tabular-nums">
-            {expenses(seller.expenseCount)} · {cents(seller.amount)}
-          </p>
-        </div>
-        {vendorId && acceptAll && undecided.length > 0 && (
-          <Button
-            variant={staged.length ? "outline" : "default"}
-            disabled={flow.busy}
-            onClick={() =>
-              flow.check({
-                action: "expenseAssignments",
-                acceptAllFrom: [vendorId],
-                assignments: undecided.map((expenseId) => ({
-                  expenseId,
-                  spendingCategoryId: acceptAll.spendingCategoryId,
-                })),
-              })
-            }
-          >
-            {undecided.length < suggested
-              ? `Accept ${undecided.length} of ${suggested} suggested`
-              : `Accept all ${suggested} suggested`}
-          </Button>
-        )}
-      </div>
-      <SellerSuggestions seller={seller} />
-      <p className="text-sm text-muted-foreground">
-        {sellerNote(
+      <SellerHeader
+        seller={seller}
+        note={acceptNote(
           seller,
           rows.some((row) => row.suggestion && decided.has(row.id)),
         )}
-      </p>
+        action={
+          vendorId &&
+          acceptAll &&
+          undecided.length > 0 && (
+            <Button
+              className="max-w-full max-md:h-11"
+              variant={staged.length ? "outline" : "default"}
+              disabled={flow.busy}
+              onClick={() =>
+                flow.check({
+                  action: "expenseAssignments",
+                  acceptAllFrom: [vendorId],
+                  assignments: undecided.map((expenseId) => ({
+                    expenseId,
+                    spendingCategoryId: acceptAll.spendingCategoryId,
+                  })),
+                })
+              }
+            >
+              {undecided.length < suggested
+                ? `Accept ${undecided.length} of ${suggested} as`
+                : `Accept all ${suggested} as`}{" "}
+              <CategoryName
+                id={acceptAll.spendingCategoryId}
+                name={seller.suggestions[0]?.name ?? ""}
+              />
+            </Button>
+          )
+        }
+      />
       {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
       <ExpenseTable
         rows={rows}
@@ -1315,17 +1567,9 @@ export function SuggestedCategoriesPage() {
         gap="md"
         className={cn(
           "mx-auto w-full px-4 py-4 md:px-6",
-          seller ? "max-w-7xl" : "max-w-5xl",
+          !seller && "max-w-5xl",
         )}
       >
-        {seller && (
-          <Link
-            to="/categories/suggested"
-            className="self-start text-sm text-link underline-offset-4 hover:underline max-md:py-2"
-          >
-            All sellers
-          </Link>
-        )}
         {saved && (
           <SavedNotice key={saved.key} ref={notice} saved={saved.result} />
         )}
