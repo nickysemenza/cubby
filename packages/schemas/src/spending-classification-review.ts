@@ -261,6 +261,11 @@ export const unconfirmedExpensesInput = z.strictObject({
   vendorId: vendorShortcode.nullable(),
   offset: pageOffset,
 });
+const suggestedCategory = z.object({
+  spendingCategoryId: spendingCategoryShortcode,
+  name: z.string(),
+  probability: z.number().nullable(),
+});
 export const unconfirmedExpensesOut = z.object({
   /** Null when the seller has nothing left to confirm. */
   seller: unconfirmedSeller.nullable(),
@@ -270,12 +275,36 @@ export const unconfirmedExpensesOut = z.object({
       name: z.string(),
       date: z.string().nullable(),
       amount: z.number().nullable(),
-      suggestion: z
-        .object({
-          spendingCategoryId: spendingCategoryShortcode,
-          name: z.string(),
+      notes: z.string().nullable(),
+      orderId: z.string().nullable(),
+      suggestion: suggestedCategory
+        .extend({
           source: categorySuggestionSource,
-          probability: z.number().nullable(),
+          /** The same answer's second choice, when it can still be chosen. */
+          runnerUp: suggestedCategory.nullable(),
+        })
+        .nullable(),
+      /** The bank transaction this expense was booked from. */
+      transaction: z
+        .object({
+          description: z.string().nullable(),
+          category: z.string().nullable(),
+          account: z.string(),
+          notes: z.string().nullable(),
+        })
+        .nullable(),
+      /** Set when it was paid from a payment-app balance. */
+      paymentApp: z
+        .object({ person: z.string().nullable(), memo: z.string().nullable() })
+        .nullable(),
+      /** For a refund, the latest earlier charge here large enough to be its
+       * origin. A hint: nothing links the two. */
+      possibleOrigin: z
+        .object({
+          id: expenseShortcode,
+          name: z.string(),
+          date: z.string(),
+          amount: z.number(),
         })
         .nullable(),
     }),

@@ -84,6 +84,10 @@ export const mergedCategorySql = (value: SQL): SQL => sql`(
  * without excluding vetoed categories (rejecting a suggestion and choosing
  * another category counts as reviewed and changed). Existing callers omit
  * `asOf` and keep their exact query unchanged.
+ *
+ * When `runnerUp` is true, the winning answer's second choice is returned too,
+ * as `runnerUpId` and `runnerUpConfidence`. It is null when the answer has
+ * none, or its category could not be offered or is now the winner.
  */
 export function savedCategorySuggestionsSql(
   /** Selects the `expenseId` (and `"asOf"` when `asOf: true`) of each line to read. */
@@ -92,24 +96,45 @@ export function savedCategorySuggestionsSql(
     catalog = sql`"SpendingCategory"`,
     redirect = (value) => value,
     asOf = false,
+    runnerUp = false,
   }: {
     catalog?: SQL;
     redirect?: (value: SQL) => SQL;
     asOf?: boolean;
+    runnerUp?: boolean;
   } = {},
 ): SQL {
   const canonical = (value: SQL) => redirect(mergedCategorySql(value));
-  const confidence = sql`latest.output->'proposal'->'confidence'`;
+  const proposal = sql`latest.output->'proposal'`;
   const evidenceCount = sql`latest.output->'evidenceCount'`;
-  const numericConfidence = sql`CASE WHEN jsonb_typeof(${confidence}) = jsonb_typeof('0'::jsonb)
-    THEN (${confidence})::numeric END`;
+  const numeric = (
+    value: SQL,
+  ) => sql`CASE WHEN jsonb_typeof(${value}) = jsonb_typeof('0'::jsonb)
+    THEN (${value})::numeric END`;
+  const numericConfidence = numeric(sql`${proposal}->'confidence'`);
+  const offered = (alias: "category" | "second", value: SQL) => {
+    const id = sql.raw(`${alias}.id`);
+    return sql`${id} = ${canonical(value)}
+      AND ${notDeleted(alias)} AND NOT ${sql.raw(alias)}."groupOnly"`;
+  };
+  const notVetoed = (alias: "category" | "second") => sql`NOT EXISTS (
+        SELECT 1 FROM "DecisionCurrentState" veto
+        WHERE veto.channel = ${vetoChannel} AND veto.field = 'spendingCategoryId'
+          AND veto.subject = latest."recordKey" AND veto.kind = ${vetoed}
+          AND ${canonical(sql`(veto.value #>> '{}')`)} = ${sql.raw(`${alias}.id`)})`;
   return sql`SELECT DISTINCT ON (latest."expenseId")
       latest."expenseId",
       category.id,
       latest.producer AS "suggestionProducer",
       ${numericConfidence} AS "suggestionConfidence",
       CASE WHEN jsonb_typeof(${evidenceCount}) = jsonb_typeof('0'::jsonb)
-        THEN (latest.output->>'evidenceCount')::int END AS "suggestionEvidenceCount"
+        THEN (latest.output->>'evidenceCount')::int END AS "suggestionEvidenceCount"${
+          runnerUp
+            ? sql`,
+      second.id AS "runnerUpId",
+      CASE WHEN second.id IS NOT NULL THEN ${numeric(sql`${proposal}->'runnerUp'->'confidence'`)} END AS "runnerUpConfidence"`
+            : sql``
+        }
     FROM (
       SELECT DISTINCT ON (line."expenseId", a.producer)
         line."expenseId", a."recordKey", a.producer, a.output
@@ -117,17 +142,18 @@ export function savedCategorySuggestionsSql(
       JOIN "Answer" a ON a."recordKey" = 'expense:' || line."expenseId"::text AND ${categoryAnswerSql}${asOf ? sql` AND a."createdAt" < line."asOf"` : sql``}
       ORDER BY line."expenseId", a.producer, a."createdAt" DESC NULLS LAST, a."inputHash" DESC
     ) latest
-    JOIN ${catalog} category ON category.id = ${canonical(sql`(latest.output->'proposal'->>'value')`)}
-      AND ${notDeleted("category")} AND NOT category."groupOnly"
+    JOIN ${catalog} category ON ${offered("category", sql`(${proposal}->>'value')`)}${
+      runnerUp
+        ? sql`
+    LEFT JOIN ${catalog} second ON ${offered("second", sql`(${proposal}->'runnerUp'->>'value')`)}
+      AND second.id <> category.id AND ${notVetoed("second")}`
+        : sql``
+    }
     WHERE ${suppliesCategorySql(sql`latest.output`, sql`latest.producer`)}${
       asOf
         ? sql``
         : sql`
-      AND NOT EXISTS (
-        SELECT 1 FROM "DecisionCurrentState" veto
-        WHERE veto.channel = ${vetoChannel} AND veto.field = 'spendingCategoryId'
-          AND veto.subject = latest."recordKey" AND veto.kind = ${vetoed}
-          AND ${canonical(sql`(veto.value #>> '{}')`)} = category.id)`
+      AND ${notVetoed("category")}`
     }
     ORDER BY latest."expenseId",
       (latest.producer = ${modelProducer} AND latest.output->>'outcome' = ${picked}) DESC,

@@ -18,6 +18,12 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { unconfirmedExpenseCategoriesSql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { savedCategorySuggestionsSql } from "~/domains/expense/server/repo/expense-category-suggestion-sql";
+import {
+  isStoredValueP2pAccount,
+  parseP2pDescriptor,
+  isPaymentAppVendorName,
+} from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -27,6 +33,10 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { constraintViolation } from "~/server/errors/app-error";
 
 const booked = sql.raw(actualExpenseSql("e"));
+const principal = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
 const soldBy = (vendorIds: readonly VendorShortcode[]) =>
   sql`v.id IN (SELECT COALESCE("mergedIntoId", id) FROM "Entity" WHERE shortcode = ANY(${textArrayParam(vendorIds)}))`;
 const largestFirst = sql`abs(line."costMinor") DESC NULLS LAST, line.date DESC NULLS LAST, line.id`;
@@ -51,7 +61,7 @@ const unconfirmedLinesSql = (where: SQL): SQL => sql`candidate AS MATERIALIZED (
     LEFT JOIN "SpendingCategory" chosen_by_person
       ON chosen_by_person.id = e."spendingCategoryId" AND ${notDeleted("chosen_by_person")}
     WHERE ${notDeleted("e")} AND chosen_by_person.id IS NULL
-      AND e."lineKind" = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)}
+      AND e."lineKind" = ${principal}
       AND ${where}
   ), unconfirmed AS MATERIALIZED (
     ${unconfirmedExpenseCategoriesSql(sql`candidate`)}
@@ -111,21 +121,95 @@ export const unconfirmedSellersSql = (offset: number): SQL => sql`
       ORDER BY seller.minor DESC, seller."expenseCount" DESC, seller."vendorId"), '[]'::jsonb)
       FROM page seller ${sellerDetailsSql}) AS sellers`;
 
+/** The bank transaction and balance `e` was booked from, read by key. */
+const transactionSql = sql`SELECT t.merchant, t."rawDescription" AS description,
+      t."sourceCategory" AS category, t.notes, account.name AS account,
+      account.identity->>'kind' AS "accountKind",
+      jsonb_build_array(account.name, provider.name) || COALESCE(
+        (SELECT jsonb_agg(alias->'alias') FROM jsonb_array_elements(account."sourceAliases") alias), '[]'::jsonb) AS "accountNames"
+    FROM "FinancialTransaction" t
+    JOIN "FinancialAccount" account ON account.id = t."accountId"
+    LEFT JOIN "Vendor" provider ON provider.id = account."providerVendorId"
+    WHERE t.shortcode = e."bookingTransactionCode" AND ${notDeleted("t")}`;
+
+/** The latest charge at the seller of refund `line` that could be its origin. */
+const possibleOriginSql = sql`SELECT charge.shortcode AS id, charge.name, charge.date,
+      charge."costMinor" / 100.0 AS amount
+    FROM "Purchase" bought JOIN "Expense" charge ON charge."purchaseId" = bought.id
+    WHERE line."costMinor" < 0 AND charge."costMinor" >= -line."costMinor" AND charge.date <= line.date
+      AND bought."vendorId" = ANY(ARRAY(
+        SELECT id FROM "Entity" WHERE id = line."vendorId" OR "mergedIntoId" = line."vendorId"))
+      AND charge."lineKind" = ${principal} AND ${sql.raw(actualExpenseSql("charge"))}
+      AND ${notDeleted("bought")} AND ${notDeleted("charge")}
+    ORDER BY charge.date DESC, charge."costMinor", charge.id LIMIT 1`;
+
 export const unconfirmedExpensesSql = (
   vendorId: VendorShortcode | null,
   offset: number,
 ): SQL => sql`
   WITH ${unconfirmedLinesSql(sql`${booked} AND ${vendorId === null ? sql`v.id IS NULL` : soldBy([vendorId])}`)}, ${sellersSql}, page AS (
     SELECT * FROM line ORDER BY ${largestFirst} LIMIT ${UNCONFIRMED_PAGE_SIZE} OFFSET ${offset}
+  ), answered AS MATERIALIZED (
+    ${savedCategorySuggestionsSql(sql`SELECT id AS "expenseId" FROM page`, { runnerUp: true })}
   )
   SELECT (SELECT ${sellerJsonSql} FROM seller ${sellerDetailsSql}) AS seller,
     (SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'id', line.shortcode, 'name', line.name, 'date', line.date, 'amount', line."costMinor" / 100.0,
+        'notes', e.notes, 'orderId', p."orderId",
+        'transaction', to_jsonb(booked_from), 'possibleOrigin', to_jsonb(origin),
         'suggestion', CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
           'spendingCategoryId', c.shortcode, 'name', c.name,
           'source', ${sourceSql},
-          'probability', line."suggestionConfidence") END) ORDER BY ${largestFirst}), '[]'::jsonb)
-      FROM page line LEFT JOIN "SpendingCategory" c ON c.id = line."suggestedCategoryId") AS expenses`;
+          'probability', line."suggestionConfidence",
+          'runnerUp', CASE WHEN second.id IS NOT NULL THEN jsonb_build_object(
+            'spendingCategoryId', second.shortcode, 'name', second.name,
+            'probability', answered."runnerUpConfidence") END) END) ORDER BY ${largestFirst}), '[]'::jsonb)
+      FROM page line JOIN "Expense" e ON e.id = line.id
+      LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "SpendingCategory" c ON c.id = line."suggestedCategoryId"
+      LEFT JOIN answered ON answered."expenseId" = line.id AND answered.id = c.id
+      LEFT JOIN "SpendingCategory" second ON second.id = answered."runnerUpId"
+      LEFT JOIN LATERAL (${transactionSql}) booked_from ON true
+      LEFT JOIN LATERAL (${possibleOriginSql}) origin ON true) AS expenses`;
+
+const expenseShape = unconfirmedExpensesOut.shape.expenses.element;
+/** What the statement returns: the payment app is recognised afterwards. */
+const expensesRow = unconfirmedExpensesOut.extend({
+  expenses: z.array(
+    expenseShape.omit({ paymentApp: true }).extend({
+      transaction: expenseShape.shape.transaction
+        .unwrap()
+        .extend({
+          merchant: z.string().nullable(),
+          accountKind: z.string(),
+          accountNames: z.array(z.string().nullable()),
+        })
+        .nullable(),
+    }),
+  ),
+});
+type ExpenseRow = z.infer<typeof expensesRow>["expenses"][number];
+
+/** Who a payment-app balance paid or was paid by, and what for. */
+function paymentAppOf(transaction: ExpenseRow["transaction"]) {
+  if (
+    !transaction ||
+    !isStoredValueP2pAccount({
+      kind: transaction.accountKind,
+      names: transaction.accountNames,
+    })
+  )
+    return null;
+  const { merchant, description, notes } = transaction;
+  const parsed = parseP2pDescriptor(merchant, description);
+  const named = merchant?.trim() || null;
+  return {
+    // A merchant that only names the app says nothing about the person.
+    person:
+      parsed?.counterparty ?? (isPaymentAppVendorName(named) ? null : named),
+    memo: parsed?.memo ?? (notes?.trim() || null),
+  };
+}
 
 export async function unconfirmedSellers(
   db: Database,
@@ -148,7 +232,21 @@ export async function unconfirmedExpenses(
     unconfirmedExpensesSql(vendorId, offset),
     "objects",
   );
-  return unconfirmedExpensesOut.parse(row);
+  const { seller, expenses } = expensesRow.parse(row);
+  const sellerIsApp = isPaymentAppVendorName(seller?.vendor?.name);
+  return unconfirmedExpensesOut.parse({
+    seller,
+    expenses: expenses.map((expense) => {
+      const paymentApp = paymentAppOf(expense.transaction);
+      return {
+        ...expense,
+        paymentApp,
+        // Money back through a payment app repays a person, not a charge.
+        possibleOrigin:
+          paymentApp || sellerIsApp ? null : expense.possibleOrigin,
+      };
+    }),
+  });
 }
 
 const shownRow = z.object({
