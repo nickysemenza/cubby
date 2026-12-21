@@ -1729,6 +1729,28 @@ mod tests {
     }
 
     #[test]
+    fn homepage_catalog_title_with_bare_order_phrase_is_not_an_order() {
+        let homepage = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/",
+            "title": "Synthetic Store",
+            "kind": "page",
+            "lines": ["Order 10-15 boxes for a discount"],
+            "compactText": "Synthetic Store\nOrder 10-15 boxes for a discount",
+        })));
+        assert_eq!(homepage.kind, "page");
+        assert_eq!(homepage.order_id, None);
+        assert!(homepage.strong_order_ids.is_empty());
+        assert!(homepage.candidate_order_ids.is_empty());
+        assert!(!homepage.receipt_signals);
+        assert_eq!(
+            homepage.passive_decision,
+            PassiveDecision::Ignore {
+                reason: "not_a_receipt".to_owned()
+            }
+        );
+    }
+
+    #[test]
     fn passive_decision_rejects_inbox_even_with_order_json_ld() {
         let inspection = inspect_page_bundle(&bundle(json!({
             "pageUrl": "https://mail.example/inbox",

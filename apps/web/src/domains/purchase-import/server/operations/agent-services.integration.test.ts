@@ -2335,6 +2335,84 @@ describe("non-agent host service authority", () => {
     },
   );
 
+  it.each(["purchase", "product"] as const)(
+    "shows findings-only %s investigations once in record history",
+    async (kind) => {
+      const { db, owned, order, member, generation, invoke } =
+        await parcelFixture("https://store.example/orders/TEST-495");
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name: "Cup",
+      });
+      const isProduct = kind === "product";
+      const target = isProduct
+        ? { productId: item.id }
+        : { purchaseId: order.id };
+      await db
+        .update(run)
+        .set({
+          status: "completed",
+          endedAt: new Date(),
+          ...(isProduct && {
+            input: {
+              kind: "purchase_repair",
+              targetKind: "product",
+              mode: "investigate",
+              productId: item.id,
+              productShortcode: item.shortcode,
+              productName: item.name,
+              vendorId: null,
+              initialUrl: null,
+              allowedOrigins: ["store.example"],
+            } satisfies PurchaseRepairRunInput,
+          }),
+        })
+        .where(eq(run.id, owned.id));
+      const history = async () => {
+        const result = await invoke("run_read", {
+          action: "history",
+          input: isProduct
+            ? { productId: item.shortcode }
+            : { purchaseId: order.shortcode },
+        });
+        expect(result.isError).not.toBe(true);
+        return result.structuredContent;
+      };
+      expect(await history()).toEqual({ runs: [] });
+      for (const piTaskId of ["one", "two"]) {
+        await db.insert(browserRepairProposal).values({
+          ...target,
+          runId: owned.id,
+          ledgerPartyId: member.id,
+          userId: ctx.actor.userId,
+          generation,
+          piTaskId,
+          status: "findings_only",
+          proposal: { summary: "Reviewed", findings: [], actions: [] },
+          proposalHash: "a".repeat(64),
+        });
+      }
+      expect(await history()).toMatchObject({
+        runs: [{ publicId: owned.shortcode }],
+      });
+      if (!isProduct) {
+        const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Another member",
+          kind: "member",
+        });
+        await db
+          .update(purchase)
+          .set({ purchaserOverrideId: other.id })
+          .where(eq(purchase.id, order.id));
+      } else {
+        await db
+          .update(run)
+          .set({ dispatchEventId: crypto.randomUUID() })
+          .where(eq(run.id, owned.id));
+      }
+      expect(await history()).toEqual({ runs: [] });
+    },
+  );
+
   it("rechecks saved import offers against only the cited generation in Chrome, Run detail and MCP", async () => {
     const { url, owned, db, order, member, generation } =
       await reviewedParcelFixture("primary");

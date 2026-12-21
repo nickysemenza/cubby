@@ -12,6 +12,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { RunTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
 import {
+  runPurpose,
   runTargetOutcomeReceipt,
   type RunTargetOutcomeReceipt,
 } from "@cubby/schemas/run-fields";
@@ -19,6 +20,7 @@ import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { currentRepairTarget } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { importReviewHistory as runFinding } from "~/domains/run/server/repo/import-review-read";
 import { aiCostSummarySql } from "~/server/ai/repo/ai-usage";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -28,6 +30,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   aiUsage,
   auditLog,
+  browserRepairProposal,
   run as runTable,
   photoRunImage,
   runOperation,
@@ -183,10 +186,8 @@ export async function listRunTargetOutcomes(
 }
 
 /**
- * The Runs that wrote, found or recorded a completed target outcome for one
- * subject. Each source is read by its subject index first; correlating the
- * sources per Run walked every Run of the party. The target-outcome branch
- * repeats `RunOperation_completed_target_idx`'s expressions and predicate.
+ * Look up each source by subject before filtering Runs by party. A browser
+ * investigation can leave only a proposal, even when it found no changes.
  */
 const runSubjectHistory = (subject: EntityRef<"purchase" | "product">) =>
   sql`${runTable.id} IN (
@@ -196,13 +197,23 @@ const runSubjectHistory = (subject: EntityRef<"purchase" | "product">) =>
     SELECT ${runFinding.runId} FROM ${runFinding}
     WHERE ${runFinding.entityKind} = ${subject.entity} AND ${runFinding.entityId} = ${subject.id}
     UNION
+    SELECT ${browserRepairProposal.runId} FROM ${browserRepairProposal}
+    JOIN ${runTable} ON ${runTable.id} = ${browserRepairProposal.runId}
+    WHERE ${subject.entity === "purchase" ? browserRepairProposal.purchaseId : browserRepairProposal.productId} = ${subject.id}::uuid
+      AND ${runTable.purpose} = ${runPurpose.enum.purchase_repair}
+      AND ${runTable.input}->>${subject.entity === "purchase" ? "purchaseId" : "productId"} = ${subject.id}
+      AND ${runTable.ledgerPartyId} = ${browserRepairProposal.ledgerPartyId}
+      AND ${runTable.actorUserId} = ${browserRepairProposal.userId}
+      AND ${runTable.dispatchEventId} = ${browserRepairProposal.generation}
+      AND ${runTable.retiredAt} IS NULL AND ${runTable.deletedAt} IS NULL
+      AND ${currentRepairTarget()}
+    UNION
     SELECT ${runOperation.runId} FROM ${runOperation}
     WHERE ${runOperation.kind} = ${"target_outcome"} AND ${runOperation.state} = ${"completed"}
       AND ${runOperation.targetEntityKind} = ${subject.entity}
       AND ${runOperation.targetEntityId} = ${subject.id}::uuid
   )`;
 
-/** List write provenance and targeted no-op validation runs for a Purchase. */
 export function listRuns(
   db: Database,
   ledgerPartyId: EntityId<"ledgerParty">,
@@ -217,7 +228,6 @@ export function listRuns(
   );
 }
 
-/** List write provenance and targeted enrichment runs for a Product. */
 export function listProductRuns(
   db: Database,
   ledgerPartyId: EntityId<"ledgerParty">,

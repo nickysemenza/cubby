@@ -3935,6 +3935,8 @@ export function compactPageBundle(
  * Self-contained so Chrome can inject it via `chrome.scripting.executeScript`.
  */
 export function waitForStableDom(options: {
+  /** Initial homepage discovery can use stable navigation while the feed changes. */
+  navigationOnly?: boolean;
   quietMs: number;
   maxWaitMs: number;
   /** When true, wait for at least one meaningful DOM mutation before starting the quiet timer. */
@@ -4024,7 +4026,33 @@ export function waitForStableDom(options: {
             ? ["image", el.currentSrc, el.src, el.srcset, el.alt]
             : ["link", el.getAttribute("href"), el.getAttribute("aria-label")],
         );
-      return { primaryChars, ready, busy, text, assets };
+      const navigation =
+        options.navigationOnly && ready && !waitForMutation
+          ? Array.from(
+              document.querySelectorAll<HTMLAnchorElement>(
+                ":is(header,nav,[role=banner],[role=navigation]) a[href]",
+              ),
+            )
+              .filter(
+                (a) =>
+                  a.origin === location.origin &&
+                  a.pathname !== "/" &&
+                  !a.closest("[inert],[aria-hidden=true]") &&
+                  a.checkVisibility({
+                    opacityProperty: true,
+                    visibilityProperty: true,
+                  }),
+              )
+              .map((a) => [a.href, a.innerText, a.getAttribute("aria-label")])
+          : [];
+      return {
+        primaryChars,
+        ready,
+        busy,
+        text,
+        assets,
+        links: navigation.length ? JSON.stringify(navigation) : null,
+      };
     };
 
     const currentSignature = (busy: boolean) => {
@@ -4065,8 +4093,11 @@ export function waitForStableDom(options: {
       const assetsChanged = (before: typeof assets) =>
         assets.length !== before.length ||
         assets.some((asset, index) => asset !== before[index]);
+      const stableLinks =
+        !busyTouched && stats.links !== null && stats.links === previous.links;
       const changed =
         busyTouched ||
+        stats.links !== previous.links ||
         previous.text !== stats.text ||
         previous.ready !== ready ||
         signature !== previousSignature ||
@@ -4074,7 +4105,12 @@ export function waitForStableDom(options: {
       previous = stats;
       previousSignature = signature;
       busyTouched = false;
-      if (reason === "quiet" && location.href === startUrl && changed)
+      if (
+        reason === "quiet" &&
+        location.href === startUrl &&
+        changed &&
+        !stableLinks
+      )
         return bumpQuiet();
       const mutated =
         baseline !== null &&
@@ -4092,7 +4128,7 @@ export function waitForStableDom(options: {
       clearInterval(urlCheck);
       observer.disconnect();
       resolve({
-        settled: samePage && (reason === "quiet" || mutated),
+        settled: samePage && ((reason === "quiet" && !changed) || mutated),
         url: location.href,
         mutated,
         ready,

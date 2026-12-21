@@ -11,6 +11,15 @@ pub(crate) static ORDER_LABEL_SOURCE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 lazy_regex!(ORDER_LABEL, *ORDER_LABEL_SOURCE);
+// A bare quantity range in catalog copy is ambiguous. Keep explicit IDs
+// such as "Order #10-15" and bare identifiers such as "Order SYN-123".
+lazy_regex!(
+    BARE_RANGE,
+    format!(
+        r"(?i)^(?:order|confirmation)[{}]+[0-9]{{1,2}}-[0-9]{{1,2}}$",
+        js::WS
+    )
+);
 lazy_regex!(UPS_TRACKING, r"(?i)^1Z[0-9A-Z]{16}$");
 lazy_regex!(LONG_DIGITS, r"^[0-9]{20,}$");
 
@@ -41,6 +50,7 @@ pub fn plausible_order_id(value: &str) -> bool {
 pub fn extract_order_numbers(text: &str) -> Vec<String> {
     ORDER_LABEL
         .captures_iter(text)
+        .filter(|captures| !BARE_RANGE.is_match(&captures[0]))
         .filter_map(|captures| captures.get(1))
         .map(|id| id.as_str())
         .filter(|id| plausible_order_id(id))
@@ -107,6 +117,11 @@ mod tests {
             extract_order_numbers("Order summary: SYN-1001"),
             ["SYN-1001"]
         );
+        assert!(extract_order_numbers("Pre-order 5-12 packs").is_empty());
+        assert_eq!(extract_order_numbers("Order #10-15"), ["10-15"]);
+        assert_eq!(extract_order_numbers("Order ID 10-15"), ["10-15"]);
+        assert_eq!(extract_order_numbers("Order SYN-123"), ["SYN-123"]);
+        assert_eq!(extract_order_numbers("Order 12345-2"), ["12345-2"]);
         // Words and unlabeled numbers are not order numbers.
         assert!(extract_order_numbers("Order status: Shipped").is_empty());
         assert!(extract_order_numbers("Order details 2026").is_empty());
