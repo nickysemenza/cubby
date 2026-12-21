@@ -237,7 +237,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
   },
 );
 
-it.each(["browser_follow", "browser_read"])(
+it.each(["browser_follow", "browser_read", "group"])(
   "uses the scoped initial page via %s and drops it on the next dispatch",
   async (tool) => {
     const faux = fauxProvider();
@@ -246,10 +246,30 @@ it.each(["browser_follow", "browser_read"])(
     const registry = createRegistry();
     let generation = "first";
     const reads: string[] = [];
-    const enqueue = vi.fn(async (_command: { preferStart?: true }) => ({
-      status: "refused",
-      reason: "Unavailable",
-    }));
+    const enqueue = vi.fn(
+      async (command: { preferStart?: true; url: string; commandId: string }) =>
+        tool === "group" && command.url === second
+          ? {
+              status: "already_completed",
+              commandId: command.commandId,
+              observation: {
+                url: second,
+                finalUrl: second,
+                origin: new URL(second).origin,
+                title: "First detail",
+                kind: "order",
+                links: [],
+                images: [],
+                text: "Synthetic",
+                identifiers: {},
+                challenge: { detected: false },
+              },
+            }
+          : {
+              status: "refused",
+              reason: "Unavailable",
+            },
+    );
     registry.install(
       browserRepairExtension({
         services: () =>
@@ -320,12 +340,15 @@ it.each(["browser_follow", "browser_read"])(
         seen.push(JSON.stringify(req.messages));
         return fauxAssistantMessage(
           fauxToolCall(
-            tool,
+            tool === "group" ? "browser_follow" : tool,
             tool === "browser_read"
               ? { url: second, reason: "Check listing" }
               : {
                   pageRef: "p1",
-                  linkRef: "details",
+                  linkRef:
+                    tool === "group"
+                      ? ["details", "details", "more"]
+                      : "details",
                   reason: "Check listing",
                 },
           ),
@@ -339,10 +362,16 @@ it.each(["browser_follow", "browser_read"])(
       (req) => {
         seen.push(JSON.stringify(req.messages));
         return fauxAssistantMessage(
-          fauxToolCall("browser_read", {
-            url: second,
-            reason: "Check after resume",
-          }),
+          tool === "group"
+            ? fauxToolCall("browser_follow", {
+                pageRef: "p1",
+                linkRef: ["details", "more"],
+                reason: "Check after resume",
+              })
+            : fauxToolCall("browser_read", {
+                url: second,
+                reason: "Check after resume",
+              }),
           { stopReason: "toolUse" },
         );
       },
@@ -373,9 +402,13 @@ it.each(["browser_follow", "browser_read"])(
       expect(presentation).toContain('"precedingText":"Beta"');
       expect(presentation.match(/precedingText/g)).toHaveLength(2);
       expect(seen[0]).not.toContain("internal-seed-id");
-      expect(enqueue).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ url: second, kind: "follow" }),
+      expect(enqueue.mock.calls.map(([call]) => call.url)).toEqual(
+        tool === "group" ? [second, third] : [second],
       );
+      for (const [call] of enqueue.mock.calls)
+        expect(call).toMatchObject({ kind: "follow" });
+      expect(seen[1]?.includes("First detail")).toBe(tool === "group");
+      expect(seen[1]?.includes("stoppedAt")).toBe(tool === "group");
       expect(seen[0]).toContain("private fixture marker");
       expect(seen[1]).toContain("private fixture marker");
       expect(enqueue.mock.calls[0]?.[0].preferStart).toBe(
@@ -389,8 +422,13 @@ it.each(["browser_follow", "browser_read"])(
       generation = "second";
       expect(await run("Resume")).toBe("done");
       expect(seen[2]).not.toContain("private fixture marker");
+      expect(enqueue).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenLastCalledWith(
-        expect.objectContaining({ url: second, kind: "read" }),
+        expect.objectContaining(
+          tool === "group"
+            ? { url: third, kind: "follow" }
+            : { url: second, kind: "read" },
+        ),
       );
       expect(reads).toEqual(["first"]);
     } finally {

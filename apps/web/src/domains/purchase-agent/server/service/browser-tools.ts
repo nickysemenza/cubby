@@ -376,20 +376,6 @@ function jsonResult(
   };
 }
 
-async function recordObservationPage(
-  api: ToolExecutionApi,
-  context: Context,
-  observation: BrowserCommandObservation,
-  generation: string,
-  commandId: string,
-): Promise<string> {
-  const evidenceRef = await browserEvidenceRef(commandId);
-  return api.commit(async (tx) => {
-    const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
-    return registerPage(doc, observation, evidenceRef, generation, commandId);
-  }, context);
-}
-
 function registerPage(
   doc: BrowserInvestigationDocState,
   observation: BrowserCommandObservation,
@@ -520,23 +506,47 @@ async function recordFailedBrowserCommand(args: {
 
 async function executeParkedBrowserCommand(args: {
   kind: "read" | "reread" | "follow";
-  compact?: boolean;
+  compact?: boolean | "auto";
   url: string;
   sectionHint?: string;
   label: string;
   services: () => RunServices;
-  generation: () => Promise<string | undefined>;
+  generation: string | undefined;
   api: ToolExecutionApi;
   context: Context;
 }): Promise<ToolExecutionResult | ToolPark<{ commandId: string }>> {
-  const { api, context } = args;
-  const generation = await args.generation();
+  const { api, context, generation } = args;
   if (!generation) {
     return jsonResult(
       { error: "Run generation is unavailable; cannot dispatch command." },
       { isError: true },
     );
   }
+
+  // Fresh and cached receipts must register the same evidence and show the same preview.
+  const present = async (
+    observation: BrowserCommandObservation,
+    id: string,
+  ) => {
+    const evidenceRef = await browserEvidenceRef(id);
+    const pageRef = await api.commit(async (tx) => {
+      const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+      return registerPage(doc, observation, evidenceRef, generation, id);
+    }, context);
+    if (api.wake && api.checkpoint)
+      await api.details(
+        {
+          stage: "analyzing",
+          label: `Observed ${observation.title || observation.finalUrl}`,
+          url: observation.finalUrl,
+          pageRef,
+        },
+        context,
+      );
+    return jsonResult(
+      summarizeObservationForModel(pageRef, observation, args.compact),
+    );
+  };
 
   // Wake path: either Chrome delivered the BrowserCommandSignal or the park timed out.
   if (api.wake && api.checkpoint) {
@@ -560,27 +570,8 @@ async function executeParkedBrowserCommand(args: {
       expireIfPending: timedOut,
     });
 
-    if (result.status === "completed" && result.observation) {
-      const pageRef = await recordObservationPage(
-        api,
-        context,
-        result.observation,
-        generation,
-        checkpoint.commandId,
-      );
-      await api.details(
-        {
-          stage: "analyzing",
-          label: `Observed ${result.observation.title || result.observation.finalUrl}`,
-          url: result.observation.finalUrl,
-          pageRef,
-        },
-        context,
-      );
-      return jsonResult(
-        summarizeObservationForModel(pageRef, result.observation, args.compact),
-      );
-    }
+    if (result.status === "completed" && result.observation)
+      return present(result.observation, checkpoint.commandId);
 
     return recordFailedBrowserCommand({
       api,
@@ -635,16 +626,7 @@ async function executeParkedBrowserCommand(args: {
         { isError: true },
       );
     }
-    const ref = await recordObservationPage(
-      api,
-      context,
-      saved.observation,
-      generation,
-      receipt,
-    );
-    return jsonResult(
-      summarizeObservationForModel(ref, saved.observation, args.compact),
-    );
+    return present(saved.observation, receipt);
   }
 
   const enqueued = await args.services().enqueueBrowserCommand({
@@ -667,16 +649,7 @@ async function executeParkedBrowserCommand(args: {
   }
   if (enqueued.status === "already_completed") {
     await api.memo("browser-page-receipt", enqueued.commandId, context);
-    const pageRef = await recordObservationPage(
-      api,
-      context,
-      enqueued.observation,
-      generation,
-      enqueued.commandId,
-    );
-    return jsonResult(
-      summarizeObservationForModel(pageRef, enqueued.observation, args.compact),
-    );
+    return present(enqueued.observation, enqueued.commandId);
   }
   if (enqueued.status === "already_failed") {
     return recordFailedBrowserCommand({
@@ -757,17 +730,22 @@ const readSchema = z.toJSONSchema(readInput);
 // grant checks and timeout. Rejoining by key after each wake needs no second
 // copy of the evidence and cannot issue an extra visit.
 async function readApprovedPages(
-  urls: string[],
+  targets: string[],
   reason: string,
   api: ToolExecutionApi,
   context: Context,
+  pageRef?: string,
 ): Promise<ToolExecutionResult | ToolPark> {
   const pages: JsonValue[] = [];
-  const unique = [...new Set(urls)];
-  for (const [index, url] of unique.entries()) {
+  const unique = [...new Set(targets)];
+  for (const [index, target] of unique.entries()) {
     const child = await api.executeTool(
-      "browser_read",
-      { url, reason, compact: true },
+      pageRef ? "browser_follow" : "browser_read",
+      {
+        ...(pageRef ? { pageRef, linkRef: target } : { url: target }),
+        reason,
+        compact: true,
+      },
       context,
       { key: "listing-" + index, wait: false },
     );
@@ -816,57 +794,31 @@ async function readApprovedPages(
   return jsonResult({ pages, remaining: 0 });
 }
 
-const followSchema = z.toJSONSchema(
-  z.object({
-    pageRef: z
-      .string()
-      .trim()
-      .min(1)
-      .max(16)
-      .describe(
-        "Use savedEvidence.initialPage.pageRef or the pageRef of a browser result.",
-      ),
-    linkRef: z
-      .string()
-      .trim()
-      .min(1)
-      .max(32)
-      .describe(
-        "Link reference from that page's links list (e.g. l1 for 'View Receipt' or a product listing).",
-      ),
-    reason: z
-      .string()
-      .trim()
-      .min(1)
-      .max(240)
-      .describe("Short human-readable reason for following this link."),
-  }),
-);
+const linkRef = z.string().trim().min(1).max(32);
+const followInput = z.object({
+  pageRef: z.string().trim().min(1).max(16),
+  linkRef: z
+    .union([linkRef, z.array(linkRef).min(1).max(BROWSER_READ_BATCH_SIZE)])
+    .describe(
+      "One link ref or a list of independent link refs from the same page. Groups return compact results and stop on refusal or challenge.",
+    ),
+  ...readInput.pick({ reason: true, compact: true }).shape,
+});
 
-const rereadSchema = z.toJSONSchema(
-  z.object({
-    pageRef: z
-      .string()
-      .trim()
-      .min(1)
-      .max(16)
-      .describe("Page reference to re-read (e.g. after sign-in or SPA load)."),
-    sectionHint: z
-      .string()
-      .trim()
-      .max(200)
-      .optional()
-      .describe(
-        "An exact visible heading to start text and links at when earlier content fills the page budget. Missing or repeated headings return the usual view.",
-      ),
-    reason: z
-      .string()
-      .trim()
-      .min(1)
-      .max(240)
-      .describe("Short reason for re-reading this page."),
-  }),
-);
+const rereadInput = z.object({
+  pageRef: followInput.shape.pageRef.describe(
+    "Page reference to re-read (e.g. after sign-in or SPA load).",
+  ),
+  sectionHint: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .describe(
+      "An exact visible heading to start text and links at when earlier content fills the page budget. Missing or repeated headings return the usual view.",
+    ),
+  reason: readInput.shape.reason,
+});
 
 const askMemberInput = z.strictObject({
   kind: browserInterventionKind.describe(
@@ -1293,7 +1245,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Pass one url for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. For missing photos follow the relevant product link.",
+          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. For missing photos follow the relevant product link.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
@@ -1374,10 +1326,10 @@ export function browserRepairExtension(input: {
           return executeParkedBrowserCommand({
             kind: "read",
             url: targetUrl,
-            compact: parsed.compact,
+            compact: parsed.compact ?? "auto",
             label: parsed.reason,
             services,
-            generation: () => generationFor(api, context),
+            generation: await generationFor(api, context),
             api,
             context,
           });
@@ -1424,40 +1376,50 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_follow",
         description:
-          "Follow one locally verified safe link (`linkRef`) discovered on an earlier observed page (`pageRef`) — such as a 'View Receipt' link or an item's product detail link.",
-        parameters: followSchema,
+          "Follow verified links from a saved pageRef. Group independent order links by passing their flow or links refs together in linkRef.",
+        parameters: z.toJSONSchema(followInput),
         outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const parsed = z
-            .object({
-              pageRef: z.string().trim().min(1),
-              linkRef: z.string().trim().min(1),
-              reason: z.string().trim().min(1).max(240),
-            })
-            .parse(rawArgs);
+          const parsed = followInput.parse(rawArgs);
+          const generation = await generationFor(api, context);
           const state = await api.snapshot(
             BrowserInvestigationDoc,
             api.conversationId,
             context,
           );
           const page = state?.pages[parsed.pageRef];
-          const link = page?.links[parsed.linkRef];
-          if (!page || !link) {
-            return jsonResult(
-              {
-                ok: false,
-                error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${parsed.linkRef}'. Use a link ref from the saved page or a browser result.`,
-              },
-              { isError: true },
-            );
+          const refs = Array.isArray(parsed.linkRef)
+            ? parsed.linkRef
+            : [parsed.linkRef];
+          const destinations = new Map<string, string>();
+          for (const ref of refs) {
+            const href = page?.links?.[ref]?.href;
+            if (!generation || page?.generation !== generation || !href)
+              return jsonResult(
+                {
+                  ok: false,
+                  error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${ref}'. Use a link ref from the saved page or a browser result.`,
+                },
+                { isError: true },
+              );
+            if (!destinations.has(href)) destinations.set(href, ref);
           }
+          if (Array.isArray(parsed.linkRef))
+            return readApprovedPages(
+              [...destinations.values()],
+              parsed.reason,
+              api,
+              context,
+              parsed.pageRef,
+            );
           return executeParkedBrowserCommand({
             kind: "follow",
-            url: link.href,
+            url: page!.links[parsed.linkRef]!.href,
+            compact: parsed.compact,
             label: parsed.reason,
             services,
-            generation: () => generationFor(api, context),
+            generation,
             api,
             context,
           });
@@ -1468,17 +1430,11 @@ export function browserRepairExtension(input: {
         name: "browser_reread",
         description:
           "Re-read an already visited page (`pageRef`), for example after the member completes sign-in or CAPTCHA via ask_member, or after an SPA needed more time to render.",
-        parameters: rereadSchema,
+        parameters: z.toJSONSchema(rereadInput),
         outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const parsed = z
-            .object({
-              pageRef: z.string().trim().min(1),
-              sectionHint: z.string().trim().max(200).optional(),
-              reason: z.string().trim().min(1).max(240),
-            })
-            .parse(rawArgs);
+          const parsed = rereadInput.parse(rawArgs);
           const state = await api.snapshot(
             BrowserInvestigationDoc,
             api.conversationId,
@@ -1497,7 +1453,7 @@ export function browserRepairExtension(input: {
             sectionHint: parsed.sectionHint,
             label: parsed.reason,
             services,
-            generation: () => generationFor(api, context),
+            generation: await generationFor(api, context),
             api,
             context,
           });

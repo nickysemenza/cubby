@@ -1018,6 +1018,47 @@ test("repeated identical attributes do not delay a ready page or fake hydration"
   });
 });
 
+test("an animated navbar does not delay a ready page or fake hydration", async ({
+  page,
+}) => {
+  await page.setContent(
+    "<nav>Navigation</nav><main>" + "Synthetic details ".repeat(10) + "</main>",
+  );
+  await page.evaluate(() => {
+    const nav = document.querySelector("nav")!;
+    setInterval(() => {
+      nav.style.opacity = nav.classList.toggle("active") ? "1" : "0.9";
+    }, 20);
+  });
+  const options = { quietMs: 120, maxWaitMs: 1200 };
+  expect(await page.evaluate(waitForStableDom, options)).toMatchObject({
+    settled: true,
+    ready: true,
+    mutated: false,
+  });
+  expect(
+    await page.evaluate(waitForStableDom, {
+      ...options,
+      waitForMutation: true,
+    }),
+  ).toMatchObject({
+    settled: false,
+    ready: true,
+    mutated: false,
+  });
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    main.setAttribute("aria-busy", "true");
+    setTimeout(() => {
+      main.textContent = "Synthetic order details ".repeat(10);
+      main.removeAttribute("aria-busy");
+    }, 250);
+  });
+  const result = await page.evaluate(waitForStableDom, options);
+  expect(result).toMatchObject({ settled: true, ready: true });
+  expect(result.primaryChars).toBeGreaterThanOrEqual(200);
+});
+
 test("a labelled overlay pairs the order link with visible text only", async ({
   page,
 }) => {
@@ -2689,7 +2730,7 @@ test("query order numbers require a complete printed identifier", async ({
     }),
   );
   await page.goto(
-    "https://store.example/details?orderId=SYN-10&orderId=SYN-101&order_id=SYN-102&order_id=SYN-103&order_number=SYN-104",
+    "https://store.example/details?orderId=%FF&orderId=%2540abc&orderId=user%40example.org&orderId=abcdefghijklmnopqrstuvwxyz&orderId=SYN-10&orderId=SYN%2D101&order_id=SYN-102&order_id=SYN-103&order_number=SYN-104",
   );
   const bundle = await page.evaluate(compactPageBundle, {
     mode: "investigation" as const,

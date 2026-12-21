@@ -132,12 +132,11 @@ citations. Cubby applies the member’s policy.
    labels by printed context such as precedingText. Link order is not evidence.
    If the saved page cannot distinguish the links, leave the destination
    unresolved without reloading the page or guessing.
-   - For multiple independent links, including order details on a history
-     page, send their exact approved hrefs together in browser_read.urls
-     (up to ${BROWSER_READ_BATCH_SIZE} per call). Include the unread order detail with
-     its listings when needed. Skip it for listing-only tasks.
-   - Use browser_follow with pageRef and links[].ref for a single link or
-     when the next destination depends on the result.
+   - Group independent links from one page in browser_follow with pageRef
+     and an array of linkRef values from flow or links. For approved URLs
+     use browser_read.urls (up to ${BROWSER_READ_BATCH_SIZE} per call). Include the
+     unread order detail with its listings unless only listings are needed.
+     Follow one link when the next destination depends on the result.
    - If \`challenge.detected\` is true or \`errorCode\` is \`login_required\` /
      \`captcha\`, call \`ask_member\` with \`kind: "sign_in"\` or \`"captcha"\` and
      \`openUrl\`, including \`sourcePage\` for a saved link from a later page.

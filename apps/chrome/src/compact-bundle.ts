@@ -3418,6 +3418,8 @@ export function compactPageBundle(
   const readQueryOrderIds = () => {
     const ids = new Set<string>();
     const params = new URL(location.href).searchParams;
+    // URLSearchParams has decoded each value once. The identifier alphabet
+    // excludes residual escapes, addresses and malformed UTF-8.
     for (const name of [
       "orderID",
       "orderId",
@@ -3426,21 +3428,12 @@ export function compactPageBundle(
       "orderNumber",
       "ordernumber",
       "order_number",
-    ])
+    ]) {
       for (const raw of params.getAll(name)) {
         const value = raw.trim();
-        const forms = decodeStrict(value);
-        if (
-          value.length < 3 ||
-          value.length > 64 ||
-          !/^[\w-]+$/u.test(value) ||
-          secretValue(value) ||
-          !forms ||
-          forms.some((form) => form.includes("@"))
-        )
-          continue;
-        ids.add(value);
+        if (/^[\w-]{3,64}$/u.test(value) && !secretValue(value)) ids.add(value);
       }
+    }
     if (!ids.size) return [];
     const text = document.body ? walkText(document.body) : "";
     const printed = new Set(printedTokens(text));
@@ -4042,9 +4035,9 @@ export function waitForStableDom(options: {
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
 
     const pending = '[aria-busy="true"], [role="progressbar"]';
+    const primary = "main, [role=main], article";
     const primaryStats = () => {
-      const root =
-        document.querySelector("main, [role='main'], article") ?? document.body;
+      const root = document.querySelector(primary) ?? document.body;
       const renderedText = (element: Element | null) =>
         element instanceof HTMLElement
           ? element.innerText
@@ -4156,20 +4149,26 @@ export function waitForStableDom(options: {
     };
 
     const observer = new MutationObserver((records) => {
-      // Some pages keep writing the current class or style. An identical
-      // write neither hydrates the page nor restarts its quiet period.
-      if (
-        records.every(
-          (record) =>
-            record.type === "attributes" &&
-            record.target instanceof Element &&
-            record.attributeName !== null &&
-            record.target.getAttribute(record.attributeName) ===
-              record.oldValue,
-        )
-      )
-        return;
-      bumpQuiet();
+      // A navigation animation outside the primary content can run forever.
+      // Still wait on text, structure, busy indicators and visibility in main.
+      for (const { type, target, attributeName, oldValue } of records) {
+        if (
+          type === "attributes" &&
+          target instanceof Element &&
+          attributeName
+        ) {
+          if (target.getAttribute(attributeName) === oldValue) continue;
+          if (
+            (attributeName === "style" || attributeName === "class") &&
+            target.closest("nav, [role=navigation]") &&
+            !target.closest(primary) &&
+            !target.querySelector(primary) &&
+            document.querySelector(primary)
+          )
+            continue;
+        }
+        return bumpQuiet();
+      }
     });
 
     const target = document.body ?? document.documentElement;
