@@ -50,12 +50,20 @@ export function isStoredValueP2pAccount(account: {
 const foldWhitespace = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 
-const isOnlyPaymentApp = (value: string) => {
+/**
+ * Whether `value` names a payment app itself (case- and whitespace-folded exact
+ * match against `PAYMENT_APPS`), as opposed to a merchant paid through one
+ * such as `"PP*Something"`.
+ */
+export function isPaymentAppVendorName(
+  value: string | null | undefined,
+): boolean {
+  if (!value) return false;
   const folded = foldWhitespace(value);
   return PAYMENT_APPS.some(
     ({ vendorName }) => folded === vendorName.toLowerCase(),
   );
-};
+}
 
 /**
  * Extracts `(counterparty, memo)` from common P2P aggregator descriptor formats:
@@ -76,14 +84,14 @@ export function parseP2pDescriptor(
   if (quoted) {
     const counterparty = quoted[1]?.trim() ?? "";
     const memo = quoted[2]?.trim() ?? "";
-    if (counterparty && memo && !isOnlyPaymentApp(counterparty)) {
+    if (counterparty && memo && !isPaymentAppVendorName(counterparty)) {
       return { counterparty, memo };
     }
   }
 
   const merchantIsGenericP2p =
     !merch ||
-    isOnlyPaymentApp(merch) ||
+    isPaymentAppVendorName(merch) ||
     foldWhitespace(merch) === foldWhitespace(raw);
   if (merchantIsGenericP2p) {
     const fromTo = /^(.+?)\s+(?:from|to)\s+(.+?)(?:\s+paid\s+you)?\s*$/iu.exec(
@@ -96,7 +104,7 @@ export function parseP2pDescriptor(
       if (
         memo &&
         counterparty &&
-        !isOnlyPaymentApp(counterparty) &&
+        !isPaymentAppVendorName(counterparty) &&
         !/\b(checking|savings|bank|account|credit|card)\b/iu.test(counterparty)
       ) {
         return { counterparty, memo };
@@ -122,7 +130,8 @@ export function matchHouseholdMemberP2p(input: {
   const parsed = parseP2pDescriptor(input.merchant, input.rawDescription);
   const merch = (input.merchant ?? "").trim();
   const counterparty =
-    parsed?.counterparty ?? (merch && !isOnlyPaymentApp(merch) ? merch : null);
+    parsed?.counterparty ??
+    (merch && !isPaymentAppVendorName(merch) ? merch : null);
   if (!counterparty) return null;
 
   const folded = foldWhitespace(counterparty);
