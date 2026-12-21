@@ -122,7 +122,7 @@ Option glyphs load lazily through `ui/domain/option-glyphs.gen.ts`, except two r
 
 ## Enforcement
 
-These Oxlint rules hold the system in place (`vite.config.ts`, `tools/oxlint/cubby/`):
+These Oxlint rules hold the system in place (`tools/vite/lint.ts`, `tools/oxlint/cubby/`):
 
 | Invariant                                                             | Enforcer                                                                                                                           |
 | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -135,4 +135,4 @@ These Oxlint rules hold the system in place (`vite.config.ts`, `tools/oxlint/cub
 | One record-list engine                                                | `eslint/no-restricted-properties` (`setColumnOrder`, `setColumnPinning`, `column.pin`)                                             |
 | Layer boundaries                                                      | `cubby/domain-layers`                                                                                                              |
 | Formatting through shared helpers                                     | `cubby/no-undefined-money-class`, `cubby/no-inline-display-format`                                                                 |
-| Data safety (never relaxed for UI work)                               | `cubby/require-soft-delete-filter`, `vite.config.ts` purchase-agent boundary override                                              |
+| Data safety (never relaxed for UI work)                               | `cubby/require-soft-delete-filter`, `tools/vite/lint.ts` purchase-agent boundary override                                          |

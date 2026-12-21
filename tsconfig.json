@@ -24,8 +24,10 @@
     "noEmit": true
   },
   "include": [
+    "vite.config.ts",
     "tools/*.ts",
     "tools/lib/**/*.ts",
+    "tools/vite/**/*.ts",
     "tools/oxlint/**/*.test.ts",
     "apps/apple/tooling/**/*.ts",
     "apps/web/tooling/dev-services/**/*.ts",
