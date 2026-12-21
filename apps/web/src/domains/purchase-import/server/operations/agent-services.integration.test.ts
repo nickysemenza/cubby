@@ -7229,101 +7229,128 @@ describe("non-agent host service authority", () => {
     }
   });
 
-  it("checks the direct receipt order link again when the source changes", async () => {
-    const { party, account, vendor, env } = await paperAccount();
-    const db = getDb(ctx.db);
-    const orderId = "TEST-495";
-    const url = "https://www.paper.example/details?orderID=" + orderId;
-    const order = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: vendor.id,
-      vendorAccountId: account.id,
-      date: "2026-10-01",
-      orderId,
-    });
-    const mail = await linkedSources(
-      party.id,
-      order.id,
-      vendor.id,
-      "printed",
-      url + "&ref_=receipt",
-      orderId,
-      null,
-      "orders@paper.example",
-    );
-    await db
-      .update(emailTable)
-      .set({
-        classification: "related",
-        status: "completed",
-        orderKeys: [orderId],
-        mailKeysChecksum: "e".repeat(64),
-      })
-      .where(eq(emailTable.id, mail.emailId));
-    const invoke = memberClient();
-    const started = await withCfEnv(
-      {
-        ...env,
-        BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
-          send: vi.fn(async () => {}),
-        }),
-      },
-      () =>
-        invoke("run", {
-          action: "start_repair",
-          input: { purchaseShortcode: order.shortcode, mode: "investigate" },
-        }),
-    );
-    const { runId } = z
-      .object({ runId: z.string() })
-      .parse(started.structuredContent);
-    const context = async () =>
-      (await invoke("run_read", { action: "repair_context", input: { runId } }))
-        .structuredContent;
-    expect(await context()).toMatchObject({
-      initialUrl: url,
-      purchase: { orderUrl: null },
-      allowedOrigins: ["paper.example"],
-    });
-    const [row] = await db.select().from(run).where(eq(run.shortcode, runId));
-    if (!row?.dispatchEventId) throw Error("Missing dispatch");
-    const generation = row.dispatchEventId;
-    const visit = (href: string) =>
-      enqueueBrowserCommand(ctx.db, row.id, {
-        kind: "read",
-        url: href,
-        generation,
-        commandId: crypto.randomUUID(),
-        piTaskId: crypto.randomUUID(),
+  it.each([false, true])(
+    "checks the direct receipt order link again when the source changes (redirect %s)",
+    async (redirect) => {
+      const { party, account, vendor, env } = await paperAccount();
+      const db = getDb(ctx.db);
+      const orderId = "TEST-495";
+      const home = "https://www.paper.example";
+      const opaqueUrl = home + "/account/orders/detail/?o=Abc4567890XYZ";
+      const url = redirect
+        ? home + "/account/orders/details/" + orderId
+        : home + "/details?orderID=" + orderId;
+      using request = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (input, init) => {
+          if (
+            String(input) !== opaqueUrl ||
+            init?.redirect !== "manual" ||
+            init.credentials !== "omit"
+          )
+            throw Error("Unexpected request");
+          return new Response(null, {
+            status: 302,
+            headers: { location: new URL(url).pathname },
+          });
+        });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: "2026-10-01",
+        orderId,
       });
-    expect(await visit(url + "1")).toMatchObject({ status: "refused" });
-    expect(await visit(url)).toMatchObject({ status: "queued" });
-    await db
-      .update(emailTable)
-      .set({ contentClearedAt: new Date() })
-      .where(eq(emailTable.id, mail.emailId));
-    expect(await context()).toMatchObject({ initialUrl: null });
-    expect(await visit(url)).toMatchObject({ status: "refused" });
-    const instance = await resolveBrowserInstance(
-      ctx.db,
-      ctx.actor.userId,
-      crypto.randomUUID(),
-      { autoRegister: true },
-    );
-    if (instance.kind !== "active") throw Error("Missing browser");
-    const claim = await claimNextBrowserCommand(ctx.db, {
-      grantId: instance.grant.id,
-      member: instance.member,
-      deviceLabel: (await grantSummary(instance.grant)).deviceLabel,
-      memberName: instance.memberName,
-    });
-    expect(claim.command).toBeNull();
-    expect(
+      const mail = await linkedSources(
+        party.id,
+        order.id,
+        vendor.id,
+        "printed",
+        redirect ? "" : url + "&ref_=receipt",
+        orderId,
+        redirect ? `<a href="${opaqueUrl}">${orderId}</a>` : null,
+        "orders@paper.example",
+      );
       await db
-        .select({ status: browserAgentCommand.status })
-        .from(browserAgentCommand)
-        .where(eq(browserAgentCommand.runId, row.id)),
-    ).toEqual([{ status: "cancelled" }]);
-  });
+        .update(emailTable)
+        .set({
+          classification: "related",
+          status: "completed",
+          orderKeys: [orderId],
+          mailKeysChecksum: "e".repeat(64),
+        })
+        .where(eq(emailTable.id, mail.emailId));
+      const invoke = memberClient();
+      const started = await withCfEnv(
+        {
+          ...env,
+          BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+            send: vi.fn(async () => {}),
+          }),
+        },
+        () =>
+          invoke("run", {
+            action: "start_repair",
+            input: { purchaseShortcode: order.shortcode, mode: "investigate" },
+          }),
+      );
+      const { runId } = z
+        .object({ runId: z.string() })
+        .parse(started.structuredContent);
+      const context = async () =>
+        (
+          await invoke("run_read", {
+            action: "repair_context",
+            input: { runId },
+          })
+        ).structuredContent;
+      expect(await context()).toMatchObject({
+        initialUrl: url,
+        purchase: { orderUrl: null },
+        allowedOrigins: ["paper.example"],
+      });
+      const [row] = await db.select().from(run).where(eq(run.shortcode, runId));
+      if (!row?.dispatchEventId) throw Error("Missing dispatch");
+      expect(JSON.stringify(row.input)).not.toContain("?o=");
+      const generation = row.dispatchEventId;
+      const visit = (href: string) =>
+        enqueueBrowserCommand(ctx.db, row.id, {
+          kind: "read",
+          url: href,
+          generation,
+          commandId: crypto.randomUUID(),
+          piTaskId: crypto.randomUUID(),
+        });
+      expect(await visit(url + "1")).toMatchObject({ status: "refused" });
+      expect(await visit(url)).toMatchObject({ status: "queued" });
+      await db
+        .update(emailTable)
+        .set({ contentClearedAt: new Date() })
+        .where(eq(emailTable.id, mail.emailId));
+      expect(await context()).toMatchObject({ initialUrl: null });
+      expect(await visit(url)).toMatchObject({ status: "refused" });
+      const instance = await resolveBrowserInstance(
+        ctx.db,
+        ctx.actor.userId,
+        crypto.randomUUID(),
+        { autoRegister: true },
+      );
+      if (instance.kind !== "active") throw Error("Missing browser");
+      const claim = await claimNextBrowserCommand(ctx.db, {
+        grantId: instance.grant.id,
+        member: instance.member,
+        deviceLabel: (await grantSummary(instance.grant)).deviceLabel,
+        memberName: instance.memberName,
+      });
+      expect(claim.command).toBeNull();
+      expect(
+        await db
+          .select({ status: browserAgentCommand.status })
+          .from(browserAgentCommand)
+          .where(eq(browserAgentCommand.runId, row.id)),
+      ).toEqual([{ status: "cancelled" }]);
+      expect(request).toHaveBeenCalledTimes(redirect ? 1 : 0);
+    },
+  );
 
   it("limits linked receipt text to the current member, active repair and order window", async () => {
     const {

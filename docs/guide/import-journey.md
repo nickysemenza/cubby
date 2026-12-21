@@ -268,8 +268,10 @@ leaves the fact open. Reading it grants no authority to change an order.
 
 For a single online order with no starting page, Pi can open a direct
 order link printed on its receipt. The sender must identify the vendor.
-The link must carry the exact order number and use an already allowed
-store host. Cubby skips tracking redirects and ambiguous matches. It
+The page must carry the exact order number and use an already allowed
+store host. When the number labels a single order detail link, Cubby can
+request that link once without cookies and check the destination before
+Chrome opens it. Cubby skips cross-origin redirects and ambiguous matches. It
 checks the receipt again before Chrome visits the page and when Chrome
 returns evidence. The link alone cannot fill the saved order URL or
 confirm delivery.

@@ -1,6 +1,9 @@
 import { expect, it } from "vite-plus/test";
 
-import { receiptOrderPage } from "./receipt-order-page";
+import {
+  receiptOrderDestination,
+  receiptOrderPage,
+} from "./receipt-order-page";
 const home = "https://paper.example";
 const url = home + "/orders?orderID=ORD-23";
 const read = (body: string) => receiptOrderPage(body, home, "ORD-23");
@@ -23,4 +26,61 @@ it.each([
   "Open " + url,
 ])("refuses ambiguous or unsafe receipt text %s", (body) => {
   expect(read(body)).toBeNull();
+});
+
+const anchor = {
+  text: "#ORD-23",
+  href: home + "/account/orders/detail/?o=Abc4567890XYZ%3D%3D",
+};
+const detail = home + "/account/orders/details/ORD-23";
+it("uses the store's exact order destination once", async () => {
+  const visits: string[] = [];
+  expect(
+    await receiptOrderDestination(
+      "",
+      [anchor, anchor],
+      home,
+      "ORD-23",
+      async (link) => {
+        visits.push(link.href);
+        return new URL(detail);
+      },
+    ),
+  ).toBe(detail);
+  expect(visits).toEqual([anchor.href]);
+});
+it.each([
+  detail + "0",
+  detail + "?token=x",
+  detail.replace("paper", "other"),
+  home + "/login",
+  home + "/cancel/orders/ORD-23",
+  null,
+])("rejects a redirect to %s", async (target) => {
+  expect(
+    await receiptOrderDestination("", [anchor], home, "ORD-23", async () =>
+      target ? new URL(target) : null,
+    ),
+  ).toBeNull();
+});
+it("only requests one unambiguous store detail link labeled with the order number", async () => {
+  const visits: URL[] = [];
+  for (const links of [
+    [{ ...anchor, text: "ORD-230" }],
+    [anchor, { ...anchor, href: anchor.href + "x" }],
+    ...[
+      anchor.href.replace("paper", "other"),
+      anchor.href.replace("account", "cancel"),
+      anchor.href + "&action=pay",
+      anchor.href.replace("detail", "return"),
+    ].map((href) => [{ ...anchor, href }]),
+  ]) {
+    expect(
+      await receiptOrderDestination("", links, home, "ORD-23", async (link) => {
+        visits.push(link);
+        return null;
+      }),
+    ).toBeNull();
+  }
+  expect(visits).toEqual([]);
 });
