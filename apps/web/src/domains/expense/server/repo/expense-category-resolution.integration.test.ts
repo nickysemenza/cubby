@@ -130,6 +130,7 @@ describe("Expense category resolution", () => {
       productId: typeof f.product.id | null = null,
       cost = 100n,
       offsetsExpenseId: typeof f.expense.id | null = null,
+      flags: { future?: boolean; economicRole?: "reimbursement" } = {},
     ) =>
       insertWithShortcode(ctx.db, "expense", {
         name,
@@ -139,6 +140,7 @@ describe("Expense category resolution", () => {
         date: "2026-09-01",
         cost,
         offsetsExpenseId,
+        ...flags,
         costType: "materials",
         lineKind: "principal",
       });
@@ -160,6 +162,22 @@ describe("Expense category resolution", () => {
       f.product.id,
       100n,
       productRefund.id,
+    );
+    const planned = await line(
+      "Steel bolt 1.5 mm",
+      f.gifts.id,
+      null,
+      100n,
+      null,
+      { future: true },
+    );
+    const reimbursement = await line(
+      "Fixture sneaker",
+      f.electronics.id,
+      f.product.id,
+      100n,
+      null,
+      { economicRole: "reimbursement" },
     );
     const productSample = await line("Free sample", null, f.product.id, 0n);
     const noCharge = await line("Steel bolt 1.5 mm", null, null, 0n);
@@ -217,6 +235,8 @@ describe("Expense category resolution", () => {
       noCharge,
       productRefund,
       offset,
+      planned,
+      reimbursement,
       productSample,
     ])
       expect(initial.has(row.id)).toBe(false);

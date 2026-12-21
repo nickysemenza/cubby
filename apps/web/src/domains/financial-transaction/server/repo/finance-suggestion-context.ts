@@ -4,8 +4,6 @@ import {
   type FinanceCategoryApplyInput,
   financeCategoryReviewSchema,
 } from "@cubby/schemas/ai";
-import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   financeReviewFields,
   isFinanceReviewEntity,
@@ -19,6 +17,7 @@ import {
   type ExpenseSpendingCategoryResolutionDraft,
   expenseSpendingCategoryResolutionSql,
   expenseCategoryRepeatsSql,
+  vendorItemEvidenceSql,
   parseExpenseCategoryResolution,
   spendingClassificationRevision,
 } from "~/domains/expense/server/repo/expense-category-resolution";
@@ -30,7 +29,7 @@ import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -169,10 +168,8 @@ export async function loadFinanceSuggestionContext(
       SELECT e.shortcode, e.name, ${minorToDollarsSql(sql`e."costMinor"`, "float8")} AS cost,
         e."productQuantity"
       FROM "Expense" e
-      WHERE e."purchaseId" = saved."purchaseId" AND e.id <> saved.id AND ${notDeleted("e")}
-        AND e."lineKind" = ${expenseLineKindSchema.enum.principal}
-        AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-        AND ${sql.raw(actualExpenseSql("e"))} AND e."costMinor" > 0 AND e."offsetsExpenseId" IS NULL
+      WHERE e."purchaseId" = saved."purchaseId" AND e.id <> saved.id
+        AND ${vendorItemEvidenceSql("e")}
       ORDER BY e.shortcode LIMIT 200
     ) item
   )`

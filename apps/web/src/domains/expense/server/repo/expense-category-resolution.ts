@@ -1,3 +1,4 @@
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
@@ -33,7 +34,7 @@ import {
   chainValueSql,
 } from "~/server/db/computed/declared-chain";
 import { type Database } from "~/server/db/database";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
@@ -209,6 +210,14 @@ const storedExpenseSpendingCategorySql = (
 const matchDescription = (text: SQL) =>
   sql`trim(regexp_replace(lower(${text}), '(?<![0-9])[[:punct:]]|[[:punct:]](?![0-9])|[[:space:]]+', ' ', 'g'))`;
 
+/** Receipt context and correction reuse both describe actual items bought from a seller. */
+export function vendorItemEvidenceSql(alias: "e" | "line") {
+  return sql`${notDeleted(alias)} AND ${sql.raw(actualExpenseSql(alias))}
+    AND ${column(alias, "economicRole")} = ${expenseEconomicRoleSchema.enum.vendor}
+    AND ${column(alias, "lineKind")} = ${principalLine}
+    AND ${column(alias, "costMinor")} > 0 AND ${column(alias, "offsetsExpenseId")} IS NULL`;
+}
+
 /** Shared key eligibility for both prediction evidence and its invalidation. */
 function repeatKeys(direct: SQL, scope: SQL) {
   const normalized = (value: SQL) =>
@@ -223,8 +232,7 @@ function repeatKeys(direct: SQL, scope: SQL) {
     JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
     ${scope}
     LEFT JOIN "Product" product ON product.id=line."productId" AND ${notDeleted("product")}
-    WHERE ${notDeleted("line")} AND line."lineKind"=${principalLine}
-      AND line."costMinor" > 0 AND line."offsetsExpenseId" IS NULL
+    WHERE ${vendorItemEvidenceSql("line")}
       AND (product.id IS NOT NULL OR
         (line."productId" IS NULL AND line."bookingTransactionCode" IS NULL))
   ), keyed AS (
