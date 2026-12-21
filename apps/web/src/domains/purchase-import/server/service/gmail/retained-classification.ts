@@ -55,7 +55,7 @@ export async function classifyRetainedEmail(
   );
   const saved = await readRetainedClassificationQuestion(db, email, inputHash);
   if (!saved) return result("frozen");
-  if (saved.output == null && !saved.sentWithoutAnswer) {
+  if (saved.output == null) {
     if (answerOnly || !saved.mayRequest) return result("frozen");
     try {
       await runUncertainMailClassification(db, question, {
@@ -85,27 +85,18 @@ export async function classifyRetainedEmail(
         current,
         inputHash,
       );
-      if (!live) return result("frozen");
-      const answer =
-        live.output == null
-          ? undefined
-          : uncertainMailAsk.output.parse(live.output);
-      const wait = live.sentWithoutAnswer
-        ? retainedMailClassificationWait.sent
-        : undefined;
+      if (live?.output == null) return result("frozen");
+      const answer = uncertainMailAsk.output.parse(live.output);
       const classification =
-        answer?.disposition === "classified" ? answer.relevance : "uncertain";
+        answer.disposition === "classified" ? answer.relevance : "uncertain";
       const reason =
-        answer?.disposition === "classified"
+        answer.disposition === "classified"
           ? `Isolated classification: ${answer.kind}`
-          : answer
-            ? retainedMailClassificationWait[
-                answer.reason === "classifier_unavailable"
-                  ? "exhausted"
-                  : answer.reason
-              ]
-            : wait;
-      if (!reason) return result("frozen");
+          : retainedMailClassificationWait[
+              answer.reason === "classifier_unavailable"
+                ? "exhausted"
+                : answer.reason
+            ];
       const observation = await recordEmailClassificationObservation(
         tx,
         {
