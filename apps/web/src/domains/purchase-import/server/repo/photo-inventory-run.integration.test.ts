@@ -17,6 +17,7 @@ import {
   startPhotoInventoryCoordinator,
   startPhotoInventoryRun,
 } from "~/domains/photo-import/server/repo/run/photo-run";
+import { loadPhotoRun } from "~/domains/photo-import/server/repo/run/run-state";
 import { readRun } from "~/domains/run/server/repo/run";
 import {
   controlRun,
@@ -595,5 +596,80 @@ describe("photo import finalize", () => {
         ctx.actor,
       ),
     ).rejects.toThrow("not a photo-inventory run");
+  });
+
+  it("refuses photo-only run_read actions on a purchase_repair Run with typed errors", async () => {
+    const party = await createMember();
+    const repairRun = await insertWithShortcode(ctx.db, "run", {
+      purpose: "purchase_repair",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: "Repair test actor",
+      actorEmail: "repair-test-actor@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+      actorLedgerPartyName: party.name,
+      actorLedgerPartyKind: party.kind,
+      trigger: "manual",
+      agentSessionId: "photo-read-test-purchase-repair-run",
+    });
+    const repairCode = runShortcode.parse(repairRun.shortcode);
+    const server = createMcpServer();
+    const entityKernel = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+
+    for (const args of [
+      { action: "run_context", input: { runId: repairCode } },
+      { action: "run_context", input: { runId: repairCode, remaining: true } },
+      { action: "proposals", input: { runId: repairCode } },
+    ]) {
+      const response = await callMcpTool(
+        server,
+        "run_read",
+        args,
+        kernelRequestContext(entityKernel),
+        { entityKernel },
+      );
+      expect(response.isError).toBe(true);
+      expect(response.structuredContent).toBeUndefined();
+      expect(response._meta).toMatchObject({
+        "cubby/error": {
+          code: "BAD_REQUEST",
+          reason: "RUN_CONTROL_UNSUPPORTED",
+          message: expect.stringContaining(
+            `run_read.${args.action} only supports photo_inventory Runs (got purchase_repair)`,
+          ),
+        },
+      });
+      const text = JSON.stringify(response);
+      expect(text).toContain("run_read.repair_context");
+      expect(text).toContain("run_read.work_snapshot");
+      expect(text).not.toContain("photo_commit");
+    }
+
+    const missing = await callMcpTool(
+      server,
+      "run_read",
+      {
+        action: "run_context",
+        input: { runId: runShortcode.parse("RUN-4K7M") },
+      },
+      kernelRequestContext(entityKernel),
+      { entityKernel },
+    );
+    expect(missing.isError).toBe(true);
+    expect(missing._meta).toMatchObject({
+      "cubby/error": {
+        code: "NOT_FOUND",
+        reason: "RUN_NOT_FOUND",
+      },
+    });
+
+    // Write-side loader keeps its photo_commit capability guard unchanged.
+    await expect(loadPhotoRun(ctx.db, repairCode)).rejects.toThrow(
+      "forbids photo_commit",
+    );
   });
 });

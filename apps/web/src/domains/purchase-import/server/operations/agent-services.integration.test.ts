@@ -7375,7 +7375,11 @@ describe("non-agent host service authority", () => {
         redirect ? `<a href="${opaqueUrl}">${orderId}</a>` : null,
       );
       const notice = multiple
-        ? await attachReceipt("notice", "Order " + orderId + " confirmed")
+        ? await attachReceipt(
+            "notice",
+            "Order " + orderId + " confirmed",
+            `<a href="https://other.example/click">${orderId}</a>`,
+          )
         : null;
       const invoke = memberClient();
       const started = await withCfEnv(
