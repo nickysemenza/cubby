@@ -302,13 +302,13 @@ private struct GenericSummaryLayout: View {
                 #if os(iOS)
                     SummaryFactsList(title: title, descriptor: descriptor, row: row, lines: facts.factLines)
                 #else
-                    ReceiptLedgerView(title: title, lines: facts.factLines)
+                    ReceiptLedgerView(title: title, lines: facts.factLines, value: receiptValue)
                 #endif
             }
         case .receipt:
             ReceiptLedgerView(
                 title: "Receipt", lines: facts.factLines + (facts.totalLine.map { [$0] } ?? []),
-                stamp: stamp)
+                stamp: stamp, value: receiptValue)
         case .arc:
             if let arc = facts.arc {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -324,6 +324,12 @@ private struct GenericSummaryLayout: View {
             }
         case .reports:
             if !facts.reports.isEmpty { reports }
+        }
+    }
+
+    private func receiptValue(_ line: ReceiptLine) -> some View {
+        SummaryFieldValue(descriptor: descriptor, row: row, line: line) {
+            ReceiptAmountText(line: line)
         }
     }
 
@@ -362,7 +368,9 @@ private struct GenericSummaryLayout: View {
                 SummaryBlockHeader(title)
                 ForEach(lines.prefix(expanded ? lines.count : 6)) { line in
                     LabeledContent {
-                        value(line)
+                        SummaryFieldValue(descriptor: descriptor, row: row, line: line) {
+                            Text(line.amount).multilineTextAlignment(.trailing).textSelection(.enabled)
+                        }
                     } label: {
                         AttributeLabel(line.label, icon: line.icon ?? .info)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -376,37 +384,46 @@ private struct GenericSummaryLayout: View {
                 }
             }
         }
-
-        @ViewBuilder private func value(_ line: ReceiptLine) -> some View {
-            let field = descriptor.field(line.id)
-            if let field, let target = field.reference, target.multiple,
-                let items = field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue
-            {
-                let links = items.compactMap { item -> RecordReference? in
-                    guard let id = item["id"]?.stringValue ?? item.stringValue else { return nil }
-                    return RecordReference(
-                        entity: target.entity, id: id, title: item["name"]?.stringValue,
-                        emoji: item["emoji"]?.stringValue, relationship: line.label)
-                }
-                VStack(alignment: .trailing, spacing: 0) {
-                    ForEach(links, id: \.id) { link in
-                        RecordReferenceLink(ref: link, alignment: .trailing)
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                }
-            } else if let field, let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-                RecordReferenceLink(
-                    ref: RecordReference(reference, relationship: line.label), alignment: .trailing
-                )
-                .frame(minHeight: CubbyTokens.touchTarget)
-            } else if let field,
-                let option = EntityFieldValue.option(in: row.raw, field: field, surface: "detail"),
-                let pill = StatusPill(text: line.amount, option: option)
-            {
-                pill
-            } else {
-                Text(line.amount).multilineTextAlignment(.trailing).textSelection(.enabled)
-            }
-        }
     }
 #endif
+
+/// A Summary line's value: linked records by name, options as pills, and everything else as text.
+/// The line's own `amount` holds a reference's shortcode, so it is never printed for one.
+private struct SummaryFieldValue<Plain: View>: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    let line: ReceiptLine
+    @ViewBuilder let text: () -> Plain
+
+    var body: some View {
+        let field = descriptor.field(line.id)
+        if let field, let target = field.reference, target.multiple,
+            let items = field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue
+        {
+            let links = items.compactMap { item -> RecordReference? in
+                guard let id = item["id"]?.stringValue ?? item.stringValue else { return nil }
+                return RecordReference(
+                    entity: target.entity, id: id, title: item["name"]?.stringValue,
+                    emoji: item["emoji"]?.stringValue, relationship: line.label)
+            }
+            VStack(alignment: .trailing, spacing: 0) {
+                ForEach(links, id: \.id) { link in
+                    RecordReferenceLink(ref: link, alignment: .trailing)
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+            }
+        } else if let field, let reference = EntityFieldValue.reference(in: row.raw, field: field) {
+            RecordReferenceLink(
+                ref: RecordReference(reference, relationship: line.label), alignment: .trailing
+            )
+            .frame(minHeight: CubbyTokens.touchTarget)
+        } else if let field,
+            let option = EntityFieldValue.option(in: row.raw, field: field, surface: "detail"),
+            let pill = StatusPill(text: line.amount, option: option)
+        {
+            pill
+        } else {
+            text()
+        }
+    }
+}
