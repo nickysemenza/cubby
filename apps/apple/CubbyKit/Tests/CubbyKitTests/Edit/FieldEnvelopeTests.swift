@@ -233,7 +233,7 @@ struct FieldEnvelopeTests {
                     result: F.live(F.decision("SPC-4K7M", provenance: F.own))))
         }
         let suggested = try accepted(source: .null)
-        #expect(suggested.labelledResetDefault(field: field) == "AI suggestion")
+        #expect(suggested.labelledResetDefault(field: field) == "Suggested")
         #expect(suggested.state(field: field).tone == .set)
         let inherited = try accepted(
             source: ["entityKind": "vendor", "entityId": "VEN-4K7M", "name": "Synthetic"])
@@ -378,7 +378,7 @@ struct FieldEnvelopeTests {
             ])
         #expect(
             FieldEnvelopePresentation.allocatedReferenceLabel(in: suggested, field: field)
-                == "Supplies (AI suggestion), Services")
+                == "Supplies (Suggested), Services")
         let envelope = try #require(FieldEnvelope.of(allocated, field: field))
         #expect(envelope.emptyLabel(field: field) == "Mixed")
         #expect(envelope.decision?.provenance == .allocated)

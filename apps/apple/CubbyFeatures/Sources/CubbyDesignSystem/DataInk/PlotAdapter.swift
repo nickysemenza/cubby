@@ -33,7 +33,7 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
     /// Drawn under the zero line, as web `negativeKeys` draws time awake under the sleep stages.
     /// Its values, labels and figure stay positive, and it never joins a cross-lane total.
     package let belowZero: Bool
-    /// The part of the window's total whose category is only an AI suggestion, in cents. Nil when
+    /// The part of the window's total whose category is only a saved suggestion, in cents. Nil when
     /// nothing is suggested, so a zero is suggested charges and refunds that cancel out.
     package let suggestedCents: Int?
 
@@ -280,12 +280,13 @@ nonisolated package enum PlotAdapter {
         return "\(count) unmatched bank \(noun) · \(amount) net · excluded from spending"
     }
 
-    /// How much of a lane's window total rests on AI suggestions, worded as web
+    /// How much of a lane's window total rests on suggestions, worded as web
     /// `suggestedSpendText`. `readsBucket` names the window, since a bucket's part is not known.
     package nonisolated static func suggestedNote(_ lane: PlotLane, readsBucket: Bool = false) -> String? {
         guard let cents = lane.suggestedCents else { return nil }
-        let amount = cents == 0 ? "spending" : format(Double(cents), unit: .currencyCents)
-        return "\(readsBucket ? "window " : "")includes \(amount) suggested by AI"
+        let prefix = readsBucket ? "window " : ""
+        if cents == 0 { return "\(prefix)includes suggested spending" }
+        return "\(prefix)includes \(format(Double(cents), unit: .currencyCents)) suggested"
     }
 
     // MARK: Values

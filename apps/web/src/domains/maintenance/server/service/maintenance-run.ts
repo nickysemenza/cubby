@@ -1,9 +1,14 @@
-import { imageId, type ImageId } from "@cubby/schemas/identifiers";
+import {
+  imageId,
+  parseEntityId,
+  type ImageId,
+} from "@cubby/schemas/identifiers";
 import type { RunStepError, RunStepMeta } from "@cubby/schemas/run-step";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
 
 import { calendarFeedStateFor } from "~/domains/calendar/server/repo/client";
+import { refreshHistoryCategorySuggestionsPage } from "~/domains/expense/server/repo/history-category-suggestions";
 import { repairImageProcessingWork } from "~/domains/image-processing/server/service/image-processing-maintenance";
 import {
   clearImageMetadataOutcomes,
@@ -849,6 +854,23 @@ export function maintenanceStepDrivers(
     // this step owns the search artifacts no mark reaches: documents of
     // records removed before their triggers existed, and retired vectors.
     "derived-refresh": searchArtifactCleanupStep(),
+    "category-history": {
+      page: async ({ db, step }) => {
+        const afterId = z
+          .uuid()
+          .nullable()
+          .parse(step.cursor ?? null);
+        const page = await refreshHistoryCategorySuggestionsPage(db, {
+          afterId: afterId ? parseEntityId("expense", afterId) : null,
+        });
+        return {
+          kind: "progress",
+          delta: { done: page.saved },
+          cursor: page.nextAfterId,
+          done: page.nextAfterId === null,
+        };
+      },
+    },
     calendar: onceStep(async () => {
       const origin = getAppOrigin();
       if (!origin) return { done: 0, meta: detail({ refreshed: false }) };

@@ -158,7 +158,7 @@ export const expensePresentation = defineEntityPresentation({
         id: "suggested-categories",
         label: "Suggested categories",
         description:
-          "Spending lines whose category is an AI suggestion or still needs review",
+          "Spending lines whose category is suggested or still needs review",
         filters: [
           { id: "spendingCategoryId", value: [FILTER_ANY] },
           { id: "dataGaps", value: ["expense_spending_category"] },

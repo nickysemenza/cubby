@@ -495,8 +495,8 @@ package struct EntityRowPresentation: Sendable, Hashable {
 }
 
 package extension SpendingCategorySummary {
-    /// Marks a category that only a saved AI suggestion supplies.
-    static let suggestedLabel = "AI suggestion"
+    /// Marks a category that only a saved suggestion supplies.
+    static let suggestedLabel = "Suggested"
 
     var classificationLabel: String {
         switch state {

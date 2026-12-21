@@ -114,7 +114,7 @@ struct PlotAdapterTests {
     @Test func aCategoryLaneSaysHowMuchOfItsTotalIsSuggested() throws {
         #expect(try frame().lanes.allSatisfy { PlotAdapter.suggestedNote($0) == nil })
         for (cents, expected) in [
-            (6600, "includes $66 suggested by AI"), (0, "includes spending suggested by AI"),
+            (6600, "includes $66 suggested"), (0, "includes suggested spending"),
         ] {
             let json = Self.output.replacingOccurrences(
                 of: #""compareTotal": 30000,"#,

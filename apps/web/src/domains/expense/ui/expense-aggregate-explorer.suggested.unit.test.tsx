@@ -27,8 +27,8 @@ const confirmed = {
   count: 1,
   suggestedNet: undefined,
 };
-const AMOUNT = "includes −$20 suggested by AI";
-const PRESENT = "includes AI suggestions";
+const AMOUNT = "includes −$20 suggested";
+const PRESENT = "includes suggestions";
 
 const category = {
   key: "SPC-A",

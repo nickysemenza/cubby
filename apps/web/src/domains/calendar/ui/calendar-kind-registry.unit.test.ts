@@ -248,7 +248,7 @@ describe("Calendar Purchase card presentation", () => {
         "2026-10-10",
       ).card.context;
     expect(context(category("SPC-4K7M", "Supplies", true))).toBe(
-      "Supplies (AI suggestion) +1 · Synthetic shed",
+      "Supplies (Suggested) +1 · Synthetic shed",
     );
     expect(context(category("SPC-4K7M", "Supplies"))).toBe(
       "Supplies +1 · Synthetic shed",

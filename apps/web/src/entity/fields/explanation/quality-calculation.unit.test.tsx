@@ -1,9 +1,10 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 
 import { QualityCalculation } from "./quality-calculation";
 
@@ -59,6 +60,9 @@ function makeCheck(
       : [],
   };
 }
+
+// The breakdown suspends on its plugin when an earlier file registered a loader.
+beforeAll(() => ensureEntityWebPlugin("purchase"));
 
 describe("QualityCalculation and ExceptionControls with tiered weights", () => {
   it("explains score halving and groups checks by tier when an essential check is open", () => {

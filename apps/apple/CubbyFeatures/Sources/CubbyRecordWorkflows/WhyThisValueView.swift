@@ -1165,12 +1165,12 @@ struct AllocationShare: Equatable, Identifiable {
     let amount: Double?
     let basis: String?
     let incomplete: Bool
-    /// The category is only an AI suggestion; the share counts as incomplete until confirmed.
+    /// The category is only a saved suggestion; the share counts as incomplete until confirmed.
     var suggested = false
 
     /// The one thing worth flagging about the share, if anything.
     var flag: String? {
-        if suggested { return "AI suggestion" }
+        if suggested { return "Suggested" }
         return incomplete ? "Partly unclassified" : nil
     }
 

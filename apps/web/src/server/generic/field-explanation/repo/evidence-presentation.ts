@@ -282,7 +282,7 @@ async function chainBlock(
               return text ? [{ text, tone: "muted" as const }] : [];
             }),
           ]
-        : [],
+        : (step.lines ?? []),
       trailing:
         step.decision?.source === "acquisition"
           ? null

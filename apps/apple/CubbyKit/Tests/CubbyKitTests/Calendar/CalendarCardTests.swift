@@ -20,7 +20,7 @@ struct CalendarCardTests {
             return CalendarCard.spendingContextText(
                 try JSONDecoder().decode(CalendarSpendingContext.self, from: Data(json.utf8)))
         }
-        #expect(try text(#", "suggested": true"#) == "Supplies (AI suggestion) +1 · Synthetic shed")
+        #expect(try text(#", "suggested": true"#) == "Supplies (Suggested) +1 · Synthetic shed")
         #expect(try text("") == "Supplies +1 · Synthetic shed")
     }
 }

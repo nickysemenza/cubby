@@ -530,6 +530,17 @@ export const RUN_KINDS = {
         input: once,
       },
       {
+        key: "category-history",
+        scope:
+          "Computes category suggestions for undecided expenses from past orders at the same seller; writes only when the outcome changes.",
+        label: "Category history suggestions",
+        purpose:
+          "Updates seller-history category suggestions for undecided expenses.",
+        action: "Updating category history suggestions",
+        unit: "expenses",
+        input: once,
+      },
+      {
         key: "calendar",
         scope:
           "Refreshes the household feed when an application origin is configured.",

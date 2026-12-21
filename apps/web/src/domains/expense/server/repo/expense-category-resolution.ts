@@ -1,6 +1,7 @@
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
+import { answerProducer } from "@cubby/schemas/field-provenance";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import {
   fieldResolutionSchema,
@@ -382,7 +383,11 @@ const suggestionSql = (
         },
       )}
     ), offered AS (
-      SELECT f.*, suggested.id AS suggestion_id
+      SELECT f.*,
+        suggested.id AS suggestion_id,
+        suggested."suggestionProducer" AS suggestion_producer,
+        suggested."suggestionConfidence" AS suggestion_confidence,
+        suggested."suggestionEvidenceCount" AS suggestion_evidence_count
       FROM candidates f LEFT JOIN suggested ON suggested."expenseId" = f."expenseId"
     )`;
 
@@ -579,8 +584,11 @@ const categoryEvidenceSchema = z.object({
     }),
   ),
   fallbackSource: fieldResolutionSchema.shape.sourceEntity,
-  /** The saved AI suggestion, when nothing real decides the category. */
+  /** The saved suggestion, when nothing real decides the category. */
   suggestion: z.string().nullable(),
+  suggestionProducer: answerProducer.nullable(),
+  suggestionConfidence: z.number().nullable(),
+  suggestionEvidenceCount: z.number().int().nullable(),
 });
 
 /** Explanation-only projection: all alternatives use the choice relation's
@@ -596,6 +604,9 @@ export async function loadExpenseSpendingCategoryEvidence(
       SELECT jsonb_build_object(
         'fallbackSource',${expenseCategorySourceSql()},
         'suggestion',(SELECT s.shortcode FROM "SpendingCategory" s WHERE s.id=f.suggestion_id),
+        'suggestionProducer',CASE WHEN f.suggestion_id IS NULL THEN NULL ELSE f.suggestion_producer END,
+        'suggestionConfidence',CASE WHEN f.suggestion_id IS NULL THEN NULL ELSE f.suggestion_confidence::double precision END,
+        'suggestionEvidenceCount',CASE WHEN f.suggestion_id IS NULL THEN NULL ELSE f.suggestion_evidence_count END,
         'repeat',(SELECT jsonb_build_object(
           'source',CASE WHEN example.id IS NOT NULL THEN jsonb_build_object(
             'entityKind',${sqlEnumConstant(fieldResolutionSourceSchema.shape.entityKind, fieldResolutionSourceSchema.shape.entityKind.enum.expense)},
@@ -629,7 +640,17 @@ export async function loadExpenseSpendingCategoryEvidence(
     FROM "Expense" e WHERE e.shortcode=${shortcode} AND ${notDeleted("e")}`,
     "objects",
   );
-  return result[0] ? categoryEvidenceSchema.parse(result[0].evidence) : null;
+  if (!result[0]) return null;
+  const parsed = categoryEvidenceSchema.parse(result[0].evidence);
+  return {
+    ...parsed,
+    suggestionSource:
+      parsed.suggestionProducer === null
+        ? null
+        : parsed.suggestionProducer === answerProducer.enum.source
+          ? ("history" as const)
+          : ("model" as const),
+  };
 }
 
 /** The category reports and records show, including a saved AI suggestion. */
@@ -645,8 +666,25 @@ export const effectiveExpenseSpendingCategorySql = (
 export const decidedExpenseSpendingCategorySql = (alias: string): SQL =>
   effectiveExpenseSpendingCategorySql(alias, { withoutSuggestions: true });
 
+/** One decided category per input Expense (never reading suggestions), plus
+ * whether a Product Category mapping explicitly blocks categorization.
+ * History evidence also skips both rungs that read the Vendor default. */
+export const decidedExpenseSpendingCategoriesSql = (
+  source: SQL,
+  { skipVendorDefaults = false }: { skipVendorDefaults?: boolean } = {},
+): SQL => {
+  const skip: readonly ("context" | "merchant" | "suggestion")[] =
+    skipVendorDefaults ? ["context", "merchant", "suggestion"] : ["suggestion"];
+  return sql`${expenseSpendingCategoryChoiceSql("e", { withoutSuggestions: true }, false, source)}
+  SELECT "expenseId",
+    CASE WHEN unclassified THEN NULL::uuid
+      ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs({ withoutSuggestions: true }), { skip })} END AS "spendingCategoryId",
+    COALESCE(mapping_mode = ${blockedMode}, FALSE) AS blocked
+  FROM chosen f`;
+};
+
 /** One category per input Expense, using the same choice policy as scalar and
- * explanation reads, and whether it is only an AI suggestion. The relation supplies Expense identity and policy inputs. */
+ * explanation reads, and whether it is only a saved suggestion. The relation supplies Expense identity and policy inputs. */
 export const effectiveExpenseSpendingCategoriesSql = (
   source: SQL,
   draft?: ExpenseSpendingCategoryResolutionDraft,
