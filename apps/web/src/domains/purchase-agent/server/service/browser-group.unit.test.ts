@@ -47,10 +47,11 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
     models.setProvider(faux.provider);
     const registry = createRegistry();
     const visited: string[] = [];
-    const firstVisit = Promise.withResolvers<{
-      commandId: string;
-      piTaskId: string;
-    }>();
+    const parked =
+      mode === "full" ? approved : complete ? [first] : [first, second];
+    const nextVisit = () =>
+      Promise.withResolvers<{ commandId: string; piTaskId: string }>();
+    let firstVisit = nextVisit();
     const readBrowserCommand = vi.fn();
     const enqueueBrowserCommand = vi.fn(
       async ({
@@ -63,7 +64,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         piTaskId: string;
       }) => {
         visited.push(url);
-        if (mode === "refusal" && url === second)
+        if (mode === "refusal" && url === third)
           return { status: "refused", reason: "Grant ended" };
         const cached = {
           status: "already_completed",
@@ -111,8 +112,8 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
             challenge: { detected: mode === "challenge" && url === second },
           },
         };
-        if (url !== first) return cached;
-        readBrowserCommand.mockResolvedValue({
+        if (!parked.includes(url)) return cached;
+        readBrowserCommand.mockResolvedValueOnce({
           ...cached,
           status: "completed",
         });
@@ -138,7 +139,10 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       () =>
         fauxAssistantMessage(
           fauxToolCall("browser_read", {
-            urls: mode === "full" ? approved : [first, first, second, third],
+            urls:
+              mode === "full"
+                ? approved
+                : [first, ...approved.slice(0, mode === "refusal" ? 4 : 3)],
             reason: "Inspect missing variants",
           }),
           { stopReason: "toolUse" },
@@ -163,26 +167,50 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         { type: "input", content: "Inspect listings" },
         context,
       );
-      const { commandId, piTaskId } = await firstVisit.promise;
-      expect(visited).toEqual([first]);
-      await pi.commit(
-        (tx) =>
-          tx.signal(
-            Number(piTaskId) as TaskId,
-            BrowserCommandSignal,
-            commandId,
-            { commandId, status: "completed", observedUrl: first },
-          ),
-        context,
-      );
+      for (const [index, url] of parked.entries()) {
+        const { commandId, piTaskId } = await firstVisit.promise;
+        firstVisit = nextVisit();
+        expect(visited).toEqual(parked.slice(0, index + 1));
+        await pi.commit(
+          (tx) =>
+            tx.signal(
+              Number(piTaskId) as TaskId,
+              BrowserCommandSignal,
+              commandId,
+              { commandId, status: "completed", observedUrl: url },
+            ),
+          context,
+        );
+      }
       expect((await submission.wait(context)).status).toBe("done");
-      expect(visited).toEqual(
+      const expected =
         mode === "full"
           ? approved
-          : complete
-            ? [first, second, third]
-            : [first, second],
+          : approved.slice(0, mode === "challenge" ? 2 : 3);
+      const stopped = !complete && mode !== "full";
+      expect(visited).toEqual(expected);
+      expect(readBrowserCommand.mock.calls.map(([c]) => c.commandId)).toEqual(
+        enqueueBrowserCommand.mock.calls
+          .slice(0, parked.length)
+          .map(([c]) => c.commandId),
       );
+      const output: Record<string, unknown> = JSON.parse(
+        JSON.parse(transcript).at(-1).content[0].text,
+      );
+      expect(output).toMatchObject({
+        pages: expected.map((url, i) =>
+          mode === "refusal" && url === third
+            ? { ok: false, refused: "Grant ended" }
+            : {
+                pageRef: "p" + (i + 1),
+                url,
+                title: "Listing " + (i + 1),
+                challenge: { detected: mode === "challenge" && url === second },
+              },
+        ),
+        remaining: stopped ? 1 : 0,
+      });
+      expect(output.stoppedAt).toBe(stopped ? expected.length : undefined);
       const snapshot = await pi.snapshot(
         BrowserInvestigationDoc,
         root.id,

@@ -29,6 +29,27 @@ import {
 } from "../service/agent-transcript";
 import { repairSignalKey } from "./repair-signal";
 
+/** Alarms load the host's services, whose real module opens the database. */
+function stubAlarmServices(
+  instance: unknown,
+  onCall: (service: "database" | "wake") => void = () => {},
+) {
+  // SAFETY: fills the host's private services cache before an alarm can import it.
+  (instance as { agentServices?: Promise<unknown> }).agentServices =
+    Promise.resolve({
+      runServicesFor: () => ({
+        coordinatorRetired: async () => {
+          onCall("database");
+          return false;
+        },
+      }),
+      wakeWaitingDispatch: async () => {
+        onCall("wake");
+        return "woken";
+      },
+    });
+}
+
 describe("purchase agent host observation", () => {
   it("settles an idle submission immediately and keeps recovery through pending work and outages", async () => {
     const jobs = new Set<string>();
@@ -374,21 +395,19 @@ describe("purchase agent host alarm", () => {
       importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
     );
     return runInDurableObject(stub, async (instance, state) => {
+      const calls: string[] = [];
+      stubAlarmServices(instance, (service) => calls.push(service));
       await state.storage.put(entries);
-      // An alarm that is not deferred goes on to the Run's database.
-      const settled = await instance.alarm().then(
-        () => "resolved" as const,
-        () => "reached the database" as const,
-      );
+      await instance.alarm();
       const alarm = await state.storage.getAlarm();
       await state.storage.deleteAlarm();
-      return { settled, alarm };
+      return { calls, alarm };
     });
   };
 
   it("parks a cold automatic alarm before opening the database", async () => {
     expect(await alarmAfter({ cubby_work_class: "routine" })).toEqual({
-      settled: "resolved",
+      calls: [],
       alarm: nextWindow,
     });
   });
@@ -406,8 +425,10 @@ describe("purchase agent host alarm", () => {
       { cubby_work_class: "routine", cubby_abort_pending: true },
     ],
   ])("keeps the immediate wake for %s", async (_case, entries) => {
-    const outcome = await alarmAfter(entries);
-    expect(outcome.alarm).toBeNull();
+    expect(await alarmAfter(entries)).toEqual({
+      calls: ["database", "wake"],
+      alarm: null,
+    });
   });
 });
 
@@ -505,7 +526,10 @@ describe("coordinator idle settlement", () => {
   type HostInternals = {
     agent?: Promise<PurchaseImportRunAgent>;
     agentServices?: Promise<unknown>;
-    turns: { page?: AbortController };
+    turns: {
+      page?: AbortController;
+      beforeTurn: (signal: AbortSignal, daylight: boolean) => Promise<void>;
+    };
     activeIdleSettlement?: Promise<void>;
     admitBufferedInput: <T>(work: () => Promise<T>) => Promise<T>;
   };
@@ -805,6 +829,105 @@ describe("coordinator idle settlement", () => {
       expect(
         (await state.storage.list({ prefix: "cubby_delivered_signal:" })).size,
       ).toBe(tasks.length);
+    });
+  });
+
+  it.each([
+    {
+      label: "delivers a queued Chrome result before recovery",
+      expected: "1 park recover 2 3 park recover",
+    },
+    {
+      label: "saves missed signals when the resumed turn pauses",
+      pauses: true,
+      expected: "1 park recover recover 2 3 park recover",
+    },
+    {
+      label: "recovers before parking after a refused Chrome result",
+      first: () => Response.json({ error: "stale" }, { status: 409 }),
+      expected: "1 recover 3 park recover 2 park recover",
+    },
+    {
+      label: "recovers before parking after an invalid Chrome result",
+      first: () => Response.json({ result: "invalid" }),
+      expected: "1 recover 3 park recover 2 park recover",
+    },
+    {
+      label: "recovers first for a stale Chrome result alongside an approval",
+      mixed: true,
+      first: () => Response.json({ result: "duplicate" }),
+      expected: "recover 1 3 4 park recover 2 park recover",
+    },
+    {
+      label: "recovers first when only a member approval is queued",
+      queued: "member_approval" as const,
+      expected: "recover 1 3 park recover 2 park recover",
+    },
+  ])("warm repair wake $label", async (scenario) => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "purchase_repair"),
+    );
+    await runInDurableObject(stub, async (instance, state) => {
+      const events: string[] = [];
+      const signal = (
+        signalKind: "browser_command" | "member_approval",
+        taskId: string,
+      ) => ({ signalKind, taskId, key: `synthetic-${taskId}`, value: {} });
+      const buffer = (body: ReturnType<typeof signal>) =>
+        state.storage.put(
+          "cubby_pending_signal:" +
+            repairSignalKey(body.signalKind, body.key, body.taskId),
+          JSON.stringify(body),
+        );
+      const pendingSignals = async () =>
+        (await state.storage.list({ prefix: "cubby_pending_signal:" })).size;
+      const { host } = await mountTestSettlementHost(state, instance, {
+        runId,
+        operationId: "repair",
+        reconcileSettledRun: vi
+          .fn()
+          .mockResolvedValue({ reconciled: true, status: "completed" }),
+        pending: () => false,
+        // The approval's own callback never reached the coordinator.
+        listPendingPurchaseRepairSignalsForRun: async () => {
+          events.push("recover");
+          return [signal("member_approval", "3")];
+        },
+        onAgentFetch: async (request) => {
+          const { taskId } = (await request.json()) as { taskId: string };
+          events.push(taskId);
+          return (
+            (taskId === "1" && scenario.first?.()) ||
+            Response.json({ result: "delivered" })
+          );
+        },
+        onWaitUntilParked: async () => {
+          const firstPark = !events.includes("park");
+          events.push("park");
+          if (!firstPark) return;
+          // A second Chrome result lands while the first page settles.
+          await buffer(signal("browser_command", "2"));
+          if (scenario.pauses)
+            void host.turns.beforeTurn(new AbortController().signal, true);
+        },
+      });
+      await buffer(signal(scenario.queued ?? "browser_command", "1"));
+      if (scenario.mixed) await buffer(signal("member_approval", "4"));
+
+      const pause = scenario.pauses
+        ? [
+            await instance.work(claim("paused")),
+            events.join(" "),
+            await pendingSignals(),
+          ]
+        : null;
+      expect(pause).toEqual(
+        scenario.pauses ? [{ state: "daylight" }, "1 park recover", 2] : null,
+      );
+      expect(await instance.work(claim("repair"))).toEqual({ state: "idle" });
+      expect(events.join(" ")).toBe(scenario.expected);
+      expect(await pendingSignals()).toBe(0);
     });
   });
 
@@ -1331,12 +1454,16 @@ describe("coordinator idle settlement", () => {
     });
   });
 
-  it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async () => {
+  it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async ({
+    signal,
+  }) => {
     const runScenario = async (terminalPaidResponse: () => Response) => {
       const runId = crypto.randomUUID();
       const identityName = importRunAgentIdentity(runId, "photo_inventory");
       const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
-      return runInDurableObject(stub, async (_instance, state) => {
+      return runInDurableObject(stub, async (instance, state) => {
+        // Pi's wake job fires this host's real alarm while the turn runs.
+        stubAlarmServices(instance);
         const usageEvents: Array<{
           provider: string;
           model: string;
@@ -1430,13 +1557,7 @@ describe("coordinator idle settlement", () => {
             attributes: { eventId: "evt-funding-check" },
           },
         });
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5_000);
-        try {
-          await agent.waitUntilParked(controller.signal);
-        } finally {
-          clearTimeout(timeout);
-        }
+        const parked = await agent.waitUntilParked(signal);
         const fundingUnavailable =
           state.storage.sql
             .exec<{ value: string }>(
@@ -1447,6 +1568,7 @@ describe("coordinator idle settlement", () => {
         await agent.harness.dispose();
         state.storage.sql.exec("DELETE FROM cf_agents_jobs");
         await state.storage.deleteAlarm();
+        expect(parked).toMatchObject({ active: false });
         return { usageEvents, fundingUnavailable };
       });
     };

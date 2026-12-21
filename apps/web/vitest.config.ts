@@ -395,8 +395,8 @@ export default defineConfig({
           resolve: { tsconfigPaths: true },
           test: {
             name: "workers",
-            // workerd cannot read Vitest 5's transformed modules from the host filesystem.
-            fsModuleCache: false,
+            // The Cloudflare pool inlines cached modules before sending them to workerd.
+            fsModuleCache: true,
             include: [
               "src/server/**/*.workers.test.ts",
               "src/domains/*/server/**/*.workers.test.ts",
