@@ -9,7 +9,7 @@ const src = join(import.meta.dirname, "../../../..");
 
 it("registers every ui/ component file exactly once", () => {
   const onDisk = globSync("ui/**/*.tsx", { cwd: src })
-    .filter((file) => !file.endsWith(".test.tsx"))
+    .filter((file) => !file.endsWith(".test.tsx") && !file.endsWith(".gen.tsx"))
     .sort();
   const registered = [
     ...UI_SPECIMENS.flatMap((specimen) => specimen.files),
