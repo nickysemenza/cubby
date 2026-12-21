@@ -19,7 +19,7 @@ export function ExplorePage({
 
   return (
     <Page variant="list" title="Explore" layout="full">
-      <div className="mx-auto w-full max-w-[90rem] px-4 py-4 md:px-6">
+      <div className="mx-auto w-full max-w-[90rem] px-4 pt-4 pb-4 md:pt-0">
         <ExploreWorkbench
           search={search}
           slots={slots}

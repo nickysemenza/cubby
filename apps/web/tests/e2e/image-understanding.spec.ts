@@ -206,12 +206,17 @@ test("image results compare descriptions and require explicit attachment confirm
       exact: true,
     }),
   ).toBeDisabled();
-  // The Image's generic "Image jobs" section opens the job's own record.
+  // A row on the Image's own "Image jobs" tab opens the inspector, as on
+  // list pages; the inspector opens the job's own record.
   await (
     await showDetailSection(page, { title: "Image jobs" })
   )
     .getByRole("link", { name: /^Image identification · / })
     .first()
+    .click();
+  await page
+    .getByRole("complementary", { name: "Image job inspector" })
+    .getByRole("button", { name: "Open full image job details", exact: true })
     .click();
   await expect(page).toHaveURL(/\/image-jobs\/IPR-[A-Z0-9]{5}$/);
   await expect(page.locator("#attempts")).toBeVisible();

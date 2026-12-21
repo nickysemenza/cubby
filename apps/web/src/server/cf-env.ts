@@ -285,7 +285,13 @@ export const getSigningSecret = (): string | undefined =>
   currentEnv()?.BETTER_AUTH_SECRET;
 
 type SourceReleaseEnv = Partial<
-  Pick<Env, "CUBBY_SOURCE_COMMIT" | "CUBBY_SOURCE_BRANCH" | "CUBBY_SOURCE_DATE">
+  Pick<
+    Env,
+    | "CF_VERSION_METADATA"
+    | "CUBBY_SOURCE_COMMIT"
+    | "CUBBY_SOURCE_BRANCH"
+    | "CUBBY_SOURCE_DATE"
+  >
 >;
 
 /**
@@ -300,6 +306,7 @@ export const getSourceRelease = (
   const commit = env?.CUBBY_SOURCE_COMMIT || "unknown";
   return {
     commit,
+    fullCommit: env?.CF_VERSION_METADATA?.tag || null,
     branch: env?.CUBBY_SOURCE_BRANCH || "unknown",
     date: env?.CUBBY_SOURCE_DATE || null,
     // Must equal the Sentry plugin's release name (vite.config.ts).
@@ -323,7 +330,7 @@ export const getRuntimeInfo = (
   return {
     release: {
       commit: sourceRelease.commit,
-      fullCommit: version?.tag || null,
+      fullCommit: sourceRelease.fullCommit,
       branch: sourceRelease.branch,
       commitDate:
         commitDate && !Number.isNaN(commitDate.getTime())

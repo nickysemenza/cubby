@@ -65,7 +65,7 @@ export function ExternalLinkText({
       className={cn(
         "inline-flex items-center gap-1",
         truncate
-          ? "truncate text-muted-foreground transition-colors hover:text-primary"
+          ? "max-w-full min-w-0 truncate text-muted-foreground transition-colors hover:text-primary"
           : "hover:underline",
         className,
       )}

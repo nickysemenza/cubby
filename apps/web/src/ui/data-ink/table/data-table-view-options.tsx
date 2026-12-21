@@ -1,17 +1,9 @@
 import type { RowData } from "@tanstack/react-table";
 import { useState } from "react";
 
-import { OptionsIcon } from "~/ui/icons/options.gen";
 import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "~/ui/primitives/dropdown-menu";
 import { Input } from "~/ui/primitives/input";
 
 import {
@@ -28,10 +20,6 @@ import { mobileColumnLabel } from "./table-meta";
 
 const isStringHeader = (value: unknown): value is string =>
   typeof value === "string";
-
-interface DataTableViewOptionsProps<TData extends RowData> {
-  table: Table<TData>;
-}
 
 /** Shared column display label used across column menus and headers. */
 function columnLabel<TData extends RowData>(
@@ -113,46 +101,5 @@ export function ColumnVisibilityList<TData extends RowData>({
         </div>
       )}
     </div>
-  );
-}
-
-export function DataTableViewOptions<TData extends RowData>({
-  table,
-}: DataTableViewOptionsProps<TData>) {
-  const isCustomized = isLiveTableLayoutCustomized(table);
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="default"
-            className="h-7.5 text-sm text-muted-foreground hover:text-foreground"
-          />
-        }
-      >
-        <OptionsIcon className="size-3.5" />
-        Columns
-        {isCustomized && (
-          <span className="font-mono text-2xs tracking-normal text-muted-foreground normal-case">
-            Custom
-          </span>
-        )}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        className="max-h-[75vh] w-64 overflow-y-auto"
-      >
-        {isCustomized && (
-          <DropdownMenuGroup>
-            <DropdownMenuLabel className="text-2xs text-muted-foreground">
-              Customized layout
-            </DropdownMenuLabel>
-          </DropdownMenuGroup>
-        )}
-        <ColumnVisibilityList table={table} />
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }

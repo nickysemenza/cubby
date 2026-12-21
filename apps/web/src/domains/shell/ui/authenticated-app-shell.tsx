@@ -7,11 +7,13 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useSyncExternalStore,
 } from "react";
 import { z } from "zod";
 
 import { preloadCommandMenu } from "~/domains/command-menu/ui/command-menu-loader";
+import { SidebarBuildPopover } from "~/domains/shell/ui/app-footer";
 import { MainNav } from "~/domains/shell/ui/main-nav";
 import {
   AuthenticatedShellAccount,
@@ -46,6 +48,7 @@ import {
 } from "~/entity/navigation/sidebar-rail-group";
 import { ShellWorkStatus } from "~/entity/navigation/work-nav-status";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
+import type { BuildMetadata } from "~/lib/build-metadata";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import {
@@ -73,7 +76,7 @@ const ShellAccount = AuthenticatedShellAccount;
 
 type AuthenticatedAppShellProps = {
   children: ReactNode;
-  footer: ReactNode;
+  buildMetadata: BuildMetadata;
   mainContentId: string;
   navigationProgress: ReactNode;
   onSearchClick: () => void;
@@ -99,7 +102,7 @@ function isSidebarShortcut(event: KeyboardEvent) {
  */
 export function AuthenticatedAppShell({
   children,
-  footer,
+  buildMetadata,
   mainContentId,
   navigationProgress,
   onSearchClick,
@@ -139,6 +142,7 @@ export function AuthenticatedAppShell({
       )}
     >
       <WorkspaceSidebar
+        buildMetadata={buildMetadata}
         expanded={expanded}
         onToggle={() => setCollapsed((value) => !value)}
         onSearchClick={onSearchClick}
@@ -162,7 +166,6 @@ export function AuthenticatedAppShell({
           <HubRow />
           {children}
         </main>
-        <div className="hidden md:block">{footer}</div>
       </div>
     </div>
   );
@@ -237,14 +240,17 @@ function MobileRouteBar({
 }
 
 function WorkspaceSidebar({
+  buildMetadata,
   expanded,
   onToggle,
   onSearchClick,
 }: {
+  buildMetadata: BuildMetadata;
   expanded: boolean;
   onToggle: () => void;
   onSearchClick: () => void;
 }) {
+  const accountRowRef = useRef<HTMLDivElement>(null);
   const countFor = useNavigationCounts();
   const activeTo = useActiveTo();
   const [foldedGroups, setFoldedGroups] = useLocalStorage(
@@ -256,7 +262,7 @@ function WorkspaceSidebar({
   return (
     <aside
       className={cn(
-        "sticky top-0 hidden h-dvh shrink-0 border-r border-sidebar-border bg-sidebar md:flex md:w-[var(--app-sidebar-collapsed-width)] md:flex-col print:hidden",
+        "sticky top-0 hidden h-dvh shrink-0 border-r border-border bg-sidebar md:flex md:w-[var(--app-sidebar-collapsed-width)] md:flex-col print:hidden",
         expanded
           ? "lg:w-[var(--app-sidebar-expanded-width)]"
           : "lg:w-[var(--app-sidebar-collapsed-width)]",
@@ -267,18 +273,21 @@ function WorkspaceSidebar({
     >
       <div
         className={cn(
-          "flex h-(--app-sidebar-header-height) shrink-0 items-center justify-center px-2",
+          "flex h-(--app-sidebar-header-height) shrink-0 items-center justify-center border-b border-border bg-sidebar px-2",
           expanded && "lg:justify-between",
         )}
       >
         <Link
           to="/"
           aria-label="Cubby home"
-          className="flex min-w-0 items-center gap-1.5"
+          className={cn(
+            "flex min-w-0 items-center gap-1.5",
+            expanded && "lg:pl-1",
+          )}
         >
-          <img src={LOGO_SRC} alt="" className="size-4.5 shrink-0" />
+          <img src={LOGO_SRC} alt="" className="size-[21px] shrink-0" />
           {expanded && (
-            <span className="hidden truncate font-heading text-sm font-semibold tracking-[-0.025em] text-foreground-strong lg:block">
+            <span className="hidden truncate font-heading text-base font-[650] tracking-[-0.025em] text-foreground-strong lg:block">
               Cubby
             </span>
           )}
@@ -293,7 +302,7 @@ function WorkspaceSidebar({
       </div>
       <div
         className={cn(
-          "flex shrink-0 flex-col items-center gap-1 px-1.5 pb-1.5",
+          "flex shrink-0 flex-col items-center gap-[3px] px-[7px] pt-1.5 pb-2",
           expanded && "lg:flex-row lg:items-stretch",
         )}
       >
@@ -305,9 +314,9 @@ function WorkspaceSidebar({
           onFocus={preloadCommandMenu}
           onTouchStart={preloadCommandMenu}
           className={cn(
-            "size-7 rounded-well bg-card p-0 text-muted-foreground",
+            "size-7 gap-[5px] rounded-[7px] border-border bg-card p-0 text-muted-foreground",
             expanded &&
-              "lg:h-7 lg:w-auto lg:flex-1 lg:justify-start lg:px-1.5 lg:text-xs",
+              "lg:h-7 lg:w-auto lg:flex-1 lg:justify-start lg:px-1.5 lg:text-[13px]",
           )}
           aria-label="Search"
           aria-keyshortcuts="Meta+K Control+K"
@@ -317,7 +326,9 @@ function WorkspaceSidebar({
           {expanded && (
             <span className="hidden lg:contents">
               Search
-              <Kbd className="ml-auto bg-well font-mono">⌘K</Kbd>
+              <Kbd className="ml-auto bg-well px-0.5 font-mono text-[11px]">
+                ⌘K
+              </Kbd>
             </span>
           )}
         </Button>
@@ -329,7 +340,7 @@ function WorkspaceSidebar({
         // `relative`: the nav's sr-only counts are absolutely positioned; without
         // a positioned scroller they escape its clip and stretch the document
         // past the shell, so scrolling a button into view drags the shell up.
-        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1"
+        className="relative min-h-0 flex-1 [scrollbar-width:none] overflow-y-auto overscroll-contain px-[7px]"
         aria-label="Cubby"
       >
         {topNavItems.map((item) => (
@@ -360,7 +371,7 @@ function WorkspaceSidebar({
       </nav>
       {/* Background work is pinned under the scrolling tree as one quiet
           line, so it is never scrolled out of view; idle, it is absent. */}
-      <div className={cn("shrink-0 px-1.5", expanded && "lg:px-1.5")}>
+      <div className="shrink-0 px-[7px]">
         <div className={cn("flex", expanded && "lg:hidden")}>
           <ShellWorkStatus variant="rail" />
         </div>
@@ -371,22 +382,25 @@ function WorkspaceSidebar({
         )}
       </div>
       <div
+        ref={accountRowRef}
         className={cn(
-          "flex flex-col items-center gap-0.5 p-1.5",
-          expanded && "lg:min-h-10 lg:flex-row lg:py-0",
+          "mx-[7px] flex shrink-0 flex-col items-center gap-px border-t border-border pt-[3px] pb-1",
+          expanded && "lg:min-h-9 lg:flex-row lg:justify-between",
         )}
       >
         <Suspense fallback={<div className="size-7" aria-hidden="true" />}>
-          <ShellAccount />
+          <div className="[&_[data-slot=dropdown-menu-trigger]]:border-transparent [&_[data-slot=dropdown-menu-trigger]]:bg-transparent [&_[data-slot=dropdown-menu-trigger]]:hover:bg-sidebar-accent">
+            <ShellAccount />
+          </div>
         </Suspense>
-        <div
-          className={cn(
-            "flex h-7 items-center justify-center text-muted-foreground",
-            expanded && "lg:flex-1",
-          )}
-        >
+        <div className="empty:hidden">
           <BackgroundRefreshStatus />
         </div>
+        <SidebarBuildPopover
+          metadata={buildMetadata}
+          expanded={expanded}
+          anchor={accountRowRef}
+        />
         <Suspense fallback={<SidebarRailLeafFallback item={settingsNavItem} />}>
           <RailLeaf
             item={settingsNavItem}
@@ -528,16 +542,16 @@ function SidebarExpandedDomainGroup({
   const routesId = useId();
 
   return (
-    <section className="mt-2.5" aria-label={group.label}>
+    <section className="mt-[11px]" aria-label={group.label}>
       <button
         type="button"
         onClick={onToggleFolded}
         aria-expanded={!folded}
         aria-controls={routesId}
-        className="group/fold flex h-5 w-full items-center gap-1.5 rounded-well px-1.5 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase hover:text-foreground"
+        className="group/fold flex h-[23px] w-full items-center gap-[7px] rounded-well px-1.5 text-[11px] font-semibold tracking-[0.85px] text-muted-foreground uppercase hover:text-foreground"
       >
         {group.domain ? (
-          <DomainDot domain={group.domain} className="size-1.5" />
+          <DomainDot domain={group.domain} className="size-[7px]" />
         ) : (
           <span aria-hidden="true" className="size-1.5 shrink-0" />
         )}
@@ -545,7 +559,7 @@ function SidebarExpandedDomainGroup({
         <ChevronDownIcon
           className={cn(
             // Visible at rest so foldability is discoverable; full on hover.
-            "ml-auto size-2.5 opacity-40 transition-opacity group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100",
+            "ml-auto size-3 opacity-70 transition-opacity group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100",
             folded && "-rotate-90",
           )}
           aria-hidden="true"
@@ -600,18 +614,18 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
         <Link
           {...navItemLinkProps(item, active)}
           className={cn(
-            "flex h-(--nav-row-height) min-w-0 items-center gap-1.5 rounded-well px-1.5 text-[12.5px]",
+            "flex h-7 min-w-0 items-center gap-[7px] rounded-well px-1.5 text-[13px]",
             active
               ? navCurrentClass
               : "text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
           )}
         >
-          {!active && item.domain ? (
+          {item.domain ? (
             <IconTile
               size="xs"
               domain={item.domain}
               variant="solid"
-              className="size-4.5 rounded-[5px] [&>svg]:size-2.5"
+              className="size-[18px] rounded-[5px] [&>svg]:size-[13px]"
             >
               <Icon weight="bold" />
             </IconTile>

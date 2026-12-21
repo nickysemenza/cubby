@@ -8,6 +8,8 @@ import {
   useState,
 } from "react";
 
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import {
   OVERFLOW_FADE_X,
   useOverflowFade,
@@ -44,15 +46,8 @@ const isHosted = () =>
 
 /** A fine-pointer desktop outside a hosted native workspace: the page has keys. */
 function useFineDesktop() {
-  const [fine, setFine] = useState(false);
-  useEffect(() => {
-    const media = window.matchMedia?.(FINE_DESKTOP);
-    const update = () => setFine((media?.matches ?? true) && !isHosted());
-    media?.addEventListener("change", update);
-    update();
-    return () => media?.removeEventListener("change", update);
-  }, []);
-  return fine;
+  const [hosted] = useState(isHosted);
+  return useMediaQuery(FINE_DESKTOP) && !hosted;
 }
 
 interface Cursor {
@@ -315,21 +310,54 @@ interface DossierTab {
   id: string;
   label: string;
   count?: number;
+  secondary?: boolean;
+}
+
+function dossierTabs(
+  sections: readonly IndexedSection[],
+  primary: IndexedSection | undefined,
+  states: ReturnType<typeof useIndexedSections>["sectionStates"],
+  hasActivity: boolean,
+  desktop: boolean,
+): DossierTab[] {
+  const tabFor = (section: IndexedSection): DossierTab => ({
+    id: section.id,
+    label: section.title,
+    count: section.count ?? states.get(section.id)?.count ?? section.knownCount,
+    secondary:
+      !!primary &&
+      section !== primary &&
+      !section.featured &&
+      section.id !== "relations",
+  });
+  const others = sections.filter((section) => section !== primary);
+  if (primary)
+    others.sort((a, b) => Number(!!b.featured) - Number(!!a.featured));
+  return [
+    ...(primary ? [tabFor(primary)] : []),
+    { id: OVERVIEW, label: "Overview", secondary: !!primary },
+    ...others.map(tabFor),
+    ...(hasActivity ? [{ id: ACTIVITY, label: "Activity" }] : []),
+    { id: ALL, label: desktop ? "Full Record" : "All" },
+  ];
 }
 
 /** Tabs that always keep their place in the strip, whatever their count. */
 const LEADING_TABS = 2;
 
 /**
- * Splits the strip: a band tab past the first two whose live count is zero
- * folds into More, unless it is the open tab, so a fragment or a programmatic
+ * Secondary tabs and empty bands past the first two
+ * fold into More, except for the open tab, so a fragment or a programmatic
  * switch to an empty band still shows where the reader is. All stays last.
  */
 function foldTabs(tabs: readonly DossierTab[], active: string) {
   const strip: DossierTab[] = [];
   const folded: DossierTab[] = [];
   tabs.forEach((tab, index) => {
-    if (index >= LEADING_TABS && tab.count === 0 && tab.id !== active)
+    if (
+      (tab.secondary || (index >= LEADING_TABS && tab.count === 0)) &&
+      tab.id !== active
+    )
       folded.push(tab);
     else strip.push(tab);
   });
@@ -443,7 +471,7 @@ function DossierTabs({
         <DropdownMenu>
           <DropdownMenuTrigger
             data-dossier-more=""
-            aria-label={`More sections, ${formatCount(folded.length)} empty`}
+            aria-label={`More sections, ${formatCount(folded.length)} more`}
             className="record-tab"
           >
             More
@@ -483,6 +511,8 @@ function DossierTabs({
  * record and the band in view.
  */
 export function RecordWorkspace({
+  primarySection,
+  onOpenSummary,
   title,
   compact,
   figures,
@@ -494,10 +524,11 @@ export function RecordWorkspace({
   strip,
   keys = false,
   tabs = false,
-  lifecycle,
   activity,
   footer,
 }: {
+  primarySection?: string;
+  onOpenSummary?: () => void;
   /** The identity row: breadcrumb, cover, title, badges and commands. */
   title?: ReactNode;
   /** The record's cover, title and state on the sticky line. */
@@ -520,8 +551,6 @@ export function RecordWorkspace({
   keys?: boolean;
   /** Counted tabs over the bands (Overview, each band, Activity, All). */
   tabs?: boolean;
-  /** The stateful record's lifecycle stepper, under its identity. */
-  lifecycle?: ReactNode;
   /** The record's timeline: its own tab, or the last band untabbed. */
   activity?: ReactNode;
   /** Rendered after the last band. */
@@ -529,6 +558,7 @@ export function RecordWorkspace({
 }) {
   const [hosted] = useState(isHosted);
   const fine = useFineDesktop();
+  const hydrated = useHydrated();
   const {
     workspaceRef,
     bodyRef,
@@ -556,12 +586,17 @@ export function RecordWorkspace({
   const bandKey = bands
     .map((section) => `${section.id}:${section.anchor ?? ""}`)
     .join(",");
-  const [tab, setTab] = useState(OVERVIEW);
+  const primary =
+    fine && tabs
+      ? tabbed.find((section) => section.id === primarySection)
+      : undefined;
+  const [selectedTab, setTab] = useState<string | null>(null);
+  const tab = selectedTab ?? primary?.id ?? OVERVIEW;
   useEffect(() => {
     if (!tabs) return;
     const sync = () => {
       const next = tabForHash(window.location.hash, overviewBands, tabbed);
-      if (next) setTab(next);
+      setTab(next);
     };
     sync();
     window.addEventListener("hashchange", sync);
@@ -577,20 +612,8 @@ export function RecordWorkspace({
     const frame = requestAnimationFrame(() => focusTarget(id));
     return () => cancelAnimationFrame(frame);
   }, [tabs, tab, focusTarget]);
-  const tabList: DossierTab[] = tabs
-    ? [
-        { id: OVERVIEW, label: "Overview" },
-        ...tabbed.map((section) => ({
-          id: section.id,
-          label: section.title,
-          count:
-            section.count ??
-            sectionStates.get(section.id)?.count ??
-            section.knownCount,
-        })),
-        ...(activity != null ? [{ id: ACTIVITY, label: "Activity" }] : []),
-        { id: ALL, label: "All" },
-      ]
+  const tabList = tabs
+    ? dossierTabs(tabbed, primary, sectionStates, activity != null, fine)
     : [];
   const factIds = new Set([
     ...leadingSections.map((section) => section.id),
@@ -606,6 +629,7 @@ export function RecordWorkspace({
   const activityShown = !tabs || tab === ACTIVITY || tab === ALL;
   // The full dossier's rail leads with what needs to happen; the inspector
   // keeps Needs you at the top of its single column.
+  const showMachinery = machinery != null && (!fine || overviewShown);
   const railNeeds = tabs && needs != null && machinery != null;
   return (
     <div
@@ -636,19 +660,32 @@ export function RecordWorkspace({
             {title}
           </div>
         ) : null}
-        {lifecycle != null ? (
-          <div className="record-lifecycle">{lifecycle}</div>
-        ) : null}
         <div
           ref={bodyRef}
           className="record-sheet"
-          data-machinery={machinery != null || undefined}
+          data-machinery={showMachinery || undefined}
+          // The server cannot tell a desktop from a phone, so it draws
+          // Overview; a desktop holds that paint until its own tab is known.
+          data-landing-pending={
+            (tabs && primarySection !== undefined && !hydrated) || undefined
+          }
         >
           {strip != null ? <div className="record-strip">{strip}</div> : null}
           <div className="record-bands">
             {tabs ? (
               <div className="record-tabs-slot">
                 <DossierTabs tabs={tabList} active={tab} onSelect={setTab} />
+                {fine && onOpenSummary ? (
+                  <button
+                    type="button"
+                    className="record-tab"
+                    aria-keyshortcuts="V"
+                    title="Open summary (V)"
+                    onClick={onOpenSummary}
+                  >
+                    Summary
+                  </button>
+                ) : null}
               </div>
             ) : null}
             {figures != null && overviewShown ? (
@@ -662,7 +699,7 @@ export function RecordWorkspace({
               states={sectionStates}
               shown={tabs ? shown : undefined}
               soloId={
-                tabs && tabbed.some((section) => section.id === tab)
+                fine && tabs && tabbed.some((section) => section.id === tab)
                   ? tab
                   : undefined
               }
@@ -687,7 +724,7 @@ export function RecordWorkspace({
               <div className="record-footer">{footer}</div>
             ) : null}
           </div>
-          {machinery != null ? (
+          {showMachinery ? (
             <aside
               aria-label="Record details"
               data-record-machinery

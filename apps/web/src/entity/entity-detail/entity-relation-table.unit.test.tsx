@@ -26,6 +26,8 @@ import { entityList } from "~/integrations/tanstack-query/generated/domains/enti
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
+import { SectionIndexRegistryContext } from "~/ui/data-ink/table/detail-section-state";
+import { SectionBands } from "~/ui/data-ink/table/indexed-sections";
 const productListItem = getEntityListItemSchema("product");
 const purchaseListItem = getEntityListItemSchema("purchase");
 const taskListItem = getEntityListItemSchema("task");
@@ -273,6 +275,120 @@ describe("EntityRelationTable", () => {
     // Project → Tasks declares status grouping and newest-due-first order.
     expect(input?.sort).toEqual([{ orderBy: "dueDate", direction: "desc" }]);
     expect(input).toMatchObject({ groupBy: [{ key: "status" }] });
+  });
+
+  it("expands a solo location relation without changing its direct count or anchor", async () => {
+    harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
+    const plan = planFor("location", "inventory");
+    const inputs: EntityListInputByEntity["inventory"][] = [];
+    const counts: (number | undefined)[] = [];
+    const reportCount = (
+      _id: string,
+      state: { count: number | undefined } | undefined,
+    ) => {
+      counts.push(state?.count);
+    };
+    const list = entityList.list.withTransport(async ({ input }) => {
+      const request = input as EntityListInputByEntity["inventory"];
+      inputs.push(request);
+      return {
+        selectedFields: input.fields,
+        items: [],
+        meta: {
+          hasNextPage: false,
+          pageIndex: 0,
+          pageSize: plan.pageSize,
+          totalCount: request.filters?.includeSubLocations ? 3 : 0,
+          sums: {},
+        },
+      };
+    });
+    const relation = (id: string) => (
+      <SectionIndexRegistryContext value={reportCount}>
+        <SectionBands
+          states={new Map()}
+          soloId="inventory"
+          sections={[
+            {
+              id: "inventory",
+              title: "Inventory",
+              knownCount: 0,
+              workbench: true,
+              headerAction: <button type="button">Add item</button>,
+              content: (
+                <EntityRelationTable
+                  plan={plan}
+                  recordId={id}
+                  title="Inventory"
+                  operations={{ list }}
+                />
+              ),
+            },
+          ]}
+        />
+      </SectionIndexRegistryContext>
+    );
+    const root = testShortcode("location", "LOC-ROOT");
+    const child = testShortcode("location", "LOC-CHLD");
+    const { rerender } = render(relation(root), { wrapper: harness.wrapper });
+    const toggle = await screen.findByRole(
+      "button",
+      { name: "Include descendants" },
+      { timeout: 5_000 },
+    );
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(inputs.at(-1)?.filters).toMatchObject({
+      locationIdFilter: root,
+      includeSubLocations: false,
+    });
+    const tools = within(screen.getByRole("toolbar", { name: "Table tools" }));
+    expect(toggle.closest("[data-detail-section]")).toHaveAttribute(
+      "data-span",
+      "full",
+    );
+    expect(tools.getByRole("button", { name: "Add item" })).toBeVisible();
+    expect(tools.getByRole("button", { name: "Filters" })).toBeVisible();
+    fireEvent.click(tools.getByRole("button", { name: "Display" }));
+    expect(
+      await screen.findByRole("button", { name: "Compact" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Columns/ })).toBeVisible();
+    fireEvent.click(tools.getByRole("button", { name: "Display" }));
+    const breakdown = tools.getByRole("button", { name: "Breakdown: None" });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(inputs.at(-1)?.filters).toMatchObject({
+        locationIdFilter: root,
+        includeSubLocations: true,
+      }),
+    );
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(counts.at(-1)).toBe(0);
+
+    fireEvent.click(breakdown);
+    const groupMenu = within(await screen.findByRole("menu"));
+    fireEvent.click(groupMenu.getByRole("menuitem", { name: /category/i }));
+    await waitFor(() =>
+      expect(inputs.at(-1)).toMatchObject({
+        filters: { locationIdFilter: root, includeSubLocations: true },
+        groupBy: [{ key: "category" }],
+      }),
+    );
+
+    rerender(relation(child));
+    await waitFor(() =>
+      expect(inputs.at(-1)?.filters).toMatchObject({
+        locationIdFilter: child,
+        includeSubLocations: false,
+      }),
+    );
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Include descendants" },
+        { timeout: 5_000 },
+      ),
+    ).toHaveAttribute("aria-pressed", "false");
   });
 
   // Regression: the embedded table used to build its columns with no

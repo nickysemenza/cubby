@@ -57,6 +57,10 @@ export async function ensureAllEntityWebPlugins(): Promise<void> {
   await preloadAllEntityWebPlugins();
 }
 
+// A suspended read must consume the same thenable on retry, even after
+// the loader has populated its synchronous cache. Preloaded routes skip it.
+const suspendedPlugins = new Map<Entity, Promise<AnyEntityWebPlugin>>();
+
 /**
  * Suspense-ready plugin read for React components.
  * Fast path (SSR, SSR hydration, loaded routes): returns synchronously from
@@ -69,8 +73,13 @@ export function useEntityWebPlugin(
   enabled = true,
 ): AnyEntityWebPlugin | undefined {
   if (!enabled) return undefined;
+  const suspended = suspendedPlugins.get(entity);
+  if (suspended) return use(suspended);
   const loaded = getEntityWebPlugin(entity);
   if (loaded !== undefined) return loaded;
   if (!hasRawEntityPluginLoader()) return undefined;
-  return use(ensureEntityWebPlugin(entity));
+  const pending = ensureEntityWebPlugin(entity);
+  suspendedPlugins.set(entity, pending);
+  void pending.catch(() => suspendedPlugins.delete(entity));
+  return use(pending);
 }

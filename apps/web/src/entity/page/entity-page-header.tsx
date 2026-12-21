@@ -29,6 +29,8 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { IconTile } from "~/ui/domain/icon-tile";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import {
   domainForEntity,
   domainWayfinding,
@@ -36,6 +38,8 @@ import {
 } from "~/ui/surfaces/domain-wayfinding";
 import { PageHeader } from "~/ui/surfaces/page-header";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
+
+import "./entity-page-header.css";
 
 /** Whether a date or instant falls after the household's `today`. */
 function isAfterToday(value: unknown, today: string): boolean {
@@ -102,7 +106,12 @@ const detailRawDataSchema = z
   .passthrough();
 
 function Separator() {
-  return <span aria-hidden>/</span>;
+  return (
+    <ChevronRightIcon
+      aria-hidden="true"
+      className="size-3 shrink-0 text-muted-foreground"
+    />
+  );
 }
 
 /**
@@ -136,8 +145,20 @@ function DetailBreadcrumb({
       : getEntityNavGroup(entity)?.label);
   const leadingLabel =
     !hub && rawLeadingLabel === def.pluralLabel ? undefined : rawLeadingLabel;
+  const NavIcon = listIsHubRoot ? hub.tabs[0].icon : def.icon;
+  const mark = (
+    <IconTile
+      aria-hidden="true"
+      size="xs"
+      domain={domain ?? undefined}
+      variant="solid"
+      className="record-identity-desktop size-4 [&>svg]:size-2.5"
+    >
+      <NavIcon weight="bold" />
+    </IconTile>
+  );
   return (
-    <nav aria-label="Breadcrumb">
+    <nav aria-label="Breadcrumb" className="record-identity-breadcrumb">
       <ol className="flex flex-wrap items-center gap-x-1 gap-y-1">
         {hub ? (
           <li className="inline-flex items-center">
@@ -149,33 +170,41 @@ function DetailBreadcrumb({
                   : undefined
               }
               className={cn(
-                "hover:text-foreground",
+                "inline-flex items-center gap-1.5 hover:text-foreground",
                 listIsHubRoot && !heroNo
                   ? "text-foreground"
                   : "text-muted-foreground",
               )}
             >
+              {listIsHubRoot && mark}
               {hub.label}
             </Link>
           </li>
         ) : (
           leadingLabel && (
-            <li className="inline-flex items-center">
+            <li className="record-identity-domain inline-flex items-center">
               <span>{leadingLabel}</span>
             </li>
           )
         )}
         {!listIsHubRoot && (
           <li className="inline-flex items-center gap-x-1">
-            {(hub || leadingLabel) && <Separator />}
+            {hub ? (
+              <Separator />
+            ) : leadingLabel ? (
+              <span className="record-identity-domain">
+                <Separator />
+              </span>
+            ) : null}
             <Link
               to={def.routes.list}
               aria-current={crumbs.length === 0 && !heroNo ? "page" : undefined}
               className={cn(
-                "hover:text-foreground",
+                "inline-flex items-center gap-1.5 hover:text-foreground",
                 heroNo ? "text-muted-foreground" : "text-foreground",
               )}
             >
+              {mark}
               {def.pluralLabel}
             </Link>
           </li>
@@ -277,15 +306,16 @@ export function RecordTitleBar({
   const when = useHeroWhen(entity, parsed.success ? parsed.data : null);
   const cover = heroImages?.[0];
   const noun = metadata.summary.singular.toLocaleLowerCase();
+  const showBreadcrumb = wayfinding !== false && isBrowserRoutedEntity(entity);
   return (
     <header
       data-slot="record-identity"
       data-testid="detail-spec-plate"
-      className="min-w-0 space-y-1"
+      className="record-identity min-w-0 space-y-1"
     >
-      {wayfinding !== false || sequence ? (
-        <div className="flex min-h-5 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
-          {wayfinding !== false ? (
+      {showBreadcrumb || sequence ? (
+        <div className="record-identity-path flex min-h-5 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
+          {showBreadcrumb ? (
             <div className="min-w-0 flex-1">
               <DetailBreadcrumb
                 entity={entity}
@@ -323,7 +353,13 @@ export function RecordTitleBar({
           ) : null}
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
+      <div className="record-identity-main flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
+        {showBreadcrumb ? (
+          <ChevronRightIcon
+            aria-hidden="true"
+            className="record-identity-desktop size-3 shrink-0 text-muted-foreground"
+          />
+        ) : null}
         {heroNo && (cover || heroDisplayImage) ? (
           <ImageChainPopover entity={entity} id={heroNo}>
             <EntityCover
@@ -337,18 +373,19 @@ export function RecordTitleBar({
               entity={entity}
               alt=""
               size={56}
+              className="record-identity-cover"
             />
           </ImageChainPopover>
         ) : null}
-        <div className="min-w-0 flex-1 basis-64 space-y-0.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <RecordTitle>{title}</RecordTitle>
+        <div className="record-identity-details min-w-0 flex-1 basis-64 space-y-0.5">
+          <div className="record-identity-name flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <RecordTitle className="record-identity-title">{title}</RecordTitle>
             {heroNo || status ? (
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
                 {heroNo ? (
                   <CopyableShortcode
                     code={heroNo}
-                    className="relative min-h-(--pill-height) rounded-full bg-muted px-2 font-mono text-muted-foreground max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-2.5 max-md:after:content-[''] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:content-['']"
+                    className="record-identity-code relative min-h-(--pill-height) rounded-full bg-muted px-2 font-mono text-muted-foreground max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-2.5 max-md:after:content-[''] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:content-['']"
                   />
                 ) : null}
                 {status}
@@ -363,7 +400,14 @@ export function RecordTitleBar({
               className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs/4 text-muted-foreground"
             >
               {when ? (
-                <span className="min-w-0 truncate">
+                <span
+                  className="min-w-0 truncate"
+                  title={
+                    typeof when.value === "string"
+                      ? `${when.label} ${when.value}`
+                      : undefined
+                  }
+                >
                   {when.label}{" "}
                   <strong className="font-medium text-foreground">
                     {when.value}
@@ -405,17 +449,37 @@ interface ListPageHeaderProps {
    * mounted while the body swaps renderers.
    */
   chrome: "hero" | "workbench";
-  /** A hero title on a full-bleed page shares the body's standard gutter. */
-  gutter?: boolean;
   /** View/mode control beside the workbench query tools. */
   controls?: ReactNode;
   /** Phone route titles live in the contextual bar unless the page opts in. */
   mobileTitleVisible?: boolean;
 }
 
+/**
+ * The desktop title row every page shares with the sidebar brand beside it.
+ * A phone keeps the page's own ground and spacing.
+ */
+export function PageBand({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "px-2 pt-2 pb-3 md:mb-3 md:flex md:min-h-(--app-sidebar-header-height) md:flex-col md:justify-center md:border-b md:border-border md:bg-sidebar md:px-4 md:py-1",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** A list or tool page's identity: title with its count, tools and actions. */
 export function ListPageHeader({
-  gutter = false,
   title,
   eyebrow,
   entity,
@@ -430,7 +494,11 @@ export function ListPageHeader({
   const facts =
     count !== undefined
       ? [
-          <span key="count">
+          // The table's status bar carries the count on a desktop list.
+          <span
+            key="count"
+            className={chrome === "workbench" ? "md:hidden" : undefined}
+          >
             <span className="font-mono font-normal text-foreground tabular-nums">
               {formatCount(count)}
             </span>
@@ -457,14 +525,20 @@ export function ListPageHeader({
         data-workbench-tabs
         className={cn(
           "flex max-w-full min-w-0 overflow-hidden empty:hidden",
-          onHubTab ? "-my-2 self-stretch max-md:basis-full" : "-mb-2",
+          onHubTab
+            ? "-my-2 self-stretch max-md:basis-full md:max-w-[36%]"
+            : "-mb-2 md:-mb-1",
         )}
       />
     );
     return (
       <div
         data-workbench-band
-        className="border-b border-border bg-card px-2 py-2 max-md:sticky max-md:top-[var(--app-chrome-top)] max-md:z-20 md:px-4"
+        className={cn(
+          "border-b border-border bg-card px-2 py-2 max-md:sticky max-md:top-[var(--app-chrome-top)] max-md:z-20 md:px-4",
+          !onHubTab &&
+            "md:flex md:min-h-(--app-sidebar-header-height) md:flex-col md:justify-center md:bg-sidebar md:py-1",
+        )}
       >
         {hiddenHeading}
         <PageHeader
@@ -502,7 +576,7 @@ export function ListPageHeader({
         <div aria-hidden="true" className="h-3 max-md:hidden" />
       </>
     );
-  return (
+  const header = (
     <>
       {hiddenHeading}
       <PageHeader
@@ -512,13 +586,19 @@ export function ListPageHeader({
         facts={facts}
         actions={actions}
         className={cn(
-          "mb-3",
-          gutter && "px-2 pt-2 md:px-4",
-          !mobileTitleVisible && !actions && "max-md:hidden",
           !mobileTitleVisible &&
             "max-md:[&_[data-slot=page-header-identity]]:sr-only",
         )}
       />
     </>
+  );
+  // The hub row is already the title row; its facts and actions sit below it.
+  if (onHubTab) return <div className="px-2 pt-2 pb-3 md:px-4">{header}</div>;
+  return (
+    <PageBand
+      className={!mobileTitleVisible && !actions ? "max-md:hidden" : undefined}
+    >
+      {header}
+    </PageBand>
   );
 }

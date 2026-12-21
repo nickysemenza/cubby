@@ -1107,6 +1107,22 @@ function compileRecordGlyph(
   return { field: declared.field, glyphs };
 }
 
+function checkPrimarySection(
+  detail: EntityPresentation["detail"],
+  context: string,
+) {
+  if (
+    detail.primarySection &&
+    !detail.sections.some(
+      (section) =>
+        section.kind === "relation" && section.id === detail.primarySection,
+    )
+  )
+    throw new EntityDeclarationError(
+      `${context}.detail.primarySection must name a declared relation section.`,
+    );
+}
+
 export const compilePresentation = (
   presentation: EntityPresentation,
   facts: PresentationFacts,
@@ -1152,6 +1168,7 @@ export const compilePresentation = (
     ),
   };
   const declaredSections = detail.sections;
+  checkPrimarySection(detail, context);
   const sections =
     emojiField &&
     !declaredSections.some(
@@ -1314,6 +1331,7 @@ export const compilePresentation = (
     detail: {
       summary: detail.summary,
       variant: detail.variant,
+      primarySection: detail.primarySection,
       defaultLens: detail.defaultLens ?? defaultLensForEntity(facts.entityKey),
       summaryLayout:
         detail.summaryLayout ?? defaultSummaryLayoutForEntity(facts.entityKey),

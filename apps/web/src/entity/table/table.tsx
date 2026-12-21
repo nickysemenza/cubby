@@ -111,9 +111,8 @@ const DENSITY_OPTIONS = [
 ] as const;
 
 /**
- * The toolbar's one-click density switch: 34px two-line Ink rows or 28px
- * single-line Compact rows. Desktop pointers only — touch keeps the
- * comfortable row, so the switch is not drawn there.
+ * The Display menu's density switch: 34px two-line Ink rows or 28px
+ * single-line Compact rows.
  */
 function TableDensityToggle() {
   const override = useContext(TableDensityOverrideContext);
@@ -122,7 +121,7 @@ function TableDensityToggle() {
     <Picker
       mode="segmented"
       label="Row density"
-      className="hidden shrink-0 text-2xs md:pointer-fine:flex"
+      className="shrink-0 text-2xs"
       options={DENSITY_OPTIONS}
       value={density}
       onValueChange={(next) => {
@@ -443,6 +442,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   externalToolbar,
   isTransitioning,
   embedded,
+  fillViewport,
   showColumnMenu,
 }: Pick<
   RTableProps<TItem>,
@@ -456,6 +456,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   | "bulkActionBar"
   | "bulkActionPreview"
   | "embedded"
+  | "fillViewport"
   | "showColumnMenu"
 > & {
   externalToolbar: boolean;
@@ -468,8 +469,6 @@ function DesktopTableToolbar<TItem extends RowData>({
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
   const inlineExtras = (
     <div className="flex flex-wrap items-center gap-2">
-      {embedded ? null : <TableDensityToggle />}
-      {embedded && inspectorToggle}
       {additionalToolbarContent}
       {embedded && nestToggle && <NestedListToggle toggle={nestToggle} />}
     </div>
@@ -503,12 +502,25 @@ function DesktopTableToolbar<TItem extends RowData>({
       filterOptionHints={filterOptionHints}
       additionalContent={inlineExtras}
       actionsMenuExtra={actionsMenuExtra || undefined}
-      actions={actions}
+      densityControl={
+        !embedded || fillViewport ? <TableDensityToggle /> : undefined
+      }
+      actions={
+        embedded && inspectorToggle ? (
+          <>
+            {actions}
+            {inspectorToggle}
+          </>
+        ) : (
+          actions
+        )
+      }
       bulkActionBar={bulkActionBar}
       showViewOptions={!embedded || showColumnMenu}
       portalWorkbenchUtilities={externalToolbar}
       isTransitioning={isTransitioning}
       variant={embedded ? "embedded" : "page"}
+      embeddedGroupLabel={fillViewport ? "Breakdown" : undefined}
       className={embedded ? "px-2 py-1" : "px-4 py-1"}
     />
   );
@@ -966,7 +978,7 @@ function DesktopTableView<TItem extends RowData>({
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
   const { density } = controller.dConfig;
   // A floating inspector covers the pane's end edge: the toolbar and the
-  // columns get that much trailing room, so the last ones scroll clear of it.
+  // scrollport stop short of it, so no column ever runs underneath.
   const trailingRoom = useInFloatingInspectorHost();
 
   const paneStyle = desktopPaneStyle({
@@ -997,7 +1009,7 @@ function DesktopTableView<TItem extends RowData>({
         <div
           className={cn(
             "shrink-0 border-b border-hairline-soft bg-card [&:empty]:hidden",
-            trailingRoom && "pe-(--floating-inspector-inset)",
+            trailingRoom && "me-(--floating-inspector-inset)",
           )}
         >
           {desktopToolbar}
@@ -1011,7 +1023,7 @@ function DesktopTableView<TItem extends RowData>({
         className={cn(
           // Inline-size containment: however wide its columns, the table
           // scrolls inside this pane and never widens a parent track.
-          "relative flex flex-col [contain:inline-size]",
+          "relative flex flex-col bg-card [contain:inline-size]",
           !embedded && "border-r border-b border-[var(--border)]",
         )}
         style={paneStyle}
@@ -1020,7 +1032,7 @@ function DesktopTableView<TItem extends RowData>({
           <div
             className={cn(
               "shrink-0 border-b border-hairline-soft bg-card",
-              trailingRoom && "pe-(--floating-inspector-inset)",
+              trailingRoom && "me-(--floating-inspector-inset)",
             )}
           >
             {desktopToolbar}
@@ -1036,12 +1048,9 @@ function DesktopTableView<TItem extends RowData>({
             isNarrowTable(tableContainerWidth) ? "" : undefined
           }
           aria-label={ariaLabel}
-          // With the inspector over the end edge, the scrollport keeps that
-          // much room after the last column: the columns fit beside the card,
-          // and a wider table still scrolls its last column clear of it.
           className={cn(
             "min-h-0 flex-1 overflow-auto bg-card outline-none",
-            trailingRoom && "pe-(--floating-inspector-inset)",
+            trailingRoom && "me-(--floating-inspector-inset)",
           )}
           onContextMenu={rowContextMenu.onContextMenu}
         >
@@ -1269,7 +1278,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       table={table}
       entity={entity}
       filterOptionHints={filterOptionHints}
-      inspectorToggle={embedded ? null : inspectorToggle}
+      inspectorToggle={embedded && !fillViewport ? null : inspectorToggle}
       additionalToolbarContent={additionalToolbarContent}
       nestToggle={nestToggle}
       actions={actions}
@@ -1278,6 +1287,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       externalToolbar={externalToolbar}
       isTransitioning={isTransitioning}
       embedded={embedded}
+      fillViewport={fillViewport}
       showColumnMenu={showColumnMenu}
     />
   ) : null;

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect } from "react";
+import { type ReactNode, createContext, useContext, useEffect } from "react";
 
 /** Loaded row counts inform the band's gutter and its ghost state; pending
  * reads report undefined. Reporting outside a band is a safe no-op. */
@@ -71,6 +71,7 @@ export interface BandState {
   count: number | undefined;
   /** The band is the only one its dedicated tab draws, so it may fill the page. */
   solo?: boolean;
+  toolbarActions?: ReactNode;
 }
 export const BandContext = createContext<BandState | null>(null);
 export const useBand = () => useContext(BandContext);

@@ -435,6 +435,9 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   }
 
   const checks = quality?.checks ?? [];
+  // A domain renderer may draw a fact the raw field lacks; an inline editor's
+  // "Not recorded" is still an empty field.
+  const renderers = detailFieldRenderersFor(queryClient, entity) ?? {};
   const recorded: string[] = [];
   const empty: string[] = [];
   const unconfirmed = new Map<string, string>();
@@ -447,7 +450,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     const fieldChecks = fieldQualityChecks(checks, key);
     if (field && !fieldRecorded(entity, record, field)) {
       if (
-        renderedOverride?.value !== undefined ||
+        (key in renderers && renderedOverride?.value !== undefined) ||
         fieldChecks.length > 0 ||
         stickyShownRef.current.keys.has(key)
       ) {

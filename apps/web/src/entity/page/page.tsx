@@ -131,6 +131,8 @@ interface PageBareProps {
   variant: "bare";
   children: ReactNode;
   layout?: PageLayout;
+  /** A `PageBand` drawn edge to edge above the bounded body. */
+  band?: ReactNode;
   /** Render the page on the paper-canvas backdrop (`bg-page-canvas`). */
   canvas?: boolean;
 }
@@ -201,6 +203,7 @@ export function Page(props: PageProps) {
   if (props.variant === "bare")
     return (
       <PageCanvas canvas={props.canvas}>
+        {props.band}
         <PageWrapper layout={props.layout}>{props.children}</PageWrapper>
       </PageCanvas>
     );
@@ -230,19 +233,21 @@ function ListPageShell(props: PageListProps) {
     [listChrome, title, eyebrow, entity, count, actions],
   );
   const page = (
-    <PageWrapper layout={layout}>
-      <div className="scroll-pt-[calc(var(--app-chrome-top)+3rem)]">
-        <ListPageHeader
-          title={title}
-          eyebrow={eyebrow}
-          entity={entity}
-          actions={actions}
-          chrome={listChrome}
-          gutter={bodyGutter === "standard"}
-          controls={props.workbenchControls}
-          mobileTitleVisible={props.mobileTitleVisible}
-          count={count}
-        />
+    <div className="scroll-pt-[calc(var(--app-chrome-top)+3rem)]">
+      <ListPageHeader
+        title={title}
+        eyebrow={eyebrow}
+        entity={entity}
+        actions={actions}
+        chrome={listChrome}
+        controls={props.workbenchControls}
+        mobileTitleVisible={props.mobileTitleVisible}
+        count={count}
+      />
+      <PageWrapper
+        layout={layout}
+        className={layout === "full" ? undefined : "md:pt-0"}
+      >
         <PageIdentityContext.Provider value={identity}>
           <ListPageBody
             bodyGutter={bodyGutter}
@@ -261,8 +266,8 @@ function ListPageShell(props: PageListProps) {
             )}
           </ListPageBody>
         </PageIdentityContext.Provider>
-      </div>
-    </PageWrapper>
+      </PageWrapper>
+    </div>
   );
   return <PageCanvas canvas={props.canvas}>{page}</PageCanvas>;
 }
@@ -307,6 +312,7 @@ function ListPageBody({
             className={cn(
               workbench ? "space-y-0" : "space-y-3",
               bodyGutter === "standard" && "px-2 md:px-4",
+              workbench && bodyGutter === "standard" && "md:pt-2",
             )}
           >
             {children}

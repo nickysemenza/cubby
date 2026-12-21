@@ -99,10 +99,7 @@ import {
   ListFieldTypeMark,
 } from "~/ui/data-ink/table/column-presentation";
 import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
-import {
-  ColumnVisibilityList,
-  DataTableViewOptions,
-} from "~/ui/data-ink/table/data-table-view-options";
+import { ColumnVisibilityList } from "~/ui/data-ink/table/data-table-view-options";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import type {
   Filter,
@@ -330,13 +327,8 @@ function DataTablePaginationSpecimen() {
 function DataTableViewOptionsSpecimen() {
   const { table } = useSampleTable();
   return (
-    <div className="grid gap-3 md:grid-cols-[auto_16rem]">
-      <div>
-        <DataTableViewOptions table={table} />
-      </div>
-      <div className="rounded-well border border-border p-2">
-        <ColumnVisibilityList table={table} />
-      </div>
+    <div className="w-64 rounded-well border border-border p-2">
+      <ColumnVisibilityList table={table} />
     </div>
   );
 }

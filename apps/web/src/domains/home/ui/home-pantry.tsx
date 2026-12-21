@@ -7,7 +7,6 @@ import { CHART_PALETTE_VARS } from "~/lib/chart-theme";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
-import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Panel } from "~/ui/surfaces/panel";
@@ -65,48 +64,8 @@ function PantryLocations() {
   // The read returns the top locations only; say so, so the shares (which
   // are of the whole recorded value) never look like they should sum to 100.
   const partial = total > 0 && shown < total;
-  const topLocations = locations.slice(0, 4);
-  const topSum = topLocations.reduce((acc, item) => acc + item.value, 0);
-  const otherValue = Math.max(0, total - topSum);
-  const waffleSegments: WaffleSegment[] =
-    total > 0
-      ? [
-          ...topLocations.map((item, index) => {
-            const share = Math.round((item.value / total) * 100);
-            return {
-              key: item.id,
-              label: item.name,
-              value: item.value,
-              detail: `${formatCurrency(item.value)} · ${share}%`,
-              color:
-                CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length] ??
-                "var(--chart-1)",
-            };
-          }),
-          ...(otherValue > 0 && (locations.length > 4 || partial)
-            ? [
-                {
-                  key: "other-locations",
-                  label: "Other locations",
-                  value: otherValue,
-                  detail: `${formatCurrency(otherValue)} · ${Math.round((otherValue / total) * 100)}%`,
-                  color: "var(--fill-3)",
-                },
-              ]
-            : []),
-        ].filter((seg) => seg.value > 0)
-      : [];
   return (
     <div className="@container/pantry">
-      {waffleSegments.length >= 2 ? (
-        <div className="border-b border-hairline-soft px-3.5 py-3">
-          <WaffleChart
-            segments={waffleSegments}
-            total={total}
-            ariaLabel="Inventory value distribution across top locations"
-          />
-        </div>
-      ) : null}
       <ul aria-label="Inventory value by location">
         {locations.map((item, index) => {
           const share = total > 0 ? item.value / total : 0;

@@ -52,6 +52,7 @@ export const purchasePresentation = defineEntityPresentation({
     actionLabel: "New Purchase",
   },
   detail: {
+    primarySection: "expenses",
     summary: [
       {
         kind: "fields",

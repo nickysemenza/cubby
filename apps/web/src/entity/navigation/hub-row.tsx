@@ -57,7 +57,7 @@ function RouteTabs({
             data-indicator-active={active ? "" : undefined}
             data-pending={active && pending ? "" : undefined}
             className={cn(
-              "group/hub-tab flex h-9 shrink-0 items-center whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-md:h-11",
+              "group/hub-tab flex h-9 shrink-0 items-center whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-md:h-11 md:h-full",
               active
                 ? "text-foreground-strong"
                 : "text-muted-foreground hover:text-foreground",
@@ -121,11 +121,11 @@ export function HubRow() {
   return (
     <div
       data-hub-row={hub.id}
-      className="flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:px-4 print:hidden"
+      className="flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:min-h-(--app-sidebar-header-height) md:bg-sidebar md:px-4 print:hidden"
     >
       {/* Phones name the hub in the top bar. The page's own title stays its
           H1 (visually hidden), so the hub name is not a second heading. */}
-      <p className="shrink-0 self-center text-xl/7 font-semibold text-foreground-strong max-md:hidden">
+      <p className="shrink-0 self-center heading-page max-md:hidden">
         {hub.label}
       </p>
       <RouteTabs

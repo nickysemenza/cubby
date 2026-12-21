@@ -85,7 +85,6 @@ export function RootComponent() {
     isNativeConnections(pathname, nativeWorkspaceParam) ||
     isNativeWork(pathname, nativeWorkspaceParam);
   const buildMetadata = rootRoute.useLoaderData();
-  const footer = <AppFooter metadata={buildMetadata} />;
   const { queryClient, sessionSeed } = rootRoute.useRouteContext();
   // Render precedes the session atom's mount, which issues the first read.
   seedClientSession(sessionSeed);
@@ -170,7 +169,7 @@ export function RootComponent() {
             </main>
           ) : authed && isWorkspaceRoute ? (
             <AuthenticatedAppShell
-              footer={footer}
+              buildMetadata={buildMetadata}
               mainContentId={mainContentId}
               onSearchClick={openCommandMenu}
               navigationProgress={<NavigationProgress />}
@@ -192,7 +191,7 @@ export function RootComponent() {
               >
                 {routeContent}
               </main>
-              {footer}
+              <AppFooter metadata={buildMetadata} />
             </div>
           )}
           {!nativeWorkspace && <BottomNav />}

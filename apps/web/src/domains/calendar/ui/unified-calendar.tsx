@@ -1138,6 +1138,8 @@ function CalendarToolbar({
       : PERIOD_OPTIONS;
   const menu = menuItems?.(activePeriod) ?? [];
   const filterControls = filterBar?.({ kindCounts });
+  // One entity's calendar has a lone Filter control; it needs no second row.
+  const inlineFilters = lockedKinds !== undefined && !isMobile;
 
   return (
     <>
@@ -1160,6 +1162,7 @@ function CalendarToolbar({
             <PeriodTotals days={days} activePeriod={activePeriod} />
           )}
         </div>
+        {inlineFilters && filterControls}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:ms-auto">
           <PrevNextButtons
             previous={{
@@ -1212,9 +1215,9 @@ function CalendarToolbar({
           <CalendarMoreMenu items={menu} />
         </div>
       </Row>
-      {filterControls || surface.kind === "long" ? (
+      {(filterControls && !inlineFilters) || surface.kind === "long" ? (
         <Row align="center" wrap gap="xs">
-          {filterControls}
+          {!inlineFilters && filterControls}
           {surface.kind === "long" && (
             <div className="flex flex-wrap items-center gap-2 md:ms-auto">
               {period === "year" && onYearLayoutChange && (

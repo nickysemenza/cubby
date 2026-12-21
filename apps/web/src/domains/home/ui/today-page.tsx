@@ -2,6 +2,7 @@ import { getRouteApi, Link } from "@tanstack/react-router";
 
 import { TodayNutrition } from "~/domains/meal/ui/daily-nutrition";
 import { installFeatures } from "~/domains/registry";
+import { PageBand } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { formatCalendarDay } from "~/lib/date-format";
 import { VisibleContent } from "~/lib/hooks/visible-content";
@@ -32,20 +33,26 @@ import { WorkStatusLine } from "./work-status-line";
  */
 function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
   return (
-    <Page variant="bare" layout="contained" canvas>
-      <header className="flex flex-col gap-1.5 pt-2 md:pt-3">
-        <div className="min-w-0">
-          <h1 className="heading-page leading-tight">
-            {/* The loader's household-local day, so SSR and hydration print one title. */}
-            {formatCalendarDay(asOf.meals.from, "weekdayLongMonthDay")}
-          </h1>
-          <div className="mt-0.5 text-sm text-muted-foreground">
-            <WorkStatusLine />
-          </div>
-        </div>
-        <HouseholdVitals />
-      </header>
-      <div className="@container/today mt-4 pb-6">
+    <Page
+      variant="bare"
+      layout="contained"
+      canvas
+      band={
+        <PageBand className="max-md:pt-4 max-md:pb-0">
+          <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+            <h1 className="heading-page leading-tight">
+              {/* The loader's household-local day, so SSR and hydration print one title. */}
+              {formatCalendarDay(asOf.meals.from, "weekdayLongMonthDay")}
+            </h1>
+            <div className="text-sm text-muted-foreground max-md:basis-full">
+              <WorkStatusLine />
+            </div>
+          </header>
+        </PageBand>
+      }
+    >
+      <HouseholdVitals />
+      <div className="@container/today mt-3 pb-6">
         <div className="grid grid-cols-1 gap-x-5 gap-y-5 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-5">
             <NeedsYouDigest />

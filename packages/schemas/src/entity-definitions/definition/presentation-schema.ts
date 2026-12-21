@@ -297,6 +297,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           .default("standard"),
         /** Default lens when opening a detail page without `?lens=`. */
         defaultLens: detailLensSchema.optional(),
+        /** Relation section that leads desktop browsing on this record. */
+        primarySection: z.string().min(1).optional(),
         /** Curated Summary presentation archetype shared across Web and Apple. */
         summaryLayout: detailSummaryLayoutSchema.optional(),
         hero: z
@@ -417,6 +419,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           side,
           relationFilterOverrides,
           variantOverride,
+          primarySection,
           defaultLens,
           summaryLayout,
           hero,
@@ -426,6 +429,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           omitRelations,
         }) => ({
           variant: variantOverride,
+          primarySection,
           defaultLens,
           summaryLayout,
           summary,

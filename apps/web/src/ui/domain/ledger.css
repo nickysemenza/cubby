@@ -60,17 +60,21 @@
   grid-row: 2;
   justify-self: end;
 }
-.ledger[data-ledger="records"]
-  > .ledger-row:has(> [data-ledger-slot="actions"])
-  > [data-ledger-slot="secondary"] {
-  grid-column: 2 / 3;
-}
-.ledger[data-ledger="records"]:not(
-    :has(> .ledger-row > [data-ledger-slot="leading"])
-  )
-  > .ledger-row:has(> [data-ledger-slot="actions"])
-  > [data-ledger-slot="secondary"] {
-  grid-column: 1 / 3;
+/* Stacked rows only: a wide ledger gives the secondary its own column, and
+   these would otherwise outrank it and print it over the primary. */
+@container ledger (max-width: 31.99rem) {
+  .ledger[data-ledger="records"]
+    > .ledger-row:has(> [data-ledger-slot="actions"])
+    > [data-ledger-slot="secondary"] {
+    grid-column: 2 / 3;
+  }
+  .ledger[data-ledger="records"]:not(
+      :has(> .ledger-row > [data-ledger-slot="leading"])
+    )
+    > .ledger-row:has(> [data-ledger-slot="actions"])
+    > [data-ledger-slot="secondary"] {
+    grid-column: 1 / 3;
+  }
 }
 .ledger-row > [data-ledger-slot="group"] {
   grid-column: 1 / -1;

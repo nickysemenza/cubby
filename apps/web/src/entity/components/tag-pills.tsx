@@ -59,7 +59,7 @@ export function TagPills({
 
   if (surface === "detail") {
     return (
-      <Row gap="xs" wrap justify="end">
+      <Row gap="xs" wrap>
         {tags.map((tag) => (
           <span key={tag} className="inline-flex max-w-full min-w-0">
             {renderPill(tag)}

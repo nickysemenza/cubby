@@ -43,7 +43,7 @@ export function GalleryHeader({
           label="Find a location or item"
           value={query}
           onChange={onQueryChange}
-          className="basis-full sm:flex-1"
+          className="basis-full sm:w-72 sm:basis-auto"
         />
         <Picker
           mode="choose"

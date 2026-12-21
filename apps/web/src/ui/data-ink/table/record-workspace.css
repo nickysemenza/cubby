@@ -120,6 +120,18 @@
   min-height: 2.125rem;
   padding-block: 0.4375rem;
 }
+@media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
+  :root:not([data-hosted-workspace]) .record-workspace [data-record-facts] {
+    & [data-slot="fact-value"] {
+      font-size: var(--text-sm);
+    }
+    & .ledger-container > .ledger[data-ledger="facts"] > .ledger-row {
+      min-height: 1.75rem;
+      padding-block: 0.125rem;
+      align-items: baseline;
+    }
+  }
+}
 @container ledger (min-width: 56rem) {
   .record-workspace
     [data-record-facts]
@@ -300,13 +312,6 @@
   border-top: 0;
 }
 
-/* The lifecycle stepper sits under the record's identity. */
-.record-lifecycle {
-  min-width: 0;
-}
-.record-lifecycle:empty {
-  display: none;
-}
 .record-band:focus {
   outline: none;
 }
@@ -472,6 +477,20 @@
     grid-template-columns: minmax(0, 1fr) var(--record-machinery-width);
     align-items: start;
   }
+  /* The rule beside the rail runs the sheet's full height, not the rail's. */
+  .record-sheet[data-machinery]::before {
+    content: "";
+    grid-area: 1 / 2;
+    place-self: stretch start;
+    width: 1px;
+    background: var(--border);
+  }
+  .record-sheet[data-machinery] > .record-bands {
+    grid-area: 1 / 1;
+  }
+  .record-sheet[data-machinery] > .record-machinery {
+    grid-area: 1 / 2;
+  }
   .record-bands {
     display: grid;
     min-width: 0;
@@ -504,7 +523,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     border-top: 0;
-    border-inline-start: 1px solid var(--border);
     padding: 0.75rem 1rem;
   }
 }
@@ -747,8 +765,68 @@
     line-height: var(--text-sm--line-height);
   }
   :root:not([data-hosted-workspace]) [data-record-page] .record-workspace {
-    --record-card-gap: 0.875rem;
-    padding: 0.75rem 1rem 0;
+    gap: 0;
+    padding: 0;
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-mobile-lens {
+    display: none;
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-title {
+    padding: 0;
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-sticky {
+    margin: 0;
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-sticky-line {
+    inset-inline: 0;
+  }
+  :root:not([data-hosted-workspace]) [data-record-page] .record-sheet {
+    border-radius: 0;
+    box-shadow: none;
+    flex: 1;
+  }
+  :root:not([data-hosted-workspace]) .record-sheet[data-landing-pending] > * {
+    visibility: hidden;
+  }
+  [data-record-page] .record-tabs-slot {
+    display: flex;
+    align-items: center;
+  }
+  [data-record-page] .record-tabs-slot nav {
+    flex: 1;
+  }
+  [data-record-page] .record-tab {
+    height: 2.25rem;
+    padding: 0 0.5rem;
+    font-size: var(--text-xs);
+  }
+  [data-record-page] .record-tab-active {
+    color: var(--primary);
+    border-color: currentColor;
+  }
+  [data-record-page] .record-band[data-solo]:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.25rem;
+    padding-block: 0.25rem;
+  }
+  [data-record-page] .record-band[data-solo] .record-band-gutter {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    padding-block: 0;
+  }
+  [data-record-page] .record-band[data-solo] .record-band-title {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  [data-record-page] .record-band[data-solo] .record-band-count {
+    display: none;
   }
   :root:not([data-hosted-workspace]) .record-ledger-line {
     min-height: 2.25rem;
@@ -762,7 +840,7 @@
     align-items: center;
     gap: 0.75rem;
     overflow: hidden;
-    margin: auto -1rem 0;
+    margin: auto 0 0;
     border-top: 1px solid var(--border);
     background: var(--sidebar);
     padding-inline: 1rem;

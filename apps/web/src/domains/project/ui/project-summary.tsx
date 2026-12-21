@@ -12,7 +12,7 @@ import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 import type { z } from "zod";
@@ -20,7 +20,6 @@ import type { z } from "zod";
 import { ContributionGapsTable } from "~/domains/finance/ui/household-contribution-format";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { recordStateOf } from "~/entity/entity-detail/record-header";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
 import {
   EntityDisplayImagesProvider,
@@ -817,9 +816,6 @@ function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
 
 function ReportMode({
   finance,
-  title,
-  state,
-  dateSpan,
   model,
   budget,
   budgetNotes,
@@ -830,9 +826,6 @@ function ReportMode({
   onOpenPhotos,
 }: {
   finance?: ReactNode;
-  title: string;
-  state: ReactNode;
-  dateSpan: string | null;
   model: ScheduleModel | null;
   budget: BudgetFigures | null;
   budgetNotes: ReactNode;
@@ -845,31 +838,13 @@ function ReportMode({
   const [pull, ...restDecisions] = notes.decisions;
   return (
     <div className="flex flex-col gap-4">
-      <header
-        className={cn(
-          "grid gap-6",
-          photos.length > 0 && "md:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]",
-        )}
-      >
-        <div className="flex min-w-0 flex-col justify-end gap-3">
-          <h2 className="font-editorial text-4xl leading-tight font-normal tracking-tight text-foreground">
-            {title}
-          </h2>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
-            {state}
-            {dateSpan && <span>{dateSpan}</span>}
-            {model && model.tasksTotal > 0 && (
-              <span className="font-mono tabular-nums">
-                {model.tasksDone}/{model.tasksTotal} tasks done
-              </span>
-            )}
-            {model && model.subProjects.length > 0 && (
-              <span>{countLabel(model.subProjects.length, "sub-project")}</span>
-            )}
-          </div>
-        </div>
-        <PhotoGridInline photos={photos} onMore={onOpenPhotos} />
-      </header>
+      {/* The record header and masthead already give the name, state, dates and progress. */}
+      {model && model.subProjects.length > 0 && (
+        <p className="text-sm text-muted-foreground">
+          {countLabel(model.subProjects.length, "sub-project")}
+        </p>
+      )}
+      <PhotoGridInline photos={photos} onMore={onOpenPhotos} />
 
       {finance}
       {budget && (
@@ -1475,7 +1450,6 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
   onOpenFullRecord,
   fullRecordLinks,
 }) => {
-  const queryClient = useQueryClient();
   const hydrated = useHydrated();
   const reports = useQuery({
     ...entityReport.getMany.queryOptions({
@@ -1546,12 +1520,6 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
       ? "report"
       : "financials");
 
-  const state = recordStateOf(queryClient, "project", record);
-  const dateWindow = fieldValueOf(record.fields.dateWindow);
-  const dateSpan =
-    dateWindow?.effectiveStart || dateWindow?.effectiveEnd
-      ? formatDateSpan(dateWindow.effectiveStart, dateWindow.effectiveEnd)
-      : null;
   const photoLink = fullRecordLinks.find((link) =>
     /photo|image/i.test(`${link.id} ${link.label}`),
   );
@@ -1589,17 +1557,6 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
       ) : mode === "report" ? (
         <ReportMode
           finance={residence ? finance : null}
-          title={record.name}
-          state={
-            state ? (
-              <StateBadge
-                option={state.option}
-                phase={state.phase}
-                stalled={state.stalled}
-              />
-            ) : null
-          }
-          dateSpan={dateSpan}
           model={model}
           budget={budget}
           budgetNotes={budgetNotes}

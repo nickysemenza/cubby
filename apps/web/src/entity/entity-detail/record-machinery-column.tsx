@@ -409,8 +409,7 @@ function RailNeeds<E extends GenericDetailEntity>({
  * The record's open quality gaps: the first three, then a quiet "+N more"
  * that lists the rest in place. Folded gaps keep their anchors, and a
  * fragment that names one unfolds the list. Accepted exceptions and the
- * checks' explanation live under Record machinery. Null on an entity whose
- * records carry no checks.
+ * checks' explanation live under Record machinery. Null with nothing open.
  */
 function RecordGapsSection() {
   const headingId = useId();
@@ -428,7 +427,7 @@ function RecordGapsSection() {
   useEffect(() => {
     if (targeted) setExpanded(true);
   }, [targeted]);
-  if (!assessment) return null;
+  if (!assessment || gaps.length === 0) return null;
   const folded = Math.max(gaps.length - RAIL_GAPS, 0);
   const open = expanded || folded === 0;
   return (
@@ -439,50 +438,41 @@ function RecordGapsSection() {
     >
       <h3 id={headingId} className={heading}>
         Gaps
-        <span
-          className={cn(
-            "font-mono text-2xs font-normal tabular-nums",
-            gaps.length > 0 ? "text-foreground" : "text-muted-foreground",
-          )}
-        >
+        <span className="font-mono text-2xs font-normal text-foreground tabular-nums">
           {formatCount(gaps.length)}
         </span>
       </h3>
-      {gaps.length > 0 ? (
-        <ul className="grid min-w-0 gap-1.5">
-          {gaps.map((check, index) => {
-            const hidden = !open && index >= RAIL_GAPS;
-            return (
-              <li
-                key={check.check}
-                id={anchorOf(check)}
-                data-needs-item={hidden ? undefined : ""}
-                tabIndex={-1}
-                hidden={hidden}
-                className="flex min-w-0 items-baseline justify-between gap-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      <ul className="grid min-w-0 gap-1.5">
+        {gaps.map((check, index) => {
+          const hidden = !open && index >= RAIL_GAPS;
+          return (
+            <li
+              key={check.check}
+              id={anchorOf(check)}
+              data-needs-item={hidden ? undefined : ""}
+              tabIndex={-1}
+              hidden={hidden}
+              className="flex min-w-0 items-baseline justify-between gap-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <QualityIssueLink
+                check={check}
+                anchor={assessment.anchor(check)}
+                className="min-w-0 wrap-anywhere text-foreground hover:text-link hover:underline"
+              />
+              <span
+                className={cn(
+                  "shrink-0 text-2xs",
+                  check.kind === "defect"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+                )}
               >
-                <QualityIssueLink
-                  check={check}
-                  anchor={assessment.anchor(check)}
-                  className="min-w-0 wrap-anywhere text-foreground hover:text-link hover:underline"
-                />
-                <span
-                  className={cn(
-                    "shrink-0 text-2xs",
-                    check.kind === "defect"
-                      ? "text-destructive"
-                      : "text-muted-foreground",
-                  )}
-                >
-                  {check.stateLabel}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="text-xs text-muted-foreground">No open quality gaps</p>
-      )}
+                {check.stateLabel}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
       {folded > 0 ? (
         <button
           type="button"
