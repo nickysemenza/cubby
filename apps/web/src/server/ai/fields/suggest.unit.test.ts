@@ -5,13 +5,20 @@ import type {
 } from "@cubby/schemas/ai";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { aiContract } from "~/domains/ai/ai.contract";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { decisionInputFitsContext } from "~/server/ai/decision-request-batch";
+import { gatewayEgressInput } from "~/server/ai/gateway-egress-contract";
 import { buildChoiceInput } from "~/server/ai/policy/decision-choice";
+import { decideField } from "~/server/ai/policy/field-rules";
 import type { RawBasis } from "~/server/ai/policy/field-suggest";
+import { runProduce } from "~/server/ai/produce-ledger";
+import * as usageModule from "~/server/ai/usage";
+import * as cfEnv from "~/server/cf-env";
 import type { Database } from "~/server/db";
 
 import type {
@@ -1507,5 +1514,210 @@ describe("location.tags deterministic prune", () => {
       { value: "garage", reason: "parent", matched: "Garage" },
     ]);
     expect(spec.maxDecisionCandidates).toBe(0);
+  });
+});
+
+describe("suggestFields with Clairic enum decision models", () => {
+  afterEach(() => {
+    cfEnv.setCfEnv(undefined);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function stubWorkersAiEgress(
+    pickFor: (choices: readonly string[]) => string | null,
+  ) {
+    const sent: { model: string; query: Record<string, unknown> }[] = [];
+    cfEnv.setCfEnv(
+      fromPartial<Env>({
+        AI_GATEWAY_EGRESS: {
+          getByName: () =>
+            fromPartial<ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>>({
+              fetch: async (request: Request) => {
+                const body = gatewayEgressInput.parse(await request.json());
+                const model = body.endpoint.replace("run/", "");
+                sent.push({ model, query: body.query });
+                const fields = body.query.fields as {
+                  selection: { enum: string[] };
+                };
+                const picked = pickFor(fields.selection.enum);
+                return Response.json({
+                  result: {
+                    answers: {
+                      selection: {
+                        type: "enum",
+                        value: picked,
+                        valid: true,
+                        complete: true,
+                        p_null: picked === null ? 0.85 : 0.01,
+                        confidence: picked === null ? 0.85 : 0.99,
+                      },
+                    },
+                    usage: { input_tokens: 180, output_tokens: 6 },
+                  },
+                });
+              },
+            }),
+        },
+      }),
+    );
+    return sent;
+  }
+
+  it.each(["@cf/cloudflare/clairic-flash", "@cf/cloudflare/clairic"] as const)(
+    "evaluates reference, enum, and prune targets via %s as review-only without auto-qualification",
+    async (decisionModel) => {
+      const usageSpy = vi
+        .spyOn(usageModule, "recordFeatureUsage")
+        .mockResolvedValue(undefined);
+      const sent = stubWorkersAiEgress(
+        (choices) =>
+          choices.find((choice) => choice.includes("Kitchen Remodel")) ??
+          choices.find((choice) => choice.startsWith("electrical:")) ??
+          choices[0] ??
+          null,
+      );
+
+      const produced = await runProduce(async () => ({
+        output: await suggestFields(
+          fakeDb,
+          { runId: fixtureRunId },
+          {
+            basisMode: "provided",
+            entity: "expense",
+            targets: ["projectId", "trade"],
+            basis: {
+              name: "Synthetic circuit breaker box",
+              lineKind: "principal",
+              projectId: null,
+            },
+          },
+          {
+            applicationCache: false,
+            decisionModel,
+            resolveInheritance: async () => ({}),
+            classification: async () => true,
+            registry: { "expense.projectId": fakeProjectSpec() },
+          },
+        ),
+      }));
+      if (produced.status === "failed") throw produced.error;
+      const out = produced.value.output;
+
+      expect(sent.map((call) => call.model)).toEqual([
+        decisionModel,
+        decisionModel,
+      ]);
+      for (const call of sent) {
+        expect(call.query.fields).toMatchObject({
+          selection: {
+            type: "enum",
+            nullable: true,
+            instructions: expect.any(String),
+            enum: expect.any(Array),
+          },
+        });
+      }
+      expect(usageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          feature: "field-suggestion",
+          tier: "extraction",
+          model: decisionModel,
+        }),
+        expect.objectContaining({
+          operation: "suggestFields.expense.projectId",
+        }),
+        expect.objectContaining({
+          inputTokens: 180,
+          outputTokens: 6,
+          status: "succeeded",
+        }),
+      );
+
+      expect(out.suggestions.projectId).toMatchObject({
+        value: "PRJ-AAAA",
+        label: "Kitchen Remodel",
+        confidence: "low",
+        probability: null,
+        alternatives: [],
+      });
+      expect(out.outcomes?.projectId).toEqual({
+        kind: "evaluated",
+        answer: "pick",
+        confidence: "low",
+        probability: null,
+        alternatives: [],
+      });
+      expect(out.suggestions.trade).toMatchObject({
+        value: "electrical",
+        confidence: "low",
+        probability: null,
+        alternatives: [],
+      });
+      expect(
+        decideField({
+          apply: "auto",
+          fillOnly: false,
+          current: null,
+          currentUndecided: true,
+          personHolds: false,
+          vetoed: [],
+          replaced: [],
+          proposal: {
+            value: out.suggestions.trade!.value!,
+            label: out.suggestions.trade!.label,
+            confidence: out.suggestions.trade!.probability,
+            runnerUp: null,
+          },
+        }),
+      ).toEqual({
+        kind: "keep",
+        reason: "The model supplied no probability",
+      });
+
+      const producedPrune = await runProduce(async () => ({
+        output: await suggestFields(
+          fakeDb,
+          { runId: fixtureRunId },
+          {
+            basisMode: "provided",
+            entity: "product",
+            targets: ["tags"],
+            basis: {
+              name: "Synthetic cordless driver",
+              tags: JSON.stringify(["m18"]),
+            },
+          },
+          {
+            applicationCache: false,
+            decisionModel,
+            resolveInheritance: async () => ({}),
+            classification: async () => true,
+            categoryOptions: async () => [],
+          },
+        ),
+      }));
+      if (producedPrune.status === "failed") throw producedPrune.error;
+      const pruneOut = producedPrune.value.output;
+      expect(pruneOut.suggestions.tags).toBeNull();
+      expect(pruneOut.outcomes?.tags).toEqual({
+        kind: "evaluated",
+        answer: "none",
+        confidence: "low",
+        probability: null,
+        alternatives: [],
+      });
+    },
+  );
+
+  it("describes suggestFields decisionModel across selectable providers without a stale hardcoded model list", () => {
+    const description = aiContract.ops.suggestFields.description ?? "";
+    expect(description).toContain("decisionModel");
+    expect(description).toContain("Clairic");
+    expect(description).toContain("Gemini Decisions");
+    expect(description).toContain("OpenAI Decisions");
+    expect(description).not.toContain("typesafe/jev");
+    expect(description).not.toContain("@cf/cloudflare/clef");
+    expect(description).not.toContain("classifier:gpt-6-luna");
   });
 });

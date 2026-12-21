@@ -108,6 +108,13 @@ interface ClairicListField<
   items: Item;
 }
 
+interface ClairicEnumField<
+  Choice extends string = string,
+> extends ClairicFieldBase {
+  type: "enum";
+  enum: readonly Choice[];
+}
+
 type ClairicFieldSpec =
   | ClairicTextField
   | ClairicNumberField
@@ -115,7 +122,8 @@ type ClairicFieldSpec =
   | ClairicTimeField
   | ClairicDateTimeField
   | ClairicDurationField
-  | ClairicListField;
+  | ClairicListField
+  | ClairicEnumField;
 
 export type ClairicFieldsSchema = Record<string, ClairicFieldSpec>;
 
@@ -124,13 +132,15 @@ type ClairicFieldValue<F extends ClairicFieldSpec> =
     ? number
     : F extends ClairicDurationField
       ? number | string
-      : F extends ClairicListField<"number">
-        ? number[]
-        : F extends ClairicListField<"text" | "date">
-          ? string[]
-          : F extends ClairicListField
-            ? (string | number)[]
-            : string;
+      : F extends ClairicEnumField<infer Choice>
+        ? Choice
+        : F extends ClairicListField<"number">
+          ? number[]
+          : F extends ClairicListField<"text" | "date">
+            ? string[]
+            : F extends ClairicListField
+              ? (string | number)[]
+              : string;
 
 interface ClairicAnswer<T> {
   value: T | null;
@@ -189,6 +199,10 @@ export interface ClairicExtractionArgs<Fields extends ClairicFieldsSchema> {
    * Default: `0.5`.
    */
   nullThreshold?: number;
+  onTokenUsage?: (usage: {
+    inputTokens: number | null;
+    outputTokens: number | null;
+  }) => void;
   port?: ClairicPort;
 }
 
@@ -242,6 +256,7 @@ const clairicWireAnswerSchema = z.object({
     "datetime",
     "duration",
     "list",
+    "enum",
   ]),
   value: clairicWireAnswerValueSchema,
   p_null: unitIntervalSchema,
@@ -310,6 +325,8 @@ function valueMatchesSpec(
             (entry) => typeof entry === "number" && Number.isFinite(entry),
           )
         : value.every((entry) => typeof entry === "string");
+    case "enum":
+      return typeof value === "string" && spec.enum.includes(value);
   }
 }
 
@@ -340,6 +357,11 @@ function validateClairicResponse(
     if (answer.type !== spec.type) {
       throw new Error(
         `Clairic returned type "${answer.type}" for field "${key}" (expected "${spec.type}").`,
+      );
+    }
+    if (spec.type === "enum" && answer.valid === false) {
+      throw new Error(
+        `Clairic returned an invalid value for enum field "${key}".`,
       );
     }
     if (!valueMatchesSpec(spec, answer.value)) {
@@ -389,7 +411,7 @@ function retryDelay(
   return elapsedMs + delayMs < DECISION_DEADLINE_MS ? delayMs : null;
 }
 
-function buildClairicRequest(args: {
+export function buildClairicRequest(args: {
   state: string;
   fields: ClairicFieldsSchema;
   images?: readonly DecisionImage[];
@@ -398,6 +420,17 @@ function buildClairicRequest(args: {
     throw new Error(
       "Clairic extraction requires at least one field definition.",
     );
+  }
+  for (const [key, spec] of Object.entries(args.fields)) {
+    if (spec.type !== "enum") continue;
+    if (spec.enum.length === 0) {
+      throw new Error(
+        `Clairic enum field "${key}" requires at least one choice.`,
+      );
+    }
+    if (new Set(spec.enum).size !== spec.enum.length) {
+      throw new Error(`Clairic enum field "${key}" requires unique choices.`);
+    }
   }
   const images = args.images?.length
     ? validateEmbeddedImages(args.images, "Clairic")
@@ -617,6 +650,10 @@ export async function runClairicExtraction<Fields extends ClairicFieldsSchema>(
         applicationCacheStatus,
         args.port,
       );
+      args.onTokenUsage?.({
+        inputTokens: response.usage?.input_tokens ?? null,
+        outputTokens: response.usage?.output_tokens ?? null,
+      });
       if (response.usage) {
         recordUsage({
           inputTokens: response.usage.input_tokens ?? null,

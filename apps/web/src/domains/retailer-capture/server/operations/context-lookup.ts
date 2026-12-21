@@ -786,15 +786,17 @@ async function matchFuzzyProducts(
     const winner =
       decision.selectedIndex !== null &&
       decision.selectedIndex < candidates.length &&
+      decision.probability !== null &&
       decision.probability >= FUZZY_PRODUCT_EXACT_MIN
         ? candidates[decision.selectedIndex]!
         : null;
-    const fuzzyProduct = winner
-      ? {
-          ...(await hydrateProductMemory(db, member, winner)),
-          confidence: decision.probability,
-        }
-      : null;
+    const fuzzyProduct =
+      winner && decision.probability !== null
+        ? {
+            ...(await hydrateProductMemory(db, member, winner)),
+            confidence: decision.probability,
+          }
+        : null;
 
     const similarEntries = decision.ranked
       .filter(
@@ -871,6 +873,7 @@ async function matchFuzzyRecipe(
     if (
       decision.selectedIndex === null ||
       decision.selectedIndex >= candidates.length ||
+      decision.probability === null ||
       decision.probability < FUZZY_RECIPE_EXACT_MIN
     ) {
       return null;

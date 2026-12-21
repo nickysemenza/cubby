@@ -169,7 +169,11 @@ export async function classifyImageProvenance(
         ? { analysisCapturedAt: analysisTime }
         : {}),
     };
-    if (isConcrete(decision.value) && decision.confidence === "high") {
+    if (
+      isConcrete(decision.value) &&
+      decision.confidence === "high" &&
+      decision.probability !== null
+    ) {
       updates.source = decision.value;
       updates.sourceEvidence = imageSourceEvidence.parse({
         basis: "decision",

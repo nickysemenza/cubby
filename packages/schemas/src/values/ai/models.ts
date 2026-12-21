@@ -341,17 +341,33 @@ export type SupportedRerankerModel = z.infer<
   typeof supportedRerankerModelSchema
 >;
 
-export const supportedDecisionModelSchema = z.enum(
-  idsWhere({ role: "decision" }),
-);
-export type SupportedDecisionModel = z.infer<
-  typeof supportedDecisionModelSchema
->;
-
 const supportedExtractionModelSchema = z.enum(idsWhere({ role: "extraction" }));
 export type SupportedExtractionModel = z.infer<
   typeof supportedExtractionModelSchema
 >;
+
+/**
+ * Every model selectable for closed-set decision questions: native decision
+ * models (`role: "decision"`) plus Workers AI Clairic models
+ * (`role: "extraction"`), which answer closed-set choices via enum extraction.
+ */
+export const supportedDecisionModelSchema = z.enum([
+  ...idsWhere({ role: "decision" }),
+  ...idsWhere({ role: "extraction" }),
+]);
+export type SupportedDecisionModel = z.infer<
+  typeof supportedDecisionModelSchema
+>;
+
+export function isExtractionModel(
+  model: string,
+): model is SupportedExtractionModel {
+  return (
+    Object.hasOwn(AI_MODELS, model) &&
+    // SAFETY: own-key check narrows `model` to a declared `AiModelId`.
+    AI_MODELS[model as AiModelId].role === "extraction"
+  );
+}
 
 /** Decision models reached over Workers AI System One. */
 export const workersAiDecisionModelSchema = z.enum(
@@ -458,8 +474,17 @@ export function getEmbeddingModelConfig(
 }
 
 export function getDecisionModelConfig(
+  model: SupportedExtractionModel,
+): ExtractionModelDeclaration;
+export function getDecisionModelConfig(
+  model: Exclude<SupportedDecisionModel, SupportedExtractionModel>,
+): DecisionModelDeclaration;
+export function getDecisionModelConfig(
   model: SupportedDecisionModel,
-): DecisionModelDeclaration {
+): DecisionModelDeclaration | ExtractionModelDeclaration;
+export function getDecisionModelConfig(
+  model: SupportedDecisionModel,
+): DecisionModelDeclaration | ExtractionModelDeclaration {
   return AI_MODELS[model];
 }
 

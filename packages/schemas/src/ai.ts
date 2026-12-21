@@ -605,8 +605,8 @@ export const fieldSuggestionsInput = z.object({
   basis: z.record(z.string(), z.string().nullable()),
   /** Accepted and ignored: installed apps still send it. */
   runKey: z.string().uuid().optional(),
-  /** Pins the decision model so a session can replay one record through
-   * each trial model; omitted samples the live traffic split. */
+  /** Pins any selectable decision model for review-only replay; omitted uses
+   * the default routing. */
   decisionModel: supportedDecisionModelSchema.optional(),
   /**
    * Opaque saved-input revision from a settled read that reopened this

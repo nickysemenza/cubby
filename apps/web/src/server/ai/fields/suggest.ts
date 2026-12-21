@@ -969,6 +969,7 @@ const PRUNE_INCLUDE_THRESHOLD = 0.85;
  * rather than derived from each other, so a future third criterion can't
  * silently make `1 - p` wrong. */
 function pruneJudgment(result: DecisionChoiceResult) {
+  if (result.probability === null) return { redundant: null, genuine: null };
   const at = (index: number): number =>
     result.ranked.find((entry) => entry.index === index)?.probability ?? 0;
   return { redundant: at(0), genuine: at(1) };
@@ -1013,7 +1014,11 @@ async function resolvePruneTarget(
   const survivors = candidates
     .filter((value) => !deterministicValues.has(value))
     .slice(0, spec.maxDecisionCandidates);
-  const judged: { value: string; redundant: number; genuine: number }[] = [];
+  const judged: {
+    value: string;
+    redundant: number | null;
+    genuine: number | null;
+  }[] = [];
   const results = await runDecisionChoices(
     survivors.map((value) => ({
       feature: FIELD_SUGGESTION_FEATURE,
@@ -1029,6 +1034,7 @@ async function resolvePruneTarget(
     judged.push({ value, redundant, genuine });
     if (
       result.selectedIndex === 0 &&
+      result.probability !== null &&
       result.probability >= PRUNE_INCLUDE_THRESHOLD
     ) {
       removals.push({
@@ -1040,21 +1046,30 @@ async function resolvePruneTarget(
   }
 
   if (removals.length === 0) {
+    const genuineProbabilities = judged.flatMap((entry) =>
+      entry.genuine === null ? [] : [entry.genuine],
+    );
     const probability =
-      judged.length === 0
+      judged.length === 0 || genuineProbabilities.length !== judged.length
         ? null
-        : Math.min(...judged.map((entry) => entry.genuine));
+        : Math.min(...genuineProbabilities);
     return declined({
       confidence:
         probability === null ? "low" : decisionConfidence(probability),
       probability,
       alternatives: judged
-        .map((entry) => ({
-          value: entry.value,
-          label: entry.value,
-          detail: null,
-          probability: entry.redundant,
-        }))
+        .flatMap((entry) =>
+          entry.redundant === null
+            ? []
+            : [
+                {
+                  value: entry.value,
+                  label: entry.value,
+                  detail: null,
+                  probability: entry.redundant,
+                },
+              ],
+        )
         .sort((a, b) => b.probability - a.probability),
     });
   }
