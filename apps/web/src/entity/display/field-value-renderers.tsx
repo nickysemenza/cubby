@@ -41,6 +41,7 @@ import { NotRecordedValue } from "~/ui/domain/facts";
 import { UnknownPersonValue } from "~/ui/domain/person-avatar";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { Badge } from "~/ui/primitives/badge";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -806,10 +807,21 @@ function renderFieldValue<TRecord extends object>(
   }
   const browse = referenceBrowse(queryClient, record, field);
   const unclassified = reference.incomplete && (
-    <span className="text-muted-foreground">{partialReferenceLabel}</span>
+    <Badge
+      variant="outline"
+      size="xs"
+      className="font-normal text-muted-foreground"
+    >
+      {partialReferenceLabel}
+    </Badge>
   );
   const allocationAmount = (amount: number | null | undefined) =>
     amount == null ? "Unpriced" : formatCurrency(amount);
+  const trailing = singleLine
+    ? unclassified || browse
+    : allocations?.length
+      ? undefined
+      : unclassified || undefined;
   return (
     <>
       {!singleLine && browse}
@@ -817,7 +829,7 @@ function renderFieldValue<TRecord extends object>(
         items={reference.items}
         limit={field.display.referencePreviewLimit}
         singleLine={singleLine}
-        trailing={singleLine ? unclassified || browse : undefined}
+        trailing={trailing}
         linked={{
           relationship: field.label,
           facts: (id) => {
@@ -863,9 +875,7 @@ function renderFieldValue<TRecord extends object>(
             .map((share) => allocationAmount(share.amount))
             .join(", ")}
         </span>
-      ) : (
-        !singleLine && unclassified
-      )}
+      ) : null}
     </>
   );
 }

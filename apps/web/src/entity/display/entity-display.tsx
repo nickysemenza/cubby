@@ -341,6 +341,39 @@ const entityDetailFields = (
   });
 };
 
+function isFullWidthPreviewFact<TRecord extends object>(
+  queryClient: QueryClient,
+  entity: Entity,
+  record: TRecord,
+  field: DisplayField,
+  reference: ReturnType<typeof readDisplayReferenceField>,
+): boolean {
+  if (reference !== null) {
+    return (
+      reference.items.length > 1 ||
+      Boolean(reference.incomplete) ||
+      Boolean(reference.unclassifiedAllocations?.length)
+    );
+  }
+  if (isProseField(field.key, field.control)) return true;
+  if (field.kind === "dateRange") {
+    const range = readDateRange(record, field);
+    return Boolean(range?.start && range.end && range.start !== range.end);
+  }
+  if (field.key === "tags" || field.display.format === "resolvedList") {
+    const scalar = readScalarField(queryClient, entity, record, field);
+    if (scalar.kind === "list") return scalar.raw.length > 0;
+    if (scalar.kind === "json" && Array.isArray(scalar.raw)) {
+      return scalar.raw.length > 1;
+    }
+  }
+  if (field.kind === "text-array") {
+    const scalar = readScalarField(queryClient, entity, record, field);
+    return scalar.kind === "list" && scalar.raw.length > 1;
+  }
+  return false;
+}
+
 /**
  * The compact facts a record's preview shows: its declared preview fields, or
  * the first detail `fields` section in order, skipping the title, the hero
@@ -353,7 +386,12 @@ export function entityPreviewFacts<TRecord extends object>(
   record: TRecord,
   limit = 6,
   options: { singleLine?: boolean } = {},
-): { label: string; icon: ReactNode; value: ReactNode }[] {
+): {
+  label: string;
+  icon: ReactNode;
+  value: ReactNode;
+  fullWidth?: boolean;
+}[] {
   const { preview } = entityMetadata(queryClient, entity).summary.detail;
   const { detail, titleField } = entityMetadata(queryClient, entity).summary;
   const sectionFields = detail.sections.flatMap((item) =>
@@ -377,7 +415,12 @@ export function entityPreviewFacts<TRecord extends object>(
           key !== detail.hero.breadcrumb,
       );
   const fields = entityMetadata(queryClient, entity).fields.fields;
-  const facts: { label: string; icon: ReactNode; value: ReactNode }[] = [];
+  const facts: {
+    label: string;
+    icon: ReactNode;
+    value: ReactNode;
+    fullWidth?: boolean;
+  }[] = [];
   for (const key of keys) {
     if (preview.length === 0 && facts.length >= limit) break;
     const field = fields.find((candidate) => candidate.key === key);
@@ -389,6 +432,13 @@ export function entityPreviewFacts<TRecord extends object>(
       : field.readKey !== null &&
         copyScalarField(queryClient, entity, record, field) !== null;
     if (!known) continue;
+    const fullWidth = isFullWidthPreviewFact(
+      queryClient,
+      entity,
+      record,
+      field,
+      reference,
+    );
     facts.push({
       label: field.label,
       icon: <AttributeIcon name={field.icon} />,
@@ -399,6 +449,7 @@ export function entityPreviewFacts<TRecord extends object>(
         field,
         options,
       ),
+      ...(fullWidth ? { fullWidth: true } : {}),
     });
   }
   return facts;

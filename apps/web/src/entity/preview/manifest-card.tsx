@@ -1,5 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import pluralize from "pluralize";
 import { type ReactNode, useMemo } from "react";
 import { match } from "ts-pattern";
@@ -12,6 +13,7 @@ import {
 } from "~/entity/entities";
 import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { Image } from "~/ui/domain/image";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
@@ -53,18 +55,22 @@ type CrossLink = {
   label: string;
 };
 
+export type ManifestStat = {
+  label: string;
+  /** A muted, decorative attribute glyph leading the label. */
+  icon?: ReactNode;
+  value: ReactNode;
+  caption?: string;
+  /** Spans both columns in the compact grid so multi-chip or partial values never leave a blank half-row beside them. */
+  fullWidth?: boolean;
+};
+
 export type BodyBlock =
   | { kind: "thumb"; url: string }
   | { kind: "nutrients"; nutrients: Record<string, number>; label?: string }
   | {
       kind: "stats";
-      stats: {
-        label: string;
-        /** A muted, decorative attribute glyph leading the label. */
-        icon?: ReactNode;
-        value: ReactNode;
-        caption?: string;
-      }[];
+      stats: ManifestStat[];
       layout?: "grid" | "list";
     }
   | {
@@ -194,6 +200,39 @@ export function ManifestCard({
 
 // ── Body blocks ─────────────────────────────────────────────────────────────
 
+/**
+ * Pairs half-width stats cleanly in the 2-column grid before flushing any
+ * intervening full-width stat, keeping DOM and visual reading order aligned
+ * without leaving blank half-column voids beside multi-chip rows.
+ */
+function packGridStats(stats: readonly ManifestStat[]): ManifestStat[] {
+  const ordered: ManifestStat[] = [];
+  const deferredFullWidth: ManifestStat[] = [];
+  let openSlot = false;
+
+  for (const stat of stats) {
+    if (stat.fullWidth) {
+      if (openSlot) {
+        deferredFullWidth.push(stat);
+      } else {
+        ordered.push(stat);
+      }
+      continue;
+    }
+    ordered.push(stat);
+    openSlot = !openSlot;
+    if (!openSlot && deferredFullWidth.length > 0) {
+      ordered.push(...deferredFullWidth);
+      deferredFullWidth.length = 0;
+    }
+  }
+
+  if (deferredFullWidth.length > 0) {
+    ordered.push(...deferredFullWidth);
+  }
+  return ordered;
+}
+
 function SectionLabel({ children }: { children: ReactNode }) {
   return <Eyebrow as="span">{children}</Eyebrow>;
 }
@@ -232,26 +271,49 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
           <Facts layout="list" facts={b.stats} />
         </FactsDensityProvider>
       ) : (
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
-          {b.stats.map((s) => (
-            <div key={s.label} className="flex min-w-0 flex-col">
-              <SectionLabel>
-                <span className="inline-flex min-w-0 items-center gap-1">
-                  {s.icon}
-                  <span className="truncate">{s.label}</span>
-                </span>
-              </SectionLabel>
-              <span className="truncate text-xs font-medium tabular-nums">
-                {s.value}
-              </span>
-              {s.caption && (
-                <span className="font-mono text-2xs text-muted-foreground">
-                  {s.caption}
-                </span>
-              )}
+        <FactsDensityProvider density="compact">
+          <RecordPillHost host="strip">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+              {packGridStats(b.stats).map((s) => (
+                <div
+                  key={s.label}
+                  data-full-width={s.fullWidth ? "true" : undefined}
+                  className={cn(
+                    "flex min-w-0 flex-col gap-0.5",
+                    s.fullWidth && "col-span-2",
+                  )}
+                >
+                  <SectionLabel>
+                    <span className="inline-flex min-w-0 items-center gap-1">
+                      {s.icon ? (
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex shrink-0 items-center text-muted-foreground/80 [&_svg]:size-3 [&_svg]:text-current"
+                        >
+                          {s.icon}
+                        </span>
+                      ) : null}
+                      <span className="truncate">{s.label}</span>
+                    </span>
+                  </SectionLabel>
+                  <div
+                    className={cn(
+                      "min-w-0 text-xs font-medium tabular-nums",
+                      !s.fullWidth && "truncate",
+                    )}
+                  >
+                    {s.value}
+                  </div>
+                  {s.caption && (
+                    <span className="font-mono text-2xs text-muted-foreground">
+                      {s.caption}
+                    </span>
+                  )}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </RecordPillHost>
+        </FactsDensityProvider>
       ),
     )
     .with({ kind: "quality" }, (b) => (
