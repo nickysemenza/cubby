@@ -4,6 +4,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
+import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { getDomain } from "tldts";
 
 import { SHARED_PLATFORM_DOMAINS } from "~/lib/vendor/domains";
@@ -16,17 +17,13 @@ import { SHARED_PLATFORM_DOMAINS } from "~/lib/vendor/domains";
 
 /**
  * Storefront and checkout platforms hosting unrelated merchants: their bare
- * domain never identifies a Vendor (a tenant subdomain can).
+ * domain never identifies a Vendor (a tenant subdomain can). Spreads
+ * `SHARED_COMMERCE_PLATFORM_DOMAINS` directly so edits to the email platform
+ * list cannot silently drop shared storefront hosts here.
  */
 const HOSTING_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   ...SHARED_PLATFORM_DOMAINS,
-  "amazonaws.com",
-  "bigcommerce.com",
-  "gumroad.com",
-  "myshopify.com",
-  "shop.app",
-  "storenvy.com",
-  "weebly.com",
+  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
 ]);
 
 /** Marketplaces: the merchant of record may be the platform itself. */

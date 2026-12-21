@@ -7,6 +7,7 @@ import {
   carrierFromNumberInContext,
   prefixedTrackingInText,
 } from "./carrier-recognition";
+import { trackingPortalKind } from "./tracking-portals";
 
 describe("carrierFamilyName", () => {
   it.each([
@@ -123,5 +124,18 @@ describe("tracking number formats", () => {
     ["https://example.com/track", null],
   ])("reads the carrier of %s", (href, carrier) => {
     expect(carrierFromHost(href)).toBe(carrier);
+  });
+
+  it.each([
+    ["https://www.ups.com/track?tracknum=1Z999AA10123456789", null],
+    ["https://www.fedex.com/fedextrack/?trknbr=123456789012", null],
+    ["https://tools.usps.com/go/TrackConfirmAction", null],
+    ["https://cirrotrack.com/track/GFUS012345678901", "cirro"],
+    ["https://track.amazon.com/tracking/TBA123456789012", "swiship"],
+    ["https://www.lasership.com/track/1LS123456789012", "ontrac"],
+    ["https://www.uniuni.com/tracking/#tracking-detail", "uniuni"],
+    ["https://tracking.narvar.com/shop/tracking", "narvar"],
+  ])("derives tracking portal eligibility for %s", (href, portalKind) => {
+    expect(trackingPortalKind(href)).toBe(portalKind);
   });
 });

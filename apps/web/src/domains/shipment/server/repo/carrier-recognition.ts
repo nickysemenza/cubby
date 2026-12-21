@@ -1,4 +1,5 @@
 import type { EmailTrackingKeys } from "@cubby/schemas/email-fields";
+import type { ShipmentTrackingPortalKind } from "@cubby/schemas/shipment-evidence";
 import {
   ONTRAC_TRACKING_NUMBER_PATTERN,
   PREFIXED_CARRIER_TRACKING,
@@ -44,32 +45,65 @@ export const TRACKING_PARAMS = new Set([
   "tlabels",
 ]);
 
+export type CarrierHostEntry = {
+  readonly carrier: NonNullable<Carrier>;
+  readonly pattern: RegExp;
+  readonly botHostile?: true;
+  readonly portalKind?: Exclude<
+    ShipmentTrackingPortalKind,
+    "shopify_order_status"
+  >;
+};
+
 // Public tracking hosts of each family. Amazon's own storefront is not a
 // carrier host; only its parcel tracker and Swiship are.
-const CARRIER_HOSTS: readonly [NonNullable<Carrier>, RegExp][] = [
-  ["UPS", /(?:^|\.)ups\.com$/u],
-  ["FedEx", /(?:^|\.)fedex\.com$/u],
-  ["USPS", /(?:^|\.)usps\.(?:com|gov)$/u],
-  ["OnTrac", /(?:^|\.)(?:ontrac|lasership)\.com$/u],
-  ["Amazon Shipping", /(?:^|\.)swiship\.com$|^track\.amazon\.com$/u],
-  ["GOFO", /(?:^|\.)(?:cirrotrack|gofoexpress|gofo)\.com$/u],
-  ["UniUni", /(?:^|\.)uniuni\.(?:com|ca)$/u],
-  [
-    "DHL",
-    /(?:^|\.)dhl\.(?:com|de)$|(?:^|\.)dhlglobalmail\.com$|(?:^|\.)dhlecommerce\.com$/u,
-  ],
-  ["SpeedX", /(?:^|\.)speedx\.io$/u],
-  ["Veho", /(?:^|\.)(?:shipveho|veho)\.com$/u],
-  ["Better Trucks", /(?:^|\.)bettertrucks\.com$/u],
-  ["Pitney Bowes", /(?:^|\.)(?:pitneybowes|pb)\.com$/u],
-  ["GLS", /(?:^|\.)gls-(?:us\.com|group\.eu|group\.com)$/u],
-  ["SwiftX", /(?:^|\.)swiftx-express\.com$/u],
+export const CARRIER_HOSTS: readonly CarrierHostEntry[] = [
+  { carrier: "UPS", pattern: /(?:^|\.)ups\.com$/u, botHostile: true },
+  { carrier: "FedEx", pattern: /(?:^|\.)fedex\.com$/u, botHostile: true },
+  {
+    carrier: "USPS",
+    pattern: /(?:^|\.)usps\.(?:com|gov)$/u,
+    botHostile: true,
+  },
+  {
+    carrier: "OnTrac",
+    pattern: /(?:^|\.)(?:ontrac|lasership)\.com$/u,
+    portalKind: "ontrac",
+  },
+  {
+    carrier: "Amazon Shipping",
+    pattern: /(?:^|\.)swiship\.com$|^track\.amazon\.com$/u,
+    portalKind: "swiship",
+  },
+  {
+    carrier: "GOFO",
+    pattern: /(?:^|\.)(?:cirrotrack|gofoexpress|gofo)\.com$/u,
+    portalKind: "cirro",
+  },
+  {
+    carrier: "UniUni",
+    pattern: /(?:^|\.)uniuni\.(?:com|ca)$/u,
+    portalKind: "uniuni",
+  },
+  {
+    carrier: "DHL",
+    pattern:
+      /(?:^|\.)dhl\.(?:com|de)$|(?:^|\.)dhlglobalmail\.com$|(?:^|\.)dhlecommerce\.com$/u,
+  },
+  { carrier: "SpeedX", pattern: /(?:^|\.)speedx\.io$/u },
+  { carrier: "Veho", pattern: /(?:^|\.)(?:shipveho|veho)\.com$/u },
+  { carrier: "Better Trucks", pattern: /(?:^|\.)bettertrucks\.com$/u },
+  { carrier: "Pitney Bowes", pattern: /(?:^|\.)(?:pitneybowes|pb)\.com$/u },
+  { carrier: "GLS", pattern: /(?:^|\.)gls-(?:us\.com|group\.eu|group\.com)$/u },
+  { carrier: "SwiftX", pattern: /(?:^|\.)swiftx-express\.com$/u },
 ];
 
 export function carrierFromHost(href: string): Carrier {
   try {
     const host = new URL(href).hostname.toLowerCase();
-    return CARRIER_HOSTS.find(([, pattern]) => pattern.test(host))?.[0] ?? null;
+    return (
+      CARRIER_HOSTS.find((entry) => entry.pattern.test(host))?.carrier ?? null
+    );
   } catch {
     // SILENT: an unparseable link names no carrier.
   }
