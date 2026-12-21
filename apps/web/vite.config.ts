@@ -72,7 +72,7 @@ export default defineConfig(
 
     const [
       { workerChunkFileName },
-      { cfWorkerStubs, failOnUndefinedImport, phosphorWeights },
+      { cfWorkerStubs, failOnUndefinedImport },
       r2PublicUrl,
     ] = await Promise.all([
       import("./tooling/vite/chunks.ts"),
@@ -125,7 +125,7 @@ export default defineConfig(
             // together instead of repeatedly rebuilding and reloading workerd.
             entries: [
               "src/routes/**/*.tsx",
-              "src/ui/icons/*.gen.ts",
+              "src/ui/icons/*.gen.tsx",
               "!src/**/*.test.*",
             ],
           },
@@ -242,7 +242,6 @@ export default defineConfig(
           // Deploy plugin must come first (Cloudflare plugin needs early hook)
           deployPlugin,
           cfWorkerStubs(),
-          phosphorWeights(),
           devtools({
             // Keep the runtime devtools available to the production lazy chunk;
             // visibility is controlled by the persisted developer flag.

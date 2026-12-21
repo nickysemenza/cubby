@@ -1,10 +1,11 @@
 /**
  * Cubby's icon vocabulary: every icon the web app and the Apple app draw, named
  * for what it means in Cubby rather than for its glyph. `pnpm generate` turns this
- * table into one web module per icon (`apps/web/src/ui/icons/<name>.gen.ts`, from
- * Phosphor today) and the Swift `CubbyIcon` enum (SF Symbols). Call sites, entity
- * declarations and enum option glyphs name icons only by these keys, so swapping a
- * glyph, or a whole library, is an edit here.
+ * table into one standalone JSX module per icon
+ * (`apps/web/src/ui/icons/<name>.gen.tsx`, compiled from Iconify JSON sets at
+ * build time with zero runtime icon dependency) and the Swift `CubbyIcon` enum
+ * (SF Symbols). Call sites, entity declarations and enum option glyphs name icons
+ * only by these keys, so swapping a glyph, or a whole library, is an edit here.
  *
  * Rules the generator enforces:
  * - Name the meaning (`edit`, `ingredient`), never the glyph (`pencilSimple`).

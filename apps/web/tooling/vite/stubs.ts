@@ -42,34 +42,3 @@ export const failOnUndefinedImport: NonNullable<
   if (log.code === "IMPORT_IS_UNDEFINED") throw new Error(log.message);
   handler(level, log);
 };
-
-/**
- * Each Phosphor icon module defines all six weights, but the app renders only
- * these. Dropping the rest removes ~half of every icon's paths from both
- * bundles. Using another weight renders an empty icon — add it here first.
- */
-const PHOSPHOR_WEIGHTS = new Set(["regular", "bold", "fill"]);
-
-export function phosphorWeights(): Plugin {
-  const iconDefinition = /@phosphor-icons\/react\/dist\/defs\/[^/]+\.es\.js$/;
-  // Entries are `[ "weight", element ]` pairs at two-space indent in the
-  // package's unminified ESM output; element bodies are indented deeper.
-  const entry = /\n {2}\[\n {4}"([a-z]+)",[\s\S]*?\n {2}\],?/g;
-  return {
-    name: "phosphor-weights",
-    transform: {
-      filter: { id: iconDefinition },
-      handler(code) {
-        // Blank dropped entries but keep their newlines: every surviving line
-        // stays on its original line, so the identity map (`map: null`) is
-        // exact. Deleting lines breaks the Sentry maps and warns per icon.
-        return {
-          code: code.replace(entry, (whole, weight: string) =>
-            PHOSPHOR_WEIGHTS.has(weight) ? whole : whole.replace(/[^\n]/g, ""),
-          ),
-          map: null,
-        };
-      },
-    },
-  };
-}
