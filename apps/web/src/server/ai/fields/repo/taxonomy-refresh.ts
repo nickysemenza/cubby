@@ -5,7 +5,6 @@ import { sql } from "drizzle-orm";
 
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -70,25 +69,20 @@ export async function refreshChangedTaxonomies(
 
 export async function previousCategoryAnswers(
   db: Database,
-  catalogs: Set<Catalog>,
+  slots: readonly { entity: string; field: string }[],
 ) {
-  const entities = [
-    ...(catalogs.has("productCategory") ? ["product"] : []),
-    ...(catalogs.has("spendingCategory")
-      ? ["purchase", "expense", "vendor"]
-      : []),
-  ];
+  if (!slots.length) return [];
   const { rows } = await repositoryQueries(db).execute<{
     entity: string;
     field: string;
     ids: string[];
   }>(sql`
     SELECT e.kind AS entity, a.field, array_agg(DISTINCT e.shortcode ORDER BY e.shortcode) AS ids
-    FROM "Entity" e
-    JOIN "Answer" a ON a."recordKey" = e.kind || ':' || e.id
-    WHERE ${notDeleted("e")} AND e.kind = ANY(${textArrayParam(entities)})
+    FROM jsonb_to_recordset(${JSON.stringify(slots)}::jsonb) AS slot(entity text, field text)
+    JOIN "Entity" e ON e.kind=slot.entity
+    JOIN "Answer" a ON a.field=slot.field AND a."recordKey" = e.kind || ':' || e.id
+    WHERE ${notDeleted("e")}
       AND a.feature = 'field-suggestion' AND a.producer = ${answerProducer.enum.model}
-      AND a.field IS NOT NULL
     GROUP BY e.kind, a.field ORDER BY e.kind, a.field`);
   return rows;
 }

@@ -78,11 +78,13 @@ export const fieldAnswer = z.object({
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
 
+export function predictionCatalog(entity: string, field: string) {
+  if (entity === "product" && field === "categoryId") return "productCategory";
+  return financeReviewContext(entity, field) ? "spendingCategory" : null;
+}
+
 export function independentCategory(entity: string, field: string) {
-  return (
-    (entity === "product" && field === "categoryId") ||
-    !!financeReviewContext(entity, field)
-  );
+  return predictionCatalog(entity, field) !== null;
 }
 
 /** The same basis selects an answer during work and when inspecting a saved field. */

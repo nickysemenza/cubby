@@ -13,7 +13,7 @@ import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
 import { resolveDeviceIdForInstall } from "~/domains/device/server/repo/device-participation";
-import { independentCategory } from "~/server/ai/fields/repo/field-answer";
+import { predictionCatalog } from "~/server/ai/fields/repo/field-answer";
 import {
   fieldPlan,
   canFillInBackground,
@@ -331,14 +331,19 @@ export async function refreshTaxonomyPredictions(
   db: Database,
   job: Extract<BackgroundJobMessage, { kind: "taxonomy_refresh" }>,
 ) {
-  const rows = await previousCategoryAnswers(db, new Set(job.catalogs));
+  const slots = fieldTargets().flatMap(({ entity, fields }) =>
+    fields.flatMap((field) => {
+      const catalog = predictionCatalog(entity, field);
+      return catalog &&
+        job.catalogs.includes(catalog) &&
+        fieldPlan(entity, field)?.field.apply === "review"
+        ? [{ entity, field }]
+        : [];
+    }),
+  );
+  const rows = await previousCategoryAnswers(db, slots);
   const targets = [];
   for (const { entity, field, ids } of rows) {
-    if (
-      !independentCategory(entity, field) ||
-      fieldPlan(entity, field)?.field.apply !== "review"
-    )
-      continue;
     // The list filter accepts 500 IDs and a Sweep accepts 50 targets.
     for (let i = 0; i < ids.length; i += 500)
       targets.push({
@@ -347,8 +352,6 @@ export async function refreshTaxonomyPredictions(
         filters: { ids: ids.slice(i, i + 500) },
       });
   }
-  if (!targets.length) return;
-
   for (let i = 0; i < targets.length; i += 50)
     await startSweep(db, buildActorContext(job.userId, job.channel), {
       trigger: "scheduled",
