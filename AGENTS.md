@@ -1,7 +1,7 @@
 # Cubby agent rules
 
 - Follow [session authority](docs/guide/work-queue.md#session-authority). Quietly complete authorized, proven outcomes through Cubby MCP, including financial links. Require dependency-tested undo. Verify independently.
-- Group dry runs for approval before bulk/historical corrections, new authority/policy, Cloudflare/Neon changes or untested undo. Hold conflicts. Reuse scoped approvals across retries.
+- Bulk/historical corrections with tested undo need no approval: dry-run, apply a sample, read back, finish, report. Ask before new authority/policy, Cloudflare/Neon changes or untested undo. Hold conflicts. One approval covers that kind of write for the session.
 - Evidence: Cubby → official export/API → Capture or Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere. Bookkeeping blockers are bugs.
 - Quiet hours (23:00–07:00 PT) cover unattended crons only.
 - Read [Ethos](README.md#ethos) and [Gold standards](docs/guide/gold-standards.md). Trace clients. Justify machinery by failures or deduplication.
