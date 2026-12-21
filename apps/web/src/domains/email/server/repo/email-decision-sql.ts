@@ -149,8 +149,6 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
   ORDER BY "emailId", "purchaseId", "eventId", active DESC,
     (authority=${feedbackAuthority.enum.member}) DESC, "createdAt" DESC, id DESC
 )`;
-export const emailAutomaticBindingsSql = (_filter: SQL) =>
-  sql`(SELECT NULL::uuid AS "emailId", NULL::uuid AS "eventId", NULL::uuid AS "purchaseId" WHERE false)`;
 
 export const emailLinkDecisionsSql = emailLinkDecisionProjection();
 /** One Email's links; correlated per row, it reads only that Email's subjects. */

@@ -1018,7 +1018,7 @@ async function loadEmailReconcileInputs(
     predictions,
     decisions,
     observations,
-    shipmentLinksMap,
+    shipmentPurchaseIds,
     existingLinks,
     originals,
     latestPreviews,
@@ -1050,7 +1050,7 @@ async function loadEmailReconcileInputs(
           sql`${row.ledgerPartyId}::uuid`,
         ),
       ),
-    findPurchasesForEmailViaShipment(db, [row.id]),
+    findPurchasesForEmailViaShipment(db, row.id),
     q
       .select({
         purchaseId: emailPurchaseLink.purchaseId,
@@ -1099,7 +1099,7 @@ async function loadEmailReconcileInputs(
     predictions,
     decisions,
     observations,
-    shipmentLinksMap,
+    shipmentPurchaseIds,
     existingLinks,
     originals,
     latestPreviews,
@@ -1143,7 +1143,7 @@ async function reconcileEmailLocked(
     predictions,
     decisions,
     observations,
-    shipmentLinksMap,
+    shipmentPurchaseIds,
     existingLinks,
     originals,
     latestPreviews,
@@ -1236,11 +1236,10 @@ async function reconcileEmailLocked(
     });
   }
 
-  const shipmentLinks = shipmentLinksMap.get(row.id) ?? [];
-  for (const sl of shipmentLinks) {
-    linkedPurchaseIds.add(sl.purchaseId);
+  for (const purchaseId of shipmentPurchaseIds) {
+    linkedPurchaseIds.add(purchaseId);
     factInputs.push({
-      purchaseId: sl.purchaseId,
+      purchaseId,
       eventId: null,
       decisionId: null,
       kind: "linked",

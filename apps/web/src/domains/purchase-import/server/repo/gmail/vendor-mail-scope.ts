@@ -12,7 +12,12 @@ import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 
 /** Gmail system labels excluded from purchase-mail sync (keep incoming INBOX forwards). */
-const EXCLUDED_GMAIL_LABELS = new Set(["SPAM", "TRASH", "SENT", "DRAFT"]);
+export const EXCLUDED_GMAIL_LABELS: ReadonlySet<string> = new Set([
+  "SPAM",
+  "TRASH",
+  "SENT",
+  "DRAFT",
+]);
 
 /** Outbound/draft Gmail labels skipped outright at sync without creating junk Email rows. */
 const SENT_OR_DRAFT_GMAIL_LABELS = new Set(["SENT", "DRAFT"]);

@@ -48,6 +48,7 @@ import {
 } from "vite-plus/test";
 import { z } from "zod";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPendingImageRecord } from "~/domains/image/server/repo/image";
@@ -115,6 +116,7 @@ import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
   device as deviceTable,
   email as emailTable,
+  emailPurchaseLink,
   expense,
   expenseShare,
   expenseContribution,
@@ -138,6 +140,9 @@ import {
   run,
   runOperation,
   shipment,
+  shipmentSourceCapture,
+  shipmentObservationCapture,
+  shipmentObservation,
   shipmentItem,
   shopOrder as shopOrderTable,
   vendorAccount,
@@ -1637,11 +1642,12 @@ describe("non-agent host service authority", () => {
     >,
     trackingNumber: string,
     day = "2026-01-03",
+    source?: Parameters<typeof recordShipmentEvidence>[1]["source"],
   ) => {
     const { shipmentIds } = await recordShipmentEvidence(
       ctx.db,
       {
-        source: {
+        source: source ?? {
           kind: "tracking_page",
           url: "https://tracking.example/" + trackingNumber,
           externalKey: trackingNumber,
@@ -1841,6 +1847,126 @@ describe("non-agent host service authority", () => {
       .set({ name: "Blue clay 500 g", productId: null, productQuantity: null })
       .where(line);
     expect((await load()).purchase?.gaps).not.toContain(gap);
+  });
+
+  it("links a shipment email once per purchase across multiple parcels", async () => {
+    const { db, member, order, vendor } = await parcelFixture(
+      "https://store.example/orders/TEST-495",
+    );
+    const original = await repairMail(member.id, vendor.id, "TEST-495");
+    const [mail] = await db
+      .update(emailTable)
+      .set({
+        trackingKeys: ["TESTTRACKA", "TESTTRACKB"].map((number) => ({
+          carrier: null,
+          number,
+        })),
+        mailKeysChecksum: original.rawChecksum,
+      })
+      .where(eq(emailTable.orderMailId, original.id))
+      .returning();
+    await reconcileEmail(ctx.db, mail!.id);
+    expect(
+      await db
+        .select({ purchaseId: emailPurchaseLink.purchaseId })
+        .from(emailPurchaseLink)
+        .where(eq(emailPurchaseLink.emailId, mail!.id)),
+    ).toEqual([{ purchaseId: order.id }]);
+  });
+
+  it("reads a current parcel source, never a tracking match alone", async () => {
+    const { db, member, order, vendor, invoke, owned, load } =
+      await parcelFixture("https://store.example/orders/TEST-495");
+    const original = await repairMail(member.id, vendor.id, "TEST-495");
+    const [mail] = await db
+      .update(emailTable)
+      .set({
+        status: "completed",
+        classification: "related",
+        trackingKeys: [{ carrier: null, number: "TESTTRACKA" }],
+        mailKeysChecksum: original.rawChecksum,
+      })
+      .where(eq(emailTable.orderMailId, original.id))
+      .returning();
+    if (!mail) throw Error("Missing mail");
+    const read = () =>
+      invoke("run_read", {
+        action: "repair_receipt",
+        input: {
+          runId: owned.shortcode,
+          purchaseShortcode: order.shortcode,
+          emailShortcode: mail.shortcode,
+        },
+      });
+    expect((await read()).isError).toBe(true);
+    const source = {
+      kind: "email" as const,
+      emailId: parseShortcodeFor("email", mail.shortcode),
+      checksum: original.rawChecksum,
+    };
+    const parcel = await trackedBox(
+      order.shortcode,
+      "TESTTRACKC",
+      "2026-01-05",
+      source,
+    );
+    expect((await load()).purchase?.emails).toMatchObject([
+      { shortcode: mail.shortcode, receiptAvailable: true },
+    ]);
+    expect((await read()).structuredContent).toMatchObject({
+      text: "Order TEST-495",
+    });
+    const editMail = async (patch: Partial<typeof emailTable.$inferInsert>) =>
+      db.update(emailTable).set(patch).where(eq(emailTable.id, mail.id));
+    await editMail({ labelIds: ["TRASH"] });
+    expect.soft((await read()).isError).toBe(true);
+    await editMail({ labelIds: [], latestOutcome: "unrelated" });
+    expect.soft((await read()).isError).toBe(true);
+    await editMail({ latestOutcome: null });
+    const [observation] = await db
+      .select()
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, parcel.id));
+    await db
+      .delete(shipmentObservationCapture)
+      .where(eq(shipmentObservationCapture.observationId, observation!.id));
+    expect
+      .soft((await read()).structuredContent)
+      .toMatchObject({ text: "Order TEST-495" });
+    const capture = eq(shipmentSourceCapture.emailId, mail.id);
+    await db
+      .update(shipmentSourceCapture)
+      .set({ checksum: "b".repeat(64) })
+      .where(capture);
+    expect((await read()).isError).toBe(true);
+    await db
+      .update(shipmentSourceCapture)
+      .set({ checksum: original.rawChecksum })
+      .where(capture);
+    expect.soft((await read()).isError).not.toBe(true);
+    await trackedBox(order.shortcode, "TESTTRACKD", "2026-01-06", source);
+    expect((await load()).purchase?.emails).toHaveLength(1);
+    await db
+      .update(shipment)
+      .set({ purchaseId: null })
+      .where(eq(shipment.id, parcel.id));
+    expect.soft((await read()).isError).toBe(true);
+    // Older originals may still have a live parcel under a prior checksum.
+    const [prior] = await db
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: "email:" + mail.id,
+        emailId: mail.id,
+        checksum: "b".repeat(64),
+        source: { ...source, checksum: "b".repeat(64) },
+        actorUserId: ctx.actor.userId,
+      })
+      .returning();
+    await db
+      .update(shipmentObservation)
+      .set({ sourceCaptureId: prior!.id })
+      .where(eq(shipmentObservation.id, observation!.id));
+    expect((await read()).isError).toBe(true);
   });
 
   async function reviewedParcelFixture(reference: "primary" | "alternate") {

@@ -23,10 +23,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import {
-  emailAutomaticBindingsSql,
-  emailLinkDecisionsForEmailsSql,
-} from "~/domains/email/server/repo/email-decision-sql";
+import { emailLinkDecisionsForEmailsSql } from "~/domains/email/server/repo/email-decision-sql";
 import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -184,21 +181,6 @@ export const emailLinkedPurchaseEvidenceSql = (
           })
         : sql`true`
     }
-  UNION ALL
-  SELECT bound."purchaseId", bound."eventId", NULL::uuid, ${KIND.linked}, false, ${PROPOSER.heuristic}
-  FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey" = "Email".id::text`)} bound
-  JOIN "Purchase" p ON p.id=bound."purchaseId" AND ${notDeleted(livePurchase)}
-  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted(liveAccount)}
-  WHERE ${
-    accountOwnerScope === "respect"
-      ? purchaseOwnerMatchesPartySql({
-          purchaserOverrideId: sql`p."purchaserOverrideId"`,
-          accountPartyId: sql`account."ledgerPartyId"`,
-          partyId: sql`"Email"."ledgerPartyId"`,
-        })
-      : sql`true`
-  }
-    ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
 `;
 
 const emailPurchaseEvidenceSql = (
