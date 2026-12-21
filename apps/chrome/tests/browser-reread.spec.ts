@@ -621,6 +621,10 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
       `<meta charset="utf-8"><main><h1>Reading room</h1>
       <a href="/products/42">Purchases for 42</a>
       <a href="/dossier/42">Pièces justificatives</a>
+      <a href="/books/illustrated-12-volume-field-guide?variant=123">Field guide</a>
+      <a href="/books/3-volume-botanical-field-guide">Botanical guide</a>
+      <a href="/books/illustrated-123456789-volume-field-guide">Opaque ID</a>
+      <a href="/books/illustrated-12-volume-field-guide?token=secret">Private link</a>
       <a href="/mon/AbCdEfGh1234567890AbCdEfGh">Private</a>
       <a href="/mon/retrait" onclick="return false">Retrait</a>
       ${offers}
@@ -668,6 +672,14 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
       ["https://books.example.com/shelf/older", "Earlier entries"],
       ["https://books.example.com/products/42", "Purchases for 42"],
       ["https://books.example.com/dossier/42", "Pièces justificatives"],
+      [
+        "https://books.example.com/books/illustrated-12-volume-field-guide?variant=123",
+        "Field guide",
+      ],
+      [
+        "https://books.example.com/books/3-volume-botanical-field-guide",
+        "Botanical guide",
+      ],
     ]);
     expect(links.slice(0, 6).map((link) => link.kind)).toEqual(
       Array(6).fill("other"),
