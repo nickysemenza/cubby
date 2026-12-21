@@ -445,3 +445,55 @@ test("corpus keeps readable sized photo names without relaxing links or opaque p
   expect(result.html.match(/ src=/gu)).toHaveLength(3);
   expect(result.html).not.toMatch(/href=|private|secret/iu);
 });
+
+test("offline links retain readable paths and single numeric variants", async ({
+  page,
+}) => {
+  const slug = "illustrated-12-volume-field-guide";
+  const book = "/books/" + slug;
+  const paths = [
+    book,
+    "/books/3-volume-botanical-field-guide-deluxe",
+    "/books/everyday-ceramic-kettle-field-set-123",
+  ];
+  const queries = [
+    "?variant=small",
+    "?variant=123&token=secret",
+    "?variant=1&variant=2",
+    "?variant=" + "1".repeat(21),
+  ];
+  const blocked = [
+    "sign-in-" + slug,
+    "token-" + slug,
+    "illustrated-1234-volume-field-guide",
+    "illustrated-12-volume-3-field-guide",
+    "b".repeat(32),
+  ];
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: [
+        ...paths.map((path) => path + "?variant=123#fragment"),
+        ...queries.map((q) => book + q),
+        ...blocked.map((key) => "/books/" + key),
+      ]
+        .map((href) => `<a href="${href}">Book</a>`)
+        .join(""),
+    }),
+  );
+  await page.goto(url);
+  const result = await read(page);
+  if ("error" in result) throw new Error(result.error);
+  expect(
+    [...result.html.matchAll(/href="([^"]+)"/gu)].map((m) => m[1]),
+  ).toEqual([
+    ...paths.map((path) => "https://shop.example" + path + "?variant=123"),
+    ...queries.map(() => "https://shop.example" + book),
+  ]);
+  expect(corpusPageUrl("https://shop.example" + book)).toBe(
+    "https://shop.example" + book,
+  );
+  expect(
+    corpusPageUrl("https://shop.example/books/sign-in-" + slug),
+  ).toBeNull();
+});

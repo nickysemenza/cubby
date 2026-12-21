@@ -129,14 +129,14 @@ try {
       const images = await page.evaluate<
         Awaited<ReturnType<typeof settleImages>>
       >(`(${settleImages.toString()})(${JSON.stringify(url)},"inspect")`);
+      const href = await archiveAddress(file);
       const snapshot = await page.evaluate<ReturnType<typeof readCorpusHtml>>(
-        `(${readCorpusHtml.toString()})(${JSON.stringify(url)},${JSON.stringify(CORPUS_PATH_PATTERN)},${CORPUS_HTML_BUDGET})`,
+        `((location) => (${readCorpusHtml.toString()})(location.href,${JSON.stringify(CORPUS_PATH_PATTERN)},${CORPUS_HTML_BUDGET}))(new URL(${JSON.stringify(href ?? url)}))`,
       );
       if (!images || !("html" in snapshot))
         throw new Error("Unreadable archive");
       const tags = snapshot.html.match(/<img [^>]*>/gu) ?? [];
       const urls = tags.filter((tag) => tag.includes(' src="https:')).length;
-      const href = await archiveAddress(file);
       if (loop && !href) {
         console.error("Missing HTTPS snapshot address for archive", index + 1);
         process.exitCode = 1;
@@ -153,6 +153,7 @@ try {
           renderedDigest: orders?.renderedDigest ?? null,
           orderPhotos: orders?.orderPhotos ?? null,
           orderLinks: orders?.orderLinks ?? null,
+          snapshotLinks: snapshot.html.match(/<a href="/gu)?.length ?? 0,
           snapshotImages: tags.length,
           urls,
         }),
