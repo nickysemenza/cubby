@@ -18,7 +18,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EXPENSE_QUALITY_RULES_VERSION = 5;
+const EXPENSE_QUALITY_RULES_VERSION = 6;
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadExpenseQualityRecords`
@@ -123,8 +123,9 @@ export const expenseChecks = defineStoredEntityChecks({
         r.purchaseItemizationExpected,
       observed((r) => r.productId !== null || r.purchaseItemized),
     ),
+    // Zero-cost discards and free/conveyed ledger entries have no vendor purchase.
     expense_purchase: when(
-      (r) => !r.future && r.lineKind === "principal",
+      (r) => !r.future && r.lineKind === "principal" && r.cost !== 0,
       observed((r) => r.purchaseId !== null),
     ),
     // Only merchandise expected by the domain policy feeds the unit ledger.

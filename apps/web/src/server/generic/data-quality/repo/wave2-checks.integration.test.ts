@@ -247,7 +247,7 @@ describe("Wave 2 entity quality check calibrations", () => {
       makeExpenseInput({
         name: "Synthetic discard",
         cost: 0,
-        purchaseId: pur.shortcode,
+        purchaseId: null,
         productId: prod.id,
         lineKind: "principal",
         productQuantity: -1,
@@ -277,6 +277,9 @@ describe("Wave 2 entity quality check calibrations", () => {
     );
     expect(results.get(validConcession.entityId)?.expense_quantity_sign).toBe(
       "pass",
+    );
+    expect(results.get(validDiscard.entityId)?.expense_purchase).toBe(
+      "not_applicable",
     );
     expect(results.get(validDiscard.entityId)?.expense_quantity_sign).toBe(
       "pass",
