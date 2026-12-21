@@ -191,7 +191,7 @@ import {
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   resolveLiveShortcode,
   resolveLiveShortcodes,
@@ -2157,7 +2157,7 @@ async function classifyStagedImage(
       await admit();
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        `Cover verification unavailable for ${options.stagedMediaKey}. Leave this cover unresolved and continue with other evidence.`,
+        "Cover verification unavailable. Leave this cover unresolved and continue with other evidence.",
       );
     });
     return {
@@ -4928,25 +4928,41 @@ export async function computeStagedMediaDigests(
 
   const digests: Record<string, string> = {};
   for (const [uploadId, expectedProducts] of expectedProductsByKey) {
-    const cover = await readCover(db, runId, uploadId, generation);
-    if (!cover)
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Cover ${uploadId} exceeds the image size limit.`,
-      );
-    for (const expectedProduct of expectedProducts) {
-      const verification = await classifyStagedImageCached({
-        ...cover,
-        expectedProduct,
-      });
-      if (verification.verdict !== "product_photo") {
+    try {
+      const cover = await readCover(db, runId, uploadId, generation);
+      if (!cover)
         throw createAppError(
           "OPERATION_KIND_UNSUPPORTED",
-          `Staged media ${uploadId} failed visual product verification for "${expectedProduct}" (verdict: ${verification.verdict}).`,
+          "Cover exceeds the image size limit.",
         );
+      for (const expectedProduct of expectedProducts) {
+        const verification = await classifyStagedImageCached({
+          ...cover,
+          expectedProduct,
+        });
+        if (verification.verdict !== "product_photo") {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Failed visual product verification for "${expectedProduct}" (verdict: ${verification.verdict}).`,
+          );
+        }
       }
+      digests[uploadId] = cover.photo.checksum;
+    } catch (error) {
+      // Identify the failed candidate without turning a revoked grant or
+      // stale dispatch into a recoverable image error.
+      if (
+        error instanceof AppError &&
+        (error.reason === "OPERATION_KIND_UNSUPPORTED" ||
+          error.reason === "IMAGE_ATTACH_FAILED")
+      )
+        throw createAppError(
+          error.reason,
+          `Staged media ${uploadId}: ${error.message}`,
+          error,
+        );
+      throw error;
     }
-    digests[uploadId] = cover.photo.checksum;
   }
   return digests;
 }

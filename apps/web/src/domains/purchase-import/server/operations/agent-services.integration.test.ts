@@ -6355,7 +6355,12 @@ describe("non-agent host service authority", () => {
         /generation is stale/,
       );
       storage.mockResolvedValueOnce(new Response(new Uint8Array(size)));
-      await expect(verify()).rejects.toThrow(/supported image/);
+      await expect(verify()).rejects.toThrow(
+        expect.objectContaining({
+          message: expect.stringContaining(stagedMediaKey),
+          reason: "IMAGE_ATTACH_FAILED",
+        }),
+      );
       expect(verifier).not.toHaveBeenCalled();
       verifier.mockResolvedValueOnce({ verdict: "wrong_product" });
       await expect(verify()).rejects.toThrow(/wrong_product/);
