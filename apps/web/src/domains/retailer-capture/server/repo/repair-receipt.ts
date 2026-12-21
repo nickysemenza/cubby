@@ -39,7 +39,7 @@ import { purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { observedParcelOrders } from "../policy/order-finding";
-import { receiptOrderPage } from "../policy/receipt-order-page";
+import { receiptOrderDestination } from "../policy/receipt-order-page";
 import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
@@ -343,6 +343,7 @@ export async function receiptStart(
   db: Database,
   member: CaptureMember,
   purchaseId: string,
+  resolveDetail: (link: URL) => Promise<URL | null>,
 ) {
   const row = await orderPageSource(db, member, purchaseId);
   if (!row) return null;
@@ -352,10 +353,13 @@ export async function receiptStart(
   }).catch(() => null);
   // Optional navigation must not prevent a Run starting when storage is unavailable.
   if (!content) return null;
-  const url = receiptOrderPage(
+  const { links, linksOmitted } = mailReadContent(content, {});
+  const url = await receiptOrderDestination(
     content.bodyText ?? "",
+    linksOmitted ? [] : links,
     row.website,
     row.orderId,
+    resolveDetail,
   );
   return url ? { url, proof: await pageProof(row, url) } : null;
 }

@@ -192,11 +192,13 @@ import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contr
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { AppError, createAppError } from "~/server/errors/app-error";
+import { validateExternalHttpUrl } from "~/server/external-fetch";
 import {
   resolveLiveShortcode,
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { traceRedirects } from "~/server/generic/web-fetch/service/gateway";
 import {
   buildCrudServices,
   type CurrentParty,
@@ -948,7 +950,21 @@ export async function startPurchaseRepairRun(
 
     const hint =
       !initialParsed && target.orderId && allowedOrigins.length
-        ? await receiptStart(db, member, target.id)
+        ? await receiptStart(db, member, target.id, async (link) => {
+            if (!isOriginAllowedForRun(link.hostname, allowedOrigins, settings))
+              return null;
+            const trace = await traceRedirects(
+              {
+                url: validateExternalHttpUrl(link),
+                caller: "link_unwrap",
+                maxHops: 1,
+                timeoutMs: 2500,
+                step: () => ({ kind: "stop" }),
+              },
+              { egress: null },
+            );
+            return trace.target;
+          })
         : null;
     runVendorId = target.vendorId ?? null;
     runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${target.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
