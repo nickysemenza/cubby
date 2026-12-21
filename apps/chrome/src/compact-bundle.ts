@@ -172,7 +172,6 @@ export type PageBundle = {
   }[];
   jsonLd: unknown[];
   labelEvidenceComplete?: boolean;
-  openGraph: Record<string, string>;
   recipeHtml?: string;
   headings?: string[];
   links: BundleLink[];
@@ -572,13 +571,23 @@ export function compactPageBundle(
   let jsonBudget = 60_000;
   const types = new Set<string>();
   const identifiers: Record<string, string> = {};
-  const collectTypes = (node: unknown, depth = 0) => {
-    if (!node || typeof node !== "object" || depth > 6) return;
+  // Each consumer follows only its own edges, in priority order. For
+  // example, an ordered item's image isn't the page's primary image.
+  function* ldRecords(
+    node: unknown,
+    keys: string[],
+    remaining: number,
+  ): Generator<Record<string, unknown>> {
+    if (!node || typeof node !== "object" || remaining < 0) return;
     if (Array.isArray(node)) {
-      for (const item of node) collectTypes(item, depth + 1);
+      for (const item of node) yield* ldRecords(item, keys, remaining - 1);
       return;
     }
     const record = node as Record<string, unknown>;
+    yield record;
+    for (const key of keys) yield* ldRecords(record[key], keys, remaining - 1);
+  }
+  const collectTypes = (record: Record<string, unknown>) => {
     const type = record["@type"];
     for (const value of Array.isArray(type) ? type : [type])
       if (typeof value === "string") types.add(value.toLowerCase());
@@ -600,16 +609,6 @@ export function compactPageBundle(
       )
         identifiers[key] = String(value).slice(0, 60);
     }
-    for (const key of [
-      "@graph",
-      "mainEntity",
-      "itemListElement",
-      "acceptedOffer",
-      "orderedItem",
-      "offers",
-      "hasVariant",
-    ])
-      collectTypes(record[key], depth + 1);
   };
   const readJsonLd = (): void => {
     for (const script of document.querySelectorAll<HTMLScriptElement>(
@@ -625,7 +624,20 @@ export function compactPageBundle(
         if (parsed === undefined) continue;
         jsonLd.push(parsed);
         jsonBudget -= text.length;
-        collectTypes(parsed);
+        for (const record of ldRecords(
+          parsed,
+          [
+            "@graph",
+            "mainEntity",
+            "itemListElement",
+            "acceptedOffer",
+            "orderedItem",
+            "offers",
+            "hasVariant",
+          ],
+          6,
+        ))
+          collectTypes(record);
       } catch {
         labelEvidenceComplete = false;
         // Malformed JSON-LD is skipped.
@@ -633,10 +645,25 @@ export function compactPageBundle(
     }
   };
 
-  // Raw OpenGraph image URLs, kept only for the worker to fetch.
-  const openGraphImages: string[] = [];
-  const readOpenGraph = (): Record<string, string> => {
-    const openGraph: Record<string, string> = {};
+  // Prefer product-specific identifiers when multiple tags name the same field.
+  const productFields = new Map([
+    ["product:retailer_item_id", "sku"],
+    ["product:upc", "gtin12"],
+    ["og:upc", "gtin12"],
+    ["product:ean", "gtin13"],
+    ["product:isbn", "isbn"],
+    ["product:mfr_part_no", "mpn"],
+  ]);
+  const readOpenGraph = () => {
+    const fields = new Set([
+      "og:title",
+      "og:type",
+      "product:price:amount",
+      "product:price:currency",
+      ...productFields.keys(),
+    ]);
+    const values: Record<string, string> = {};
+    let image: string | undefined;
     for (const meta of document.querySelectorAll<HTMLMetaElement>(
       "meta[property], meta[name]",
     )) {
@@ -645,47 +672,24 @@ export function compactPageBundle(
         meta.getAttribute("name") ??
         ""
       ).toLowerCase();
-      if (
-        key.length > 100 ||
-        !/^(?:og|product|twitter):/u.test(key) ||
-        /token|csrf|nonce|session/u.test(key)
-      )
-        continue;
+      const photo = key === "og:image" || key === "og:image:secure_url";
+      if (!photo && !fields.has(key)) continue;
       const raw = clean(meta.content).slice(0, 2_000);
       if (!raw) continue;
-      if (key === "og:image" || key === "og:image:secure_url") {
-        try {
-          openGraphImages.push(new URL(raw, location.href).href);
-        } catch {
-          // Skip invalid image URL.
-        }
+      if (photo) {
+        image ??= URL.parse(raw, location.href)?.href;
+      } else if (
+        key !== "og:title" &&
+        key !== "og:type" &&
+        /^(?:https?:\/\/|\/|\.\.?\/)\S*$/iu.test(raw)
+      ) {
+        const bare = bareUrl(raw, ["https:", "http:"]);
+        if (bare) values[key] = bare;
+      } else {
+        values[key] = raw.slice(0, 500);
       }
-      // URLs (absolute, protocol-relative, or relative) keep only origin and
-      // path so signed tokens and fragments never leave the browser. Text
-      // fields like `og:image:alt` always go through `redact(...)` and never
-      // undergo relative-URL resolution.
-      const isOgUrlKey =
-        /^(?:og:url|og:image(?::(?:url|secure_url))?|og:video(?::(?:url|secure_url))?|og:audio(?::(?:url|secure_url))?|twitter:image(?::src)?|twitter:url|product:retailer_item_url)$/u.test(
-          key,
-        );
-      const isOgTextKey =
-        /(?:^|:)(?:alt|title|description|site_name|locale|type)$/u.test(key);
-      const isUrlLike =
-        !isOgTextKey &&
-        !/\s/u.test(raw) &&
-        /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
-      const isOgUrlValue =
-        !/\s/u.test(raw) &&
-        (/^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw) ||
-          raw.includes("/") ||
-          /\.[a-z0-9]{2,5}(?:[?#]|$)/iu.test(raw));
-      const bare = (isOgUrlKey ? isOgUrlValue : isUrlLike)
-        ? bareUrl(raw, ["https:", "http:"])
-        : null;
-      const value = bare ? bare : isOgUrlKey ? null : raw.slice(0, 500);
-      if (value && Object.keys(openGraph).length < 40) openGraph[key] = value;
     }
-    return openGraph;
+    return { values, image };
   };
 
   const visible = (element: Element) =>
@@ -1637,28 +1641,23 @@ export function compactPageBundle(
         ...(meta.alt ? { alt: sliceSafe(clean(meta.alt), 300) } : {}),
       });
     };
-    addImage(openGraphImages[0], { source: "og" });
-    const ldImages = (node: unknown, depth = 0) => {
-      if (!node || typeof node !== "object" || depth > 4) return;
-      if (Array.isArray(node))
-        return node.forEach((item) => ldImages(item, depth + 1));
-      const record = node as Record<string, unknown>;
-      // The worker fetches the full URL the page gave; Cubby gets the bare one.
-      const addLdImage = (raw: unknown) =>
-        addImage(
-          typeof raw === "string" ? (ldImageSources.get(raw) ?? raw) : raw,
-          { source: "jsonLd" },
-        );
-      const image = record["image"];
-      for (const item of Array.isArray(image) ? image : [image])
-        addLdImage(
-          typeof item === "string"
-            ? item
-            : (item as { url?: unknown } | null)?.url,
-        );
-      ldImages(record["@graph"], depth + 1);
-    };
-    ldImages(jsonLd);
+    addImage(openGraphImage, { source: "og" });
+    function addLdImages() {
+      for (const record of ldRecords(jsonLd, ["@graph"], 4)) {
+        const image = record["image"];
+        for (const item of Array.isArray(image) ? image : [image]) {
+          const raw =
+            typeof item === "string"
+              ? item
+              : (item as { url?: unknown } | null)?.url;
+          // Fetch the original URL in the worker, expose only the bare URL.
+          if (typeof raw === "string")
+            addImage(ldImageSources.get(raw) ?? raw, { source: "jsonLd" });
+        }
+      }
+    }
+
+    addLdImages();
 
     const page = URL.parse(pageUrl);
     const hostStopwords = new Set(
@@ -1799,26 +1798,6 @@ export function compactPageBundle(
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
-  /** The first Recipe object in the scrubbed JSON-LD. */
-  const findRecipe = (
-    node: unknown,
-    depth = 0,
-  ): Record<string, unknown> | null => {
-    if (!node || typeof node !== "object" || depth > 6) return null;
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        const found = findRecipe(item, depth + 1);
-        if (found) return found;
-      }
-      return null;
-    }
-    const record = node as Record<string, unknown>;
-    if (ldTypes(record).includes("recipe")) return record;
-    return (
-      findRecipe(record["@graph"], depth + 1) ??
-      findRecipe(record["mainEntity"], depth + 1)
-    );
-  };
   /** Plain strings from a JSON-LD text, list, HowToStep or HowToSection. */
   const ldTexts = (node: unknown, depth = 0): string[] => {
     if (depth > 4 || node == null) return [];
@@ -1836,7 +1815,13 @@ export function compactPageBundle(
    * Cubby's recipe parser has something to read without a recipe card.
    */
   const recipeFromJsonLd = (): { script: string; readable: string } | null => {
-    const recipe = findRecipe(jsonLd);
+    let recipe;
+    for (const record of ldRecords(jsonLd, ["@graph", "mainEntity"], 6)) {
+      if (ldTypes(record).includes("recipe")) {
+        recipe = record;
+        break;
+      }
+    }
     if (!recipe) return null;
     const script = `<script type="application/ld+json">${JSON.stringify({
       "@context": "https://schema.org",
@@ -3407,17 +3392,9 @@ export function compactPageBundle(
     );
 
   readJsonLd();
-  const openGraph = readOpenGraph();
+  const { values: openGraph, image: openGraphImage } = readOpenGraph();
   // OpenGraph and the URL name identifiers JSON-LD may not.
-  for (const [key, field] of [
-    ["product:retailer_item_id", "sku"],
-    ["product:upc", "gtin12"],
-    ["og:upc", "gtin12"],
-    ["product:ean", "gtin13"],
-    ["product:isbn", "isbn"],
-    ["books:isbn", "isbn"],
-    ["product:mfr_part_no", "mpn"],
-  ] as const) {
+  for (const [key, field] of productFields) {
     const value = openGraph[key];
     if (value && !identifiers[field]) identifiers[field] = value.slice(0, 60);
   }
@@ -3656,12 +3633,11 @@ export function compactPageBundle(
             : "USD",
       };
     };
-    const walk = (
-      node: unknown,
-      depth: number,
-    ): { price?: number; currency?: string } | null => {
-      if (!node || typeof node !== "object" || depth > 5) return null;
-      const rec = node as Record<string, unknown>;
+    for (const rec of ldRecords(
+      jsonLd,
+      ["offers", "mainEntity", "@graph"],
+      5,
+    )) {
       if (String(rec["@type"]).toLowerCase().includes("offer")) {
         const hit = offerValue(
           rec["price"] ?? rec["lowPrice"],
@@ -3669,21 +3645,11 @@ export function compactPageBundle(
         );
         if (hit) return hit;
       }
-      const children = Array.isArray(node)
-        ? node
-        : [rec["offers"], rec["mainEntity"], rec["@graph"]];
-      for (const child of children) {
-        const hit = walk(child, depth + 1);
-        if (hit) return hit;
-      }
-      return null;
-    };
-    const structured =
-      walk(jsonLd, 0) ??
-      offerValue(
-        openGraph["product:price:amount"],
-        openGraph["product:price:currency"],
-      );
+    }
+    const structured = offerValue(
+      openGraph["product:price:amount"],
+      openGraph["product:price:currency"],
+    );
     if (structured) return structured;
     // A selected offer can include a per-unit comparison and a duplicate
     // visual label. Read the accessible price once, never a range or a plan.
@@ -3922,7 +3888,6 @@ export function compactPageBundle(
     ...(tableAssets.length ? { tableAssets } : {}),
     jsonLd,
     labelEvidenceComplete,
-    openGraph,
     ...(recipeHtml ? { recipeHtml } : {}),
     headings,
     links,

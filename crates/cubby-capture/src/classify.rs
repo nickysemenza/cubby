@@ -145,7 +145,7 @@ impl Default for PassiveDecision {
 }
 
 /// The post-DOM part of a page bundle that inspection reads. Unknown fields
-/// (compact text, OpenGraph, recipe HTML, links) are ignored.
+/// (compact text, recipe HTML, links) are ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]

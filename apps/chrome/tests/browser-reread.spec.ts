@@ -2685,6 +2685,37 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
   ]);
 });
 
+test("product fields survive unrelated metadata without forwarding the tag collection", async ({
+  page,
+}) => {
+  await page.setContent(`
+    ${Array.from({ length: 42 }, (_, i) => `<meta property="og:extra${i}" content="unused">`).join("")}
+    <meta property="og:title" content="Sample mug">
+    <meta property="og:type" content="product">
+    <meta property="og:image" content="https://fixture.test/mug.jpg?v=3">
+    <meta property="product:retailer_item_id" content="MUG-1">
+    <meta property="product:price:amount" content="12.50">
+    <meta property="product:price:currency" content="CAD">
+    <meta property="og:csrf_token" content="SYNTHETIC-SECRET">
+  `);
+  const result = await page.evaluate(compactPageBundle, {
+    text: 24000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(result).toMatchObject({
+    title: "Sample mug",
+    kind: "product",
+    identifiers: { sku: "MUG-1" },
+    candidateImageUrls: ["https://fixture.test/mug.jpg?v=3"],
+    pagePrice: 12.5,
+    pageCurrency: "CAD",
+  });
+  expect(result).not.toHaveProperty("openGraph");
+  expect(JSON.stringify(result)).not.toContain("SYNTHETIC-SECRET");
+});
+
 test("shopping memory reads only a unique selected one-time offer", async ({
   page,
 }) => {

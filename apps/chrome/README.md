@@ -445,7 +445,7 @@ pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
 For quick edits to `src/compact-bundle.ts`, pass `--loop` before any scale or
 paths. Choose a few archives with HTTPS snapshot addresses. Press Enter after
 each edit to run the reader again on the same offline pages. `changed` compares
-order link and photo counts and digests with the first read. Press Ctrl-D to
+the full investigation bundle with the first read. Press Ctrl-D to
 exit. Restart for other source or archive changes. Only the first pass checks
 the snapshot and placeholders. Test loading and staging in the extension.
 
@@ -471,9 +471,9 @@ associations against reviewed answers separately.
 and reports conflicting rows separately. Its digest covers the sorted pairs,
 so changes to destinations show up even when the photos match. Compare
 against the same archive because tracking parameters can change between
-visits. `renderedDigest` also covers text, links, image candidates, metadata
-and positions in page order. Use it to catch a missing repeat or a label
-change even when the pairs agree. A missing address yields `null`.
+visits. `renderedDigest` covers every field in the investigation bundle,
+including tables, row references and rendered positions. A missing row or
+photo changes it even when the order pairs agree. A missing address yields `null`.
 This check stops before
 the browser sends evidence to Pi. Keep the output with the private archive.
 

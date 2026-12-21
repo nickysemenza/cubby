@@ -10,7 +10,7 @@
 //! - [`classify`]: page inspection (kind, ranked order ids, lines, total) and
 //!   settlement cues;
 //! - [`fingerprint`]: the deterministic receipt fingerprint;
-//! - [`jsonld`]: the strict JSON-LD and OpenGraph allowlists.
+//! - [`jsonld`]: the strict JSON-LD allowlist.
 //!
 //! The semantics follow the extension's JavaScript exactly, including
 //! JavaScript's ASCII `\d`/`\w`/`\b`, its whitespace set, its UTF-16 string
@@ -32,7 +32,7 @@ pub use classify::{
     inspect_page_bundle,
 };
 pub use fingerprint::{FingerprintInput, receipt_fingerprint};
-pub use jsonld::{JsonLdSchema, json_ld_schema, scrub_json_ld, scrub_open_graph};
+pub use jsonld::{JsonLdSchema, json_ld_schema, scrub_json_ld};
 pub use order_id::{extract_order_numbers, normalize_order_key, plausible_order_id};
 pub use redact::{decode_strict, sanitize_url, secret_value};
 

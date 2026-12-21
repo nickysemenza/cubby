@@ -1,6 +1,6 @@
 /**
  * The service worker's `cubby-capture` WASM: the post-DOM half of capture
- * (inspection, order-number ranking, receipt fingerprint, JSON-LD/OpenGraph
+ * (inspection, order-number ranking, receipt fingerprint, JSON-LD
  * scrubbing, redaction), the same Rust the Cubby server runs.
  *
  * MV3 service workers allow neither top-level `await` nor dynamic
