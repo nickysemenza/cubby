@@ -27,7 +27,7 @@ import {
   fieldPredictionHash,
   readFieldAnswer,
   fieldQuestionInput,
-  independentCategory,
+  independentPrediction,
 } from "./field-answer";
 import { assignmentKind, fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
@@ -193,7 +193,7 @@ async function livePublicShortcodes(
   );
 }
 
-/** Independent category answers remain inspectable under an override. */
+/** Independent answers remain inspectable under an override. */
 export async function readFieldGuess(
   db: Database,
   entity: ShortcodeEntity,
@@ -214,7 +214,7 @@ async function visibleGuess(
   state: NonNullable<Awaited<ReturnType<typeof readFieldState>>>,
 ): Promise<FieldGuess | null> {
   const { entity, recordId, field, assignment, answer, value, plan } = state;
-  const independent = independentCategory(entity, field);
+  const independent = independentPrediction(entity, field);
   if (!independent && assignment && assignment.kind !== "release") return null;
   if (
     !independent &&
@@ -311,7 +311,7 @@ export async function describeFieldOrigin(
       confidence: null,
       keptAt:
         assignment.actorKind === "member" &&
-        !independentCategory(entity, field) &&
+        !independentPrediction(entity, field) &&
         (plan.field.apply === "auto" || assignment.proposalHash !== null) &&
         answer?.output.proposal &&
         answer.output.proposal.value === String(value ?? "") &&
@@ -330,7 +330,7 @@ export async function describeFieldOrigin(
       released: false,
     };
   const open = undecidedFieldValue(entity, field, value);
-  if (!open && independentCategory(entity, field))
+  if (!open && independentPrediction(entity, field))
     return {
       ...base,
       holder: "person",

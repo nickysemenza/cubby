@@ -132,7 +132,8 @@ export async function applyDirectFieldAuthorityAction(
   const plan = fieldPlan(input.entity, input.field);
   if (financeReviewContext(input.entity, input.field))
     throw new Error("Use spending review to change this field");
-  if (!plan)
+  // A money record's itemization changes only through its own writer.
+  if (!plan || plan.field.scoped)
     throw new Error(`${input.entity}.${input.field} is not a suggested field`);
   const recordId = await resolveLiveShortcode(db, input.id, input.entity);
   if (!recordId) throw new Error(`Record not found: ${input.id}`);

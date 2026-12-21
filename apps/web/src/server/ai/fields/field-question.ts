@@ -9,6 +9,7 @@ import { z } from "zod";
 import { preparedQuestion } from "~/server/ai/evaluation-inputs";
 import { precedentSchema } from "~/server/ai/fields/repo/precedents";
 
+import type { ItemizationEvidence } from "./repo/itemization-evidence";
 import type { SavedSuggestionContext } from "./repo/saved-context";
 
 const fieldAskInput = z.object({
@@ -24,6 +25,8 @@ const fieldAskInput = z.object({
 export type FieldAskInput = z.infer<typeof fieldAskInput> & {
   /** In-memory view of the facts that produced this question. */
   savedContext?: SavedSuggestionContext;
+  /** Saved facts of an itemization review, in place of `row`. */
+  itemization?: ItemizationEvidence;
 };
 
 /** One producer call's result, stored as the question's `Answer`. */

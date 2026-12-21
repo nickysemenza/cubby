@@ -12,10 +12,17 @@ import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/schema";
 import { answer } from "~/server/db/tables/field-provenance";
+import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 import type { FieldAskInput } from "../field-question";
-import type { EntityFieldsPlan, FieldPlan, FieldsRow } from "./plan";
+import { loadItemizationEvidence } from "./itemization-evidence";
+import {
+  itemizationReviewEntity,
+  type EntityFieldsPlan,
+  type FieldPlan,
+  type FieldsRow,
+} from "./plan";
 import { readFieldPrecedents } from "./precedents";
 import { recordScopeKey } from "./provenance-keys";
 import {
@@ -87,6 +94,14 @@ export function independentCategory(entity: string, field: string) {
   return predictionCatalog(entity, field) !== null;
 }
 
+/** Predicted without the current answer, so also under a person's edit. */
+export function independentPrediction(entity: string, field: string) {
+  return (
+    independentCategory(entity, field) ||
+    itemizationReviewEntity(entity, field) !== null
+  );
+}
+
 /** The same basis selects an answer during work and when inspecting a saved field. */
 export async function fieldQuestionInput(
   db: Database,
@@ -96,6 +111,21 @@ export async function fieldQuestionInput(
   row: FieldsRow,
   context?: SavedSuggestionContext,
 ): Promise<FieldAskInput> {
+  const reviewed = itemizationReviewEntity(plan.entity, field.key);
+  if (reviewed) {
+    const itemization = await loadItemizationEvidence(db, reviewed, recordId);
+    if (!itemization)
+      throw new WorkEvidenceObsoleteError("The record is unavailable");
+    return {
+      entity: plan.entity,
+      field: field.key,
+      recordId,
+      itemization,
+      row: {},
+      // A sibling's edit is that record's answer, not evidence for this one.
+      precedents: [],
+    };
+  }
   const independent = independentCategory(plan.entity, field.key);
   const savedContext = independent
     ? (context ??
@@ -135,7 +165,19 @@ export async function fieldPredictionHash(
   // The review fingerprint includes the current assignment. Predictions
   // depend only on what the model sees, including selectable category paths.
   let basis: unknown;
-  if (input.entity === "product" && input.field === "categoryId") {
+  if (input.itemization) {
+    // Exactly what the model reads: a rename asks again, a merge that keeps
+    // the same names does not.
+    const { subject, settled } = input.itemization;
+    basis = {
+      entity: input.entity,
+      field: input.field,
+      recordId: input.recordId,
+      models: fieldPredictionModels,
+      subject,
+      settled,
+    };
+  } else if (input.entity === "product" && input.field === "categoryId") {
     const productContext = isProductSavedContext(input.savedContext)
       ? input.savedContext
       : await loadProductSuggestionContextById(
@@ -184,9 +226,10 @@ export async function readFieldAnswer(
   input: FieldAskInput,
   predictionHash: string,
 ) {
-  const researchHash = financeReviewContext(input.entity, input.field)
-    ? null
-    : await fieldResearchHash(input);
+  const researchHash =
+    input.itemization || financeReviewContext(input.entity, input.field)
+      ? null
+      : await fieldResearchHash(input);
   // The original expense sweep included icons in its key. Keep exact hits
   // readable until those inputs change, without replaying the sweep.
   const hashes = [predictionHash];

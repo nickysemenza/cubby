@@ -12,7 +12,11 @@ import {
   prepareSavedFields,
   type PreparedField,
 } from "~/server/ai/fields/prepare";
-import { fieldPlan } from "~/server/ai/fields/repo/plan";
+import { loadItemizationEvidence } from "~/server/ai/fields/repo/itemization-evidence";
+import {
+  fieldPlan,
+  itemizationReviewEntity,
+} from "~/server/ai/fields/repo/plan";
 import { renderFieldPrecedents } from "~/server/ai/fields/repo/precedents";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
@@ -39,6 +43,14 @@ export type PreparedFieldQuestions = {
   questions: NonNullable<FieldAskInput["questions"]>;
   incomplete: boolean;
 };
+
+/** Allocations and names change without touching the record's own row. */
+async function sameItemizationEvidence(db: Database, input: FieldAskInput) {
+  const entity = itemizationReviewEntity(input.entity, input.field);
+  if (!entity) return true;
+  const current = await loadItemizationEvidence(db, entity, input.recordId);
+  return JSON.stringify(current) === JSON.stringify(input.itemization);
+}
 
 async function unchangedFieldInputs(
   db: Database,
@@ -71,6 +83,7 @@ async function unchangedFieldInputs(
       const stored = rows.get(input.recordId);
       if (
         stored &&
+        (await sameItemizationEvidence(db, input)) &&
         Object.entries(input.row).every(
           ([key, value]) =>
             valueKey(fieldJson(stored[key])) === valueKey(value),
@@ -195,6 +208,7 @@ async function evaluateField(
     references,
     input.precedents,
   );
+  const evidence = input.itemization;
   const operation = `suggestFields.${prepared.entity}.${input.field}`;
   // A structured overflow can use a different included model than the one
   // named by the prepared question. Preserve the actual answering model.
@@ -222,7 +236,10 @@ async function evaluateField(
           },
           recordId: input.recordId,
           precedentText,
-          resolveLabels,
+          // The names the hash covers, including every order of a split charge.
+          resolveLabels: evidence
+            ? async () => new Map(Object.entries(evidence.labels))
+            : resolveLabels,
           classification,
           categoryOptions,
         },

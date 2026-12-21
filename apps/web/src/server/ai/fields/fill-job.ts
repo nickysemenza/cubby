@@ -102,7 +102,7 @@ import {
   readFieldAnswer,
   fieldPredictionHash,
   fieldQuestionInput,
-  independentCategory,
+  independentPrediction,
   fieldPredictionModels,
   type FieldAnswer,
 } from "./repo/field-answer";
@@ -110,7 +110,7 @@ import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   assignmentKind,
   canFillInBackground,
-  fieldsPlanOf,
+  namedFieldsPlanOf,
   type EntityFieldsPlan,
   type FieldPlan,
   type FieldsRow,
@@ -591,17 +591,24 @@ async function writeFieldValue(
 /**
  * Ask and apply one record's field questions. Offers stay in the picker.
  * Inherited fields and independent answers under overrides never write
- * through to the direct column.
+ * through to the direct column. A scoped field runs only when named.
  */
 export async function runFieldFillJob(
   db: Database,
   input: FieldFillJobInput,
   ports: FieldFillPorts = {},
 ): Promise<FieldFillOutcome[]> {
-  const plan = fieldsPlanOf(input.entity);
+  const plan = namedFieldsPlanOf(input.entity);
   if (!plan) throw new Error(`${input.entity} has no AI fields`);
   const recordId = z.uuid().parse(input.recordId);
   const runId = input.runId ?? null;
+  const wanted = input.fields ? new Set(input.fields) : null;
+  const targets = plan.fields.filter(
+    (field) =>
+      (wanted ? wanted.has(field.key) : !field.scoped) &&
+      canFillInBackground(field),
+  );
+  if (!targets.length) return [];
   const row = await readLiveRow(db, plan, recordId);
   if (!row) return [];
   const subject = recordScopeKey(plan.entity, recordId);
@@ -611,11 +618,7 @@ export async function runFieldFillJob(
     readReplaced(db, plan, recordId),
   ]);
   const inherited = inheritedByRecord.get(recordId) ?? new Set<string>();
-  const wanted = input.fields ? new Set(input.fields) : null;
   const outcomes: FieldFillOutcome[] = [];
-  const targets = plan.fields.filter(
-    (field) => (!wanted || wanted.has(field.key)) && canFillInBackground(field),
-  );
   const context = await savedSuggestionContext(
     db,
     plan.entity,
@@ -631,7 +634,7 @@ export async function runFieldFillJob(
     );
     const vetoed = decisions.vetoes.get(field.key) ?? [];
     const ruledOut = !currentUndecided && vetoed.includes(valueKey(current));
-    const independent = independentCategory(plan.entity, field.key);
+    const independent = independentPrediction(plan.entity, field.key);
     const held =
       heldByPerson(decisions, field.key) || (independent && !currentUndecided);
     if (
@@ -640,6 +643,7 @@ export async function runFieldFillJob(
     )
       continue;
     if (
+      !field.scoped &&
       !field.basis.some((key) => !blank(row[key])) &&
       !(context && financeReviewContext(plan.entity, field.key)) &&
       !(
@@ -671,6 +675,15 @@ export async function runFieldFillJob(
       row,
       context,
     );
+    if (askInput.itemization?.settled) {
+      outcomes.push({
+        field: field.key,
+        inputHash: null,
+        result: "skipped",
+        reason: "A reviewed reimbursement decides this field",
+      });
+      continue;
+    }
     const answered = await fieldQuestionAnswer(db, askInput, runId, ports);
     if (answered.kind === "skipped") {
       outcomes.push({

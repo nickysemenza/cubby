@@ -84,7 +84,12 @@ async function researchTarget(db: Database, target: FieldTarget) {
   const field = plan?.fields.find(
     (candidate) => candidate.key === target.field && candidate.mode === "fill",
   );
-  if (!plan || !field || financeReviewContext(target.entity, target.field))
+  if (
+    !plan ||
+    !field ||
+    field.scoped ||
+    financeReviewContext(target.entity, target.field)
+  )
     throw refused(
       `Cubby does not fill ${target.entity}.${target.field}; write it with entity.update and keep the sources in notes.`,
     );

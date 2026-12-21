@@ -18,6 +18,8 @@ import {
  * type, Purchase vendor, Expense cost type) stays authored: its creator
  * always supplies it, and only the kernel may write a column it owns. A
  * reference column is repointed only through the kernel during merge/removal.
+ * Purchase and FinancialTransaction itemization is reviewed only when a sweep
+ * names the field, and only the member's ordinary edit writes it.
  */
 import type { DecisionKind } from "@cubby/schemas/field-provenance";
 import {
@@ -40,6 +42,8 @@ export type FieldPlan = {
   readonly key: string;
   readonly mode: "fill" | "prune";
   readonly apply: SuggestApplyPolicy;
+  /** Asked only by a job that names it; no edit or record sweep schedules it. */
+  readonly scoped?: boolean;
   /** Other records inherit it: Cubby fills it once and never revises it. */
   readonly fillOnly: boolean;
   /** The stored placeholder that records no decision, when the column declares one. */
@@ -76,6 +80,21 @@ const MONEY_LANE_ENTITIES = new Set<string>([
   "financialTransaction",
 ]);
 
+export const ITEMIZATION_FIELD = "itemizationExpectation";
+const itemizationReviewEntities = ["purchase", "financialTransaction"] as const;
+export type ItemizationReviewEntity =
+  (typeof itemizationReviewEntities)[number];
+
+/** The money record whose own itemization override this field is, or null. */
+export const itemizationReviewEntity = (
+  entity: string,
+  field: string,
+): ItemizationReviewEntity | null =>
+  field === ITEMIZATION_FIELD
+    ? (itemizationReviewEntities.find((candidate) => candidate === entity) ??
+      null)
+    : null;
+
 function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
   const table = SHORTCODE_TABLE[entity];
   const columns = getTableColumns(table);
@@ -98,23 +117,32 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
     )?.[1];
     if (column?.notNull && !column.hasDefault) return [];
     const review = financeReviewContext(entity, field.key);
-    if (!review && MONEY_LANE_ENTITIES.has(entity)) return [];
+    const apply = suggestApplyPolicy(entity, field.key);
+    // Any other declared policy keeps the field out, so nothing here can write
+    // a money record's override.
+    const scoped =
+      itemizationReviewEntity(entity, field.key) !== null && apply === "review";
+    if (!review && !scoped && MONEY_LANE_ENTITIES.has(entity)) return [];
     const resolution: object | null | undefined =
       "resolution" in field ? field.resolution : null;
     if (resolution && "inheritMode" in resolution && resolution.inheritMode)
       return [];
-    const basis = [
-      ...new Set([
-        ...suggest.basis,
-        ...(suggest.mode === "prune" ? [field.key] : []),
-      ]),
-    ].filter(has);
-    const apply = suggestApplyPolicy(entity, field.key);
+    // Writers schedule work from `basis`. A scoped field lists none: its
+    // question reads `itemization-evidence.ts` instead.
+    const basis = scoped
+      ? []
+      : [
+          ...new Set([
+            ...suggest.basis,
+            ...(suggest.mode === "prune" ? [field.key] : []),
+          ]),
+        ].filter(has);
     return [
       {
         key: field.key,
         mode: suggest.mode,
         apply: suggest.mode === "prune" ? "review" : apply,
+        scoped,
         fillOnly: "fillOnly" in suggest && suggest.fillOnly,
         undecided:
           "undecided" in suggest && typeof suggest.undecided === "string"
@@ -181,9 +209,23 @@ function fieldsPlans(): ReadonlyMap<ShortcodeEntity, EntityFieldsPlan> {
   return plans;
 }
 
-/** One entity's plan, or undefined when its records have no `fields` scope. */
-export const fieldsPlanOf = (entity: string): EntityFieldsPlan | undefined =>
+/** The plan for a job that names its fields, scoped ones included. */
+export const namedFieldsPlanOf = (
+  entity: string,
+): EntityFieldsPlan | undefined =>
   isShortcodeEntity(entity) ? fieldsPlans().get(entity) : undefined;
+
+/**
+ * One entity's plan, or undefined when its records have no `fields` scope.
+ * Record sweeps queue every record of an entity with a fillable field, so an
+ * entity with only scoped fields has no plan here.
+ */
+export function fieldsPlanOf(entity: string): EntityFieldsPlan | undefined {
+  const plan = namedFieldsPlanOf(entity);
+  return plan?.fields.length && plan.fields.every((field) => field.scoped)
+    ? undefined
+    : plan;
+}
 
 /** Pickers can offer fields that a background fill must never schedule. */
 export const canFillInBackground = (field: FieldPlan) =>
@@ -194,7 +236,7 @@ export function fieldPlan(
   entity: string,
   field: string,
 ): { entity: EntityFieldsPlan; field: FieldPlan } | null {
-  const plan = fieldsPlanOf(entity);
+  const plan = namedFieldsPlanOf(entity);
   const found = plan?.fields.find((candidate) => candidate.key === field);
   return plan && found ? { entity: plan, field: found } : null;
 }
