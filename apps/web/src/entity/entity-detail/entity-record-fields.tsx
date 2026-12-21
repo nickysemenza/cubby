@@ -2,7 +2,10 @@ import { classificationFieldRefusal } from "@cubby/schemas/classification-field-
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
-import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
+import {
+  FIELD_STALE_LABEL,
+  fieldDefaultLabel,
+} from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   useQuery,
@@ -25,7 +28,10 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
-import { fieldResolutionFor } from "~/entity/fields/field-resolution";
+import {
+  fieldResolutionFor,
+  resolutionPolicyFor,
+} from "~/entity/fields/field-resolution";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
@@ -335,6 +341,7 @@ function unconfirmedReason(
   record: unknown,
   key: string,
   checks: readonly RecordQualityCheck[],
+  labels: Parameters<typeof fieldDefaultLabel>[0],
 ): string | null {
   const envelope = fieldResolutionFor(record, key);
   const provenance = envelope
@@ -345,7 +352,9 @@ function unconfirmedReason(
   if (provenance?.kind === "default")
     return provenance.source?.name
       ? `Default from ${provenance.source.name}`
-      : "Default value";
+      : labels?.default
+        ? fieldDefaultLabel(labels)
+        : "Default value";
   if (
     envelope?.result.kind === "cached" &&
     envelope.result.freshness === "stale"
@@ -462,7 +471,12 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     }
     recorded.push(key);
     stickyShownRef.current.keys.add(key);
-    const reason = unconfirmedReason(record, key, fieldChecks);
+    const reason = unconfirmedReason(
+      record,
+      key,
+      fieldChecks,
+      resolutionPolicyFor(queryClient, entity, key)?.labels,
+    );
     if (reason) unconfirmed.set(key, reason);
   }
   const foldEmpty = empty.length >= EMPTY_FOLD_MIN && recorded.length > 0;

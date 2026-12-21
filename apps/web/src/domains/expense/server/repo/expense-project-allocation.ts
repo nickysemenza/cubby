@@ -180,6 +180,7 @@ export const expenseJointAllocationSql = (
           ? sql`principal_categories."spendingCategoryId"`
           : sql`NULL::uuid`
       } AS "spendingCategoryId",
+      ${categories ? sql`principal_categories.suggested` : sql`false`} AS category_suggested,
       ${productCategories ? sql`live_product_category.id` : sql`NULL::uuid`} AS "productCategoryId",
       ${
         productCategories
@@ -235,7 +236,7 @@ export const expenseJointAllocationSql = (
   ), principal_weight AS (
     SELECT f."purchaseId", false AS for_refund,
       f."expenseId" AS "principalExpenseId",
-      f."projectId", f."spendingCategoryId", f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType",
+      f."projectId", f."spendingCategoryId", f.category_suggested, f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType",
       CASE WHEN d.has_negative AND NOT d.has_positive THEN ${allocationBasis.refund} ELSE ${allocationBasis.positive} END::text AS basis,
       greatest(abs(f.cost_cents), 1)::bigint AS weight
     FROM principal_fact f JOIN purchase_direction d USING ("purchaseId")
@@ -243,7 +244,7 @@ export const expenseJointAllocationSql = (
     UNION ALL
     SELECT f."purchaseId", true AS for_refund,
       f."expenseId" AS "principalExpenseId",
-      f."projectId", f."spendingCategoryId", f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType",
+      f."projectId", f."spendingCategoryId", f.category_suggested, f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType",
       ${allocationBasis.refund}::text AS basis,
       greatest(abs(f.cost_cents), 1)::bigint AS weight
     FROM principal_fact f JOIN purchase_direction d USING ("purchaseId")
@@ -252,11 +253,11 @@ export const expenseJointAllocationSql = (
     principals
       ? sql``
       : sql`principal_group AS (
-    SELECT "purchaseId", for_refund, "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis,
+    SELECT "purchaseId", for_refund, "projectId", "spendingCategoryId", category_suggested, "productCategoryId", "productCategoryRemainder", trade, "costType", basis,
       -- numeric like the window denominator: summed cents can exceed bigint.
       sum(weight) AS weight, count(*) OVER (PARTITION BY "purchaseId", for_refund) AS groups
     FROM principal_weight
-    GROUP BY "purchaseId", for_refund, "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis
+    GROUP BY "purchaseId", for_refund, "projectId", "spendingCategoryId", category_suggested, "productCategoryId", "productCategoryRemainder", trade, "costType", basis
   ),`
   } fallback_weight AS (
     SELECT p."id" AS "purchaseId", false AS for_refund,
@@ -265,6 +266,7 @@ export const expenseJointAllocationSql = (
       -- With no item line to follow, adjustments read the order's own category
       -- under the same rules item lines use, as they read its default project.
       ${categories ? purchaseDefaultSpendingCategorySql("p", draft) : sql`NULL::uuid`} AS "spendingCategoryId",
+      false AS category_suggested,
       NULL::uuid AS "productCategoryId", ${expenseProductCategoryRemainderSchema.enum.no_principal}::text AS "productCategoryRemainder",
       NULL::text AS trade, NULL::text AS "costType",
       ${allocationBasis.default}::text AS basis, 1::bigint AS weight
@@ -285,7 +287,7 @@ export const expenseJointAllocationSql = (
       WHERE ("purchaseId", for_refund) IN (SELECT "purchaseId", for_refund FROM principal_group WHERE groups > 1)
     UNION ALL
     SELECT "purchaseId", for_refund, NULL::uuid AS "principalExpenseId", "projectId",
-      "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis, weight
+      "spendingCategoryId", category_suggested, "productCategoryId", "productCategoryRemainder", trade, "costType", basis, weight
     FROM principal_group WHERE groups = 1`
     }
     UNION ALL SELECT * FROM fallback_weight
@@ -296,6 +298,7 @@ export const expenseJointAllocationSql = (
         WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleSpendingCategory}) THEN NULL
         ELSE w."spendingCategoryId"
       END AS "spendingCategoryId",
+      coalesce(w.category_suggested, false) AS category_suggested,
       -- Incomplete item evidence leaves ancillary Product identity unknown;
       -- existing weights still conserve the same cents across the other axes.
       CASE WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleProductCategory})
@@ -349,7 +352,8 @@ export const expenseJointAllocationSql = (
       f."projectId", f."spendingCategoryId", f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType", f.cost_cents AS source_cents,
       f.cost_cents AS attributed_cents, ${allocationBasis.principal}::text AS basis,
       f.cost_cents IS NULL OR coalesce(d.has_unclassified, false) AS incomplete,
-      f."spendingCategoryId" IS NULL OR coalesce(d.has_unclassified, false) AS category_incomplete
+      -- A category that is only an AI suggestion is still open for review.
+      f."spendingCategoryId" IS NULL OR f.category_suggested OR coalesce(d.has_unclassified, false) AS category_incomplete
     FROM principal_fact f LEFT JOIN purchase_direction d USING ("purchaseId")
     UNION ALL
     SELECT e."id" AS "expenseId", e."purchaseId", NULL::uuid AS "principalExpenseId",
@@ -369,7 +373,7 @@ export const expenseJointAllocationSql = (
           WHEN r.remainder_rank <= abs(r.source_cents) - r.assigned_cents THEN 1 ELSE 0 END)
       END::bigint AS attributed_cents, r.basis,
       r.source_cents IS NULL OR r.basis = ${allocationBasis.default} OR r.has_unpriced_principal OR r.has_unclassified AS incomplete,
-      r."spendingCategoryId" IS NULL OR r.has_unpriced_principal OR r.has_unclassified
+      r."spendingCategoryId" IS NULL OR r.category_suggested OR r.has_unpriced_principal OR r.has_unclassified
         -- Unresolved roles are read from principals, so an order with none
         -- checks them directly before its own category counts as complete.
         OR (r.basis = ${allocationBasis.default} AND EXISTS (SELECT 1 FROM "Expense" unknown_role

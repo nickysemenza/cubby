@@ -1786,7 +1786,9 @@ function ExpenseRowsEvidence({
                                   ) : null}
                                   {row.incomplete ? (
                                     <Badge variant="warning" size="xs">
-                                      Incomplete
+                                      {row.suggested
+                                        ? "AI suggestion"
+                                        : "Incomplete"}
                                     </Badge>
                                   ) : null}
                                   {mode === "expenses" &&

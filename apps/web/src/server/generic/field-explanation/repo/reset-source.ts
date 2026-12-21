@@ -118,7 +118,11 @@ const sources = {
     resolution: async (alias: string, _field: string) => {
       const { expenseSpendingCategoryResolutionSql } =
         await loadResetSourceDomainHooks();
-      return expenseSpendingCategoryResolutionSql(alias);
+      // A suggestion is not a fallback: an accepted one must not read as a
+      // redundant override of itself.
+      return expenseSpendingCategoryResolutionSql(alias, {
+        withoutSuggestions: true,
+      });
     },
     mechanism: "default",
   },

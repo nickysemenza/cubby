@@ -7,6 +7,7 @@ import {
 import { and, asc, desc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { suggestedShareSql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   executeExpenseDerivedBatch,
   type ExpenseDerivedBatchRead,
@@ -101,6 +102,9 @@ function buildFilteredSharesSubquery(params: {
         sql<boolean>`coalesce(allocation.incomplete, false) OR coalesce(allocation."categoryIncomplete", false)`.as(
           "incomplete",
         ),
+      suggested: sql<boolean>`${suggestedShareSql("allocation")}`.as(
+        "suggested",
+      ),
       purchaseId: sql<string | null>`${rowPurchaseAlias.id}`.as("purchaseId"),
       purchaseShortcode: sql<string | null>`${rowPurchaseAlias.shortcode}`.as(
         "purchaseShortcode",
@@ -167,6 +171,9 @@ function buildContributionsSubquery(
       basis: sql<string | null>`drill_shares."basis"`.as("basis"),
       incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
         "incomplete",
+      ),
+      suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as(
+        "suggested",
       ),
       allocatedCents:
         sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
@@ -254,6 +261,9 @@ function buildExpensesSubquery(
       ),
       incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
         "incomplete",
+      ),
+      suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as(
+        "suggested",
       ),
       allocatedCents:
         sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
@@ -518,6 +528,7 @@ export async function executePlotExpenseRows(
             lineKind: sql<string>`${sql.raw(activeAlias)}."lineKind"`,
             basis: sql<string | null>`${sql.raw(activeAlias)}."basis"`,
             incomplete: sql<boolean>`${sql.raw(activeAlias)}."incomplete"`,
+            suggested: sql<boolean>`${sql.raw(activeAlias)}."suggested"`,
             allocatedCents:
               sql<number>`${sql.raw(activeAlias)}."allocatedCents"`.mapWith(
                 Number,
@@ -598,6 +609,7 @@ export async function executePlotExpenseRows(
     lineKind: row.lineKind,
     basis: row.basis,
     incomplete: Boolean(row.incomplete),
+    suggested: Boolean(row.suggested),
     allocatedCents: Number(row.allocatedCents),
     receiptCents: row.receiptCents === null ? null : Number(row.receiptCents),
     contributionCount: Number(row.contributionCount),

@@ -20,13 +20,19 @@ export type ExpenseSpendingAllocationRow = {
   amount: number | null;
   basis: ExpenseProjectAllocationBasis;
   incomplete: boolean;
+  /** Present when the category is only a saved AI suggestion. */
+  suggested?: true;
   /** Distinct trades and cost types among this category's shares. */
   trades: Trade[];
   costTypes: CostType[];
 };
 
-type RawSpendingAllocationRow = ExpenseSpendingAllocationRow & {
+type RawSpendingAllocationRow = Omit<
+  ExpenseSpendingAllocationRow,
+  "suggested"
+> & {
   expenseId: ExpenseId;
+  suggested: boolean;
 };
 
 /** Unknown shares remain in the breakdown and never acquire a guessed category. */
@@ -44,9 +50,9 @@ export async function loadExpenseSpendingAllocations(
     expenseSpendingAllocationSql(expenseIds, draft),
   );
   const byExpense = new Map<ExpenseId, ExpenseSpendingAllocationRow[]>();
-  for (const { expenseId, ...allocation } of result.rows) {
+  for (const { expenseId, suggested, ...allocation } of result.rows) {
     const rows = byExpense.get(expenseId) ?? [];
-    rows.push(allocation);
+    rows.push(suggested ? { ...allocation, suggested } : allocation);
     byExpense.set(expenseId, rows);
   }
   return byExpense;

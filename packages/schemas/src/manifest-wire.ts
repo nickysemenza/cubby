@@ -173,7 +173,11 @@ export const manifestWire = {
     },
     { conformances: codable },
   ),
-  FieldResolutionLabels: record({ none: "string~", unresolved: "string~" }),
+  FieldResolutionLabels: record({
+    none: "string~",
+    unresolved: "string~",
+    defaultLabel: "string~",
+  }),
   FieldCollectionPrimary: record({ key: "string", scope: "[string]" }),
   FieldCollection: record({
     key: "[string]",

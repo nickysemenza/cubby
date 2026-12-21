@@ -120,6 +120,16 @@ async function expenseCategorySteps(
             ? `Conflicting overrides across ${evidence.repeat.count} categories`
             : "For review only",
       },
+      ...(evidence?.suggestion
+        ? [
+            {
+              title: "AI suggestion",
+              ref: null,
+              value: evidence.suggestion,
+              assigned: true,
+            },
+          ]
+        : []),
     ],
     fallbackSource: evidence?.fallbackSource ?? null,
   };

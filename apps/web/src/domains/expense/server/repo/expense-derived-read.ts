@@ -4,7 +4,10 @@ import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { sql, type SQL, type SQLWrapper, type Subquery } from "drizzle-orm";
 import type { SelectedFields } from "drizzle-orm/pg-core";
 
-import type { ExpenseSpendingCategoryResolutionDraft } from "~/domains/expense/server/repo/expense-category-resolution";
+import {
+  type ExpenseSpendingCategoryResolutionDraft,
+  suggestedShareSql,
+} from "~/domains/expense/server/repo/expense-category-resolution";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseAggregateFields } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -142,6 +145,7 @@ export function expenseDerivedReadSql(
       return sql`SELECT a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName",
         (sum(a."attributedCents"::bigint) / 100.0)::float8 AS amount,
         a.basis, bool_or(a."categoryIncomplete") AS incomplete,
+        bool_or(${suggestedShareSql("a", draft)}) AS suggested,
         array_remove(array_agg(DISTINCT a.trade), NULL) AS trades,
         array_remove(array_agg(DISTINCT a."costType"), NULL) AS "costTypes"
         FROM (${allocations}) a

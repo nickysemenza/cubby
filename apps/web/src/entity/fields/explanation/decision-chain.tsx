@@ -10,6 +10,7 @@ import {
   FIELD_STALE_LABEL,
   FIELD_WAITING_LABEL,
   fieldDecidingLine,
+  fieldDefaultLabel,
   fieldEmptyLabel,
   fieldNoneLabel,
 } from "@cubby/schemas/field-envelope-presentation";
@@ -170,6 +171,7 @@ export function readyResetPreview(envelope: ReadableFieldEnvelope | null) {
 function DecidingOwnerLine({
   envelope,
   by,
+  labels,
   outcome,
   allocation,
 }: {
@@ -177,6 +179,7 @@ function DecidingOwnerLine({
     current?: ReadableFieldEnvelope["current"];
   };
   by: string | null;
+  labels?: Parameters<typeof fieldDefaultLabel>[0];
   outcome?: NonNullable<
     FieldExplanationOutput["resolutionEvidence"]
   >["outcome"];
@@ -216,6 +219,8 @@ function DecidingOwnerLine({
         />
       </span>
     );
+  if (provenance?.kind === "default" && labels?.default)
+    return <span className={tone}>{fieldDefaultLabel(labels)}</span>;
   if (allocation?.replacesChain)
     return (
       <span className="font-normal text-muted-foreground">
@@ -270,6 +275,7 @@ export function FieldDecisionSummary({
   onToggleResetPreview?: () => void;
 }) {
   const session = authClient.useSession();
+  const queryClient = useQueryClient();
   const { controls } = envelope.current;
   const origin = data?.origin ?? null;
   const allocation = data ? allocationSummaryOf(data) : null;
@@ -319,6 +325,7 @@ export function FieldDecisionSummary({
               <DecidingOwnerLine
                 envelope={envelope}
                 by={by}
+                labels={resolutionPolicyFor(queryClient, entity, field)?.labels}
                 outcome={data?.resolutionEvidence?.outcome}
                 allocation={allocation}
               />

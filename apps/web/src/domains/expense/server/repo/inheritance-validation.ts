@@ -3,7 +3,7 @@ import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { sql, type SQL } from "drizzle-orm";
 
-import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   effectiveExpenseProjectSql,
   effectiveExpenseTradeSql,
@@ -67,7 +67,7 @@ function scopePredicate(
     return entity === "expense" ? sql`e."purchaseId" IN ${roots}` : sql`false`;
   if (scope.kind === "spendingCategory")
     return entity === "expense"
-      ? sql`${effectiveExpenseSpendingCategorySql("e")} IN ${hierarchyDescendantsSql("spendingCategory", roots)}`
+      ? sql`${decidedExpenseSpendingCategorySql("e")} IN ${hierarchyDescendantsSql("spendingCategory", roots)}`
       : sql`false`;
   const products =
     scope.kind === "product"
@@ -170,7 +170,7 @@ async function validateLiveProductPolicy(
     SELECT e."shortcode", e."name", sc."name" AS category
     FROM "Expense" e
     JOIN "SpendingCategory" sc
-      ON sc.id = ${effectiveExpenseSpendingCategorySql("e")}
+      ON sc.id = ${decidedExpenseSpendingCategorySql("e")}
       AND ${notDeleted("sc")}
     WHERE ${notDeleted("e")}
       AND e."lineKind" = ${principalLine}
@@ -179,7 +179,7 @@ async function validateLiveProductPolicy(
         "spendingCategory.productExpectation",
         "productId",
         "not_allowed",
-        effectiveExpenseSpendingCategorySql("e"),
+        decidedExpenseSpendingCategorySql("e"),
       )}
       ${
         "inherited" in scope

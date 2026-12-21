@@ -42,6 +42,11 @@ export function fieldNoneLabel(labels?: Labels | null): string {
   return labels?.none ?? "None";
 }
 
+/** Twin of Swift `FieldEnvelope.defaultLabel(field:)`: a default with no source record. */
+export function fieldDefaultLabel(labels?: Labels | null): string {
+  return labels?.default ?? "Default";
+}
+
 /** Twin of Swift `FieldEnvelope.label(for:field:)`. */
 export function fieldEmptyLabel(
   envelope: Envelope,

@@ -83,6 +83,7 @@ import { answer } from "~/server/db/tables/field-provenance";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
+import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import {
@@ -365,7 +366,7 @@ async function fieldQuestionAnswer(
     const save = async (tx: Database) => {
       // Serialize publication with cancellation without holding a lock during inference.
       if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
-      return repositoryQueries(tx)
+      const saved = await repositoryQueries(tx)
         .insert(answer)
         .values({
           inputHash,
@@ -382,10 +383,20 @@ async function fieldQuestionAnswer(
         })
         .onConflictDoNothing()
         .returning({ inputHash: answer.inputHash });
+      // This answer is the last rung of the Expense's category, so its stored
+      // shares are out of date as soon as it is saved.
+      if (
+        saved.length &&
+        input.entity === "expense" &&
+        input.field === "spendingCategoryId"
+      )
+        await requestDerivedRefresh(tx, {
+          table: "Expense",
+          ids: [input.recordId],
+        });
+      return saved;
     };
-    const receipt = owner
-      ? await withTransactionDatabase(db, save)
-      : await save(db);
+    const receipt = await withTransactionDatabase(db, save);
     if (!receipt) return stopped;
     const [saved] = receipt;
     // A concurrent job can win the insert. Apply only the value its receipt names.

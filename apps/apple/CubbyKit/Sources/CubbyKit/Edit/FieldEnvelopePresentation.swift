@@ -176,6 +176,11 @@ extension FieldEnvelope {
         field.resolution?.labels?.none ?? "None"
     }
 
+    /// A default whose source is not a record, such as a saved AI suggestion.
+    public static func defaultLabel(field: FieldDescriptor) -> String {
+        field.resolution?.labels?.defaultLabel ?? "Default"
+    }
+
     public static func label(for result: Result, field: FieldDescriptor) -> String {
         let labels = field.resolution?.labels
         switch result {

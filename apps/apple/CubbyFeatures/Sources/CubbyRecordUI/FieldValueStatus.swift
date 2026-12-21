@@ -63,7 +63,7 @@ package struct FieldProvenanceCaption: View {
                 if let source {
                     sourceLine("Default from", source: source)
                 } else {
-                    Text("Default").font(.caption).foregroundStyle(.secondary)
+                    Text(FieldEnvelope.defaultLabel(field: field)).font(.caption).foregroundStyle(.secondary)
                 }
             default:
                 EmptyView()

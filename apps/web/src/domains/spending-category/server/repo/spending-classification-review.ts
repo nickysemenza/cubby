@@ -20,6 +20,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  expensesSuggestedIntoSql,
   spendingClassificationRevision,
   type ExpenseSpendingCategoryResolutionDraft,
 } from "~/domains/expense/server/repo/expense-category-resolution";
@@ -451,9 +452,13 @@ async function affectedExpenseIds(
     },
     { entity: "spendingCategory", ids: ids(draft.categoryRedirects) },
   );
+  // A suggestion names its category in Answer, outside the declared chain.
+  const suggested = draft.categoryRedirects?.length
+    ? sql`OR e.id IN (${expensesSuggestedIntoSql(draft.categoryRedirects.map((row) => row.id))})`
+    : sql``;
   const result = await unwrapDb(db).execute<{ id: ExpenseId }>(sql`
     WITH seed AS (
-      SELECT e.id, e."purchaseId" FROM "Expense" e WHERE e.id IN (${reach})
+      SELECT e.id, e."purchaseId" FROM "Expense" e WHERE (e.id IN (${reach}) ${suggested})
     )
     SELECT e.id FROM "Expense" e
     WHERE ${notDeleted("e")} AND (e.id IN (SELECT id FROM seed)

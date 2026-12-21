@@ -1063,7 +1063,11 @@ async function prepareBookingPreviews(
             await getDb(db)
               .select({
                 shortcode: expense.shortcode,
-                resolution: expenseSpendingCategoryResolutionSql("Expense"),
+                // A suggestion saved between preview and commit must not
+                // change what was reviewed.
+                resolution: expenseSpendingCategoryResolutionSql("Expense", {
+                  withoutSuggestions: true,
+                }),
               })
               .from(expense)
               .where(

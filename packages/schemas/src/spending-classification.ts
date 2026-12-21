@@ -27,6 +27,8 @@ export const spendingCategoryAllocationSchema = z.object({
   amount: z.number().nullable(),
   basis: z.enum(["principal", "positive", "refund", "default", "unclassified"]),
   incomplete: z.boolean(),
+  /** The category is only a saved AI suggestion. Absent when it is not. */
+  suggested: z.literal(true).optional(),
 });
 export const spendingCategoryAllocationsSchema = withNativeMeta(
   z.array(spendingCategoryAllocationSchema),

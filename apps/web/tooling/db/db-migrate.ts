@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { answerProducer } from "@cubby/schemas/field-provenance";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { contributionRole } from "@cubby/schemas/ledger-party-fields";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
@@ -830,6 +831,44 @@ export async function refreshNegativeAdjustmentShares(
       "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
 }
 
+// Saved AI suggestions became the last source of an Expense's category without
+// any row changing, so nothing captured them. Request the stored principal
+// shares that have no category while a live one is suggested. A republished
+// share has its category and is not selected again; a line whose Product
+// mapping is blocked stays empty, and requesting it again changes nothing.
+export async function refreshSuggestedCategoryShares(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  await db.execute(sql`
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, "dirtyAt")
+    SELECT 'table:Expense', e.id, ${derivedWriteOpSchema.enum.update},
+      ARRAY['spendingCategoryId']::text[], clock_timestamp() - interval '15 minutes'
+    FROM "ExpenseShare" s
+    JOIN "Expense" e ON e.id = s."expenseId" AND e."deletedAt" IS NULL
+    CROSS JOIN LATERAL (
+      SELECT a.output->'proposal'->>'value' AS value FROM "Answer" a
+      WHERE a."recordKey" = 'expense:' || e.id::text AND a.feature = 'field-suggestion'
+        AND a.producer = ${answerProducer.enum.model} AND a.field = 'spendingCategoryId'
+      ORDER BY a."createdAt" DESC NULLS LAST, a."inputHash" DESC LIMIT 1
+    ) latest
+    JOIN "Entity" proposed ON proposed.id =
+      CASE WHEN pg_input_is_valid(latest.value, 'uuid') THEN latest.value::uuid END
+    JOIN "SpendingCategory" c ON c.id = COALESCE(proposed."mergedIntoId", proposed.id)
+      AND c."deletedAt" IS NULL
+    WHERE s."spendingCategoryId" IS NULL
+      AND s.basis = ${spendingCategoryAllocationSchema.shape.basis.enum.principal}
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      version = DEFAULT,
+      columns = CASE
+        WHEN "DerivedDirtyTarget".columns IS NULL THEN NULL
+        ELSE ARRAY(
+          SELECT DISTINCT c
+          FROM unnest("DerivedDirtyTarget".columns || EXCLUDED.columns) AS c
+        )
+      END,
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -854,6 +893,7 @@ async function main(): Promise<void> {
       await refreshShipmentActivity(db);
       await refreshExpenseNotChargedContributions(db);
       await refreshNegativeAdjustmentShares(db);
+      await refreshSuggestedCategoryShares(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {

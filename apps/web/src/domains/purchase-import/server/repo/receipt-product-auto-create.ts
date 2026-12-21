@@ -26,7 +26,7 @@ import type { importSourceKind } from "@cubby/schemas/purchase-import";
 import { sql } from "drizzle-orm";
 import type { z } from "zod";
 
-import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { createProvenProduct } from "~/domains/product/server/repo/crud";
 import { externalIdKey } from "~/domains/product/server/repo/find-by-external-ids";
 import { loadProductCreationFacts } from "~/domains/product/server/repo/identity-guard";
@@ -102,7 +102,7 @@ async function unlinkedLinesExpectProducts(
     SELECT category."productExpectation" AS expectation
     FROM candidate
     LEFT JOIN "SpendingCategory" category
-      ON category.id = ${effectiveExpenseSpendingCategorySql("candidate")}
+      ON category.id = ${decidedExpenseSpendingCategorySql("candidate")}
       AND ${notDeleted("category")}`);
   const expectation = result.rows[0]?.expectation ?? null;
   return (

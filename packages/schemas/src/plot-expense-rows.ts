@@ -155,6 +155,8 @@ const plotExpenseContributionRowSchema = z.object({
   lineKind: z.string(),
   basis: z.string().nullable(),
   incomplete: z.boolean(),
+  /** The spending category is only a saved AI suggestion. */
+  suggested: z.boolean(),
   /** Signed allocated integer cents contributed to the drilled slice. */
   allocatedCents: z.number().int(),
   /** Full parent Expense.cost in integer cents (null when unpriced). */

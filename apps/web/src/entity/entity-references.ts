@@ -215,6 +215,8 @@ export function readDisplayReferenceField<TRecord extends object>(
 ):
   | (ReferenceFieldValue & {
       incomplete?: boolean;
+      /** Every open share has a value, and it is only a saved AI suggestion. */
+      suggested?: boolean;
       unclassifiedAllocations?: { amount?: number | null }[];
     })
   | null {
@@ -233,8 +235,12 @@ export function readDisplayReferenceField<TRecord extends object>(
     id: readRecordField(share, `${stem}Id`, optionalString) ?? null,
     name: readRecordField(share, `${stem}Name`, optionalString) ?? null,
     incomplete: readRecordField(share, "incomplete", optionalBoolean) ?? false,
+    suggested: readRecordField(share, "suggested", optionalBoolean) ?? false,
     amount: readRecordField(share, "amount", optionalNumber),
   }));
+  const suggested =
+    shares.every((share) => share.id) &&
+    shares.some((share) => share.suggested);
   if (decision?.provenance?.kind === "allocated") {
     const items = new Map<string, ReferenceItem>();
     for (const share of shares)
@@ -252,6 +258,7 @@ export function readDisplayReferenceField<TRecord extends object>(
       incomplete:
         shares.length === 0 ||
         shares.some((share) => !share.id || share.incomplete),
+      ...(suggested ? { suggested } : {}),
     };
   }
   const provenance = decision?.provenance;
@@ -263,6 +270,7 @@ export function readDisplayReferenceField<TRecord extends object>(
   // enriches those targets with allocation or provenance labels.
   return {
     ...normalized,
+    ...(suggested ? { suggested } : {}),
     items: normalized.items.map((item) => ({
       ...item,
       name:

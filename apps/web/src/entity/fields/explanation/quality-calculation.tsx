@@ -234,7 +234,10 @@ export function QualityCalculation({
         chain={
           read?.envelope ? (
             <span className="text-muted-foreground">
-              <ValueSource envelope={read.envelope} />
+              <ValueSource
+                envelope={read.envelope}
+                labels={field?.resolution?.labels}
+              />
             </span>
           ) : undefined
         }
