@@ -56,6 +56,7 @@ import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import { clipTab, readBundle, type ClipTargets } from "./clip.ts";
 import {
   compactPageBundle,
+  type PageProbe,
   waitForStableDom,
   type PageBundle,
 } from "./compact-bundle.ts";
@@ -566,25 +567,7 @@ async function closeTab(tabId: number) {
   await chrome.tabs.remove(tabId).catch(() => {});
 }
 
-const pageChallenge: () => "captcha" | "login_required" | null =
-  compactPageBundle;
-
-/**
- * Why the loaded tab wants a person: a CAPTCHA or bot challenge, a sign-in
- * page, or null when it is the page that was asked for. Only call it on a
- * page the extension may read: it runs a script there.
- */
-async function needsHuman(
-  tab: chrome.tabs.Tab,
-): Promise<"captcha" | "login_required" | null> {
-  const fromUrl = humanUrl(tab.url);
-  if (fromUrl) return fromUrl;
-  if (tab.id === undefined) return null;
-  const [result] = await chrome.scripting
-    .executeScript({ target: { tabId: tab.id }, func: pageChallenge })
-    .catch(() => []);
-  return result?.result ?? null;
-}
+const pageChallenge: () => PageProbe = compactPageBundle;
 
 async function restoreIdleObservation(runner: RunnerTab) {
   const { tabId, observation, grantId, startedAt } = runner;
@@ -820,6 +803,7 @@ type GuardedTabOutcome =
       loadMs: number;
       settleMs: number;
       settledTab: chrome.tabs.Tab;
+      observed: Awaited<ReturnType<typeof currentDocument>>;
       documentId?: string;
       settledParsed: URL;
       redirectedToRoot: boolean;
@@ -1038,7 +1022,13 @@ async function openGuardedBackgroundTab(options: {
   const settledCheck = await checkUrl(settled.url, tabId);
   if (!settledCheck.ok) return settledCheck;
 
-  const domHuman = options.exactUrl ? null : await needsHuman(settled);
+  // Pin the document that passed the challenge check, even on same-URL reloads.
+  const [probe] = options.exactUrl
+    ? []
+    : await chrome.scripting
+        .executeScript({ target: { tabId }, func: pageChallenge })
+        .catch(() => []);
+  const domHuman = probe?.result?.reason;
   if (domHuman) {
     return {
       ok: false,
@@ -1057,6 +1047,10 @@ async function openGuardedBackgroundTab(options: {
     loadMs,
     settleMs,
     settledTab: settled,
+    observed:
+      probe?.documentId && probe.result
+        ? { documentId: probe.documentId, url: probe.result.url }
+        : null,
     ...(documentId && { documentId }),
     settledParsed: settledCheck.parsed,
     redirectedToRoot: settledCheck.redirectedToRoot,
@@ -1860,43 +1854,22 @@ function pairVisibleOrderLinks(
 ): { orderId: string; linkRef: string }[] {
   if (inspection.kind !== "order_list" || !inspection.visibleOrders.length)
     return [];
-  // Two-pass pairing across ALL visible rows (not just the first 60) so a
-  // collision with a later row is always rejected instead of keeping a
-  // colliding URL.
-  const candidates: { orderId: string; cleanHref: string }[] = [];
-  const orderIdsByHref = new Map<string, Set<string>>();
-  for (const row of inspection.visibleOrders) {
-    const cleanHref = canonicalAgentHref(
-      row.detailUrl,
-      pageUrl,
-      extraDenied,
-      row.orderId,
-    );
-    if (!cleanHref || isDenied(cleanHref, postState)) continue;
-    const orderId = row.orderId;
-    const normKey = orderKey(orderId);
-    if (!normKey) continue;
-    const set = orderIdsByHref.get(cleanHref) ?? new Set<string>();
-    set.add(normKey);
-    orderIdsByHref.set(cleanHref, set);
-    candidates.push({ orderId, cleanHref });
+  // WASM's navigable_orders already rejects conflicting IDs and raw URLs.
+  // Distinct URLs can still collapse to one visible ref after normalization.
+  // Resolve every collision before limiting the result.
+  const refs = new Map(links.map(({ href, ref }) => [href, ref]));
+  const owners = new Map<string, string | null>();
+  for (const { orderId, detailUrl } of inspection.visibleOrders) {
+    const href = canonicalAgentHref(detailUrl, pageUrl, extraDenied, orderId);
+    if (!href || isDenied(href, postState) || !orderKey(orderId)) continue;
+    const ref = refs.get(href);
+    if (ref) owners.set(ref, owners.has(ref) ? null : orderId);
   }
-
-  const refByHref = new Map<string, string>();
-  for (const l of links) refByHref.set(l.href, l.ref);
-  const byId = new Map<string, { orderId: string; linkRef: string }>();
-  for (const { orderId, cleanHref } of candidates) {
-    if (byId.size >= 60) break;
-    if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
-    const normKey = orderKey(orderId);
-    if (orderId.length > 64 || byId.has(normKey)) continue;
-    // A printed row may corroborate a visible reference, never create
-    // one outside this read's section, visibility or interaction checks.
-    const ref = refByHref.get(cleanHref);
-    if (!ref) continue;
-    byId.set(normKey, { orderId, linkRef: ref });
-  }
-  return [...byId.values()];
+  return [...owners]
+    .flatMap(([linkRef, orderId]) =>
+      orderId && orderId.length <= 64 ? [{ orderId, linkRef }] : [],
+    )
+    .slice(0, 60);
 }
 
 function observationImages(bundle: PageBundle) {
@@ -2120,7 +2093,9 @@ async function observeAgentPage(
 
     if (agentTab !== guarded.tabId) return await fail("tab_closed");
     const observed =
-      BROWSER_TARGET === "safari" ? null : await currentDocument(guarded.tabId);
+      BROWSER_TARGET === "safari"
+        ? null
+        : (guarded.observed ?? (await currentDocument(guarded.tabId)));
     const readStart = performance.now();
     const documentId = guarded.documentId ?? observed?.documentId;
     // Only an inactive, leased document may resolve linked gallery photos.
@@ -3518,14 +3493,14 @@ async function readCorpusSnapshot(
   if (
     read?.documentId !== documentId ||
     challenge?.documentId !== documentId ||
-    challenge.result === undefined
+    challenge.result?.url !== href
   ) {
     return {
       ok: false as const,
       message: "The page navigated away during inspection.",
     };
   }
-  if (challenge.result) {
+  if (challenge.result.reason) {
     return {
       ok: true as const,
       snapshot: { pageUrl, challenge: true, html: "" },

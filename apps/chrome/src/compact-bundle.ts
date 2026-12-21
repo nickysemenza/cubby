@@ -239,11 +239,12 @@ type BundleLimits = {
 
 // Chrome serializes injected functions without their closures. The no-argument
 // probe uses the same detector and returns before collecting page evidence.
-export function compactPageBundle(): ChallengeReason | null;
+export type PageProbe = { url: string; reason: ChallengeReason | null };
+export function compactPageBundle(): PageProbe;
 export function compactPageBundle(limits: BundleLimits): PageBundle;
 export function compactPageBundle(
   limits?: BundleLimits,
-): PageBundle | ChallengeReason | null {
+): PageBundle | PageProbe {
   const detectChallenge = (): ChallengeReason | null => {
     const path = location.pathname;
     const title = document.title.trim();
@@ -292,7 +293,7 @@ export function compactPageBundle(
     return "captcha";
   };
   const challengeReason = detectChallenge();
-  if (!limits) return challengeReason;
+  if (!limits) return { url: location.href, reason: challengeReason };
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
   /** Slice up to `max` UTF-16 code units without splitting a surrogate pair. */
@@ -4004,7 +4005,12 @@ export function waitForStableDom(options: {
         (isOrderHistory
           ? hasOrderLinks || hasEmptyOrders || primaryChars >= 600
           : hasLd || primaryChars >= 80);
-      return { primaryChars, ready, busy };
+      const assets = Array.from(
+        root?.querySelectorAll("img, a[href]") ?? [],
+      ).filter((el) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+      return { primaryChars, ready, busy, text, assets };
     };
 
     const currentSignature = (busy: boolean) => {
@@ -4025,6 +4031,8 @@ export function waitForStableDom(options: {
     };
 
     const initial = primaryStats();
+    let previous = initial;
+    let repainting = false;
     const baseline =
       options.previousSignature ??
       (waitForMutation ? currentSignature(initial.busy) : null);
@@ -4033,7 +4041,18 @@ export function waitForStableDom(options: {
     // change alone must not exhaust the passive receipt retry.
     const finish = (reason: "quiet" | "timeout" | "navigation") => {
       if (done) return;
-      const { ready, primaryChars, busy } = primaryStats();
+      if (reason === "quiet") quietTimer = null;
+      const stats = primaryStats();
+      const { ready, primaryChars, busy, assets } = stats;
+      const revealed =
+        repainting &&
+        (previous.text !== stats.text ||
+          assets.length !== previous.assets.length ||
+          assets.some((asset, index) => asset !== previous.assets[index]));
+      previous = stats;
+      repainting = false;
+      if (reason === "quiet" && location.href === startUrl && revealed)
+        return bumpQuiet();
       const mutated = baseline !== null && currentSignature(busy) !== baseline;
       const samePage = location.href === startUrl;
       if (
@@ -4056,15 +4075,15 @@ export function waitForStableDom(options: {
       });
     };
 
-    const bumpQuiet = () => {
+    const bumpQuiet = (): void => {
       if (location.href !== startUrl) return finish("navigation");
       if (quietTimer !== null) clearTimeout(quietTimer);
       quietTimer = setTimeout(() => finish("quiet"), quietMs);
     };
 
     const observer = new MutationObserver((records) => {
-      // Headers, footers and navigation can animate indefinitely.
-      // Still wait on text, structure, busy indicators and visibility in main.
+      // Sample class and style effects once per quiet period. A carousel
+      // can repaint continuously while the rendered receipt stays identical.
       for (const { type, target, attributeName, oldValue } of records) {
         if (
           type === "attributes" &&
@@ -4072,19 +4091,15 @@ export function waitForStableDom(options: {
           attributeName
         ) {
           if (target.getAttribute(attributeName) === oldValue) continue;
-          if (
-            (attributeName === "style" || attributeName === "class") &&
-            target.closest(
-              "header, nav, footer, [role=navigation], [role=banner], [role=contentinfo]",
-            ) &&
-            !target.closest(primary) &&
-            !target.querySelector(primary) &&
-            document.querySelector(primary)
-          )
+          if (attributeName === "style" || attributeName === "class") {
+            repainting = true;
             continue;
+          }
         }
+        repainting = false;
         return bumpQuiet();
       }
+      if (repainting && quietTimer === null) bumpQuiet();
     });
 
     const target = document.body ?? document.documentElement;
