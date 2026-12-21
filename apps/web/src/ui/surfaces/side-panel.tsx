@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { FactsDensityProvider } from "~/ui/domain/facts";
 import { IconTile } from "~/ui/domain/icon-tile";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
@@ -143,7 +144,7 @@ function SidePanelFrame({
         className,
       )}
     >
-      <div className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
+      <div className="@container/panel min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
         <header className="sticky top-0 z-20 border-b border-border bg-sheet px-4 py-2">
           <div className="flex items-start gap-2.5">
             {icon ? <div className="shrink-0">{icon}</div> : null}
@@ -184,7 +185,9 @@ function SidePanelFrame({
           </div>
           {headerRow}
         </header>
-        {children}
+        <FactsDensityProvider density="compact">
+          {children}
+        </FactsDensityProvider>
       </div>
       {isRoot && (stepping || close || minimize) ? (
         <footer

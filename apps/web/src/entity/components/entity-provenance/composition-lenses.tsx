@@ -27,13 +27,11 @@ import {
 } from "~/ui/machinery/precedence-layers";
 import {
   ContributionLedger,
-  ContributionPoints,
   ContributionRow,
   formatPoints,
   LayerTag,
 } from "~/ui/machinery/score-contribution";
 import { SourceStack } from "~/ui/machinery/source-stack";
-import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 
 import {
@@ -144,27 +142,8 @@ function CheckControls({
   return (
     <div
       data-check-controls={check.check}
-      className="grid gap-1 rounded-sm border border-border bg-card px-2 py-1.5"
+      className="grid gap-1.5 rounded-well border border-border bg-sheet px-2.5 py-2"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="font-medium text-foreground">{check.label}</span>
-        <span className="flex items-baseline gap-2">
-          <Badge
-            variant={
-              check.state === "gap"
-                ? check.kind === "defect"
-                  ? "destructive"
-                  : "warning"
-                : check.state === "excepted"
-                  ? "secondary"
-                  : "positive"
-            }
-          >
-            {check.stateLabel}
-          </Badge>
-          <ContributionPoints {...contributionOf(check, model.counts)} />
-        </span>
-      </div>
       {check.state === "gap" ? (
         <p className="text-muted-foreground">{check.description}</p>
       ) : null}
@@ -405,6 +384,7 @@ function CheckRow({
   onToggle,
   highlighted = false,
   dimmed = false,
+  omitConstantChain = false,
 }: {
   model: CompositionModel;
   check: ExplainedCheck;
@@ -412,12 +392,13 @@ function CheckRow({
   onToggle: () => void;
   highlighted?: boolean;
   dimmed?: boolean;
+  omitConstantChain?: boolean;
 }) {
   return (
     <ContributionRow
       rowKey={check.check}
       label={<span data-check-row={check.check}>{check.label}</span>}
-      sublabel={check.weight > 0 ? check.facet : "Diagnostic · outside score"}
+      sublabel={check.weight > 0 ? check.facet : "diagnostic"}
       value={
         <span
           className={cn(
@@ -434,10 +415,12 @@ function CheckRow({
         </span>
       }
       chain={
-        <>
-          <LayerTag layer="derived" />
-          <span className="text-muted-foreground">Quality rule</span>
-        </>
+        omitConstantChain ? undefined : (
+          <>
+            <LayerTag layer="derived" />
+            <span className="text-muted-foreground">Quality rule</span>
+          </>
+        )
       }
       contribution={contributionOf(check, model.counts)}
       expanded={expanded}
@@ -482,72 +465,74 @@ function RolesSummary({ model }: { model: CompositionModel }) {
   const graph = model.graph;
   if (!graph || graph.roles.length === 0) return null;
   return (
-    <dl
-      data-provenance-roles
-      className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2"
-    >
-      {graph.roles.map((role) => (
-        <div key={role.role} className="flex min-w-0 items-baseline gap-2">
-          <dt className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
-            {role.label}
-            {role.whyField ? (
-              <WhyValue
-                entity={model.entity}
-                id={model.id}
-                field={role.whyField}
-                label={role.label}
-              />
-            ) : null}
-          </dt>
-          <dd className="flex min-w-0 flex-wrap items-baseline gap-1.5">
-            <span className="font-medium text-foreground">
-              <Prose text={role.summary} />
-            </span>
-            <LayerTag
-              layer={precedenceLayerOf({
-                layerKey: role.layerKey,
-                entityRef: role.sourceRef,
-              })}
-            />
-            {role.sourceLabel ? (
-              <span className="truncate text-2xs text-muted-foreground">
-                <SourceName
-                  label={role.sourceLabel}
-                  entityRef={role.sourceRef}
+    <div className="@container/roles min-w-0">
+      <dl
+        data-provenance-roles
+        className="grid gap-x-4 gap-y-1 text-xs @md/roles:grid-cols-2"
+      >
+        {graph.roles.map((role) => (
+          <div key={role.role} className="flex min-w-0 items-baseline gap-2">
+            <dt className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
+              {role.label}
+              {role.whyField ? (
+                <WhyValue
+                  entity={model.entity}
+                  id={model.id}
+                  field={role.whyField}
+                  label={role.label}
                 />
+              ) : null}
+            </dt>
+            <dd className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+              <span className="font-medium text-foreground">
+                <Prose text={role.summary} />
               </span>
-            ) : null}
-            {role.shares.length > 0 ? (
-              <span
-                aria-hidden
-                data-role-shares={role.role}
-                className="flex h-1.5 w-full overflow-hidden rounded-full bg-secondary"
-              >
-                {role.shares.map((share, index) => (
-                  <span
-                    key={share.partyRef?.entityId ?? share.partyName}
-                    title={`${share.sharePercent}% ${share.partyName}`}
-                    style={{
-                      width: `${Math.max(4, share.sharePercent)}%`,
-                      backgroundColor:
-                        SHARE_COLORS[index % SHARE_COLORS.length],
-                    }}
+              <LayerTag
+                layer={precedenceLayerOf({
+                  layerKey: role.layerKey,
+                  entityRef: role.sourceRef,
+                })}
+              />
+              {role.sourceLabel ? (
+                <span className="truncate text-2xs text-muted-foreground">
+                  <SourceName
+                    label={role.sourceLabel}
+                    entityRef={role.sourceRef}
                   />
-                ))}
-              </span>
-            ) : null}
-            {role.shares.length > 0 ? (
-              <span className="sr-only">
-                {role.label} share breakdown:{" "}
-                {role.shares
-                  .map((share) => `${share.sharePercent}% ${share.partyName}`)
-                  .join(", ")}
-              </span>
-            ) : null}
-          </dd>
-        </div>
-      ))}
-    </dl>
+                </span>
+              ) : null}
+              {role.shares.length > 0 ? (
+                <span
+                  aria-hidden
+                  data-role-shares={role.role}
+                  className="flex h-1.5 w-full overflow-hidden rounded-full bg-secondary"
+                >
+                  {role.shares.map((share, index) => (
+                    <span
+                      key={share.partyRef?.entityId ?? share.partyName}
+                      title={`${share.sharePercent}% ${share.partyName}`}
+                      style={{
+                        width: `${Math.max(4, share.sharePercent)}%`,
+                        backgroundColor:
+                          SHARE_COLORS[index % SHARE_COLORS.length],
+                      }}
+                    />
+                  ))}
+                </span>
+              ) : null}
+              {role.shares.length > 0 ? (
+                <span className="sr-only">
+                  {role.label} share breakdown:{" "}
+                  {role.shares
+                    .map((share) => `${share.sharePercent}% ${share.partyName}`)
+                    .join(", ")}
+                </span>
+              ) : null}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 
@@ -567,10 +552,36 @@ export function OverviewLens({ model }: { model: CompositionModel }) {
         No facts or checks to show.
       </p>
     );
+  const checksOnly = facts.length === 0 && loose.length > 0;
+  const totalCounted = model.counts.passed + model.counts.missing;
+  const earnedScore =
+    totalCounted > 0
+      ? Math.round((model.counts.passed / totalCounted) * 100)
+      : null;
   return (
     <div data-lens-body="overview" className="grid gap-3">
       <RolesSummary model={model} />
-      <ContributionLedger label="Record composition">
+      <ContributionLedger
+        label="Record composition"
+        summary={
+          checksOnly ? (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="tabular-nums">
+                  {loose.length} {loose.length === 1 ? "check" : "checks"}
+                </span>
+                <span aria-hidden>·</span>
+                <LayerTag layer="derived" />
+              </span>
+              {earnedScore !== null ? (
+                <span className="font-mono font-medium text-foreground tabular-nums">
+                  {earnedScore}/100
+                </span>
+              ) : null}
+            </>
+          ) : undefined
+        }
+      >
         {facts.map((fact) => (
           <FactRow
             key={fact.id}
@@ -588,6 +599,7 @@ export function OverviewLens({ model }: { model: CompositionModel }) {
             key={check.check}
             model={model}
             check={check}
+            omitConstantChain={checksOnly}
             expanded={expanded === check.check}
             onToggle={() => toggle(check.check)}
             highlighted={
@@ -622,7 +634,7 @@ export function ByLayerLens({ model }: { model: CompositionModel }) {
     return { layer, decides, stands };
   });
   return (
-    <div data-lens-body="layers" className="grid gap-3">
+    <div data-lens-body="layers" className="@container/layers grid gap-3">
       <div className="grid gap-1.5" aria-label="Precedence layers">
         {bands.map(({ layer, decides, stands }) => {
           const visual = PRECEDENCE_LAYERS[layer];
@@ -634,13 +646,13 @@ export function ByLayerLens({ model }: { model: CompositionModel }) {
               data-layer-band={layer}
               data-peeled={isPeeled || undefined}
               className={cn(
-                "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1.5 text-xs sm:grid-cols-[10rem_minmax(0,1fr)_auto]",
-                isPeeled && "border-dashed bg-muted/40 opacity-60",
+                "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-well border border-border bg-sheet px-2.5 py-1.5 text-xs @lg/layers:grid-cols-[10rem_minmax(0,1fr)_auto]",
+                isPeeled && "border-dashed bg-well/50 opacity-60",
                 empty && "opacity-60",
               )}
             >
               <LayerTag layer={layer} full peeled={isPeeled} />
-              <span className="col-span-2 row-start-2 text-muted-foreground tabular-nums sm:col-span-1 sm:col-start-2 sm:row-start-1">
+              <span className="col-span-2 row-start-2 text-2xs text-muted-foreground tabular-nums @lg/layers:col-span-1 @lg/layers:col-start-2 @lg/layers:row-start-1 @lg/layers:text-xs">
                 {isPeeled
                   ? "Peeled · lower layers decide"
                   : `Decides ${decides} · shadowed ${stands}`}
@@ -700,7 +712,7 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
   return (
     <div
       data-lens-body="sources"
-      className="grid gap-3 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] lg:items-start"
+      className="@container/sources grid gap-3 @3xl/sources:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] @3xl/sources:items-start"
     >
       <ul aria-label="Contributing sources" className="grid gap-1.5">
         {sources.map((source) => {

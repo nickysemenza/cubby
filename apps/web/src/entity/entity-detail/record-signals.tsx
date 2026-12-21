@@ -47,6 +47,7 @@ import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { SummarySlotBody } from "./detail-summary";
+import { fieldRecorded } from "./entity-record-fields";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
 import { connectionsPreviewOptions } from "./record-relations";
 
@@ -471,12 +472,19 @@ function GlanceLabel({ item }: { item: GlanceStat }) {
  * One figure on the hairline band: the hero at 32px SF Mono regular, the
  * others one step down, each ruled from its neighbour by a 1px hairline.
  */
-function GlanceFigure({ item, hero }: { item: GlanceStat; hero: boolean }) {
+function GlanceFigure({
+  item,
+  hero,
+}: {
+  item: GlanceStat & { figure?: boolean };
+  hero: boolean;
+}) {
+  const useHeroType = hero && item.figure !== false;
   return (
     <div
       data-glance-figure={hero ? "hero" : "secondary"}
       className={cn(
-        "flex min-w-0 flex-col gap-1",
+        "flex min-w-0 flex-col gap-0.5",
         !hero && "border-s border-border ps-5",
       )}
     >
@@ -485,8 +493,12 @@ function GlanceFigure({ item, hero }: { item: GlanceStat; hero: boolean }) {
       </dt>
       <dd
         className={cn(
-          "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono font-normal [overflow-wrap:anywhere] text-foreground-strong tabular-nums",
-          hero ? "text-hero tracking-[-0.02em]" : "text-lg tracking-[-0.01em]",
+          "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-normal [overflow-wrap:anywhere] text-foreground-strong tabular-nums",
+          item.figure === false
+            ? "font-sans text-sm font-medium"
+            : useHeroType
+              ? "font-mono text-hero tracking-[-0.02em]"
+              : "font-mono text-lg tracking-[-0.01em]",
         )}
       >
         <span className="min-w-0">{item.value}</span>
@@ -561,140 +573,168 @@ export function RecordGlance<E extends GenericDetailEntity>({
   const reportSlots = slots.flatMap((slot) =>
     slot.kind === "report" ? [slot.slot] : [],
   );
-  const items = slots.map((slot): GlanceStat => {
-    const anchor = cellAnchor(queryClient, entity, record, slot);
-    const labelNode: ReactNode =
-      slot.kind === "report" && slot.slot === "product.stock-summary" ? (
-        <ProductStockLabel
-          id={record.id}
-          slots={reportSlots}
-          fallback={slot.title}
-        />
-      ) : (
-        slot.title
-      );
-    const base = {
-      id: slot.id,
-      label: labelNode,
-      labelText: slot.title,
-      onSelect: anchor === undefined ? undefined : () => jump(anchor),
-    };
-    switch (slot.kind) {
-      case "fields": {
-        const field = fields.find(
-          (candidate) => candidate.key === slot.fields[0],
+  const items = slots.flatMap(
+    (slot): Array<GlanceStat & { figure?: boolean }> => {
+      const anchor = cellAnchor(queryClient, entity, record, slot);
+      const labelNode: ReactNode =
+        slot.kind === "report" && slot.slot === "product.stock-summary" ? (
+          <ProductStockLabel
+            id={record.id}
+            slots={reportSlots}
+            fallback={slot.title}
+          />
+        ) : (
+          slot.title
         );
-        const render = field ? renderers[field.key] : undefined;
-        return {
-          ...base,
-          value: render
+      const base = {
+        id: slot.id,
+        label: labelNode,
+        labelText: slot.title,
+        onSelect: anchor === undefined ? undefined : () => jump(anchor),
+      };
+      switch (slot.kind) {
+        case "fields": {
+          const field = fields.find(
+            (candidate) => candidate.key === slot.fields[0],
+          );
+          const render = field ? renderers[field.key] : undefined;
+          if (field && !render && !fieldRecorded(entity, record, field)) {
+            return [];
+          }
+          const rendered = render
             ? // SAFETY: `detailFieldRenderersFor` hands back this entity's own
               // renderers, each typed against the record this page received.
-              render(record as never, queryClient).value
+              render(record as never, queryClient)
+            : null;
+          if (rendered?.hidden) return [];
+          const value = rendered
+            ? rendered.value
             : field
               ? renderDetailFieldValue(queryClient, entity, record, field)
-              : null,
-        };
-      }
-      case "chart":
-        return {
-          ...base,
-          value: (
-            <SpendFigure
-              entity={entity}
-              id={record.id}
-              slot={slot}
-              part="figure"
-            />
-          ),
-          spark: (
-            <SpendFigure
-              entity={entity}
-              id={record.id}
-              slot={slot}
-              part="spark"
-            />
-          ),
-          context: (
-            <SpendFigure
-              entity={entity}
-              id={record.id}
-              slot={slot}
-              part="context"
-            />
-          ),
-        };
-      case "records":
-        return {
-          ...base,
-          value: (
-            <RecordsFigure
-              entity={entity}
-              id={record.id}
-              slot={slot}
-              part="figure"
-            />
-          ),
-          context: (
-            <RecordsFigure
-              entity={entity}
-              id={record.id}
-              slot={slot}
-              part="context"
-            />
-          ),
-        };
-      case "report": {
-        const figure = (
-          <ReportFigure
-            id={record.id}
-            slot={slot}
-            slots={reportSlots}
-            part="figure"
-          />
-        );
-        return {
-          ...base,
-          value:
-            anchor === undefined ? (
-              <Popover>
-                <PopoverTrigger
-                  data-signal={slot.id}
-                  className="rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {figure}
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  className="max-h-[min(32rem,var(--available-height))] w-[min(26rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain"
-                >
-                  <SummarySlotBody
-                    entity={entity}
-                    id={record.id}
-                    slot={slot}
-                    reportSlots={reportSlots}
-                  />
-                </PopoverContent>
-              </Popover>
-            ) : (
-              figure
-            ),
-          context: (
+              : null;
+          if (value == null || value === "" || value === "Not recorded") {
+            return [];
+          }
+          const isNumericFigure =
+            field?.kind === "number" || field?.display.format === "currency";
+          return [
+            {
+              ...base,
+              value,
+              figure: isNumericFigure,
+            },
+          ];
+        }
+        case "chart":
+          return [
+            {
+              ...base,
+              figure: true,
+              value: (
+                <SpendFigure
+                  entity={entity}
+                  id={record.id}
+                  slot={slot}
+                  part="figure"
+                />
+              ),
+              spark: (
+                <SpendFigure
+                  entity={entity}
+                  id={record.id}
+                  slot={slot}
+                  part="spark"
+                />
+              ),
+              context: (
+                <SpendFigure
+                  entity={entity}
+                  id={record.id}
+                  slot={slot}
+                  part="context"
+                />
+              ),
+            },
+          ];
+        case "records":
+          return [
+            {
+              ...base,
+              figure: true,
+              value: (
+                <RecordsFigure
+                  entity={entity}
+                  id={record.id}
+                  slot={slot}
+                  part="figure"
+                />
+              ),
+              context: (
+                <RecordsFigure
+                  entity={entity}
+                  id={record.id}
+                  slot={slot}
+                  part="context"
+                />
+              ),
+            },
+          ];
+        case "report": {
+          const figure = (
             <ReportFigure
               id={record.id}
               slot={slot}
               slots={reportSlots}
-              part="context"
+              part="figure"
             />
-          ),
-        };
+          );
+          return [
+            {
+              ...base,
+              figure: true,
+              value:
+                anchor === undefined ? (
+                  <Popover>
+                    <PopoverTrigger
+                      data-signal={slot.id}
+                      className="rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {figure}
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="max-h-[min(32rem,var(--available-height))] w-[min(26rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain"
+                    >
+                      <SummarySlotBody
+                        entity={entity}
+                        id={record.id}
+                        slot={slot}
+                        reportSlots={reportSlots}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                ) : (
+                  figure
+                ),
+              context: (
+                <ReportFigure
+                  id={record.id}
+                  slot={slot}
+                  slots={reportSlots}
+                  part="context"
+                />
+              ),
+            },
+          ];
+        }
+        default: {
+          const unreachable: never = slot;
+          return unreachable;
+        }
       }
-      default: {
-        const unreachable: never = slot;
-        return unreachable;
-      }
-    }
-  });
+    },
+  );
+  if (items.length === 0) return null;
   const lead = items.slice(0, GLANCE_LEAD);
   // A row of counts has no primary metric. Keep example names in the expanded view.
   const countsOnly = slots

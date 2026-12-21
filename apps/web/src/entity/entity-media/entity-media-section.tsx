@@ -233,7 +233,7 @@ export function BorrowedMediaGallery({
                 ) : null}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,7.5rem),1fr))] gap-3">
                 {group.items.map(({ image, flatIndex }) => {
                   const isCover =
                     coverMode !== "none" &&
@@ -309,7 +309,7 @@ export function BorrowedMediaGallery({
             </span>
           </button>
           {showFallbacks ? (
-            <div className="mt-2.5 grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+            <div className="mt-2.5 grid grid-cols-[repeat(auto-fill,minmax(min(100%,5.5rem),1fr))] gap-2.5">
               {extraFallbacks.map((fallback, idx) => (
                 <div key={fallback.id} className="min-w-0">
                   <button

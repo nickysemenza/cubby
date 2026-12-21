@@ -53,14 +53,14 @@ export const rowVariants = cva("flex", {
   },
 });
 
-/** Responsive card/thumbnail grid. Defaults to the `md` gap. */
+/** Responsive card/thumbnail grid using intrinsic container-safe tracks so 400px inspectors never crush columns. */
 export const gridVariants = cva("grid", {
   variants: {
     cols: {
-      pair: "grid-cols-1 lg:grid-cols-2",
-      cards3: "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
-      thumbs: "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5",
-      images: "grid-cols-3 sm:grid-cols-4 md:grid-cols-5",
+      pair: "grid-cols-[repeat(auto-fit,minmax(min(100%,24rem),1fr))]",
+      cards3: "grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))]",
+      thumbs: "grid-cols-[repeat(auto-fill,minmax(min(100%,6.5rem),1fr))]",
+      images: "grid-cols-[repeat(auto-fill,minmax(min(100%,5.5rem),1fr))]",
       // auto-fit stretches the present metrics to fill the row (4 for recipe/
       // inventory, up to 6 for nutrition) instead of pinning to 8 fixed columns
       // and leaving dead space; the 7rem floor wraps to 2–3 across on mobile.

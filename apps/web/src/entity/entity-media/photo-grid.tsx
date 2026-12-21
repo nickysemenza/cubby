@@ -32,7 +32,7 @@ export function PhotoGrid<TImage extends PhotoGridImage>({
   return (
     <div
       className={cn(
-        "grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4",
+        "grid grid-cols-[repeat(auto-fill,minmax(min(100%,7.5rem),1fr))] gap-2",
         className,
       )}
     >
