@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { entitySchema } from "@cubby/schemas/entity";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
@@ -212,47 +213,108 @@ function toleranceFor(
     : sameVendorToleranceMinor(remainingCapacityMinor);
 }
 
-function hasCompactNameOverlap(
-  order: Pick<DuplicateSettlementOrderInput, "vendorName" | "vendorAliases">,
-  lump: Pick<
-    DuplicateSettlementBankLumpInput,
-    "vendorName" | "vendorAliases" | "merchantLabels"
-  >,
-): boolean {
-  const orderCompactKeys = new Set(
-    [order.vendorName, ...order.vendorAliases]
-      .map(compactStatementMerchantKey)
-      .filter((key) => key.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH),
-  );
-  if (orderCompactKeys.size === 0) return false;
-  const orderExactKeys = new Set(
-    [order.vendorName, ...order.vendorAliases]
-      .map(statementMerchantKey)
-      .filter(Boolean),
-  );
-  const lumpLabels = [
-    lump.vendorName,
-    ...lump.vendorAliases,
-    ...lump.merchantLabels,
-  ];
-  return lumpLabels.some((label) => {
+type PreparedOrder = {
+  input: DuplicateSettlementOrderInput;
+  compactKeys: ReadonlySet<string>;
+  hasExactKey: boolean;
+  paymentCardLastFours: ReadonlySet<string> | null;
+  paymentAccountIds: ReadonlySet<string> | null;
+  corroboratedTransactionIds: ReadonlySet<string> | null;
+};
+
+type PreparedBankLump = {
+  input: DuplicateSettlementBankLumpInput;
+  date: string;
+  compactKeysWithExact: ReadonlySet<string>;
+  compactKeysAny: ReadonlySet<string>;
+};
+
+function prepareOrder(input: DuplicateSettlementOrderInput): PreparedOrder {
+  const compactKeys = new Set<string>();
+  let hasExactKey = false;
+  const addLabel = (label: string) => {
+    if (!hasExactKey && statementMerchantKey(label)) hasExactKey = true;
     const compact = compactStatementMerchantKey(label);
-    if (compact.length < MIN_COMPACT_MERCHANT_KEY_LENGTH) return false;
-    if (!orderCompactKeys.has(compact)) return false;
+    if (compact.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH) {
+      compactKeys.add(compact);
+    }
+  };
+  addLabel(input.vendorName);
+  for (const alias of input.vendorAliases) addLabel(alias);
+  return {
+    input,
+    compactKeys,
+    hasExactKey,
+    paymentCardLastFours: input.paymentCardLastFours?.length
+      ? new Set(input.paymentCardLastFours)
+      : null,
+    paymentAccountIds: input.paymentAccountIds?.length
+      ? new Set(input.paymentAccountIds)
+      : null,
+    corroboratedTransactionIds: input.corroboratedTransactionIds?.length
+      ? new Set(input.corroboratedTransactionIds)
+      : null,
+  };
+}
+
+function prepareBankLump(
+  input: DuplicateSettlementBankLumpInput,
+): PreparedBankLump {
+  const compactKeysWithExact = new Set<string>();
+  let compactKeysAny: Set<string> | null = null;
+  const addLabel = (label: string) => {
+    const compact = compactStatementMerchantKey(label);
+    if (compact.length < MIN_COMPACT_MERCHANT_KEY_LENGTH) return;
     // Both exact-normalized alias collisions across distinct Vendors and
     // spacing/punctuation compact collisions are spelling collisions.
-    return Boolean(statementMerchantKey(label)) || orderExactKeys.size > 0;
-  });
+    if (statementMerchantKey(label)) {
+      compactKeysWithExact.add(compact);
+      if (compactKeysAny) compactKeysAny.add(compact);
+    } else {
+      compactKeysAny ??= new Set(compactKeysWithExact);
+      compactKeysAny.add(compact);
+    }
+  };
+  addLabel(input.vendorName);
+  for (const alias of input.vendorAliases) addLabel(alias);
+  for (const label of input.merchantLabels) addLabel(label);
+  return {
+    input,
+    date: input.date,
+    compactKeysWithExact,
+    compactKeysAny: compactKeysAny ?? compactKeysWithExact,
+  };
+}
+
+function hasCompactNameOverlap(
+  order: PreparedOrder,
+  lump: PreparedBankLump,
+): boolean {
+  if (order.compactKeys.size === 0) return false;
+  const lumpKeys = order.hasExactKey
+    ? lump.compactKeysAny
+    : lump.compactKeysWithExact;
+  if (lumpKeys.size === 0) return false;
+  const [smaller, larger] =
+    order.compactKeys.size <= lumpKeys.size
+      ? [order.compactKeys, lumpKeys]
+      : [lumpKeys, order.compactKeys];
+  for (const key of smaller) {
+    if (larger.has(key)) return true;
+  }
+  return false;
 }
 
 function classifyVendorRelation(
-  order: DuplicateSettlementOrderInput,
-  lump: DuplicateSettlementBankLumpInput,
+  order: PreparedOrder,
+  lump: PreparedBankLump,
   distinctVendorPairs: ReadonlySet<string>,
 ): VendorRelation {
-  if (order.vendorId === lump.vendorId) return "same_vendor";
+  if (order.input.vendorId === lump.input.vendorId) return "same_vendor";
   if (
-    !distinctVendorPairs.has(vendorPairKey(order.vendorId, lump.vendorId)) &&
+    !distinctVendorPairs.has(
+      vendorPairKey(order.input.vendorId, lump.input.vendorId),
+    ) &&
     hasCompactNameOverlap(order, lump)
   ) {
     return "compact_name_collision";
@@ -261,36 +323,36 @@ function classifyVendorRelation(
 }
 
 function hasCrossVendorCorroboration(
-  order: DuplicateSettlementOrderInput,
+  order: PreparedOrder,
   lump: DuplicateSettlementBankLumpInput,
 ): boolean {
   if (
-    order.effectivePurchaserId !== null &&
+    order.input.effectivePurchaserId !== null &&
     lump.effectivePurchaserId !== null &&
-    order.effectivePurchaserId === lump.effectivePurchaserId
+    order.input.effectivePurchaserId === lump.effectivePurchaserId
   ) {
     return true;
   }
   if (
-    order.paymentCardLastFours?.length &&
+    order.paymentCardLastFours &&
     lump.accountCardLastFours?.length &&
-    order.paymentCardLastFours.some((card) =>
-      lump.accountCardLastFours!.includes(card),
+    lump.accountCardLastFours.some((card) =>
+      order.paymentCardLastFours!.has(card),
     )
   ) {
     return true;
   }
   if (
     lump.accountId &&
-    order.paymentAccountIds?.length &&
-    order.paymentAccountIds.includes(lump.accountId)
+    order.paymentAccountIds &&
+    order.paymentAccountIds.has(lump.accountId)
   ) {
     return true;
   }
   if (
-    order.corroboratedTransactionIds?.length &&
+    order.corroboratedTransactionIds &&
     lump.transactionIds.some((txId) =>
-      order.corroboratedTransactionIds!.includes(txId),
+      order.corroboratedTransactionIds!.has(txId),
     )
   ) {
     return true;
@@ -309,10 +371,7 @@ function formatDollars(minor: number): string {
   return `$${(minor / 100).toFixed(2)}`;
 }
 
-function lumpDigestEvidence(
-  lump: EligibleLump,
-  order: DuplicateSettlementOrderInput,
-) {
+function lumpDigestEvidence(lump: EligibleLump, order: PreparedOrder) {
   return {
     purchaseId: lump.id,
     shortcode: lump.shortcode,
@@ -489,27 +548,41 @@ function bankWindow(
   };
 }
 
+function lowerBoundDate(
+  lumps: readonly PreparedBankLump[],
+  date: string,
+): number {
+  let lo = 0;
+  let hi = lumps.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lumps[mid]!.date < date) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 function collectEligibleLumpsForOrder(
-  order: DuplicateSettlementOrderInput,
-  bankLumps: readonly DuplicateSettlementBankLumpInput[],
+  preparedOrder: PreparedOrder,
+  bankLumps: readonly PreparedBankLump[],
   distinctPurchasePairs: ReadonlySet<string>,
   distinctTxPurchasePairs: ReadonlySet<string>,
   distinctVendorPairs: ReadonlySet<string>,
   config: ResolvedDuplicateConfig,
 ): EligibleLump[] {
+  const order = preparedOrder.input;
   const eligible: EligibleLump[] = [];
   const window = bankWindow(
     order,
     config.standardWindowDays,
     config.delayedForwardWindowDays,
   );
-  for (const lump of bankLumps) {
-    if (
-      lump.date < window.earliest ||
-      lump.date > window.latest ||
-      lump.bankTotalMinor > window.ceiling
-    )
-      continue;
+  const startIndex = lowerBoundDate(bankLumps, window.earliest);
+  for (let i = startIndex; i < bankLumps.length; i++) {
+    const preparedLump = bankLumps[i]!;
+    if (preparedLump.date > window.latest) break;
+    const lump = preparedLump.input;
+    if (lump.bankTotalMinor > window.ceiling) continue;
     if (lump.id === order.id || lump.bankTotalMinor <= 0) continue;
     if (
       order.effectivePurchaserId !== null &&
@@ -537,8 +610,8 @@ function collectEligibleLumpsForOrder(
       continue;
     }
     const vendorRelation = classifyVendorRelation(
-      order,
-      lump,
+      preparedOrder,
+      preparedLump,
       distinctVendorPairs,
     );
     const isDelayed = dayOffset > config.standardWindowDays;
@@ -547,7 +620,7 @@ function collectEligibleLumpsForOrder(
     // corroboration) before being offered as duplicate-settlement candidates.
     if (
       vendorRelation === "cross_vendor" &&
-      !hasCrossVendorCorroboration(order, lump)
+      !hasCrossVendorCorroboration(preparedOrder, lump)
     ) {
       continue;
     }
@@ -580,7 +653,10 @@ function buildVendorPools(
     group.push(lump);
     crossByVendor.set(lump.vendorId, group);
   }
-  for (const group of crossByVendor.values()) {
+  const crossVendors = [...crossByVendor.entries()].toSorted(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  for (const [, group] of crossVendors) {
     if (group.length >= 2) {
       pools.push({ relation: "cross_vendor", lumps: group });
     }
@@ -840,15 +916,21 @@ export function buildGroupedDuplicateSettlementCandidates(
 
   const distinctTxPurchasePairs = input.distinctTxPurchasePairs ?? new Set();
   const distinctVendorPairs = input.distinctVendorPairs ?? new Set();
+  const preparedLumps = input.bankLumps
+    .filter((lump) => lump.bankTotalMinor > 0)
+    .map(prepareBankLump)
+    .toSorted((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  if (preparedLumps.length === 0) return [];
   const results: GroupedDuplicateSettlementResult[] = [];
 
   for (const order of input.orders) {
     const remainingCapacityMinor = order.orderTotalMinor - order.settledMinor;
     if (order.orderTotalMinor <= 0 || remainingCapacityMinor <= 0) continue;
 
+    const preparedOrder = prepareOrder(order);
     const eligibleLumps = collectEligibleLumpsForOrder(
-      order,
-      input.bankLumps,
+      preparedOrder,
+      preparedLumps,
       input.distinctPurchasePairs,
       distinctTxPurchasePairs,
       distinctVendorPairs,
@@ -942,7 +1024,7 @@ export function buildGroupedDuplicateSettlementCandidates(
       },
       subsetSearchOverflow,
       overflowLumps: orderedOverflowLumps.map((lump) =>
-        lumpDigestEvidence(lump, order),
+        lumpDigestEvidence(lump, preparedOrder),
       ),
       candidates: shownBuilt.map(({ candidate: c, orderedLumps }) => ({
         candidateKey: c.candidateKey,
@@ -952,7 +1034,9 @@ export function buildGroupedDuplicateSettlementCandidates(
         vendorRelation: c.vendorRelation,
         evidenceReasons: c.evidenceReasons,
         requiresNonConfirmingMerchant: c.requiresNonConfirmingMerchant,
-        legs: orderedLumps.map((lump) => lumpDigestEvidence(lump, order)),
+        legs: orderedLumps.map((lump) =>
+          lumpDigestEvidence(lump, preparedOrder),
+        ),
       })),
     });
 
@@ -1170,15 +1254,19 @@ async function loadAuthoritativeUnsettledOrders(
       )`;
   const orderHeaderResult = await getDb(db)
     .execute<CandidateOrderHeaderRow>(sql`
-    WITH accepted_purchase_ids AS MATERIALIZED (
+    WITH merged_purchases AS MATERIALIZED (
+      SELECT id, "mergedIntoId"
+      FROM "Entity"
+      WHERE kind = ${entitySchema.enum.purchase} AND "mergedIntoId" IS NOT NULL
+    ), accepted_purchase_ids AS MATERIALIZED (
       SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
       FROM "SourceOrderObservation" o
-      LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
+      LEFT JOIN merged_purchases owner ON owner.id = o."purchaseId"
       WHERE o."purchaseId" IS NOT NULL
       UNION
       SELECT DISTINCT coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS purchase_id
       FROM "Decision" reimport
-      LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+      LEFT JOIN merged_purchases owner ON owner.id = (reimport.value->>'purchaseId')::uuid
       WHERE reimport.channel = ${decisionChannel.enum.assignment}
         AND reimport.field = 'reimport-purchase'
         AND reimport.kind = ${decisionKind.enum.set}
@@ -1772,15 +1860,19 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
       WITH bank_windows AS MATERIALIZED (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
           AS w(earliest date, latest date, purchaser uuid, ceiling numeric)
+      ), merged_purchases AS MATERIALIZED (
+        SELECT id, "mergedIntoId"
+        FROM "Entity"
+        WHERE kind = ${entitySchema.enum.purchase} AND "mergedIntoId" IS NOT NULL
       ), accepted_purchase_ids AS MATERIALIZED (
         SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
         FROM "SourceOrderObservation" o
-        LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
+        LEFT JOIN merged_purchases owner ON owner.id = o."purchaseId"
         WHERE o."purchaseId" IS NOT NULL
         UNION
         SELECT DISTINCT coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS purchase_id
         FROM "Decision" reimport
-        LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+        LEFT JOIN merged_purchases owner ON owner.id = (reimport.value->>'purchaseId')::uuid
         WHERE reimport.channel = ${decisionChannel.enum.assignment}
           AND reimport.field = 'reimport-purchase'
           AND reimport.kind = ${decisionKind.enum.set}
@@ -1824,6 +1916,38 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
             AND fta."amountMinor" BETWEEN 1 AND w.ceiling
           WHERE fta."purchaseId" = p.id
             AND ${notDeleted("fta")}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "FinancialTransactionAllocation" other_fta
+              WHERE other_fta."purchaseId" = p.id
+                AND other_fta.id <> fta.id
+                AND ${notDeleted("other_fta")}
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "FinancialTransactionAllocation" tx_fta
+              WHERE tx_fta."transactionId" = ft.id
+                AND tx_fta.id <> fta.id
+                AND ${notDeleted("tx_fta")}
+            )
+            AND EXISTS (
+              SELECT 1
+              FROM "Expense" e
+              WHERE e."purchaseId" = p.id
+                AND ${notDeleted("e")}
+                AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+                AND NOT e.future
+                AND e."offsetsExpenseId" IS NULL
+                AND e."costMinor" = fta."amountMinor"
+                AND e."bookingTransactionCode" = ft.shortcode
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM "Expense" other_e
+                  WHERE other_e."purchaseId" = p.id
+                    AND other_e.id <> e.id
+                    AND ${notDeleted("other_e")}
+                )
+            )
         )
     `),
     getDb(db).execute<DistinctIdentityPairRow>(sql`
@@ -1842,7 +1966,7 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
   // Limit intermediate expense and transaction rows in memory. Group only
   // after collecting every batch so competing charges remain visible.
   const bankLumps: DuplicateSettlementBankLumpInput[] = [];
-  const batchSize = 512;
+  const batchSize = 2048;
   for (let i = 0; i < lumpHeaderResult.rows.length; i += batchSize) {
     bankLumps.push(
       ...(await loadEligibleBankLumps(

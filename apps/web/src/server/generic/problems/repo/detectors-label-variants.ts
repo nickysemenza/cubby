@@ -6,7 +6,7 @@ import {
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
   statementMerchantKey,
 } from "@cubby/schemas/statement-answers";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { type Database } from "~/server/db/database";
@@ -19,21 +19,29 @@ import { loadVendorDuplicateProblemHooks } from "~/server/entity-kernel/plugins"
 export const findDuplicateVendors = async (
   db: Database,
 ): Promise<ProblemItem<"duplicateVendors">[]> => {
-  const charges = sql`(
-      SELECT count(*) FROM ${purchase}
-      WHERE ${purchase.vendorId} = ${vendor.id}
-        AND ${purchase.deletedAt} IS NULL
-    )`;
-  const rows = await getDb(db)
+  const client = getDb(db);
+  const purchaseCounts = client.$with("purchase_counts").as(
+    client
+      .select({
+        vendorId: purchase.vendorId,
+        cnt: sql<number>`count(*)::int`.as("cnt"),
+      })
+      .from(purchase)
+      .where(notDeleted(purchase))
+      .groupBy(purchase.vendorId),
+  );
+  const rows = await client
+    .with(purchaseCounts)
     .select({
       id: vendor.id,
       value: vendor.name,
       sampleId: vendor.shortcode,
       website: vendor.website,
       aliases: vendor.aliases,
-      count: sql<number>`${charges}::int`,
+      count: sql<number>`coalesce(${purchaseCounts.cnt}, 0)::int`,
     })
     .from(vendor)
+    .leftJoin(purchaseCounts, eq(purchaseCounts.vendorId, vendor.id))
     .where(notDeleted(vendor));
   rows.sort(
     (a, b) =>
@@ -48,14 +56,33 @@ export const findDuplicateVendors = async (
     else groups.set(key, [index]);
   };
   for (const [index, row] of rows.entries()) {
-    const labels = [row.value, ...row.aliases];
-    for (const key of new Set(labels.map(statementMerchantKey))) {
+    if (row.aliases.length === 0) {
+      const key = statementMerchantKey(row.value);
       if (key) add(`name:${key}`, index);
-    }
-    for (const compact of new Set(labels.map(compactStatementMerchantKey))) {
+      const compact = compactStatementMerchantKey(row.value);
       if (compact.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH) {
         add(`compact:${compact}`, index);
       }
+    } else {
+      const names = new Set<string>();
+      const compacts = new Set<string>();
+      const addLabel = (label: string) => {
+        const key = statementMerchantKey(label);
+        if (key && !names.has(key)) {
+          names.add(key);
+          add(`name:${key}`, index);
+        }
+        const compact = compactStatementMerchantKey(label);
+        if (
+          compact.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH &&
+          !compacts.has(compact)
+        ) {
+          compacts.add(compact);
+          add(`compact:${compact}`, index);
+        }
+      };
+      addLabel(row.value);
+      for (const alias of row.aliases) addLabel(alias);
     }
     const site = distinctWebsiteDomain(row.website);
     if (site) add(`site:${site}`, index);
