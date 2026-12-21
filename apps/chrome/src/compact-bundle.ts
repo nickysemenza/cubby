@@ -1173,9 +1173,11 @@ export function compactPageBundle(
         name === undefined ||
         !/^[\p{L}\p{N}_.-]*$/u.test(name) ||
         (secretValue(name) &&
-          // A readable path slug may be long in aggregate. Keep opaque
-          // segments and query values subject to the original limit.
-          !/^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}(?:-\d{1,3})?$/u.test(name) &&
+          // A short count can appear anywhere in a readable slug. Still
+          // require three words and reject any other opaque component.
+          !/^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}$/u.test(
+            name.replace(/^\d{1,3}-|-\d{1,3}(?=-|$)/u, ""),
+          ) &&
           !(segment === detailKey && i === segments.length - 1))
       )
         return null;
