@@ -1018,6 +1018,47 @@ test("repeated identical attributes do not delay a ready page or fake hydration"
   });
 });
 
+test("an animated navbar does not delay a ready page or fake hydration", async ({
+  page,
+}) => {
+  await page.setContent(
+    "<nav>Navigation</nav><main>" + "Synthetic details ".repeat(10) + "</main>",
+  );
+  await page.evaluate(() => {
+    const nav = document.querySelector("nav")!;
+    setInterval(() => {
+      nav.style.opacity = nav.classList.toggle("active") ? "1" : "0.9";
+    }, 20);
+  });
+  const options = { quietMs: 120, maxWaitMs: 1200 };
+  expect(await page.evaluate(waitForStableDom, options)).toMatchObject({
+    settled: true,
+    ready: true,
+    mutated: false,
+  });
+  expect(
+    await page.evaluate(waitForStableDom, {
+      ...options,
+      waitForMutation: true,
+    }),
+  ).toMatchObject({
+    settled: false,
+    ready: true,
+    mutated: false,
+  });
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    main.setAttribute("aria-busy", "true");
+    setTimeout(() => {
+      main.textContent = "Synthetic order details ".repeat(10);
+      main.removeAttribute("aria-busy");
+    }, 250);
+  });
+  const result = await page.evaluate(waitForStableDom, options);
+  expect(result).toMatchObject({ settled: true, ready: true });
+  expect(result.primaryChars).toBeGreaterThanOrEqual(200);
+});
+
 test("a labelled overlay pairs the order link with visible text only", async ({
   page,
 }) => {
@@ -2119,7 +2160,7 @@ test("Pi reads printed rows without building a second receipt", async ({
     }),
   );
   await page.goto("https://store.example/orders/1042");
-  const read = (mode: "investigation" | "evidence") =>
+  const read = (mode: "investigation" | "evidence" | "probe" | "context") =>
     page.evaluate(compactPageBundle, {
       text: 24000,
       recipeHtml: 0,
@@ -2134,6 +2175,7 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect(saved.orderLines).toMatchObject([
     { title: "Cup", quantity: 2, amount: 10 },
   ]);
+  expect((await read("probe")).orderLines).toEqual([{ title: "Cup" }]);
   const pi = await read("investigation");
   expect(pi.orderLines).toEqual([]);
   expect(pi.tables).toEqual([{ rows: [["Cup", "Qty: 2", "$10.00"]] }]);
@@ -2148,10 +2190,12 @@ test("Pi reads printed rows without building a second receipt", async ({
   await page.evaluate(() => {
     document.head.insertAdjacentHTML(
       "beforeend",
-      '<meta property="og:type" content="product">',
+      '<meta property="og:type" content="product"><meta property="product:price:amount" content="5.00">',
     );
     document.querySelector("p")?.remove();
   });
+  expect((await read("probe")).pagePrice).toBeUndefined();
+  expect((await read("context")).pagePrice).toBe(5);
   const receipt = await read("investigation");
   expect(receipt.kind).toBe("product");
   expect(receipt.orderLines).toEqual([{ title: "Cup" }]);
@@ -2202,6 +2246,15 @@ test("Pi reads printed rows without building a second receipt", async ({
   });
   expect((await read("investigation")).orderLines).toEqual([{ title: "Cup" }]);
 
+  await page.locator("tr").evaluate((row) => {
+    row.insertAdjacentHTML(
+      "afterend",
+      "<tr><td>Plate</td><td>Qty: 1</td><td>$8.00</td></tr>",
+    );
+  });
+  expect((await read("probe")).orderLines).toHaveLength(1);
+  expect((await read("investigation")).orderLines).toHaveLength(1);
+  expect((await read("evidence")).orderLines).toHaveLength(2);
   await page.locator("table").evaluate((table) => table.remove());
   expect((await read("investigation")).orderLines).toEqual([]);
 });
@@ -2677,7 +2730,7 @@ test("query order numbers require a complete printed identifier", async ({
     }),
   );
   await page.goto(
-    "https://store.example/details?orderId=SYN-10&orderId=SYN-101&order_id=SYN-102&order_id=SYN-103&order_number=SYN-104",
+    "https://store.example/details?orderId=%FF&orderId=%2540abc&orderId=user%40example.org&orderId=abcdefghijklmnopqrstuvwxyz&orderId=SYN-10&orderId=SYN%2D101&order_id=SYN-102&order_id=SYN-103&order_number=SYN-104",
   );
   const bundle = await page.evaluate(compactPageBundle, {
     mode: "investigation" as const,

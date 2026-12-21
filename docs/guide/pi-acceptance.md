@@ -106,7 +106,11 @@ For edits to the preview alone, import
 `summarizeObservationForModel` from
 [`browser-preview.ts`](../../apps/web/src/domains/purchase-agent/server/service/browser-preview.ts)
 directly in a private Node script. Pass a page reference, a frozen scoped
-observation and `true` for compact mode. Compare the entire result with
+observation and `true` for compact mode. Use `"auto"` to reproduce a single
+`browser_read` without an explicit compact setting. Large histories with
+complete link and photo positions can use an interleaved preview. Other
+single reads retain the full result. Pass `compact: false` for the full
+history. Compare the entire result with
 the saved preview locally and report only differences in counts and size.
 This skips agent startup and cannot test permissions or model behavior.
 
@@ -146,7 +150,10 @@ milliseconds from enqueue through claim, report, signal lookup and readback.
 It checks each returned URL and captured text. It does not test model
 selection, the hosted queue or live navigation.
 
-With subscription replay, Pi can choose individual follows or group the observed URLs. A local
+With subscription replay, Pi can follow a single link or send several
+`linkRef` values from one `pageRef` in a single `browser_follow` call.
+The tool checks every reference before the first visit, skips duplicate
+destinations and stops on a challenge or refusal. A local
 worker claims each command and supplies the saved page to Cubby’s report
 handler. The replay checks the settled signal, wakes the in-memory Pi
 task and grades its answer against each order. Check `selections`,

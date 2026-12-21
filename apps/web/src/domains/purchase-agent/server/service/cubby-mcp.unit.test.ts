@@ -1585,6 +1585,7 @@ it("replays a cached browser read from its authorized receipt without a second v
 async function readHistoryPreview(
   observation: { url: string } & Record<string, unknown>,
   viewOrderUrl?: string,
+  compact: boolean | "auto" = true,
 ) {
   const { url } = observation;
   const readCommandId = crypto.randomUUID();
@@ -1630,16 +1631,22 @@ async function readHistoryPreview(
   };
 
   const readResult = await browserRead.execute(
-    { url, compact: true, reason: "Inspect order history" },
+    {
+      url,
+      ...(compact !== "auto" && { compact }),
+      reason: "Inspect order history",
+    },
     makeApi("read-orders"),
     BACKGROUND_CONTEXT,
   );
   if (!("output" in readResult)) throw Error("Expected completed browser_read");
   const block = readResult.output?.[0];
   if (block?.type !== "text") throw Error("Expected text preview");
-  expect(new TextEncoder().encode(block.text).byteLength).toBeLessThanOrEqual(
-    8000,
-  );
+  if (
+    compact === true &&
+    new TextEncoder().encode(block.text).byteLength > 8000
+  )
+    throw Error("Compact history exceeded its byte budget");
   const preview = JSON.parse(block.text) as {
     visibleOrders?: Array<{ orderId: string; linkRef: string }>;
     omittedLinks?: number;
@@ -1967,6 +1974,15 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
   ];
   const { preview, browserFollow, enqueueBrowserCommand, makeApi } =
     await readHistoryPreview({ ...observation, positions }, order1Url);
+  const read = (compact: false | "auto") =>
+    readHistoryPreview({ ...observation, positions }, order1Url, compact);
+  expect((await read("auto")).preview).toEqual(preview);
+  const full = (await read(false)).preview;
+  expect(full.flow).toBeUndefined();
+  expect(full.links[0]).toHaveProperty("href", order1Url);
+  expect(
+    (await readHistoryPreview(observation, order1Url, "auto")).preview,
+  ).toEqual(full);
   expect(preview.images).toEqual([{ ref: "i1", stagedMediaKey: "IMG-AAAA" }]);
   expect(preview.flow?.filter(Array.isArray)).toEqual([
     ["l1", "View order"],
@@ -1977,6 +1993,18 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
     ["i1", "i1"],
   ]);
   expect(JSON.stringify(preview.flow)).not.toContain("https://");
+  expect(
+    await browserFollow.execute(
+      {
+        pageRef: preview.pageRef,
+        linkRef: ["l1", "unknown"],
+        reason: "Inspect both",
+      },
+      makeApi("bad-group"),
+      BACKGROUND_CONTEXT,
+    ),
+  ).toMatchObject({ isError: true });
+  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
   const followResult = await browserFollow.execute(
     { pageRef: preview.pageRef, linkRef: "l1", reason: "Open order page" },
     makeApi("follow-order-flow"),
@@ -2252,6 +2280,14 @@ it.runIf(
     expect(denied.positions?.length ?? 0).toBe(0);
     const scoped = scopeObservationLinks(observation, [domain], settings);
     const { preview } = await readHistoryPreview(scoped);
+    const { preview: automatic } = await readHistoryPreview(
+      scoped,
+      undefined,
+      "auto",
+    );
+    expect(
+      JSON.stringify(automatic.flow) === JSON.stringify(preview.flow),
+    ).toBe(true);
     const refs = new Set(
       preview.flow?.filter(Array.isArray).map((token) => token[0]) ?? [],
     );

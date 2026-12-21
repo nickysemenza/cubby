@@ -2275,9 +2275,9 @@ export function compactPageBundle(
     const title = found.title.replace(MONEY, "").trim().slice(0, 500);
     if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
       return null;
-    // The classifier only needs a nonempty item title to disambiguate
-    // product-labelled receipts. Pi reads quantities and prices from the page.
-    if (investigation) return { title };
+    // Passive checks and Pi only ask whether an item exists. A confirmed
+    // capture reads the receipt again in evidence mode.
+    if (mode !== "evidence") return { title };
     const details = lineDetails(row, text, title);
     const lastMatch = amountMatches.at(-1)!;
     const parsedPrice = parseMoney(lastMatch[0]);
@@ -2677,7 +2677,9 @@ export function compactPageBundle(
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);
-      if (line) rows.set(element, line);
+      if (!line) continue;
+      if (mode !== "evidence") return [line];
+      rows.set(element, line);
     }
     for (const { element, line } of candidates.collapsedEntries) {
       if (
@@ -3416,6 +3418,8 @@ export function compactPageBundle(
   const readQueryOrderIds = () => {
     const ids = new Set<string>();
     const params = new URL(location.href).searchParams;
+    // URLSearchParams has decoded each value once. The identifier alphabet
+    // excludes residual escapes, addresses and malformed UTF-8.
     for (const name of [
       "orderID",
       "orderId",
@@ -3424,21 +3428,12 @@ export function compactPageBundle(
       "orderNumber",
       "ordernumber",
       "order_number",
-    ])
+    ]) {
       for (const raw of params.getAll(name)) {
         const value = raw.trim();
-        const forms = decodeStrict(value);
-        if (
-          value.length < 3 ||
-          value.length > 64 ||
-          !/^[\w-]+$/u.test(value) ||
-          secretValue(value) ||
-          !forms ||
-          forms.some((form) => form.includes("@"))
-        )
-          continue;
-        ids.add(value);
+        if (/^[\w-]{3,64}$/u.test(value) && !secretValue(value)) ids.add(value);
       }
+    }
     if (!ids.size) return [];
     const text = document.body ? walkText(document.body) : "";
     const printed = new Set(printedTokens(text));
@@ -3685,7 +3680,7 @@ export function compactPageBundle(
   // Extract structured offer price for shopping memory price-delta checks.
   const extractPagePrice = (): { price?: number; currency?: string } => {
     if (
-      investigation ||
+      (mode !== "context" && mode !== "evidence") ||
       (pageKind !== "product" && !PRODUCT_ITEM_PATH.test(path))
     )
       return {};
@@ -4040,9 +4035,9 @@ export function waitForStableDom(options: {
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
 
     const pending = '[aria-busy="true"], [role="progressbar"]';
+    const primary = "main, [role=main], article";
     const primaryStats = () => {
-      const root =
-        document.querySelector("main, [role='main'], article") ?? document.body;
+      const root = document.querySelector(primary) ?? document.body;
       const renderedText = (element: Element | null) =>
         element instanceof HTMLElement
           ? element.innerText
@@ -4154,20 +4149,26 @@ export function waitForStableDom(options: {
     };
 
     const observer = new MutationObserver((records) => {
-      // Some pages keep writing the current class or style. An identical
-      // write neither hydrates the page nor restarts its quiet period.
-      if (
-        records.every(
-          (record) =>
-            record.type === "attributes" &&
-            record.target instanceof Element &&
-            record.attributeName !== null &&
-            record.target.getAttribute(record.attributeName) ===
-              record.oldValue,
-        )
-      )
-        return;
-      bumpQuiet();
+      // A navigation animation outside the primary content can run forever.
+      // Still wait on text, structure, busy indicators and visibility in main.
+      for (const { type, target, attributeName, oldValue } of records) {
+        if (
+          type === "attributes" &&
+          target instanceof Element &&
+          attributeName
+        ) {
+          if (target.getAttribute(attributeName) === oldValue) continue;
+          if (
+            (attributeName === "style" || attributeName === "class") &&
+            target.closest("nav, [role=navigation]") &&
+            !target.closest(primary) &&
+            !target.querySelector(primary) &&
+            document.querySelector(primary)
+          )
+            continue;
+        }
+        return bumpQuiet();
+      }
     });
 
     const target = document.body ?? document.documentElement;

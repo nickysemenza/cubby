@@ -9,7 +9,7 @@ export const PAGE_PREVIEW_BYTES = 8000;
 export function summarizeObservationForModel(
   pageRef: string,
   obs: BrowserCommandObservation,
-  compact = false,
+  compact: boolean | "auto" = false,
 ): JsonValue {
   // Repeated labels need their printed context. Never infer a position
   // from link order or use the excerpt as authority to follow a URL.
@@ -61,7 +61,8 @@ export function summarizeObservationForModel(
     text: obs.text,
     truncated: obs.truncated,
   };
-  if (!compact) return full;
+  if (!compact || (compact === "auto" && obs.kind !== "order_list"))
+    return full;
 
   // Return the whole observation when it already fits. Marking a complete
   // short listing truncated makes Pi ask for evidence it has already seen.
@@ -176,6 +177,7 @@ export function summarizeObservationForModel(
     const ordered = orderedPreview(obs.positions);
     if (ordered) return ordered;
   }
+  if (compact === "auto") return full;
   const excerpt = Array.from(
     obs.text.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, ""),
   );
