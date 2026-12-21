@@ -1259,3 +1259,22 @@ and reported the unresolved cover (16.70 seconds total). Both cases used
 one preloaded read and a simulated writer. PostgreSQL tests separately
 check that a wrong photo and replaced bytes fail verification. Live timing
 including browser visits, verification and independent readback remains open.
+
+### Shuffled cover photos · J2
+
+Give Pi five fictional products and five shuffled, unlabeled color swatches.
+Check the exact Product and image key pairs. Inspect the pixels still visible
+to the model when it proposes the covers. Check a cold restart separately.
+A missing image from the newest tool result needs recovery.
+
+With two images left in context, Terra proposed two covers and got one right.
+Keeping up to a browser batch within the existing byte budget gave five correct
+pairs on each of two permutations. Each local subscription trial used two
+image reads with no repeated keys (18.74 and 24.19 seconds). A simulated
+writer recorded proposals. Neither trial measured live verification.
+Three separate trials with labeled images or a rejected cover still failed
+the single context read target.
+
+In the Chrome fixture, animate a header and footer while the page is ready.
+Check that busy indicators and changes to the primary content still delay
+capture. A synthetic animation alone cannot explain a slow live visit.

@@ -677,6 +677,40 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
   }
 });
 
+for (const busy of [true, false]) {
+  test(`a slow decoration cannot turn a ${busy ? "busy" : "static"} shell into finished evidence`, async () => {
+    const harness = await launch("consented");
+    const url = "https://shop.example.com/catalog";
+    try {
+      harness.mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      // Leave the decoration pending until the investigation closes the tab.
+      await harness.context.route(url + "/decoration", () => {});
+      await harness.serve(
+        url,
+        `<main ${busy ? 'aria-busy="true"' : ""}>${"Catalog description ".repeat(20)}</main>
+      <img src="/catalog/decoration">
+      <script>setTimeout(() => {
+        const main = document.querySelector("main");
+        main.removeAttribute("aria-busy");
+        main.textContent = "Finished listing " + "Details ".repeat(20);
+      }, 1100)</script>`,
+      );
+      queueRead(harness.mock, url, "shop.example.com");
+      await connect(harness);
+      await expect
+        .poll(() => harness.mock.results[0])
+        .toMatchObject({
+          outcome: "completed",
+          observation: { text: expect.stringContaining("Finished listing") },
+        });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+}
+
 test("Pi picks up sequential listing reads promptly after each report", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
@@ -1018,16 +1052,19 @@ test("repeated identical attributes do not delay a ready page or fake hydration"
   });
 });
 
-test("an animated navbar does not delay a ready page or fake hydration", async ({
+test("animated page chrome does not delay a ready page or fake hydration", async ({
   page,
 }) => {
   await page.setContent(
-    "<nav>Navigation</nav><main>" + "Synthetic details ".repeat(10) + "</main>",
+    "<header>Banner</header><nav>Navigation</nav><main>" +
+      "Synthetic details ".repeat(10) +
+      "</main><footer>Footer</footer>",
   );
   await page.evaluate(() => {
-    const nav = document.querySelector("nav")!;
+    const banners = document.querySelectorAll<HTMLElement>("nav,header,footer");
     setInterval(() => {
-      nav.style.opacity = nav.classList.toggle("active") ? "1" : "0.9";
+      for (const banner of banners)
+        banner.style.opacity = banner.classList.toggle("active") ? "1" : "0.9";
     }, 20);
   });
   const options = { quietMs: 120, maxWaitMs: 1200 };

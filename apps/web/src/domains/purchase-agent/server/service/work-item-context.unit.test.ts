@@ -71,7 +71,7 @@ describe("currentWorkItemMessages attachment media", () => {
     );
     expect(omitted?.role === "toolResult" && omitted.content[1]).toMatchObject({
       type: "text",
-      text: expect.stringContaining("Read that attachment again"),
+      text: expect.stringContaining("Image omitted"),
     });
     // The stored transcript itself is never rewritten.
     expect(images(messages)).toEqual(["A", "B", "C"]);
@@ -243,7 +243,7 @@ describe("ephemeral attachment images", () => {
     const evicted = hydrated[1];
     expect(evicted?.role === "toolResult" && evicted.content[1]).toMatchObject({
       type: "text",
-      text: expect.stringContaining("Read that attachment again"),
+      text: expect.stringContaining("Image omitted"),
     });
     // The durable messages are never rewritten.
     expect(images(durable)).toEqual([]);
@@ -258,6 +258,59 @@ describe("ephemeral attachment images", () => {
     expect(attachmentImagePlaceholder("k", "image/png").text).toMatch(
       /^\[cubby:attachment-image:k\]/u,
     );
+  });
+
+  it("keeps staged photo IDs without directing repair to cycle through evicted batches", () => {
+    const held = new AttachmentImages();
+    const messages: Message[] = [];
+    const read = (...batch: string[]) => {
+      const callId = batch.join("");
+      const name = "mcp__cubby__run_read";
+      const ids = batch.map((letter) => "IMG-" + letter.repeat(5));
+      const metadata = JSON.stringify({
+        stagedPhotos: ids.map((attachmentId) => ({ attachmentId })),
+      });
+      messages.push(
+        call(callId, name),
+        fromPartial({
+          role: "toolResult",
+          toolName: name,
+          toolCallId: callId,
+          isError: false,
+          content: [
+            { type: "text", text: metadata },
+            ...batch.map((data) => held.hold({ data, mimeType: "image/webp" })),
+          ],
+        }),
+      );
+      const request = currentWorkItemMessages(
+        hydrateAttachmentImages(messages, held),
+      );
+      held.retain(request);
+      expect(JSON.stringify(request)).not.toContain(
+        "Read that attachment again",
+      );
+      return request;
+    };
+    expect(images(read("A", "B", "C", "D"))).toEqual(["A", "B", "C", "D"]);
+    const next = read("E");
+    expect(images(next)).toEqual(["A", "B", "C", "D", "E"]);
+    for (const id of "ABCDE")
+      expect(JSON.stringify(next)).toContain("IMG-" + id.repeat(5));
+    read("A", "B");
+    expect(images(read("C", "D", "E")).slice(-5)).toEqual([
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+    ]);
+
+    // After eviction only the newest three photos may still need a first look.
+    const cold = hydrateAttachmentImages(messages, new AttachmentImages());
+    expect(
+      JSON.stringify(cold).match(/Read that attachment again/gu),
+    ).toHaveLength(3);
   });
 
   it("evicts by size but always keeps the newest image", () => {

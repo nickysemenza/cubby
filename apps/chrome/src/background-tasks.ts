@@ -159,8 +159,8 @@ function humanUrl(
 
 /**
  * Waits for `tabId` to reach either `status === "complete"` OR content-aware
- * readiness (interactive DOM with substantive primary content after 2.5 s so
- * slow third-party ad pixels never stall reads for 15 s). Null on timeout or
+ * readiness (interactive DOM while subresources are pending). The caller
+ * still waits for the primary content to settle. Null on timeout or
  * tab close. Call before starting navigation so no completion is missed.
  */
 function waitForLoad(
@@ -176,7 +176,6 @@ function waitForLoad(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(probeStartTimer);
       if (probeInterval !== null) clearInterval(probeInterval);
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onRemoved.removeListener(onRemoved);
@@ -193,6 +192,7 @@ function waitForLoad(
     const onRemoved = (id: number) => {
       if (id === tabId) finish(null);
     };
+    const fallbackAt = performance.now() + 2_500;
     const probeReady = async () => {
       if (settled) return;
       const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -218,8 +218,17 @@ function waitForLoad(
       const ready = await chrome.scripting
         .executeScript({
           target: { tabId },
-          func: () => {
+          args: [performance.now() < fallbackAt],
+          func: (early: boolean) => {
             if (document.readyState === "loading") return false;
+            // Start observing an explicit loading state early. An unmarked
+            // shell can look complete until hydration replaces its contents.
+            if (early)
+              return (
+                document
+                  .querySelector('main, [role="main"], article')
+                  ?.getAttribute("aria-busy") === "true"
+              );
             const len = (document.body?.innerText ?? "").trim().length;
             if (len >= 250) return true;
             return Boolean(
@@ -233,12 +242,9 @@ function waitForLoad(
         .catch(() => false);
       if (ready && !settled) finish(tab);
     };
-    let probeInterval: ReturnType<typeof setInterval> | null = null;
-    const probeStartTimer = setTimeout(() => {
-      if (!probe) return;
-      void probeReady();
-      probeInterval = setInterval(() => void probeReady(), 1_000);
-    }, 2_500);
+    const probeInterval = probe
+      ? setInterval(() => void probeReady(), 500)
+      : null;
     const timer = setTimeout(() => finish(null), timeout);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);

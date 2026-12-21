@@ -4063,7 +4063,7 @@ export function waitForStableDom(options: {
     };
 
     const observer = new MutationObserver((records) => {
-      // A navigation animation outside the primary content can run forever.
+      // Headers, footers and navigation can animate indefinitely.
       // Still wait on text, structure, busy indicators and visibility in main.
       for (const { type, target, attributeName, oldValue } of records) {
         if (
@@ -4074,7 +4074,9 @@ export function waitForStableDom(options: {
           if (target.getAttribute(attributeName) === oldValue) continue;
           if (
             (attributeName === "style" || attributeName === "class") &&
-            target.closest("nav, [role=navigation]") &&
+            target.closest(
+              "header, nav, footer, [role=navigation], [role=banner], [role=contentinfo]",
+            ) &&
             !target.closest(primary) &&
             !target.querySelector(primary) &&
             document.querySelector(primary)
