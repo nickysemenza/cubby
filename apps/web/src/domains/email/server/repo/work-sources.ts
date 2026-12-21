@@ -3,7 +3,10 @@ import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research"
 import { and, sql, type SQL } from "drizzle-orm";
 
 import { emailScaffold } from "~/domains/email/server/repo/email";
-import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
+import {
+  failedQuoteProofSql,
+  historyHeldEmailSql,
+} from "~/domains/email/server/repo/email-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { email } from "~/server/db/schema";
@@ -24,7 +27,7 @@ const classificationWaitReason = (awaitingRelevance: SQL, fallback: SQL) => sql`
   CASE WHEN ${awaitingRelevance} THEN CASE
     WHEN ${email.classificationReason} = ANY(${textArrayParam(Object.values(retainedMailClassificationWait))}) THEN ${email.classificationReason}
     WHEN ${email.classificationReason} = ${"Isolated classification exception: The original did not settle classification."} THEN ${retainedMailClassificationWait.ambiguous}
-    WHEN ${email.classificationReason} = ${"Isolated classification exception: A quote could not be verified against this Email."} THEN ${retainedMailClassificationWait.invalid_evidence}
+    WHEN ${failedQuoteProofSql(sql`${email.classificationReason}`)} THEN ${retainedMailClassificationWait.invalid_evidence}
     ELSE ${"Relevance awaits classifier recovery or member review in the Email classification queue."}
   END ELSE ${fallback} END`;
 

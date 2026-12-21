@@ -1,12 +1,12 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
 import type { RecoverMailTrackingInput } from "@cubby/schemas/maintenance";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { failedQuoteProofSql } from "~/domains/email/server/repo/email-sql";
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -38,9 +38,6 @@ import { retainedClassificationRoster } from "./gmail/retained-classification-ad
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import { readEmailMailKeys } from "./mail-rule-evidence";
 import { applyRecognizedCarriers } from "./recognized-carriers";
-
-const QUOTE_PROOF_EXCEPTION =
-  "Isolated classification exception: A quote could not be verified against this Email.";
 
 /** The whole matching backlog beside a `LIMIT`ed page, in the page's statement. */
 const backlogTotal = sql<number>`(count(*) OVER ())::int`;
@@ -240,7 +237,7 @@ export async function countProofRetryEligible(db: Database) {
   const { rows } = await getDb(db).execute<{ total: number }>(sql`
     SELECT count(*)::int AS total FROM (${retainedClassificationRoster()}) roster
     WHERE roster.classification = ${"uncertain"}
-      AND roster."classificationReason" IN (${retainedMailClassificationWait.invalid_evidence}, ${QUOTE_PROOF_EXCEPTION})
+      AND ${failedQuoteProofSql(sql`roster."classificationReason"`)}
   `);
   return rows[0]?.total ?? 0;
 }

@@ -16,6 +16,7 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
 import {
   repairReceiptResult,
   type repairContextSelection,
@@ -1690,6 +1691,17 @@ describe("non-agent host service authority", () => {
     return row!;
   };
 
+  const invalidQuote = {
+    classification: "uncertain",
+    classificationStage: "model",
+    classificationReason: retainedMailClassificationWait.invalid_evidence,
+  } as const;
+  const relatedReceipt = {
+    classification: "related",
+    classificationStage: null,
+    classificationReason: null,
+  } as const;
+
   async function parcelFixture(
     orderUrl: string,
     mode: "repair" | "investigate" = "investigate",
@@ -1923,6 +1935,18 @@ describe("non-agent host service authority", () => {
     await editMail({ labelIds: [], latestOutcome: "unrelated" });
     expect.soft((await read()).isError).toBe(true);
     await editMail({ latestOutcome: null });
+    await editMail(invalidQuote);
+    expect((await load()).purchase?.emails).toMatchObject([
+      { shortcode: mail.shortcode, receiptAvailable: true },
+    ]);
+    expect((await read()).structuredContent).toMatchObject({
+      text: "Order TEST-495",
+    });
+    await editMail({ latestOutcome: "unrelated" });
+    expect.soft((await read()).isError).toBe(true);
+    await editMail({ latestOutcome: null, classification: "unrelated" });
+    expect.soft((await read()).isError).toBe(true);
+    await editMail(relatedReceipt);
     const [observation] = await db
       .select()
       .from(shipmentObservation)
@@ -7557,6 +7581,16 @@ describe("non-agent host service authority", () => {
         });
       expect(await visit(url + "1")).toMatchObject({ status: "refused" });
       expect(await visit(url)).toMatchObject({ status: "queued" });
+      await db
+        .update(emailTable)
+        .set(invalidQuote)
+        .where(eq(emailTable.id, mail.emailId));
+      expect(await context()).toMatchObject({ initialUrl: null });
+      expect(await visit(url)).toMatchObject({ status: "refused" });
+      await db
+        .update(emailTable)
+        .set(relatedReceipt)
+        .where(eq(emailTable.id, mail.emailId));
       for (const source of notice ? [notice, mail] : [mail]) {
         expect(await context()).toMatchObject({ initialUrl: url });
         await db
@@ -7829,6 +7863,70 @@ describe("non-agent host service authority", () => {
       .where(eq(emailTable.id, source.id));
     expect((await availability())[source.shortcode]).toBe(false);
     expect((await direct()).isError).toBe(true);
+    const editAccepted = (patch: Partial<typeof emailTable.$inferInsert>) =>
+      db.update(emailTable).set(patch).where(eq(emailTable.id, changedMail.id));
+    const acceptedExpected = {
+      purchaseShortcode: order.shortcode,
+      emailShortcode: changed,
+      checksum: retained.rawChecksum,
+      text: "Order TEST-495",
+      truncated: false,
+    };
+    await editAccepted(invalidQuote);
+    expect((await availability())[changed]).toBe(false);
+    expect((await direct({ emailShortcode: changed })).isError).toBe(true);
+    await db
+      .update(sourceOrderObservation)
+      .set({ checksum: retained.rawChecksum })
+      .where(eq(sourceOrderObservation.emailId, changedMail.id));
+    expect((await availability())[changed]).toBe(true);
+    expect(
+      (await direct({ emailShortcode: changed })).structuredContent,
+    ).toEqual(acceptedExpected);
+    await editAccepted({
+      classificationReason:
+        "Isolated classification exception: A quote could not be verified against this Email.",
+    });
+    expect(
+      (await direct({ emailShortcode: changed })).structuredContent,
+    ).toEqual(acceptedExpected);
+    const completed = {
+      ...invalidQuote,
+      status: "completed",
+      latestOutcome: null,
+    } as const;
+    for (const blocked of [
+      { classificationReason: retainedMailClassificationWait.ambiguous },
+      { classificationStage: "resolution" },
+      { status: "unsettled" },
+      { latestOutcome: "unrelated" },
+      { classification: "unrelated" },
+      { labelIds: ["TRASH"] },
+    ] satisfies Partial<typeof emailTable.$inferInsert>[]) {
+      await editAccepted({ ...completed, ...blocked });
+      expect((await availability())[changed]).toBe(false);
+      expect((await direct({ emailShortcode: changed })).isError).toBe(true);
+    }
+    await editAccepted({ ...completed, labelIds: [] });
+    expect((await availability())[changed]).toBe(true);
+    await db.insert(decision).values({
+      channel: "assignment",
+      subject: "email:" + changedMail.id,
+      slot: "review:" + changedMail.id + ":synthetic-unrelated",
+      field: "review:" + changedMail.id + ":synthetic-unrelated",
+      kind: "set",
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+      value: {
+        emailId: changedMail.id,
+        checksum: retained.rawChecksum,
+        classification: "unrelated",
+        authority: "member",
+        actorUserId: ctx.actor.userId,
+      },
+    });
+    expect((await availability())[changed]).toBe(false);
+    expect((await direct({ emailShortcode: changed })).isError).toBe(true);
   });
 
   it("lists retained PDF checksums on linked unnumbered receipts and reads PDF Markdown without leaking raw attachments", async () => {
