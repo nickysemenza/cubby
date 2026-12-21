@@ -1418,7 +1418,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "ask_member",
         description:
-          "Pause durably and ask the member to sign in, solve a CAPTCHA, supply a missing order URL, or clarify an ambiguity. Resumes automatically when the member clicks Continue in Cubby.",
+          "Pause for a confirmed sign-in or CAPTCHA challenge, or clarify the target if you cannot proceed. Use missing_url only for an established online source needed to resolve a material question. Never use it for dated account scans or just to confirm a receipt-backed purchase.",
         parameters: askMemberSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {

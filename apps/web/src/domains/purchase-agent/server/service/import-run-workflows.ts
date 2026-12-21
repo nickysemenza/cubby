@@ -153,10 +153,12 @@ citations. Cubby applies the member’s policy.
      page, use initialUrl first. If there is no approved detail link, open
      purchase.vendorWebsite and follow observed order history and pagination
      links to the exact order before asking. Raw email links are not approved starts.
-   - For a dated account selection, use saved pages and verified links within
-     the window. Reread visited pages by reference. Report a missing source
-     instead of asking for a new starting URL. For other selections, only
-     when a needed online source is established but lacks a URL, call \`ask_member\` with \`kind: "missing_url"\`.
+   - For dated accounts use saved pages and verified links within the window.
+     Reread visited pages by reference. Report missing sources without asking for URLs.
+   - If an invoice or receipt confirms a purchase, cite it and report any
+     unverified order ID or URL in propose_purchase_repair. Do not pause just
+     to fill those fields. Continue other checks and handle real challenges
+     as above. Missing links alone do not prove sign-in is required.
    - Vendor Account reconciliation
      allows up to ${ACCOUNT_RECONCILIATION_PAGE_LIMIT} pages across batches. All other Runs allow ${BROWSER_READ_BATCH_SIZE} total.
      Stop when the requested checks are complete. Report any unfinished checks.

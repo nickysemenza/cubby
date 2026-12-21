@@ -343,6 +343,13 @@ and cites the printed figures once. Compare direct tools and Code Mode.
 A stale link, failed conversion or missing document must leave the question
 open. Score discovery separately from extracting a supplied table.
 
+Replay the full tool sequence through the final decision. Give Pi a matching
+invoice and an account page with no detail link. Check that it cites the
+invoice, leaves the order URL unverified and finishes without asking for
+sign-in. Repeat with an explicit login challenge and expect a sign-in request.
+Count waits separately from correct amounts. A final-turn replay can miss a
+wait that occurs when Pi chooses its own reads.
+
 ### Grouped browser reads · `c1b99ab62d`
 
 J3–J5 · [Pi Durable harness](../../apps/web/src/domains/purchase-agent/server/service/browser-group.unit.test.ts) passed three synthetic cases. One model tool call requested four URLs including a duplicate. The first page woke a parked child by signal. The successful case visited three distinct listings. The other two stopped after the second page on a challenge or refused grant. The browser service and model are fixtures. Verify a real model selects the group, the installed browser visits only authorized pages and the final outcome matches single reads before claiming a speed or coverage win.
