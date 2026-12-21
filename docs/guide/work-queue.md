@@ -292,16 +292,18 @@ the result independently. Keep original evidence through merges and undo.
 
 For example, link an exact receipt to its order when the writer can undo
 the link and its consequences. A matching amount alone cannot identify a
-payment. Hold conflicts for the member. Group a historical correction or
-changes across outcomes into one preview, even when the work runs in pages.
-New permissions, policy changes and changes without a tested inverse need
-approval. Deleting household data, marking a kept Email unrelated or
-resuming a member-stopped Run requires explicit instruction.
+payment. Hold conflicts for the member. A historical correction or a batch
+across outcomes follows the same rule without approval: dry-run it, apply a
+small sample, read it back, then finish and report the counts. An approval
+covers later writes of that kind in the session. New permissions, policy
+changes and changes without a tested inverse need approval. Deleting
+household data, marking a kept Email unrelated or resuming a member-stopped
+Run requires explicit instruction.
 
 For a blank order ID, a direct member can read `run_read.repair_context`
 with the Purchase shortcode. Review the proposed `receiptNumber` against
-the original. After approval of a historical correction, send that object
-unchanged as the only field in `entity.update`. Its revision binds the edit
+the original. When they match, send that object unchanged as the only field
+in `entity.update`. Its revision binds the edit
 to the Purchase, lines, settlement and accepted sources you reviewed.
 The writer checks the accepted original, current index, date and USD total.
 A prior decision or matching mail that could change links stops the edit.
