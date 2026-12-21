@@ -1,3 +1,4 @@
+import { BROWSER_READ_BATCH_SIZE } from "@cubby/schemas/browser-repair";
 import type { ImportRunAgentToolName } from "@cubby/schemas/import-run-agent";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import {
@@ -254,8 +255,10 @@ export function withPersistentInputs(
  * its task cache.
  */
 const ATTACHMENT_IMAGE = /^\[cubby:attachment-image:([\w-]+)\]/u;
+const IMAGE_OMITTED =
+  "[Image omitted from this request. Use any earlier findings with the attachment ID.]";
 const IMAGE_UNAVAILABLE =
-  "[This attachment image is no longer held for this Run. Read that attachment again if you need to look at it.]";
+  "[Image unavailable before display. Read that attachment again to see it.]";
 
 export function attachmentImagePlaceholder(
   key: string,
@@ -273,7 +276,10 @@ export class AttachmentImages {
   readonly #maxImages: number;
   readonly #maxChars: number;
 
-  constructor(maxImages = 4, maxChars = 16 * 1024 * 1024) {
+  constructor(
+    maxImages: number = BROWSER_READ_BATCH_SIZE,
+    maxChars = 16 * 1024 * 1024,
+  ) {
     this.#maxImages = maxImages;
     this.#maxChars = maxChars;
   }
@@ -329,7 +335,8 @@ export function hydrateAttachmentImages(
   images: Pick<AttachmentImages, "get">,
 ): readonly Message[] {
   let changed = false;
-  const hydrated = messages.map((message) => {
+  const lastAssistant = messages.findLastIndex((m) => m.role === "assistant");
+  const hydrated = messages.map((message, index) => {
     if (message.role !== "toolResult") return message;
     let own = false;
     const content = message.content.map((part) => {
@@ -338,7 +345,10 @@ export function hydrateAttachmentImages(
       if (!key) return part;
       own = true;
       return (
-        images.get(key) ?? { type: "text" as const, text: IMAGE_UNAVAILABLE }
+        images.get(key) ?? {
+          type: "text" as const,
+          text: index > lastAssistant ? IMAGE_UNAVAILABLE : IMAGE_OMITTED,
+        }
       );
     });
     if (!own) return message;
@@ -368,21 +378,18 @@ const isContinuation = (text: string) =>
 /**
  * Attachment reads return up to ~4 MiB of base64 media each, and every
  * request resends the work item's whole history. The newest images stay
- * intact; older ones become a note the model can act on by reading again.
+ * intact. Omission is a context limit, not a failed read.
  */
-const RETAINED_IMAGES = 2;
+// Keep a candidate per listing across multiple repair_image calls. Mail
+// still uses the smaller window. Both share the same byte ceiling.
+const PHOTO_READ = "mcp__cubby__run_read";
+const RETAINED_MAIL_IMAGES = 2;
 const RETAINED_IMAGE_CHARS = 6 * 1024 * 1024;
-const IMAGE_OMITTED =
-  "[An earlier attachment image was omitted from this request after you reviewed it. Read that attachment again if you need to look at it.]";
 
 function retainRecentImages(messages: readonly Message[]): readonly Message[] {
-  let lastAssistantIndex = -1;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index]?.role === "assistant") {
-      lastAssistantIndex = index;
-      break;
-    }
-  }
+  const lastAssistantIndex = messages.findLastIndex(
+    (m) => m.role === "assistant",
+  );
   let kept = 0;
   let chars = 0;
   let changed = false;
@@ -392,6 +399,10 @@ function retainRecentImages(messages: readonly Message[]): readonly Message[] {
     if (message.role !== "toolResult") continue;
     if (!message.content.some((part) => part.type === "image")) continue;
     const unseenByModel = index > lastAssistantIndex;
+    const limit =
+      message.toolName === PHOTO_READ
+        ? BROWSER_READ_BATCH_SIZE
+        : RETAINED_MAIL_IMAGES;
     let omitted = false;
     const content = message.content.map((part) => {
       if (part.type !== "image") return part;
@@ -400,8 +411,7 @@ function retainRecentImages(messages: readonly Message[]): readonly Message[] {
       if (
         unseenByModel ||
         kept === 0 ||
-        (kept < RETAINED_IMAGES &&
-          chars + part.data.length <= RETAINED_IMAGE_CHARS)
+        (kept < limit && chars + part.data.length <= RETAINED_IMAGE_CHARS)
       ) {
         kept += 1;
         chars += part.data.length;
@@ -476,7 +486,6 @@ export function currentWorkItemMessages(
   ]);
 }
 
-const PHOTO_READ = "mcp__cubby__run_read";
 const PHOTO_WRITE = "mcp__cubby__run";
 const photoPage = z.object({
   remaining: z.literal(true),
