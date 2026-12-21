@@ -619,22 +619,24 @@ async function loadCurrentQualityControls(
   const row = (await loadPublishedQuality(db, scored.data, [internalId]))[0];
   if (!row) return undefined;
   const recorded = evaluateRow(scored.data, row).exceptions;
-  const entries = Object.entries(row.checks);
+  const entries = Object.entries(row.checks).flatMap(([check, state]) => {
+    const parsed = dataCheck.safeParse(check);
+    return parsed.success ? ([[parsed.data, state]] as const) : [];
+  });
   return buildQualityBreakdown(
     [
       ...new Set([
         ...entries
           .filter(([, state]) => state !== "not_applicable")
-          .map(([check]) => dataCheck.parse(check)),
-        ...recorded.map((exception) => dataCheck.parse(exception.check)),
+          .map(([check]) => check),
+        ...recorded.flatMap((exception) => {
+          const parsed = dataCheck.safeParse(exception.check);
+          return parsed.success ? [parsed.data] : [];
+        }),
       ]),
     ],
-    entries
-      .filter(([, state]) => state === "gap")
-      .map(([check]) => dataCheck.parse(check)),
-    entries
-      .filter(([, state]) => state === "waived")
-      .map(([check]) => dataCheck.parse(check)),
+    entries.filter(([, state]) => state === "gap").map(([check]) => check),
+    entries.filter(([, state]) => state === "waived").map(([check]) => check),
     recorded,
   ).checks;
 }
@@ -1044,13 +1046,16 @@ function explainPublication({
           .safeParse(publishedFacts)
       : null;
   const checkEntries = checks?.success
-    ? Object.entries(checks.data.checks)
+    ? Object.entries(checks.data.checks).flatMap(([check, state]) => {
+        const parsed = dataCheck.safeParse(check);
+        return parsed.success ? ([[parsed.data, state]] as const) : [];
+      })
     : null;
   const qualityBreakdown = checkEntries
     ? buildQualityBreakdown(
         checkEntries
           .filter(([, state]) => state !== "not_applicable")
-          .map(([check]) => dataCheck.parse(check)),
+          .map(([check]) => check),
         checkEntries
           .filter(
             ([key, state]) =>
@@ -1063,10 +1068,10 @@ function explainPublication({
                     control.exception?.state === "active",
                 )),
           )
-          .map(([check]) => dataCheck.parse(check)),
+          .map(([check]) => check),
         checkEntries
           .filter(([, state]) => state === "waived")
-          .map(([check]) => dataCheck.parse(check)),
+          .map(([check]) => check),
       )
     : undefined;
   return fieldExplanationOutput.parse({

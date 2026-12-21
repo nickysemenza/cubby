@@ -26,6 +26,7 @@ import {
   evidenceBlock,
   type Step,
 } from "~/server/generic/field-explanation/repo/evidence-presentation";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -729,5 +730,32 @@ describe("derived field explanations against canonical records", () => {
       trailing: "Expected",
       state: { kind: "skipped", label: "Evaluated · overridden" },
     });
+  });
+
+  it("ignores retired check keys left in stored QualitySnapshot rows when explaining dataQuality", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic retired-key vendor",
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+      statedTotal: moneyToMinor(25),
+    });
+    await publishQualityFixtures(ctx.db, "purchase");
+    await unwrapDb(ctx.db).execute(sql`
+      UPDATE "QualitySnapshot"
+      SET checks = checks || '{"retired_legacy_check": "gap"}'::jsonb
+      WHERE "entityId" = ${order.id} AND kind = ${"purchase"}`);
+
+    const explained = await explainField(context(), {
+      entityKind: "purchase",
+      entityId: order.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+    });
+    expect(explained.qualityBreakdown).toBeDefined();
+    expect(
+      explained.qualityBreakdown?.checks.map((c) => c.check),
+    ).not.toContain("retired_legacy_check");
   });
 });
