@@ -36,6 +36,7 @@ describe("Settings, Finance, and Categories hubs", () => {
     expect(hub?.tabs.map((tab) => tab.to)).toEqual([
       "/categories",
       "/categories/matrix",
+      "/categories/suggested",
       "/product-categories",
       "/spending-categories",
     ]);

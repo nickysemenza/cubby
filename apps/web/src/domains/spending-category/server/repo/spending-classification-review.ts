@@ -76,6 +76,7 @@ import {
 
 import { assertClassificationPolicies } from "./classification-field-policy";
 import { lockLiveSpendingCategories } from "./spending-category";
+import { assertSuggestionsUnchanged } from "./unconfirmed-categories";
 
 const digest = (serialized: string) =>
   createHash("sha256").update(serialized).digest("hex");
@@ -325,14 +326,24 @@ async function draftFor(
     const categories = new Map(
       codes.map((code, index) => [code, categoryIds[index]!]),
     );
-    return {
-      expenses: assignments.map(({ spendingCategoryId }, index) => ({
-        id: ids[index]!,
-        spendingCategoryId: spendingCategoryId
-          ? categories.get(spendingCategoryId)!
-          : null,
-      })),
-    };
+    const expenses = assignments.map(({ spendingCategoryId }, index) => ({
+      id: ids[index]!,
+      spendingCategoryId: spendingCategoryId
+        ? categories.get(spendingCategoryId)!
+        : null,
+    }));
+    if (request.action === "expenseAssignments")
+      await assertSuggestionsUnchanged(
+        db,
+        request.assignments.flatMap((row, index) => {
+          const shown = request.acceptAllFrom
+            ? row.spendingCategoryId
+            : row.suggested;
+          return shown === undefined ? [] : [{ id: ids[index]!, shown }];
+        }),
+        request.acceptAllFrom,
+      );
+    return { expenses };
   }
   const spendingCategoryId = request.spendingCategoryId
     ? await resolveOrThrow(db, "spendingCategory", request.spendingCategoryId)

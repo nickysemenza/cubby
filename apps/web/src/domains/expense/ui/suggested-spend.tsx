@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { formatCurrency } from "~/lib/number-format";
@@ -84,7 +85,13 @@ export function SuggestedCategoriesNote({
       Suggested:{" "}
       {suggested
         .map(({ label, amount }) => `${label} ${formatCurrency(amount ?? 0)}`)
-        .join(", ")}
+        .join(", ")}{" "}
+      <Link
+        to="/categories/suggested"
+        className="text-link underline-offset-4 hover:underline"
+      >
+        Review
+      </Link>
     </p>
   ) : null;
 }

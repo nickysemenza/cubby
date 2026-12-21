@@ -178,6 +178,62 @@ function ImpactRecords({
   );
 }
 
+/** What a reviewed change moves between categories, in dollars. */
+export function CategoryDeltas({
+  review,
+}: {
+  review: SpendingClassificationReviewPreview;
+}) {
+  const moved = review.categoryDeltas.filter((row) => row.deltaCents !== "0");
+  if (!moved.length)
+    return <Description>No category dollar totals change.</Description>;
+  const dollars = (cents: string) =>
+    formatCurrency(Number(cents) / 100, 2, { fixedCents: true });
+  return (
+    <StaticTable
+      rows={moved}
+      rowKey={(row) => row.spendingCategoryId ?? "unknown"}
+      className="text-sm"
+      columns={[
+        {
+          id: "category",
+          header: "Category",
+          cell: (row) =>
+            row.spendingCategoryId ? (
+              <SpendingCategoryLabel
+                id={row.spendingCategoryId}
+                name={row.spendingCategoryName}
+              />
+            ) : (
+              <span className="text-muted-foreground">Uncategorized</span>
+            ),
+        },
+        {
+          id: "before",
+          header: "Before",
+          headClassName: "text-right",
+          cellClassName: "text-right tabular-nums",
+          cell: (row) => dollars(row.beforeCents),
+        },
+        {
+          id: "delta",
+          header: "Change",
+          headClassName: "text-right",
+          cellClassName: "text-right tabular-nums",
+          cell: (row) => dollars(row.deltaCents),
+        },
+        {
+          id: "after",
+          header: "After",
+          headClassName: "text-right",
+          cellClassName: "text-right tabular-nums",
+          cell: (row) => dollars(row.afterCents),
+        },
+      ]}
+    />
+  );
+}
+
 function reviewScope(request: SpendingClassificationReviewInput) {
   switch (request.action) {
     case "purchase":
@@ -493,59 +549,7 @@ function ClassificationReview({
           <Description size="xs">
             All history, including planned. Expense totals stay the same.
           </Description>
-          <StaticTable
-            rows={review.categoryDeltas.filter((row) => row.deltaCents !== "0")}
-            rowKey={(row) => row.spendingCategoryId ?? "unknown"}
-            className="text-sm"
-            columns={[
-              {
-                id: "category",
-                header: "Category",
-                cell: (row) =>
-                  row.spendingCategoryId ? (
-                    <SpendingCategoryLabel
-                      id={row.spendingCategoryId}
-                      name={row.spendingCategoryName}
-                    />
-                  ) : (
-                    <span className="text-muted-foreground">Uncategorized</span>
-                  ),
-              },
-              {
-                id: "before",
-                header: "Before",
-                headClassName: "text-right",
-                cellClassName: "text-right tabular-nums",
-                cell: (row) =>
-                  formatCurrency(Number(row.beforeCents) / 100, 2, {
-                    fixedCents: true,
-                  }),
-              },
-              {
-                id: "delta",
-                header: "Change",
-                headClassName: "text-right",
-                cellClassName: "text-right tabular-nums",
-                cell: (row) =>
-                  formatCurrency(Number(row.deltaCents) / 100, 2, {
-                    fixedCents: true,
-                  }),
-              },
-              {
-                id: "after",
-                header: "After",
-                headClassName: "text-right",
-                cellClassName: "text-right tabular-nums",
-                cell: (row) =>
-                  formatCurrency(Number(row.afterCents) / 100, 2, {
-                    fixedCents: true,
-                  }),
-              },
-            ]}
-          />
-          {review.categoryDeltas.every((row) => row.deltaCents === "0") && (
-            <Description>No category dollar totals change.</Description>
-          )}
+          <CategoryDeltas review={review} />
           <Button
             disabled={busy || apply.isSuccess}
             onClick={() =>

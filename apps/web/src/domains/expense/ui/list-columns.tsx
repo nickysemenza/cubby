@@ -2,6 +2,7 @@ import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
 import type { ExpenseFilters } from "@cubby/schemas/project";
 import { useQueryClient } from "@tanstack/react-query";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
 import {
@@ -190,6 +191,19 @@ export const expenseListOverride = defineListOverride<
     return {
       overrides,
       list,
+      above: ({ currentFilters }) =>
+        [currentFilters.dataGap]
+          .flat()
+          .includes("expense_spending_category") ? (
+          <p className="px-2 py-1.5 text-sm md:px-4">
+            <Link
+              to="/categories/suggested"
+              className="text-link underline-offset-4 hover:underline"
+            >
+              Review suggested categories by seller
+            </Link>
+          </p>
+        ) : null,
       footerTotals: ({ currentFilters }) => (
         <ExpenseLedgerSummary filters={currentFilters} />
       ),
