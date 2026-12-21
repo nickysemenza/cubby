@@ -539,4 +539,225 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
       }),
     ).not.toBe(baseline);
   });
+
+  it("binary-searches the date window accurately on unsorted multi-year lumps with duplicate boundary dates", () => {
+    const order = makeOrder({
+      date: "2026-08-10",
+      orderTotalMinor: 5000,
+    });
+    const config = { standardWindowDays: 2, delayedForwardWindowDays: 3 };
+    // Window is [2026-08-08, 2026-08-13].
+    const lumps = [
+      makeLump(1, { date: "2027-01-15", bankTotalMinor: 5000 }), // after window
+      makeLump(2, { date: "2026-08-13", bankTotalMinor: 5000 }), // latest boundary
+      makeLump(3, { date: "2025-12-01", bankTotalMinor: 5000 }), // before window
+      makeLump(4, { date: "2026-08-08", bankTotalMinor: 5000 }), // earliest boundary (dup)
+      makeLump(5, { date: "2026-08-14", bankTotalMinor: 5000 }), // latest + 1 day
+      makeLump(6, { date: "2026-08-08", bankTotalMinor: 5000 }), // earliest boundary (dup)
+      makeLump(7, { date: "2026-08-07", bankTotalMinor: 5000 }), // earliest - 1 day
+      makeLump(8, { date: "2026-08-13", bankTotalMinor: 5000 }), // latest boundary (dup)
+    ];
+
+    const [group] = buildGroupedDuplicateSettlementCandidates(
+      {
+        orders: [order],
+        bankLumps: lumps,
+        distinctPurchasePairs: new Set(),
+      },
+      config,
+    );
+
+    expect(
+      group?.item.candidates.flatMap((c) => c.bankPurchaseIds).toSorted(),
+    ).toEqual(["PUR-BB23", "PUR-BB25", "PUR-BB27", "PUR-BB29"]);
+  });
+
+  it("handles hasCompactNameOverlap edge cases for empty/short order keys and empty lump labels", () => {
+    const emptyOrder = makeOrder({
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorName: "   ",
+      vendorAliases: [],
+      orderTotalMinor: 4000,
+    });
+    const shortOrder = makeOrder({
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorName: "A!",
+      vendorAliases: [],
+      orderTotalMinor: 4000,
+    });
+    const namedOrder = makeOrder({
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorName: "Acme of Widgets",
+      vendorAliases: [],
+      orderTotalMinor: 4000,
+    });
+    const aliasOnlyOrder = makeOrder({
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorName: "Zeta Corp",
+      vendorAliases: ["Acme-Of-Widgets"],
+      orderTotalMinor: 4000,
+    });
+
+    const blankVendorMatchingLabelLump = makeLump(1, {
+      vendorId: "10000000-0000-4000-8000-000000000002",
+      vendorShortcode: "VEN-CC22",
+      vendorName: "   ",
+      vendorAliases: [],
+      merchantLabels: ["Acme Ofwidgets"],
+      bankTotalMinor: 4000,
+    });
+    const shortMatchingLump = makeLump(2, {
+      vendorId: "10000000-0000-4000-8000-000000000003",
+      vendorShortcode: "VEN-DD33",
+      vendorName: "A!",
+      vendorAliases: [],
+      merchantLabels: ["   ", "A!"],
+      bankTotalMinor: 4000,
+    });
+    const blankLump = makeLump(3, {
+      vendorId: "10000000-0000-4000-8000-000000000004",
+      vendorShortcode: "VEN-EE44",
+      vendorName: "---",
+      vendorAliases: ["   "],
+      merchantLabels: ["---"],
+      bankTotalMinor: 4000,
+    });
+
+    // Empty order exact/compact keys never classify a distinct vendor as a compact collision.
+    const [emptyGroup] = buildGroupedDuplicateSettlementCandidates({
+      orders: [emptyOrder],
+      bankLumps: [blankVendorMatchingLabelLump, blankLump],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(
+      emptyGroup?.item.candidates.every(
+        (c) => c.vendorRelation === "cross_vendor",
+      ),
+    ).toBe(true);
+
+    // Non-empty order exact key whose compact key is below MIN_COMPACT_MERCHANT_KEY_LENGTH never collides.
+    const [shortGroup] = buildGroupedDuplicateSettlementCandidates({
+      orders: [shortOrder],
+      bankLumps: [shortMatchingLump],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(shortGroup?.item.candidates[0]?.vendorRelation).toBe("cross_vendor");
+
+    // Lump with empty vendorName still collides via a non-empty matching merchantLabel.
+    const [namedGroup] = buildGroupedDuplicateSettlementCandidates({
+      orders: [namedOrder],
+      bankLumps: [blankVendorMatchingLabelLump, blankLump],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(namedGroup?.item.candidates).toEqual([
+      expect.objectContaining({
+        bankPurchaseIds: ["PUR-BB22"],
+        vendorRelation: "compact_name_collision",
+      }),
+      expect.objectContaining({
+        bankPurchaseIds: ["PUR-BB24"],
+        vendorRelation: "cross_vendor",
+      }),
+    ]);
+
+    // Order alias alone collides with a lump merchantLabel when the lump vendorName is blank.
+    const [aliasGroup] = buildGroupedDuplicateSettlementCandidates({
+      orders: [aliasOnlyOrder],
+      bankLumps: [blankVendorMatchingLabelLump],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(aliasGroup?.item.candidates[0]?.vendorRelation).toBe(
+      "compact_name_collision",
+    );
+  });
+
+  it("produces identical output regardless of input bankLumps order, including cross-vendor subset overflow", () => {
+    const order = makeOrder({
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorName: "Primary Retailer",
+      date: "2026-08-10",
+      orderTotalMinor: 10000,
+    });
+    const lumps = [
+      makeLump(1, {
+        vendorId: "10000000-0000-4000-8000-000000000002",
+        vendorShortcode: "VEN-CC22",
+        vendorName: "Vendor One",
+        merchantLabels: ["Vendor One"],
+        date: "2026-08-11",
+        bankTotalMinor: 4000,
+      }),
+      makeLump(2, {
+        vendorId: "10000000-0000-4000-8000-000000000002",
+        vendorShortcode: "VEN-CC22",
+        vendorName: "Vendor One",
+        merchantLabels: ["Vendor One"],
+        date: "2026-08-12",
+        bankTotalMinor: 6000,
+      }),
+      makeLump(3, {
+        vendorId: "10000000-0000-4000-8000-000000000003",
+        vendorShortcode: "VEN-DD33",
+        vendorName: "Vendor Two",
+        merchantLabels: ["Vendor Two"],
+        date: "2026-08-10",
+        bankTotalMinor: 5000,
+      }),
+      makeLump(4, {
+        vendorId: "10000000-0000-4000-8000-000000000003",
+        vendorShortcode: "VEN-DD33",
+        vendorName: "Vendor Two",
+        merchantLabels: ["Vendor Two"],
+        date: "2026-08-13",
+        bankTotalMinor: 5000,
+      }),
+      makeLump(5, {
+        vendorId: "10000000-0000-4000-8000-000000000004",
+        vendorShortcode: "VEN-EE44",
+        vendorName: "Vendor Three",
+        merchantLabels: ["Vendor Three"],
+        date: "2026-08-09",
+        bankTotalMinor: 2500,
+      }),
+      makeLump(6, {
+        vendorId: "10000000-0000-4000-8000-000000000004",
+        vendorShortcode: "VEN-EE44",
+        vendorName: "Vendor Three",
+        merchantLabels: ["Vendor Three"],
+        date: "2026-08-14",
+        bankTotalMinor: 7500,
+      }),
+    ];
+    const config = { maxSubsetStates: 5 };
+    const run = (ordered: readonly DuplicateSettlementBankLumpInput[]) =>
+      buildGroupedDuplicateSettlementCandidates(
+        {
+          orders: [order],
+          bankLumps: ordered,
+          distinctPurchasePairs: new Set(),
+        },
+        config,
+      ).map((r) => ({
+        orderUuid: r.orderUuid,
+        item: r.item,
+        lumpUuidsByShortcode: [...r.lumpUuidsByShortcode.entries()].toSorted(
+          ([a], [b]) => a.localeCompare(b),
+        ),
+        overflowLumps: r.overflowLumps,
+      }));
+
+    const baseline = run(lumps);
+    const reversed = run([...lumps].reverse());
+    const rotated = run([
+      lumps[4]!,
+      lumps[2]!,
+      lumps[0]!,
+      lumps[5]!,
+      lumps[1]!,
+      lumps[3]!,
+    ]);
+
+    expect(reversed).toEqual(baseline);
+    expect(rotated).toEqual(baseline);
+  });
 });
