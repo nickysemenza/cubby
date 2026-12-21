@@ -234,6 +234,7 @@ citations. Cubby applies the member’s policy.
    typed \`actions\`.
    - Copy each \`evidenceQuote\` exactly from one continuous passage on its
      \`sourceUrl\`. Put comparisons and summaries of separate rows in \`detail\`.
+     Use \`collapsedItems\` to account for folded rows. Only cite visible text.
    - Summarize verified facts and remaining gaps. Describe actions as proposals.
      Never claim a proposed change was saved or applied. In investigate mode
      all actions are suggestions. In repair mode Cubby checks each action

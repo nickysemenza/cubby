@@ -196,6 +196,8 @@ export type PageBundle = {
   lines: string[];
   /** Repeated order-item rows with a printed amount, at most 100. */
   orderLines: BundleLine[];
+  /** Mounted, collapsed item text for Pi. Never visible proof or navigation. */
+  collapsedItems?: string[];
   /** Structured main-content blocks, links and images, read in one pass. */
   evidenceDoc?: BundleEvidenceDoc;
   /** Full fetchable image URLs keyed by `evidenceDoc.images[].id`; stays in the worker. */
@@ -2621,25 +2623,8 @@ export function compactPageBundle(
     return elements.filter((element) => !parents.has(element));
   };
 
-  const readItems = () => {
+  const collapsedRows = () => {
     const rows = new Map<Element, BundleLine>();
-    const candidates = new Set<Element>();
-    for (const element of visibleRows()) {
-      if (candidates.has(element)) continue;
-      candidates.add(element);
-      if (
-        !visible(element) ||
-        element.closest(NON_LINE_CHROME) ||
-        insideRecommendationSection(element)
-      )
-        continue;
-      const text = elementText(element);
-      if (text.length > 1_500 || !/\d/u.test(text)) continue;
-      const line = readOrderLine(element);
-      if (!line) continue;
-      if (mode !== "evidence") return { orderLines: [line], evidence: null };
-      rows.set(element, line);
-    }
     const root = document.querySelector("main") ?? document.body;
     const collapsed = new Set<Element>();
     for (const anchor of [
@@ -2658,17 +2643,35 @@ export function compactPageBundle(
     }
     for (const element of collapsed) {
       const line = readOrderLine(element, true);
-      if (!line) {
-        collapsed.delete(element);
-        continue;
-      }
+      if (line && !insideRecommendationSection(element, true))
+        rows.set(element, line);
+    }
+    return rows;
+  };
+
+  const readItems = (mounted?: Map<Element, BundleLine>) => {
+    const rows = new Map<Element, BundleLine>();
+    const candidates = new Set<Element>();
+    for (const element of visibleRows()) {
+      if (candidates.has(element)) continue;
       candidates.add(element);
       if (
-        !rows.has(element) &&
-        !insideRecommendationSection(element, true) &&
-        !containsRecommendationHeading(element, true)
+        !visible(element) ||
+        element.closest(NON_LINE_CHROME) ||
+        insideRecommendationSection(element)
       )
-        rows.set(element, line);
+        continue;
+      const text = elementText(element);
+      if (text.length > 1_500 || !/\d/u.test(text)) continue;
+      const line = readOrderLine(element);
+      if (!line) continue;
+      if (mode !== "evidence") return { orderLines: [line], evidence: null };
+      rows.set(element, line);
+    }
+    const collapsed = mounted ?? collapsedRows();
+    for (const [element, line] of collapsed) {
+      candidates.add(element);
+      if (!rows.has(element)) rows.set(element, line);
     }
     const orderLines = innermost([...rows.keys()])
       .slice(0, 100)
@@ -2680,7 +2683,7 @@ export function compactPageBundle(
 
   const collectEvidenceContainers = (
     allCandidates: Set<Element>,
-    collapsedContainerSet: Set<Element>,
+    collapsedContainerSet: ReadonlyMap<Element, BundleLine>,
   ): Element[] => {
     // Hidden rows require a validated item card.
     const validContainers = [...allCandidates].filter((element) => {
@@ -2757,7 +2760,7 @@ export function compactPageBundle(
    */
   const readEvidenceDocument = (
     candidates: Set<Element>,
-    collapsed: Set<Element>,
+    collapsed: ReadonlyMap<Element, BundleLine>,
   ): {
     doc: BundleEvidenceDoc;
     imageSources: Record<string, string>;
@@ -3584,22 +3587,33 @@ export function compactPageBundle(
   const links = fullRead ? readLinks() : [];
   const compactText = wantText() ? readText() : "";
 
-  // WASM can use an item to distinguish a receipt from a product only
-  // alongside a printed order ID. A structured order already stands alone.
-  const needsItems = () => {
-    if (!scanLabels || mode === "context") return false;
-    if (!investigation) return true;
-    return (
-      pageKind === "product" &&
-      (queryOrderIds.some((id) => id.shown) ||
-        [title, compactText, ...lines].some(
-          (text) => labeledOrderIds(text.replaceAll("#:", "#")).length > 0,
-        ))
-    );
+  const receiptItems = () => {
+    const empty = { orderLines: [], evidence: null };
+    if (!scanLabels || mode === "context") return empty;
+    if (!investigation) return readItems();
+
+    // WASM only needs an item to disambiguate a product with a printed
+    // order ID. Pi can also read folded rows on a structured receipt.
+    if (
+      pageKind !== "order" &&
+      !queryOrderIds.some((id) => id.shown) &&
+      ![title, compactText, ...lines].some(
+        (text) => labeledOrderIds(text.replaceAll("#:", "#")).length > 0,
+      )
+    )
+      return empty;
+    const mounted = collapsedRows();
+    const items = pageKind === "product" ? readItems(mounted) : empty;
+    const collapsedItems = innermost(
+      [...mounted.keys()].filter(
+        (element) => !visible(element) && !element.closest(NON_LINE_CHROME),
+      ),
+    )
+      .slice(0, 100)
+      .map((element) => sliceSafe(clean(walkText(element, true)), 600));
+    return { ...items, ...(collapsedItems.length ? { collapsedItems } : {}) };
   };
-  const { orderLines, evidence } = needsItems()
-    ? readItems()
-    : { orderLines: [], evidence: null };
+  const { evidence, ...items } = receiptItems();
 
   // Extract structured offer price for shopping memory price-delta checks.
   const extractPagePrice = (): { price?: number; currency?: string } => {
@@ -3899,7 +3913,7 @@ export function compactPageBundle(
     ...(offer.price !== undefined ? { pagePrice: offer.price } : {}),
     ...(offer.currency ? { pageCurrency: offer.currency } : {}),
     lines,
-    orderLines,
+    ...items,
     ...(evidence
       ? {
           evidenceDoc: evidence.doc,

@@ -19,6 +19,11 @@ import {
   BROWSER_COMMAND_NAVIGATION_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
+import type {
+  BrowserAgentCommandClaimOut,
+  BrowserAgentCommandReport,
+  BrowserCommandLink,
+} from "@cubby/schemas/browser-repair";
 import type { WorkerRequest } from "./messages.ts";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -1599,20 +1604,9 @@ export async function captureUrlInBackground(options: {
 
 // ---- Pi durable agent browser command loop -------------------------------
 
-type ClaimedAgentCommand = {
-  id: string;
-  claimToken: string;
-  runShortcode: string;
-  kind: "read" | "reread" | "follow";
-  url: string;
-  expectedHost: string;
-  sectionHint: string | null;
-  claimExpiresAt: string;
-};
+type ClaimedAgentCommand = NonNullable<BrowserAgentCommandClaimOut["command"]>;
 
-type AgentCommandClaimResponse = {
-  command: ClaimedAgentCommand | null;
-  pendingCount: number;
+type AgentCommandClaimResponse = BrowserAgentCommandClaimOut & {
   evidence?: unknown;
   receiptPreview?: boolean;
   receiptCharges?: boolean;
@@ -1623,62 +1617,7 @@ type AgentCommandClaimResponse = {
 async function reportAgentCommandResult(
   connection: Connection,
   commandId: string,
-  payload:
-    | {
-        outcome: "completed";
-        captureMs?: BrowserCaptureMs;
-        claimToken: string;
-        observation: {
-          url: string;
-          finalUrl: string;
-          origin: string;
-          title: string;
-          kind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
-          headings: string[];
-          text: string;
-          tables: { caption?: string; rows: string[][] }[];
-          identifiers: Record<string, string>;
-          labelEvidenceComplete?: true;
-          jsonLdSummary?: string;
-          links: {
-            ref: string;
-            label: string;
-            href: string;
-            kind: "receipt" | "order" | "product" | "other";
-          }[];
-          images: {
-            ref: string;
-            src: string;
-            alt: string;
-            width: number;
-            height: number;
-            stagedMediaKey?: string | null;
-          }[];
-          challenge: {
-            detected: boolean;
-            reason?: "login_required" | "captcha";
-          };
-          truncated: boolean;
-          observedAt: string;
-        };
-      }
-    | {
-        outcome: "failed";
-        claimToken: string;
-        errorCode:
-          | "login_required"
-          | "captcha"
-          | "denied_domain"
-          | "origin_not_approved"
-          | "host_changed"
-          | "not_found"
-          | "timeout"
-          | "tab_closed"
-          | "network"
-          | "other";
-        errorMessage: string;
-        observedUrl?: string;
-      },
+  payload: BrowserAgentCommandReport,
   expectedGrantId?: string | null,
 ): Promise<boolean> {
   if (!COMMAND_ID.test(commandId)) return false;
@@ -1722,13 +1661,7 @@ function agentLinksFromBundle(
   const seen = new Set<string>();
   // Document citations may include collapsed content. Only the visible
   // navigation reader checks interactivity and can grant a follow reference.
-  const links: {
-    ref: string;
-    label: string;
-    textOffset?: number;
-    href: string;
-    kind: "product" | "other";
-  }[] = [];
+  const links: BrowserCommandLink[] = [];
   for (const link of bundle.links ?? []) {
     if (links.length >= BROWSER_COMMAND_NAVIGATION_LINKS && !link.photo)
       continue;
@@ -1855,6 +1788,9 @@ function observationContent(
     }),
     identifiers: bundle.identifiers ?? {},
     ...(jsonLdSummary ? { jsonLdSummary } : {}),
+    ...(kind === "order" && bundle.collapsedItems?.length
+      ? { collapsedItems: bundle.collapsedItems }
+      : {}),
     ...(bundle.labelEvidenceComplete
       ? { labelEvidenceComplete: true as const }
       : {}),

@@ -1,5 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vite-plus/test";
+
+import { Unfolded } from "~/ui/surfaces/disclosure";
 
 import { CaptureExchange } from "./capture-exchange";
 
@@ -186,4 +188,82 @@ it("shows the recorded durations once for either report shape and keeps old samp
   expect(screen.queryByText(/On device/)).toBeNull();
   rerender(view({ captureMs: { ...old, images: -1 } }));
   expect(screen.queryByText(/On device/)).toBeNull();
+});
+
+it.each(["Corpus", "Run history"])(
+  "discloses collapsed items as inert plain-text rows distinct from visible evidence in %s",
+  (source) => {
+    const items = [
+      "Saucer Qty: 1 $5.00",
+      "Saucer Qty: 1 $5.00",
+      '<a href="https://shop.example/item">Kettle</a> <img src="https://shop.example/kettle.png">',
+    ];
+    render(
+      <Unfolded>
+        <CaptureExchange
+          source={source}
+          data={{
+            request: null,
+            response: {
+              observation: {
+                text: "Order total $15.00",
+                collapsedItems: items,
+              },
+            },
+          }}
+        />
+      </Unfolded>,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: "Collapsed items",
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      trigger.closest("[data-slot='disclosure-summary']")?.textContent,
+    ).toContain("3");
+    expect(screen.queryByText(/Saucer/)).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen.getByText(/only visible text can support a quote/i),
+    ).toBeTruthy();
+
+    const list = screen.getByRole("list", { name: "Collapsed items" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(items);
+    expect(
+      list.querySelector(
+        "a, button, img, [role='button'], [role='link'], [tabindex]",
+      ),
+    ).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("list", { name: "Collapsed items" })).toBeNull();
+  },
+);
+
+it("omits the collapsed items disclosure on old or empty reports", () => {
+  const view = (response: Record<string, unknown> | null) => (
+    <CaptureExchange source="Run history" data={{ request: null, response }} />
+  );
+  const { rerender } = render(view(null));
+  expect(screen.queryByRole("button", { name: /Collapsed items/i })).toBeNull();
+
+  for (const response of [
+    { status: "completed" },
+    { observation: { text: "Order total $15.00" } },
+    { observation: { collapsedItems: [] } },
+    { observation: { collapsedItems: [""] } },
+  ]) {
+    rerender(view(response));
+    expect(
+      screen.queryByRole("button", { name: /Collapsed items/i }),
+    ).toBeNull();
+  }
 });

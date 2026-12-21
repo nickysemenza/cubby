@@ -144,6 +144,8 @@ export const browserCommandObservation = z.object({
   identifiers: z.record(z.string().max(64), z.string().max(240)),
   labelEvidenceComplete: z.literal(true).optional(),
   jsonLdSummary: z.string().max(8_000).optional(),
+  /** Untrusted mounted item cards. Separate from visible text and links. */
+  collapsedItems: z.array(z.string().min(1).max(600)).max(100).optional(),
   links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
   images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),
   /** Rendered order in text, including repeated photos. Never grants navigation. */
@@ -250,6 +252,10 @@ export const browserAgentCommandResultInput = z.discriminatedUnion("outcome", [
     observedUrl: z.string().url().max(2_048).optional(),
   }),
 ]);
+/** Chrome serializes unbranded keys. The endpoint validates them on receipt. */
+export type BrowserAgentCommandReport = z.input<
+  typeof browserAgentCommandResultInput
+>;
 export type BrowserAgentCommandResultInput = z.infer<
   typeof browserAgentCommandResultInput
 >;

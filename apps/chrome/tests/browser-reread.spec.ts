@@ -2462,6 +2462,13 @@ test("investigation and evidence retain all collapsed details order lines on pro
               `<details><summary>Item ${n}</summary><div><a href="/products/cup${n}">Cup ${n}</a> Qty: 1 $15.00</div></details>`,
           )
           .join("")}
+        <details><summary>Account</summary>
+          <div data-private><a href="/products/private">Private item</a> $85.00</div>
+        </details>
+        <h2>Recommended for you</h2>
+        <details><summary>Suggestions</summary>
+          <div><a href="/products/other">Another cup</a> $25.00</div>
+        </details>
       </main></body></html>`,
     }),
   );
@@ -2479,9 +2486,13 @@ test("investigation and evidence retain all collapsed details order lines on pro
   expect(investigation.orderLines).toEqual(
     items.map((n) => ({ title: `Cup ${n}` })),
   );
+  const cards = items.map((n) => `Cup ${n} Qty: 1 $15.00`);
+  expect(investigation.collapsedItems).toEqual(cards);
+  expect(investigation.compactText).not.toContain("Cup 1");
   expect(investigation.evidenceDoc).toBeUndefined();
 
   const evidence = await read("evidence");
+  expect(evidence.collapsedItems).toBeUndefined();
   expect(evidence.kind).toBe("product");
   expect(evidence.orderLines).toEqual(
     items.map((n) => ({
@@ -2491,6 +2502,14 @@ test("investigation and evidence retain all collapsed details order lines on pro
       productUrl: `https://store.example/products/cup${n}`,
     })),
   );
+
+  await page
+    .locator("details")
+    .first()
+    .evaluate((node) => node.setAttribute("open", ""));
+  const expanded = await read("investigation");
+  expect(expanded.compactText).toContain("Cup 1");
+  expect(expanded.collapsedItems).toEqual(cards.slice(1));
 });
 
 test("investigation backfills missing image alt from exact visible matches without changing rank", async ({
@@ -2667,6 +2686,9 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
       `<title>Order #71005</title><main><h1>Order #71005</h1>
       <p>Order placed March 1, 2026</p>
       ${Array.from({ length: 5 }, (_, i) => `<a href="/listing/${i}"><img width="90" height="90" alt="Mug ${i}" src="https://cdn.shop.example/photos/${i}.png"></a>`).join("")}
+      <details><summary>More items</summary>
+        <div><a href="/products/saucer">Saucer</a> Qty: 1 $5.00</div>
+      </details>
       <p>Order total $50.00</p></main>`,
     );
     queueRead(mock, url, "store.example");
@@ -2675,6 +2697,13 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing receipt");
     expect(result.observation.kind).toBe("order");
+    expect(result.observation.collapsedItems).toEqual(["Saucer Qty: 1 $5.00"]);
+    expect(result.observation.text).not.toContain("Saucer");
+    expect(
+      result.observation.links.some((link) =>
+        link.href.endsWith("/products/saucer"),
+      ),
+    ).toBe(false);
     const { images } = result.observation;
     expect(images).toHaveLength(5);
     expect(images.every((image) => image.stagedMediaKey)).toBe(true);

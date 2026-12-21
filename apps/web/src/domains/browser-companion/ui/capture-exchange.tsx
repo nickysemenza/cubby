@@ -9,6 +9,7 @@ import { cn } from "cn";
 import { captureExchange } from "~/domains/system/corpus";
 import { authClient } from "~/lib/auth-client";
 import { formatDuration } from "~/lib/format-duration";
+import { formatCount } from "~/lib/number-format";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 const photoContext = browserCommandObservation
@@ -20,6 +21,10 @@ const photoContext = browserCommandObservation
   .extend({
     links: browserCommandObservation.shape.links.optional(),
   });
+
+const collapsedItemsContext = browserCommandObservation.pick({
+  collapsedItems: true,
+});
 
 function readCaptureMs(
   response: Record<string, unknown> | null | undefined,
@@ -137,6 +142,42 @@ function OrderPhotos({ observation }: { observation: unknown }) {
   );
 }
 
+function CollapsedItems({ observation }: { observation: unknown }) {
+  const result = collapsedItemsContext.safeParse(observation);
+  const items = result.success ? result.data.collapsedItems : undefined;
+  if (!items?.length) return null;
+  const occurrences = new Map<string, number>();
+  return (
+    <Disclosure
+      trace
+      summary="Collapsed items"
+      meta={formatCount(items.length)}
+    >
+      <p className="text-xs text-muted-foreground">
+        Chrome found these rows in closed sections. Pi can read them, but only
+        visible text can support a quote.
+      </p>
+      <ol
+        aria-label="Collapsed items"
+        className="mt-1.5 max-h-80 divide-y divide-border overflow-auto text-xs"
+      >
+        {items.map((item) => {
+          const count = (occurrences.get(item) ?? 0) + 1;
+          occurrences.set(item, count);
+          return (
+            <li
+              key={`${item}:${count}`}
+              className="py-2 break-words whitespace-pre-wrap"
+            >
+              {item}
+            </li>
+          );
+        })}
+      </ol>
+    </Disclosure>
+  );
+}
+
 export function CaptureExchange({
   data,
   source,
@@ -169,6 +210,7 @@ export function CaptureExchange({
         </p>
       )}
       <OrderPhotos observation={data.response?.observation} />
+      <CollapsedItems observation={data.response?.observation} />
       {data.response ? (
         <Disclosure trace summary="From Chrome · saved report">
           <pre className="max-h-96 overflow-auto bg-well p-3 text-xs break-all whitespace-pre-wrap">
