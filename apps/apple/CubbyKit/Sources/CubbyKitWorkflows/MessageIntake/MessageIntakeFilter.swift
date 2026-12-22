@@ -67,22 +67,6 @@ public nonisolated struct MessageIntakeFilter: Sendable {
         case drop(DropReason)
     }
 
-    /// Phrases naming a code the household uses at a locker or door. Removed before the
-    /// verification test, so "Your pickup code is 4821" still forwards.
-    static let deliveryCodePatterns = [
-        #"\b(?:locker|pickup|pick-up|pick up|access|gate|door|delivery|parcel|package|lobby|building)\s+(?:code|pin)\b"#
-    ]
-
-    /// Authentication wording. Mirrors the server's list and is not configurable.
-    static let verificationPatterns = [
-        #"\b(?:verification|verify|authentication|auth|security|login|log-in|log in|sign-in|sign in|signin|confirmation|activation|validation|one-time|one time|2-step|two-step|two-factor)\s+(?:code|pin|passcode|number)\b"#,
-        #"\bone[- ]?time\s+pass(?:word|code)\b"#,
-        #"\b(?:passcode|otp|2fa|mfa|safekey)\b"#,
-        #"\bG-\d{4,8}\b"#,
-        #"\b(?:your|the)\s+code\s+(?:is|:)"#,
-        #"\b(?:do not|don't|dont|never)\s+share\s+(?:this|the|your|it)\b"#,
-    ]
-
     /// Cues specific enough to forward a text from a person's number: a carrier's tracking
     /// number, a Toast receipt link, or a carrier's own "UPS:" style prefix.
     static let structuredPatterns = [
@@ -94,8 +78,8 @@ public nonisolated struct MessageIntakeFilter: Sendable {
         #"^\s*USPS\b"#,
     ]
 
-    private static let deliveryCodes = compile(deliveryCodePatterns)
-    private static let verification = compile(verificationPatterns)
+    private static let deliveryCodes = compile(SharedConstants.messageDeliveryCodePatterns)
+    private static let verification = compile(SharedConstants.messageVerificationPatterns)
     private static let structured = compile(structuredPatterns)
 
     public let rules: Rules

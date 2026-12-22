@@ -31,10 +31,10 @@ package enum CoachingRange: Int, CaseIterable, Hashable, Sendable {
 
 /// Pure formatting and label helpers for adaptive coaching surfaces.
 enum CoachingFormat {
-    static let minCalorieFloorKcal = 1200
-    static let maxCalorieCeilingKcal = 6000
-    static let maxLossRatePct = 1.5
-    static let maxGainRatePct = 1.0
+    static let minCalorieFloorKcal = SharedConstants.coachingMinCalorieFloorKcal
+    static let maxCalorieCeilingKcal = SharedConstants.coachingMaxCalorieCeilingKcal
+    static let maxLossRatePct = SharedConstants.coachingMaxLossRatePct
+    static let maxGainRatePct = SharedConstants.coachingMaxGainRatePct
     static let defaultWeekendDays: [DayCalorieDistributionWeekendDaysItem] = [.sat, .sun]
 
     static func weight(_ kg: Double?) -> String {
@@ -124,55 +124,20 @@ enum CoachingFormat {
     }
 
     static func weekdayName(_ index: Int) -> String {
-        switch index {
-        case 0: "Sunday"
-        case 1: "Monday"
-        case 2: "Tuesday"
-        case 3: "Wednesday"
-        case 4: "Thursday"
-        case 5: "Friday"
-        case 6: "Saturday"
-        default: "Day \(index)"
-        }
+        let names = SharedConstants.coachingWeekdayNames
+        return names.indices.contains(index) ? names[index] : "Day \(index)"
     }
 
     static func shortWeekday(_ day: DayCalorieDistributionWeekendDaysItem) -> String {
-        switch day {
-        case .sun: "Sun"
-        case .mon: "Mon"
-        case .tue: "Tue"
-        case .wed: "Wed"
-        case .thu: "Thu"
-        case .fri: "Fri"
-        case .sat: "Sat"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingWeekdayShortLabels[day.rawValue] ?? day.rawValue.capitalized
     }
 
     static func goalLabel(_ goal: CoachingGoalKind) -> String {
-        switch goal {
-        case .lose: "Lose weight"
-        case .maintain: "Maintain weight"
-        case .gain: "Gain weight"
-        case .unrecognized(let value): value.capitalized
-        }
-    }
-
-    static func goalShortLabel(_ goal: CoachingGoalKind) -> String {
-        switch goal {
-        case .lose: "Lose"
-        case .maintain: "Maintain"
-        case .gain: "Gain"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingGoalLabels[goal.rawValue] ?? goal.rawValue.capitalized
     }
 
     static func coachingModeLabel(_ mode: CoachingMode) -> String {
-        switch mode {
-        case .adaptive: "Adaptive"
-        case .manual: "Manual"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingModeLabels[mode.rawValue] ?? mode.rawValue.capitalized
     }
 
     static func proteinTargetSummary(mode: ProteinTargetMode, value: Double) -> String {
@@ -217,10 +182,8 @@ enum CoachingFormat {
         status: CoachingExpenditureStatus, updatedOn: PlainDate?, state: CoachingDailyStateOut?
     ) -> String {
         switch status {
-        case .none:
-            return "No estimate yet"
-        case .initialBaseline:
-            return "Initial baseline"
+        case .none, .initialBaseline:
+            return SharedConstants.coachingExpenditureStatusLabels[status.rawValue] ?? "Expenditure estimate"
         case .held:
             return ["Paused", lastUpdated(updatedOn)].compactMap { $0 }.joined(separator: " · ")
         case .active:
@@ -273,23 +236,11 @@ enum CoachingFormat {
     }
 
     static func confidenceLabel(_ confidence: CoachingConfidence) -> String {
-        switch confidence {
-        case .high: "High model confidence"
-        case .medium: "Moderate model confidence"
-        case .low: "Early estimate"
-        case .none: "No estimate yet"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingConfidenceLabels[confidence.rawValue] ?? confidence.rawValue.capitalized
     }
 
     static func confidenceDetail(_ confidence: CoachingConfidence) -> String {
-        switch confidence {
-        case .high: "Steady recent intake and weigh-ins."
-        case .medium: "Good recent coverage; the model narrows its uncertainty estimate with more data."
-        case .low: "Building baseline with a wide heuristic uncertainty band."
-        case .none: "Needs paired intake and weigh-ins to estimate."
-        case .unrecognized: ""
-        }
+        SharedConstants.coachingConfidenceDetails[confidence.rawValue] ?? ""
     }
 
     static func confidenceTone(_ confidence: CoachingConfidence) -> StatusPill.Tone {
@@ -324,27 +275,12 @@ enum CoachingFormat {
     }
 
     static func holdBadgeLabel(_ reason: CoachingHoldReason?) -> String {
-        let label: String? =
-            switch reason {
-            case .insufficientHistory: "Building baseline"
-            case .sparseIntake: "Not enough logged days"
-            case .sparseWeight: "Not enough weigh-ins"
-            case .excessivePartialDays: "Partial days need review"
-            case .manualMode: "Manual targets active"
-            case .unrecognized, nil: nil
-            }
+        let label = reason.flatMap { SharedConstants.coachingHoldReasonLabels[$0.rawValue] }
         return ["Paused", label].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func completenessLabel(_ kind: DayCompletenessKind) -> String {
-        switch kind {
-        case .complete: "Complete"
-        case .partial: "Partial"
-        case .uncertain: "Uncertain"
-        case .fasting: "Fasting (0 kcal)"
-        case .untracked: "Untracked"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingCompletenessLabels[kind.rawValue] ?? kind.rawValue.capitalized
     }
 
     static func completenessTone(_ kind: DayCompletenessKind) -> StatusPill.Tone {
@@ -356,23 +292,11 @@ enum CoachingFormat {
     }
 
     static func reviewOptionLabel(_ review: DayCompletenessReview) -> String {
-        switch review {
-        case .complete: "Complete"
-        case .partial: "Partial"
-        case .fasting: "Fasting (0 kcal)"
-        case .untracked: "Untracked"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingReviewLabels[review.rawValue] ?? review.rawValue.capitalized
     }
 
     static func reviewOptionDetail(_ review: DayCompletenessReview) -> String {
-        switch review {
-        case .complete: "Logged all food eaten that day"
-        case .partial: "Some food wasn’t logged — exclude from energy balance"
-        case .fasting: "Intentional 0 kcal day"
-        case .untracked: "Not logged — treated as missing, never zero"
-        case .unrecognized: ""
-        }
+        SharedConstants.coachingReviewHints[review.rawValue] ?? ""
     }
 
     static func completenessSourceLabel(_ source: CompletenessSource) -> String {
@@ -385,25 +309,12 @@ enum CoachingFormat {
     }
 
     static func dayReviewReasonLabel(_ reason: DayReviewReason) -> String {
-        switch reason {
-        case .missingUsualMeal: "A usual meal is missing"
-        case .unusuallyLowIntake: "Well below usual intake"
-        case .singleEntryLowIntake: "Single low-calorie item"
-        case .incompleteFoodNutrition: "Some items missing calories"
-        case .missingKcalData: "Logged items missing calories"
-        case .noEatenFoodsWithPlansOrSkips: "Only planned or skipped items"
-        case .unrecognized(let value): value.replacingOccurrences(of: "_", with: " ").capitalized
-        }
+        SharedConstants.coachingDayReviewReasonLabels[reason.rawValue]
+            ?? reason.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     static func recommendationLabel(_ rec: CheckInProposalSnapshotRecommendation) -> String {
-        switch rec {
-        case .adjust: "Adjust target"
-        case .maintain: "Keep target"
-        case .hold: "Hold target"
-        case .manual: "Manual target"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingRecommendationLabels[rec.rawValue] ?? rec.rawValue.capitalized
     }
 
     static func recommendationTone(_ rec: CheckInProposalSnapshotRecommendation) -> StatusPill.Tone {
@@ -415,14 +326,7 @@ enum CoachingFormat {
     }
 
     static func checkInStatusLabel(_ status: CheckInDecisionStatus) -> String {
-        switch status {
-        case .proposed: "Pending"
-        case .accepted: "Accepted"
-        case .edited: "Edited"
-        case .skipped: "Skipped"
-        case .held: "Held"
-        case .unrecognized(let value): value.capitalized
-        }
+        SharedConstants.coachingCheckInStatusLabels[status.rawValue] ?? status.rawValue.capitalized
     }
 
     static func checkInStatusTone(_ status: CheckInDecisionStatus) -> StatusPill.Tone {
@@ -435,34 +339,18 @@ enum CoachingFormat {
     }
 
     static func safetyAdjustmentLabel(_ code: CheckInProposalSnapshotSafetyAdjustmentsItem) -> String {
-        switch code {
-        case .rateCapped: "Weekly pace capped"
-        case .weeklyStepClamped: "Weekly step bounded"
-        case .calorieFloorApplied: "Calorie floor applied"
-        case .calorieCeilingApplied: "Calorie ceiling applied"
-        case .macroFloorAdjusted: "Essential macro floor adjusted"
-        case .dayDistributionFloorClamped: "Low-day floor clamped"
-        case .unrecognized(let value): value.replacingOccurrences(of: "_", with: " ").capitalized
-        }
+        SharedConstants.coachingSafetyAdjustmentLabels[code.rawValue]
+            ?? code.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     static func intakeSourceLabel(_ source: IntakeEvidenceSource?) -> String {
         guard let source else { return "None" }
-        return switch source {
-        case .cubbyDiary: "Cubby diary"
-        case .historicalImport: "Historical import"
-        case .fasting: "Intentional fasting"
-        case .unrecognized(let value): value.capitalized
-        }
+        return SharedConstants.coachingIntakeSourceLabels[source.rawValue] ?? source.rawValue.capitalized
     }
 
     static func weightSourceLabel(_ source: WeightEvidenceSource?) -> String {
         guard let source else { return "None" }
-        return switch source {
-        case .healthArchive: "Apple Health"
-        case .historicalImport: "Historical import"
-        case .unrecognized(let value): value.capitalized
-        }
+        return SharedConstants.coachingWeightSourceLabels[source.rawValue] ?? source.rawValue.capitalized
     }
 
     static func orderedDayTargets(_ weekly: WeeklyMacroTargets) -> [(

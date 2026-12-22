@@ -22,6 +22,7 @@ import {
   type SaveMealFoodInput,
 } from "@cubby/schemas/meal";
 import {
+  defaultSlotForHour,
   MEAL_TYPE_LABELS,
   mealTypeValues,
   type MealType,
@@ -95,7 +96,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import {
   computeBudgetImpact,
-  defaultSlotForHour,
   deltaFromTotals,
   pointDelta,
   impliedMacroKcal,

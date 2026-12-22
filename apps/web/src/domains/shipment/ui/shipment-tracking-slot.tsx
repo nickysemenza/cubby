@@ -3,6 +3,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 
@@ -45,28 +46,25 @@ type DeliveryStatus =
 
 const STATUS_META: Record<
   DeliveryStatus,
-  { label: string; variant: BadgeVariant; stepIndex: number; isError?: boolean }
+  { variant: BadgeVariant; stepIndex: number; isError?: boolean }
 > = {
-  pending: { label: "Label created", variant: "secondary", stepIndex: 0 },
-  in_transit: { label: "In transit", variant: "info", stepIndex: 2 },
+  pending: { variant: "secondary", stepIndex: 0 },
+  in_transit: { variant: "info", stepIndex: 2 },
   out_for_delivery: {
-    label: "Out for delivery",
     variant: "info",
     stepIndex: 2,
   },
   delayed: {
-    label: "Delayed",
     variant: "warning",
     stepIndex: 2,
     isError: true,
   },
   exception: {
-    label: "Delivery exception",
     variant: "destructive",
     stepIndex: 2,
     isError: true,
   },
-  delivered: { label: "Delivered", variant: "positive", stepIndex: 3 },
+  delivered: { variant: "positive", stepIndex: 3 },
 };
 
 function parseDeliveryStatus(
@@ -124,14 +122,16 @@ function TransitProgressBar({ status }: { status: DeliveryStatus }) {
   const steps = [
     "Label",
     "Accepted",
-    status === "out_for_delivery" ? "Out for delivery" : "In transit",
-    "Delivered",
+    status === "out_for_delivery"
+      ? SHIPMENT_STATUS_LABELS.out_for_delivery
+      : SHIPMENT_STATUS_LABELS.in_transit,
+    SHIPMENT_STATUS_LABELS.delivered,
   ] as const;
 
   return (
     <ol
       className="grid grid-cols-4 gap-1"
-      aria-label={`Delivery progress: ${meta.label}`}
+      aria-label={`Delivery progress: ${SHIPMENT_STATUS_LABELS[status]}`}
     >
       {steps.map((label, index) => {
         const state =
@@ -236,6 +236,7 @@ function ShipmentStatusHeader({
   const lastEventDate = fieldValueOf(record.fields.lastEventDate) ?? null;
   const status = parseDeliveryStatus(deliveryStatus);
   const meta = status ? STATUS_META[status] : null;
+  const label = status ? SHIPMENT_STATUS_LABELS[status] : null;
   const primaryEstimate = estimatesBlock?.rows[0];
   const conflicts = estimatesBlock?.rows.slice(1) ?? [];
 
@@ -258,11 +259,11 @@ function ShipmentStatusHeader({
         : (primaryEstimate?.title ?? expectedDeliveryWindow);
     if (status === "exception" || status === "delayed") {
       return estimateLabel
-        ? `${meta?.label ?? "Delayed"} · was ${estimateLabel}`
-        : (meta?.label ?? "Delayed");
+        ? `${label ?? SHIPMENT_STATUS_LABELS.delayed} · was ${estimateLabel}`
+        : (label ?? SHIPMENT_STATUS_LABELS.delayed);
     }
     if (estimateLabel) return `Est. ${estimateLabel}`;
-    return meta?.label ?? "Tracking";
+    return label ?? "Tracking";
   })();
 
   const distance =
@@ -309,7 +310,7 @@ function ShipmentStatusHeader({
             <span className="text-xs text-muted-foreground">{distance}</span>
           ) : null}
         </div>
-        {meta ? <Badge variant={meta.variant}>{meta.label}</Badge> : null}
+        {meta ? <Badge variant={meta.variant}>{label}</Badge> : null}
       </div>
 
       {status ? <TransitProgressBar status={status} /> : null}

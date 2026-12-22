@@ -45,25 +45,46 @@ struct HealthSyncPresentationTests {
         #expect(story.runLine == "This check: 23 of 212 types")
     }
 
-    @Test func etaStaysARange() {
-        #expect(
-            HealthPresentation.etaText(low: nil, high: nil, isLowerBound: false, phase: .history)
-                == "Estimating time left…")
-        #expect(
-            HealthPresentation.etaText(low: 120, high: 480, isLowerBound: false, phase: .history)
-                == "2–8 min left")
-        #expect(
-            HealthPresentation.etaText(low: 300, high: 900, isLowerBound: true, phase: .history)
-                == "At least 5 min left")
-        #expect(
-            HealthPresentation.etaText(low: 17, high: 68, isLowerBound: true, phase: .history)
-                == "Still importing, time left unknown")
-        #expect(
-            HealthPresentation.etaText(low: 10, high: 30, isLowerBound: false, phase: .catchUp)
-                == "Less than a minute left")
-        #expect(
-            HealthPresentation.etaText(low: 10, high: 30, isLowerBound: false, phase: .recent)
-                == "Less than a minute left, then older history")
+    private final class FixtureBundle {}
+
+    private struct SyncVectors: Decodable {
+        struct Story: Decodable {
+            let name: String
+            let status: HealthStatus
+            let title: String
+            let eta: String?
+        }
+        struct ETA: Decodable {
+            let low: Double?
+            let high: Double?
+            let lowerBound: Bool
+            let phase: HealthRunPhase
+            let text: String
+        }
+        let now: Date
+        let cases: [Story]
+        let eta: [ETA]
+    }
+
+    @Test func matchesSharedSyncVectors() throws {
+        let url = try #require(
+            Bundle(for: FixtureBundle.self).url(forResource: "health-sync-story", withExtension: "json"))
+        let data = try Data(contentsOf: url)
+        let vectors = try JSONDecoder.cubby().decode(SyncVectors.self, from: data)
+        #expect(!vectors.cases.isEmpty)
+        for vector in vectors.cases {
+            let summary = HealthArchiveSummary(status: vector.status, live: nil, now: vectors.now)
+            let story = HealthSyncNarrative(summary: summary, now: vectors.now)
+            #expect(story.title == vector.title, "\(vector.name)")
+            #expect(story.etaLine == vector.eta, "\(vector.name)")
+            #expect(summary.checkedTypes == 1, "\(vector.name)")
+        }
+        for vector in vectors.eta {
+            #expect(
+                HealthPresentation.etaText(
+                    low: vector.low, high: vector.high, isLowerBound: vector.lowerBound, phase: vector.phase
+                ) == vector.text)
+        }
     }
 
     /// New Apple Health data queues a finished type again. That used to lower "This check".

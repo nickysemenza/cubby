@@ -1,4 +1,45 @@
+import {
+  COACHING_MAX_CALORIE_CEILING_KCAL,
+  COACHING_MAX_GAIN_RATE_PCT,
+  COACHING_MAX_LOSS_RATE_PCT,
+  COACHING_MIN_CALORIE_FLOOR_KCAL,
+  CHECK_IN_RECOMMENDATION_LABELS,
+  CHECK_IN_STATUS_LABELS,
+  COACHING_MODE_LABELS,
+  COMPLETENESS_LABELS,
+  CONFIDENCE_DETAILS,
+  CONFIDENCE_LABELS,
+  DAY_OF_WEEK_FULL_LABELS,
+  DAY_OF_WEEK_LABELS,
+  DAY_OF_WEEK_ORDER,
+  DAY_REVIEW_REASON_LABELS,
+  EXPENDITURE_STATUS_LABELS,
+  GOAL_KIND_LABELS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
+  REVIEW_CHOICE_HINTS,
+  REVIEW_CHOICE_LABELS,
+  SAFETY_ADJUSTMENT_LABELS,
+  WEIGHT_SOURCE_LABELS,
+} from "@cubby/schemas/coaching";
+import { MERGE_IMPACT_LABELS } from "@cubby/schemas/entity-integrity";
+import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
+import { NEEDS_YOU_ANOMALY_LABELS } from "@cubby/schemas/needs-you";
+import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
+import {
+  LATE_LOGGING_SLOT,
+  MEAL_SLOTS,
+  mealTypeValues,
+} from "@cubby/schemas/meal-classification";
+import {
+  NUTRIENT_CATALOG,
+  NUTRIENT_GROUP_LABELS,
+} from "@cubby/schemas/usda-food";
 import { swiftCaseName } from "./swift-catalog.ts";
+import {
+  DELIVERY_CODE_PATTERNS,
+  OTP_DENY_PATTERNS,
+} from "@cubby/schemas/message-intake";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import {
   ACTIVE_RUN_STATUSES,
@@ -35,6 +76,13 @@ import { generatedHeader } from "../../artifacts.ts";
 import type { EntityArtifacts } from "../declarations.ts";
 
 const swiftString = (value: string): string => JSON.stringify(value);
+
+const swiftLabels = (labels: Record<string, string>): string =>
+  Object.entries(labels)
+    .map(
+      ([key, label]) => `        ${swiftString(key)}: ${swiftString(label)},`,
+    )
+    .join("\n");
 
 /**
  * Renders the constants and vocabulary the native app must not restate: the
@@ -184,6 +232,41 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "/// Constants declared once in TypeScript (`packages/schemas/src/values/client-constants.ts`,\n" +
         "/// `apps/web/cloudflare.config.ts`) and shared with the web client.\n" +
         "public enum SharedConstants {\n" +
+        Object.entries({
+          shipmentStatusLabels: SHIPMENT_STATUS_LABELS,
+          needsYouAnomalyLabels: NEEDS_YOU_ANOMALY_LABELS,
+          mergeImpactLabels: MERGE_IMPACT_LABELS,
+          entityTimelineKindLabels: ENTITY_TIMELINE_KIND_LABELS,
+          coachingRecommendationLabels: CHECK_IN_RECOMMENDATION_LABELS,
+          coachingCheckInStatusLabels: CHECK_IN_STATUS_LABELS,
+          coachingModeLabels: COACHING_MODE_LABELS,
+          coachingCompletenessLabels: COMPLETENESS_LABELS,
+          coachingConfidenceDetails: CONFIDENCE_DETAILS,
+          coachingConfidenceLabels: CONFIDENCE_LABELS,
+          coachingWeekdayShortLabels: DAY_OF_WEEK_LABELS,
+          coachingDayReviewReasonLabels: DAY_REVIEW_REASON_LABELS,
+          coachingExpenditureStatusLabels: EXPENDITURE_STATUS_LABELS,
+          coachingGoalLabels: GOAL_KIND_LABELS,
+          coachingHoldReasonLabels: HOLD_REASON_LABELS,
+          coachingIntakeSourceLabels: INTAKE_SOURCE_LABELS,
+          coachingReviewHints: REVIEW_CHOICE_HINTS,
+          coachingReviewLabels: REVIEW_CHOICE_LABELS,
+          coachingSafetyAdjustmentLabels: SAFETY_ADJUSTMENT_LABELS,
+          coachingWeightSourceLabels: WEIGHT_SOURCE_LABELS,
+        })
+          .map(
+            ([name, labels]) =>
+              `    public nonisolated static let ${name}: [String: String] = [\n${swiftLabels(labels)}\n    ]\n`,
+          )
+          .join("") +
+        `    public static let coachingWeekdayNames: [String] = [${DAY_OF_WEEK_ORDER.map((day) => swiftString(DAY_OF_WEEK_FULL_LABELS[day])).join(", ")}]\n` +
+        `    public static let coachingMinCalorieFloorKcal = ${COACHING_MIN_CALORIE_FLOOR_KCAL}\n` +
+        `    public static let coachingMaxCalorieCeilingKcal = ${COACHING_MAX_CALORIE_CEILING_KCAL}\n` +
+        `    public static let coachingMaxLossRatePct: Double = ${COACHING_MAX_LOSS_RATE_PCT}\n` +
+        `    public static let coachingMaxGainRatePct: Double = ${COACHING_MAX_GAIN_RATE_PCT}\n` +
+        `    public nonisolated static let unknownShipmentStatusLabel = ${swiftString(SHIPMENT_STATUS_LABELS.unknown)}\n` +
+        `    public static let messageDeliveryCodePatterns: [String] = [${DELIVERY_CODE_PATTERNS.map(swiftString).join(", ")}]\n` +
+        `    public static let messageVerificationPatterns: [String] = [${OTP_DENY_PATTERNS.map(swiftString).join(", ")}]\n` +
         "    /// Cloudflare image-transform rungs (`IMAGE_WIDTHS`).\n" +
         `    public static let imageWidths: [Int] = [${IMAGE_WIDTHS.join(", ")}]\n` +
         "    /// The R2 bucket's public origin (`R2_PUBLIC_URL` in cloudflare.config.ts).\n" +
@@ -213,6 +296,50 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "    /// How often an idle companion refreshes its Device row (`COMPANION_DEVICE_SYNC_MS`).\n" +
         `    public static let companionDeviceSyncMilliseconds = ${COMPANION_DEVICE_SYNC_MS}\n` +
         "}\n\n" +
+        `public struct MealSlotPresentation: Sendable {
+    public let id: String
+    public let label: String
+    public let startMinutes: Int
+    public let logBeforeHour: Int?
+
+    public static let all: [Self] = [
+${mealTypeValues
+  .map((id) => {
+    const slot = MEAL_SLOTS[id];
+    return `        Self(id: ${swiftString(id)}, label: ${swiftString(slot.label)}, startMinutes: ${slot.startMinutes}, logBeforeHour: ${slot.logBeforeHour ?? "nil"}),`;
+  })
+  .join("\n")}
+    ]
+    public static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+
+    public static func defaultForLogging(hour: Int) -> String {
+        all.first { slot in slot.logBeforeHour.map { hour < $0 } ?? false }?.id ?? ${swiftString(LATE_LOGGING_SLOT)}
+    }
+}
+
+public struct NutrientCatalogItem: Identifiable, Hashable, Sendable {
+    public enum Group: String, CaseIterable, Identifiable, Sendable {
+${Object.entries(NUTRIENT_GROUP_LABELS)
+  .map(([group, label]) => `        case ${group} = ${swiftString(label)}`)
+  .join("\n")}
+
+        public var id: String { rawValue }
+    }
+
+    public var id: String { key }
+    public let key: String
+    public let label: String
+    public let unit: String
+    public let dailyValue: Double?
+    public let group: Group
+    public var isCalories: Bool { key == "kcal" }
+
+    public static let all: [Self] = [
+${NUTRIENT_CATALOG.map((item) => `        Self(key: ${swiftString(item.key)}, label: ${swiftString(item.label)}, unit: ${swiftString(item.unit)}, dailyValue: ${item.dailyValue ?? "nil"}, group: .${item.group}),`).join("\n")}
+    ]
+}
+
+` +
         "extension WayfindingDomain {\n" +
         "    /// The line's name (`WAYFINDING_DOMAIN_PRESENTATION.label`).\n" +
         "    public var title: String {\n" +

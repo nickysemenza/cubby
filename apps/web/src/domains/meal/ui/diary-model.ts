@@ -9,7 +9,6 @@ import type {
 import {
   MEAL_TYPE_LABELS,
   mealTypeRank,
-  type MealType,
 } from "@cubby/schemas/meal-classification";
 import type {
   MealEntryEvidenceInput,
@@ -325,15 +324,6 @@ export function mealSlotDisplayName(meal: {
   if (meal.name?.trim()) return meal.name.trim();
   const mealType = fieldValueOf(meal.fields.mealType);
   return mealType ? MEAL_TYPE_LABELS[mealType] : "Meal";
-}
-
-export function defaultSlotForHour(hour: number): MealType {
-  if (hour < 10) return "breakfast";
-  if (hour < 12) return "brunch";
-  if (hour < 15) return "lunch";
-  if (hour < 17) return "snack";
-  if (hour < 21) return "dinner";
-  return "snack";
 }
 
 // ── Repeating a logged food ─────────────────────────────────────────────────

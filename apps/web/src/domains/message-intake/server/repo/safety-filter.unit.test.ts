@@ -1,3 +1,4 @@
+import vectors from "@cubby/schemas/golden-vectors/message-privacy.json";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -9,15 +10,15 @@ import {
 } from "./safety-filter";
 
 describe("message intake safety filter", () => {
-  it.each([
-    "Your verification code is 123456. Do not share it.",
-    "G-482913 is your sign-in code",
-    "123456 is your one-time passcode for Synthetic Bank",
-    "UPS: your security code is 918273",
-  ])("drops verification texts: %s", (text) => {
-    expect(isVerificationCodeText(text)).toBe(true);
-    expect(classifyMessage(text)).toEqual({ kind: "verification_code" });
-  });
+  it.each(vectors.cases)(
+    "applies the privacy filter to $text",
+    ({ text, blocked }) => {
+      expect(isVerificationCodeText(text)).toBe(blocked);
+      expect(classifyMessage(text)).toEqual({
+        kind: blocked ? "verification_code" : "shipment",
+      });
+    },
+  );
 
   it("keeps locker, pickup and access codes", () => {
     const text = "Your Amazon package is in locker 14. Pickup code 4821.";

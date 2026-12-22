@@ -184,31 +184,101 @@ export type FoodLookupParam = z.infer<typeof foodLookupParam>;
  * Keys are human-readable identifiers, codes are USDA nutrient_nbr values.
  */
 export const TIER1_NUTRIENTS = {
-  protein: { code: "203", unit: "G", displayName: "Protein" },
-  fat: { code: "204", unit: "G", displayName: "Total Fat" },
-  carbs: { code: "205", unit: "G", displayName: "Carbohydrates" },
-  fiber: { code: "291", unit: "G", displayName: "Fiber" },
-  kcal: { code: "208", unit: "KCAL", displayName: "Calories" },
+  protein: { code: "203", unit: "G", displayName: "Protein", group: "macros" },
+  fat: { code: "204", unit: "G", displayName: "Total Fat", group: "macros" },
+  carbs: {
+    code: "205",
+    unit: "G",
+    displayName: "Carbohydrates",
+    group: "macros",
+  },
+  fiber: { code: "291", unit: "G", displayName: "Fiber", group: "macros" },
+  kcal: { code: "208", unit: "KCAL", displayName: "Calories", group: "macros" },
 
-  calcium: { code: "301", unit: "MG", displayName: "Calcium" },
-  iron: { code: "303", unit: "MG", displayName: "Iron" },
-  magnesium: { code: "304", unit: "MG", displayName: "Magnesium" },
-  potassium: { code: "306", unit: "MG", displayName: "Potassium" },
-  sodium: { code: "307", unit: "MG", displayName: "Sodium" },
-  zinc: { code: "309", unit: "MG", displayName: "Zinc" },
-  selenium: { code: "317", unit: "UG", displayName: "Selenium" },
+  calcium: {
+    code: "301",
+    unit: "MG",
+    displayName: "Calcium",
+    group: "minerals",
+  },
+  iron: { code: "303", unit: "MG", displayName: "Iron", group: "minerals" },
+  magnesium: {
+    code: "304",
+    unit: "MG",
+    displayName: "Magnesium",
+    group: "minerals",
+  },
+  potassium: {
+    code: "306",
+    unit: "MG",
+    displayName: "Potassium",
+    group: "minerals",
+  },
+  sodium: { code: "307", unit: "MG", displayName: "Sodium", group: "minerals" },
+  zinc: { code: "309", unit: "MG", displayName: "Zinc", group: "minerals" },
+  selenium: {
+    code: "317",
+    unit: "UG",
+    displayName: "Selenium",
+    group: "minerals",
+  },
 
-  vitamin_a: { code: "320", unit: "UG", displayName: "Vitamin A" },
-  vitamin_d: { code: "328", unit: "UG", displayName: "Vitamin D" },
-  vitamin_e: { code: "323", unit: "MG", displayName: "Vitamin E" },
-  vitamin_k: { code: "430", unit: "UG", displayName: "Vitamin K" },
-  vitamin_c: { code: "401", unit: "MG", displayName: "Vitamin C" },
-  vitamin_b6: { code: "415", unit: "MG", displayName: "Vitamin B6" },
-  vitamin_b12: { code: "418", unit: "UG", displayName: "Vitamin B12" },
-  folate: { code: "417", unit: "UG", displayName: "Folate" },
+  vitamin_a: {
+    code: "320",
+    unit: "UG",
+    displayName: "Vitamin A",
+    group: "vitamins",
+  },
+  vitamin_d: {
+    code: "328",
+    unit: "UG",
+    displayName: "Vitamin D",
+    group: "vitamins",
+  },
+  vitamin_e: {
+    code: "323",
+    unit: "MG",
+    displayName: "Vitamin E",
+    group: "vitamins",
+  },
+  vitamin_k: {
+    code: "430",
+    unit: "UG",
+    displayName: "Vitamin K",
+    group: "vitamins",
+  },
+  vitamin_c: {
+    code: "401",
+    unit: "MG",
+    displayName: "Vitamin C",
+    group: "vitamins",
+  },
+  vitamin_b6: {
+    code: "415",
+    unit: "MG",
+    displayName: "Vitamin B6",
+    group: "vitamins",
+  },
+  vitamin_b12: {
+    code: "418",
+    unit: "UG",
+    displayName: "Vitamin B12",
+    group: "vitamins",
+  },
+  folate: { code: "417", unit: "UG", displayName: "Folate", group: "vitamins" },
 
-  cholesterol: { code: "601", unit: "MG", displayName: "Cholesterol" },
-  saturated_fat: { code: "606", unit: "G", displayName: "Saturated Fat" },
+  cholesterol: {
+    code: "601",
+    unit: "MG",
+    displayName: "Cholesterol",
+    group: "fats",
+  },
+  saturated_fat: {
+    code: "606",
+    unit: "G",
+    displayName: "Saturated Fat",
+    group: "fats",
+  },
 } as const;
 
 export type NutrientKey = keyof typeof TIER1_NUTRIENTS;
@@ -360,3 +430,21 @@ const DAILY_VALUES = {
  */
 export const dailyValuePct = (key: NutrientKey, amount: number): number =>
   (amount / DAILY_VALUES[key]) * 100;
+
+export const NUTRIENT_GROUP_LABELS = {
+  macros: "Macros & Fiber",
+  minerals: "Minerals",
+  vitamins: "Vitamins",
+  fats: "Fats & Cholesterol",
+} as const satisfies Record<NutrientInfo["group"], string>;
+
+export const NUTRIENT_CATALOG = TIER1_NUTRIENT_KEYS.map((key) => {
+  const nutrient = TIER1_NUTRIENTS[key];
+  return {
+    key,
+    label: nutrient.displayName,
+    unit: nutrient.unit === "UG" ? "µg" : nutrient.unit.toLowerCase(),
+    group: nutrient.group,
+    dailyValue: key === "kcal" ? null : DAILY_VALUES[key],
+  };
+});

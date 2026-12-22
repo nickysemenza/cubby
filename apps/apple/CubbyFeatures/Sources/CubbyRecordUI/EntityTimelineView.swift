@@ -107,16 +107,8 @@ private struct TimelineEventRow: View {
         return Self.kindLabel(event.kind)
     }
 
-    /// Web's `KIND_LABEL` (`entity/timeline/entity-timeline.tsx`), so both clients name an event
-    /// kind the same way; an unlisted `field:<name>` kind reads as its field name, anything else
-    /// as its raw kind, exactly as web falls back.
     static func kindLabel(_ kind: String) -> String {
-        let labels = [
-            "acquired": "Acquired", "exited": "Exited", "discarded": "Discarded",
-            "adjusted": "Price adjusted", "unknown": "Unknown", "linked": "Linked purchase",
-            "audit:create": "Created", "audit:update": "Updated", "audit:delete": "Deleted",
-        ]
-        if let label = labels[kind] { return label }
+        if let label = SharedConstants.entityTimelineKindLabels[kind] { return label }
         return kind.hasPrefix("field:") ? String(kind.dropFirst("field:".count)) : kind
     }
 

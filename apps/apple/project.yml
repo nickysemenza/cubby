@@ -330,6 +330,8 @@ targets:
         buildPhase: resources
       # The one test-double gate, shared with CubbyKit's tests.
       - path: CubbyKit/Tests/CubbyKitTests/Support/Gate.swift
+      - path: ../../packages/schemas/golden-vectors/health-sync-story.json
+        buildPhase: resources
     dependencies:
       - target: Cubby-iOS
     settings:

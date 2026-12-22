@@ -10,7 +10,7 @@ public enum HouseholdDay {
     public static let timeZone = TimeZone(identifier: SharedConstants.householdTimeZoneIdentifier)!
 
     /// Default household wall-clock start time (19:00) for an unslotted meal (`mealType == nil`).
-    public static let defaultUnslottedMealStartMinutes = 19 * 60
+    public static let defaultUnslottedMealStartMinutes = MealSlotPresentation.byID["dinner"]!.startMinutes
 
     public static func string(for date: Date) -> String {
         PlainDate(date, in: timeZone).rawValue
@@ -23,15 +23,7 @@ public enum HouseholdDay {
     /// Canonical wall-clock start time (minutes from household midnight) for a meal slot,
     /// matching `MEAL_TYPE_START_MINUTES` (`packages/schemas/src/meal-classification.ts`).
     public static func mealStartMinutes(for mealType: String?) -> Int {
-        switch mealType {
-        case "breakfast": 9 * 60
-        case "brunch": 11 * 60
-        case "lunch": 12 * 60
-        case "snack": 15 * 60
-        case "dinner": 19 * 60
-        case "dessert": 20 * 60
-        default: defaultUnslottedMealStartMinutes
-        }
+        mealType.flatMap { MealSlotPresentation.byID[$0]?.startMinutes } ?? defaultUnslottedMealStartMinutes
     }
 
     /// The instant at which `minutesFromMidnight` occurs on `plainDate` in `HouseholdDay.timeZone`.
