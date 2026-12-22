@@ -35,7 +35,7 @@ import {
 
 import { emailScaffold } from "~/domains/email/server/repo/email";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
-import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { productionPhotoImportCommitPorts } from "~/domains/photo-import/server/repo/photo-import-commit";
 import {
   finalizePhotoRun,

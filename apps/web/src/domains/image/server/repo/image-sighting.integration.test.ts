@@ -22,7 +22,7 @@ import {
   createLedgerParty,
   mergeLedgerParties,
 } from "~/domains/ledger-party/server/repo/ledger-party";
-import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog, imageSighting } from "~/server/db/schema";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
