@@ -1,9 +1,4 @@
-import {
-  browserHistoryProfile,
-  httpsOrigin,
-  BROWSER_EVIDENCE_APPROVAL_MS,
-  type BrowserHistoryProfile,
-} from "@cubby/schemas/browser-evidence";
+import { httpsOrigin } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { resolveTrackingOriginEnabled } from "./order-history.ts";
 /**
@@ -216,6 +211,35 @@ export async function prepareStorage() {
   const { config } = await chrome.storage.local.get("config");
   if (config !== undefined && !currentCachedConfig(config))
     await chrome.storage.local.remove("config");
+  // Order-history checks kept private store addresses here. A store the member
+  // turned off or paused stays recorded, so an older release cannot turn it on
+  // again. That release moved an old pause to this record only when next used.
+  const stored = await chrome.storage.local.get(null);
+  const paused: Record<string, true> = {};
+  for (const [key, profiles] of Object.entries(stored)) {
+    const [kind, grantId] = key.split(":");
+    if (
+      kind !== "orderHistoryProfiles" ||
+      !Array.isArray(profiles) ||
+      stored["legacyHistoryPauseMigrated"] === true
+    )
+      continue;
+    for (const profile of profiles) {
+      const scope = `${grantId}:${profile?.accountIdentityDigest}`;
+      if (
+        stored["evidencePause:" + scope] === true &&
+        !stored["evidencePauseAuto:" + scope]
+      )
+        paused["historyPaused:" + profile.vendorAccount] = true;
+    }
+  }
+  await chrome.storage.local.set(paused);
+  const stale = Object.keys(stored).filter((key) =>
+    /^(?:orderHistoryProfiles:|observedPages$|evidencePause:[^:]*:[a-f0-9]{64}$|evidencePauseAuto:|evidenceAutoResumeAt:|legacyHistoryPauseMigrated$)/u.test(
+      key,
+    ),
+  );
+  if (stale.length) await chrome.storage.local.remove(stale);
   await ensureDefaultConnection();
 }
 
@@ -590,13 +614,6 @@ const trackingChoicesMigratedKey = (grantId: string) =>
 const TRACKING_CHOICE_PREFIX = "trackingChoice:";
 const trackingChoiceKey = (origin: string) => TRACKING_CHOICE_PREFIX + origin;
 const PACKAGES_PAUSED_KEY = "packagesPaused";
-const HISTORY_OFF_PREFIX = "historyOff:";
-const historyOffOriginKey = (origin: string) => HISTORY_OFF_PREFIX + origin;
-const historyOffAccountKey = (vendorAccount: string) =>
-  HISTORY_OFF_PREFIX + vendorAccount;
-const HISTORY_PAUSED_PREFIX = "historyPaused:";
-const historyPausedKey = (vendorAccount: string) =>
-  HISTORY_PAUSED_PREFIX + vendorAccount;
 
 function parseValidTrackingOrigins(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -812,328 +829,10 @@ export async function effectiveTrackingOrigins(
   return snapshot.paused ? [] : snapshot.enabled;
 }
 
-const MAX_ORDER_HISTORY_PROFILES = 20;
-// Only opaque, scoped fingerprints of visible page links survive a restart.
-// Never persist the link, its query, or the sought order in this cache.
-export async function observedHistoryPages(): Promise<Record<string, number>> {
-  const { observedPages } = await chrome.storage.local.get("observedPages");
-  const now = Date.now();
-  return Object.fromEntries(
-    Object.entries(observedPages ?? {}).filter(
-      (entry): entry is [string, number] =>
-        typeof entry[1] === "number" &&
-        entry[1] > now &&
-        entry[1] <= now + BROWSER_EVIDENCE_APPROVAL_MS,
-    ),
-  );
-}
-
-export function rememberHistoryPage(
-  fingerprint: string,
-  alternatives: readonly string[],
-  grantId: string,
-) {
-  return writeInOrder(async () => {
-    if (!isActiveGrant(await readState(), null, grantId)) return false;
-    const pages = await observedHistoryPages();
-    // A retry after a dropped report may observe a different page selector.
-    for (const previous of alternatives) delete pages[previous];
-    pages[fingerprint] = Date.now() + BROWSER_EVIDENCE_APPROVAL_MS;
-    await chrome.storage.local.set({
-      observedPages: Object.fromEntries(
-        Object.entries(pages)
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 512),
-      ),
-    });
-    return true;
-  });
-}
-
-const orderHistoryKey = (grantId: string) => "orderHistoryProfiles:" + grantId;
-
-export async function orderHistoryProfiles(
-  grantId: string,
-): Promise<BrowserHistoryProfile[]> {
-  const key = orderHistoryKey(grantId);
-  const stored: unknown = (await chrome.storage.local.get(key))[key];
-  const profiles: BrowserHistoryProfile[] = [];
-  if (!Array.isArray(stored)) return profiles;
-  for (const entry of stored) {
-    const parsed = browserHistoryProfile.safeParse(entry);
-    if (
-      parsed.success &&
-      !profiles.some(
-        (profile) =>
-          profile.vendorAccount === parsed.data.vendorAccount ||
-          profile.accountIdentityDigest === parsed.data.accountIdentityDigest,
-      )
-    ) {
-      profiles.push(parsed.data);
-      if (profiles.length === MAX_ORDER_HISTORY_PROFILES) break;
-    }
-  }
-  return profiles;
-}
-
 export const RUNNER_LOCK = "cubby-runner";
-export const evidenceScopeLock = (origin: string, digest: string) =>
-  `cubby-evidence:${origin}:${digest}`;
+export const evidenceScopeLock = (origin: string) => `cubby-evidence:${origin}`;
 
-const AUTO_RESUME_THROTTLE_MS = 24 * 60 * 60_000;
-
-function evidencePauseAutoKey(grantId: string, scope: string) {
-  return "evidencePauseAuto:" + grantId + ":" + scope;
-}
-
-function evidenceAutoResumeAtKey(grantId: string, scope: string) {
-  return "evidenceAutoResumeAt:" + grantId + ":" + scope;
-}
-
-type AutoPauseMeta = { reason: string; pausedAt: number };
-
-function isAutoPauseMeta(value: unknown): value is AutoPauseMeta {
-  return Boolean(
-    value &&
-    typeof value === "object" &&
-    typeof (value as AutoPauseMeta).reason === "string" &&
-    typeof (value as AutoPauseMeta).pausedAt === "number",
-  );
-}
-
-export async function isOrderHistoryOptedOut(
-  origin: string,
-  vendorAccount?: string | null,
-): Promise<boolean> {
-  const keys = [historyOffOriginKey(origin)];
-  if (vendorAccount) keys.push(historyOffAccountKey(vendorAccount));
-  const stored = await chrome.storage.local.get(keys);
-  return keys.some((key) => stored[key] === true);
-}
-
-export async function isOrderHistoryAccountOptedOut(
-  vendorAccount: string,
-): Promise<boolean> {
-  const key = historyOffAccountKey(vendorAccount);
-  return (await chrome.storage.local.get(key))[key] === true;
-}
-
-const LEGACY_HISTORY_PAUSE_MIGRATED_KEY = "legacyHistoryPauseMigrated";
-
-async function migrateLegacyOrderHistoryPausesUnlocked(): Promise<void> {
-  const all = await chrome.storage.local.get(null);
-  if (all[LEGACY_HISTORY_PAUSE_MIGRATED_KEY] === true) return;
-  const updates: Record<string, unknown> = {
-    [LEGACY_HISTORY_PAUSE_MIGRATED_KEY]: true,
-  };
-  for (const [key, value] of Object.entries(all)) {
-    if (!key.startsWith("orderHistoryProfiles:") || !Array.isArray(value))
-      continue;
-    const oldGrantId = key.slice("orderHistoryProfiles:".length);
-    if (!oldGrantId) continue;
-    for (const raw of value) {
-      const parsed = browserHistoryProfile.safeParse(raw);
-      if (!parsed.success) continue;
-      const pauseKey = evidencePauseKey(
-        oldGrantId,
-        parsed.data.accountIdentityDigest,
-      );
-      const pauseAutoKey = evidencePauseAutoKey(
-        oldGrantId,
-        parsed.data.accountIdentityDigest,
-      );
-      const manualKey = historyPausedKey(parsed.data.vendorAccount);
-      if (
-        all[pauseKey] === true &&
-        !isAutoPauseMeta(all[pauseAutoKey]) &&
-        all[manualKey] === undefined
-      ) {
-        updates[manualKey] = true;
-      }
-    }
-  }
-  await chrome.storage.local.set(updates);
-}
-
-export async function isOrderHistoryManuallyPaused(
-  vendorAccount: string,
-): Promise<boolean> {
-  const key = historyPausedKey(vendorAccount);
-  const stored = await chrome.storage.local.get([
-    key,
-    LEGACY_HISTORY_PAUSE_MIGRATED_KEY,
-  ]);
-  if (stored[LEGACY_HISTORY_PAUSE_MIGRATED_KEY] !== true) {
-    await writeInOrder(migrateLegacyOrderHistoryPausesUnlocked);
-    return (await chrome.storage.local.get(key))[key] === true;
-  }
-  return stored[key] === true;
-}
-
-export async function listOptedOutHistoryOrigins(): Promise<string[]> {
-  const all = await chrome.storage.local.get(null);
-  const origins: string[] = [];
-  for (const [key, value] of Object.entries(all)) {
-    if (!key.startsWith(HISTORY_OFF_PREFIX) || value !== true) continue;
-    const parsed = httpsOrigin.safeParse(key.slice(HISTORY_OFF_PREFIX.length));
-    if (parsed.success) origins.push(parsed.data);
-  }
-  return origins.sort();
-}
-
-export function markOrderHistoryAutoPaused(
-  grantId: string,
-  digest: string,
-  reason: string,
-): Promise<boolean> {
-  const pauseKey = evidencePauseKey(grantId, digest);
-  const pauseAutoKey = evidencePauseAutoKey(grantId, digest);
-  return writeInOrder(async () => {
-    const stored = await chrome.storage.local.get(pauseKey);
-    if (stored[pauseKey] === true) return false;
-    await chrome.storage.local.set({
-      [pauseKey]: true,
-      [pauseAutoKey]: { reason, pausedAt: Date.now() } satisfies AutoPauseMeta,
-    });
-    return true;
-  });
-}
-
-export async function canAutoResumeOrderHistory(
-  grantId: string,
-  digest: string,
-  now = Date.now(),
-): Promise<boolean> {
-  const pauseKey = evidencePauseKey(grantId, digest);
-  const pauseAutoKey = evidencePauseAutoKey(grantId, digest);
-  const resumeAtKey = evidenceAutoResumeAtKey(grantId, digest);
-  const stored = await chrome.storage.local.get([
-    pauseKey,
-    pauseAutoKey,
-    resumeAtKey,
-  ]);
-  if (stored[pauseKey] !== true || !isAutoPauseMeta(stored[pauseAutoKey])) {
-    return false;
-  }
-  const lastResumedAt = stored[resumeAtKey];
-  return (
-    typeof lastResumedAt !== "number" ||
-    !Number.isFinite(lastResumedAt) ||
-    now - lastResumedAt >= AUTO_RESUME_THROTTLE_MS
-  );
-}
-
-export function updateOrderHistoryProfile(
-  grantId: string,
-  profile: BrowserHistoryProfile,
-  action: "enroll" | "pause" | "resume" | "revoke",
-  validate?: (state: ExtensionState) => Promise<boolean>,
-  options: { automatic?: boolean } = {},
-) {
-  return writeInOrder(
-    async (): Promise<"changed" | "updated" | "limit" | "enrolled"> => {
-      await migrateLegacyOrderHistoryPausesUnlocked();
-      const stored = await orderHistoryProfiles(grantId);
-      const digest = profile.accountIdentityDigest;
-      const pauseKey = evidencePauseKey(grantId, digest);
-      const pauseAutoKey = evidencePauseAutoKey(grantId, digest);
-      const resumeAtKey = evidenceAutoResumeAtKey(grantId, digest);
-      const origin = new URL(profile.historyUrl).origin;
-      const offOriginKey = historyOffOriginKey(origin);
-      const offAccountKey = historyOffAccountKey(profile.vendorAccount);
-      const manualPausedKey = historyPausedKey(profile.vendorAccount);
-      const existing = stored.find(
-        (entry) => entry.vendorAccount === profile.vendorAccount,
-      );
-      if (action === "enroll") {
-        if (!browserHistoryProfile.safeParse(profile).success) return "changed";
-        if (options.automatic) {
-          const optOut = await chrome.storage.local.get([
-            offOriginKey,
-            offAccountKey,
-            manualPausedKey,
-          ]);
-          if (
-            optOut[offOriginKey] === true ||
-            optOut[offAccountKey] === true ||
-            optOut[manualPausedKey] === true
-          ) {
-            return "changed";
-          }
-        }
-        if (
-          existing ||
-          stored.some((entry) => entry.accountIdentityDigest === digest)
-        )
-          return "enrolled";
-        if (stored.length >= MAX_ORDER_HISTORY_PROFILES) return "limit";
-      } else if (
-        !existing ||
-        existing.historyUrl !== profile.historyUrl ||
-        existing.accountIdentityDigest !== digest
-      )
-        return "changed";
-      if (action === "resume" && options.automatic) {
-        if (
-          (await chrome.storage.local.get(manualPausedKey))[manualPausedKey] ===
-            true ||
-          !(await canAutoResumeOrderHistory(grantId, digest))
-        ) {
-          return "changed";
-        }
-      }
-      const state = await readState();
-      if (!isActiveGrant(state, null, grantId)) return "changed";
-      if (
-        (action === "enroll" || action === "resume") &&
-        (state.paused || !validate || !(await validate(state)))
-      )
-        return "changed";
-      const key = orderHistoryKey(grantId);
-      if (action !== "pause") await clearVerificationScope(grantId, digest);
-      if (action === "enroll") {
-        await chrome.storage.local.set({
-          [key]: [...stored, profile],
-          [pauseKey]: false,
-        });
-        const toRemove = [pauseAutoKey];
-        if (!options.automatic) {
-          toRemove.push(offOriginKey, offAccountKey, manualPausedKey);
-        }
-        await chrome.storage.local.remove(toRemove);
-      } else if (action === "revoke") {
-        await chrome.storage.local.set({
-          [key]: stored.filter((entry) => entry !== existing),
-          [offOriginKey]: true,
-          [offAccountKey]: true,
-        });
-        await chrome.storage.local.remove([
-          pauseKey,
-          pauseAutoKey,
-          manualPausedKey,
-        ]);
-      } else if (action === "pause") {
-        await chrome.storage.local.set({
-          [pauseKey]: true,
-          [manualPausedKey]: true,
-        });
-        await chrome.storage.local.remove(pauseAutoKey);
-      } else {
-        const updates: Record<string, unknown> = { [pauseKey]: false };
-        if (options.automatic) updates[resumeAtKey] = Date.now();
-        await chrome.storage.local.set(updates);
-        const toRemove = [pauseAutoKey];
-        if (!options.automatic) toRemove.push(manualPausedKey);
-        await chrome.storage.local.remove(toRemove);
-      }
-      return "updated";
-    },
-  );
-}
-
-const ORDER_VERIFICATION_TTL_MS = 30 * 60_000;
 const CARRIER_VERIFICATION_TTL_MS = 24 * 60 * 60_000;
-type VerificationTabKind = "order" | "carrier";
 type VerificationTab = {
   /** Original pause, even when the login page uses a sibling host. */
   scope?: string;
@@ -1178,7 +877,6 @@ export function rememberVerificationTab(
   grantId: string,
   tabId: number,
   url: string,
-  kind: VerificationTabKind,
   scope?: string,
 ) {
   return writeInOrder(async () => {
@@ -1186,10 +884,6 @@ export function rememberVerificationTab(
     const origin = new URL(url).origin;
     if (scope && !(await evidencePaused(grantId, scope))) return;
     const entries = await verificationTabs(grantId);
-    const ttl =
-      kind === "carrier"
-        ? CARRIER_VERIFICATION_TTL_MS
-        : ORDER_VERIFICATION_TTL_MS;
     await chrome.storage.session.set({
       evidenceHandoff: [
         ...entries.filter((t) =>
@@ -1201,14 +895,14 @@ export function rememberVerificationTab(
           tabId,
           scope,
           page: await sha256Hex(url),
-          expires: Date.now() + ttl,
+          expires: Date.now() + CARRIER_VERIFICATION_TTL_MS,
         },
       ],
     });
   });
 }
 
-/** A login challenge suspends a single enrollment without revoking the member's choice. */
+/** A sign-in or challenge pauses one carrier and keeps the member's choice. */
 export function evidencePauseKey(grantId: string, scope: string) {
   return "evidencePause:" + grantId + ":" + scope;
 }

@@ -58,8 +58,7 @@ and says how many of them Cubby has. Choose **Fill in the rest** or
 **Check these orders** to have Cubby work on the others. On a single order
 with missing details, choose **Fill in this order**. Cubby can follow a
 visible order number to its detail page even when the store uses a separate
-opaque order key. Opening Capture alone does not import orders or enroll the
-account in scheduled checks.
+opaque order key. Opening Capture alone does not import orders.
 
 On a saved order, **Itemized** means Cubby has the line items. **Settled**
 requires posted payments visible to you that cover the order and pass
@@ -77,10 +76,7 @@ A Run starts with evidence from the page you have open. On a shared store
 platform, starting from the exact store history lets Pi see the same paired
 order links as a direct read of that history. Capture keeps links under that
 history even on numbered pages. A platform-wide order list can supply links
-for review. Automatic checks require a history specific to one store and a
-recognizable signed-in account. On a shared host, Cubby also checks that the
-address matches the Vendor’s saved order history before starting a check and
-again before accepting results. A bookmark alone cannot grant access to a site.
+for review. A bookmark alone cannot grant access to a site.
 
 You can start from saved evidence
 in Work without Capture on this browser. Site visits require a connected,
@@ -101,8 +97,7 @@ Run. A follow needs a verified link from an earlier observation in that Run.
 During a commanded read, Capture can pair an order with a detail link on
 a subdomain of the requested site when the link's order ID matches the
 number printed on the same card. It keeps both identifiers when the link
-also carries a purchase order ID. This does not enroll a sign-in or expand
-automatic order checks.
+also carries a purchase order ID.
 
 Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
 permission, deny policy and the landing page. The browser claims commands
@@ -139,76 +134,11 @@ apply verified, reversible repairs under member policy and holds conflicts
 for review. Starting reconciliation does not authorize overriding member
 edits or decisions.
 
-## Order and parcel evidence opt-ins
+## Parcel checks
 
-When Cubby enables automatic setup in Capture's config, opening a signed-in
-order history automatically enrolls that store account if its visible orders
-match Cubby's local order index and you have not stopped checks for that store
-or account. Automatic pauses (for example after a temporary sign-in challenge)
-can resume on your next signed-in visit when the same account is verified,
-at most once every 24 hours. Manual pauses and **Stop checking** always stay
-in effect across browser re-enables and config refreshes.
-
-You can also enroll or re-enable manually: open a signed-in order list in
-Chrome and, in **Capture settings → Order history**, choose
-**Enable checks for this account**. The control requires a matching
-Cubby Vendor Account and a history address without a query or fragment.
-Chrome keeps the history path locally. The enrollment sent to Cubby contains
-the account reference, site origin and digests for the profile and address.
-Capture verifies the signed-in profile and checks it again on every page.
-It follows a visible Next link or the next number in a page navigation menu
-when the link changes only the page number in a query or a trailing
-`/page/2` path. Chrome keeps a fingerprint of that link for the Run, for
-up to 14 days. If the fingerprint is missing or competing links disagree,
-Capture leaves the check unresolved.
-If the list is still loading or needs a button click to show more orders,
-Capture leaves the check unresolved. It never clicks that button.
-A filtered list can still confirm a matching order or provide a next page.
-If Capture detects an active search, a date or status filter, or a partial
-result count, it leaves an unmatched order unresolved at the end of the list.
-A miss on an unfiltered enrolled history means only that Capture did
-not find the order on the pages it checked. If the history shows the number
-but Capture cannot verify the matching order, the check stays unresolved.
-Capture never sends the sought order number as a search query.
-
-When the order number is part of a detail link’s path, Capture checks
-the number printed on the link or in a heading on the same card or table
-row. If the row gives conflicting numbers or competing detail links,
-Capture leaves that match unresolved. It does not open the detail link.
-
-A history can point to order details on another host under the same store
-domain. Capture can confirm an order when the only link in a section is
-a detail link and its order ID matches the number printed beside the order
-label. That match proves presence only. Capture leaves the link unopened
-and sends no receipt from it.
-
-On an enrolled page, a store can also identify its main list with Schema.org
-`ItemList` and `Order` markup. Capture can verify an order without an English
-list heading when its printed `orderNumber` appears inside the only link
-in that row and matches the last segment of the same-origin URL. Without
-a recognized heading, Capture leaves a missing match unresolved.
-
-**Pause checks for this account** keeps the enrollment. To resume, open the saved history
-page with the original account and choose **Verify this account**.
-**Stop checking** removes the enrollment. A browser grant can hold up to
-20 account enrollments. If a site omits a verifiable account marker,
-Capture cannot enroll it for automatic checks. When Cubby recognizes the
-Vendor Account, **Check these orders** still works without enrollment. A visible order number alone does not identify its detail link.
-
-**Check this account** looks for one eligible order on the selected
-enrollment. It follows verified pages for that Run only. It leaves other
-accounts, parcels, Pi commands and the regular discovery schedule alone.
-Explicit checks can run during quiet hours. Capture checks pause state,
-permissions and the signed-in account on every page. Use **Reconcile now** on the Vendor Account to review a
-wider period.
-
-Capture shows the vendor name when Cubby confirms that the open page matches
-the saved Vendor Account. To resume a paused check, open the original store
-account and choose **Verify this account**. Stopping a check removes its
-enrollment. To enable it again, use the signed-in order list and matching
-Cubby Vendor Account.
-
-A miss means the check did not find the order in the pages it read.
+Capture reads a store’s order history when a Run opens it or when you choose
+**Check these orders** on it. It keeps no list of store accounts, and it
+removes the history addresses that earlier releases saved.
 
 Under **Check incoming packages**, Cubby turns on tracking sites supplied by
 automatic setup by default (up to 20 exact HTTPS origins). Expand
@@ -228,15 +158,14 @@ reader can open a recognized tracking-details disclosure. Cubby verifies the
 quoted evidence and records the outcome on the Run. These checks supply
 evidence and previews. They do not save clips, book a Purchase or update
 Shipment or financial records. Safari supports clipping and Run commands
-through the Cubby app's native bridge. These order and parcel checks
-require Chrome.
+through the Cubby app's native bridge. Parcel checks require
+Chrome.
 
 When a scheduled check finds work, Capture checks the next eligible package
-or order after each verified result. It requests pending pages first when
-an order spans several pages. Each scheduled poll handles up to five commands.
+after each verified result. Each scheduled poll handles up to five commands.
 If it reaches that limit, the next scheduled poll can continue. The 15-minute
 discovery interval starts when Cubby reports no more eligible work and no
-other local check is running. If Cubby skipped a site or account because a
+other local check is running. If Cubby skipped a site because a
 previous check still holds its lease, Capture tries again on the next poll.
 
 **Check now** asks for eligible work. It can return **No new check started**
@@ -244,8 +173,7 @@ when nothing is available. When a carrier pauses tracking, the Capture
 icon shows **!** unless the current page has its own badge. Open Capture
 to see which carrier needs attention. Open the verification tab there if it’s
 still available, or open the carrier’s tracking page in Chrome. Verification
-tab links stay available for up to 24 hours for carrier checks and 30 minutes
-for order history checks, and only for that exact open page in the same Chrome
+tab links stay available for up to 24 hours, and only for that exact open page in the same Chrome
 session and active browser grant. Complete any verification, or if the tracking
 page loads normally, choose **Resume** for that carrier to restart checks.
 Resuming clears that verification shortcut and leaves the tab open.
@@ -254,31 +182,24 @@ Restore Chrome site access if needed. Then choose **Retry parcel** in
 even during quiet hours. The carrier must still be enabled. Automatic checks
 respect quiet hours.
 
-An account mismatch pauses automatic order checks for that profile. Open
-the original account and choose **Verify this account**. If the Run is
-still eligible, Capture can resume on the same history page after the retry
-delay. The first delay is five minutes and the second is ten. Verification
-does not reset the three attempts per page or extend the approval.
-
 ## Pi commands
 
 When Pi queues a command, Cubby signals connected Chrome browsers for the
 member who started the Run. No Cubby tab needs to be open. The signal carries
 only a revision. Capture checks for commands with its existing grant, even
-during quiet hours for a manual Run. The signal never starts an order history
-or parcel check. If the connection drops, Capture checks for a missed signal
+during quiet hours for a manual Run. The signal never starts a parcel check. If the connection drops, Capture checks for a missed signal
 on reconnect and keeps its regular minute alarm outside quiet hours.
 
 ## Diagnostics and recovery
 
 - With the Chrome native host installed, run
   `pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'`
-  to see site access for package checks and saved order accounts on this browser. Browser pause and
+  to see site access for package checks on this browser. Browser pause and
   quiet hours are shown separately. Under `alarms`, `tasks` and `config` give the
   next scheduled times in Unix milliseconds. A null means the alarm is
   missing. Capture restores missing alarms on worker startup or a
   `wakeAgentCommands` request. That request polls for Pi commands immediately
-  and leaves parcel and order checks on their regular schedule.
+  and leaves parcel checks on their regular schedule.
   If a manual Run started through MCP is waiting for Chrome, use
   `pnpm --dir apps/chrome native-host:call '{"command":"wakeAgentCommands"}'`
   to avoid waiting for the next minute alarm. If Pi spends longer than 30 seconds
@@ -286,7 +207,7 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   the retained tab’s Run status. These background checks respect quiet hours.
   A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
-  no tabs and returns no tracking numbers, account IDs or page content.
+  no tabs and returns no tracking numbers or page content.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
   use **Retry sync**. Check **Chrome access** if the extension reports missing
   site access. Use **Pause browser** to stop all browser reads temporarily. Use **Disable
@@ -294,8 +215,7 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   reconnect an explicitly disabled installation.
 - Local extension storage holds the installation ID, connection status,
   cached config and index, pause setting, up to 40 recent activity entries,
-  and order history and tracking-origin enrollment and check state scoped to
-  the grant. Activity can include order IDs, totals and item previews. Session
+  and tracking-site choices and check state scoped to the grant. Activity can include order IDs, totals and item previews. Session
   storage holds runner state, active Runs, verification tabs and recent receipt
   fingerprints. Chrome clears session storage on exit. Both areas are
   restricted to trusted extension contexts.

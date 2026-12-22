@@ -594,12 +594,7 @@ export async function startMockCubby(): Promise<MockCubby> {
           ? undefined
           : accept(path, evidenceClaimRequest, evidence, send);
       if (evidence !== undefined && !request) return;
-      const command =
-        request &&
-        (("checkHistory" in request && request.checkHistory) ||
-          request.resumeParcel)
-          ? undefined
-          : commands.shift();
+      const command = request?.resumeParcel ? undefined : commands.shift();
       recordRequest(command);
       if (command)
         return reply(
@@ -616,9 +611,6 @@ export async function startMockCubby(): Promise<MockCubby> {
           parcelLinks:
             poll.parcelPaths === true ? ("paths" as const) : (true as const),
         }),
-        ...("histories" in poll && {
-          histories: evidenceClaimRequest.shape.histories.parse(poll.histories),
-        }),
         ...("trackingOrigins" in poll && {
           trackingOrigins: evidenceClaimRequest.shape.trackingOrigins.parse(
             poll.trackingOrigins,
@@ -629,12 +621,6 @@ export async function startMockCubby(): Promise<MockCubby> {
         send(200, {
           ...manual,
           evidence: result,
-          ...(poll.profilePause === true &&
-            answer?.action === "claim" &&
-            answer.claim?.automatic &&
-            answer.claim.target.kind === "missing_order" && {
-              profilePause: true,
-            }),
           ...(poll.parcelReview === true &&
             answer?.action === "claim" &&
             answer.claim?.target.kind === "carrier_tracking" && {

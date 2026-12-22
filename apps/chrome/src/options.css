@@ -354,9 +354,7 @@ main {
   align-items: flex-end;
 }
 
-#recent-projects:empty,
-#order-history-controls:empty,
-#order-history-message:empty {
+#recent-projects:empty {
   display: none;
 }
 
@@ -429,13 +427,8 @@ footer:empty,
   display: none;
 }
 
-#order-history-controls,
 #tracking-controls {
   margin-block: 8px;
-}
-
-#order-history-controls .actions {
-  margin-bottom: 8px;
 }
 
 #dev-origin-form input {

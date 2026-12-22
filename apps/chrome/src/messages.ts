@@ -1,4 +1,3 @@
-import type { BrowserHistoryProfile } from "@cubby/schemas/browser-evidence";
 /**
  * Requests the popup sends the worker. Only the extension's own pages may
  * send them; the worker checks the sender before acting.
@@ -86,7 +85,6 @@ export type WorkerRequest =
       type: "check-now";
       grantId: string;
       resumeParcel?: string;
-      history?: BrowserHistoryProfile;
     }
   | { type: "re-enable-browser"; origin?: string }
   | { type: "set-dev-origin"; origin: string }
@@ -94,16 +92,6 @@ export type WorkerRequest =
   | { type: "updater-check" }
   | { type: "updater-activate" }
   | { type: "updater-reset-release" };
-
-/** Whether a detected page qualifies as an enrollable order history list. */
-export function detectedOrderHistory(detected: Detected | null, url: string) {
-  return (
-    detected?.kind === "order_list" &&
-    detected.pageUrl === url &&
-    !detected.challenge &&
-    !detected.multiRecord
-  );
-}
 
 /** `browserContextInput` for the detected page. */
 export function contextRequest(detected: Detected): ContextRequest {

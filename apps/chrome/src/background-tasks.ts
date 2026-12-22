@@ -30,13 +30,11 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   BROWSER_EVIDENCE_VERSION,
-  BROWSER_EVIDENCE_MAX_PAGE,
   singleParcelExcerpt,
   parcelIdentifierSource,
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
-  type BrowserHistoryProfile,
   type BrowserCaptureMs,
   browserCaptureMs,
   type BrowserEvidenceClaim,
@@ -48,10 +46,6 @@ import {
   readEvidenceDocument,
   supportsBrowserEvidence,
 } from "./background-evidence.ts";
-import {
-  hasAnyKnownAccountOrder,
-  hasIndexedOrdersForAccount,
-} from "./order-history.ts";
 import {
   bareUrl,
   cubby,
@@ -71,7 +65,6 @@ import {
 import { loadLinkedPhotos } from "./linked-photos.ts";
 import {
   carrierEligibility,
-  orderCheckAccess,
   deniedDomains,
   hasHostPermission,
   isCubbyOrigin,
@@ -81,7 +74,6 @@ import {
   displayDomain,
   hostOf,
   isSharedCommercePage,
-  orderLinkDomain,
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
@@ -98,19 +90,14 @@ import {
   activeGrantId,
   RUNNER_LOCK,
   evidenceScopeLock,
-  orderHistoryProfiles,
-  observedHistoryPages,
-  rememberHistoryPage,
   evidencePauseKey,
   evidencePaused,
-  markOrderHistoryAutoPaused,
   effectiveTrackingOrigins,
   appendActivity,
   readSession,
   readState,
   sameConnection,
   rememberVerificationTab,
-  verificationTabs,
   writeRunnerSession,
   type IdleObservation,
   type RunnerTab,
@@ -121,7 +108,7 @@ import { isUpdateActivating } from "./updater.ts";
 
 const LOAD_TIMEOUT = 15_000;
 // Reserve one slot for an explicit check or retry even while both unattended
-// slots are leased. All slots share the same origin/profile locks.
+// slots are leased. All slots share the same origin locks.
 const BACKGROUND_EVIDENCE_SLOTS = [0, 1] as const;
 const INTERACTIVE_EVIDENCE_SLOT = 2;
 const EVIDENCE_SLOTS = [
@@ -1162,23 +1149,6 @@ async function verifyPostReadDocument(options: {
   return { ok: true };
 }
 
-async function isUnverifiedConfigOnlyMiss(
-  vendorAccount: string,
-  visibleOrderIds: readonly string[] | undefined,
-): Promise<boolean> {
-  if (!visibleOrderIds?.length) return false;
-  const liveState = await readState();
-  const knownHashes = new Set(liveState.config?.config.knownIndex.hashes ?? []);
-  if (!(await hasIndexedOrdersForAccount(knownHashes, vendorAccount))) {
-    return false;
-  }
-  return !(await hasAnyKnownAccountOrder(
-    knownHashes,
-    vendorAccount,
-    visibleOrderIds,
-  ));
-}
-
 /**
  * Member-triggered single-URL capture from the Cubby web app or local native
  * host. Opens the page in the collapsed "Cubby" tab group (or visibly when
@@ -2096,17 +2066,6 @@ async function exchangeEvidence(
   return parsed.success ? parsed.data : null;
 }
 
-// A numeric page can change only the index's page selector. Never accept
-// extra parameters, an opaque cursor or a path supplied by the document.
-function historyPages(index: string, page: number) {
-  return [
-    ...["page", "p", "pageNumber", "page_number"].map(
-      (key) => index + "?" + key + "=" + page,
-    ),
-    index.replace(/\/$/u, "") + "/page/" + page,
-  ];
-}
-
 async function executeEvidenceClaim(
   connection: Connection,
   grantId: string,
@@ -2114,92 +2073,38 @@ async function executeEvidenceClaim(
   slot: EvidenceSlot,
   selectedEvidence: boolean,
 ) {
-  const destination = browserEvidenceDestination(claim.target);
-  if (!destination) return;
-  const reportUrl = destination.href;
-  const order = claim.target.kind === "missing_order" ? claim.target : null;
-  const localProfile = async () =>
-    (await orderHistoryProfiles(grantId)).find(
-      (entry) =>
-        entry.vendorAccount === order?.vendorAccount &&
-        entry.accountIdentityDigest === order.accountIdentityDigest,
-    );
-  const profile = order ? await localProfile() : undefined;
-  if (
-    order &&
-    (!claim.automatic ||
-      !profile ||
-      new URL(profile.historyUrl).origin !== order.history.origin ||
-      (await sha256Hex(profile.historyUrl)) !== order.history.key)
-  )
-    return;
-  const fingerprint = (page: number, link: string) =>
-    sha256Hex(
-      JSON.stringify([
-        grantId,
-        claim.run,
-        order?.vendorAccount,
-        order?.orderNumber,
-        order?.accountIdentityDigest,
-        order?.history.key,
-        page,
-        link,
-      ]),
-    );
-  async function observedPage(index: string, page: number) {
-    if (page === 1) return index;
-    const pages = await observedHistoryPages();
-    const matches = [];
-    for (const link of historyPages(index, page)) {
-      if (pages[await fingerprint(page, link)]) matches.push(link);
-    }
-    return matches.length === 1 ? matches[0] : undefined;
-  }
-  const observed =
-    profile && order
-      ? await observedPage(profile.historyUrl, order.page)
-      : destination.href;
-  const url = observed ?? destination.href;
+  const { target } = claim;
+  const destination = browserEvidenceDestination(target);
+  if (!destination || target.kind !== "carrier_tracking") return;
+  const { trackingNumber } = target;
+  const { href: url, origin: scope } = destination;
   const initialAutomaticOrigins = (await readState()).config?.config
     .automaticSetup?.trackingOrigins;
   if (
-    claim.target.kind === "carrier_tracking" &&
     !(
       await effectiveTrackingOrigins(grantId, initialAutomaticOrigins)
-    ).includes(new URL(url).origin)
+    ).includes(scope)
   )
     return;
-  async function enrolled() {
-    if (!order || !profile) return false;
-    return (await localProfile())?.historyUrl === profile.historyUrl;
-  }
   const exactUrl = (candidate: string) =>
-    profile
-      ? candidate === url
-      : browserEvidenceUrlMatches(claim.target, candidate);
+    browserEvidenceUrlMatches(target, candidate);
   const lease = {
     version: BROWSER_EVIDENCE_VERSION,
     run: claim.run,
     lease: claim.lease,
   };
-  const scope =
-    claim.target.kind === "missing_order"
-      ? claim.target.accountIdentityDigest
-      : new URL(url).origin;
   const localGrant = async (pausedHere = false) => {
     const state = await readState();
     return (
       (!claim.automatic ||
         pausedHere ||
         !(await evidencePaused(grantId, scope))) &&
-      ((order && (await enrolled())) ||
-        (claim.target.kind === "carrier_tracking" &&
-          (
-            await effectiveTrackingOrigins(
-              grantId,
-              state.config?.config.automaticSetup?.trackingOrigins,
-            )
-          ).includes(new URL(url).origin))) &&
+      (
+        await effectiveTrackingOrigins(
+          grantId,
+          state.config?.config.automaticSetup?.trackingOrigins,
+        )
+      ).includes(scope) &&
       Date.parse(claim.expiresAt) > Date.now() &&
       (!claim.automatic ||
         selectedEvidence ||
@@ -2236,86 +2141,33 @@ async function executeEvidenceClaim(
   const outcome = {
     acknowledged: false,
     verified: false,
-    localNotice: false,
-    moreHistory: false,
   };
   let paused = false;
   const report = async (
-    result: Exclude<BrowserEvidenceResult, { kind: "carrier_tracking" }>,
+    result: Extract<BrowserEvidenceResult, { kind: "parcel_page" | "refused" }>,
     explanation?: string,
   ) => {
     if (!(await localGrant(paused)) || (!handedOff && !stillOwnsTab())) return;
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
-      ...(paused && order && { profilePaused: true as const }),
       result,
     });
-    if (ack?.action !== "report" || !ack.accepted) {
-      if (paused && order && (await localGrant(true))) {
-        const detail =
-          "Order checks paused. Cubby could not confirm this report. Verify the account in Capture settings.";
-        await appendActivity(
-          connection,
-          {
-            key: "evidence:" + claim.run,
-            kind: "background",
-            at: new Date().toISOString(),
-            title: displayDomain(url) + " · " + detail,
-            outcome: "needs_human",
-            detail,
-            entityShortcode: claim.run,
-          },
-          grantId,
-        );
-        outcome.localNotice = true;
-      }
-      return;
-    }
+    if (ack?.action !== "report" || !ack.accepted) return;
     outcome.acknowledged = true;
     if (!(await localGrant(paused))) return;
-    // The server acknowledges the last page but retains a scan_limit refusal.
-    const scanLimit =
-      result.kind === "missing_order" &&
-      !result.orderFound &&
-      result.hasNextPage &&
-      claim.target.kind === "missing_order" &&
-      claim.target.page >= BROWSER_EVIDENCE_MAX_PAGE;
-    outcome.moreHistory =
-      result.kind === "missing_order" && result.hasNextPage && !scanLimit;
-    outcome.verified =
-      !scanLimit &&
-      result.kind !== "refused" &&
-      (result.kind !== "parcel_page" || !!ack.verifiedStatus);
+    outcome.verified = result.kind === "parcel_page" && !!ack.verifiedStatus;
     const detail =
-      paused && order
-        ? "Order checks paused. " +
-          (result.kind === "refused" && result.reason === "permission"
-            ? "Restore site access. "
-            : "") +
-          (ack.retryAfter
-            ? "Verify this account to retry this order after " +
-              new Date(ack.retryAfter).toLocaleTimeString() +
-              "."
-            : "This check ended. Verify this account for future checks.")
-        : result.kind === "refused" && result.reason === "permission"
+      result.kind === "parcel_page"
+        ? (ack.verifiedStatus?.replaceAll("_", " ") ??
+          "Couldn’t verify the current parcel status")
+        : result.reason === "permission"
           ? "Check site access in Capture settings."
-          : result.kind === "parcel_page"
-            ? (ack.verifiedStatus?.replaceAll("_", " ") ??
-              "Couldn’t verify the current parcel status")
-            : paused
-              ? "Tracking paused. " +
-                (explanation ? explanation.replace(/\.+$/u, "") + ". " : "") +
-                "Check the carrier’s tracking page in Chrome, then resume tracking in Capture."
-              : result.kind === "refused"
-                ? "Check stopped: " + (explanation ?? result.reason)
-                : result.orderFound
-                  ? "Order found"
-                  : scanLimit
-                    ? "History scan limit reached. Order still unresolved."
-                    : result.hasNextPage
-                      ? "Checking more orders"
-                      : "Not found on the pages checked";
+          : paused
+            ? "Tracking paused. " +
+              (explanation ? explanation.replace(/\.+$/u, "") + ". " : "") +
+              "Check the carrier’s tracking page in Chrome, then resume tracking in Capture."
+            : "Check stopped: " + (explanation ?? result.reason);
     await appendActivity(
       connection,
       {
@@ -2323,9 +2175,8 @@ async function executeEvidenceClaim(
         retryOrigin:
           claim.automatic &&
           result.kind === "refused" &&
-          (paused || result.reason === "unavailable") &&
-          claim.target.kind === "carrier_tracking"
-            ? new URL(url).origin
+          (paused || result.reason === "unavailable")
+            ? scope
             : null,
         kind: "background",
         at: new Date().toISOString(),
@@ -2344,18 +2195,12 @@ async function executeEvidenceClaim(
     // Persist the pause before relinquishing the tab or sending the report.
     if (
       claim.automatic &&
-      (reason === "challenge" ||
-        reason === "permission" ||
-        (order && reason === "identity"))
+      (reason === "challenge" || reason === "permission")
     ) {
       if (!(await localGrant()) || !stillOwnsTab()) return;
-      if (order) {
-        await markOrderHistoryAutoPaused(grantId, scope, reason);
-      } else {
-        await chrome.storage.local.set({
-          [evidencePauseKey(grantId, scope)]: true,
-        });
-      }
+      await chrome.storage.local.set({
+        [evidencePauseKey(grantId, scope)]: true,
+      });
       paused = true;
     }
     if (
@@ -2388,7 +2233,6 @@ async function executeEvidenceClaim(
           grantId,
           ownedTab,
           tab.url,
-          claim.target.kind === "carrier_tracking" ? "carrier" : "order",
           paused ? scope : undefined,
         );
       }
@@ -2396,105 +2240,36 @@ async function executeEvidenceClaim(
     await report({ kind: "refused", reason }, explanation);
   };
 
-  if (!observed) {
-    await refuse(
-      "unavailable",
-      "The next history link needs to be verified again.",
-    );
-    return outcome;
-  }
   if (!(await localAccess()) || !(await hasHostPermission(url))) {
     await refuse("permission");
     return outcome;
   }
-  const reviewingParcel = claim.target.kind === "carrier_tracking";
-  // Only borrow a matching history document. Never navigate, register for
-  // crash cleanup or close a member's tab. The reader checks account identity.
-  if (order && BROWSER_TARGET === "chrome") {
-    const tabs = await chrome.tabs.query({ url: new URL(url).origin + "/*" });
-    const [{ runner }, handoffs] = await Promise.all([
-      readSession(),
-      verificationTabs(grantId),
-    ]);
-    for (const tab of tabs) {
-      if (
-        !tab.id ||
-        tab.id === agentTab ||
-        tab.id === runner?.tabId ||
-        isEvidenceRunnerTab(tab.id) ||
-        handoffs.some((entry) => entry.tabId === tab.id) ||
-        tab.pendingUrl ||
-        tab.status !== "complete" ||
-        !tab.url ||
-        !exactUrl(tab.url)
-      )
-        continue;
-      if ((await observe(tab)) !== "miss") return outcome;
-    }
-  }
   await observe();
   return outcome;
 
-  function canTryFreshHistory(
-    reason:
-      | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
-      | undefined,
-  ) {
-    return reason !== "challenge" && reason !== "permission";
-  }
-
-  async function verifyContinuation(link: string | null) {
-    if (!order || !link || order.page >= BROWSER_EVIDENCE_MAX_PAGE) return true;
-    const page = order.page + 1;
-    const links = profile ? historyPages(profile.historyUrl, page) : null;
-    const valid = links
-      ? links.includes(link)
-      : browserEvidenceUrlMatches({ ...order, page }, link);
-    if (!valid) {
-      await refuse("redirect");
-      return false;
-    }
-    if (!links) return true;
-    if (!(await localGrant()) || !stillOwnsTab()) return false;
-    const alternatives = await Promise.all(
-      links.map((candidate) => fingerprint(page, candidate)),
-    );
-    return rememberHistoryPage(
-      alternatives[links.indexOf(link)]!,
-      alternatives,
-      grantId,
-    );
-  }
-
-  async function observe(history?: chrome.tabs.Tab): Promise<"miss" | void> {
-    if (!url) return;
+  async function observe() {
     try {
-      const guarded =
-        history?.id !== undefined
-          ? { ok: true as const, tabId: history.id }
-          : await openGuardedBackgroundTab({
-              url,
-              taskId: `evidence:${claim.run}`,
-              claimToken: claim.lease,
-              grantId,
-              exactUrl,
-              allowLoadingParcel: reviewingParcel,
-              allowRootRedirect: claim.target.kind === "carrier_tracking",
-              beforeNavigate: check,
-              evidenceTab: {
-                owns,
-                async register(id) {
-                  ownedTab = id;
-                  const evidence = { slot, owned: true };
-                  evidenceTabs.set(id, evidence);
-                  await chrome.storage.session.set({
-                    [evidenceTabKey(slot)]: id,
-                  });
-                  const tab = await chrome.tabs.get(id).catch(() => null);
-                  if (tab?.active) evidence.owned = false;
-                },
-              },
-            });
+      const guarded = await openGuardedBackgroundTab({
+        url,
+        taskId: `evidence:${claim.run}`,
+        claimToken: claim.lease,
+        grantId,
+        exactUrl,
+        allowLoadingParcel: true,
+        allowRootRedirect: true,
+        beforeNavigate: check,
+        evidenceTab: {
+          owns,
+          async register(id) {
+            ownedTab = id;
+            const evidence = { slot, owned: true };
+            evidenceTabs.set(id, evidence);
+            await chrome.storage.session.set({ [evidenceTabKey(slot)]: id });
+            const tab = await chrome.tabs.get(id).catch(() => null);
+            if (tab?.active) evidence.owned = false;
+          },
+        },
+      });
       if (!guarded.ok) {
         const stopReason = ():
           | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
@@ -2525,20 +2300,14 @@ async function executeEvidenceClaim(
       };
       const authorizedDocument = async () => {
         const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
-        if (!stillOwnsTab() || (!history && live?.active)) return null;
+        if (!stillOwnsTab() || live?.active) return null;
         if (
           [live?.pendingUrl, live?.url].some((href) => href && humanUrl(href))
         ) {
           await refuse("challenge");
           return null;
         }
-        if (
-          !live?.url ||
-          live.pendingUrl ||
-          !exactUrl(live.url) ||
-          (history && history.url !== live.url)
-        ) {
-          if (history) return "miss" as const;
+        if (!live?.url || live.pendingUrl || !exactUrl(live.url)) {
           await refuse(
             "redirect",
             live?.pendingUrl
@@ -2558,7 +2327,7 @@ async function executeEvidenceClaim(
       let expanded = false;
       let disclosureIssue: string | undefined;
       // Give a late summary its own opportunity to expand and verify the new view.
-      const reads = reviewingParcel ? 6 : 3;
+      const reads = 6;
       type Refusal =
         | Extract<
             Awaited<ReturnType<typeof readEvidenceDocument>>,
@@ -2568,16 +2337,9 @@ async function executeEvidenceClaim(
       const canHydrate = (attempt: number, observation: Refusal) => {
         if (observation?.disclosureIssue)
           disclosureIssue = observation.disclosureIssue;
-        if (
-          reviewingParcel &&
-          (!observation || observation.parcelIssue === "missing")
-        )
+        if (!observation || observation.parcelIssue === "missing")
           return attempt < reads - 1;
-        return (
-          attempt < 2 &&
-          (!observation ||
-            ["unavailable", "identity"].includes(observation.reason))
-        );
+        return attempt < 2 && observation.reason === "unavailable";
       };
       const explainStop = (observation: Refusal) => {
         switch (observation?.parcelIssue) {
@@ -2608,16 +2370,9 @@ async function executeEvidenceClaim(
             func: readEvidenceDocument,
             args: [
               url,
-              claim.target,
+              trackingNumber,
               !expanded && active === false && attempt < reads - 1,
               parcelIdentifierSource,
-              profile && isSharedCommercePage(profile.historyUrl)
-                ? profile.historyUrl
-                : null,
-              claim.target.kind === "missing_order"
-                ? (orderLinkDomain(url) ?? null)
-                : null,
-              true,
             ],
           })
           .catch(() => []);
@@ -2632,16 +2387,10 @@ async function executeEvidenceClaim(
 
       for (let attempt = 0; attempt < reads; attempt += 1) {
         const live = await authorizedDocument();
-        if (live === "miss") return "miss";
         if (!live) return;
         const read = await readPage(live.url, live.active, attempt);
         const { observation } = read;
         if (!observation || observation.kind === "refused") {
-          if (history && canTryFreshHistory(observation?.reason)) {
-            const page = await authorizedDocument();
-            if (page) return "miss";
-            return;
-          }
           if (canHydrate(attempt, observation)) {
             await new Promise((resolve) => setTimeout(resolve, 1_000));
             if (!(await check())) return;
@@ -2654,66 +2403,25 @@ async function executeEvidenceClaim(
           return;
         }
         const after = await authorizedDocument();
-        if (after === "miss") return "miss";
         if (!after || after.url !== live.url) return;
         if (!(await unchanged(read.documentId, live.url))) {
-          if (history) return "miss";
           await refuse("unavailable");
           return;
         }
-        if (observation.kind === "parcel_page") {
-          if (
-            !singleParcelExcerpt(
-              observation.excerpt,
-              observation.trackingNumber,
-            )
-          ) {
-            await refuse(
-              "unavailable",
-              "Couldn’t isolate a single tracking number",
-            );
-            return;
-          }
-          await report({
-            ...observation,
-            finalUrl: new URL(after.url).origin,
-          });
-          return;
-        }
-        if (observation.kind !== "order") return;
-        if (claim.target.kind !== "missing_order") return;
-        if (history && !observation.orderFound) return "miss";
         if (
-          claim.target.page === 1 &&
-          !observation.orderFound &&
-          observation.accountProof === "config" &&
-          (await isUnverifiedConfigOnlyMiss(
-            claim.target.vendorAccount,
-            observation.visibleOrderIds,
-          ))
+          !singleParcelExcerpt(observation.excerpt, observation.trackingNumber)
         ) {
-          await refuse("unavailable");
+          await refuse(
+            "unavailable",
+            "Couldn’t isolate a single tracking number",
+          );
           return;
         }
-        if (!(await verifyContinuation(observation.nextPageUrl))) return;
-        await report({
-          kind: "missing_order",
-          // Enrolled histories report only the origin. Chrome checked
-          // the document against the saved address and exact page above.
-          finalUrl: reportUrl,
-          accountIdentityDigest: observation.identity,
-          orderFound: observation.orderFound,
-          hasNextPage: observation.nextPageUrl !== null,
-          ...(claim.target.history &&
-            observation.nextPageUrl &&
-            claim.target.page < BROWSER_EVIDENCE_MAX_PAGE && {
-              nextPage: claim.target.page + 1,
-            }),
-        });
+        await report({ ...observation, finalUrl: new URL(after.url).origin });
         return;
       }
     } finally {
-      if (!history && ownedTab !== undefined) {
+      if (ownedTab !== undefined) {
         try {
           if (!handedOff) {
             const tab = await chrome.tabs.get(ownedTab).catch(() => null);
@@ -2729,38 +2437,12 @@ async function executeEvidenceClaim(
   }
 }
 
-async function evidenceScope(
-  grantId: string,
-  state: ExtensionState,
-  selected?: BrowserHistoryProfile,
-) {
-  const histories = [];
-  // Resolve the exact saved profile again on every page. A stale Settings
-  // button cannot follow a changed enrollment or enable other origins.
-  const entries = await orderHistoryProfiles(grantId);
-  for (const entry of entries) {
-    if (
-      selected &&
-      (entry.vendorAccount !== selected.vendorAccount ||
-        entry.accountIdentityDigest !== selected.accountIdentityDigest ||
-        entry.historyUrl !== selected.historyUrl)
-    )
-      continue;
-    const url = entry.historyUrl;
-    if ((await orderCheckAccess(grantId, state, entry)) !== "eligible")
-      continue;
-    histories.push({
-      vendorAccount: entry.vendorAccount,
-      accountIdentityDigest: entry.accountIdentityDigest,
-      history: { origin: new URL(url).origin, key: await sha256Hex(url) },
-    });
-  }
-  const trackingOrigins = selected
-    ? []
-    : (await carrierEligibility(grantId, state)).sites
-        .filter((entry) => entry.status === "eligible")
-        .map((entry) => entry.origin);
-  return { histories, trackingOrigins };
+/** The carriers this browser may check now. */
+async function carrierOrigins(grantId: string, state: ExtensionState) {
+  const { sites } = await carrierEligibility(grantId, state);
+  return sites
+    .filter((entry) => entry.status === "eligible")
+    .map((entry) => entry.origin);
 }
 
 function dispatchEvidence(
@@ -2772,17 +2454,13 @@ function dispatchEvidence(
 ) {
   const origin = browserEvidenceDestination(claim.target)?.origin;
   if (!origin) return Promise.resolve(undefined);
-  const profile =
-    claim.target.kind === "missing_order"
-      ? claim.target.accountIdentityDigest
-      : "";
   // A leased claim may arrive for a busy scope. Wait only while there is
   // time to observe it. The server can retry an unreported lease on expiry.
   const wait = Date.parse(claim.expiresAt) - Date.now() - LOAD_TIMEOUT;
   if (!(wait > 0)) return Promise.resolve(undefined);
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
-    .request(evidenceScopeLock(origin, profile), { signal }, () =>
+    .request(evidenceScopeLock(origin), { signal }, () =>
       executeEvidenceClaim(connection, grantId, claim, slot, selectedEvidence),
     )
     .catch((error: unknown) => {
@@ -2792,64 +2470,27 @@ function dispatchEvidence(
     });
 }
 
-type EvidenceScope = Awaited<ReturnType<typeof evidenceScope>>;
-
-function matchesRequestedEvidence(
-  claim: BrowserEvidenceClaim,
-  history: EvidenceScope["histories"][number] | undefined,
-  resumeHistory: BrowserEvidenceClaim["run"] | undefined,
-  resumeParcel: string | undefined,
-) {
-  if (resumeParcel) return claim.target.kind === "carrier_tracking";
-  if (!history) return true;
-  return (
-    claim.automatic === true &&
-    (!resumeHistory || resumeHistory === claim.run) &&
-    claim.target.kind === "missing_order" &&
-    claim.target.vendorAccount === history.vendorAccount &&
-    claim.target.accountIdentityDigest === history.accountIdentityDigest &&
-    claim.target.history?.key === history.history.key &&
-    claim.target.history.origin === history.history.origin
-  );
-}
-
 function evidencePoll(
-  scope: EvidenceScope | undefined,
-  checkHistory: EvidenceScope["histories"][number] | undefined,
-  resumeHistory: BrowserEvidenceClaim["run"] | undefined,
+  trackingOrigins: string[] | undefined,
   resumeParcel: string | undefined,
   discoveryDue: boolean,
   draining: boolean,
 ) {
-  const authorized =
-    !!scope && Boolean(scope.histories.length || scope.trackingOrigins.length);
+  const authorized = !!trackingOrigins?.length;
   const discover = discoveryDue && authorized;
-  const pendingOnly =
-    !checkHistory && !resumeParcel && !discover && (authorized || draining);
+  // A later poll of one drain is no discovery: Cubby may start a Run on those.
+  const pendingOnly = !resumeParcel && !discover && (authorized || draining);
   return {
     discover,
     body: {
       parcelLinks: true,
       parcelPaths: true,
       parcelReview: true,
-      profilePause: true,
-      ...(!checkHistory &&
-        !resumeParcel &&
-        scope?.histories.length && {
-          histories: scope.histories,
-        }),
-      ...(!checkHistory &&
-        scope?.trackingOrigins.length && {
-          trackingOrigins: scope.trackingOrigins,
-        }),
+      ...(authorized && { trackingOrigins }),
       evidence: {
         version: BROWSER_EVIDENCE_VERSION,
         action: "claim",
-        ...(checkHistory
-          ? { checkHistory: { ...checkHistory, resume: resumeHistory } }
-          : resumeParcel
-            ? { resumeParcel }
-            : pendingOnly && { pendingOnly }),
+        ...(resumeParcel ? { resumeParcel } : pendingOnly && { pendingOnly }),
       },
     },
   };
@@ -2866,17 +2507,12 @@ export async function runAgentCommands(
   poll: "normal" | "interactive" | "continuation" = "normal",
   notifiedGrant?: string,
 ): Promise<number> {
-  const { grantId: requestedGrant, resumeParcel, history } = requested ?? {};
-  if (history && resumeParcel) return 0;
-  const selectedEvidence = Boolean(history || resumeParcel);
+  const { grantId: requestedGrant, resumeParcel } = requested ?? {};
+  const selectedEvidence = Boolean(resumeParcel);
   const expectedGrant = requestedGrant ?? notifiedGrant;
   await recoverEvidenceTabs();
   const limit =
-    BROWSER_TARGET === "safari"
-      ? Math.min(maxCommands, 1)
-      : history
-        ? BROWSER_EVIDENCE_MAX_PAGE
-        : maxCommands;
+    BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
   const state = await readState();
   const connection = state.connection;
   if (!connection) return 0;
@@ -2890,9 +2526,7 @@ export async function runAgentCommands(
       Date.now() -
         Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0) >=
         15 * 60_000);
-  let pendingHistory = false;
   let reported = 0;
-  let resumeHistory: BrowserEvidenceClaim["run"] | undefined;
 
   for (let i = 0; i < limit; i += 1) {
     if (isUpdateActivating()) break;
@@ -2921,21 +2555,17 @@ export async function runAgentCommands(
                 (candidate) => !busyEvidenceSlots.has(candidate),
               )
             : undefined;
-        const scope =
+        const origins =
           slot !== undefined &&
           (selectedEvidence ||
             !isQuietHoursNow(current.config?.config.quietHours))
-            ? await evidenceScope(grantId, current, history)
+            ? await carrierOrigins(grantId, current)
             : undefined;
-        if (resumeParcel && !scope?.trackingOrigins.length) return;
-        const checkHistory = history && scope?.histories[0];
-        if (history && !checkHistory) return;
+        if (resumeParcel && !origins?.length) return;
         const { discover, body } = evidencePoll(
-          scope,
-          checkHistory,
-          resumeHistory,
+          origins,
           resumeParcel,
-          discoveryDue && !pendingHistory,
+          discoveryDue,
           i > 0,
         );
         if (slot !== undefined) busyEvidenceSlots.add(slot);
@@ -2951,10 +2581,7 @@ export async function runAgentCommands(
               expectedGrantId: grantId,
             },
           ).catch(() => null);
-          if (!res?.ok) {
-            if (checkHistory) throw new Error("Account check unavailable");
-            return;
-          }
+          if (!res?.ok) return;
           if (res.body.command) {
             if (selectedEvidence) return;
             const acknowledged = await executeClaimedAgentCommand(
@@ -2982,20 +2609,7 @@ export async function runAgentCommands(
             busyEvidenceSlots.size === 1
           )
             await chrome.storage.local.set({ [lastKey]: Date.now() });
-          // A regular poll may already own the continuation. A valid empty
-          // reply ends this click without erasing acknowledged page reports.
-          if (!claim && resumeHistory)
-            return { kind: "no_continuation" as const };
           if (!claim) return;
-          if (
-            !matchesRequestedEvidence(
-              claim,
-              checkHistory,
-              resumeHistory,
-              resumeParcel,
-            )
-          )
-            return;
           // Carry the reservation through observation and tab cleanup after
           // releasing the interactive lock.
           done = dispatchEvidence(
@@ -3005,18 +2619,13 @@ export async function runAgentCommands(
             claim,
             selectedEvidence,
           ).finally(() => busyEvidenceSlots.delete(slot));
-          return { kind: "evidence" as const, done, run: claim.run };
+          return { kind: "evidence" as const, done };
         } finally {
           if (slot !== undefined && !done) busyEvidenceSlots.delete(slot);
         }
       },
     );
-    if (!next) {
-      if (resumeHistory)
-        throw new Error("Order history continuation unconfirmed");
-      break;
-    }
-    if (next.kind === "no_continuation") break;
+    if (!next) break;
     if (next.kind === "command") {
       if (next.acknowledged) {
         reported += 1;
@@ -3032,17 +2641,8 @@ export async function runAgentCommands(
       continue;
     }
     const outcome = await next.done;
-    if (outcome?.acknowledged || outcome?.localNotice) reported += 1;
-    else if (history) throw new Error("Order history report unconfirmed");
+    if (outcome?.acknowledged) reported += 1;
     if (!outcome?.verified || resumeParcel) break;
-    if (history) {
-      if (!outcome.moreHistory) break;
-      resumeHistory = next.run;
-      continue;
-    }
-    // Prefer an already approved continuation. Once it finishes, keep a
-    // due sweep open for the next eligible parcel within this poll's budget.
-    pendingHistory = outcome.moreHistory;
   }
   return reported;
 }
