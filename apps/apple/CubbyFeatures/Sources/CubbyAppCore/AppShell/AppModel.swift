@@ -401,7 +401,7 @@ package final class AppModel {
         let credential = CubbyCredential.bearer("preview.token")
         if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
         let model = AppModel(store: store, baseURL: baseURL)
-        model.nativeWorkspaces.forgetBrowserIdentity = {}
+        model.nativeWorkspaces.browser = .inert
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
         model.client = CubbyClient(
@@ -421,6 +421,8 @@ package final class AppModel {
         let provider = credentials
         let current = await provider.current()
         guard credentials === provider, !Task.isCancelled else { return }
+        // The stored session went away underneath a signed-in app.
+        if current == nil, phase == .signedIn { nativeWorkspaces.reset() }
         credential = current
         phase = current == nil ? .signedOut : .signedIn
         retirePhotoCommits()
@@ -518,6 +520,8 @@ package final class AppModel {
 
     private func finishSignIn(with credential: CubbyCredential) async {
         dismissLastError()
+        // A sign-in over a live session: the browser may still hold the previous account.
+        if phase == .signedIn { nativeWorkspaces.reset() }
         self.credential = credential
         phase = .signedIn
         // Recover this account's pending photo commits (a coordinator made while signed out
@@ -586,6 +590,8 @@ package final class AppModel {
         registeredDevice = nil
         credential = nil
         phase = .signedOut
+        // Again, now that nothing can bootstrap: a workspace may have reopened during the calls above.
+        nativeWorkspaces.reset()
         await spotlight.wipe()
         ImageCaches.reset()
     }
@@ -618,6 +624,7 @@ package final class AppModel {
             photoLibrary.reset()
             credential = nil
             phase = .signedOut
+            nativeWorkspaces.reset()
             Task { [companionImageWorker] in
                 try? await companionImageWorker?.stopAndDiscardPendingResults()
             }
@@ -628,9 +635,13 @@ package final class AppModel {
 
     /// Any screen that created, updated, or deleted an entity calls this with every entity kind
     /// the write could have changed (a placement touches inventory, location, and product).
-    package func recordEntityMutation(keys: Set<EntityKey>) {
+    /// A hosted web page that made the write names itself, so it is not told to re-read its own work.
+    package func recordEntityMutation(
+        keys: Set<EntityKey>, from origin: (any HostedWorkspaceSession)? = nil
+    ) {
         entityMutationKeys = keys
         entityMutationRevision += 1
+        nativeWorkspaces.entitiesChanged(keys, from: origin)
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }
 

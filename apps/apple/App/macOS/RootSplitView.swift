@@ -7,6 +7,7 @@ import CubbyKit
 import CubbyRecordLists
 import CubbyRecordUI
 import CubbyRecordWorkflows
+import CubbyRecords
 import SwiftUI
 
 struct RootSplitView: View {
@@ -15,6 +16,7 @@ struct RootSplitView: View {
     /// Manifest section ids; retain existing domain preferences across windows and launches.
     @AppStorage("cubby.sidebar.collapsedDomains") private var collapsedDomains = ""
     @AppStorage("cubby.sidebar.expandedSections") private var expandedSections = ""
+    @AppStorage(HostedRecords.enabledKey) private var hostsRecords = false
     @SceneStorage("cubby.navigation") private var storedNavigation: Data?
     @SceneStorage("cubby.columnVisibility") private var storedVisibility: Data?
     @SceneStorage("cubby.detailVisible") private var detailVisible = true
@@ -294,6 +296,10 @@ struct RootSplitView: View {
             LoadingIndicator.screen(label: "Loading browser")
         } else if model.navigator.section == .search, let browsing {
             SearchView(search: browsing.search)
+        } else if hostsRecords, let key = model.navigator.browseKey,
+            let path = HostedRecordPath(entity: key)
+        {
+            HostedRecordView(path: path, selectsInBrowse: true).id(path)
         } else if let key = model.navigator.browseKey, let browsing {
             EntityListView(key: key, model: browsing.list(for: key), usesBrowseSelection: true).id(key)
         } else {
@@ -311,13 +317,22 @@ struct RootSplitView: View {
                 if model.navigator.section == .activity, let selection = model.navigator.selectedActivity {
                     ActivitySelectionDetailView(selection: selection)
                 } else if let record = model.navigator.selectedRecords[model.navigator.section] {
-                    RouteDestinationView(route: .entityDetail(record.key, id: record.id))
+                    RouteDestinationView(route: .entityDetail(record.key, id: record.id), stack: .navigator)
                         .id(record)
+                } else if hostsRecords, model.navigator.section == .browse,
+                    let key = model.navigator.browseKey, HostedRecordPath(entity: key) != nil
+                {
+                    // A web list does not open its first record for you, so this is where it starts.
+                    let descriptor = EntityCatalog[key]
+                    ContentUnavailableView(
+                        "No \(descriptor.singular.lowercased()) selected",
+                        systemImage: descriptor.icon.systemName,
+                        description: Text("Choose one in the list to see it here."))
                 } else {
                     ContentUnavailableView("Select a record", systemImage: CubbyIcon.inspector.systemName)
                 }
             }
-            .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+            .navigationDestination(for: Route.self) { RouteDestinationView(route: $0, stack: .navigator) }
         }
     }
 }

@@ -29,6 +29,7 @@ import {
   subscribeMediaQuery,
 } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
+import { isHostedRecords } from "~/lib/native-workspace/records";
 import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
@@ -454,6 +455,14 @@ export function useEntityPreview(
         return;
       }
       if (!isBrowserRoutedEntity(resolved.entityKind)) return;
+      if (isHostedRecords()) {
+        // The bridge hands this navigation to native, which pushes the record.
+        void browserOperations.navigateToDetail(
+          resolved.entityKind,
+          resolved.id,
+        );
+        return;
+      }
       const intent = intentRef.current;
       if (
         intent?.preview.entityKind === resolved.entityKind &&
@@ -466,12 +475,21 @@ export function useEntityPreview(
       setPreview(resolved);
       openAt();
     },
-    [openAt, prefetchPreview, renderInspector, resolveRow, stopIntent],
+    [
+      browserOperations,
+      openAt,
+      prefetchPreview,
+      renderInspector,
+      resolveRow,
+      stopIntent,
+    ],
   );
 
   /** Double-click: the row straight into the Nested Sheet. */
   const onRowOpen = useCallback(
     <T extends EntityPreviewRowData>(row: { id?: string; original: T }) => {
+      // The first click of a double-click already opened the hosted record.
+      if (isHostedRecords()) return;
       const resolved = resolveRow(row);
       if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
       if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
@@ -494,9 +512,10 @@ export function useEntityPreview(
       if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
 
       if (
-        responsiveInspector &&
-        presentation === "mobile" &&
-        mobileBehavior === "navigate"
+        isHostedRecords() ||
+        (responsiveInspector &&
+          presentation === "mobile" &&
+          mobileBehavior === "navigate")
       ) {
         void browserOperations.navigateToDetail(
           resolved.entityKind,

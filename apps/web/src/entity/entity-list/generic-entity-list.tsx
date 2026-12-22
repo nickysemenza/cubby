@@ -832,7 +832,11 @@ function ServerListBody({
   const body = (
     <>
       {parts.above?.(list)}
-      <div className="min-w-0">
+      {/* A hosted list reports itself ready once its first read settles. */}
+      <div
+        className="min-w-0"
+        data-list-loading={list.workbench.isLoading ? "" : undefined}
+      >
         {/* Active-filter chips, portaled in by the table's query tools; the row
             collapses when no filter is active. */}
         <div

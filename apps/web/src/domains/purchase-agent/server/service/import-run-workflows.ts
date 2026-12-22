@@ -191,7 +191,8 @@ save what they prove and report the rest with citations.
       giving printed titles, brands and codes. Then send them in one
       \`link_products\` call. Do the rest in further batches of 20.
       - Give one choice when it is clear: the matching Product, or \`create\` when
-        none matches. Give up to four when several could be right. Include
+        none matches. A candidate with the item's \`listing\`, or the code in it,
+        is the one choice. Give up to four when several could be right. Include
         unclear items too. Cubby asks the member about those.
       - A Product of another size, count or version is not a match, however close
         its name. Offer \`create\` and leave that Product out.

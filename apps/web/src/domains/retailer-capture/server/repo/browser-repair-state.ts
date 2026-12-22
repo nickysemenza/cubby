@@ -21,12 +21,16 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable, run } from "~/server/db/schema";
 
-import { browserDisplayLabel } from "../policy/browser-policy";
+import {
+  browserDisplayLabel,
+  isAllowedBrowserHost,
+} from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 import { completedObservations } from "./repair-receipt";
 import { readRunRepairWrites } from "./repair-writes";
+import { readMemberSettings } from "./settings";
 import { checkImportOffers } from "./unassigned-orders";
 
 /**
@@ -417,6 +421,19 @@ export async function readCaptureExchange(
       completedAt,
       ...response
     } = saved;
+    const settings = await readMemberSettings(db, member);
+    const page = response.observation;
+    // A page of a store the member has blocked since stays hidden here too.
+    if (
+      page &&
+      ![url, page.finalUrl].every((address) =>
+        isAllowedBrowserHost(URL.parse(address)?.hostname ?? "", settings),
+      )
+    ) {
+      response.observation = null;
+      response.errorMessage ??=
+        "Capture may not read this site, so its page is hidden.";
+    }
     const seed = task === "seed";
     return {
       pageRef,

@@ -504,6 +504,19 @@ struct NavigationTests {
             navigator.paths[.browse] == [.entityList(.inventory), .entityDetail(.inventory, id: "INV-4K7M")])
     }
 
+    @Test func closingARecordPopsItAndLeavesTheRest() {
+        let navigator = Navigator()
+        navigator.section = .browse
+        navigator.paths[.browse] = [.entityList(.product), .entityDetail(.product, id: "PRD-4K7M")]
+        navigator.closeRecord(record(.product, "PRD-7M4K"))
+        #expect(navigator.paths[.browse]?.count == 2)
+        navigator.closeRecord(record(.product, "PRD-4K7M"))
+        #expect(navigator.paths[.browse] == [.entityList(.product)])
+        navigator.selectedRecords[.browse] = record(.product, "PRD-4K7M")
+        navigator.closeRecord(record(.product, "PRD-4K7M"))
+        #expect(navigator.selectedRecords[.browse] == nil)
+    }
+
     #if os(macOS)
         @Test func workspaceReplacementUpdatesTheSelectedRecordWithoutAddingHistory() {
             let navigator = Navigator()

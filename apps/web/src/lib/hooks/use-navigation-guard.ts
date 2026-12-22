@@ -1,6 +1,8 @@
 import { useBlocker } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 
+import { isHostedRecords } from "~/lib/native-workspace/records";
+
 type Spot = { pathname: string; search: unknown };
 
 const sameSpot = (a: Spot, b: Spot) =>
@@ -38,7 +40,11 @@ export function useNavigationGuard(active: boolean) {
     },
     [],
   );
-  const enableBeforeUnload = useCallback(() => activeRef.current, []);
+  const enableBeforeUnload = useCallback(
+    // WKWebView refuses the prompt, and a hosted record keeps its draft.
+    () => activeRef.current && !isHostedRecords(),
+    [],
+  );
   useBlocker({ shouldBlockFn, enableBeforeUnload });
   return {
     held: resolve !== null,

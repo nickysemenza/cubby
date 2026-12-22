@@ -860,6 +860,10 @@ describe("unconfirmed categories by seller", () => {
       expect(rescans).toBe(1);
     };
     const largest = parseShortcodeFor("vendor", "VEN-AAAAB");
+    // Autovacuum may have analyzed Expense while an earlier reset had emptied
+    // it. The planner would then expect one row, which is not "none".
+    await db.execute(sql`UPDATE pg_class SET reltuples = -1, relpages = 0
+      WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'`);
     for (const statistics of ["none", "full"]) {
       if (statistics === "full") await db.execute(sql`ANALYZE`);
       await plan(`sellers, ${statistics} statistics`, unconfirmedSellersSql(0));

@@ -146,6 +146,21 @@ describe("mail import rule", () => {
     ).toEqual({ orderKeys: [], trackingKeys: [] });
   });
 
+  it.each([
+    ["Reservation SYN-T12-ADD-TO-CALENDAR", []],
+    ["Reservation SYN-T12-VIEW-RECEIPT", []],
+    ["Reservation SYN-T12-VIEW-YOUR-ORDER", []],
+    ["Reservation SYN-T12-TRACK-YOUR-PACKAGE", []],
+    ["Order 40217-VIEW-WEST", ["40217-VIEW-WEST"]],
+    ["Order 40217-US-WEST", ["40217-US-WEST"]],
+    ["Order GIFT-SHOP-40217", ["GIFT-SHOP-40217"]],
+    ["Order 40217-RETURN", ["40217-RETURN"]],
+  ])("reads no order number from a button's code: %s", (text, orderKeys) => {
+    expect(
+      extractMailKeys({ subject: null, text, links: [] }).orderKeys,
+    ).toEqual(orderKeys);
+  });
+
   // A rule link records only recognised packages; any other labelled or
   // linked package reference must send the Email to the coordinator.
   it.each([

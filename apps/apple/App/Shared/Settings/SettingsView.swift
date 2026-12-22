@@ -4,6 +4,7 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyPhotoServices
 import CubbyRecordUI
+import CubbyRecords
 import FoundationModels
 import SwiftUI
 
@@ -382,6 +383,7 @@ private struct AdvancedSettingsSection: View {
 
     @Environment(AppModel.self) private var model
     @AppStorage("photoAnalysisPaused") private var photoAnalysisPaused = false
+    @AppStorage(HostedRecords.enabledKey) private var hostsRecords = false
 
     var body: some View {
         Section {
@@ -405,6 +407,9 @@ private struct AdvancedSettingsSection: View {
                 Toggle("Pause analysis", isOn: pausedBinding)
                     .settingsRowHeight()
             }
+            Toggle("Web Products (prototype)", isOn: $hostsRecords)
+                .settingsRowHeight()
+                .accessibilityIdentifier("settings.device.webProducts")
             // Opens another screen, so it reads as a navigation row rather than a push button.
             Button(action: openDeveloperTools) {
                 HStack {

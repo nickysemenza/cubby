@@ -23,17 +23,9 @@ import {
   type InvestigateRequest,
   type InvestigateResponse,
   type PageContext,
-  type QuickActionRequest,
   type QuickActionResponse,
-  type RunDecisionRequest,
-  type RunDecisionResponse,
-  type RunInterventionRequest,
   type RunInterventionResponse,
-  type RunScreenshotRequest,
-  type RunScreenshotResponse,
   type RunStatusResponse,
-  type RunUndoRequest,
-  type RunUndoResponse,
   type SearchResponse,
 } from "./api.ts";
 import {
@@ -68,7 +60,6 @@ import {
   carrierEligibility,
   orderCheckAccess,
   hasHostPermission,
-  isConfigFresh,
   isConfigUsableForSettledPage,
   isDenied,
   isKnownUrlOffline,
@@ -99,7 +90,6 @@ import {
   activeGrantId,
   appendActivity,
   canAutoResumeOrderHistory,
-  dismissActiveRun,
   evidencePaused,
   effectiveTrackingOrigins,
   isOrderHistoryAccountOptedOut,
@@ -116,7 +106,6 @@ import {
   rotateBrowserInstallation,
   runningExtensionVersion,
   sameConnection,
-  selectActiveRun,
   updateOrderHistoryProfile,
   upsertActiveRun,
   writeConnection,
@@ -387,21 +376,21 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
           destination: "auto",
           trigger: "manual",
         });
-        await setBadge(tabId, outcome.ok);
+        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
       } else if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
         const outcome = await clipDirectMedia({
           tabId,
           mediaUrl: info.srcUrl,
           mediaKind: "image",
         });
-        await setBadge(tabId, outcome.ok);
+        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
       } else if (info.menuItemId === MENU_SAVE_PDF && info.linkUrl) {
         const outcome = await clipDirectMedia({
           tabId,
           mediaUrl: info.linkUrl,
           mediaKind: "pdf",
         });
-        await setBadge(tabId, outcome.ok);
+        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
       }
     } finally {
       activeManualClips = Math.max(0, activeManualClips - 1);
@@ -440,39 +429,29 @@ async function refreshOfflineBadge(
   return false;
 }
 
-async function setBadge(tabId: number, ok: boolean) {
-  await chrome.action
-    .setBadgeText({ tabId, text: ok ? "✓" : "!" })
-    .catch(() => {});
-  await chrome.action
-    .setBadgeBackgroundColor({ tabId, color: ok ? "#15803d" : "#b45309" })
-    .catch(() => {});
-}
+const BADGES = {
+  known: ["✓", "#15803d"],
+  problem: ["!", "#b45309"],
+  order: ["+", "#2563eb"],
+} as const;
 
 async function applyTabBadge(
   tabId: number,
-  badge: "known" | "order" | "clear",
+  badge: keyof typeof BADGES | "clear",
   title?: string,
 ) {
-  if (badge === "clear") {
-    await chrome.action
-      .setBadgeText({ tabId, text: BROWSER_TARGET === "chrome" ? null : "" })
-      .catch(() => {});
-    await chrome.action
-      .setTitle({ tabId, title: title ?? "Cubby Capture" })
-      .catch(() => {});
-    return;
-  }
-  await chrome.action
-    .setBadgeText({ tabId, text: badge === "known" ? "✓" : "+" })
-    .catch(() => {});
-  await chrome.action
-    .setBadgeBackgroundColor({
+  const { action } = chrome;
+  const [text, color] = badge === "clear" ? [] : BADGES[badge];
+  await action
+    .setBadgeText({
       tabId,
-      color: badge === "known" ? "#15803d" : "#2563eb",
+      text: text ?? (BROWSER_TARGET === "chrome" ? null : ""),
     })
     .catch(() => {});
-  if (title) await chrome.action.setTitle({ tabId, title }).catch(() => {});
+  if (color)
+    await action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
+  const label = title ?? (badge === "clear" ? "Cubby Capture" : null);
+  if (label) await action.setTitle({ tabId, title: label }).catch(() => {});
 }
 
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
@@ -1120,7 +1099,7 @@ async function onPageSettled(
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
     if (result.ok) await recordFingerprint(fingerprint, binding.grantId);
-    await setBadge(tabId, result.ok);
+    await applyTabBadge(tabId, result.ok ? "known" : "problem");
   } finally {
     passiveInFlight.delete(fingerprint);
   }
@@ -1263,42 +1242,30 @@ async function detect(tabId: number): Promise<Detected | null> {
   const bundle = await readBundle(tabId, "context").catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
-  if (inspection.challenge) {
+  const bare = {
+    title: "",
+    pageUrl: bundle.pageUrl,
+    canonicalUrl: null,
+    identifiers: [],
+    image: null,
+    orderId: null,
+    candidateOrderIds: [],
+    orderLocatorUrl: null,
+  };
+  if (inspection.challenge) return { ...bare, kind: "page", challenge: true };
+  // Route competing order IDs to the store account. Never send speculative
+  // candidates, a receipt snippet or a private path in context.
+  const multiRecord = Boolean(bundle.passiveContext?.multiRecordView);
+  if (inspection.kind === "order" && reviewKind(inspection) === "order_list")
     return {
-      kind: "page",
-      title: "",
-      pageUrl: bundle.pageUrl,
-      canonicalUrl: null,
-      identifiers: [],
-      image: null,
-      orderId: null,
-      candidateOrderIds: [],
-      orderLocatorUrl: null,
-      passiveDecision: inspection.passiveDecision,
-      challenge: true,
-    };
-  }
-  // Route competing order IDs to the account Pi action. Never send
-  // speculative candidates, a receipt snippet or a private path in context.
-  if (inspection.kind === "order" && reviewKind(inspection) === "order_list") {
-    return {
+      ...bare,
       kind: "order_list",
       title: bundle.title,
-      pageUrl: bundle.pageUrl,
-      canonicalUrl: null,
-      identifiers: [],
-      image: null,
-      orderId: null,
-      candidateOrderIds: [],
-      orderLocatorUrl: null,
-      passiveDecision: inspection.passiveDecision,
-      ...(bundle.passiveContext?.multiRecordView ? { multiRecord: true } : {}),
+      ...(multiRecord ? { multiRecord } : {}),
     };
-  }
   // Only include a short text snippet for recognized commerce/recipe pages;
   // generic web apps and multi-record views (mail, docs, portals, statements)
   // never transmit snippets or auto-context payloads.
-  const multiRecord = Boolean(bundle.passiveContext?.multiRecordView);
   const allowSnippet =
     !multiRecord &&
     (inspection.kind === "product" ||
@@ -1653,45 +1620,54 @@ function sanitizeInvestigateUrl(
   return bareUrl(parsed.href) ?? undefined;
 }
 
-async function resolvePopupGrant(
-  connection: Connection,
-  expectedGrantId?: string,
-): Promise<
-  | {
-      ok: true;
-      grantId: string;
-      state: Awaited<ReturnType<typeof readState>>;
-    }
-  | { ok: false; message: string }
-> {
+/** The live account a member action may use, or why it can't run. */
+async function popupGrant(expectedGrantId?: string) {
   const state = await readState();
-  const grantId = state.config?.config.grant.id ?? null;
+  const { connection } = state;
+  const grantId = state.config?.config.grant.id;
   if (
     state.paused ||
-    !sameConnection(state.connection, connection) ||
-    state.connection?.refusedAt ||
-    state.connection?.signedOut ||
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
     !grantId
-  ) {
-    return { ok: false, message: "Sign in to Cubby first." };
-  }
-  if (expectedGrantId && expectedGrantId !== grantId) {
-    return { ok: false, message: "Cubby account changed." };
-  }
-  return { ok: true, grantId, state };
+  )
+    return { ok: false as const, message: "Cubby is paused or signed out." };
+  return expectedGrantId && expectedGrantId !== grantId
+    ? { ok: false as const, message: "Cubby account changed." }
+    : { ok: true as const, connection, grantId, state };
+}
+
+type PopupResult<T> = { ok: true; result: T } | { ok: false; message: string };
+
+/** Sends one member action under the account the popup showed. */
+async function popupPost<T>(
+  path: string,
+  body: unknown,
+  expectedGrantId: string | undefined,
+  failure: string,
+): Promise<PopupResult<T>> {
+  const bound = await popupGrant(expectedGrantId);
+  if (!bound.ok) return bound;
+  const res = await cubby<T>(bound.connection, path, {
+    method: "POST",
+    body,
+    expectedGrantId: bound.grantId,
+  }).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "This browser was disabled." };
+  if (res.signedOut) return { ok: false, message: "Sign in to Cubby first." };
+  return res.ok
+    ? { ok: true, result: res.body }
+    : { ok: false, message: res.body.message ?? failure };
 }
 
 async function startPopupInvestigate(
   request: Extract<WorkerRequest, { type: "investigate" }>,
-): Promise<
-  { ok: true; run: InvestigateResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection) return { ok: false, message: "Sign in to Cubby first." };
-  const bound = await resolvePopupGrant(connection, request.expectedGrantId);
+): Promise<PopupResult<InvestigateResponse>> {
+  const bound = await popupGrant(request.expectedGrantId);
   if (!bound.ok) return bound;
-  const initiatingGrantId = bound.grantId;
-  const state = bound.state;
+  const { connection, grantId: initiatingGrantId, state } = bound;
   const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
   // Keep URLs out of session storage. Cubby still resolves the request
   // under current authority, even when we can skip staging the same seed.
@@ -1703,8 +1679,6 @@ async function startPopupInvestigate(
             request.targetKind,
             request.shortcode,
             safeUrl,
-            request.reconciliation,
-            request.includedOnly,
             request.focusOrderIds,
             request.focusPurchaseShortcodes,
           ]),
@@ -1726,13 +1700,11 @@ async function startPopupInvestigate(
           initiatingGrantId,
         ).catch(() => null)
       : null;
-  const postBound = await resolvePopupGrant(connection, initiatingGrantId);
-  if (!postBound.ok) return postBound;
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
-    ...(request.reconciliation && { reconciliation: request.reconciliation }),
-    ...(request.includedOnly && { includedOnly: true }),
+    // Fill what is missing; never reread orders Cubby already has.
+    reconciliation: { mode: "fill_gaps" },
     ...(safeUrl ? { url: safeUrl } : {}),
     ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
       ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }
@@ -1746,339 +1718,54 @@ async function startPopupInvestigate(
     ...(initialObservation ? { initialObservation } : {}),
     mode: "repair",
   } as InvestigateRequest;
-  const res = await cubby<InvestigateResponse>(connection, "investigate", {
-    method: "POST",
+  const res = await popupPost<InvestigateResponse>(
+    "investigate",
     body,
-    expectedGrantId: initiatingGrantId,
-  }).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "This browser was disabled." };
-  if (res.signedOut) return { ok: false, message: "Sign in to Cubby first." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Couldn’t start investigation.",
-    };
-  const safeImageUrl =
-    request.imageUrl && isHttpsUrl(request.imageUrl)
-      ? bareUrl(request.imageUrl)
-      : null;
+    initiatingGrantId,
+    "Couldn’t start. Try again.",
+  );
+  if (!res.ok) return res;
   await upsertActiveRun(
     {
-      runShortcode: res.body.runShortcode,
-      runUrl: res.body.runUrl,
+      runShortcode: res.result.runShortcode,
+      runUrl: res.result.runUrl,
       targetLabel: request.targetLabel,
       targetKind: request.targetKind,
       targetShortcode: request.shortcode,
       ...(seedScope && (initialObservation || repeat) ? { seedScope } : {}),
-      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
       startedAt: Date.now(),
     },
     initiatingGrantId,
   );
   wakeAgentCommandsBurst(90_000);
-  return { ok: true, run: res.body };
+  return res;
 }
 
 async function readPopupRunStatus(
   runShortcode: string,
+  expectedGrantId: string,
 ): Promise<RunStatusResponse | null> {
   const { connection, paused, config } = await readState();
-  const initiatingGrantId = config?.config.grant.id ?? null;
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
-    !initiatingGrantId
+    config?.config.grant.id !== expectedGrantId
   )
     return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
-    { expectedGrantId: initiatingGrantId },
+    { expectedGrantId },
   ).catch(() => null);
   if (!res?.ok) return null;
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    await releaseFinishedRun(runShortcode, initiatingGrantId);
-    await markActiveRunTerminal(runShortcode, initiatingGrantId);
+    await releaseFinishedRun(runShortcode, expectedGrantId);
+    await markActiveRunTerminal(runShortcode, expectedGrantId);
   }
   return res.body;
-}
-
-async function decidePopupRunProposal(
-  runShortcode: string,
-  decision: RunDecisionRequest,
-  expectedGrantId?: string,
-): Promise<
-  { ok: true; result: RunDecisionResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection)
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  const bound = await resolvePopupGrant(connection, expectedGrantId);
-  if (!bound.ok) return bound;
-  const res = await cubby<RunDecisionResponse>(
-    connection,
-    `runs/${encodeURIComponent(runShortcode)}/decision`,
-    { method: "POST", body: decision, expectedGrantId: bound.grantId },
-  ).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Could not record proposal decision.",
-    };
-  wakeAgentCommandsBurst(60_000);
-  return { ok: true, result: res.body };
-}
-
-async function respondPopupIntervention(
-  runShortcode: string,
-  intervention: RunInterventionRequest,
-  expectedGrantId?: string,
-): Promise<
-  { ok: true; result: RunInterventionResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection)
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  const bound = await resolvePopupGrant(connection, expectedGrantId);
-  if (!bound.ok) return bound;
-  const res = await cubby<RunInterventionResponse>(
-    connection,
-    `runs/${encodeURIComponent(runShortcode)}/intervention`,
-    { method: "POST", body: intervention, expectedGrantId: bound.grantId },
-  ).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Could not continue investigation.",
-    };
-  wakeAgentCommandsBurst(90_000);
-  return { ok: true, result: res.body };
-}
-
-async function undoPopupRunProposal(
-  runShortcode: string,
-  undo: RunUndoRequest,
-  expectedGrantId?: string,
-): Promise<
-  { ok: true; result: RunUndoResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection)
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  const bound = await resolvePopupGrant(connection, expectedGrantId);
-  if (!bound.ok) return bound;
-  const res = await cubby<RunUndoResponse>(
-    connection,
-    `runs/${encodeURIComponent(runShortcode)}/undo`,
-    { method: "POST", body: undo, expectedGrantId: bound.grantId },
-  ).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Could not undo changes.",
-    };
-  return { ok: true, result: res.body };
-}
-
-async function activeCaptureTab(tabId: number) {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab?.active || tab.incognito || !tab.url || tab.pendingUrl) return null;
-  return { ...tab, url: tab.url };
-}
-
-async function attachPopupRunScreenshot(
-  runShortcode: string,
-  tabId: number,
-  note?: string,
-  expectedGrantId?: string,
-): Promise<
-  { ok: true; result: RunScreenshotResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection)
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  if (typeof chrome.tabs.captureVisibleTab !== "function") {
-    return { ok: false, message: "Screenshot capture is unavailable." };
-  }
-  const initialBound = await resolvePopupGrant(connection, expectedGrantId);
-  if (!initialBound.ok) return initialBound;
-  const initiatingGrantId = initialBound.grantId;
-  let state = initialBound.state;
-  if (!isConfigFresh(state.config)) {
-    const synced = await refreshConfig();
-    if (!synced) {
-      return {
-        ok: false,
-        message: "Could not refresh Cubby settings before capture.",
-      };
-    }
-    const refreshedBound = await resolvePopupGrant(
-      connection,
-      initiatingGrantId,
-    );
-    if (!refreshedBound.ok) return refreshedBound;
-    state = refreshedBound.state;
-  }
-  const tab = await activeCaptureTab(tabId);
-  if (!tab) {
-    return { ok: false, message: "Switch to the page tab you want to attach." };
-  }
-  if (
-    !isHttpsUrl(tab.url) ||
-    isDenied(tab.url, state) ||
-    onCubby(tab.url, connection.origin)
-  ) {
-    return {
-      ok: false,
-      message: "Screenshots can only be attached from allowed store pages.",
-    };
-  }
-  const detected = await detect(tabId).catch(() => null);
-  if (!detected || !isHttpsUrl(detected.pageUrl)) {
-    return { ok: false, message: "Could not read this page before capture." };
-  }
-  if (detected.challenge || detected.multiRecord) {
-    return {
-      ok: false,
-      message: "Skipped screenshot on sign-in or inbox page.",
-    };
-  }
-  let dataUrl = await chrome.tabs
-    .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 82 })
-    .catch(() => null);
-  if (dataUrl && dataUrl.length > 2_700_000) {
-    dataUrl = await chrome.tabs
-      .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 60 })
-      .catch(() => null);
-  }
-  if (
-    !dataUrl ||
-    !dataUrl.startsWith("data:image/") ||
-    dataUrl.length > 2_750_000
-  ) {
-    return {
-      ok: false,
-      message: "Could not capture a screenshot of this tab.",
-    };
-  }
-  const postTab = await chrome.tabs.get(tabId).catch(() => null);
-  const postState = await readState();
-  if (
-    !postTab?.active ||
-    postTab.incognito ||
-    postTab.url !== tab.url ||
-    postTab.pendingUrl ||
-    postState.paused ||
-    postState.connection?.origin !== connection.origin ||
-    postState.connection?.installationId !== connection.installationId ||
-    postState.connection?.refusedAt ||
-    postState.connection?.signedOut ||
-    postState.config?.config.grant.id !== initiatingGrantId ||
-    isDenied(postTab.url, postState)
-  ) {
-    return {
-      ok: false,
-      message: "Tab changed while capturing screenshot; try again.",
-    };
-  }
-  const body: RunScreenshotRequest = {
-    pageUrl: detected.pageUrl,
-    ...(detected.title || tab.title
-      ? { title: (detected.title || tab.title || "").slice(0, 200) }
-      : {}),
-    dataUrl,
-    ...(note?.trim() ? { note: note.trim().slice(0, 240) } : {}),
-  };
-  const res = await cubby<RunScreenshotResponse>(
-    connection,
-    `runs/${encodeURIComponent(runShortcode)}/screenshot`,
-    {
-      method: "POST",
-      body,
-      expectedGrantId: initiatingGrantId,
-      timeout: 30_000,
-    },
-  ).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Could not attach screenshot.",
-    };
-  return { ok: true, result: res.body };
-}
-
-async function searchCubbyFromPopup(
-  query: string,
-  expectedOrigin: string,
-  expectedInstallationId: string,
-  limit = 8,
-  kinds?: Array<
-    "product" | "recipe" | "project" | "task" | "location" | "purchase"
-  >,
-  expectedGrantId?: string,
-): Promise<SearchResponse | null> {
-  const { connection, config } = await readState();
-  const grantId = config?.config.grant.id ?? null;
-  if (
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    connection.origin !== expectedOrigin ||
-    connection.installationId !== expectedInstallationId ||
-    !grantId ||
-    (expectedGrantId && expectedGrantId !== grantId)
-  )
-    return null;
-  const trimmed = query.trim();
-  if (!trimmed) return { results: [] };
-  const res = await cubby<SearchResponse>(connection, "search", {
-    method: "POST",
-    body: {
-      query: trimmed,
-      limit,
-      ...(kinds?.length ? { kinds } : {}),
-    },
-    expectedGrantId: grantId,
-  }).catch(() => null);
-  return res?.ok ? res.body : null;
-}
-
-async function runPopupQuickAction(
-  action: QuickActionRequest,
-  expectedGrantId?: string,
-): Promise<
-  { ok: true; result: QuickActionResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection)
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  const bound = await resolvePopupGrant(connection, expectedGrantId);
-  if (!bound.ok) return bound;
-  const res = await cubby<QuickActionResponse>(connection, "quick-action", {
-    method: "POST",
-    body: action,
-    expectedGrantId: bound.grantId,
-  }).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Quick action failed.",
-    };
-  return { ok: true, result: res.body };
 }
 
 async function handle(
@@ -2129,7 +1816,7 @@ async function handle(
     case "detect":
       return detect(request.tabId);
     case "set-tab-badge":
-      await applyTabBadge(request.tabId, request.badge, request.title);
+      await applyTabBadge(request.tabId, "known", request.title);
       return true;
     case "investigate":
       return navigator.locks.request(
@@ -2137,60 +1824,44 @@ async function handle(
         () => startPopupInvestigate(request),
       );
     case "run-status":
-      return readPopupRunStatus(request.runShortcode);
-    case "run-decision":
-      return decidePopupRunProposal(
-        request.runShortcode,
-        request.decision,
-        request.expectedGrantId,
-      );
-    case "run-intervention":
-      return respondPopupIntervention(
-        request.runShortcode,
+      return readPopupRunStatus(request.runShortcode, request.expectedGrantId);
+    case "run-intervention": {
+      const res = await popupPost<RunInterventionResponse>(
+        `runs/${encodeURIComponent(request.runShortcode)}/intervention`,
         request.intervention,
         request.expectedGrantId,
+        "Couldn’t send your answer. Try again.",
       );
-    case "run-undo":
-      return undoPopupRunProposal(
-        request.runShortcode,
-        request.undo,
-        request.expectedGrantId,
-      );
-    case "run-screenshot":
-      return attachPopupRunScreenshot(
-        request.runShortcode,
-        request.tabId,
-        request.note,
-        request.expectedGrantId,
-      );
+      if (res.ok) wakeAgentCommandsBurst(90_000);
+      return res;
+    }
     case "search":
-      return searchCubbyFromPopup(
-        request.query,
-        request.expectedOrigin,
-        request.expectedInstallationId,
-        request.limit,
-        request.kinds,
+      return popupPost<SearchResponse>(
+        "search",
+        { query: request.query, limit: 6, kinds: ["project", "task"] },
         request.expectedGrantId,
+        "Couldn’t search Cubby. Try again.",
       );
     case "quick-action":
-      return runPopupQuickAction(request.action, request.expectedGrantId);
+      return popupPost<QuickActionResponse>(
+        "quick-action",
+        request.action,
+        request.expectedGrantId,
+        "Couldn’t save this. Try again.",
+      );
     case "open-url-tab": {
-      const state = await readState();
+      // Without a live account there is no block list to check against.
+      const bound = await popupGrant();
       if (
+        !bound.ok ||
         !isHttpsUrl(request.url) ||
-        isDenied(request.url, state) ||
-        (state.connection && onCubby(request.url, state.connection.origin))
+        isDenied(request.url, bound.state) ||
+        onCubby(request.url, bound.connection.origin)
       )
         return false;
       await chrome.tabs.create({ url: request.url, active: true });
       return true;
     }
-    case "dismiss-active-run":
-      await dismissActiveRun(request.runShortcode);
-      return true;
-    case "select-active-run":
-      await selectActiveRun(request.runShortcode);
-      return true;
     case "check-now":
       await runnerReady;
       return request.grantId ? runAgentCommands(1, request) : null;

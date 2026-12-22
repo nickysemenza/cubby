@@ -10,7 +10,7 @@ import type {
   LinkProductsRequest,
   LinkProductsResult,
 } from "@cubby/schemas/repair-writes";
-import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { untrackedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -56,10 +56,15 @@ import {
   foldTitle,
   labelledCodes,
   orderItemEvidence,
+  partsOf,
   printsName,
   type OrderItemEvidence,
 } from "../policy/order-item-evidence";
-import { sharesTitleWord } from "../policy/repair-title-proof";
+import {
+  amountsDiffer,
+  sharesTitleWord,
+  titleHasProduct,
+} from "../policy/repair-title-proof";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
@@ -249,7 +254,10 @@ async function linkLine(
     evidence,
     line.choices.flatMap((one) => nameOf(one) ?? []),
   );
-  const fitting = line.choices.filter((one) => !found.deniedBy(nameOf(one)));
+  const its = line.choices.filter((one) => found.isIts(nameOf(one)));
+  const fitting = its.length
+    ? its
+    : line.choices.filter((one) => !found.deniedBy(nameOf(one)));
   const [choice, ...more] = fitting.length ? fitting : line.choices;
   if (!choice) return constraintViolation("Name a Product for this item.");
   // An address another item is linked to as well proves neither.
@@ -598,12 +606,17 @@ async function weighListing(
     printed: boolean;
     otherBrand: boolean | null;
   }>(sql`
-    WITH brand AS (
-      SELECT id FROM "Vendor" maker
-      WHERE ${notDeleted("maker")}
-        AND id IN (SELECT "brandId" FROM "Product" item WHERE ${notDeleted("item")})
-        AND strpos(${codeText(item.name).words}::text, ' ' || btrim(
-          regexp_replace(lower(name), '[^[:alnum:]]+', ' ', 'g')) || ' ') > 0
+    WITH maker AS (
+      SELECT id, ' ' || btrim(
+        regexp_replace(lower(name), '[^[:alnum:]]+', ' ', 'g')) || ' ' AS words
+      FROM "Vendor" maker WHERE ${notDeleted("maker")}
+    -- "Pinecraft" in a title is also the brand "Pinecraft Supply".
+    ), brand AS (
+      SELECT id FROM maker WHERE EXISTS (
+        SELECT FROM maker short
+        WHERE id IN (SELECT "brandId" FROM "Product" item WHERE ${notDeleted("item")})
+          AND strpos(${codeText(item.name).words}::text, short.words) > 0
+          AND starts_with(maker.words, short.words))
     ), code AS (
       SELECT x."entityId" AS id, x."externalId" AS code, x.url,
         x.kind = ${externalIdKind.enum.gtin_14} AS barcode,
@@ -650,7 +663,7 @@ async function weighListing(
       OR shortcode = ANY(${textArrayParam(proposed)})`);
 
   const isHere = ({ url }: { url: string | null }) =>
-    url !== null && listing !== null && verifiedPageUrl(url) === listing;
+    url !== null && listing !== null && untrackedPageUrl(url) === listing;
   const holders = [
     ...new Map(rows.filter(isHere).map((row) => [row.shortcode, row.name])),
   ];
@@ -699,29 +712,36 @@ async function weighListing(
     );
   };
   /** Whether the page says of the item what is not this Product's. A labelled
-   * line speaks for itself. One that is not below the title counts where no
-   * line there has its label. */
+   * part that is not below the title counts where none there has its label. */
   const contradicts = (existing: string | null) => {
     const known = rows.find(({ shortcode }) => shortcode === existing);
     if (!known || deniedBy(existing)) return true;
-    const labelled = (line: string) =>
-      /\b(size|colou?r|pack|model)\s*[:#].*/iu.exec(line) ?? [];
-    const labelOf = (line: string) => labelled(line)[1]?.toLowerCase();
-    const stated = new Set(lines.map(labelOf));
-    const around = [...mine, ...shared]
-      .flatMap((text) => text.split("\n"))
-      .filter((line) => !stated.has(labelOf(line)));
-    const packs = (text: string | null) =>
-      text?.replace(/\bpack\s*[:#]\s*(\d+)/iu, "$1 pack");
-    return [...lines, ...around].some(
-      (line) =>
-        evaluateProvenIdentityMatch(
+    const label = /\b(size|colou?r|flavou?r|pack|model)\s*[:#].*/iu;
+    const labelOf = (text: string) => label.exec(text)?.[1]?.toLowerCase();
+    const below = partsOf(lines.join("\n").replaceAll(item.name, "\n"));
+    const stated = new Set([undefined, ...below.map(labelOf)]);
+    const around = [...mine, ...shared].flatMap(partsOf);
+    const said = [
+      ...below,
+      ...around.filter((part) => !stated.has(labelOf(part))),
+    ];
+    const packs = (text = "") =>
+      text.replace(/\bpack\s*[:#]\s*(\d+)/iu, "$1 pack");
+    const record = `${known.name}, ${packs(known.size ?? "")}`;
+    return (
+      amountsDiffer(item.name, said.map(packs), record) ||
+      [item.name, ...said].some((part) => {
+        const model = /\bmodel(?:\s*[:#]\s*|\s+(?=\S*\d))(\S+)/iu.exec(
+          part,
+        )?.[1];
+        return evaluateProvenIdentityMatch(
           {
-            name: packs(labelled(line)[0] ?? `${item.name} ${line}`),
-            model: /\bmodel\s*[:#]\s*(\S+)/iu.exec(line)?.[1],
+            name: packs(label.exec(part)?.[0]) || `${item.name} ${part}`,
+            model,
           },
-          { ...known, size: packs(known.size) },
-        ).variantConflict,
+          { ...known, name: record, size: null },
+        ).variantConflict;
+      })
     );
   };
   const exact = (name = "") =>
@@ -732,27 +752,37 @@ async function weighListing(
     const after = path.slice(at + 1).join("");
     return [path[at - 1], after.trim()];
   };
+  /** Whether an address of this Product has each parameter of the item's. */
+  const hasParams = ({ url }: (typeof rows)[number]) =>
+    [...(URL.parse(listing ?? "")?.searchParams ?? [])].every(
+      ([key, value]) => URL.parse(url ?? "")?.searchParams.get(key) === value,
+    );
   /** Whether this is the item bought before, on a page nobody saved. The page
-   * calls the code the item's, or the address has it exactly where another
-   * listing of this store does. */
+   * calls the code the item's and the names are equal. Or the address has it
+   * exactly where another listing of this store does, and the names agree. */
   const isRepeat = (existing: string | null) =>
     coded.length === 1 &&
+    rows.some((row) => row.shortcode === existing && hasParams(row)) &&
     ownCodes.some((code) => {
       const [before, after] = placeOf(parts, code);
       return (
         code.shortcode === existing &&
         code.issued &&
-        (own.flatMap(labelledCodes).some((one) => isCode(code, one)) ||
+        ((exact(code.name) === exact(item.name) &&
+          own.flatMap(labelledCodes).some((one) => isCode(code, one))) ||
           (/\d/u.test(code.words ?? "") &&
+            titleHasProduct(item.name, code.name) &&
             rows.some((saved) => {
               const [first, last] = placeOf(pathOf(saved.url), saved);
               return (
-                saved.issued && first === before && (!after || last === after)
+                saved.issued &&
+                before &&
+                first === before &&
+                (!after || last === after)
               );
             })))
       );
     }) &&
-    exact(coded[0]?.[1]) === exact(item.name) &&
     !contradicts(existing);
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
@@ -835,6 +865,8 @@ async function weighListing(
       ask(
         `Near this item, the page shows another ${other} than ${chosen} has.`,
       );
+    if (!doubts.length && holder && contradicts(existing))
+      ask(`${chosen} has this item's listing, but the page describes another.`);
     return doubts;
   };
   return {
@@ -853,6 +885,9 @@ async function weighListing(
           row.url &&
           URL.parse(row.url)?.host === URL.parse(listing ?? "")?.host,
       ),
+    /** Whether the listing, or its code, leaves only this Product. */
+    isIts: (existing: string | null) =>
+      holder ? !holders[1] && holder[0] === existing : isRepeat(existing),
     doubtsOf,
     deniedBy,
     rows,

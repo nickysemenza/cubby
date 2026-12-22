@@ -17,7 +17,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
 import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
-import { connect, fireAlarm, launch } from "./harness.ts";
+import { connect, fireAlarm, launch, openSettings } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
 const STORE_ORIGIN = "https://store.example";
@@ -1318,7 +1318,7 @@ test("Check now uses the saved tracking origins once inside the discovery interv
     const toggle = page.locator("#tracking-sites");
     await toggle.getByRole("button", { name: /pause package checks/i }).click();
     await page.reload();
-    await page.locator("#settings > summary").click();
+    await openSettings(page);
     const resume = toggle.getByRole("button", {
       name: /resume package checks/i,
     });
@@ -1403,12 +1403,11 @@ test("retry parcel targets only its Run for retryOrigin", async () => {
       }),
     );
     await page.reload();
-    await page.locator("#history-heading").click();
-    await page.locator("#settings > summary").click();
+    await openSettings(page);
     const button = page.getByRole("button", { name: "Retry parcel" });
     await button.click();
     await expect(
-      page.getByText("Enable the carrier in settings after verification."),
+      page.getByText("Turn on this carrier in settings after verification."),
     ).toBeVisible();
     await page.locator("#tracking-sites summary").click();
     await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
@@ -1575,7 +1574,7 @@ for (const interactive of [false, true]) {
             )
             .toBe(true);
           await expect(alert).toContainText("tracking page loads normally");
-          await page.locator("#history-heading").click();
+          await openSettings(page);
           await expect(page.locator("#history")).toContainText(
             "Verification frame visible",
           );
@@ -1589,6 +1588,7 @@ for (const interactive of [false, true]) {
           await expect
             .poll(() => page.evaluate(() => chrome.action.getBadgeText({})))
             .toBe("!");
+          await page.evaluate(() => window.scrollTo(0, 0));
           await expect(alert).toBeInViewport();
           await expect(page.locator("#verification")).not.toHaveCSS(
             "display",
@@ -1607,7 +1607,7 @@ for (const interactive of [false, true]) {
           );
           await expect(alert).toBeVisible();
         } else await expect(alert).toBeHidden();
-        await page.locator("#settings > summary").click();
+        await openSettings(page);
         await page.locator("#tracking-sites summary").click();
         await expect(
           page.getByRole("checkbox", { name: "UPS", exact: true }),
@@ -1874,7 +1874,7 @@ test("an automatic history challenge stops further checks on that profile", asyn
       )
       .toEqual([profile]);
     await page.reload();
-    await page.locator("#settings > summary").click();
+    await openSettings(page);
     await expect(page.locator("#order-history-controls")).toContainText(
       "Order checks paused",
     );
@@ -2032,7 +2032,7 @@ test("a sibling sign-in redirect stays available for member verification only", 
         return tabs.map(({ active, url }) => ({ active, url }));
       });
     await expect.poll(tab).toEqual([{ active: false, url: auth }]);
-    await page.locator("#settings > summary").click();
+    await openSettings(page);
     await handoff.click();
     await expect.poll(tab).toEqual([{ active: true, url: auth }]);
     await expect

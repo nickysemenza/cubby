@@ -395,12 +395,17 @@ links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
 - An existing Product must already have exactly that listing, and be the only
-  one that does. While no Product has it, the one Product with the store's code
-  for the item links too, if it has the item's exact title and the page gives
-  no other size, pack count, version, model, color or brand. The page has to
-  call the code the item's, or have it in the address exactly where another
-  saved listing of the store has its code. The link then saves the listing. A matching name or barcode is
-  not enough.
+  one that does. If the title or page contradicts it, Cubby asks. That includes
+  the size, amount or color in the parts below the title, such as "S / Blue".
+  While no Product has it, the one Product with the store's code for the item
+  links too, if the page gives no other size, pack count, version, model, color
+  or brand. The listing's address has to have the code exactly where another
+  saved listing of the store has its code, and no parameter that the Product's
+  own saved address lacks. The title has to have most words of the Product's
+  name, and every number with its unit. A word it lacks asks if the title has
+  another word instead. A code the page only prints counts if the names are
+  equal, with the same rule for parameters. The link then saves the listing. A
+  matching name or barcode is not enough.
 - An item that already has its Product can be sent with that Product. If the
   Product has no page at the store, its name shares a word with the item's
   title, and nothing on the page speaks against it, Cubby saves the listing on
@@ -418,8 +423,9 @@ to several places, the result is `needs_choice`.
   between two items could be either's, so both ask. When the Product has a
   code on this listing, that is the one the page must match. A Product whose
   own code is just not printed still links.
-- Of several choices Cubby takes the one that is left when the title denies the
-  size, version or brand of every other.
+- Of several choices Cubby takes the Product with the listing, or with its code
+  as above. Without one it takes the choice that is left when the title denies
+  the size, version or brand of every other.
 
 Two unlinked items with one title also give `needs_choice`. An item a member
 left without a Product stays that way. Each item is written or refused by
