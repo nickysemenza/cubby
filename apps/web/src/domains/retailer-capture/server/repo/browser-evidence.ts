@@ -442,7 +442,7 @@ async function matchEvidenceLease(
 }
 
 // The grant lock spans discovery and leasing. Use the same live scope
-// for both so a busy profile cannot block the next eligible account.
+// for both so a busy carrier cannot block the next eligible parcel.
 const active = alias(run, "active_evidence");
 const activeApproval = sql`${active.input}->'approval'`;
 const activeLease = (grant: ActiveGrant, now: Date) =>
@@ -459,13 +459,11 @@ const activeLease = (grant: ActiveGrant, now: Date) =>
 async function busyEvidenceScopes(tx: Database, grant: ActiveGrant, now: Date) {
   const rows = await repositoryQueries(tx)
     .select({
-      digest: sql<string | null>`${activeApproval}->>'accountIdentityDigest'`,
       origin: sql<string | null>`${activeApproval}->>'origin'`,
     })
     .from(active)
     .where(activeLease(grant, now));
   return {
-    profile: (digest: string) => rows.some((row) => row.digest === digest),
     tracking: (origin: string) =>
       rows.some((row) => row.origin !== null && row.origin === origin),
   };
