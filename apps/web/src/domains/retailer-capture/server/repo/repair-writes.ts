@@ -55,6 +55,10 @@ const repairWrite = z.object({
       decisionsAfter: z.array(z.string().nullable()),
       /** The identifier rows of a Product it created, as it left them. */
       createdRows: z.array(z.object({ id: z.string(), row: z.json() })),
+      /** The listing a member's answer added to an existing Product. */
+      taughtListing: z
+        .object({ ledgerPartyId: z.string(), url: z.string() })
+        .optional(),
       decisionsBefore: z.array(
         z.object({
           subject: z.string(),

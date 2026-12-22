@@ -95,6 +95,7 @@ export const hasOpenNeedsYouQuestionSql = (
 ) => sql<boolean>`EXISTS (
   SELECT 1 FROM "NeedsYouQuestion" dq_nyq
   WHERE dq_nyq."status" = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)}
+    AND NOT coalesce(dq_nyq.metadata ? 'repairAsks', false)
     AND (
       (dq_nyq."primaryEntity" = ${entity} AND dq_nyq."primaryEntityId" = ${idExpr})
       OR (dq_nyq."secondaryEntity" = ${entity} AND dq_nyq."secondaryEntityId" = ${idExpr})

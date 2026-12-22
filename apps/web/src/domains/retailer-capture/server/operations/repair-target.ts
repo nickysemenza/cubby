@@ -3,7 +3,11 @@ import {
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, ne, or, type SQL } from "drizzle-orm";
@@ -24,11 +28,15 @@ import { supportsOrderFinding } from "../policy/order-finding";
 import { isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
+import type { RepairAsk } from "../repo/repair-ask";
+import { askMember } from "../repo/repair-question";
 import { completedRunPages } from "../repo/repair-receipt";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   deliverableObservation,
   loadActivePurchaseRepairRun,
+  loadRepairRun,
+  scopedObservation,
 } from "./browser-command-lifecycle";
 
 /** What every direct write of a private repair Run checks before it writes. */
@@ -44,6 +52,26 @@ export class RepairRefused extends Error {
   ) {
     super(detail);
   }
+}
+/** What only the purchase's member can settle, and what to ask them. */
+export class RepairDoubt extends RepairRefused {
+  constructor(
+    readonly scope: RepairScope,
+    readonly ask: Omit<RepairAsk, "purchaseShortcode" | "runId" | "generation">,
+  ) {
+    super("needs_choice", ask.reason);
+  }
+}
+/** Leave the question of a refused write, which was rolled back. */
+export async function askAfter(tx: Database, error: RepairRefused) {
+  if (!(error instanceof RepairDoubt)) return;
+  const { target, loaded, generation } = error.scope;
+  await askMember(tx, target, loaded.member.ledgerPartyId, {
+    ...error.ask,
+    purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+    runId: loaded.run.id,
+    generation,
+  });
 }
 export function refuse(reason: RepairRefusal, detail: string): never {
   throw new RepairRefused(reason, detail);
@@ -61,7 +89,12 @@ export function assertSameRequest(
     );
 }
 
-export type RepairDispatch = { runId: RunId; generation: string | null };
+export type RepairDispatch = {
+  runId: RunId;
+  generation: string | null;
+  /** The member answered what this dispatch left open. The Run may be over. */
+  confirmed?: boolean;
+};
 /**
  * Authorize the caller's private repair in a transaction and work inside it.
  * A write that needs a model enters once before asking it and again, under
@@ -115,7 +148,7 @@ function targetPurchase(
 export async function lockRepairTarget(
   tx: Database,
   actor: ActorContext,
-  { runId, generation }: RepairDispatch,
+  { runId, generation, confirmed = false }: RepairDispatch,
   purchaseShortcode: string,
   {
     capability,
@@ -129,20 +162,18 @@ export async function lockRepairTarget(
     .from(runTable)
     .where(eq(runTable.id, runId))
     .for("no key update");
-  const loaded = await loadActivePurchaseRepairRun(tx, runId);
+  const load = confirmed ? loadRepairRun : loadActivePurchaseRepairRun;
+  const loaded = await load(tx, runId);
   if (
     !loaded ||
-    loaded.run.status !== "running" ||
     !generation ||
-    loaded.run.dispatchEventId !== generation ||
+    (!confirmed &&
+      (loaded.run.status !== "running" ||
+        loaded.run.dispatchEventId !== generation)) ||
     loaded.member.userId !== actor.userId
   )
     throw repairUnauthorized("This private repair Run is no longer active.");
   assertRunCapability(loaded.run.purpose, capability);
-  if (isUnattended(loaded.run) && capability !== "itemize_purchase")
-    throw repairUnauthorized(
-      "A Run Cubby started by itself can only itemize its purchase.",
-    );
   if (loaded.input.mode !== "repair")
     throw repairUnauthorized(
       "This Run may only investigate. It cannot change a purchase.",
@@ -161,23 +192,39 @@ export async function lockRepairTarget(
     throw repairUnauthorized(
       "The purchase is no longer available to this member.",
     );
-  return { loaded, generation, target };
+  return {
+    loaded,
+    generation,
+    target,
+    confirmed,
+  };
 }
 
 export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
+
+/** A Run nobody asked for may ask its member about a page or an item. What it
+ * proved by itself it leaves as it is, without a question. */
+export function assertMayWrite({ loaded, confirmed }: RepairScope) {
+  if (isUnattended(loaded.run) && !confirmed)
+    throw repairUnauthorized(
+      "A Run Cubby started by itself can only itemize its purchase.",
+    );
+}
 
 /** The one completed page of this dispatch the reference names, and every
  * page the Run read, also before a restart, which may contradict it. */
 export async function readRunPage(
   tx: Database,
-  { loaded, generation }: RepairScope,
+  { loaded, generation, confirmed }: RepairScope,
   pageRef: string,
 ) {
   const rows = await completedRunPages(tx, loaded.run.id, null);
   for (const row of rows) {
     if (row.generation !== generation) continue;
     if ((await browserPageReference(row.id)) !== pageRef) continue;
-    const page = await deliverableObservation(tx, row, loaded);
+    const page = confirmed
+      ? await scopedObservation(tx, row, loaded)
+      : await deliverableObservation(tx, row, loaded);
     const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
     if (page && grantId)
       return {

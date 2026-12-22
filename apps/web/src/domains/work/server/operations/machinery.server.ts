@@ -6,6 +6,7 @@ import {
 } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { memberPulse } from "~/domains/observability/server/operations/observability.server";
+import { answerRepairQuestion } from "~/domains/retailer-capture/server/operations/answer-repair-question";
 import { machineryContract } from "~/domains/work/machinery.contract";
 import { runBackgroundWorkNow } from "~/domains/work/server/repo/background-work-control";
 import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
@@ -78,6 +79,16 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       context.db,
       context.actorContext,
       input,
+      {
+        memberPartyId: party.id,
+        answer: (tx, row) =>
+          answerRepairQuestion(
+            tx,
+            context.actorContext,
+            row,
+            input.actionIds ?? [input.actionId],
+          ),
+      },
     );
     return {
       questionId: result.questionId,

@@ -22,9 +22,11 @@ import {
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
+import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
   withTransaction,
+  withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -55,11 +57,14 @@ import {
 import { undoPurchaseMetadataInTx } from "./browser-repair";
 import { undoProductLink } from "./link-products";
 import {
+  askAfter,
+  assertMayWrite,
   assertSameRequest,
   enterToWrite,
   lockRepairTarget,
   readOrderPage,
   refuse,
+  RepairDoubt,
   RepairRefused,
   repairUnauthorized,
   type EnterRepair,
@@ -79,17 +84,20 @@ export async function saveOrderPage(
   enter: EnterRepair,
   request: SaveOrderPageRequest,
 ): Promise<SaveOrderPageResult> {
-  try {
-    return await enterToWrite(db, enter, (tx, dispatch) =>
-      writeOrderPage(tx, actor, dispatch, request),
-    );
-  } catch (error) {
-    if (!(error instanceof RepairRefused)) throw error;
-    return { status: "refused", reason: error.reason, detail: error.detail };
-  }
+  return enterToWrite(db, enter, async (tx, dispatch) => {
+    try {
+      return await withTransactionDatabase(tx, (inner) =>
+        writeOrderPage(inner, actor, dispatch, request),
+      );
+    } catch (error) {
+      if (!(error instanceof RepairRefused)) throw error;
+      await askAfter(tx, error);
+      return { status: "refused", reason: error.reason, detail: error.detail };
+    }
+  });
 }
 
-async function writeOrderPage(
+export async function writeOrderPage(
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
@@ -118,6 +126,7 @@ async function writeOrderPage(
     requestKey,
   });
   if (prior) {
+    assertMayWrite(scope);
     assertSameRequest(prior, requestDigest);
     return applied(target.shortcode, prior.receipt, true, prior.undone);
   }
@@ -145,12 +154,6 @@ async function writeOrderPage(
     orderId,
   );
 
-  if (await isOrderTakenBack(tx, target, orderId))
-    refuse(
-      "needs_choice",
-      "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
-    );
-
   const fill = target.orderId === null;
   const touchesMail = () =>
     orderNumberTouchesMail(tx, member.ledgerPartyId, target.vendorId, [
@@ -171,11 +174,36 @@ async function writeOrderPage(
     requireSavedNumber: fill,
     lock: true,
   });
-  if (!source)
-    refuse(
-      "needs_choice",
-      "Nothing saved ties this order to the purchase, or another link is saved for it. A member must confirm.",
-    );
+  const saved = await savedPage(tx, member.ledgerPartyId, target, orderKey);
+  const other = saved !== null && saved !== orderUrl;
+  const reason = [
+    (await isOrderTakenBack(tx, target, orderId)) &&
+      "Saving this order's page was undone or declined before.",
+    other && "Another page is already saved for this order.",
+    !source && !other && "Nothing saved ties this order to this purchase.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (reason && !scope.confirmed)
+    throw new RepairDoubt(scope, {
+      slot: "order",
+      pageRef: request.pageRef,
+      seen: digestValue({ orderKey, orderUrl, saved }),
+      title: `Order ${orderId}`,
+      reason,
+      choices: [
+        {
+          choice: "save",
+          label: [
+            fill ? "Yes, save this order's number and " : "Yes, ",
+            other ? "replace the saved page" : fill ? "page" : "save its page",
+          ].join(""),
+        },
+        { choice: "leave", label: "No, leave the purchase as it is" },
+      ],
+      order: { orderKey, orderId, url: orderUrl, saved, had: target.orderId },
+    });
+  assertMayWrite(scope);
 
   if (fill) {
     await fillOrderNumber(tx, actor, target, orderId);
@@ -190,7 +218,8 @@ async function writeOrderPage(
     ...locator,
     orderKey,
     detailUrl: orderUrl,
-    requireMatchingLocator: true,
+    // The member saw that another page was saved, and chose this one.
+    requireMatchingLocator: !scope.confirmed,
   });
   if (!link.written)
     return refuse("needs_choice", "Another link is saved for this order.");
@@ -219,6 +248,26 @@ async function writeOrderPage(
     },
   });
   return applied(target.shortcode, receipt, false, false);
+}
+
+/** The page saved for an order, which {@link automaticOrderSource} locked. */
+async function savedPage(
+  tx: Database,
+  ledgerPartyId: LedgerPartyId,
+  { vendorId }: Target,
+  orderKey: string,
+) {
+  const [row] = await repositoryQueries(tx)
+    .select({ url: browserOrderLocator.detailUrl })
+    .from(browserOrderLocator)
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, ledgerPartyId),
+        eq(browserOrderLocator.vendorId, vendorId),
+        eq(browserOrderLocator.orderKey, orderKey),
+      ),
+    );
+  return row?.url ?? null;
 }
 
 const locatorFields = (locator: {

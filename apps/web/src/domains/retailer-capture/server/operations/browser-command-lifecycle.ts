@@ -1064,8 +1064,25 @@ export async function deliverableObservation(
     ))
   )
     return null;
+  const page = await scopedObservation(db, row, loaded);
+  // Last, so that nothing it proved can end before the page is handed over.
+  if (
+    !(await commandStillAllowed(db, loaded, row)) ||
+    !(forMember || (await mayContinue(db, loaded)))
+  )
+    return null;
+  return page;
+}
+
+/** A page as its member may use it now, whether or not its Run goes on. */
+export async function scopedObservation(
+  db: Database,
+  row: Pick<typeof browserAgentCommand.$inferSelect, "url" | "observation">,
+  loaded: NonNullable<Awaited<ReturnType<typeof loadRepairRun>>>,
+) {
+  if (!row.observation) return null;
   const settings = await readMemberSettings(db, loaded.member);
-  for (const raw of new Set([row.url, row.observation?.finalUrl])) {
+  for (const raw of new Set([row.url, row.observation.finalUrl])) {
     const parsed = parseVerifiedBrowserUrl(raw);
     if (
       !parsed ||
@@ -1082,13 +1099,6 @@ export async function deliverableObservation(
     )
       return null;
   }
-  // Last, so that nothing it proved can end before the page is handed over.
-  if (
-    !row.observation ||
-    !(await commandStillAllowed(db, loaded, row)) ||
-    !(forMember || (await mayContinue(db, loaded)))
-  )
-    return null;
   return scopeObservationLinks(
     row.observation,
     loaded.input.allowedOrigins,

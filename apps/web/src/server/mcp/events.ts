@@ -18,6 +18,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  not,
   or,
   sql,
 } from "drizzle-orm";
@@ -33,7 +34,10 @@ import {
   shipment,
   shipmentReadSnapshot,
 } from "~/server/db/schema";
-import { needsYouQuestionUrgency } from "~/server/db/tables/needs-you";
+import {
+  isRepairQuestion,
+  needsYouQuestionUrgency,
+} from "~/server/db/tables/needs-you";
 import type { Principal } from "~/server/http/authenticate";
 import { createLogger } from "~/server/observability/log";
 
@@ -294,6 +298,7 @@ export function createCubbyEventsExtension(): EventsExtension {
       const db = getDb(principal.context.db);
       const basePredicates = [
         eq(needsYouQuestion.status, "open"),
+        not(isRepairQuestion),
         ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
         ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
       ];

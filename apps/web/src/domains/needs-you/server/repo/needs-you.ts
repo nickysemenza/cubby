@@ -1,10 +1,22 @@
-import { and, eq, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  like,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
+import { openRepairAsks } from "~/domains/retailer-capture/server/repo/repair-ask";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
+  isRepairQuestion,
   needsYouQuestion,
   needsYouQuestionStatus,
   needsYouQuestionUrgency,
@@ -176,6 +188,23 @@ export async function dismissNeedsYouForRecord(
   return rows.length;
 }
 
+/** A question as it reads now, with what a repair question still asks. */
+export const needsYouQuestionNow = () => ({
+  ...getTableColumns(needsYouQuestion),
+  metadata: sql<
+    NeedsYouQuestionRow["metadata"]
+  >`CASE WHEN ${isRepairQuestion} THEN ${needsYouQuestion.metadata}
+    || jsonb_build_object('open', ${openRepairAsks()}) ELSE ${needsYouQuestion.metadata} END`,
+});
+
+/** Open, and for a repair question also this member's and not yet settled. */
+export const isOpenNeedsYouQuestion = (memberPartyId?: string | null) =>
+  and(
+    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    sql`(NOT ${isRepairQuestion} OR (${needsYouQuestion.memberPartyId} = ${memberPartyId ?? null}::uuid
+      AND ${openRepairAsks()} IS NOT NULL))`,
+  );
+
 export type OpenNeedsYouCounts = {
   /** Badge count: open `alert` rows only. */
   count: number;
@@ -194,15 +223,13 @@ export async function countOpenNeedsYouQuestions(
   db: Database,
   memberPartyId?: string | null,
 ): Promise<OpenNeedsYouCounts> {
-  const conditions = [
-    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-  ];
+  const conditions = [isOpenNeedsYouQuestion(memberPartyId)];
   if (memberPartyId) {
     conditions.push(
       or(
         isNull(needsYouQuestion.memberPartyId),
         eq(needsYouQuestion.memberPartyId, memberPartyId),
-      )!,
+      ),
     );
   }
   const [row] = await repositoryQueries(db)

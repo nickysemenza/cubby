@@ -21,15 +21,20 @@ const takenBack = (expenseId: SQL) =>
   );
 export const repairLinkTakenBack = sql<boolean>`${takenBack(sql`${expense.id}`)}`;
 
-/** Whether a member keeps this unlinked Expense from every automatic link:
- * they cleared its Product, or undid a repair Run's link. */
-export const productLinkHeld = (expenseId: SQL) =>
-  sql<boolean>`(${takenBack(expenseId)} OR ${productDecision(
+const cleared = (expenseId: SQL) =>
+  productDecision(
     "expense",
     expenseId,
     sql`${eq(decisionCurrentState.actorKind, "member")}
         AND ${ne(decisionCurrentState.kind, "release")}`,
-  )})`;
+  );
+/** Whether a member cleared this Expense's Product, and nothing since. */
+export const memberClearedProductLink = sql<boolean>`${cleared(sql`${expense.id}`)}`;
+
+/** Whether a member keeps this unlinked Expense from every automatic link:
+ * they cleared its Product, or undid a repair Run's link. */
+export const productLinkHeld = (expenseId: SQL) =>
+  sql<boolean>`(${takenBack(expenseId)} OR ${cleared(expenseId)})`;
 
 // A member who cleared a Product link keeps control until release. An
 // existing link can still need a quantity, even when a member chose it.

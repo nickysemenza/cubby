@@ -24,7 +24,9 @@ import {
 import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
+  isOpenNeedsYouQuestion,
   markNeedsYouAnswered,
+  needsYouQuestionNow,
   purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
@@ -153,7 +155,7 @@ const DEFAULT_IGNORE_NOTE = "Ignored from Needs you.";
 export type AnswerNeedsYouResult = {
   questionId: string;
   actionId: string;
-  kind: NeedsYouQuestionAction["kind"];
+  kind: NeedsYouQuestionAction["kind"] | "repair_choice";
   notice?: string;
 };
 
@@ -1199,18 +1201,23 @@ export async function answerNeedsYouQuestion(
     questionId: string;
     actionId: string;
   },
+  /** The member, and how their answers to a repair question are applied. */
+  repair?: {
+    memberPartyId: string;
+    answer: (tx: Database, row: NeedsYouQuestionRow) => Promise<string>;
+  },
 ): Promise<AnswerNeedsYouResult> {
   const result = await withMoneyLock<AnswerTransactionResult>(
     db,
     async (tx) => {
       const q = repositoryQueries(tx);
       const [row] = await q
-        .select()
+        .select(needsYouQuestionNow())
         .from(needsYouQuestion)
         .where(
           and(
             eq(needsYouQuestion.id, input.questionId),
-            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+            isOpenNeedsYouQuestion(repair?.memberPartyId),
           ),
         )
         .limit(1);
@@ -1221,6 +1228,14 @@ export async function answerNeedsYouQuestion(
           "This question has already been answered or dismissed.",
         );
       }
+
+      if (repair && row.metadata?.repairAsks)
+        return {
+          questionId: row.id,
+          actionId: input.actionId,
+          kind: "repair_choice",
+          notice: await repair.answer(tx, row),
+        };
 
       const action = row.actions.find(
         (candidate) => candidate.id === input.actionId,

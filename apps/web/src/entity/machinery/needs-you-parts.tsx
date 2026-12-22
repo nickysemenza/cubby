@@ -109,13 +109,19 @@ function orderBySuggestion(
 export const isNeedsYouAlert = (item: NeedsYouQuestionWire) =>
   item.urgency === "alert" || item.kind === "world_anomaly";
 
+/** What a question asks about, when it asks several things at once. */
+export const questionParts = (item: NeedsYouQuestionWire) =>
+  (item.kind === "triage_decision" && item.parts) || [];
+
 /**
  * A card's answers in the order it offers them: the AI recommendation first,
- * else an alert's Acknowledge first; the rest keep their offered order.
+ * else an alert's Acknowledge first; the rest keep their offered order. A
+ * question with parts is answered in `NeedsYouAnswers` instead.
  */
 export function orderedActions(
   item: NeedsYouQuestionWire,
 ): NeedsYouActionWire[] {
+  if (questionParts(item).length) return [];
   const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
   if (item.aiSuggestion || !isNeedsYouAlert(item)) return ordered;
   const acknowledge = ordered.find(

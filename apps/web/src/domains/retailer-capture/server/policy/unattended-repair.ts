@@ -12,9 +12,9 @@ import { documentOrder } from "./order-finding";
 
 /**
  * A repair Run nobody asked for. It opens its one order page, may itemize its
- * own purchase and leaves everything else as findings. The stored trigger is
- * the only mark, so resuming a Run cannot widen it. A member's restart makes
- * a manual Run.
+ * own purchase and leaves everything else as findings, or as a question where
+ * only its member can decide. The stored trigger is the only mark, so resuming
+ * a Run cannot widen it. A member's restart makes a manual Run.
  */
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;

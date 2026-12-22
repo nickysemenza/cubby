@@ -121,7 +121,7 @@ function NeedsYouRows() {
                 // Today's one filled action: the oldest question's answer.
                 primary={index === 0}
                 pending={decision.pendingKey === item.id}
-                onAnswer={(action) => decision.apply(item, action)}
+                onAnswer={(...answer) => decision.apply(item, ...answer)}
               />
             </li>
           ))}

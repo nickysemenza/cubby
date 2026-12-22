@@ -4,12 +4,18 @@ import type {
   NeedsYouUrgency,
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { orderedActions } from "~/entity/machinery/needs-you-parts";
+import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
+import {
+  orderedActions,
+  questionParts,
+} from "~/entity/machinery/needs-you-parts";
+import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatCount } from "~/lib/number-format";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
@@ -51,22 +57,36 @@ export function inlineActions(item: NeedsYouQuestionWire) {
 
 /** `machinery.decide` for one Needs-you question by its question and action ids. */
 export function useNeedsYouDecision() {
+  const queryClient = useQueryClient();
   const decide = useMutation(machinery.decide.mutationOptions());
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const markAnswered = (id: string) =>
     setAnswered((previous) => new Set(previous).add(id));
-  const apply = (item: NeedsYouQuestionWire, action: NeedsYouActionWire) => {
+  /** One answer, or one for each part it covers of a question with parts. */
+  const apply = (
+    item: NeedsYouQuestionWire,
+    action: Pick<NeedsYouActionWire, "id">,
+    actionIds?: string[],
+  ) => {
     setPendingKey(item.id);
     decide.mutate(
-      { questionId: item.id, actionId: action.id },
+      { questionId: item.id, actionId: action.id, actionIds },
       {
         onSuccess: (result) => {
-          markAnswered(item.id);
+          // It stays open while any part is.
+          if (!actionIds || actionIds.length === questionParts(item).length)
+            markAnswered(item.id);
           if (result.notice) toast.success(result.notice);
         },
-        onError: (error) =>
-          showErrorToast(error, `Couldn't answer ${item.primaryRef.id}`),
+        onError: (error) => {
+          showErrorToast(error, `Couldn't answer ${item.primaryRef.id}`);
+          // Show what changed. Picks still offered stay picked.
+          void invalidateOperationTags(
+            queryClient,
+            exactRippleTags(ENTITY_ROOT_TAGS),
+          );
+        },
         onSettled: () => setPendingKey(null),
       },
     );
