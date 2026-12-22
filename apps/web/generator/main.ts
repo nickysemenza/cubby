@@ -191,10 +191,13 @@ const main = async () => {
   const { renderDirectNativeArtifacts } =
     await import("./http-api/native-artifacts.ts");
   const { renderMcpToolArtifacts } = await import("./operations/mcp-tools.ts");
+  const { renderSwiftSharedConstants } =
+    await import("./entities/render/swift-shared-constants.ts");
   const operations = await renderOperationArtifacts();
   await bootstrap(operations.artifacts);
   await bootstrap(await renderMcpToolArtifacts());
   written.push(
+    ...renderSwiftSharedConstants(),
     ...(await renderDirectNativeArtifacts(
       kernelHttpActionsFor(entities),
       operations.operationIds,
