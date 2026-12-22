@@ -18927,6 +18927,30 @@ function couldCharge(order: ExtractedOrderCandidate, charge: ChargeMatchRead) {
   );
 }
 
+/** A Purchase that says nothing but this order's number, as an older mail
+ * import left one: no money, no document and no member's edit. What else may
+ * hang on it is checked with the order's other parts. */
+const emptyOrderShells = (
+  tx: Database,
+  target: typeof purchase.$inferSelect,
+  orderId: string,
+) =>
+  repositoryQueries(tx)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        ne(purchase.id, target.id),
+        eq(purchase.vendorId, target.vendorId),
+        notDeleted(purchase),
+        matchingOrderIdSql(purchase.orderId, sql`${orderId}::text`),
+        sql`NOT EXISTS (SELECT 1 FROM ${expense} line WHERE line."purchaseId" = ${purchase.id} AND ${notDeleted("line")})`,
+        sql`NOT EXISTS (SELECT 1 FROM ${financialTransactionAllocation} paid WHERE paid."purchaseId" = ${purchase.id} AND ${notDeleted("paid")})`,
+        sql`NOT EXISTS (SELECT 1 FROM ${entityAttachment} document WHERE document."entityId" = ${purchase.id} AND ${notDeleted("document")})`,
+        sql`NOT EXISTS (SELECT 1 FROM ${auditLog} WHERE ${auditLog.entityId} = ${purchase.id} AND ${eq(auditLog.action, "update")} AND ${ne(auditLog.channel, "system")})`,
+      ),
+    );
+
 /**
  * The other Purchases that are charges of this printed order, once each of its
  * `amounts` is exactly one settled charge on the printed card and one of them
@@ -19054,6 +19078,14 @@ export async function planOrderParts(
       "several_matches",
       "Another order Cubby knows at this store could have made one of these charges, so a member must say which order it paid.",
     );
+  // The order's own number may stand on an empty Purchase beside its charges.
+  if (target.orderId === null && ctx.candidate.orderId)
+    for (const { id } of await emptyOrderShells(
+      tx,
+      target,
+      ctx.candidate.orderId,
+    ))
+      purchaseIds.push(id);
   const parts = purchaseIds.filter((id) => id !== target.id);
   // Two of these, or what was merged into them, were said not to be the same, a
   // charge was taken off the other Purchase, or one has another order's page.

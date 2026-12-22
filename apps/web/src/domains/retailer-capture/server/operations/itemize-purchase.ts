@@ -49,7 +49,7 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withRetriedMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run as runTable } from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
@@ -339,7 +339,11 @@ export async function itemizePurchase(
   actor: ActorContext,
   enter: EnterRepair,
   request: ItemizePurchaseRequest,
-  deps: { read?: OrderReader; settle?: typeof settleOrderEvidence } = {},
+  deps: {
+    read?: OrderReader;
+    settle?: typeof settleOrderEvidence;
+    wait?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<ItemizePurchaseResult> {
   try {
     const mails = request.emailShortcode
@@ -367,7 +371,7 @@ export async function itemizePurchase(
     });
     if ("replay" in plan) return plan.replay;
     const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
-    return await withMoneyLock(
+    return await withRetriedMoneyLock(
       db,
       (locked) =>
         enter(locked, (tx, dispatch) =>
@@ -377,7 +381,7 @@ export async function itemizePurchase(
             settle: deps.settle ?? settleOrderEvidence,
           }),
         ),
-      { limits: "queued" },
+      deps,
     );
   } catch (error) {
     if (!(error instanceof ItemizationRefused)) throw error;
@@ -422,7 +426,12 @@ async function checkRequest(
   const scope = await lockTarget(tx, actor, dispatch, request);
   const { target } = scope;
   if (writing)
-    await lockPossibleParts(tx, target.vendorId, tipAndRest(request.order));
+    await lockPossibleParts(
+      tx,
+      target.vendorId,
+      tipAndRest(request.order),
+      request.order.orderId,
+    );
   const { pageRef, emailShortcode, order } = request;
   const requestDigest = digestValue({ pageRef, emailShortcode, order });
   const receipts = await readItemizations(tx, target.id);

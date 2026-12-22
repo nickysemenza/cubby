@@ -128,10 +128,12 @@ import {
   vendor as vendorTable,
   vendorAccount,
   email,
+  emailPurchaseLink,
   orderMail,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { withDatabaseWriteOutcome } from "~/server/errors/db-errors";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -1885,6 +1887,44 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(reads).toHaveLength(1);
   });
 
+  it("tries again when another writer keeps the money lock too long", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize, reads } = await repairRun(home, target);
+    const before = await stateOf();
+    const release = Promise.withResolvers<void>();
+    const taken = Promise.withResolvers<void>();
+    let holder: Promise<void> | undefined;
+    let waited: Awaited<ReturnType<typeof stateOf>> | undefined;
+    // The reading before it is stored, which made this refusal look uncertain.
+    const result = await withDatabaseWriteOutcome(() =>
+      itemize(
+        {},
+        {},
+        {
+          read: async (page) => {
+            reads.push(page);
+            holder = withMoneyLock(ctx.db, async () => {
+              taken.resolve();
+              await release.promise;
+            });
+            await taken.promise;
+            return readingOf();
+          },
+          wait: async () => {
+            waited = await stateOf();
+            release.resolve();
+            await holder;
+          },
+        },
+      ),
+    );
+    applied(result);
+    expect(waited).toEqual(before);
+    expect(reads).toHaveLength(1);
+    expect(await lines(target.id)).toMatchObject(ITEMS);
+  }, 15_000);
+
   it("checks the Run and the switch again after the second reading", async () => {
     const home = await household();
     const target = await bankPurchase(home);
@@ -3087,6 +3127,187 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await refusal(() => itemize())).toBe(reason);
         await rewrite({ deletedAt: new Date() });
         applied(await itemize());
+      },
+    );
+
+    /** A Purchase an older mail import left with only the order's number. */
+    async function orderShell(home: Household, runId: RunId) {
+      const [shell] = await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [{ vendorId: home.vendor.id, orderId: ORDER, statedTotal: 2200n }],
+        ctx.actor,
+      );
+      for (const mark of ["a", "b"]) {
+        const sender = "Synthetic store <orders@mail.store.example>";
+        const mail = await syntheticRetainedMail(ctx.db, {
+          ledgerPartyId: home.party.id,
+          vendorId: home.vendor.id,
+          mailboxId: "synthetic-mailbox",
+          messageId: `synthetic-${mark}`,
+          sender,
+          subject: "Your order",
+          receivedAt: new Date(`${DAY}T20:00:00Z`),
+          rawChecksum: mark.repeat(64),
+          content: {
+            bodyText: "Your order",
+            bodyHtml: null,
+            snippet: null,
+            headers: { from: sender },
+          },
+        });
+        await appendOrderEvidence(ctx.db, [
+          {
+            orderKey: sourceOrderKey({
+              vendorId: home.vendor.id,
+              orderId: ORDER,
+            }),
+            emailId: mail.emailId,
+            input: importWriterInput.parse({
+              ledgerPartyId: home.party.id,
+              vendorId: home.vendor.id,
+              vendorAccountId: null,
+              runId,
+              source: {
+                kind: "mail_message",
+                externalKey: `gmail:synthetic-mailbox:synthetic-${mark}`,
+                checksum: mail.rawChecksum,
+              },
+              extraction: {
+                status: "ready",
+                candidate: {
+                  orderId: ORDER,
+                  orderedAt: `${DAY}T12:00:00Z`,
+                  merchant: home.vendor.name,
+                  currency: "USD",
+                  printedGrandTotal: 22,
+                  lines: [],
+                  payments: [],
+                },
+              },
+              primaryDocumentImageId: null,
+              screenshotImageId: null,
+            }),
+          },
+        ]);
+        await q()
+          .update(sourceOrderObservation)
+          .set({ purchaseId: shell!.id })
+          .where(eq(sourceOrderObservation.emailId, mail.emailId));
+        await reconcileEmail(ctx.db, mail.emailId);
+      }
+      return shell!;
+    }
+    const mailLinks = async () => ({
+      links: await q()
+        .select({
+          emailId: emailPurchaseLink.emailId,
+          kind: emailPurchaseLink.kind,
+          purchaseId: emailPurchaseLink.purchaseId,
+        })
+        .from(emailPurchaseLink)
+        .orderBy(asc(emailPurchaseLink.emailId)),
+      imported: await q()
+        .select()
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.sourceKind, "mail_message"))
+        .orderBy(asc(sourceOrderObservation.id)),
+    });
+
+    it("takes the number and mail of an empty purchase along, and gives them back", async () => {
+      const { home, order, run: active, itemize } = await tippedOrder();
+      const shell = await orderShell(home, active.id);
+      const before = { ...(await liveBooks()), ...(await mailLinks()) };
+      expect(before.links).toMatchObject([
+        { purchaseId: shell.id },
+        { purchaseId: shell.id },
+      ]);
+      const money = await cents();
+
+      const receipt = applied(await itemize());
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+      expect(await cents()).toEqual(money);
+      expect((await stateOf(order.id)).purchases).toMatchObject([
+        { orderId: ORDER, statedTotalMinor: 2200 },
+      ]);
+      expect((await mailLinks()).links).toMatchObject([
+        { purchaseId: order.id },
+        { purchaseId: order.id },
+      ]);
+
+      await undo(order.id, receipt.receiptRef);
+      expect({ ...(await liveBooks()), ...(await mailLinks()) }).toEqual(
+        before,
+      );
+      applied(await itemize({ requestKey: "second" }));
+    });
+
+    it.each<
+      [string, string, (shell: PurchaseId, home: Household) => Promise<unknown>]
+    >([
+      [
+        "a member's edit",
+        "needs_member",
+        (id) =>
+          q()
+            .insert(auditLog)
+            .values({
+              entityKind: "purchase",
+              entityId: id,
+              action: "update",
+              userId: ctx.actor.userId,
+              changes: { notes: { from: null, to: "Synthetic" } },
+            }),
+      ],
+      [
+        "an expense",
+        "different_purchase",
+        (id, home) =>
+          createPurchaseEventRecords(
+            ctx.db,
+            "expense",
+            [
+              {
+                purchaseId: id,
+                name: home.vendor.name,
+                cost: 2200n,
+                date: DAY,
+                lineBasis: "allocation",
+                lineKind: "principal",
+                costType: "materials",
+                trade: "other",
+                economicRole: "vendor",
+              },
+            ],
+            systemActor(),
+          ),
+      ],
+      [
+        "a parcel",
+        "needs_member",
+        (id) =>
+          insert(ctx.db, "shipment", {
+            purchaseId: id,
+            name: "Synthetic parcel",
+            purpose: "incoming",
+          }),
+      ],
+      [
+        "another total",
+        "total_differs",
+        (id) =>
+          q()
+            .update(purchase)
+            .set({ statedTotal: 2500n })
+            .where(eq(purchase.id, id)),
+      ],
+    ])(
+      "leaves a numbered purchase with %s alone: %s",
+      async (_what, reason, change) => {
+        const { home, run: active, itemize } = await tippedOrder();
+        const shell = await orderShell(home, active.id);
+        await change(shell.id, home);
+        expect(await refusal(() => itemize())).toBe(reason);
       },
     );
 

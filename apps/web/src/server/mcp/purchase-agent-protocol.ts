@@ -7,19 +7,13 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { prepareShipmentEvidenceCapture } from "~/domains/shipment/server/repo/evidence";
-import { sleep } from "~/lib/retry";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withRetriedMoneyLock } from "~/server/db/money-lock";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
 import { loadPurchaseAgentProtocolHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  canRetryGateRefusal,
-  translateDatabaseWriteFailure,
-  withDatabaseWriteOutcome,
-} from "~/server/errors/db-errors";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
 import {
   bindWriteContext,
@@ -62,55 +56,20 @@ export async function inPurchaseAgentTransaction<T>(
   options: { wait?: (ms: number) => Promise<void> } = {},
 ): Promise<T> {
   const selected = await selectOperationContext(principal.context, "strong");
-  const wait = options.wait ?? sleep;
-  for (let attempt = 0; ; attempt++) {
-    // Each attempt proves its own outcome: a lock refusal before any write SQL
-    // rolled back nothing, so the unchanged transaction may run again.
-    const outcome = await withDatabaseWriteOutcome(
-      async (): Promise<{ done: true; value: T } | { done: false }> => {
-        try {
-          return {
-            done: true,
-            value: await withMoneyLock(
-              selected.db,
-              (transactionDb) =>
-                run(
-                  {
-                    ...principal,
-                    budget: null,
-                    context: bindWriteContext(selected, transactionDb),
-                  },
-                  transactionDb,
-                ),
-              { limits: "queued" },
-            ),
-          };
-        } catch (error) {
-          if (
-            attempt < GATE_RETRY_DELAYS_MS.length &&
-            canRetryGateRefusal(error)
-          )
-            return { done: false };
-          throw translateDatabaseWriteFailure(error) ?? error;
-        }
-      },
-      true,
-    );
-    if (outcome.done) return outcome.value;
-    await wait(
-      GATE_RETRY_DELAYS_MS[attempt]! +
-        Math.floor(Math.random() * GATE_RETRY_JITTER_MS),
-    );
-  }
+  return withRetriedMoneyLock(
+    selected.db,
+    (transactionDb) =>
+      run(
+        {
+          ...principal,
+          budget: null,
+          context: bindWriteContext(selected, transactionDb),
+        },
+        transactionDb,
+      ),
+    options,
+  );
 }
-
-/**
- * Waits before re-running a delegated write whose money lock or row lock
- * timed out (`55P03`) before it wrote anything. Background convergence holds
- * `cubby:money` in short chunks, so a few spaced attempts outlast it.
- */
-const GATE_RETRY_DELAYS_MS = [400, 1_000, 2_000] as const;
-const GATE_RETRY_JITTER_MS = 250;
 
 export async function executePurchaseAgentMutation<T>(input: {
   principal: Principal;

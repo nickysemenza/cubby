@@ -217,6 +217,28 @@ describe("AI receipt gates", () => {
     ).toBe(false);
   });
 
+  it.each<[string, number | null, boolean]>([
+    ["Orchard Rewards Basil", 10, true],
+    ["Five Points Oat Milk, 32 oz", 10, true],
+    ["Orchard Rewards Basil", -10, false],
+    ["Orchard Rewards Basil", 0, false],
+    ["Orchard Rewards Basil", null, false],
+    ["Rewards", 10, false],
+    ["Rewards applied", 10, false],
+    ["500 points redeemed", 10, false],
+    ["Gift card", 10, false],
+    ["Orchard Rewards gift card", 10, false],
+    ["$50 e-gift card", 10, false],
+    ["Store credit", 10, false],
+    ["Spa voucher", 10, false],
+    ["Oak tray (refund pending)", 10, false],
+  ])("reads the line %j at %j as goods: %j", (title, amount, clean) => {
+    const [line] = order().lines;
+    expect(tenderClean(order({ lines: [{ ...line!, title, amount }] }))).toBe(
+      clean,
+    );
+  });
+
   const clean: AutoSettleFacts = {
     autoSettleEnabled: true,
     conservation: null,
