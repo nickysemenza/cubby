@@ -897,25 +897,6 @@ export const browserRunStatusOut = z.object({
 });
 export type BrowserRunStatusOut = z.infer<typeof browserRunStatusOut>;
 
-/** What an extension from before Runs only reported findings sends to approve a
- * change. No route answers it. Delete both with that Side Panel screen. */
-export const browserRunDecisionInput = z.strictObject({
-  proposalId: z.uuid(),
-  decision: z.enum(["approved", "rejected"]),
-  approvedActionIds: z
-    .array(z.string().trim().min(1).max(64))
-    .max(25)
-    .optional(),
-  note: z.string().trim().max(500).optional(),
-});
-
-const browserRunDecisionOut = z.object({
-  proposalId: z.uuid(),
-  status: z.string(),
-  approvedActionIds: z.array(z.string()),
-});
-export type BrowserRunDecisionOut = z.infer<typeof browserRunDecisionOut>;
-
 /** `POST /api/capture/runs/:shortcode/undo`: Side Panel or web instant Undo. */
 export const browserRunUndoInput = z.strictObject({
   proposalId: z.uuid(),
