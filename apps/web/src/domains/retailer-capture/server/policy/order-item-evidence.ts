@@ -53,6 +53,15 @@ export const codesDiffer = (one: LabelledCode, other: LabelledCode) =>
       !one.code.startsWith(other.code) &&
       !other.code.startsWith(one.code)));
 
+/** What a text says in separate lines, cells or parts, as in "S / Blue". A
+ * label at the end of one belongs to the next. */
+export const partsOf = (text: string) =>
+  text
+    .replaceAll(CELL, "\n")
+    .replaceAll("  ", "\n")
+    .replace(/\b(size|colou?r|flavou?r|pack|model)\s*:?\s*\n\s*/giu, "$1: ")
+    .split(/\s*(?:[\n|·]|[/,](?!\d)|(?<!\d)[/,])\s*/u);
+
 /** An item table's rows as text. Under a header that labels a code each cell
  * is labelled too, so that an empty one states no code. */
 function rowTexts(rows: readonly (readonly string[])[]) {
@@ -124,7 +133,7 @@ export function orderItemEvidence(
       ...read.tables.map(({ rows }) =>
         rows.slice(1).some((row) => named(row.join(" ")).length)
           ? rowTexts(rows)
-          : rows.map((row) => row.join(" ")),
+          : rows.map((row) => row.join("  ")),
       ),
     ].map((rows) => rows.map((line) => ({ line, items: named(line) })));
     const isNamed = sections.flat().some(({ items }) => items.includes(title));

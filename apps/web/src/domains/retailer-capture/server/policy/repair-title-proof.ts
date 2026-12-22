@@ -1,3 +1,5 @@
+import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
+
 const TITLE_STOP_WORDS = new Set([
   "an",
   "as",
@@ -124,6 +126,69 @@ const titleWords = (title: string) =>
 export function sharesTitleWord(title: string, name: string): boolean {
   const words = new Set(titleWords(name));
   return titleWords(title).some((word) => words.has(word));
+}
+
+const NUMBER_OR_SIZE =
+  /((?:(?!x)\p{L}+)?\d+(?:[.,/]\d+)*\+?)(?=[\s-]*((?!x\b(?!\s*\d))\p{L}*))|(?<![\p{L}\p{N}'’]|\d\s)(?:(?:(?:x|extra)[\s-]*)*(?:small|large|[sl])|medium|m)(?![\p{L}\p{N}'’])/gu;
+
+/** Each letter size, and each number with what it counts or measures. Any other
+ * word after a number is one of the title's own. */
+const amounts = (text: string) => {
+  const found = text
+    .toLowerCase()
+    .replace(/\b(?:pack|box|case|set|bag|carton)\s+of\s+(\d+)/gu, "$1 pack")
+    .replace(/\bfl(?:uid|\.)?\s*(?=o)/gu, "")
+    .replace(/\b([2-5])x(?=-?(?:large|small|[sl])\b)/gu, (_, times) =>
+      "x".repeat(Number(times)),
+    );
+  return [...found.matchAll(NUMBER_OR_SIZE)].map(
+    ([size, number, word = ""]) => {
+      if (!number)
+        return size
+          .replace(/extra/gu, "x")
+          .replace(/[\s-]|(?<=s)mall|(?<=l)arge|(?<=m)edium/gu, "");
+      const [known] = extractNetQuantities([`${number} ${word}`]);
+      if (known) return `${known[0]} ${known[1][0]?.toPrecision(3)}`;
+      const isOther = TITLE_STOP_WORDS.has(word) || titleWords(word).length;
+      const unit = word.replace(/^inch(?:es)?$/u, "in").replace(/s$/u, "");
+      return isOther ? number : `${number} ${unit}`.trim();
+    },
+  );
+};
+
+/** Whether an item and a record each have a letter size, or a number, that the
+ * other lacks. One that only says less is no difference. Beside its title an
+ * item has just what a size label names, numbers with a unit, and a letter size
+ * without other words. */
+export function amountsDiffer(title: string, said: string[], record: string) {
+  const beside = said.flatMap((part) =>
+    amounts(part).filter(
+      (it) =>
+        /^\W*size\b/iu.test(part) ||
+        (/\d/u.test(it) ? it.includes(" ") : !titleWords(part).length),
+    ),
+  );
+  const [its, known] = [[...amounts(title), ...beside], amounts(record)];
+  return [/\d/u, /^\D+$/u].some((kind) => {
+    const adds = (all: string[], to: string[]) =>
+      all.some((it) => kind.test(it) && !to.includes(it));
+    return adds(its, known) && adds(known, its);
+  });
+}
+
+/** Whether a title can be of the Product with this name and the same code. It
+ * has every number and size of the name, and most of its words. It may lack one
+ * only if it has no other word that could stand for it. */
+export function titleHasProduct(title: string, name: string): boolean {
+  const said = titleWords(title);
+  const words = [...new Set(titleWords(name))];
+  const missing = words.filter((word) => !said.includes(word));
+  const printed = amounts(title);
+  return (
+    missing.length * 2 < words.length &&
+    (!missing.length || said.every((word) => words.includes(word))) &&
+    amounts(name).every((amount) => printed.includes(amount))
+  );
 }
 
 // A base name can occur verbatim inside an accessory or bundle name.

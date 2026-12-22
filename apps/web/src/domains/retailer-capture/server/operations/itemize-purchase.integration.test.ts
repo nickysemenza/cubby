@@ -52,6 +52,7 @@ import {
 } from "~/domains/image/server/repo/image";
 import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
@@ -4227,6 +4228,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).toEqual(["needs_choice"]);
     });
 
+    /** Another saved listing, which shows where the store's addresses have
+     * their code. */
+    const cupListed = async (home: Household, query = "") => {
+      const cup = await stocked(home, "Red cup", { sku: "CUP-9" });
+      await q()
+        .update(entityExternalId)
+        .set({ url: `https://${HOST}/items/CUP-9${query}` })
+        .where(eq(entityExternalId.externalId, "CUP-9"));
+      return cup;
+    };
     // A repeat purchase: the Product has the store's code, but no saved page.
     it.each([
       ["prints", "SKU MUG-1", LISTING],
@@ -4239,13 +4250,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           mugRow(cell, href),
         );
         const existing = await stocked(home, "Pine mug", { sku: "MUG-1" });
-        // Another saved listing shows where this store's addresses have it.
-        const cup = `https://${HOST}/items/CUP-9`;
-        await stocked(home, "Red cup", { sku: "CUP-9" });
-        await q()
-          .update(entityExternalId)
-          .set({ url: cup })
-          .where(eq(entityExternalId.externalId, "CUP-9"));
+        await cupListed(home);
         const before = await q().select().from(entityExternalId);
         const receipt = linked(
           await link([{ expenseShortcode: code, choices: [{ existing }] }]),
@@ -4345,6 +4350,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           q().update(product).set({ model: "EP-12" }).where(eq(product.id, id)),
       ],
       [
+        "model without a colon",
+        "Ear pods",
+        "SKU MUG-1 Model EP-13",
+        (_, id) =>
+          q().update(product).set({ model: "EP-12" }).where(eq(product.id, id)),
+      ],
+      [
         "color beside the title",
         "Pine shirt",
         "SKU MUG-1 Color: Blue",
@@ -4393,6 +4405,481 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    // Cubby's names are tidied, so the title seldom equals one. The code in the
+    // item's address says which Product it is, unless the names disagree.
+    it.each([
+      [
+        "applied",
+        "Acme Farm, Organic Oat Rings, 8.8 Ounce",
+        "Acme Farm Organic Oat Rings, 8.8 Ounce",
+      ],
+      [
+        "applied",
+        "Acme Farm Crunchy Oat Rings (Pack of 12), Whole Grain Breakfast for Kids",
+        "Acme Farm Oat Rings, 12 Pack",
+      ],
+      ["applied", "Acme Farm Oat Rings 8.8oz", "Oat Rings Acme Farm 8.8 Oz"],
+      ["applied", "Acme Farm Oat Rings", "Acme Farm Oat Rings Cereal"],
+      ["needs_choice", "Oat Rings", "Oat Rings Honey Crunch"],
+      [
+        "needs_choice",
+        "Acme Farm Mint Oat Rings",
+        "Acme Farm Cinnamon Oat Rings",
+      ],
+      [
+        "needs_choice",
+        "Acme Farm Oak Bread Board",
+        "Acme Farm Pine Bread Board",
+      ],
+      ["needs_choice", "Oat Rings (Pack of 12)", "Oat Rings, 6 Pack"],
+      ["needs_choice", "Oat Rings 8 oz", "Oat Rings 16 oz"],
+      ["needs_choice", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 3"],
+      ["needs_choice", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 2+"],
+      ["needs_choice", "Acme Studio Ear Pods 2+", "Acme Studio Ear Pods 2"],
+      ["needs_choice", "Acme Farm Blue Pine Mug", "Acme Farm Red Pine Mug"],
+      ["needs_choice", "Acme Farm Pine Shirt L", "Acme Farm Pine Shirt XL"],
+      [
+        "needs_choice",
+        "Acme Farm Pine Shirt Large",
+        "Acme Farm Pine Shirt Small",
+      ],
+      ["needs_choice", "Red clay bowl", "Pine mug"],
+      [
+        "applied",
+        "Acme Farm Tonic, 12 Fluid Ounces",
+        "Acme Farm Tonic 12 fl oz",
+      ],
+      ["applied", "Acme Pine Tray, 8x12 Inches", "Acme Pine Tray 8 x 12 in"],
+      [
+        "needs_choice",
+        "Acme Farm Tonic 12 oz (6 Bottles)",
+        "Acme Farm Tonic 12 Pack",
+      ],
+      ["needs_choice", "Acme Pine Tray 8 x 12 in", "Acme Pine Tray 8 x 12 cm"],
+      ["needs_choice", "Acme Lamp 60 Volts", "Acme Lamp 60 Watts"],
+    ])(
+      "is %s for “%s” with the code of “%s”",
+      async (expected, name, known) => {
+        const { home, code, link } = await itemized(
+          [name],
+          mugRow("1", `https://${HOST}/items/MUG-1`, name),
+        );
+        const existing = await stocked(home, known, { sku: "MUG-1" });
+        await cupListed(home);
+        const choices = [{ existing }];
+        expect(
+          reasons(await link([{ expenseShortcode: code, choices }])),
+        ).toEqual([expected]);
+      },
+    );
+
+    it.each([
+      ["a variant", "/items/MUG-1?variant=11", "", "", "needs_choice"],
+      ["another code", "/items/MUG-1?sku=MUG-2", "", "", "needs_choice"],
+      [
+        "a region only another Product has",
+        "/items/MUG-1?region_country=US",
+        "?region_country=US",
+        "",
+        "needs_choice",
+      ],
+      [
+        "another region",
+        "/items/MUG-1?region_country=US",
+        "?region_country=CA",
+        "",
+        "needs_choice",
+      ],
+      [
+        "no code, which the page prints",
+        "/items/pine-mug",
+        "",
+        "SKU MUG-1",
+        "needs_choice",
+      ],
+    ])(
+      "settles a repeat purchase whose address has %s",
+      async (_, path, query, cell, expected) => {
+        const name = "Acme Farm Pine Mug";
+        const { home, code, link } = await itemized(
+          [name],
+          mugRow(cell || "1", `https://${HOST}${path}`, name),
+        );
+        const existing = await stocked(home, "Pine Mug", { sku: "MUG-1" });
+        await cupListed(home, query);
+        // Its code is in no address either.
+        if (cell)
+          await q()
+            .update(entityExternalId)
+            .set({ url: `https://${HOST}/items/pine-mug?v=9` })
+            .where(eq(entityExternalId.externalId, "CUP-9"));
+        const choices = [{ existing }];
+        expect(
+          reasons(await link([{ expenseShortcode: code, choices }])),
+        ).toEqual([expected]);
+      },
+    );
+
+    // Every way to prove a Product, against everything that can deny it. With a
+    // printed code the names are equal, so only the rest can differ.
+    type Known = Partial<typeof product.$inferInsert> & { name: string };
+    type Denial = [string, string, string, Known, string?];
+    const DENIALS: Denial[] = [
+      [
+        "nothing",
+        "Acme Pine Tray 8 x 12 in",
+        "",
+        { name: "Acme Pine Tray", size: "8 x 12 Inches" },
+      ],
+      [
+        "nothing",
+        "Acme Tonic (Pack of 12)",
+        "",
+        { name: "Acme Tonic", size: "Pack: 12" },
+      ],
+      [
+        "nothing",
+        "Acme Tonic 12 oz",
+        "",
+        { name: "Acme Tonic", size: "12 fl oz" },
+      ],
+      ["nothing", "Acme Rings 1 lb", "", { name: "Acme Rings", size: "16 oz" }],
+      [
+        "nothing",
+        "Acme Pine Shirt 2XL",
+        "",
+        { name: "Acme Pine Shirt", size: "XX-Large" },
+      ],
+      [
+        "nothing",
+        "Acme Large Eggs, 12 Count",
+        "",
+        { name: "Acme Large Eggs", size: "12 ct" },
+      ],
+      [
+        "a variant",
+        "Acme Pine Mug",
+        "",
+        { name: "Acme Pine Mug" },
+        "?variant=12",
+      ],
+      [
+        "another code",
+        "Acme Pine Mug",
+        "",
+        { name: "Acme Pine Mug" },
+        "?sku=MUG-2",
+      ],
+      [
+        "a letter size",
+        "Acme Pine Shirt S",
+        "",
+        { name: "Acme Pine Shirt", size: "L" },
+      ],
+      ["a letter size", "Acme Pine Shirt S", "", { name: "Acme Pine Shirt L" }],
+      [
+        "a letter size",
+        "Acme Pine Shirt Large",
+        "",
+        { name: "Acme Pine Shirt", size: "X-Large" },
+      ],
+      [
+        "a letter size below",
+        "Acme Pine Shirt",
+        "Size: S",
+        { name: "Acme Pine Shirt", size: "L" },
+      ],
+      [
+        "a letter size below",
+        "Acme Pine Shirt",
+        "Size S",
+        { name: "Acme Pine Shirt", size: "L" },
+      ],
+      [
+        "a count",
+        "Acme Tonic 12 oz (6 Bottles)",
+        "",
+        { name: "Acme Tonic", size: "12 pack" },
+      ],
+      [
+        "a count",
+        "Acme Tonic 12 oz (6 Bottles)",
+        "",
+        { name: "Acme Tonic 12 Pack" },
+      ],
+      [
+        "a unit",
+        "Acme Pine Tray 8 x 12 in",
+        "",
+        { name: "Acme Pine Tray", size: "8 x 12 cm" },
+      ],
+      [
+        "a unit",
+        "Acme Pine Tray 8 x 12 in",
+        "",
+        { name: "Acme Pine Tray 8 x 12 cm" },
+      ],
+      [
+        "a unit below",
+        "Acme Pine Tray",
+        "Size: 8 x 12 in",
+        { name: "Acme Pine Tray", size: "8 x 12 cm" },
+      ],
+      ["a brand", "Zeta Pine Mug", "", { name: "Zeta Pine Mug" }],
+      [
+        "a color",
+        "Acme Pine Mug Blue",
+        "",
+        { name: "Acme Pine Mug", color: "Red" },
+      ],
+      [
+        "a color below",
+        "Acme Pine Mug",
+        "Color: Blue",
+        { name: "Acme Pine Mug", color: "Red" },
+      ],
+      [
+        "nothing",
+        "Acme Pine Shirt",
+        "Size: L",
+        { name: "Acme Pine Shirt", size: "L" },
+      ],
+      [
+        "nothing",
+        "Acme Pine Shirt",
+        "Size\nL",
+        { name: "Acme Pine Shirt", size: "L" },
+      ],
+      [
+        "nothing",
+        "Acme Pine Shirt",
+        "Blue / L",
+        { name: "Acme Pine Shirt", size: "L", color: "Blue" },
+      ],
+      [
+        "nothing",
+        "Acme Pine Tray",
+        "Qty 2",
+        { name: "Acme Pine Tray", size: "8 x 12 cm" },
+      ],
+      [
+        "nothing",
+        "Acme Tonic",
+        "2 x $5.00",
+        { name: "Acme Tonic", size: "8 oz" },
+      ],
+      [
+        "nothing",
+        "Acme Pine Shirt",
+        "Sold by S Goods",
+        { name: "Acme Pine Shirt", size: "L" },
+      ],
+      ...[
+        "S / Blue",
+        "Blue, S",
+        "S | Blue",
+        "Blue · S",
+        "S/Blue",
+        "Size\nS",
+        "Size:\nS",
+      ].map((line): Denial => [
+        "a letter size below",
+        "Acme Pine Shirt",
+        line,
+        { name: "Acme Pine Shirt", size: "L" },
+      ]),
+      ...["S / Blue", "Blue, S", "S | Blue", "Blue · S", "Color\nBlue"].map(
+        (line): Denial => [
+          "a color below",
+          "Acme Pine Shirt",
+          line,
+          { name: "Acme Pine Shirt", color: "Red" },
+        ],
+      ),
+      [
+        "a unit below",
+        "Acme Pine Tray",
+        "Size 8 x 12 in",
+        { name: "Acme Pine Tray", size: "8 x 12 cm" },
+      ],
+      [
+        "a unit below",
+        "Acme Pine Tray",
+        "8 x 12 in",
+        { name: "Acme Pine Tray", size: "9 x 12 in" },
+      ],
+      [
+        "a count below",
+        "Acme Tonic",
+        "6 Bottles",
+        { name: "Acme Tonic", size: "12 pack" },
+      ],
+    ];
+    const PROOFS = ["saved listing", "code in the address", "printed code"];
+    it.each<[string, string, string, string, Known, string]>(
+      PROOFS.flatMap((proof) =>
+        DENIALS.filter(
+          ([, title, , { name }]) => proof !== "printed code" || title === name,
+        ).map(
+          ([denial, title, line, known, query = ""]): [
+            string,
+            string,
+            string,
+            string,
+            Known,
+            string,
+          ] => [proof, denial, title, line, known, query],
+        ),
+      ),
+    )(
+      "weighs a %s against %s: “%s” %s",
+      async (proof, denial, title, line, known, query) => {
+        const byListing = proof === "saved listing";
+        const path = `https://${HOST}/items/${proof === "code in the address" ? "MUG-1" : "pine"}`;
+        const { home, code, link } = await itemized([title], {
+          page: orderPage(
+            `${title}${proof === "printed code" ? " SKU MUG-1" : ""}\n${line}`,
+            { links: [listed(path + query, title)] },
+          ),
+        });
+        const existing = await stocked(
+          home,
+          known.name,
+          byListing
+            ? { seen: query ? `${path}?variant=11` : path }
+            : { sku: "MUG-1" },
+        );
+        // Another Product has the item's own variant.
+        await cupListed(home, "?variant=12");
+        const acme = await insert(ctx.db, "vendor", { name: "Acme" });
+        const zeta = await insert(ctx.db, "vendor", { name: "Zeta" });
+        await insert(ctx.db, "product", { name: "Lamp", brandId: zeta.id });
+        await q()
+          .update(product)
+          .set({ ...known, brandId: acme.id })
+          .where(eq(product.shortcode, existing));
+        const choices = [{ existing }];
+        expect(
+          reasons(await link([{ expenseShortcode: code, choices }])),
+        ).toEqual([denial === "nothing" ? "applied" : "needs_choice"]);
+      },
+    );
+
+    it.each([
+      [["S / Blue", "1", "$5.00"], "needs_choice"],
+      [["S", "2"], "needs_choice"],
+      [["Size", "S"], "needs_choice"],
+      [["L / Blue", "1", "$5.00"], "applied"],
+      [["L", "2"], "applied"],
+    ])("reads the cells %j beside a title as %s", async (cells, expected) => {
+      const name = "Acme Pine Shirt";
+      const { home, code, link } = await itemized([name], {
+        page: orderPage("", {
+          tables: [{ rows: [[name, ...cells]] }],
+          links: [listed(LISTING, name)],
+        }),
+      });
+      const existing = await stocked(home, name, { seen: LISTING });
+      await q().update(product).set({ size: "L" });
+      const choices = [{ existing }];
+      expect(
+        reasons(await link([{ expenseShortcode: code, choices }])),
+      ).toEqual([expected]);
+    });
+
+    it.each<[string, string, string, Partial<typeof product.$inferInsert>]>([
+      ["color", "Pine Mug Blue", "Pine Mug Red", {}],
+      ["size", "Pine Shirt Size S", "Pine Shirt", { size: "L" }],
+      ["brand", "Zeta Pine Mug", "Pine Mug", {}],
+    ])(
+      "asks when the Product with the listing has another %s",
+      async (_, name, known, facts) => {
+        const { home, code, link } = await itemized(
+          [name],
+          mugRow("1", LISTING, name),
+        );
+        const existing = await stocked(home, known, { seen: LISTING });
+        const acme = await insert(ctx.db, "vendor", { name: "Acme" });
+        const zeta = await insert(ctx.db, "vendor", { name: "Zeta" });
+        await insert(ctx.db, "product", { name: "Lamp", brandId: zeta.id });
+        await q()
+          .update(product)
+          .set({ brandId: acme.id, ...facts })
+          .where(eq(product.shortcode, existing));
+        for (const choices of [[{ existing }], [{ existing }, newMug]])
+          expect(
+            reasons(
+              await link(
+                [{ expenseShortcode: code, choices }],
+                `${choices.length}`,
+              ),
+            ),
+          ).toEqual(["needs_choice"]);
+      },
+    );
+
+    it.each([
+      ["Pinecraft Supply", "applied"],
+      ["Oakworks", "needs_choice"],
+    ])(
+      "reads a title that starts with Pinecraft, for a Product of %s, as %s",
+      async (brand, expected) => {
+        const name = "Pinecraft Phone Stand, Adjustable";
+        const { home, code, link } = await itemized(
+          [name],
+          mugRow("1", `https://${HOST}/items/MUG-1`, name),
+        );
+        const existing = await stocked(home, "Phone Stand", { sku: "MUG-1" });
+        await cupListed(home);
+        const short = await insert(ctx.db, "vendor", { name: "Pinecraft" });
+        await insert(ctx.db, "product", { name: "Lamp", brandId: short.id });
+        const its = await insert(ctx.db, "vendor", { name: brand });
+        await q()
+          .update(product)
+          .set({ brandId: its.id })
+          .where(eq(product.shortcode, existing));
+        const choices = [{ existing }];
+        expect(
+          reasons(await link([{ expenseShortcode: code, choices }])),
+        ).toEqual([expected]);
+      },
+    );
+
+    it.each([
+      ["listing", LISTING, { seen: LISTING }],
+      ["code", `https://${HOST}/items/MUG-1`, { sku: "MUG-1" }],
+    ])(
+      "counts no choice that the item's %s rules out",
+      async (_, href, ids) => {
+        const { home, code, link } = await itemized(
+          undefined,
+          mugRow("1", href),
+        );
+        const existing = await stocked(home, "Pine mug", ids);
+        const cup = await cupListed(home);
+        const choices = [newMug, { existing: cup }, { existing }];
+        expect(await link([{ expenseShortcode: code, choices }])).toMatchObject(
+          {
+            lines: [{ status: "applied", productShortcode: existing }],
+          },
+        );
+      },
+    );
+
+    it.each([
+      ["?ref_=od_1&utm_source=mail", "applied"],
+      ["?ref_=od_1&pid=2", "needs_choice"],
+    ])("compares a page saved with %s: %s", async (query, expected) => {
+      const { home, code, link } = await itemized();
+      const existing = await stocked(home, "Pine mug", {
+        seen: `${LISTING}${query}`,
+      });
+      const choices = [{ existing }];
+      expect(
+        reasons(await link([{ expenseShortcode: code, choices }])),
+      ).toEqual([expected]);
+    });
+
     it.each([
       ["another item's color above, and none of its own", "", "needs_choice"],
       ["its own color below", "\nColor: Red", "applied"],
@@ -4422,11 +4909,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         mugRow("Blue", `https://${HOST}${path}`),
       );
       const existing = await stocked(home, "Pine mug", ids);
-      await stocked(home, "Red cup", { sku: "CUP-9" });
-      await q()
-        .update(entityExternalId)
-        .set({ url: `https://${HOST}/items/CUP-9` })
-        .where(eq(entityExternalId.externalId, "CUP-9"));
+      await cupListed(home);
       const choices = [{ existing }];
       expect(
         reasons(await link([{ expenseShortcode: code, choices }])),
@@ -4448,7 +4931,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "two Products of its size",
         "Pine syrup 8 oz",
         ["Oak syrup 8 oz", "Pine syrup 8 oz"],
-        null,
+        1,
       ],
       [
         "a weight its title leaves out",
@@ -5240,8 +5723,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const [question] = await questions(home);
         expect(question!.parts).toMatchObject([
           {
-            reason:
-              "Several Products could be this item. The page prints another Product's code near this item.",
+            reason: "The page prints another Product's code near this item.",
             choices: [
               { label: "Use Blue mug" },
               {
@@ -5662,6 +6144,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ]),
           ),
         ).toEqual(["applied"]);
+      });
+
+      it("shows no question about an item that a later Run linked", async () => {
+        const { home, target, code, link, ...first } = await itemized();
+        const existing = await stocked(home, "Pine mug");
+        const asked = [{ expenseShortcode: code, choices: [{ existing }] }];
+        expect(reasons(await link(asked))).toEqual(["needs_choice"]);
+        const shown = async () => [
+          (await questions(home)).length,
+          (await countOpenNeedsYouQuestions(ctx.db, home.party.id)).totalCount,
+        ];
+        expect(await shown()).toEqual([1, 1]);
+        await over(first);
+        await keepAddress(home, existing, LISTING, { seen: home.vendor.id });
+        const later = await repairRun(home, target, {
+          page: orderPage("", goodsOf(["Pine mug"])),
+        });
+        expect(reasons(await later.link(asked))).toEqual(["applied"]);
+        expect(await shown()).toEqual([0, 0]);
       });
 
       it("counts the page a Run starts from as missing until it is saved", async () => {
