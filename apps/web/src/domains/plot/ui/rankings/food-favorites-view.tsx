@@ -11,7 +11,6 @@ import {
   formatRecord,
   formatTheta,
   nextSort,
-  type SortState,
 } from "~/domains/ranking/ui/ranking-format";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -38,12 +37,10 @@ import {
 } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
-import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
-import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
-import { SortIcon } from "~/ui/icons/sort.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { sortableColumn, type SortState } from "~/ui/primitives/sortable-head";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -175,37 +172,14 @@ export function FoodFavoritesView({
   const onSort = (key: FoodSortKey) =>
     setSort((current) => nextSort(current, key));
 
-  const sortHeader = (column: FoodSortKey, label: string, end = false) => {
-    const active = sort.key === column;
-    const Glyph = !active
-      ? SortIcon
-      : sort.direction === "asc"
-        ? SortAscendingIcon
-        : SortDescendingIcon;
-    const ariaSort: "ascending" | "descending" | "none" = active
-      ? sort.direction === "asc"
-        ? "ascending"
-        : "descending"
-      : "none";
-    return {
-      header: (
-        <button
-          type="button"
-          onClick={() => onSort(column)}
-          className={`inline-flex items-center gap-1 rounded-chip outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${active ? "text-foreground" : ""} ${end ? "flex-row-reverse" : ""}`}
-        >
-          {label}
-          <Glyph
-            aria-hidden
-            className={`size-3 shrink-0 ${active ? "text-foreground" : "text-muted-foreground/40"}`}
-          />
-        </button>
-      ),
-      headProps: {
-        "aria-sort": ariaSort,
-      },
-    };
-  };
+  const sortHeader = (column: FoodSortKey, label: string, end = false) =>
+    sortableColumn({
+      column,
+      label,
+      sort,
+      onSort,
+      align: end ? "end" : "start",
+    });
 
   const handleChartClick = useCallback((event: EChartClickEvent) => {
     const payload = event.data as { item?: PlotFoodFavoriteItem } | undefined;

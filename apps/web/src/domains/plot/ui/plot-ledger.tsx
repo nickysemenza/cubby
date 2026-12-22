@@ -26,11 +26,14 @@ import { CollapseAllIcon } from "~/ui/icons/collapse-all.gen";
 import { DownloadIcon } from "~/ui/icons/download.gen";
 import { ExpandAllIcon } from "~/ui/icons/expand-all.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
-import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
-import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
-import { SortIcon } from "~/ui/icons/sort.gen";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import {
+  SortableHead,
+  SortGlyph,
+  sortDirectionOf,
+  type SortState,
+} from "~/ui/primitives/sortable-head";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- transposed sortable ledger with collapsible headers and keyboard row nav
   Table,
@@ -178,35 +181,17 @@ function LedgerSuggestedNote({ series }: Pick<PlotLedgerNode, "series">) {
   ) : null;
 }
 
-function SortGlyph({
-  active,
-  direction,
-}: {
-  active: boolean;
-  direction?: "asc" | "desc";
-}) {
-  if (!active) {
-    return (
-      <SortIcon
-        aria-hidden="true"
-        className="size-3 text-muted-foreground/50"
-      />
-    );
-  }
-  return direction === "asc" ? (
-    <SortAscendingIcon aria-hidden="true" className="size-3 text-foreground" />
-  ) : (
-    <SortDescendingIcon aria-hidden="true" className="size-3 text-foreground" />
-  );
-}
+/** Saved links store the sort as `column`; the shared header reads `key`. */
+const headSort = (sort: PlotLedgerSort | null) =>
+  sort && { key: sort.column, direction: sort.direction };
 
-function ariaSortFor(
-  sort: PlotLedgerSort | null,
-  column: PlotLedgerSortColumn,
-): "ascending" | "descending" | "none" {
-  if (!sort || sort.column !== column) return "none";
-  return sort.direction === "asc" ? "ascending" : "descending";
-}
+const bucketHeading = (bucket: PlotBucket) =>
+  bucket.isPartial ? `${bucket.label} *` : bucket.label;
+
+const bucketTooltip = (bucket: PlotBucket) =>
+  bucket.isPartial
+    ? `${bucket.label} (so far)`
+    : `${bucket.start} – ${bucket.end}`;
 
 function nodeBreadcrumb(node: PlotLedgerNode): string {
   if (node.path.length > 0) {
@@ -497,8 +482,7 @@ export function PlotLedger({
             >
               <span>Name</span>
               <SortGlyph
-                active={current.sort?.column === "label"}
-                direction={current.sort?.direction}
+                direction={sortDirectionOf(headSort(current.sort), "label")}
               />
             </Button>
           ) : null}
@@ -590,7 +574,7 @@ export function PlotLedger({
             tree.grandTotals.length === 1 ? (tree.grandTotals[0] ?? null) : null
           }
           hasCompare={tree.hasCompare}
-          sort={current.sort}
+          sort={headSort(current.sort)}
           periodOrder={periodOrder}
           onSort={handleSort}
           onTogglePeriodOrder={handleTogglePeriodOrder}
@@ -609,7 +593,7 @@ export function PlotLedger({
           grandTotals={tree.grandTotals}
           identifierHeader={identifierHeader}
           hasCompare={tree.hasCompare}
-          sort={current.sort}
+          sort={headSort(current.sort)}
           onSort={handleSort}
           onToggleExpand={toggleExpand}
           onRowKeyDown={handleRowKeyDown}
@@ -757,7 +741,7 @@ function StandardLedgerTable({
   grandTotals: readonly PlotSeriesOut[];
   identifierHeader: string;
   hasCompare: boolean;
-  sort: PlotLedgerSort | null;
+  sort: SortState<PlotLedgerSortColumn> | null;
   onSort: (column: PlotLedgerSortColumn) => void;
   onToggleExpand: (key: string) => void;
   onRowKeyDown: (
@@ -783,70 +767,33 @@ function StandardLedgerTable({
       <Table>
         <TableHeader className="sticky top-0 z-20 bg-card">
           <TableRow className="hover:bg-transparent">
-            <TableHead
-              aria-sort={ariaSortFor(sort, "label")}
+            <SortableHead
+              column="label"
+              label={identifierHeader}
+              sort={sort}
+              onSort={onSort}
               className="sticky top-0 left-0 z-30 min-w-[200px] border-r border-hairline bg-card"
-            >
-              <button
-                type="button"
-                onClick={() => onSort("label")}
-                className="inline-flex items-center gap-1 text-left font-medium hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span>{identifierHeader}</span>
-                <SortGlyph
-                  active={sort?.column === "label"}
-                  direction={sort?.direction}
-                />
-              </button>
-            </TableHead>
+            />
 
-            {data.buckets.map((bucket) => {
-              const colKey: PlotLedgerSortColumn = `bucket:${bucket.key}`;
-              return (
-                <TableHead
-                  key={bucket.key}
-                  aria-sort={ariaSortFor(sort, colKey)}
-                  className="bg-card text-right"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSort(colKey)}
-                    title={
-                      bucket.isPartial
-                        ? `${bucket.label} (so far)`
-                        : `${bucket.start} – ${bucket.end}`
-                    }
-                    className="inline-flex items-center justify-end gap-1 font-mono font-medium hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    <span>
-                      {bucket.label}
-                      {bucket.isPartial ? " *" : ""}
-                    </span>
-                    <SortGlyph
-                      active={sort?.column === colKey}
-                      direction={sort?.direction}
-                    />
-                  </button>
-                </TableHead>
-              );
-            })}
+            {data.buckets.map((bucket) => (
+              <SortableHead
+                key={bucket.key}
+                column={`bucket:${bucket.key}`}
+                label={bucketHeading(bucket)}
+                sort={sort}
+                onSort={onSort}
+                buttonProps={{ title: bucketTooltip(bucket) }}
+                className="bg-card text-right font-mono"
+              />
+            ))}
 
-            <TableHead
-              aria-sort={ariaSortFor(sort, "total")}
+            <SortableHead
+              column="total"
+              label="Total"
+              sort={sort}
+              onSort={onSort}
               className="border-l border-hairline bg-card text-right"
-            >
-              <button
-                type="button"
-                onClick={() => onSort("total")}
-                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span>Total</span>
-                <SortGlyph
-                  active={sort?.column === "total"}
-                  direction={sort?.direction}
-                />
-              </button>
-            </TableHead>
+            />
 
             {hasCompare ? (
               <TableHead className="bg-card text-right">Change</TableHead>
@@ -1158,7 +1105,7 @@ function FlippedLedgerTable({
   pagedBuckets: readonly IndexedPlotBucket[];
   grandTotal: PlotSeriesOut | null;
   hasCompare: boolean;
-  sort: PlotLedgerSort | null;
+  sort: SortState<PlotLedgerSortColumn> | null;
   periodOrder: "asc" | "desc";
   onSort: (column: PlotLedgerSortColumn) => void;
   onTogglePeriodOrder: () => void;
@@ -1219,19 +1166,13 @@ function FlippedLedgerTable({
       <Table>
         <TableHeader className="sticky top-0 z-20 bg-card">
           <TableRow className="hover:bg-transparent">
-            <TableHead
-              aria-sort={periodOrder === "asc" ? "ascending" : "descending"}
+            <SortableHead
+              column="period"
+              label="Period"
+              sort={{ key: "period", direction: periodOrder }}
+              onSort={onTogglePeriodOrder}
               className="sticky top-0 left-0 z-30 min-w-[140px] border-r border-hairline bg-card"
-            >
-              <button
-                type="button"
-                onClick={onTogglePeriodOrder}
-                className="inline-flex items-center gap-1 text-left font-medium hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span>Period</span>
-                <SortGlyph active direction={periodOrder} />
-              </button>
-            </TableHead>
+            />
             {columns.map((row) => {
               const { node } = row;
               const style = node.series
@@ -1322,35 +1263,20 @@ function FlippedLedgerTable({
 
         <TableBody>
           {pagedBuckets.map(({ bucket, index: bi }) => {
-            const colKey: PlotLedgerSortColumn = `bucket:${bucket.key}`;
             return (
               <TableRow key={bucket.key}>
-                <TableHead
+                <SortableHead
                   scope="row"
-                  aria-sort={ariaSortFor(sort, colKey)}
+                  column={`bucket:${bucket.key}`}
+                  label={bucketHeading(bucket)}
+                  sort={sort}
+                  onSort={onSort}
+                  buttonProps={{
+                    "aria-label": `Sort columns by ${bucket.label}`,
+                    title: bucketTooltip(bucket),
+                  }}
                   className="sticky left-0 z-10 h-(--table-row-height) border-r border-hairline bg-card py-0.5 font-mono text-xs font-normal whitespace-nowrap text-foreground group-hover/row:bg-muted/60"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSort(colKey)}
-                    aria-label={`Sort columns by ${bucket.label}`}
-                    title={
-                      bucket.isPartial
-                        ? `${bucket.label} (so far)`
-                        : `${bucket.start} – ${bucket.end}`
-                    }
-                    className="inline-flex items-center gap-1 font-mono hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    <span>
-                      {bucket.label}
-                      {bucket.isPartial ? " *" : ""}
-                    </span>
-                    <SortGlyph
-                      active={sort?.column === colKey}
-                      direction={sort?.direction}
-                    />
-                  </button>
-                </TableHead>
+                />
 
                 {columns.map(({ node }) => {
                   const val = node.values[bi] ?? null;
@@ -1427,24 +1353,15 @@ function FlippedLedgerTable({
 
         <TableFooter className="sticky bottom-0 z-10 bg-card">
           <TableRow className="bg-well/60 font-medium hover:bg-well">
-            <TableHead
+            <SortableHead
               scope="row"
-              aria-sort={ariaSortFor(sort, "total")}
+              column="total"
+              label="Total"
+              sort={sort}
+              onSort={onSort}
+              buttonProps={{ "aria-label": "Sort columns by Total" }}
               className="sticky left-0 z-20 h-(--table-row-height) border-r border-hairline bg-card py-0.5 font-medium text-foreground-strong"
-            >
-              <button
-                type="button"
-                onClick={() => onSort("total")}
-                aria-label="Sort columns by Total"
-                className="inline-flex items-center gap-1 text-left font-medium hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span>Total</span>
-                <SortGlyph
-                  active={sort?.column === "total"}
-                  direction={sort?.direction}
-                />
-              </button>
-            </TableHead>
+            />
             {columns.map(({ node }) => {
               const isDrillable = canInspect && node.series !== null;
               const formatted = formatPlotValue(node.total, node.unit);

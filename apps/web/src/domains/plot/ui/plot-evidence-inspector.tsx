@@ -55,12 +55,10 @@ import { Picker } from "~/ui/forms/picker";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
-import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
-import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
-import { SortIcon } from "~/ui/icons/sort.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { SortableHead } from "~/ui/primitives/sortable-head";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- keyboard arrow-navigable rows with rowRefs and sortable headers
   Table,
@@ -647,62 +645,6 @@ function useEvidenceTableKeyboard({
   );
 
   return { rowRefs, handleTableKeyDown };
-}
-
-function SortableColumnHead({
-  label,
-  active,
-  direction,
-  right,
-  stickyLeft,
-  onToggle,
-}: {
-  label: string;
-  active: boolean;
-  direction: "asc" | "desc";
-  right?: boolean;
-  stickyLeft?: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <TableHead
-      aria-sort={
-        active ? (direction === "asc" ? "ascending" : "descending") : "none"
-      }
-      className={cn(
-        "bg-card",
-        right && "text-right",
-        stickyLeft && "sticky top-0 left-0 z-20 border-r border-hairline",
-      )}
-    >
-      <button
-        type="button"
-        onClick={onToggle}
-        className={cn(
-          "inline-flex items-center gap-1 font-medium hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-          right && "justify-end",
-        )}
-      >
-        <span>{label}</span>
-        {!active ? (
-          <SortIcon
-            aria-hidden="true"
-            className="size-3 text-muted-foreground/50"
-          />
-        ) : direction === "asc" ? (
-          <SortAscendingIcon
-            aria-hidden="true"
-            className="size-3 text-foreground"
-          />
-        ) : (
-          <SortDescendingIcon
-            aria-hidden="true"
-            className="size-3 text-foreground"
-          />
-        )}
-      </button>
-    </TableHead>
-  );
 }
 
 function EvidencePaginationBar({
@@ -1713,32 +1655,33 @@ function ExpenseRowsEvidence({
                 >
                   <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow className="hover:bg-transparent">
-                      <SortableColumnHead
+                      <SortableHead
+                        column="name"
                         label="Expense"
-                        active={sortBy === "name"}
-                        direction={sortDirection}
-                        stickyLeft
-                        onToggle={() => toggleSort("name")}
+                        sort={{ key: sortBy, direction: sortDirection }}
+                        onSort={toggleSort}
+                        className="sticky top-0 left-0 z-20 border-r border-hairline bg-card"
                       />
-                      <SortableColumnHead
+                      <SortableHead
+                        column="date"
                         label="Date"
-                        active={sortBy === "date"}
-                        direction={sortDirection}
-                        onToggle={() => toggleSort("date")}
+                        sort={{ key: sortBy, direction: sortDirection }}
+                        onSort={toggleSort}
+                        className="bg-card"
                       />
-                      <SortableColumnHead
+                      <SortableHead
+                        column="allocatedCents"
                         label="Allocated"
-                        active={sortBy === "allocatedCents"}
-                        direction={sortDirection}
-                        right
-                        onToggle={() => toggleSort("allocatedCents")}
+                        sort={{ key: sortBy, direction: sortDirection }}
+                        onSort={toggleSort}
+                        className="bg-card text-right"
                       />
-                      <SortableColumnHead
+                      <SortableHead
+                        column="receiptCents"
                         label="Receipt"
-                        active={sortBy === "receiptCents"}
-                        direction={sortDirection}
-                        right
-                        onToggle={() => toggleSort("receiptCents")}
+                        sort={{ key: sortBy, direction: sortDirection }}
+                        onSort={toggleSort}
+                        className="bg-card text-right"
                       />
                       <TableHead className="bg-card">Category</TableHead>
                       <TableHead className="bg-card">Vendor</TableHead>
@@ -2210,39 +2153,43 @@ function ShipmentRowsEvidence({
                       <TableHead className="sticky top-0 left-0 z-20 min-w-[140px] border-r border-hairline bg-card">
                         Shipment
                       </TableHead>
-                      <SortableColumnHead
+                      <SortableHead
+                        column="date"
                         label="Delivered"
-                        active={sortBy === "date"}
-                        direction={sortDir}
-                        onToggle={() => toggleSort("date")}
+                        sort={{ key: sortBy, direction: sortDir }}
+                        onSort={toggleSort}
+                        className="bg-card"
                       />
-                      <SortableColumnHead
+                      <SortableHead
+                        column="carrier"
                         label="Carrier"
-                        active={sortBy === "carrier"}
-                        direction={sortDir}
-                        onToggle={() => toggleSort("carrier")}
+                        sort={{ key: sortBy, direction: sortDir }}
+                        onSort={toggleSort}
+                        className="bg-card"
                       />
-                      <SortableColumnHead
+                      <SortableHead
+                        column="merchant"
                         label="Merchant"
-                        active={sortBy === "merchant"}
-                        direction={sortDir}
-                        onToggle={() => toggleSort("merchant")}
+                        sort={{ key: sortBy, direction: sortDir }}
+                        onSort={toggleSort}
+                        className="bg-card"
                       />
-                      <SortableColumnHead
+                      <SortableHead
+                        column="status"
                         label="Status"
-                        active={sortBy === "status"}
-                        direction={sortDir}
-                        onToggle={() => toggleSort("status")}
+                        sort={{ key: sortBy, direction: sortDir }}
+                        onSort={toggleSort}
+                        className="bg-card"
                       />
                       <TableHead className="bg-card">
                         {basisMeta.startColumnLabel}
                       </TableHead>
-                      <SortableColumnHead
+                      <SortableHead
+                        column="elapsed"
                         label="Elapsed"
-                        active={sortBy === "elapsed"}
-                        direction={sortDir}
-                        right
-                        onToggle={() => toggleSort("elapsed")}
+                        sort={{ key: sortBy, direction: sortDir }}
+                        onSort={toggleSort}
+                        className="bg-card text-right"
                       />
                     </TableRow>
                   </TableHeader>
@@ -2693,15 +2640,16 @@ function DrillRecordTable({
                 const sortKey = field.display.columnId ?? field.key;
                 const canSort = sortableFields.has(sortKey);
                 const right = isRightAlignedEvidenceField(field);
-                const active = sort?.orderBy === sortKey;
                 return canSort ? (
-                  <SortableColumnHead
+                  <SortableHead
                     key={field.key}
+                    column={sortKey}
                     label={field.label}
-                    active={active}
-                    direction={sort?.direction ?? "desc"}
-                    right={right}
-                    onToggle={() => toggleColumnSort(sortKey)}
+                    sort={
+                      sort && { key: sort.orderBy, direction: sort.direction }
+                    }
+                    onSort={toggleColumnSort}
+                    className={cn("bg-card", right && "text-right")}
                   />
                 ) : (
                   <TableHead
