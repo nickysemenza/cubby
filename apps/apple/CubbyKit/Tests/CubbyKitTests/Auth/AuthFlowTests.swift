@@ -421,4 +421,48 @@ struct AuthFlowTests {
         }
         #expect(await credentials.current() == nil)
     }
+
+    /// A sign-out that was already under way must not sign out whoever signed in meanwhile.
+    @Test func signOutLeavesALaterLoginAlone() async throws {
+        defer { resetHandlerAfterTest() }
+        AuthStubURLProtocol.handler.withLock { handler in
+            handler = { _ in
+                Issue.record("A superseded sign-out reached the server")
+                return (200, [:], Data("{}".utf8))
+            }
+        }
+        let (flow, credentials) = try makeFlow(credential: .bearer("tok"))
+        let login = await credentials.requestState()
+        try await credentials.set(.bearer("tok"))
+        await #expect(throws: AuthError.superseded) { try await flow.signOut(login) }
+        #expect(await credentials.current() == .bearer("tok"))
+    }
+
+    /// Only a refusal of the current credential ends the login: not one of an earlier login, and
+    /// not one of a request that carried no credential.
+    @Test func onlyTheCurrentCredentialsRefusalEndsTheLogin() async throws {
+        let store = InMemorySessionTokenStore()
+        let credentials = CredentialProvider(host: "refusal.invalid", store: store)
+        let url = URL(string: "https://refusal.invalid")!
+        func refuse(_ request: CredentialProvider.RequestState) async {
+            await credentials.processResponse(
+                for: request, status: 401, setAuthToken: nil, setCookieHeaders: [], responseURL: url)
+        }
+        let anonymous = await credentials.requestState()
+        await refuse(anonymous)
+        #expect(
+            try await credentials.completeSignIn(
+                .bearer("one"), for: anonymous, setCookieHeaders: [], responseURL: url))
+        let first = await credentials.requestState()
+        let hosted = await credentials.authenticationRevision()
+        try await credentials.set(.bearer("two"))
+        await refuse(first)
+        await credentials.expire(revision: hosted)
+        #expect(await credentials.current() == .bearer("two"))
+
+        await refuse(await credentials.requestState())
+        #expect(await credentials.current() == nil)
+        var expirations = credentials.expirations.makeAsyncIterator()
+        #expect(await expirations.next() == credentials.authenticationRevision())
+    }
 }
