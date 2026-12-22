@@ -1,4 +1,3 @@
-import type { NavigationDiagnostics } from "./compact-bundle";
 import type {
   AccountReconciliationRequest,
   BrowserHistoryProfile,
@@ -48,9 +47,8 @@ export type Detected = {
   multiRecord?: boolean;
 };
 
-/** Debug payload returned for the popup's collapsed "Inspect page" drawer. */
+/** Local snapshot returned for native-host page inspection. */
 export type DebugSnapshot = {
-  navigationDiagnostics?: NavigationDiagnostics;
   evidenceAccess?: string;
   accountSignals?: {
     selfLink: boolean;
@@ -115,7 +113,6 @@ export type WorkerRequest =
       expectedGrantId?: string;
     }
   | { type: "detect"; tabId: number }
-  | { type: "inspect-debug"; tabId: number }
   | {
       type: "set-tab-badge";
       tabId: number;
