@@ -4308,6 +4308,46 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           q().update(product).set({ color: "Red" }).where(eq(product.id, id)),
       ],
       [
+        "suffix in its name",
+        "Ear pods 2",
+        "SKU MUG-1",
+        (_, id) =>
+          q()
+            .update(product)
+            .set({ name: "Ear pods 2+" })
+            .where(eq(product.id, id)),
+      ],
+      [
+        "model",
+        "Ear pods",
+        "SKU MUG-1 Model: EP-13",
+        (_, id) =>
+          q().update(product).set({ model: "EP-12" }).where(eq(product.id, id)),
+      ],
+      [
+        "color beside the title",
+        "Pine shirt",
+        "SKU MUG-1 Color: Blue",
+        (_, id) =>
+          q().update(product).set({ color: "Red" }).where(eq(product.id, id)),
+      ],
+      [
+        "pack count beside the title",
+        "Paper cups 12 pack",
+        "SKU MUG-1 Pack: 6",
+        async () => undefined,
+      ],
+      [
+        "pack count in its size",
+        "Paper cups",
+        "SKU MUG-1 6 pack",
+        (_, id) =>
+          q()
+            .update(product)
+            .set({ size: "Pack: 12" })
+            .where(eq(product.id, id)),
+      ],
+      [
         "holder of the code",
         "Pine mug",
         "SKU MUG-1",
@@ -4333,109 +4373,44 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
-    describe("on a page that links the item nowhere", () => {
-      const name = "Pine syrup 8 oz";
-      const bare = (text = name) => ({ page: orderPage(text, { links: [] }) });
-
-      it.each([
-        ["a new Product", false],
-        ["the one Product of that name", true],
-      ])("links %s, and undo takes it back", async (_, isKnown) => {
-        const item = await itemized([name], bare());
-        const { home, target, code, link } = item;
-        const choice = isKnown
-          ? { existing: await stocked(home, name) }
-          : newMug;
-        const live = () => q().$count(product, notDeleted(product));
-        const before = await live();
-        const receipt = linked(
-          await link([{ expenseShortcode: code, choices: [choice] }]),
-        );
-        expect(receipt.created).toBe(!isKnown);
-        expect(await q().$count(browserProductEvidence)).toBe(0);
-        await undoWrite(home, target.id, receipt.receiptRef);
-        expect(await live()).toBe(before);
-      });
-
-      it.each<[string, string, string[], boolean]>([
-        ["two Products of that name", name, [name, name], true],
-        ["a Product of another name", name, ["Pine syrup"], true],
-        ["a new Product beside its namesake", name, [name], false],
-        [
-          "a title the page has only in a longer one",
-          `${name} rack`,
-          [],
-          false,
-        ],
-      ])("asks for %s", async (_, text, known, isExisting) => {
-        const { home, code, link } = await itemized([name], bare(text));
-        const [existing] = await Promise.all(
-          known.map((one) => stocked(home, one)),
-        );
-        const choices = [isExisting ? { existing: existing! } : newMug];
-        expect(
-          reasons(await link([{ expenseShortcode: code, choices }])),
-        ).toEqual(["needs_choice"]);
-      });
-
-      it.each<[string, string, string, Partial<typeof product.$inferInsert>]>([
-        ["size", name, name, { size: "16 oz" }],
-        ["letter size", "Pine shirt", "Pine shirt\nSize: S", { size: "XL" }],
-        ["color", "Blue mug", "Blue mug", { color: "red" }],
-        [
-          "color above its title",
-          "Pine shirt",
-          "Color: Blue\nPine shirt",
-          { color: "red" },
-        ],
-        [
-          "model number",
-          "Beam headphones 1.2",
-          "Beam headphones 1.2",
-          { name: "Beam headphones 12" },
-        ],
-      ])("asks for its namesake of another %s", async (_, title, text, has) => {
-        const { home, code, link } = await itemized([title], bare(text));
-        const existing = await stocked(home, title);
-        await q().update(product).set(has);
-        expect(
-          reasons(
-            await link([{ expenseShortcode: code, choices: [{ existing }] }]),
-          ),
-        ).toEqual(["needs_choice"]);
-      });
-
-      it("asks for a second item of a title that has a Product", async () => {
+    it.each([
+      ["another item's color above, and none of its own", "", "needs_choice"],
+      ["its own color below", "\nColor: Red", "applied"],
+    ])(
+      "settles a repeat purchase with %s as %s",
+      async (_, below, expected) => {
         const title = "Pine shirt";
-        const { home, codes, link } = await itemized(
-          [title, title],
-          bare(`${title}\nColor: Blue\n${title}\nColor: Red`),
-        );
-        const existing = await stocked(home, title);
-        await updateExpense(
-          ctx.db,
-          codes[0]!,
-          { productId: existing },
-          ctx.actor,
-        );
-        const choices = [{ existing }];
-        expect(
-          reasons(await link([{ expenseShortcode: codes[1]!, choices }])),
-        ).toEqual(["needs_choice"]);
-      });
-
-      it("reads a color above a title only where the item has none below", async () => {
-        const { home, codes, link } = await itemized(
-          ["Oak shirt", "Pine shirt"],
-          bare("Oak shirt\nColor: Blue\nPine shirt\nColor: Red"),
-        );
-        const existing = await stocked(home, "Pine shirt");
+        const text = `Oak shirt\nColor: Blue\n${title} SKU MUG-1${below}`;
+        const { home, codes, link } = await itemized(["Oak shirt", title], {
+          page: orderPage(text, { links: [listed(LISTING, title)] }),
+        });
+        const existing = await stocked(home, title, { sku: "MUG-1" });
         await q().update(product).set({ color: "red" });
         const choices = [{ existing }];
         expect(
           reasons(await link([{ expenseShortcode: codes[1]!, choices }])),
-        ).toEqual(["applied"]);
-      });
+        ).toEqual([expected]);
+      },
+    );
+
+    it.each([
+      ["another place", "/items/v2/MUG-9", { sku: "V2" }],
+      ["a place no saved listing has", "/shop/MUG-1", { sku: "MUG-1" }],
+    ])("asks for a code that an address has in %s", async (_, path, ids) => {
+      const { home, code, link } = await itemized(
+        undefined,
+        mugRow("Blue", `https://${HOST}${path}`),
+      );
+      const existing = await stocked(home, "Pine mug", ids);
+      await stocked(home, "Red cup", { sku: "CUP-9" });
+      await q()
+        .update(entityExternalId)
+        .set({ url: `https://${HOST}/items/CUP-9` })
+        .where(eq(entityExternalId.externalId, "CUP-9"));
+      const choices = [{ existing }];
+      expect(
+        reasons(await link([{ expenseShortcode: code, choices }])),
+      ).toEqual(["needs_choice"]);
     });
 
     // What the title says stands. A neighbour's size says nothing about it.

@@ -379,14 +379,10 @@ to several places, the result is `needs_choice`.
 - An existing Product must already have exactly that listing, and be the only
   one that does. While no Product has it, the one Product with the store's code
   for the item links too, if it has the item's exact title and the page gives
-  no other size, version, color or brand. The page has to call the code the
-  item's, or have it in the address where another saved listing of the store
-  has its code. The link then saves the listing. A matching name or barcode is
+  no other size, pack count, version, model, color or brand. The page has to
+  call the code the item's, or have it in the address exactly where another
+  saved listing of the store has its code. The link then saves the listing. A matching name or barcode is
   not enough.
-- If the page prints the title as a label of its own but links it nowhere, the
-  only Product with exactly that title links, unless the page gives another
-  size, version, color or brand, or another item of the Purchase has the title. If there is none, a new Product
-  is made without a store page.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
   never gets a store code.

@@ -26,15 +26,7 @@ import {
   extractNetQuantities,
   extractVariantQualifiers,
 } from "~/domains/product/server/repo/product-identity-variant-guards";
-import {
-  compareNormalizedColor,
-  compareNormalizedSize,
-  extractColorFromText,
-  extractSizeFromText,
-  normalizeColorValue,
-  normalizeSizeValue,
-  type VariantRelation,
-} from "~/domains/product/server/repo/proven-identity";
+import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadItemizationGraph,
@@ -528,12 +520,11 @@ async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
  * this store that the order page links from the item's title. A new Product
  * must be the first with that listing. An existing one must be the only one
  * with it or, while nobody has it, the only one with the store code printed
- * for the item, under the item's own title. Where the page links the item
- * nowhere, that title alone has to be the Product's, or nobody's. Otherwise
- * codes, sizes and names only stop a Product: when the pages name two codes
- * for the item, or a code, size or version that is not the Product's. What the
- * title says of a size or version stands, whatever the lines around it say. A
- * color counts only where a title is the proof. The listing is returned
+ * for the item, under the item's own title, with nothing on the page against
+ * it. Otherwise codes, sizes and names only stop a Product: when the pages
+ * name two codes for the item, or a code, size or version that is not the
+ * Product's. What the title says of a size or version stands, whatever the
+ * lines around it say. The listing is returned
  * only while no Product has it and no other item is linked to it, so that no
  * answer can teach what it does not prove.
  */
@@ -571,6 +562,7 @@ async function weighListing(
     size: string | null;
     sizeSystem: string | null;
     color: string | null;
+    model: string | null;
     url: string | null;
     barcode: boolean | null;
     issued: boolean | null;
@@ -616,7 +608,7 @@ async function weighListing(
       FROM code
     ), item AS (
       SELECT item.shortcode, item.name, item.size, item."sizeSystem",
-        item.color, held.url, held.barcode, held.issued,
+        item.color, item.model, held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
             THEN ${printed.words}::text ELSE ${labelled}::text END,
@@ -680,65 +672,62 @@ async function weighListing(
       (known.otherBrand ? "brand" : null)
     );
   };
-  /** Whether a Product has exactly the item's title, and no other size or
-   * color than the page gives. */
+  /** Whether a Product has exactly the item's title, and nothing the page
+   * says of the item is another's. A labelled line speaks for itself. One that
+   * is not below the title counts where no line there has its label. */
   const isSame = (existing: string | null) => {
     const known = rows.find(({ shortcode }) => shortcode === existing);
-    if (!known || foldTitle(known.name) !== foldTitle(item.name)) return false;
-    const size = normalizeSizeValue(known.size, known.sizeSystem);
-    const color = normalizeColorValue(known.color);
-    // What a label says above the title counts where nothing below says it.
-    const above = [...mine, ...shared]
+    const exact = (name: string) =>
+      foldTitle(name.replace(/(?<=[\p{L}\p{N}])\+(?!\w)/gu, " plus"));
+    if (!known || exact(known.name) !== exact(item.name) || deniedBy(existing))
+      return false;
+    const labelled = (line: string) =>
+      /\b(size|colou?r|pack|model)\s*[:#].*/iu.exec(line) ?? [];
+    const labelOf = (line: string) => labelled(line)[1]?.toLowerCase();
+    const stated = new Set(lines.map(labelOf));
+    const around = [...mine, ...shared]
       .flatMap((text) => text.split("\n"))
-      .filter((line) => /\b(?:size|colou?r)\b/iu.test(line));
-    const differs = (compare: (text: string) => VariantRelation) => {
-      const found = lines.map((line) => compare(`${item.name} ${line}`));
-      return (
-        found.includes("same") ? found : [...found, ...above.map(compare)]
-      ).includes("different");
-    };
-    return !(
-      deniedBy(existing) ||
-      differs((text) =>
-        compareNormalizedSize(extractSizeFromText(text), size),
-      ) ||
-      differs((text) =>
-        compareNormalizedColor(extractColorFromText(text), color),
-      )
+      .filter((line) => !stated.has(labelOf(line)));
+    const packs = (text: string | null) =>
+      text?.replace(/\bpack\s*[:#]\s*(\d+)/iu, "$1 pack");
+    return ![...lines, ...around].some(
+      (line) =>
+        evaluateProvenIdentityMatch(
+          {
+            name: packs(labelled(line)[0] ?? `${item.name} ${line}`),
+            model: /\bmodel\s*[:#]\s*(\S+)/iu.exec(line)?.[1],
+          },
+          { ...known, size: packs(known.size) },
+        ).variantConflict,
     );
   };
-  /** What an address has before a Product's code: `/dp/` in `/dp/B0TEST`. */
-  const placeIn = (path: string[], { words }: (typeof rows)[number]) =>
-    path[path.indexOf(` ${words} `) - 1];
+  /** Where an address has a code: what is before it, and what after. */
+  const placeOf = (path: string[], { words }: (typeof rows)[number]) => {
+    const at = path.indexOf(` ${words} `);
+    const after = path.slice(at + 1).join("");
+    return [path[at - 1], after.trim()];
+  };
   /** Whether this is the item bought before, on a page nobody saved. The page
-   * calls the code the item's, or the address has it where another listing of
-   * this store does. */
+   * calls the code the item's, or the address has it exactly where another
+   * listing of this store does. */
   const isRepeat = (existing: string | null) =>
     coded.length === 1 &&
-    ownCodes.some(
-      (code) =>
+    ownCodes.some((code) => {
+      const [before, after] = placeOf(parts, code);
+      return (
         code.shortcode === existing &&
         code.issued &&
         (own.flatMap(labelledCodes).some((one) => isCode(code, one)) ||
           (/\d/u.test(code.words ?? "") &&
-            rows.some(
-              (saved) =>
-                saved.issued &&
-                saved.url &&
-                placeIn(parts, code) === placeIn(pathOf(saved.url), saved),
-            ))),
-    ) &&
+            rows.some((saved) => {
+              const [first, last] = placeOf(pathOf(saved.url), saved);
+              return (
+                saved.issued && first === before && (!after || last === after)
+              );
+            })))
+      );
+    }) &&
     isSame(existing);
-  /** Whether no other Product has the item's title, and no other item, which
-   * could be another size or color. */
-  const isAlone = (existing: string | null) =>
-    !existing ||
-    (item.others.every(
-      ({ name }) => foldTitle(name) !== foldTitle(item.name),
-    ) &&
-      productsOf(rows.filter((row) => row.named)).join() ===
-        productsOf(rows.filter((row) => row.shortcode === existing)).join() &&
-      isSame(existing));
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
   const doubtsOf = (existing: string | null, isOffer = false) => {
@@ -755,7 +744,7 @@ async function weighListing(
       coded.length === 1 ? coded[0] : below.find(([code]) => code === existing);
     if (destinations > 1)
       ask("The page links this item to more than one listing.");
-    else if (!listing && !(evidence.isUnlinked && isAlone(existing)))
+    else if (!listing)
       ask("The page links no listing at this store for this item.");
     else if (evidence.alsoLinks)
       ask("The page links another item of this purchase to the same listing.");

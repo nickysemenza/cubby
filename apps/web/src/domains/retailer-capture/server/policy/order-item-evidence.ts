@@ -87,9 +87,8 @@ export function orderItemEvidence(
       links.filter(({ label }) => foldTitle(label) === title).map(destination),
     ),
   );
-  const saysWhat = tokenSetCorroboratesTitle(titleEvidenceTokenSet(name), name);
   const link =
-    saysWhat &&
+    tokenSetCorroboratesTitle(titleEvidenceTokenSet(name), name) &&
     page.links.find(
       ({ label, kind }) =>
         // Order pages seldom mark an item's link as a product's.
@@ -160,13 +159,6 @@ export function orderItemEvidence(
   }
   return {
     destinations: destinations.size,
-    /** The page has the title as a label of its own, and links it nowhere. */
-    isUnlinked:
-      saysWhat &&
-      !destinations.size &&
-      [page.text.split("\n"), ...page.tables.flatMap(({ rows }) => rows)]
-        .flat()
-        .some((label) => foldTitle(label) === title),
     listing,
     /** The pages link the same address from another item too. */
     alsoLinks,
