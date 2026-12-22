@@ -16,15 +16,23 @@ import {
 } from "~/server/generic/derived/repo/rebuild";
 import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import {
+  acquireDrainLease,
   assertSourceRevisionCommitFence,
+  capturedWritesPending,
   captureSourceRevisionFence,
+  DRAIN_LEASE_MS,
+  DrainLeaseLost,
   isSourceRevisionFresh,
   latestSweepMarker,
   oldestSweepMarkerDirtyAt,
+  releaseDrainLease,
+  renewDrainLease,
   requestTargetSweep,
   settleSweepMarkers,
   StaleSourceRevision,
+  wakeDerivedDrain,
   type CapturedSourceRow,
+  type SourceRevisionFenceMode,
 } from "~/server/generic/derived/repo/write-capture";
 import {
   BroadDerivedWrite,
@@ -66,7 +74,7 @@ async function refreshDeclaration(
   ids: readonly string[],
   fence?: PublishFence,
   sourceRevision?: SourceRevisionContext,
-  options: { trackDrainXmin?: boolean } = {},
+  options: { fenceMode?: SourceRevisionFenceMode } = {},
 ): Promise<RefreshDeclarationResult> {
   const compute = computes[declaration.compute];
   if (!compute)
@@ -82,7 +90,7 @@ async function refreshDeclaration(
       contributingTables,
       sourceRevision?.capturedRows ?? [],
       sourceRevision?.broadBaseline,
-      { trackDrainXmin: options.trackDrainXmin },
+      { mode: options.fenceMode },
     );
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
@@ -348,6 +356,8 @@ const targetSweepCursor = z
 
 const SWEEP_FENCE_BACKOFF_BASE_MS = 1_000;
 const SWEEP_FENCE_BACKOFF_MAX_MS = 30_000;
+const SWEEP_LEASE_ESCALATION_RETRIES = 2;
+const SWEEP_LEASE_BUSY_DELAY_MS = 2_000;
 
 /**
  * One keyset page of a single declaration: the bounded fallback for a write
@@ -374,15 +384,103 @@ export async function sweepDerivedTargetPage(
     size,
   );
   if (ids.length) {
-    const result = await refreshDeclaration(
-      db,
-      computes,
-      declaration,
-      ids,
-      undefined,
-      undefined,
-      { trackDrainXmin: true },
-    );
+    let result: RefreshDeclarationResult;
+    let fenceMode: SourceRevisionFenceMode = "drain_xmin";
+    if (cursor.fenceRetries >= SWEEP_LEASE_ESCALATION_RETRIES) {
+      fenceMode = "lease_only";
+      // `DerivedDrain.holder` is a PostgreSQL `uuid` column.
+      const holder = crypto.randomUUID();
+      const acquired = await acquireDrainLease(db, holder, DRAIN_LEASE_MS);
+      if (!acquired) {
+        log.info(
+          "deferring escalated derived target sweep page while drain lease is held",
+          {
+            target,
+            afterId: cursor.afterId,
+            fenceRetries: cursor.fenceRetries,
+            delayMs: SWEEP_LEASE_BUSY_DELAY_MS,
+          },
+        );
+        return {
+          cursor: {
+            afterId: cursor.afterId,
+            upTo,
+            processed: cursor.processed,
+            fenceRetries: cursor.fenceRetries,
+          },
+          availableAt: new Date(Date.now() + SWEEP_LEASE_BUSY_DELAY_MS),
+          done: false,
+        };
+      }
+      let succeeded = false;
+      let cleanupError: Error | undefined;
+      try {
+        result = await refreshDeclaration(
+          db,
+          computes,
+          declaration,
+          ids,
+          async (tx) => {
+            try {
+              await renewDrainLease(tx, holder, DRAIN_LEASE_MS);
+            } catch (error) {
+              if (error instanceof DrainLeaseLost) {
+                throw new StaleSourceRevision();
+              }
+              throw error;
+            }
+          },
+          undefined,
+          { fenceMode },
+        );
+        succeeded = true;
+      } finally {
+        let released = false;
+        try {
+          await releaseDrainLease(db, holder);
+          released = true;
+        } catch (error) {
+          log.warn(
+            "failed to release derived drain lease after escalated sweep",
+            {
+              target,
+              error,
+            },
+          );
+          if (succeeded) {
+            cleanupError =
+              error instanceof Error ? error : new Error(String(error));
+          }
+        }
+        if (released) {
+          try {
+            if (await capturedWritesPending(db)) {
+              await wakeDerivedDrain();
+            }
+          } catch (error) {
+            log.warn("failed to wake derived drain after escalated sweep", {
+              target,
+              error,
+            });
+            if (succeeded) {
+              cleanupError ??=
+                error instanceof Error ? error : new Error(String(error));
+            }
+          }
+        }
+      }
+      if (cleanupError) throw cleanupError;
+    } else {
+      result = await refreshDeclaration(
+        db,
+        computes,
+        declaration,
+        ids,
+        undefined,
+        undefined,
+        { fenceMode },
+      );
+    }
     if (result.fenced) {
       const nextFenceRetries = cursor.fenceRetries + 1;
       const backoffMs = Math.min(
@@ -394,6 +492,7 @@ export async function sweepDerivedTargetPage(
         {
           target,
           afterId: cursor.afterId,
+          fenceMode,
           fenceRetries: nextFenceRetries,
           backoffMs,
         },

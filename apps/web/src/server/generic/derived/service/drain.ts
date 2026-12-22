@@ -8,6 +8,7 @@ import {
   acquireDrainLease,
   capturedWritesPending,
   deleteCapturedWrites,
+  DRAIN_LEASE_MS,
   DrainLeaseLost,
   mergeCapturedWrites,
   readBroadSentinelVersions,
@@ -31,8 +32,6 @@ const log = createLogger("derived-drain");
 
 /** Coalesced dirty targets one drain refreshes together (must exceed `REFRESH_TARGET_LIMIT` so broad writes escalate to sweeps). */
 const DRAIN_ROWS = 1000;
-/** How long a drain that dies holding the lease blocks the next one. */
-const DRAIN_LEASE_MS = 5 * 60_000;
 
 export type DerivedDrainOutcome = {
   /** Another drain held the lease; it rechecks after releasing it. */

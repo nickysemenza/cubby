@@ -18,6 +18,7 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { findPgError } from "~/server/errors/db-errors";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -59,7 +60,7 @@ export async function withoutDerivedCapture<T>(
 }
 
 /** Ask for the drain; a running drain rechecks after it releases its lease. */
-async function wakeDerivedDrain(): Promise<boolean> {
+export async function wakeDerivedDrain(): Promise<boolean> {
   return enqueueBackgroundJob({
     version: BACKGROUND_JOB_MESSAGE_VERSION,
     kind: "derived_drain",
@@ -233,16 +234,33 @@ export async function tryLockContributingSourceTables(
 }
 
 /**
- * Post-write commit fence inside a publish transaction: acquires non-blocking
- * exclusive xact advisory locks on every contributing source table (holding off
- * concurrent source commits until this TX commits, with zero deadlock risk) and
- * re-verifies `isSourceRevisionFresh` while holding them. Throws
- * `StaleSourceRevision` to roll back the publish savepoint if any check fails.
+ * Post-write commit fence inside a publish transaction:
+ * - `"full"`: acquires non-blocking exclusive xact advisory locks on every
+ *   contributing source table (holding off concurrent source commits until this
+ *   TX commits, with zero deadlock risk) and re-verifies `isSourceRevisionFresh`
+ *   while holding them.
+ * - `"drain_xmin"`: skips source-table advisory locks and locks
+ *   `"DerivedDrain"` with `FOR SHARE NOWAIT` while re-verifying `xmin`.
+ *   An uncommitted drain holding a row lock immediately raises `55P03`
+ *   (`StaleSourceRevision`, zero deadlock risk); otherwise the shared lock
+ *   holds off any drain acquire/renew until this publish commits (multiple
+ *   sweeps share the lock without blocking each other).
+ * - `"lease_only"`: no-op because the caller holds and renews the exclusive
+ *   drain lease inside the publish transaction.
+ * Throws `StaleSourceRevision` to roll back the publish savepoint if any check fails.
  */
 export async function assertSourceRevisionCommitFence(
   tx: RepositoryQueryInput,
   fence: SourceRevisionFence,
 ): Promise<void> {
+  if (fence.mode === "lease_only") return;
+  if (fence.mode === "drain_xmin") {
+    const currentDrainXmin = await readDrainRowXminForShareNowait(tx);
+    if (currentDrainXmin !== fence.drainRowXmin) {
+      throw new StaleSourceRevision();
+    }
+    return;
+  }
   if (!(await tryLockContributingSourceTables(tx, fence))) {
     throw new StaleSourceRevision();
   }
@@ -252,12 +270,24 @@ export async function assertSourceRevisionCommitFence(
 }
 
 /**
+ * Which source-revision checks guard a publish:
+ * - `"full"` (default): full table digests, broad sentinels, captured rows, and
+ *   non-blocking source-table advisory locks (plus optional `trackDrainXmin`).
+ * - `"drain_xmin"`: only tracks `"DerivedDrain".xmin`, allowing uncontended
+ *   sweeps to finish while source writes queue for the next drain.
+ * - `"lease_only"`: no-op fence for sweeps holding and renewing the drain lease.
+ */
+export type SourceRevisionFenceMode = "full" | "drain_xmin" | "lease_only";
+
+/**
  * Source-revision snapshot captured before `compute()` / `prepare()` so the
  * publish transaction can refuse stale values whenever a contributing source
  * row, its table's broad sentinel, an out-of-order commit, or (for non-drain
  * sweeps/rebuilds) a concurrent drain advanced while compute ran.
  */
 export type SourceRevisionFence = {
+  /** Which freshness checks apply to this fence. */
+  readonly mode: SourceRevisionFenceMode;
   /** Exact captured source rows `(compute, entityId, version)` read before compute. */
   readonly capturedRows: readonly CapturedSourceRow[];
   /** Contributing `table:<TableName>` compute keys read by the declaration. */
@@ -301,6 +331,21 @@ async function readDrainRowXmin(
   return rows[0]?.xmin ?? null;
 }
 
+async function readDrainRowXminForShareNowait(
+  tx: RepositoryQueryInput,
+): Promise<string | null> {
+  try {
+    const { rows } = await getDb(tx).execute<{ xmin: string }>(sql`
+      SELECT xmin::text AS xmin FROM "DerivedDrain" WHERE id = 1 FOR SHARE NOWAIT`);
+    return rows[0]?.xmin ?? null;
+  } catch (error) {
+    if (findPgError(error)?.code === "55P03") {
+      throw new StaleSourceRevision();
+    }
+    throw error;
+  }
+}
+
 /**
  * Capture the source-revision snapshot across all contributing source tables
  * (and any explicitly observed captured rows) before running `compute()` or
@@ -311,8 +356,31 @@ export async function captureSourceRevisionFence(
   contributingTables: readonly string[],
   capturedRows: readonly CapturedSourceRow[] = [],
   broadBaseline?: ReadonlyMap<string, string>,
-  options: { trackDrainXmin?: boolean } = {},
+  options: { mode?: SourceRevisionFenceMode; trackDrainXmin?: boolean } = {},
 ): Promise<SourceRevisionFence> {
+  const mode: SourceRevisionFenceMode = options.mode ?? "full";
+  if (mode === "lease_only") {
+    return {
+      mode,
+      capturedRows: [],
+      tableComputes: [],
+      tableDigests: {},
+      broadSentinelVersions: {},
+      trackDrainXmin: false,
+      drainRowXmin: null,
+    };
+  }
+  if (mode === "drain_xmin") {
+    return {
+      mode,
+      capturedRows: [],
+      tableComputes: [],
+      tableDigests: {},
+      broadSentinelVersions: {},
+      trackDrainXmin: true,
+      drainRowXmin: await readDrainRowXmin(db),
+    };
+  }
   const trackDrainXmin = options.trackDrainXmin === true;
   const tableComputes = contributingTables.map(tableDirtyCompute);
   const tableComputeSet = new Set(tableComputes);
@@ -327,6 +395,7 @@ export async function captureSourceRevisionFence(
   ].sort();
   if (!computes.length) {
     return {
+      mode,
       capturedRows: [],
       tableComputes: [],
       tableDigests: {},
@@ -378,6 +447,7 @@ export async function captureSourceRevisionFence(
     }
   }
   return {
+    mode,
     capturedRows: relevantCapturedRows,
     tableComputes: computes,
     tableDigests,
@@ -396,13 +466,19 @@ export async function captureSourceRevisionFence(
  * 3. Every contributing table's exact `(entityId, version)` digest is unchanged
  *    (catching newly inserted narrow rows, previously absent broad sentinels,
  *    and out-of-order sequence commits such as v10 committing after v11), and
- * 4. For non-drain sweeps/rebuilds (`trackDrainXmin`), no concurrent drain
- *    mutated `DerivedDrain` and deleted newer dirty rows during compute.
+ * 4. For non-drain sweeps/rebuilds (`trackDrainXmin` or `"drain_xmin"` mode),
+ *    no concurrent drain mutated `DerivedDrain` and deleted newer dirty rows
+ *    during compute.
  */
 export async function isSourceRevisionFresh(
   tx: RepositoryQueryInput,
   fence: SourceRevisionFence,
 ): Promise<boolean> {
+  if (fence.mode === "lease_only") return true;
+  if (fence.mode === "drain_xmin") {
+    const currentDrainXmin = await readDrainRowXmin(tx);
+    return currentDrainXmin === fence.drainRowXmin;
+  }
   if (fence.trackDrainXmin) {
     const currentDrainXmin = await readDrainRowXmin(tx);
     if (currentDrainXmin !== fence.drainRowXmin) return false;
@@ -564,6 +640,9 @@ export async function overdueSweepTargets(
       : row.compute,
   );
 }
+
+/** How long a drain or escalated sweep that dies holding the lease blocks the next one. */
+export const DRAIN_LEASE_MS = 5 * 60_000;
 
 /** The drain's lease lapsed and another drain may hold it: stop without publishing. */
 export class DrainLeaseLost extends Error {
