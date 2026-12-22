@@ -80,7 +80,6 @@ import {
   startPurchaseRepairRun,
   readInitialBrowserPage,
   readBrowserRunStatusForGrant,
-  readBrowserRepairProposal,
   saveBrowserRepairProposal,
   decideBrowserRepairProposal,
   applyBrowserRepairProposal,
@@ -960,44 +959,27 @@ describe("non-agent host service authority", () => {
     ]);
     for (const other of ["undo_repair_write", "set_repair_writes", "browser"])
       await expect(call(other, orderPage)).rejects.toThrow(/tool/i);
-    // Nor can it propose what it saves itself.
-    const about = { id: "old", label: "Older", rationale: "Older way" };
-    for (const [action, instead] of [
-      [
-        {
-          ...about,
-          kind: "link_expense_product",
-          expenseShortcode: "EXP-TEST2",
-          existingProductShortcode: "PRD-TEST2",
+    // Nor can it leave a change waiting for the member to approve.
+    await expect(
+      local.saveBrowserRepairProposal({
+        generation,
+        proposalId: crypto.randomUUID(),
+        piTaskId: "older",
+        proposal: {
+          summary: "Older",
+          findings: [],
+          actions: [
+            {
+              id: "old",
+              label: "Older",
+              rationale: "Older way",
+              kind: "update_purchase_metadata",
+              orderId: "TEST-1001",
+            },
+          ],
         },
-        "link_products",
-      ],
-      [
-        { ...about, kind: "update_purchase_metadata", orderId: "TEST-1001" },
-        "save_order_page",
-      ],
-      [
-        { ...about, kind: "record_browser_evidence", detailUrl: url },
-        "save_order_page",
-      ],
-      [
-        {
-          ...about,
-          kind: "attach_product_cover",
-          productShortcode: "PRD-TEST2",
-          stagedMediaKey: parseShortcodeFor("image", "IMG-TEST2"),
-        },
-        "save_product_cover",
-      ],
-    ] as const)
-      await expect(
-        local.saveBrowserRepairProposal({
-          generation,
-          proposalId: crypto.randomUUID(),
-          piTaskId: "older",
-          proposal: { summary: "Older", findings: [], actions: [action] },
-        }),
-      ).rejects.toThrow(instead);
+      }),
+    ).rejects.toThrow("proposes no changes");
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -4423,115 +4405,6 @@ describe("non-agent host service authority", () => {
         scenario === "matching locator" ? null : url,
       );
     },
-  );
-
-  it
-    .runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")
-    .each(["primary", "alternate"] as const)(
-    "Pi submits a real parcel proposal and applies only the reviewed action (%s)",
-    async (reference) => {
-      const { investigateFixture } =
-        await import("tooling/ai/browser-investigation");
-      const {
-        member,
-        owned,
-        order,
-        blue,
-        target,
-        load,
-        text,
-        generation,
-        url,
-      } = await reviewedParcelFixture(reference);
-      let accepted: string | undefined;
-      const before = await load();
-      const result = await investigateFixture(
-        "reviewed parcel " + reference,
-        [],
-        "Repair only the empty parcel proved by a packing slip. Read the saved order detail page. Submit the exact whole expense line for review using propose_purchase_repair. If approved, apply the proposal. Do not change any other record.",
-        load,
-        text,
-        {
-          async saveBrowserRepairProposal(input) {
-            expect(input.proposal.actions).toHaveLength(1);
-            const [line] = input.proposal.actions;
-            expect(line).toMatchObject({
-              kind: "attach_parcel_line",
-              shipmentShortcode: target.shortcode,
-              expenseShortcode: blue.expenseId,
-              productShortcode: blue.productId,
-              purchaseShortcode: order.shortcode,
-              quantity: 2,
-              sourceUrl: url,
-              trackingNumber: "TESTTRACKA",
-            });
-            const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
-              ...input,
-              generation,
-            });
-            expect(saved.status).toBe("proposed");
-            expect((await load()).purchase?.shipments).toEqual(
-              before.purchase?.shipments,
-            );
-            const proposalId = saved.proposalId;
-            // Model a member accepting the proved action while the local coordinator is offline.
-            await expect(
-              decideBrowserRepairProposal(
-                ctx.db,
-                ctx.actor,
-                member,
-                owned.shortcode,
-                {
-                  proposalId,
-                  decision: "approved",
-                  approvedActionIds: [line!.id],
-                },
-              ),
-            ).rejects.toThrow(/decision was saved/);
-            accepted = proposalId;
-            return readBrowserRepairProposal(ctx.db, owned.id, { proposalId });
-          },
-          async applyBrowserRepairProposal(input) {
-            expect(input.proposalId).toBe(accepted);
-            return applyBrowserRepairProposal(ctx.db, owned.id, {
-              ...input,
-              generation,
-            });
-          },
-        },
-      );
-      expect(result.requests).toEqual([url]);
-      expect(
-        result.selections.filter((t) => t !== "inspect_target_purchase"),
-      ).toEqual(["browser_read", "propose_purchase_repair"]);
-      expect(
-        (await load()).purchase?.shipments.find(
-          (s) => s.shortcode === target.shortcode,
-        )?.items,
-      ).toEqual([
-        {
-          productShortcode: blue.productId,
-          expenseShortcode: blue.expenseId,
-          quantity: 2,
-        },
-      ]);
-      if (!accepted) throw Error("Missing approved proposal.");
-      expect(
-        (
-          await undoBrowserRepairProposal(
-            ctx.db,
-            ctx.actor,
-            member,
-            owned.shortcode,
-            { proposalId: accepted },
-          )
-        ).undoneCount,
-      ).toBe(1);
-      expect((await load()).purchase?.shipments).toEqual(
-        before.purchase?.shipments,
-      );
-    },
-    180000,
   );
 
   async function parcelReview(

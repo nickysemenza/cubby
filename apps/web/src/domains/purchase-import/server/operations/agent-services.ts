@@ -1,7 +1,4 @@
-import {
-  piRepairProposal,
-  purchaseRepairRunInput,
-} from "@cubby/schemas/browser-repair";
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { type EmailId, runEntityId } from "@cubby/schemas/identifiers";
 /**
  * The import agent's only authority over Cubby: one Run's services. Each call
@@ -486,7 +483,6 @@ export function runServicesFor(
       repair: Awaited<ReturnType<typeof loadBrowserRepair>>,
       /** Each effect calls this in its own transaction. */
       authorize: (tx: Database) => Promise<void>,
-      input: unknown,
     ) => Promise<T>,
   ) =>
     withAgentDatabase(async (db, _service, _operation, scope) => {
@@ -495,18 +491,13 @@ export function runServicesFor(
       return withExternalOAuthMember(
         async () => scope.ledgerPartyId,
         async () =>
-          fn(
-            db,
-            await loadBrowserRepair(),
-            async (tx) => {
-              if (!(await findActivePurchaseAgentGrant(tx, scope.actorUserId)))
-                throw createAppError(
-                  "RUN_CONTROL_REFUSED",
-                  "Purchase Agent authorization is required",
-                );
-            },
-            scope.repairInput,
-          ),
+          fn(db, await loadBrowserRepair(), async (tx) => {
+            if (!(await findActivePurchaseAgentGrant(tx, scope.actorUserId)))
+              throw createAppError(
+                "RUN_CONTROL_REFUSED",
+                "Purchase Agent authorization is required",
+              );
+          }),
       );
     });
   const productResearch = publicProductResearchService({
@@ -946,22 +937,15 @@ export function runServicesFor(
     },
 
     saveBrowserRepairProposal: async (input) => {
-      const parsed = saveBrowserRepairProposalInput
-        .extend({ proposal: piRepairProposal })
-        .parse(input);
-      return withBrowserDatabase(async (db, repair, authorize, target) => {
-        if (
-          purchaseRepairRunInput.parse(target).targetKind !== "product" &&
-          parsed.proposal.actions.some(
-            ({ kind }) => kind === "attach_product_cover",
-          )
-        )
-          throw createAppError(
-            "OPERATION_KIND_UNSUPPORTED",
-            "Save a first cover with run action save_product_cover. Report any other photo as a finding.",
-          );
-        return repair.saveBrowserRepairProposal(db, runId, parsed, authorize);
-      });
+      const parsed = saveBrowserRepairProposalInput.parse(input);
+      if (parsed.proposal.actions.length)
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          "A repair Run proposes no changes. Save them with their own run action, or report them as findings.",
+        );
+      return withBrowserDatabase((db, repair, authorize) =>
+        repair.saveBrowserRepairProposal(db, runId, parsed, authorize),
+      );
     },
 
     readBrowserRepairProposal: (input) => {

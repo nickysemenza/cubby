@@ -5,7 +5,8 @@ import {
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
-  piRepairProposal,
+  browserRepairProposalPayload,
+  piRepairReport,
   savedOrderProgress,
   inspectedOrder,
   type BrowserCommandImage,
@@ -874,7 +875,7 @@ const askMemberInput = z.strictObject({
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
 
-const proposeRepairSchema = z.toJSONSchema(piRepairProposal);
+const proposeRepairSchema = z.toJSONSchema(piRepairReport);
 
 const applyRepairSchema = z.toJSONSchema(
   z.object({
@@ -1626,11 +1627,10 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "propose_purchase_repair",
         description:
-          "Finish the Run: summarize what was saved, asked and left open, with cited findings and any remaining proposed actions.",
+          "Finish the Run: summarize what was saved, asked and left open, with cited findings.",
         parameters: proposeRepairSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const proposal = piRepairProposal.parse(rawArgs);
           const generation = await generationFor(api, context);
           if (!generation) {
             return jsonResult(
@@ -1639,6 +1639,7 @@ export function browserRepairExtension(input: {
             );
           }
 
+          // Only a Run that parked on an older proposal still wakes here.
           if (api.wake && api.checkpoint) {
             const checkpoint = z
               .object({ proposalId: z.uuid() })
@@ -1694,6 +1695,10 @@ export function browserRepairExtension(input: {
             );
           }
 
+          const proposal = browserRepairProposalPayload.parse({
+            ...piRepairReport.parse(rawArgs),
+            actions: [],
+          });
           const memo = await api.memo<{ proposalId: string }>(
             "proposal-id",
             { proposalId: crypto.randomUUID() },
@@ -1703,7 +1708,6 @@ export function browserRepairExtension(input: {
 
           // A reset can occur after the SQL write and before Pi records it.
           input.checkpoint?.("proposal.save", {
-            actions: proposal.actions.length,
             findings: proposal.findings.length,
           });
           const saved = await services().saveBrowserRepairProposal({
@@ -1714,10 +1718,6 @@ export function browserRepairExtension(input: {
           });
 
           input.checkpoint?.("proposal.saved");
-          const needsApproval = saved.status === "proposed";
-          const autoAppliedCount = saved.applyResult?.appliedCount ?? 0;
-          const pendingReviewCount = saved.pendingReviewActionIds?.length ?? 0;
-
           await api.commit(async (tx) => {
             const doc = await tx.doc(
               BrowserInvestigationDoc,
@@ -1729,56 +1729,29 @@ export function browserRepairExtension(input: {
               taskId: String(api.taskId),
               status: saved.status,
               proposal,
-              approvedActionIds: saved.approvedActionIds,
-              applyResult: saved.applyResult ?? null,
+              approvedActionIds: null,
+              applyResult: null,
             };
-            doc.stage = needsApproval ? "awaiting_approval" : "completed";
-            doc.stageLabel = needsApproval
-              ? autoAppliedCount > 0
-                ? `Applied ${autoAppliedCount} · Review ${pendingReviewCount} remaining`
-                : `Review ${pendingReviewCount || proposal.actions.length} change${(pendingReviewCount || proposal.actions.length) === 1 ? "" : "s"}`
-              : autoAppliedCount > 0
-                ? `Applied ${autoAppliedCount} change${autoAppliedCount === 1 ? "" : "s"}`
-                : "Investigation complete";
+            doc.stage = "completed";
+            doc.stageLabel = "Investigation complete";
           }, context);
 
+          const findingCount = proposal.findings.length;
           await api.details(
-            {
-              stage: needsApproval ? "awaiting_approval" : "completed",
-              proposalId,
-              actionCount: proposal.actions.length,
-              autoAppliedCount,
-              pendingReviewCount,
-              findingCount: proposal.findings.length,
-            },
+            { stage: "completed", proposalId, findingCount },
             context,
           );
 
           input.checkpoint?.("proposal.committed");
-          if (!needsApproval) {
-            if (saved.status === "approved")
-              return applyApproved(proposalId, generation, api, context);
-            return jsonResult(
-              {
-                proposalId,
-                status: saved.status,
-                summary: proposal.summary,
-                autoAppliedCount,
-                findingCount: proposal.findings.length,
-                ...(saved.applyResult
-                  ? { applyResult: saved.applyResult }
-                  : {}),
-              },
-              { control: { terminate: true } },
-            );
-          }
-
-          return {
-            kind: "sleep",
-            signals: [MemberApprovalSignal.key(proposalId)],
-            until: api.now() + MEMBER_WAIT_PARK_MS,
-            checkpoint: { proposalId },
-          };
+          return jsonResult(
+            {
+              proposalId,
+              status: saved.status,
+              summary: proposal.summary,
+              findingCount,
+            },
+            { control: { terminate: true } },
+          );
         },
       }),
 

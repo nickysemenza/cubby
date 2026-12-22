@@ -71,7 +71,6 @@ describe("private repair Worker replay", () => {
                   severity: "info",
                 },
               ],
-              actions: [],
             },
           },
         ],

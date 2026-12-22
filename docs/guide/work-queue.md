@@ -417,7 +417,10 @@ is saved, or the Purchase stops needing it.
 These four are every change a repair Run makes by itself. A member can make
 each of them for the Run too. The list is `PURCHASE_REPAIR_WRITES`. The Run's
 catalog, its client, the write gate and the Run's capabilities all read it.
-Pi cannot propose what they save. A Run that saved or asked something and then
+Pi proposes no changes. What these four cannot save, such as another name or
+brand, a better photo, a parcel's contents or a price difference, it reports as
+a finding, and the Run ends without waiting. Older proposals can still be
+approved and undone. A Run that saved or asked something and then
 stopped without its summary still completes, marked "No summary".
 
 Each part gives the reason and its answers. For an item these are the likely

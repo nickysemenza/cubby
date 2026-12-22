@@ -508,10 +508,16 @@ export type BrowserRepairProposalStatus = z.infer<
   typeof browserRepairProposalStatus
 >;
 
+/** What Pi finishes a repair Run with. It saves changes by their own run
+ * actions, so nothing in its report waits for a member. */
+export const piRepairReport = z.strictObject({
+  summary: z.string().trim().min(1).max(2_000),
+  findings: z.array(browserRepairFinding).max(25),
+});
+
 export const browserRepairProposalPayload = z
   .object({
-    summary: z.string().trim().min(1).max(2_000),
-    findings: z.array(browserRepairFinding).max(25),
+    ...piRepairReport.shape,
     actions: z.array(browserRepairAction).max(25),
     /** Server-populated SHA-256 hex digests of staged media keys bound into proposalHash & approvalHash. */
     stagedMediaDigests: z
@@ -545,29 +551,6 @@ export const browserRepairProposalPayload = z
 export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
 >;
-
-/** What Pi may still propose. A Product link and an order's number or page it
- * saves itself, so that no Run has two ways to write one thing. */
-export const piRepairProposal = browserRepairProposalPayload.superRefine(
-  ({ actions }, ctx) => {
-    for (const [index, action] of actions.entries()) {
-      const write =
-        action.kind === "link_expense_product"
-          ? "link_products"
-          : (action.kind === "update_purchase_metadata" &&
-                (action.orderId || action.orderLocatorUrl)) ||
-              (action.kind === "record_browser_evidence" && action.detailUrl)
-            ? "save_order_page"
-            : null;
-      if (write)
-        ctx.addIssue({
-          code: "custom",
-          path: ["actions", index],
-          message: `Save this with run action ${write}. It cannot be proposed.`,
-        });
-    }
-  },
-);
 
 export const browserRepairUndoRecord = z.object({
   reversible: z.boolean(),
