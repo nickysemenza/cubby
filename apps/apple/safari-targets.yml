@@ -62,6 +62,9 @@ targetTemplates:
       # iOS) before CodeSign so manifest.json, JS, icons/, and wasm/ are sealed.
       - name: Copy Safari Web Extension resources
         basedOnDependencyAnalysis: false
+        # Xcode re-signs an incremental build only when a declared output changes.
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifest.json"
         script: |
           set -euo pipefail
           src="${PROJECT_DIR}/App/SafariExtension/dist"

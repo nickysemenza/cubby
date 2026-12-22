@@ -322,6 +322,8 @@ const mac = async (options: Options) => {
   ensureProject();
   xcodebuild("Cubby-macOS", "platform=macOS,arch=arm64", options);
   const app = productPath("Debug", `${MAC_IDENTITY.productName}.app`);
+  // The approval checks below read only the outer app's signature.
+  run("codesign", ["--verify", "--deep", "--strict", app]);
   const version = capture("/usr/libexec/PlistBuddy", [
     "-c",
     "Print :CFBundleShortVersionString",
