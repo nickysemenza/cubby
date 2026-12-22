@@ -38,6 +38,7 @@ import {
   orderFromJsonLd,
   outingFromJsonLd,
   pageConflictCues,
+  printsRefund,
   previewOnlyReasons,
   productFromJsonLd,
   tenderClean,
@@ -150,6 +151,8 @@ export type ClipPorts = {
     vendorIds: readonly VendorId[];
     orderId: string | null;
     aliases: readonly string[];
+    /** What this reading found against the receipt; a hold keeps it. */
+    reasons: readonly string[];
   }): Promise<boolean>;
   /** Record the verified locator, Purchase and receipt fingerprint. */
   rememberOrder(input: {
@@ -1179,6 +1182,10 @@ async function answerBeforeRead(
       vendorIds: vendor.vendorIds,
       orderId: page.knownOrderId,
       aliases: page.aliases,
+      reasons:
+        page.cues.includes("page_conflict_cue") && printsRefund(input)
+          ? [...page.cues, "refund_present"]
+          : page.cues,
     }));
   const held = memory.held || foundHold;
   const route = decidePreReadOrderRoute({
@@ -1307,6 +1314,7 @@ async function readAndEnrichOrder(
         ...(await replayAliases([], [extracted.orderId])),
       ]),
     ].toSorted(),
+    reasons: extracted.refunds.length ? ["refund_present"] : [],
   });
   if (heldAfterRead) return heldBody(["existing_browser_hold"], extracted);
   const { boundLines } = resolveEvidenceBindings(

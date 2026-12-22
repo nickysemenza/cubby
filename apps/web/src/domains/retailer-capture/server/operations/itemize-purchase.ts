@@ -22,7 +22,10 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
-import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  matchUndoneOrder,
+  releaseUndoneOrder,
+} from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   digestOtherPurchases,
   joinItemizationParts,
@@ -81,7 +84,14 @@ import {
 } from "../policy/printed-order";
 import { isUnattended, loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
-import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
+import {
+  findUnreleasedHolds,
+  heldCopyDifferences,
+  linkHeldCopy,
+  memberReasons,
+  releaseHold,
+  settleHold,
+} from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { isOrderTakenBack } from "../repo/order-number-guard";
 import { mayContinue } from "../repo/repair-admission";
@@ -281,17 +291,23 @@ async function recordCapture(
   order: ReturnType<typeof claimAsExtraction>,
   source: { externalKey: string; run: string; namesAccount: boolean },
 ) {
-  const { items } = await ingestRetailerCapture(tx, actor, ledgerPartyId, {
-    ...captureInputFromExtraction(order, {
-      vendorShortcode: binding.vendorShortcode,
-      vendorName: binding.vendorName,
-      vendorAccountShortcode: source.namesAccount
-        ? binding.vendorAccountShortcode
-        : undefined,
-      externalKey: source.externalKey,
-    }),
-    runId: parseShortcodeFor("run", source.run),
-  });
+  const { items } = await ingestRetailerCapture(
+    tx,
+    actor,
+    ledgerPartyId,
+    {
+      ...captureInputFromExtraction(order, {
+        vendorShortcode: binding.vendorShortcode,
+        vendorName: binding.vendorName,
+        vendorAccountShortcode: source.namesAccount
+          ? binding.vendorAccountShortcode
+          : undefined,
+        externalKey: source.externalKey,
+      }),
+      runId: parseShortcodeFor("run", source.run),
+    },
+    { parkNothing: true },
+  );
   const [item] = items;
   return item
     ? readCapturedObservation(tx, {
@@ -710,32 +726,54 @@ async function writeItemization(
     throw repairUnauthorized(
       "The browser or its store account is no longer linked.",
     );
-  if (await orderAccountConflict(tx, binding, key, order.orderId!, externalKey))
+  if (
+    await orderAccountConflict(
+      tx,
+      binding,
+      key,
+      order.orderId!,
+      externalKey,
+      true,
+    )
+  )
     refuse(
       "account_conflict",
       "This order belongs to another member or merchant.",
     );
   const undone = receipts.find((entry) => entry.undone);
   const ownHolds = await ownUndoneHolds(tx, receipts);
-  if (
-    await findUnreleasedHold(tx, member, {
-      vendorIds: vendor.vendorIds,
-      externalKey,
-      alternateExternalKeys,
-      orderId: order.orderId,
-      aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
-      exceptIds: ownHolds,
-    })
-  )
-    refuse("held", "This order is already held for a member's review.");
-
-  // This explicit request answers the member's earlier undo of this order.
-  if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
-  await releaseUndoneOrder(tx, actor, {
+  const holds = await findUnreleasedHolds(tx, member, {
+    vendorIds: vendor.vendorIds,
+    externalKey,
+    alternateExternalKeys,
+    orderId: order.orderId,
+    aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
+    exceptIds: ownHolds,
+  });
+  const undoneScope = {
     vendorIds: [...vendor.vendorIds, target.vendorId],
     ledgerPartyId: member.ledgerPartyId,
     candidate: { orderId: order.orderId },
-  });
+  };
+  // A member may ask again for what they took back. Cubby alone never does.
+  if (
+    isUnattended(loaded.run) &&
+    (await matchUndoneOrder(tx, {
+      ...undoneScope,
+      booking: { totalMinor, date: order.orderedAt },
+      hasMemberTarget: false,
+      linkedPurchaseId: null,
+    }))
+  )
+    refuse(
+      "held",
+      "This is an order whose items a member took back. Only the member can settle it.",
+    );
+  refuseUnlessAgreeing(holds, order);
+
+  // This explicit request answers the member's earlier undo of this order.
+  if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
+  await releaseUndoneOrder(tx, actor, undoneScope);
 
   let [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id),
@@ -748,12 +786,21 @@ async function writeItemization(
       namesAccount,
     });
   let observation = await capture();
-  // The very page an undo held: this request releases that hold, and the
-  // evidence is then filed under the order as any other.
-  if (observation && ownHolds.includes(observation.id)) {
+  // The very page an undo or a member's review held: this request releases
+  // that hold, and the evidence is then filed under the order as any other.
+  // It replaces an older read of the same page, which books nothing.
+  const heldPage = holds.filter(
+    (copy) =>
+      copy.sourceExternalKey === observation?.sourceExternalKey &&
+      copy.createdAt <= observation.createdAt,
+  );
+  if (observation && ownHolds.includes(observation.id))
     await releaseHold(tx, actor, observation);
+  const settled = await Promise.all(
+    heldPage.map(async (copy) => (await settleHold(tx, copy)).settled),
+  );
+  if (observation && isBrowserReviewHeld(observation.extraction))
     observation = await capture();
-  }
   if (!observation || isBrowserReviewHeld(observation.extraction))
     return refuse("needs_member", "The order needs a member's review.");
 
@@ -782,6 +829,12 @@ async function writeItemization(
     target.id,
     before.expenses.length === 0,
   );
+  for (const copy of holds)
+    if (!heldPage.includes(copy))
+      settled.push(
+        (await linkHeldCopy(tx, actor, copy, target.id)) ??
+          refuse("held", `${heldSince(copy)} cannot be linked to this order.`),
+      );
   const after = await loadItemizationGraph(
     tx,
     target.id,
@@ -810,6 +863,7 @@ async function writeItemization(
     effectiveVendorId: target.vendorId,
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
+    heldCopies: settled,
     orderSubjects,
     before: parts?.before ?? before,
     after,
@@ -826,6 +880,36 @@ async function writeItemization(
     .where(eq(runTable.id, dispatch.runId));
   return applied(target.shortcode, receipt, false, false);
 }
+
+const heldSince = (copy: HeldCopy) =>
+  `The receipt held for a member's review since ${copy.createdAt.toISOString().slice(0, 10)}`;
+
+/** The proven page settles the order's held copies. Refuses, naming the
+ * receipt and why, when one disagrees or is held for its member. */
+function refuseUnlessAgreeing(
+  copies: readonly HeldCopy[],
+  order: ReturnType<typeof claimAsExtraction>,
+) {
+  const candidate = {
+    ...order,
+    printedGrandTotal: order.total,
+    payments: order.payments.flatMap(({ amount, cardLastFour }) =>
+      amount === null
+        ? []
+        : { amount, cardLastFour: cardLastFour ?? undefined },
+    ),
+  };
+  for (const copy of copies) {
+    const differing = heldCopyDifferences(copy, candidate).join(", ");
+    const kept = memberReasons(copy).join(", ");
+    if (differing || kept)
+      refuse(
+        "held",
+        `${heldSince(copy)} ${differing ? `differs from this page in: ${differing}` : `is held for: ${kept}`}.`,
+      );
+  }
+}
+type HeldCopy = Awaited<ReturnType<typeof findUnreleasedHolds>>[number];
 
 const orderKeyAt = (
   vendorId: PurchaseVendorId,

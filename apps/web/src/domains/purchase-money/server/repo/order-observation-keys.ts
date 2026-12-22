@@ -1,4 +1,15 @@
-import { arrayOverlaps, sql, type SQL } from "drizzle-orm";
+import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
+import {
+  and,
+  arrayOverlaps,
+  isNotNull,
+  isNull,
+  not,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import { compact } from "es-toolkit";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -6,6 +17,7 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 /**
  * The one owner of every domain read of an order observation's kernel keys
@@ -59,17 +71,43 @@ export const orderObservationNamesKeySql = (key: SQL): SQL<boolean> =>
     WHERE order_observation."factKeys" @> ARRAY[(${key})::text]
   )`;
 
-/** Every observation, with each key it matched, that names one of `keys`. */
+/**
+ * An observation still held for the member's review by the Browser
+ * Companion: only the member's release lifts it.
+ */
+export const browserHoldSql = () => {
+  const extraction = sourceOrderObservation.extraction;
+  return sql<boolean>`((${extraction} ? 'browserReviewHold')
+    OR coalesce(${extraction}->>'reason', '') = ${sqlEnumConstant(importExtractionReviewReason, importExtractionReviewReason.enum.browser_review_hold)})`;
+};
+
+/** Not another member's hold, which is private until it has a Purchase. */
+export const notPrivateToOthersSql = (members: readonly (string | null)[]) =>
+  or(
+    isNull(sourceOrderObservation.ledgerPartyId),
+    sql`${sourceOrderObservation.ledgerPartyId}::text = ANY(${textArrayParam(compact(members))})`,
+    isNotNull(sourceOrderObservation.purchaseId),
+    not(browserHoldSql()),
+  );
+
+/** Every observation, with each key it matched, that names one of `keys`;
+ * for `members`, without the holds private to others. */
 export async function orderObservationsNaming(
   db: RepositoryQueryInput,
   keys: readonly string[],
+  members?: readonly (string | null)[],
 ) {
   if (!keys.length) return [];
   const wanted = new Set(keys);
   const observations = await repositoryQueries(db)
     .select()
     .from(sourceOrderObservation)
-    .where(arrayOverlaps(sourceOrderObservation.factKeys, [...wanted]));
+    .where(
+      and(
+        arrayOverlaps(sourceOrderObservation.factKeys, [...wanted]),
+        members && notPrivateToOthersSql(members),
+      ),
+    );
   return observations.flatMap((observation) =>
     observation.factKeys
       .filter((key) => wanted.has(key))

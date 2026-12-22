@@ -10,6 +10,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
+  holdForReview,
   importExtractionOutcome,
   isBrowserReviewHeld,
   withoutBrowserReviewHold,
@@ -85,34 +86,7 @@ function buildExtractionOutcome(
   reviewHold?: CaptureReviewHold,
 ): ImportExtractionOutcome {
   const outcome = conservedExtractionOutcome(order, vendorName);
-  return reviewHold ? heldOutcome(outcome, reviewHold) : outcome;
-}
-
-function heldOutcome(
-  outcome: ImportExtractionOutcome,
-  reviewHold: CaptureReviewHold,
-): ImportExtractionOutcome {
-  // A held capture keeps its candidate for review and never books money,
-  // whatever its arithmetic says: the hold is recorded on every status, so an
-  // unpriced or foreign order that would otherwise book alone waits too. Its
-  // replay aliases let a later clip from any of the receipt's URLs find it.
-  const browserReviewHold = {
-    detail: reviewHold.detail,
-    ...(reviewHold.aliases?.length
-      ? { aliases: [...new Set(reviewHold.aliases)].slice(0, 100) }
-      : {}),
-  };
-  return importExtractionOutcome.parse(
-    outcome.status === "ready"
-      ? {
-          status: "needs_review",
-          candidate: outcome.candidate,
-          reason: "browser_review_hold",
-          detail: reviewHold.detail,
-          browserReviewHold,
-        }
-      : { ...outcome, browserReviewHold },
-  );
+  return reviewHold ? holdForReview(outcome, reviewHold) : outcome;
 }
 
 function conservedExtractionOutcome(
@@ -256,6 +230,8 @@ export async function ingestRetailerCapture(
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
+    /** Park nothing on a held observation: the caller answers for its hold. */
+    parkNothing?: boolean;
     /**
      * Hold every order for review with this detail instead of letting it
      * settle (Browser Companion clips that failed a gate). The hold is
@@ -508,7 +484,7 @@ export async function ingestRetailerCapture(
         orderId: item.raw.orderId,
         orderedAt: item.raw.orderedAt ?? null,
       });
-      if (hold) waiting.set(item, heldOutcome(item.extraction, hold));
+      if (hold) waiting.set(item, holdForReview(item.extraction, hold));
     }
 
     const observations = await (
@@ -694,6 +670,7 @@ export async function ingestRetailerCapture(
         );
       }
 
+      if (parkedSubject && deps?.parkNothing) itemDecisions.length = 0;
       decisions.push(...itemDecisions);
 
       items.push({

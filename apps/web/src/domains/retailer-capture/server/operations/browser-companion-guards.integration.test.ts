@@ -999,6 +999,107 @@ describe("Browser Companion guards", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps an order one member holds from being clipped by another", async () => {
+    const t = await setup();
+    const order = { orderId: "SYN-1202", total: "21.00" };
+    await clipOrder(t.endpoint, t.first, order);
+    await t.second.charge(21, "2026-02-01", "Synthetic shop");
+    const { body } = await t.second.post(t.endpoint.clip, "/api/capture/clip", {
+      destination: "order",
+      pageUrl: `https://${SHOP_HOST}/orders/${order.orderId}`,
+      title: "Order",
+      orderId: order.orderId,
+      compactText: `Order ${order.orderId} Total $${order.total}`,
+    });
+    expect(JSON.stringify(body)).toContain("another member");
+    expect(await purchasesFor(t.db, [order.orderId])).toEqual([]);
+  });
+
+  it("adds what a later reading finds to a hold's reasons", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    const order = { orderId: "SYN-1203", total: "21.00" };
+    const detail = async () =>
+      (await observationFor(db, order.orderId))!.extraction.browserReviewHold!
+        .detail;
+    await clipOrder(t.endpoint, a, order);
+    expect(await detail()).toBe(
+      "Held by the Browser Companion: uncorroborated.",
+    );
+    const known = `https://${SHOP_HOST}/orders/${order.orderId}`;
+    const reclip = async (pageUrl: string, page: object) =>
+      expect(
+        (
+          await a.post(t.endpoint.clip, "/api/capture/clip", {
+            destination: "order",
+            pageUrl,
+            title: "Order",
+            ...page,
+          })
+        ).body,
+      ).toMatchObject({ reviewReasons: ["existing_browser_hold"] });
+
+    // The model reads a refund at an address Cubby has not seen yet. A refund
+    // also leaves unclear what paid.
+    const opaque = `https://${SHOP_HOST}/view/opaque`;
+    const read = await printedReceiptReader({ pageUrl: known });
+    extractedOverrides.set(opaque, {
+      ...read!,
+      refunds: [
+        {
+          label: "Refund",
+          amount: 5,
+          toStoredValue: false,
+          reference: null,
+          creditedAt: null,
+        },
+      ],
+    });
+    await reclip(opaque, { compactText: "Synthetic receipt" });
+    expect(await detail()).toBe(
+      "Held by the Browser Companion: uncorroborated, ambiguous_tender, refund_present.",
+    );
+
+    // The page itself contradicts the receipt before any model reads it.
+    const twoMethods = {
+      ...jsonLdOrder(order),
+      paymentMethod: [
+        "https://schema.org/CreditCard",
+        "https://schema.org/PayPal",
+      ],
+    };
+    await reclip(known, { orderId: order.orderId, jsonLd: [twoMethods] });
+    const all = await detail();
+    expect(all).toMatch(
+      /: uncorroborated, ambiguous_tender, refund_present, .*split_payment/u,
+    );
+    await reclip(known, { orderId: order.orderId });
+    expect(await detail()).toBe(all);
+    expect(await observationsFor(db, order.orderId)).toHaveLength(1);
+  });
+
+  it("adds a refund a known page prints, and no other conflict as one", async () => {
+    const { db, endpoint, first: a } = await setup();
+    const orderId = "SYN-1204";
+    await clipOrder(endpoint, a, { orderId, total: "21.00" });
+    for (const [compactText, reasons] of [
+      ["Gift card", "page_conflict_cue"],
+      ["Refund issued $5.00 to gift card", "page_conflict_cue, refund_present"],
+    ]) {
+      await a.post(endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl: `https://${SHOP_HOST}/orders/${orderId}`,
+        title: "Order",
+        orderId,
+        compactText,
+      });
+      expect(
+        (await observationFor(db, orderId))!.extraction.browserReviewHold!
+          .detail,
+      ).toBe(`Held by the Browser Companion: uncorroborated, ${reasons}.`);
+    }
+  });
+
   it("never lets a held clip decide ownership for independent evidence of the order", async () => {
     const t = await setup();
     const { db, actor, shop, first: a, second: b } = t;

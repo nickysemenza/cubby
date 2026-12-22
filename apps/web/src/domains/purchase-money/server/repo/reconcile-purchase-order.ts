@@ -231,7 +231,10 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import { orderObservationsNaming } from "~/domains/purchase-money/server/repo/order-observation-keys";
+import {
+  notPrivateToOthersSql,
+  orderObservationsNaming,
+} from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/domains/purchase-money/server/repo/payment-match";
 import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
 import {
@@ -17249,7 +17252,9 @@ async function loadObservationReconcileContext(
     ...siblingKeys,
   ];
   const [namedPriorRows, aliasPurchaseIdRaw] = await Promise.all([
-    orderObservationsNaming(tx, identityKeysToSearch),
+    orderObservationsNaming(tx, identityKeysToSearch, [
+      observation.ledgerPartyId,
+    ]),
     purchaseForOrderAliases(tx, candidate.orderAliases).catch(() => null),
   ]);
   const siblingKeySet = new Set(siblingKeys);
@@ -19023,12 +19028,16 @@ export async function planOrderParts(
     return other;
   const orderVendorId = ctx.effectiveVendorId;
   const legIds = plan.legs.map((leg) => leg.transactionId);
-  // Every stored copy of another order counts, whatever became of it.
+  // Every stored copy of another order counts, whatever became of it, but for
+  // what is private to another member.
   const copies = await repositoryQueries(tx)
     .select()
     .from(sourceOrderObservation)
     .where(
-      sql`${sourceOrderObservation.vendorId} IN (SELECT id FROM ${entityIdentity} WHERE id = ${orderVendorId} OR "mergedIntoId" = ${orderVendorId})`,
+      and(
+        sql`${sourceOrderObservation.vendorId} IN (SELECT id FROM ${entityIdentity} WHERE id = ${orderVendorId} OR "mergedIntoId" = ${orderVendorId})`,
+        notPrivateToOthersSql([observation.ledgerPartyId]),
+      ),
     );
   if (
     copies.some(

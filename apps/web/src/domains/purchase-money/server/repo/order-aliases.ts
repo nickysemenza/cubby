@@ -133,6 +133,7 @@ export async function resolveOrderScopeKeys(
   db: Database,
   orders: readonly {
     vendorId: string;
+    ledgerPartyId: string | null;
     extraction: ImportWriterInput["extraction"];
   }[],
 ) {
@@ -151,6 +152,7 @@ export async function resolveOrderScopeKeys(
   const existing = await orderObservationsNaming(
     db,
     keys.flatMap((key) => [`order:vendor:${key}`, `order-identity:${key}`]),
+    orders.map((order) => order.ledgerPartyId),
   );
   const scopes = new Map<Set<string>, string>();
   for (const {

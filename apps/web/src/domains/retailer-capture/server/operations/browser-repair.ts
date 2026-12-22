@@ -823,7 +823,7 @@ export async function startPurchaseRepairRun(
     if (!target) {
       throw createAppError(
         "PURCHASE_NOT_FOUND",
-        "Purchase was not found for this member.",
+        "No purchase of this member has that code. If its purchaser is missing, set who bought it, then start again.",
       );
     }
 

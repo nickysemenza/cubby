@@ -15,7 +15,6 @@ import {
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {
@@ -23,6 +22,7 @@ import {
   settleableExpenseTotal,
   settleableUnpricedExpenseCount,
 } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
+import { browserHoldSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { loadPurchaseFinancialAggregates } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import type { Database } from "~/server/db";
 import { outer } from "~/server/db/helpers/related";
@@ -33,7 +33,6 @@ import {
   qualitySnapshot,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { isWaitingQualityReason } from "~/server/generic/data-quality/repo/exception-reasons";
@@ -44,16 +43,6 @@ import {
 
 import type { CaptureMember } from "./grants";
 import { captureProductExpectedSql } from "./product-link-policy";
-
-/**
- * An observation still held for the member's review by the Browser
- * Companion: only the member's release lifts it.
- */
-export const browserHoldSql = () => {
-  const extraction = sourceOrderObservation.extraction;
-  return sql<boolean>`((${extraction} ? 'browserReviewHold')
-    OR coalesce(${extraction}->>'reason', '') = ${sqlEnumConstant(importExtractionReviewReason, importExtractionReviewReason.enum.browser_review_hold)})`;
-};
 
 export type PurchaseState = {
   stage: BrowserOrderStage;

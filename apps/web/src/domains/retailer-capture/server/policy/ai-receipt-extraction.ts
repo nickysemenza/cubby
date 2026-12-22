@@ -405,16 +405,7 @@ function orderStatusNames(value: unknown, depth = 0): string[] {
   return [name || "Unknown"];
 }
 
-/**
- * The deterministic conflicts of a page bundle, read straight from it before
- * and independently of any model read: every unsettled lifecycle status any
- * JSON-LD Order prints, markup naming two orders, several printed payment
- * methods, or a cancellation, refund, void, stored-value, split tender or
- * extra charge cue anywhere in the compact bundle (text, tables or JSON-LD).
- * No extraction, Tier 1 or Tier 2, ever clears one. Empty when nothing on
- * the page contradicts a clean receipt.
- */
-export function pageConflictCues(bundle: {
+type CuePage = {
   title?: string | undefined;
   compactText?: string | undefined;
   tables?:
@@ -427,16 +418,9 @@ export function pageConflictCues(bundle: {
     | { blocks: readonly { text: string; collapsed?: boolean | undefined }[] }
     | undefined;
   jsonLd?: readonly unknown[] | undefined;
-}): string[] {
-  const orders = jsonLdOrders(bundle.jsonLd ?? []);
-  const cues: string[] = lifecycleCues(orders);
-  if (distinctOrderKeys(jsonLdOrderIds(bundle.jsonLd ?? [])) > 1)
-    cues.push("order_identity_conflict");
-  const paymentMethods = orders
-    .flatMap((node) => asArray(node.paymentMethod))
-    .flatMap((method) => texts(method));
-  if (new Set(paymentMethods.map((method) => method.toLowerCase())).size > 1)
-    cues.push("split_payment_method");
+};
+
+function settlementCues(bundle: CuePage) {
   const tableText = (bundle.tables ?? [])
     .map((table) =>
       [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
@@ -447,20 +431,43 @@ export function pageConflictCues(bundle: {
   const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
     .map((block) => block.text)
     .join("\n");
+  return captureWasm.detect_settlement_cues(
+    [
+      bundle.title ?? "",
+      bundle.compactText ?? "",
+      tableText,
+      evidenceText,
+    ].join("\n"),
+    [...(bundle.jsonLd ?? [])],
+  );
+}
+
+/** Whether a page's conflict cue is a refund, or has one beside it. */
+export const printsRefund = (bundle: CuePage) =>
+  settlementCues(bundle).cues.includes("refund");
+
+/**
+ * The deterministic conflicts of a page bundle, read straight from it before
+ * and independently of any model read: every unsettled lifecycle status any
+ * JSON-LD Order prints, markup naming two orders, several printed payment
+ * methods, or a cancellation, refund, void, stored-value, split tender or
+ * extra charge cue anywhere in the compact bundle (text, tables or JSON-LD).
+ * No extraction, Tier 1 or Tier 2, ever clears one. Empty when nothing on
+ * the page contradicts a clean receipt.
+ */
+export function pageConflictCues(bundle: CuePage): string[] {
+  const orders = jsonLdOrders(bundle.jsonLd ?? []);
+  const cues: string[] = lifecycleCues(orders);
+  if (distinctOrderKeys(jsonLdOrderIds(bundle.jsonLd ?? [])) > 1)
+    cues.push("order_identity_conflict");
+  const paymentMethods = orders
+    .flatMap((node) => asArray(node.paymentMethod))
+    .flatMap((method) => texts(method));
+  if (new Set(paymentMethods.map((method) => method.toLowerCase())).size > 1)
+    cues.push("split_payment_method");
   // The lifecycle, refund and tender words a clean receipt never carries are
   // `cubby-capture`'s settlement cues, the same ones the extension reads.
-  if (
-    captureWasm.detect_settlement_cues(
-      [
-        bundle.title ?? "",
-        bundle.compactText ?? "",
-        tableText,
-        evidenceText,
-      ].join("\n"),
-      [...(bundle.jsonLd ?? [])],
-    ).conflict
-  )
-    cues.push("page_conflict_cue");
+  if (settlementCues(bundle).conflict) cues.push("page_conflict_cue");
   return [...new Set(cues)];
 }
 
@@ -478,20 +485,9 @@ const REFUND_BOILERPLATE_DISAMBIGUABLE_CUES = new Set([
  * order fields also triggered a conflict. Used to gate Jev boilerplate
  * disambiguation so unrelated financial holds can never be cleared.
  */
-export function hasOnlyRefundReturnCancelConflictCues(bundle: {
-  title?: string | undefined;
-  compactText?: string | undefined;
-  tables?:
-    | readonly {
-        caption?: string | undefined;
-        rows: readonly (readonly string[])[];
-      }[]
-    | undefined;
-  evidenceDoc?:
-    | { blocks: readonly { text: string; collapsed?: boolean | undefined }[] }
-    | undefined;
-  jsonLd?: readonly unknown[] | undefined;
-}): boolean {
+export function hasOnlyRefundReturnCancelConflictCues(
+  bundle: CuePage,
+): boolean {
   const jsonLd = [...(bundle.jsonLd ?? [])];
   if (
     jsonLd.length > 0 &&
@@ -499,23 +495,7 @@ export function hasOnlyRefundReturnCancelConflictCues(bundle: {
   ) {
     return false;
   }
-  const tableText = (bundle.tables ?? [])
-    .map((table) =>
-      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
-        "\n",
-      ),
-    )
-    .join("\n");
-  const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
-    .map((block) => block.text)
-    .join("\n");
-  const allText = [
-    bundle.title ?? "",
-    bundle.compactText ?? "",
-    tableText,
-    evidenceText,
-  ].join("\n");
-  const settlement = captureWasm.detect_settlement_cues(allText, jsonLd);
+  const settlement = settlementCues(bundle);
   if (!settlement.conflict) return false;
   const nonStatus = settlement.cues.filter((cue) => cue !== "status");
   if (nonStatus.length === 0) return false;
