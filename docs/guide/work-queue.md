@@ -438,9 +438,8 @@ query, the vendor's saved order list address must be the history page the
 browser checks, and the order page another one. Any other store waits for a
 member. Everything the Run started on is checked again before each page, model
 request and write: the flag, the newest check of that order, the member's
-blocked sites, the Purchase, its number, date, account and address. When one no
-longer holds the Run stops. Its member can still see what it read, also after it
-ended, and undo what it wrote. A sign-in or a check ends these
+blocked sites, the Purchase, its number, date, account and address. When one
+fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
 Runs for that account until a later history check finds an order there. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet
