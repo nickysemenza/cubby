@@ -5,6 +5,19 @@ import { fileURLToPath } from "node:url";
 import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  type AstNode,
+  lineNumberAt,
+  isAstNode,
+  walkAst,
+  unwrapExpression,
+  staticPropertyName,
+  staticStringValue,
+  DRIZZLE_MUTATION_METHODS,
+  collectBoundPatternNames,
+  addAlias,
+} from "~/server/testing/write-boundary-ast";
+
 const WEB_SRC_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../..",
@@ -31,14 +44,6 @@ const TABLE_MUTATING_HELPER_NAMES = new Set([
 const RAW_SQL_MUTATION_RE =
   /\b(?:INSERT\s+INTO|UPDATE(?:\s+ONLY)?|DELETE\s+FROM(?:\s+ONLY)?)\s+(?:(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)?"?FinancialTransactionAllocation"?)\b/iu;
 
-const DRIZZLE_MUTATION_METHODS = new Set(["insert", "update", "delete"]);
-
-type AstNode = Record<string, unknown> & {
-  type?: string;
-  start?: number;
-  end?: number;
-};
-
 type BoundaryViolation = {
   file: string;
   line: number;
@@ -49,128 +54,6 @@ type BoundaryViolation = {
     | "raw_sql_mutation";
   excerpt: string;
 };
-
-function lineNumberAt(source: string, index: number): number {
-  return source.slice(0, index).split("\n").length;
-}
-
-function isAstNode(value: unknown): value is AstNode {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as AstNode).type === "string"
-  );
-}
-
-function walkAst(root: unknown, visit: (node: AstNode) => void): void {
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== "object") continue;
-    if (Array.isArray(current)) {
-      for (let i = current.length - 1; i >= 0; i -= 1) stack.push(current[i]);
-      continue;
-    }
-    if (isAstNode(current)) {
-      visit(current);
-      const keys = Object.keys(current);
-      for (let i = keys.length - 1; i >= 0; i -= 1) {
-        const key = keys[i]!;
-        if (key === "type" || key === "start" || key === "end") continue;
-        const child = current[key];
-        if (child && typeof child === "object") stack.push(child);
-      }
-    }
-  }
-}
-
-function unwrapExpression(node: unknown): AstNode | null {
-  let current = isAstNode(node) ? node : null;
-  while (current) {
-    if (
-      current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSTypeAssertion" ||
-      current.type === "ParenthesizedExpression" ||
-      current.type === "ChainExpression"
-    ) {
-      current = isAstNode(current.expression) ? current.expression : null;
-      continue;
-    }
-    break;
-  }
-  return current;
-}
-
-function staticPropertyName(node: unknown, computed: boolean): string | null {
-  const expr = unwrapExpression(node);
-  if (!expr) return null;
-  if (
-    !computed &&
-    expr.type === "Identifier" &&
-    typeof expr.name === "string"
-  ) {
-    return expr.name;
-  }
-  if (expr.type === "Literal" && typeof expr.value === "string") {
-    return expr.value;
-  }
-  return null;
-}
-
-function staticStringValue(node: unknown): string | null {
-  const expr = unwrapExpression(node);
-  if (!expr) return null;
-  if (expr.type === "Literal" && typeof expr.value === "string") {
-    return expr.value;
-  }
-  if (
-    expr.type === "TemplateLiteral" &&
-    Array.isArray(expr.expressions) &&
-    expr.expressions.length === 0 &&
-    Array.isArray(expr.quasis) &&
-    expr.quasis.length === 1
-  ) {
-    const quasi = expr.quasis[0] as AstNode | undefined;
-    const value = quasi?.value as { cooked?: string; raw?: string } | undefined;
-    return value?.cooked ?? value?.raw ?? null;
-  }
-  return null;
-}
-
-function collectBoundPatternNames(node: unknown, out: string[]): void {
-  const target = isAstNode(node) ? node : null;
-  if (!target) return;
-  if (target.type === "Identifier" && typeof target.name === "string") {
-    out.push(target.name);
-    return;
-  }
-  if (target.type === "AssignmentPattern") {
-    collectBoundPatternNames(target.left, out);
-    return;
-  }
-  if (target.type === "RestElement") {
-    collectBoundPatternNames(target.argument, out);
-    return;
-  }
-  if (target.type === "ObjectPattern" && Array.isArray(target.properties)) {
-    for (const prop of target.properties) {
-      if (!isAstNode(prop)) continue;
-      if (prop.type === "RestElement") {
-        collectBoundPatternNames(prop.argument, out);
-      } else if (prop.type === "Property") {
-        collectBoundPatternNames(prop.value, out);
-      }
-    }
-    return;
-  }
-  if (target.type === "ArrayPattern" && Array.isArray(target.elements)) {
-    for (const element of target.elements) {
-      collectBoundPatternNames(element, out);
-    }
-  }
-}
 
 function addAliases(set: Set<string>, names: readonly string[]): boolean {
   let updated = false;
@@ -379,12 +262,6 @@ function findDirectAllocationMutationViolations(
       }
     }
   });
-
-  const addAlias = (set: Set<string>, name: string): boolean => {
-    if (set.has(name)) return false;
-    set.add(name);
-    return true;
-  };
 
   const propagateIdentifierAlias = (name: string, rhs: unknown): boolean => {
     let updated = false;

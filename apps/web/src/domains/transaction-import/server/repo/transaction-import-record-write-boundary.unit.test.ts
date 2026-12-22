@@ -1,14 +1,16 @@
-import { globSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vite-plus/test";
 
-const WEB_ROOT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../../..",
-);
+import {
+  readWebFile,
+  runtimeWebFiles,
+  type AstNode,
+  lineNumberAt,
+  isAstNode,
+  walkAst,
+  unwrapExpression,
+  DRIZZLE_MUTATION_METHODS,
+} from "~/server/testing/write-boundary-ast";
 
 const OWNING_TRANSACTION_IMPORT_RECORD_WRITER =
   "src/domains/transaction-import/server/repo/transaction-import-record-writer.ts";
@@ -34,7 +36,6 @@ const RAW_SQL_MUTATION_RE = new RegExp(
   "iu",
 );
 
-const DRIZZLE_MUTATION_METHODS = new Set(["insert", "update", "delete"]);
 const MAX_ALIAS_DEPTH = 12;
 const MAX_STRING_VALUES = 16;
 const MAX_SQL_CANDIDATES = 16;
@@ -58,12 +59,6 @@ const FUNCTION_SCOPE_TYPES = new Set([
   "FunctionExpression",
   "ArrowFunctionExpression",
 ]);
-
-type AstNode = Record<string, unknown> & {
-  type?: string;
-  start?: number;
-  end?: number;
-};
 
 type BoundaryViolation = {
   file: string;
@@ -159,69 +154,6 @@ function mergeAliasValue(
     }
   }
   return updated;
-}
-
-function lineNumberAt(source: string, index: number): number {
-  return source.slice(0, index).split("\n").length;
-}
-
-function isAstNode(value: unknown): value is AstNode {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as AstNode).type === "string"
-  );
-}
-
-function walkAst(
-  root: unknown,
-  visit: (node: AstNode, parent: AstNode | null) => void,
-): void {
-  const stack: Array<{ value: unknown; parent: AstNode | null }> = [
-    { value: root, parent: null },
-  ];
-  while (stack.length > 0) {
-    const entry = stack.pop()!;
-    const current = entry.value;
-    if (!current || typeof current !== "object") continue;
-    if (Array.isArray(current)) {
-      for (let i = current.length - 1; i >= 0; i -= 1) {
-        stack.push({ value: current[i], parent: entry.parent });
-      }
-      continue;
-    }
-    if (isAstNode(current)) {
-      visit(current, entry.parent);
-      const keys = Object.keys(current);
-      for (let i = keys.length - 1; i >= 0; i -= 1) {
-        const key = keys[i]!;
-        if (key === "type" || key === "start" || key === "end") continue;
-        const child = current[key];
-        if (child && typeof child === "object") {
-          stack.push({ value: child, parent: current });
-        }
-      }
-    }
-  }
-}
-
-function unwrapExpression(node: unknown): AstNode | null {
-  let current = isAstNode(node) ? node : null;
-  while (current) {
-    if (
-      current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSTypeAssertion" ||
-      current.type === "ParenthesizedExpression" ||
-      current.type === "ChainExpression"
-    ) {
-      current = isAstNode(current.expression) ? current.expression : null;
-      continue;
-    }
-    break;
-  }
-  return current;
 }
 
 function stripSqlComments(sqlText: string): string {
@@ -1055,17 +987,7 @@ function findDirectTransactionImportRecordMutationViolations(
 
 describe('TransactionImportRecord ("TransactionImportRecord" / transactionImportRecord) write boundary', () => {
   it('forbids direct "TransactionImportRecord" mutations outside transaction-import-record-writer.ts across src/ and tooling/', () => {
-    const files = globSync("{src,tooling}/**/*.{ts,tsx}", { cwd: WEB_ROOT })
-      .map((file) => file.replaceAll("\\", "/"))
-      .filter(
-        (file) =>
-          !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
-          !file.endsWith(".d.ts") &&
-          !file.startsWith("src/server/testing/") &&
-          !file.startsWith("tooling/test/") &&
-          !file.startsWith("tooling/db-ddl/"),
-      )
-      .sort();
+    const files = runtimeWebFiles();
 
     expect(files).toContain(OWNING_TRANSACTION_IMPORT_RECORD_WRITER);
     expect(files).toContain(
@@ -1075,7 +997,7 @@ describe('TransactionImportRecord ("TransactionImportRecord" / transactionImport
     const violations: BoundaryViolation[] = [];
     for (const relPath of files) {
       if (relPath === OWNING_TRANSACTION_IMPORT_RECORD_WRITER) continue;
-      const source = readFileSync(join(WEB_ROOT, relPath), "utf8");
+      const source = readWebFile(relPath);
       violations.push(
         ...findDirectTransactionImportRecordMutationViolations(relPath, source),
       );
