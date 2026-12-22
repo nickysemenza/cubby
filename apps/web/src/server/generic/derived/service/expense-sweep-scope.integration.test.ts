@@ -62,7 +62,7 @@ const stores = [
   },
 ] as const;
 
-describe("expense projection sweeps publish only their own page", () => {
+describe("expense projection sweep and rebuild scope", () => {
   const ctx = withTestDb("mcp");
   let queue: ReturnType<typeof captureBackgroundQueue>;
 
@@ -477,43 +477,35 @@ describe("expense projection sweeps publish only their own page", () => {
     await expectReadersMatchLive(ids);
   });
 
-  it("rebuilds split purchases page by page without writing siblings", async () => {
-    const { ids } = await seed();
+  it("repairs every sibling from one page of the daily rebuild", async () => {
+    const { ids, mixedLines } = await seed();
     await drainFixtureDerivedWrites(ctx.db);
-    const expected = await refreshExpanding(ids);
-    await corruptStores(ids);
+    await refreshExpanding(ids);
+    // Linked mail has no write capture, so siblings that earlier pages passed
+    // rely on this page.
+    const last = [...mixedLines].sort().at(-1)!;
+    const afterId = ids[ids.indexOf(last) - 1]!;
 
     for (const { target, table } of stores) {
-      let cursor = snapshotCursor({ target, afterId: null });
-      let afterId = "";
-      while (cursor.target === target) {
-        await stamp(table);
-        const page = ids.filter((id) => id > afterId).slice(0, 3);
-        const result = await rebuildSnapshotPage(
-          ctx.db,
-          computesWithPages(3),
-          cursor,
-          {
-            deadline: new Date(Date.now() + 25_000),
-            signal: new AbortController().signal,
-            renew: async () => true,
-            fence: async () => {},
-            fenced: (work) =>
-              withTransaction(ctx.db, (tx) => work(databaseForTransaction(tx))),
-          },
-        );
-        await withTransaction(ctx.db, async (tx) =>
-          result.publish?.(databaseForTransaction(tx)),
-        );
-        const after = await storedIds(table);
-        expect(await writtenIds(table)).toEqual(
-          page.filter((id) => after.has(id)),
-        );
-        afterId = page.at(-1) ?? afterId;
-        cursor = snapshotCursor(result.cursor);
-      }
+      await stamp(table);
+      const result = await rebuildSnapshotPage(
+        ctx.db,
+        computesWithPages(1),
+        snapshotCursor({ target, afterId }),
+        {
+          deadline: new Date(Date.now() + 25_000),
+          signal: new AbortController().signal,
+          renew: async () => true,
+          fence: async () => {},
+          fenced: (work) =>
+            withTransaction(ctx.db, (tx) => work(databaseForTransaction(tx))),
+        },
+      );
+      await withTransaction(ctx.db, async (tx) =>
+        result.publish?.(databaseForTransaction(tx)),
+      );
+      expect(await writtenIds(table)).toEqual([...mixedLines].sort());
     }
-    expect(await readStores()).toEqual(expected);
   });
 
   it("clears the rows of soft-deleted siblings no page lists", async () => {

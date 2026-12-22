@@ -752,6 +752,8 @@ async function maybeAutoResumeOrderHistory(
     if (!overlap.ok) return;
   }
   const documentId = proof.documentId;
+  // A resumed profile is polled without another sync, so refresh policy first.
+  if (!(await usableConnection())) return;
   const outcome = await updateOrderHistoryProfile(
     grantId,
     profile,

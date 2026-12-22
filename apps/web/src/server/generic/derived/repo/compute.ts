@@ -70,7 +70,8 @@ export interface DerivedPublishOptions {
    * The caller visits every live record of the declaration, one page at a
    * time, so a sink whose records affect each other may publish `ids` alone.
    * Omitted, the sink must also publish every record `ids` affect: a targeted
-   * refresh has no later page to do it.
+   * refresh has no later page to do it. The daily rebuild omits it too, because
+   * it alone repairs inputs without write capture, such as linked mail.
    */
   readonly exhaustivePass?: boolean;
 }

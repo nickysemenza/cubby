@@ -222,8 +222,6 @@ export async function rebuildSnapshotPage(
               selected,
               prepared,
               Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
-              // Priority and catch-up pages publish selected records only.
-              { exhaustivePass: !research && !missingWorkInputs },
             );
           const started = revisions
             ? await publishEditedResearch(tx, declaration, revisions, apply)
