@@ -30,6 +30,7 @@ import {
   type BrowserRepairUndoRecord,
   type BrowserUndoDecisionInput,
   type PurchaseRepairRunInput,
+  type OrderSearch,
   type RepairAdmission,
   type StartPurchaseRepairInput,
   type StartPurchaseRepairOut,
@@ -74,6 +75,7 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { refusedQueryNames } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
@@ -116,6 +118,7 @@ import {
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-lifecycle";
 import {
+  controlRun,
   findRunScopeByShortcode,
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
@@ -208,6 +211,7 @@ import { stageListingReview } from "../repo/captured-label";
 import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
+import { provenLeads, searchInput } from "../repo/history-walk";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
@@ -478,6 +482,21 @@ function validateResearch(
   return publicResearch;
 }
 
+/** The address a caller asked to start at. One Cubby does not open refuses the
+ * start, as another page would answer another question. */
+function requestedStart(raw: string | null | undefined) {
+  if (!raw) return null;
+  const url = parseVerifiedBrowserUrl(raw);
+  if (url) return url;
+  const names = refusedQueryNames(raw).map((name) => `"${name}"`);
+  throw createAppError(
+    "RUN_CONTROL_REFUSED",
+    names.length
+      ? `Cubby does not open an address with ${names.join(", ")} in its query. Leave that part out.`
+      : "Cubby does not open this address. Use the page's plain HTTPS address.",
+  );
+}
+
 async function planAccountRepair(
   db: Database,
   member: CaptureMember,
@@ -563,7 +582,7 @@ async function planAccountRepair(
   });
   const website = parseVerifiedBrowserUrl(vendorRow?.website);
   const initialParsed =
-    parseVerifiedBrowserUrl(input.url) ?? website ?? pages[0] ?? null;
+    requestedStart(input.url) ?? website ?? pages[0] ?? null;
   const allowedOrigins = collectOrigins([
     initialParsed?.hostname,
     website?.hostname,
@@ -698,7 +717,11 @@ export async function startPurchaseRepairRun(
     targetGrantId?: string;
     initialObservation?: BrowserCommandObservation;
     /** Nobody asked for this Run. The key admits it once. */
-    scheduled?: { clientKey: string; admission: RepairAdmission };
+    scheduled?: {
+      clientKey: string;
+      admission?: RepairAdmission;
+      search?: OrderSearch;
+    };
   },
 ): Promise<StartPurchaseRepairOut> {
   const input = await resolveRepairTarget(
@@ -767,7 +790,7 @@ export async function startPurchaseRepairRun(
       ? [[], []]
       : await repairProductSources(db, party.id, productRow.id);
     const initialParsed =
-      parseVerifiedBrowserUrl(input.url) ??
+      requestedStart(input.url) ??
       extRows
         .map((r) => parseVerifiedBrowserUrl(r.url))
         .find((u): u is URL => Boolean(u)) ??
@@ -837,7 +860,7 @@ export async function startPurchaseRepairRun(
 
     const pages = await repairOrderPages(db, member, [target.id]);
     const saved = parseVerifiedBrowserUrl(pages.get(target.id));
-    const initialParsed = parseVerifiedBrowserUrl(input.url) ?? saved;
+    const initialParsed = requestedStart(input.url) ?? saved;
 
     const allowedOrigins = collectOrigins([
       initialParsed?.hostname,
@@ -898,7 +921,8 @@ export async function startPurchaseRepairRun(
     const persistedRunInput: PurchaseRepairRunInput = {
       ...runInput,
       ...(options?.targetGrantId && { targetGrantId: options.targetGrantId }),
-      ...(scheduled && { admission: scheduled.admission }),
+      ...(scheduled?.admission && { admission: scheduled.admission }),
+      ...(scheduled?.search && { search: scheduled.search }),
     };
     if (persistedRunInput.kind === "purchase_repair" && !scheduled) {
       // A repeat click joins the same grant and selection. Only the creator
@@ -911,17 +935,27 @@ export async function startPurchaseRepairRun(
     }
     if (runVendorAccountId) {
       await advisoryXactLock(tx, "run-vendor-account", runVendorAccountId);
-      const [active] = await tx
-        .select({ id: runTable.id })
+      const active = await tx
+        .select({
+          runPublicId: runTable.shortcode,
+          search: sql<boolean>`${runTable.input}->'search' IS NOT NULL`,
+        })
         .from(runTable)
         .where(
           and(
             eq(runTable.vendorAccountId, runVendorAccountId),
             inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
           ),
-        )
-        .limit(1);
-      if (active)
+        );
+      // A search nobody asked for gives way to its member.
+      if (!scheduled && active.every(({ search }) => search))
+        for (const { runPublicId } of active)
+          await controlRun(
+            databaseForTransaction(tx),
+            buildActorContext(actor.userId),
+            { runPublicId, action: "cancel" },
+          );
+      else if (active.length)
         throw createAppError(
           "RUN_CONTROL_REFUSED",
           "Another Run is active on this account. Finish or stop it before changing the scope.",
@@ -1803,6 +1837,37 @@ export async function loadPurchaseRepairContext(
     );
   }
 
+  const walk = searchInput(input);
+  if (walk)
+    return {
+      targetKind: "vendor_account",
+      orderEvidence: null,
+      mode: walk.mode,
+      purchase: null,
+      vendorAccount: {
+        id: walk.vendorAccountId,
+        shortcode: walk.vendorAccountShortcode,
+        vendorName: walk.vendorName,
+        vendorWebsite: null,
+        savedOrderUrls: [],
+        knownOrderIds: [],
+        purchases: [],
+        catalogCandidates: [],
+        history: walk.search?.history,
+        wanted: walk.search?.wanted.map(
+          ({ purchaseShortcode, date, total, cards }) => ({
+            purchaseShortcode,
+            date,
+            total,
+            cards,
+          }),
+        ),
+      },
+      product: null,
+      allowedOrigins: walk.allowedOrigins,
+      initialUrl: verifiedInitialUrl,
+      hasConnectedBrowser,
+    };
   if (input.targetKind === "vendor_account") {
     const generation = loaded.run.dispatchEventId;
     // A focused refresh needs the same duplicate checks as the full page.
@@ -2402,6 +2467,10 @@ export async function saveBrowserRepairProposal(
     }
   }
 
+  const { leads: reported, ...report } = input.proposal;
+  const leads = await provenLeads(db, loaded, observations, reported);
+  // A search leaves leads, never an offer to import.
+  if (leads) for (const finding of report.findings) delete finding.missingOrder;
   await validateMissingOrderFindings(
     db,
     observations,
@@ -2417,7 +2486,7 @@ export async function saveBrowserRepairProposal(
       db,
       loaded.member,
       loaded.input,
-      { ...input.proposal, actions: [] },
+      { ...report, ...(leads && { leads }), actions: [] },
       observations,
     ),
     observations,

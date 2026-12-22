@@ -19,6 +19,11 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "variant",
   "region_country",
 ]);
+/** The names in an address's query that {@link verifiedPageUrl} refuses. */
+export const refusedQueryNames = (value: string) =>
+  [...new Set(URL.parse(value)?.searchParams.keys())].filter(
+    (name) => !READ_ONLY_PARAMS.has(name.toLowerCase()),
+  );
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
 // Share forbidden operations between decoded path segments and query values.
 // Match route boundaries so that e.g. payment history remains readable.

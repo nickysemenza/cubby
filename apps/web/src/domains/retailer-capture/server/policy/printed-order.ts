@@ -439,13 +439,8 @@ export function checkStoredPage(
     refuse("order_unclear", "The order was paid in cash.", "payments");
   return {
     lines,
-    yearInferred: claimedDayIsInferred(
-      lines.join("\n"),
-      page,
-      order,
-      receivedOn,
-    ),
     cardEndings: [...new Set(cardEndingsIn(text))],
+    yearInferred: claimedDayIsInferred(page, order, receivedOn),
   };
 }
 
@@ -454,12 +449,12 @@ export function checkStoredPage(
  * The claim is then the latest such day before the page was read, and needs
  * the bank's support. A printed order year always wins.
  */
-function claimedDayIsInferred(
-  text: string,
+export function claimedDayIsInferred(
   page: BrowserCommandObservation,
-  { orderedAt }: ItemizedOrderClaim,
-  receivedOn: string | null,
+  { orderedAt }: Pick<ItemizedOrderClaim, "orderedAt">,
+  receivedOn: string | null = null,
 ): boolean {
+  const text = printedLines(page).join("\n");
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
     [...plain.matchAll(pattern)].map((match) => {

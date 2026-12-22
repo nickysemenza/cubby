@@ -117,7 +117,7 @@ function printsAnother(text: string, key: string) {
 /**
  * What Cubby keeps of a page an unattended Run read, or why it keeps nothing.
  */
-type KeptPage =
+export type KeptPage =
   | { page: BrowserCommandObservation }
   | { page: null; errorCode: string; errorMessage: string };
 
@@ -156,6 +156,46 @@ const bare = (page: BrowserCommandObservation, address: string) => ({
   truncated: false,
   observedAt: page.observedAt,
 });
+
+/** Whether an address is another page of the same order history. */
+export function isHistoryPage(url: string, start: string | null) {
+  const [page, first] = [URL.parse(url), URL.parse(start ?? "")];
+  return (
+    !!page &&
+    page.origin === first?.origin &&
+    page.pathname === first.pathname &&
+    page.searchParams.size === 1 &&
+    page.searchParams.has("page")
+  );
+}
+
+/** A page of the order history: its text and rows, the links of its orders and
+ * those to its other pages. No pictures and no captions. */
+export function unattendedList(
+  page: BrowserCommandObservation,
+  address: string,
+): KeptPage {
+  const refusal = unusable(page, address);
+  if (refusal) return refusal;
+  if (page.kind !== "order_list" || page.incomplete)
+    return refuse("other_page", "The page is not a list of orders.");
+  const { kind, headings, text, visibleOrders, truncated } = page;
+  const orders = new Set(visibleOrders?.map(({ linkRef }) => linkRef));
+  return {
+    page: {
+      ...bare(page, address),
+      kind,
+      headings,
+      text,
+      truncated,
+      tables: page.tables.map(({ rows }) => ({ rows })),
+      links: page.links.filter(
+        ({ ref, href }) => orders.has(ref) || isHistoryPage(href, address),
+      ),
+      ...(visibleOrders && { visibleOrders }),
+    },
+  };
+}
 
 /**
  * The order page has to be the one the Run was started for and show that order

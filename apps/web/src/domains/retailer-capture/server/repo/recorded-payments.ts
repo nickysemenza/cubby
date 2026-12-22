@@ -1,0 +1,226 @@
+import { cardLastFoursOn } from "@cubby/schemas/financial-account";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
+import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
+import { and, eq, inArray } from "drizzle-orm";
+
+import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import { resolveAccountPurchaserId } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { plainDateDaysBetween } from "~/lib/household-date";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  financialAccount,
+  financialTransaction,
+  financialTransactionAllocation,
+  ledgerParty,
+  type purchase,
+} from "~/server/db/schema";
+
+import { refuse } from "../policy/printed-order";
+
+/** What was paid for a purchase, when, and the cards its account had then. */
+export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
+  const rows = await repositoryQueries(db)
+    .select({
+      date: financialTransaction.transactionDate,
+      postedDate: financialTransaction.postedDate,
+      account: financialAccount,
+      amountMinor: financialTransactionAllocation.amountMinor,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      financialTransaction,
+      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+    )
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, purchaseId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  return rows.map(({ account, date, postedDate, amountMinor }) => {
+    const paidAt = date ?? postedDate;
+    const known = cardLastFoursOn(account.cardNumbers, paidAt);
+    return { account, paidAt, amountMinor, known };
+  });
+}
+
+/** Whether another member alone uses the card of one of these payments. The
+ * card may be shared, or its holder unknown. */
+export async function onAnothersCard(
+  db: Database,
+  payments: Awaited<ReturnType<typeof recordedPayments>>,
+  member: LedgerPartyId,
+) {
+  const holders = payments.flatMap(({ account }) => [
+    account.ledgerPartyId,
+    account.primaryCardholderId,
+  ]);
+  const parties = await repositoryQueries(db)
+    .select({
+      id: ledgerParty.id,
+      kind: ledgerParty.kind,
+      shortcode: ledgerParty.shortcode,
+    })
+    .from(ledgerParty)
+    .where(
+      inArray(ledgerParty.id, [member, ...holders.filter((id) => id !== null)]),
+    );
+  const party = (id: LedgerPartyId | null) =>
+    parties.find((one) => one.id === id);
+  return payments.some(({ account, paidAt }) => {
+    const { primaryCardholderId, authorizedUsers } = account;
+    const holder =
+      party(account.ledgerPartyId)?.kind === "member"
+        ? account.ledgerPartyId
+        : primaryCardholderId;
+    return (
+      holder !== null &&
+      ![holder, primaryCardholderId].includes(member) &&
+      soleCardAccess(
+        authorizedUsers.filter(
+          (user) => user.ledgerPartyId === party(member)?.shortcode,
+        ),
+        paidAt,
+      )
+    );
+  });
+}
+
+/** The bank may record an order some days late, and never early. */
+export const PROOF_LAG_DAYS = 7;
+
+/**
+ * Every card the page or either reading gives must be one of the paying
+ * account's. Without a recorded order number the card is part of the match,
+ * so an account whose cards Cubby does not know cannot settle it.
+ *
+ * What the page leaves out, the recorded payment must supply on its own: the
+ * whole total for a payment printed without its amount, and for a date
+ * printed without its year also a day near it on that very card. For a mail,
+ * itself of about that day, the card may stay unprinted. Where the
+ * page alone shows whose login it is, `proof` says if both readings give its
+ * card, and the order must be from the week before the recorded date. An order
+ * found for a purchase without a number may be on a shared card, and not on one
+ * that another member alone uses.
+ *
+ * Returns whether that card is the member's alone, as only then it shows whose
+ * store account this is.
+ */
+export async function checkRecordedPayment(
+  tx: Database,
+  target: typeof purchase.$inferSelect,
+  {
+    cardEndings,
+    yearInferred,
+    mailedOn,
+    tenderInferred,
+    proof,
+  }: {
+    cardEndings: string[];
+    yearInferred: boolean;
+    /** The day the mail came, when a mail is the evidence. */
+    mailedOn?: string | undefined;
+    tenderInferred: boolean;
+    proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
+  },
+  { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
+) {
+  const payments = await recordedPayments(tx, target.id);
+  const paidByCard = (known: readonly string[]) =>
+    cardEndings.length > 0 &&
+    cardEndings.every((lastFour) => known.includes(lastFour));
+  if (
+    cardEndings.length &&
+    payments.some(({ known }) =>
+      known.length ? !paidByCard(known) : target.orderId === null,
+    )
+  )
+    refuse(
+      "account_conflict",
+      "A card printed on the page is not a known card of the account that paid.",
+      "payments",
+    );
+  const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
+  // The day a mail came says less about the order's day than a printed one.
+  const window =
+    orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
+  const near = (day: string | null) =>
+    day !== null && Math.abs(plainDateDaysBetween(day, orderedAt)) <= window;
+  const lag = target.date ? plainDateDaysBetween(orderedAt, target.date) : -1;
+  if (
+    proof &&
+    !(
+      proof.cardAgreed &&
+      payments.length &&
+      paid === totalMinor &&
+      lag >= 0 &&
+      lag <= PROOF_LAG_DAYS &&
+      payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
+    )
+  )
+    refuse(
+      "needs_member",
+      "Nothing but this page shows whose login the browser has, and its total, date and card do not all match the recorded payment.",
+      "payments",
+    );
+  // Anyone can write a mail, and a stated total may come from this very one.
+  // One well before the payment only announces a charge.
+  if (
+    mailedOn &&
+    !(
+      payments.length &&
+      payments.every(
+        ({ paidAt }) =>
+          paidAt &&
+          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
+      )
+    )
+  )
+    refuse(
+      "needs_member",
+      "Cubby has no recorded payment for this mail, or only one from days after it came.",
+    );
+  if (
+    (yearInferred || tenderInferred) &&
+    (!payments.length || paid !== totalMinor)
+  )
+    refuse(
+      "needs_member",
+      "The page leaves out the year or the paid amount, and no recorded payment of the whole total supports it.",
+    );
+  if (
+    yearInferred &&
+    !payments.every(
+      ({ paidAt, known }) => near(paidAt) && (mailedOn || paidByCard(known)),
+    )
+  )
+    refuse(
+      "needs_member",
+      "The order's full date is not printed, and no recorded payment near that day on the printed card supports it.",
+    );
+  if (
+    proof &&
+    target.orderId === null &&
+    (await onAnothersCard(tx, payments, proof.ledgerPartyId))
+  )
+    refuse(
+      "needs_member",
+      "Another member alone uses the card that paid for this purchase.",
+      "payments",
+    );
+  for (const { account, paidAt } of proof ? payments : [])
+    if (
+      !soleCardAccess(account.authorizedUsers, paidAt) ||
+      (await resolveAccountPurchaserId(tx, account, paidAt)) !==
+        proof?.ledgerPartyId
+    )
+      return false;
+  return true;
+}

@@ -555,6 +555,29 @@ stop by a browser that is disconnected. It proves no login, so a Run Cubby start
 still has to show whose login it is before it saves anything.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
+
+When nothing else is left to start, Cubby may search a store's order history for
+Purchases with a recorded payment and no order number. It first opens an order
+of that account whose saved page already matched its payment in full. The page
+has to match again: number, date, total and a card only this member uses. If it does
+not, Cubby keeps nothing of it, reads no order list and may try again the next day. Without such an order it
+does not search. In the same browser it then opens the
+vendor's saved order list address and at most five of that history's own
+pages, reached by links that differ only in `page`. The page's text and rows
+go to the coordinator, without pictures. One search answers for up to 50 Purchases at that store
+and account, runs at most once a day, and leaves leads in its report. It leaves out
+a Purchase recorded as another member's or paid with a card that another member alone uses.
+A lead changes nothing. It counts only when the pages list every order from the week before the
+Purchase's date on: none of them is cut off, and they reach an older order Cubby knows or the end of the list. It ends when the Purchase's date or payment changes, or when a
+newer search looks for that Purchase. When exactly one order fits a Purchase and no other, a separate
+repair starts on that order's page, which has to show number, date, total and the card that paid.
+That card may be shared with the member, but not one that another member alone uses.
+A list that shows a number held by another member's account ends the search and
+drops its leads. That browser then searches no history of this account for 30 days.
+Repairs still start there, as each page has to prove itself.
+A member's own Run at the account cancels a search under way there, and a site
+the member blocked is never searched.
+
 Cubby starts at most three a day and ten in total, never close to or in quiet
 hours, and tries a Purchase again only when its evidence changes. A Purchase
 whose items a member took back is never tried again.

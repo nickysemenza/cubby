@@ -1,7 +1,5 @@
-import type { RepairAdmission } from "@cubby/schemas/browser-repair";
 import {
   parseShortcodeFor,
-  type PurchaseShortcode,
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
@@ -22,6 +20,7 @@ import { unattendedEnabled } from "../repo/itemization-switch";
 import { repairableOrders } from "../repo/repair-admission";
 import { resolveGrantParty, startPurchaseRepairRun } from "./browser-repair";
 import type { ActiveGrant, GapHistories } from "./capture-endpoint";
+import { nextOrderSearch } from "./order-search";
 
 /** Raise it to let purchases that were already tried run once more, after a
  * fix to the reader. */
@@ -32,11 +31,10 @@ const DAILY_LIMIT = 3;
 const TOTAL_LIMIT = 10;
 const TURN_MS = 15 * 60_000;
 
+type Start = NonNullable<Parameters<typeof startPurchaseRepairRun>[4]>;
 type Candidate = {
-  shortcode: PurchaseShortcode;
-  admission: RepairAdmission;
-  url: string;
-  clientKey: string;
+  target: Parameters<typeof startPurchaseRepairRun>[3];
+  scheduled: NonNullable<Start["scheduled"]>;
 };
 
 class RepairNotAdmitted extends Error {}
@@ -46,6 +44,7 @@ class RepairNotAdmitted extends Error {}
  * items. Either a completed history check of this browser has shown the order
  * in this login, or the Run saves nothing until the order page itself matches
  * the recorded payment. Nothing else about the browser is taken as proof.
+ * Failing that, start a search for the order numbers purchases still lack.
  */
 export async function admitPurchaseGap(
   db: Database,
@@ -60,22 +59,17 @@ export async function admitPurchaseGap(
     (await closed(db, grant, now))
   )
     return null;
-  const candidate = await nextCandidate(db, grant, histories);
+  const candidate = await nextCandidate(db, grant, histories, now);
   if (!candidate) return null;
   try {
     const { runShortcode } = await startPurchaseRepairRun(
       db,
       { userId: grant.member.userId, name: grant.memberName, email: null },
       await resolveGrantParty(db, grant),
-      {
-        purchaseShortcode: candidate.shortcode,
-        mode: "repair",
-        includedOnly: true,
-        url: candidate.url,
-      },
+      candidate.target,
       {
         targetGrantId: grant.grantId,
-        scheduled: candidate,
+        scheduled: candidate.scheduled,
         // Everything read outside the transaction is read again under lock.
         beforeWrite: async (tx) => {
           await fenceGrant(tx, grant);
@@ -85,12 +79,12 @@ export async function admitPurchaseGap(
             "household",
           );
           const busy = await busyEvidenceScopes(tx, grant, now);
-          const { accountIdentityDigest } = candidate.admission;
+          const digest = candidate.scheduled.admission?.accountIdentityDigest;
           if (
             (await closed(tx, grant, now)) ||
-            (accountIdentityDigest && busy.profile(accountIdentityDigest)) ||
-            (await nextCandidate(tx, grant, histories))?.clientKey !==
-              candidate.clientKey
+            (digest && busy.profile(digest)) ||
+            (await nextCandidate(tx, grant, histories, now))?.scheduled
+              .clientKey !== candidate.scheduled.clientKey
           )
             throw new RepairNotAdmitted();
         },
@@ -132,11 +126,12 @@ async function closed(db: Database, { member }: ActiveGrant, now: Date) {
 }
 
 /** The newest purchase this browser may repair now and has not yet tried on the
- * same evidence. */
+ * same evidence, or else an order history to search. */
 async function nextCandidate(
   db: Database,
   grant: ActiveGrant,
   histories: GapHistories,
+  now: Date,
 ): Promise<Candidate | null> {
   for await (const order of repairableOrders(db, grant, histories)) {
     const { id, key, admission, url, money, askedAt, foundAt } = order;
@@ -150,8 +145,25 @@ async function nextCandidate(
       .from(run)
       .where(eq(run.clientKey, clientKey));
     if (spent) continue;
-    const shortcode = parseShortcodeFor("purchase", order.shortcode);
-    return { shortcode, admission, url, clientKey };
+    const purchaseShortcode = parseShortcodeFor("purchase", order.shortcode);
+    return {
+      target: { purchaseShortcode, mode: "repair", includedOnly: true, url },
+      scheduled: { clientKey, admission },
+    };
   }
-  return null;
+  const today = householdDateTime(householdLocalDate(now));
+  const history = await nextOrderSearch(db, grant, today);
+  if (!history) return null;
+  const { vendorAccount: vendorAccountShortcode, url, search } = history;
+  const given = [today, ...search.wanted.map(({ facts }) => facts)];
+  const clientKey = KEY_PREFIX + (await sha256Hex(JSON.stringify(given)));
+  return {
+    target: {
+      vendorAccountShortcode,
+      mode: "investigate",
+      includedOnly: true,
+      url,
+    },
+    scheduled: { clientKey, search },
+  };
 }

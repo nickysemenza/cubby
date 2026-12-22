@@ -36,13 +36,19 @@ export const browserPageReference = async (commandId: string) =>
 // account may take several batches of history, order details and listings.
 export const BROWSER_READ_BATCH_SIZE = 8;
 export const ACCOUNT_RECONCILIATION_PAGE_LIMIT = 64;
+/** Order history pages one search Run may open. */
+export const ORDER_SEARCH_PAGE_LIMIT = 5;
 export const browserPageLimit = (scope: {
   targetKind?: PurchaseRepairRunInput["targetKind"];
   reconciliation?: AccountReconciliationRequest;
-}) =>
-  scope.targetKind === "vendor_account" && scope.reconciliation
+  search?: OrderSearch;
+}) => {
+  // One more proves whose login the browser has.
+  if (scope.search) return ORDER_SEARCH_PAGE_LIMIT + 1;
+  return scope.targetKind === "vendor_account" && scope.reconciliation
     ? ACCOUNT_RECONCILIATION_PAGE_LIMIT
     : BROWSER_READ_BATCH_SIZE;
+};
 export const BROWSER_COMMAND_LEASE_MS = 90_000;
 export const BROWSER_COMMAND_TTL_MS = 3 * 60_000;
 
@@ -507,6 +513,14 @@ export type BrowserRepairProposalStatus = z.infer<
   typeof browserRepairProposalStatus
 >;
 
+const orderLead = z.object({
+  purchaseShortcode,
+  orderId: z.string().trim().min(1).max(64),
+});
+/** An order a search found for a purchase without a number. It saves nothing:
+ * the order's own page still has to prove it. */
+export type OrderLead = z.infer<typeof orderLead> & { url: string };
+
 /** What Pi finishes a repair Run with. It saves changes by their own run
  * actions, so nothing in its report waits for a member. */
 export const piRepairReport = z.strictObject({
@@ -526,6 +540,8 @@ export const piRepairReport = z.strictObject({
         ids.add(finding.id);
       }
     }),
+  /** Only from a search for order numbers. */
+  leads: z.array(orderLead).max(100).optional(),
 });
 
 /** A stored report. Only older ones hold actions, which were changes that a
@@ -533,6 +549,11 @@ export const piRepairReport = z.strictObject({
  * written. */
 export const browserRepairProposalPayload = z.object({
   ...piRepairReport.shape,
+  /** Cubby adds the link its page gave each order. */
+  leads: z
+    .array(orderLead.extend({ url: z.url().max(2_048) }))
+    .max(100)
+    .optional(),
   actions: z.array(browserRepairAction).max(25),
   /** SHA-256 digests of the photos those actions used. */
   stagedMediaDigests: z
@@ -674,6 +695,28 @@ export const productRepairKind = z.enum([
   "included_product_research",
 ]);
 
+/** Purchases without an order number, and what each order has to match. The
+ * Run starts at the page of a known order, which has to prove the login before
+ * any page of the history is read. */
+export const orderSearch = z.object({
+  history: z.url().max(2_048),
+  knownPurchaseId: z.uuid(),
+  wanted: z
+    .array(
+      z.object({
+        purchaseShortcode,
+        date: z.iso.date(),
+        total: z.number(),
+        cards: z.array(z.string()),
+        /** One search answers for the facts it was given. */
+        facts: z.hash("sha256"),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+export type OrderSearch = z.infer<typeof orderSearch>;
+
 export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
@@ -706,6 +749,7 @@ export const purchaseRepairRunInput = z.union([
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
     includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
+    search: orderSearch.optional(),
   }),
   z
     .object({

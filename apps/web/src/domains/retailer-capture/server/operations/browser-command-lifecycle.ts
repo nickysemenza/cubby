@@ -44,6 +44,7 @@ import {
   not,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -83,6 +84,7 @@ import {
 } from "../policy/browser-policy";
 import { foldTitle } from "../policy/order-item-evidence";
 import {
+  isHistoryPage,
   isUnattended,
   loginUnproven,
   unattendedPage,
@@ -92,6 +94,7 @@ import {
   lockLiveGrant,
   withGrantFence,
 } from "../repo/grants";
+import { searchedPage, searchInput, searchStopped } from "../repo/history-walk";
 import { orderListings } from "../repo/order-listings";
 import { repairProductSources } from "../repo/product-evidence";
 import {
@@ -294,7 +297,7 @@ export const accountSiteColumns = {
   history: sql<string | null>`${vendor.agentHints}->>'ordersListUrl'`,
 };
 
-function historyBookmark(
+export function historyBookmark(
   site: { website: string | null; history: string | null } | undefined,
 ) {
   const home = parseVerifiedBrowserUrl(site?.website);
@@ -457,17 +460,24 @@ async function purchaseItems(db: Database, { input }: BrowserTarget) {
 
 /**
  * The Run's own order page, and no other. Items it booked in an earlier
- * dispatch prove no login now, so there is nothing left to read it for.
+ * dispatch prove no login now, so there is nothing left to read it for. A
+ * search for order numbers also opens its order history once the known order it
+ * starts at has proved the login, and the history's pages that a page it read
+ * links to.
  */
 async function unattendedVisitKind(
   db: Database,
   target: VisitTarget,
-  command: Parameters<typeof authorizedVisitKind>[2],
+  {
+    runId,
+    generation,
+    kind,
+    preferStart,
+    url,
+  }: Parameters<typeof authorizedVisitKind>[2],
 ): Promise<BrowserVisit["kind"] | null> {
-  const { runId, generation, kind, preferStart, url } = command;
+  const { initialUrl } = target.input;
   if (
-    target.input.initialUrl !== url ||
-    (kind === "follow" && !preferStart) ||
     (await orderBinding(db, target, url)) === false ||
     (loginUnproven(target) &&
       "purchaseId" in target.input &&
@@ -481,7 +491,31 @@ async function unattendedVisitKind(
       )))
   )
     return null;
-  return kind === "follow" ? "read" : kind;
+  const walk = searchInput(target.input);
+  if (walk && (await searchStopped(db, runId))) return null;
+  const start = kind === "follow" ? (preferStart ? "read" : null) : kind;
+  if (initialUrl === url && start) return start;
+  const history = walk?.search.history;
+  if (!history || !initialUrl) return null;
+  const read = (which: SQL) =>
+    repositoryQueries(db).$count(
+      browserAgentCommand,
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        eq(browserAgentCommand.status, "completed"),
+        which,
+      ),
+    );
+  if (!(await read(eq(browserAgentCommand.url, initialUrl)))) return null;
+  if (history === url && start) return start;
+  return kind === "follow" &&
+    isHistoryPage(url, history) &&
+    (await read(
+      sql`${browserAgentCommand.observation}->'links' @> ${JSON.stringify([{ href: url }])}::jsonb`,
+    ))
+    ? kind
+    : null;
 }
 
 const inQuietHours = (run: VisitTarget["run"], now: Date) =>
@@ -1576,18 +1610,27 @@ export async function reportBrowserCommandResult(
           loaded.input.allowedOrigins,
           settings,
         );
+      const walk = searchInput(loaded.input);
       const admission =
         isUnattended(loaded.run) &&
         "admission" in loaded.input &&
         loaded.input.admission;
       const kept =
-        admission &&
-        unattendedPage(
-          input.observation,
-          row.url,
-          admission.orderNumber,
-          await purchaseItems(tx, loaded),
-        );
+        (walk &&
+          (await searchedPage(
+            tx,
+            loaded.member,
+            walk,
+            row.url,
+            input.observation,
+          ))) ||
+        (admission &&
+          unattendedPage(
+            input.observation,
+            row.url,
+            admission.orderNumber,
+            await purchaseItems(tx, loaded),
+          ));
       const refusal =
         (kept && !kept.page && kept) ||
         (landed
