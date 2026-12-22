@@ -1,4 +1,5 @@
 import { swiftCaseName } from "./swift-catalog.ts";
+import { DELIVERY_CODE_PATTERNS, OTP_DENY_PATTERNS } from "@cubby/schemas/message-intake";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import {
   ACTIVE_RUN_STATUSES,
@@ -184,6 +185,8 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "/// Constants declared once in TypeScript (`packages/schemas/src/values/client-constants.ts`,\n" +
         "/// `apps/web/cloudflare.config.ts`) and shared with the web client.\n" +
         "public enum SharedConstants {\n" +
+        `    public static let messageDeliveryCodePatterns: [String] = [${DELIVERY_CODE_PATTERNS.map(swiftString).join(", ")}]\n` +
+        `    public static let messageVerificationPatterns: [String] = [${OTP_DENY_PATTERNS.map(swiftString).join(", ")}]\n` +
         "    /// Cloudflare image-transform rungs (`IMAGE_WIDTHS`).\n" +
         `    public static let imageWidths: [Int] = [${IMAGE_WIDTHS.join(", ")}]\n` +
         "    /// The R2 bucket's public origin (`R2_PUBLIC_URL` in cloudflare.config.ts).\n" +
