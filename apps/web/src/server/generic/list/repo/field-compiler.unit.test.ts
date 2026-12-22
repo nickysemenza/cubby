@@ -17,6 +17,7 @@ import {
   purchase,
   run,
   shipment,
+  vendor,
 } from "~/server/db/schema";
 import { renderWhereSql } from "~/server/testing/mock-db";
 
@@ -24,6 +25,7 @@ import {
   type AnyOfValue,
   type ListPrepare,
   type DerivedSqlArg,
+  declaredRollup,
   derivedSelectSql,
   listPrepare,
   sharedListPrepare,
@@ -109,6 +111,7 @@ describe("list field compiler", () => {
 
   // Purchase's other declared derived fields, which these sorts never read.
   const purchaseFilterOnly = {
+    expenseTotal: sql`0`,
     pricedExpenseTotal: sql`0`,
     expenseStatus: sql`0`,
     hasDocuments: sql`false`,
@@ -200,11 +203,9 @@ describe("list field compiler", () => {
     expect(renderWhereSql(count)).toMatch(
       /^\(SELECT count\(\*\)::int FROM "Expense" ru1 WHERE \(ru1\."purchaseId" = "Purchase"\."id"\) AND \(ru1\."deletedAt" IS NULL\)\) desc nulls last$/i,
     );
-    const [total] = scaffold.orderBy([
-      { orderBy: "expenseTotal", direction: "asc" },
-    ]);
-    expect(renderWhereSql(total)).toContain(
-      `(COALESCE(sum(ru1."costMinor"), 0) / 100.0)::double precision`,
+    // Minor-unit money sums exact cents, then reads back as dollars.
+    expect(renderWhereSql(declaredRollup("vendor", "spend", vendor))).toMatch(
+      /^\(SELECT \(COALESCE\(sum\(ru\d\."costMinor"\), 0\) \/ 100\.0\)::double precision FROM /i,
     );
   });
 

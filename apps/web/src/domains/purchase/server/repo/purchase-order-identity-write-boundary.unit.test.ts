@@ -364,6 +364,18 @@ const DELEGATED_ORDER_IDENTITY_GUARD_FUNCTIONS = [
     file: "src/server/entity-kernel/repo/entity-patch.ts",
     functionName: "bulkPatchEntities",
   },
+  {
+    file: "src/server/generic/removal/repo/dispositions.ts",
+    functionName: "applyMergePolicy",
+  },
+  {
+    file: "src/server/ai/fields/fill-job.ts",
+    functionName: "writeFieldValue",
+  },
+  {
+    file: "src/server/ai/fields/repo/direct-field-actions.ts",
+    functionName: "applyDirectFieldAuthorityAction",
+  },
 ] as const;
 
 function functionHasVerifiedOrderIdentityGuardCall(

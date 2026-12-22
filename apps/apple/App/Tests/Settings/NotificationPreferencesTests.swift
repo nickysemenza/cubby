@@ -24,6 +24,24 @@ struct NotificationPreferencesTests {
         #expect(!restored.importNotificationsEnabled)
     }
 
+    @Test func anotherAccountStartsWithNotificationsOff() throws {
+        let suite = "synthetic-notification-owner-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = NotificationPreferences(defaults: defaults)
+        preferences.backgroundResultsEnabled = true
+        preferences.importNotificationsEnabled = true
+
+        preferences.claim(for: "synthetic-first")
+        preferences.claim(for: "synthetic-first")
+        #expect(preferences.backgroundResultsEnabled)
+        #expect(preferences.importNotificationsEnabled)
+
+        preferences.claim(for: "synthetic-second")
+        #expect(!preferences.backgroundResultsEnabled)
+        #expect(!NotificationPreferences(defaults: defaults).importNotificationsEnabled)
+    }
+
     @Test(arguments: [false, true])
     func recoveredImportKeepsSavedOverride(saved: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

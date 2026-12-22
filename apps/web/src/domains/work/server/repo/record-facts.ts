@@ -3,7 +3,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { financialTransactionWorkFacts } from "~/domains/financial-transaction/server/repo/work-facts";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import {
   expense,
@@ -24,7 +24,8 @@ export const recordFacts = {
   purchase: {
     table: sql`${purchase}`,
     amount: sql`(SELECT (sum(e."costMinor") / 100.0)::double precision FROM "Expense" e
-      WHERE e."purchaseId" = "Purchase".id AND ${notDeleted(alias(expense, "e"))})`,
+      WHERE e."purchaseId" = "Purchase".id AND ${notDeleted(alias(expense, "e"))}
+        AND ${sql.raw(actualExpenseSql("e"))})`,
     date: sql`"Purchase"."date"`,
   },
   expense: {

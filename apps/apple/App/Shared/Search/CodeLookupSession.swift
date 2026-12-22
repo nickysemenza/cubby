@@ -52,6 +52,7 @@ final class CodeLookupSession {
     /// Creates the product for an unknown code; returns its id so the caller can open it.
     func createProduct(code: String, client: CubbyClient) async -> String? {
         creatingProduct = true
+        error = nil
         defer { creatingProduct = false }
         do {
             return try await client.findOrCreateProduct(raw: code).product.id.rawValue

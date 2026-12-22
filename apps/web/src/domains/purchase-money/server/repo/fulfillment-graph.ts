@@ -1115,115 +1115,15 @@ export async function resolveShipmentPurchaseFromSources(
 }
 
 /**
- * Finds all live `Email` IDs attached to the given `ShopOrder`s (via shared
- * `Shipment`s) and/or `Shipment`s.
- */
-async function findEmailIdsForFulfillmentLinks(
-  db: RepositoryQueryInput,
-  input: {
-    shopOrderIds?: readonly ShopOrderId[];
-    shipmentIds?: readonly ShipmentId[];
-  },
-): Promise<EmailId[]> {
-  const shopOrderIds = [...new Set(input.shopOrderIds ?? [])];
-  const shipmentIds = [...new Set(input.shipmentIds ?? [])];
-  if (shopOrderIds.length === 0 && shipmentIds.length === 0) return [];
-
-  const q = repositoryQueries(db);
-  const shipmentBranches: SQL[] = [];
-
-  if (shipmentIds.length > 0) {
-    shipmentBranches.push(sql`
-      SELECT unnest(${uuidArrayParam(shipmentIds)}) AS "shipmentId"
-    `);
-  }
-
-  if (shopOrderIds.length > 0) {
-    shipmentBranches.push(sql`
-      SELECT ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
-      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(shopOrderIds)})
-      UNION
-      SELECT ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(shopOrderIds)})
-    `);
-  }
-
-  const rows = await q.execute<{ emailId: string }>(sql`
-    WITH target_shipments AS (
-      ${sql.join(shipmentBranches, sql` UNION `)}
-    )
-    SELECT DISTINCT e.id AS "emailId"
-    FROM (
-      SELECT ssc."emailId"
-      FROM target_shipments ts
-      JOIN "ShipmentObservation" ob ON ob."shipmentId" = ts."shipmentId"
-      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-      WHERE ssc."emailId" IS NOT NULL
-      UNION
-      SELECT ssc."emailId"
-      FROM target_shipments ts
-      JOIN "ShipmentObservation" ob ON ob."shipmentId" = ts."shipmentId"
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-      WHERE ssc."emailId" IS NOT NULL
-      UNION
-      SELECT e_tk.id AS "emailId"
-      FROM target_shipments ts
-      JOIN "Shipment" s_tk ON s_tk.id = ts."shipmentId" AND ${notDeleted("s_tk")}
-      JOIN "Email" e_tk
-        ON e_tk.status = ${emailStatus.enum.unsettled}
-       AND ${notDeleted("e_tk")}
-       AND jsonb_typeof(e_tk."trackingKeys") = 'array'
-       AND jsonb_array_length(e_tk."trackingKeys") > 0
-      CROSS JOIN LATERAL jsonb_array_elements(e_tk."trackingKeys") AS tk(entry)
-      WHERE NULLIF(BTRIM(s_tk."trackingNumber"), '') IS NOT NULL
-        AND NULLIF(BTRIM(tk.entry->>'number'), '') = s_tk."trackingNumber"
-    ) candidate
-    JOIN "Email" e ON e.id = candidate."emailId" AND ${notDeleted("e")}
-  `);
-
-  return rows.rows.map((row) => parseEntityId("email", row.emailId));
-}
-
-/**
- * Dirties `emailState` scopes for all live `Email`s connected to the updated
- * `ShopOrder`(s) and/or `Shipment`(s) so shipping/order emails settle immediately.
- */
-export async function dirtyEmailStatesForFulfillmentLink(
-  db: Database | DrizzleTransaction,
-  input: {
-    shopOrderIds?: readonly ShopOrderId[];
-    shipmentIds?: readonly ShipmentId[];
-  },
-): Promise<EmailId[]> {
-  const shopOrderIds = [...new Set(input.shopOrderIds ?? [])];
-  const shipmentIds = [...new Set(input.shipmentIds ?? [])];
-  if (shopOrderIds.length === 0 && shipmentIds.length === 0) return [];
-
-  const emailIds = await findEmailIdsForFulfillmentLinks(db, {
-    shopOrderIds,
-    shipmentIds,
-  });
-
-  return emailIds;
-}
-
-/**
  * Whenever a live `Shipment` has `purchaseId IS NOT NULL` AND is attached to
  * one or more unlinked live `ShopOrder`s, propagate `ShopOrder.linkedPurchaseId`
  * (using the same vendor / null / shared-email guard in
- * {@link findPurchaseForShopOrderViaShipment}) and dirty affected `emailState`
- * scopes.
+ * {@link findPurchaseForShopOrderViaShipment}).
  */
 export async function propagateShipmentPurchaseToShopOrders(
   db: Database | DrizzleTransaction,
   shipmentId: ShipmentId,
-): Promise<{ linkedShopOrderIds: ShopOrderId[] }> {
+): Promise<void> {
   const q = repositoryQueries(db);
   const [shipmentRow] = await q
     .select({ id: shipment.id, purchaseId: shipment.purchaseId })
@@ -1231,7 +1131,7 @@ export async function propagateShipmentPurchaseToShopOrders(
     .where(and(eq(shipment.id, shipmentId), notDeleted(shipment)))
     .limit(1);
 
-  if (!shipmentRow?.purchaseId) return { linkedShopOrderIds: [] };
+  if (!shipmentRow?.purchaseId) return;
 
   const unlinkedOrders = await q.execute<{
     id: string;
@@ -1262,7 +1162,7 @@ export async function propagateShipmentPurchaseToShopOrders(
       AND so."linkedPurchaseId" IS NULL
   `);
 
-  const linkedShopOrderIds: ShopOrderId[] = [];
+  let linked = false;
   for (const row of unlinkedOrders.rows) {
     const orderId = parseEntityId("shopOrder", row.id);
     const ledgerPartyId = parseEntityId("ledgerParty", row.ledgerPartyId);
@@ -1286,20 +1186,11 @@ export async function propagateShipmentPurchaseToShopOrders(
         ),
       )
       .returning({ id: shopOrder.id });
-    if (updated.length > 0) {
-      linkedShopOrderIds.push(orderId);
-    }
+    if (updated.length > 0) linked = true;
   }
 
-  if (linkedShopOrderIds.length > 0) {
+  if (linked)
     await recordChange(db, { kind: "source", categories: ["shopOrder"] });
-    await dirtyEmailStatesForFulfillmentLink(db, {
-      shopOrderIds: linkedShopOrderIds,
-      shipmentIds: [shipmentId],
-    });
-  }
-
-  return { linkedShopOrderIds };
 }
 
 // Several parcels and Shop orders can establish the same Email–Purchase link.

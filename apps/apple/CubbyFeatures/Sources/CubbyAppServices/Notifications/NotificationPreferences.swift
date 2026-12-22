@@ -20,4 +20,16 @@ package final class NotificationPreferences {
         backgroundResultsEnabled = defaults.bool(forKey: "backgroundResultsEnabled")
         importNotificationsEnabled = defaults.bool(forKey: "importNotificationsEnabled")
     }
+
+    /// Records whose choices these are, and turns both off when someone else signs in on this
+    /// device. Choices saved before owners were recorded stay with the first account named.
+    package func claim(for owner: String) {
+        let key = "notificationPreferencesOwner"
+        let previous = defaults.string(forKey: key)
+        guard previous != owner else { return }
+        defaults.set(owner, forKey: key)
+        guard previous != nil else { return }
+        backgroundResultsEnabled = false
+        importNotificationsEnabled = false
+    }
 }

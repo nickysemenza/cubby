@@ -37,6 +37,7 @@ type Line = {
   lineKind?: (typeof expense.$inferInsert)["lineKind"];
   economicRole?: (typeof expense.$inferInsert)["economicRole"];
   date?: string;
+  future?: boolean;
   /** Source-currency minor units; the line carries the order's currency. */
   source?: number;
   /** Key of a transaction in `transactions` this line is booked to. */
@@ -60,9 +61,8 @@ type Transaction = {
 
 /**
  * Expected sides are written out, so a mistake the two share still fails.
- * No line is planned (`future`): the SQL counts planned lines toward the
- * receipt total, while most TypeScript callers drop them before classifying,
- * so the two can put a credit on such a purchase on different sides.
+ * A planned line is on neither side in SQL; the TypeScript callers drop it
+ * before classifying.
  */
 const orders: Record<string, Order> = {
   "tax, shipping and tip on an unlinked receipt": {
@@ -134,6 +134,29 @@ const orders: Record<string, Order> = {
       item: { side: "charge", cost: 10_000n },
       return: { side: "refund", cost: -4_000n },
       fee: { side: "refund", cost: 500n, lineKind: "fee" },
+    },
+  },
+  // Counting the plan as charged would leave the receipt uncovered and turn
+  // the credit into part of the original charge.
+  "credit after a covered receipt with a planned line": {
+    stated: 10_000n,
+    lines: {
+      item: { side: "charge", cost: 10_000n },
+      planned: { side: "out_of_scope", cost: 3_000n, future: true },
+      credit: { side: "refund", cost: -2_000n },
+    },
+  },
+  "fee beside a planned return": {
+    stated: null,
+    lines: {
+      item: { side: "charge", cost: 10_000n },
+      "planned return": {
+        side: "out_of_scope",
+        cost: -4_000n,
+        date: LATER,
+        future: true,
+      },
+      fee: { side: "charge", cost: 500n, lineKind: "fee", date: LATER },
     },
   },
   "return-only purchase": {
@@ -325,6 +348,7 @@ async function classifyInTypeScript(db: Database, purchaseId: PurchaseId) {
           ),
         )
     : [];
+  const incurred = lines.filter(({ line }) => !line.future);
   const sides = classifyPurchaseExpenseSides({
     purchase: {
       date: order!.date,
@@ -332,7 +356,7 @@ async function classifyInTypeScript(db: Database, purchaseId: PurchaseId) {
       sourceCurrency: order!.sourceCurrency,
       sourceStatedTotalMinor: order!.sourceStatedTotalMinor,
     },
-    expenses: lines.map(({ line, bookingKind }) => ({
+    expenses: incurred.map(({ line, bookingKind }) => ({
       id: line.id,
       economicRole: line.economicRole,
       lineKind: line.lineKind,
@@ -353,7 +377,12 @@ async function classifyInTypeScript(db: Database, purchaseId: PurchaseId) {
       live: status !== "void",
     })),
   });
-  return [...sides].map(([line, side]) => [line.id, side] as const);
+  return [
+    ...[...sides].map(([line, side]) => [line.id, side] as const),
+    ...lines.flatMap(({ line }) =>
+      line.future ? [[line.id, "out_of_scope"] as const] : [],
+    ),
+  ];
 }
 
 async function classifyInSql(db: Database, purchaseIds: readonly PurchaseId[]) {
@@ -434,6 +463,7 @@ describe("Expense side parity between TypeScript and SQL", () => {
         date: line.date ?? ORDER_DATE,
         name: label,
         cost: line.cost,
+        future: line.future ?? false,
         ...(line.source !== undefined && {
           sourceCurrency: "EUR",
           sourceCostMinor: line.source,

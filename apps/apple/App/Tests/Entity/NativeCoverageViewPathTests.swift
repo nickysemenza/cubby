@@ -112,7 +112,15 @@ struct NativeCoverageViewPathTests {
                 == "Review photo groups on web")
         #expect(DetailSlotRegistry.handoff(slot: "run.photo-batch", row: stoppedImport) == nil)
         #expect(
-            NativePresentationCoverage.recordHandoffs(EntityCatalog[.run], row: stoppedImport).map(\.label)
-                == ["Open agent history on web", "Open evaluation progress on web", "Open decisions on web"])
+            NativePresentationCoverage.recordHandoffs(EntityCatalog[.run], row: stoppedImport)
+                .contains { $0.label == "Open agent history on web" })
+        for (slot, purposes) in [
+            ("run.evaluations", SharedConstants.ownedAiWorkRunPurposes),
+            ("run.decisions", SharedConstants.stepRunPurposes),
+        ] {
+            let taken = try #require(purposes.first)
+            #expect(DetailSlotRegistry.handoff(slot: slot, row: run(taken, "completed")) != nil)
+            #expect(DetailSlotRegistry.handoff(slot: slot, row: run("purchase_repair", "completed")) == nil)
+        }
     }
 }

@@ -164,6 +164,7 @@ export async function purchaseOwnerFor(
               sql`coalesce(${purchase.statedTotal}, (
             SELECT sum(${expense.cost}) FROM ${expense}
             WHERE ${expense.purchaseId} = ${purchase.id} AND ${notDeleted(expense)}
+              AND NOT ${expense.future}
           )) = ${request.amountMinor}`,
             ),
           )

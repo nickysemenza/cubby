@@ -91,16 +91,18 @@ export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
     )
     .count();
 
-/** Vendor-only net total for sorting by the size of a reconciliation gap. */
+/** Incurred vendor-only net total for sorting by the size of a reconciliation gap. */
 export const vendorExpenseTotal = (purchaseId: SQL) =>
-  related(expense, (line) => eq(line.purchaseId, purchaseId))
+  incurredExpenses(purchaseId)
     .where((line) => eq(line.economicRole, VENDOR_ROLE))
     .sum((line) => vendorExpenseCost(line.cost));
 
 /**
  * A `WITH` list ending in `classified`, one row per live Expense: its charge or
  * refund `side` in exact parity with `classifyPurchaseExpenseSides` in
- * `expense-side.ts`. Each window is scoped to one requested purchase.
+ * `expense-side.ts`. A planned (`future`) line is kept for plain counts but is
+ * `out_of_scope`: it neither covers the receipt nor makes a credit a refund.
+ * Each window is scoped to one requested purchase.
  */
 export const classifiedVendorExpenses = (
   requested: (purchaseId: SQL) => SQL,
@@ -172,7 +174,7 @@ export const classifiedVendorExpenses = (
       WHERE ${notDeleted("line")} AND ${requested(sql`line."purchaseId"`)}
     ), initial_sides AS (
       SELECT lines.*, CASE
-        WHEN NOT (${vendor}) THEN 'out_of_scope'
+        WHEN NOT (${vendor}) OR lines.future THEN 'out_of_scope'
         WHEN lines."bookingKind" = ${refundKind} OR lines."isRefundPaired" THEN 'refund_side'
         WHEN lines."bookingKind" IN (${chargeKinds}) THEN 'charge'
         WHEN lines."bookingKind" IS NOT NULL THEN 'out_of_scope'
@@ -227,13 +229,17 @@ export const classifiedVendorExpenses = (
     )`;
 };
 
-/** Totals over each requested purchase's classified Expense lines. */
+/**
+ * Totals over each requested purchase's classified Expense lines. Only
+ * `expenseCount` includes planned lines: a purchase that has them is not empty.
+ */
 export const vendorExpenseAggregate = (
   requested: (purchaseId: SQL) => SQL,
   grouped = false,
 ) => {
   const feeLine = sqlEnumConstant(expenseLineKindSchema, "fee");
-  const vendor = sql`lines."economicRole" = ${VENDOR_ROLE}`;
+  const incurred = sql.raw(actualExpenseSql("lines"));
+  const vendor = sql`lines."economicRole" = ${VENDOR_ROLE} AND ${incurred}`;
   const charge = sql`lines.side = 'charge'`;
   const sumDollars = (condition: SQL) =>
     sql`(coalesce(sum(lines."costMinor") FILTER (WHERE ${condition}), 0) / 100.0)::double precision`;
@@ -244,7 +250,7 @@ export const vendorExpenseAggregate = (
       count(*)::int AS "expenseCount",
       count(*) FILTER (
         WHERE lines."costMinor" IS NULL
-          AND ${sql.raw(actualExpenseSql("lines"))}
+          AND ${incurred}
           AND NOT ${unpricedForeignExpenseSql({
             id: sql`lines.id`,
             purchaseId: sql`lines."purchaseId"`,
@@ -252,7 +258,7 @@ export const vendorExpenseAggregate = (
             cost: sql`lines."costMinor"`,
           })}
       )::int AS "settleableUnpricedCount",
-      ${sumDollars(sql.raw(actualExpenseSql("lines")))} AS "settleableTotal",
+      ${sumDollars(incurred)} AS "settleableTotal",
       ${sumDollars(vendor)} AS "vendorTotal",
       ${sumDollars(charge)} AS "vendorGrossTotal",
       ${sumDollars(sql`${charge} AND lines."lineKind" = ${feeLine} AND lines."sourceCostMinor" IS NULL`)} AS "vendorChargeUsdNativeFeeTotal",

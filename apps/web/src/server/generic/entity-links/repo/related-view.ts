@@ -824,6 +824,12 @@ export async function loadRelatedSummary(
         SELECT e.id FROM ${purchases}
         JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
         WHERE ${sql.identifier(source)}.shortcode = ${input.sourceId} AND ${notDeleted(source)}
+          ${
+            // The groups add up to the purchase's total, which leaves out planned lines.
+            input.relationKey === "purchase.projects"
+              ? sql`AND ${sql.raw(actualExpenseSql("e"))}`
+              : sql.empty()
+          }
       ), scoped_expenses AS (
         SELECT e.id AS "expenseId",
           (allocation."attributedCents"::bigint / 100.0) AS "cost",

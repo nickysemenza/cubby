@@ -188,11 +188,11 @@ export const matchExpenses = async (
         -- sees them. Anything that starts reading these off an unlinked
         -- candidate must partition on a non-null key first.
         count(e."id") OVER (PARTITION BY p."id")::int AS "purchaseExpenseCount",
-        (COALESCE(sum(e."costMinor") OVER (PARTITION BY p."id"), 0) / 100.0)::double precision AS "purchaseExpenseTotal",
+        (COALESCE(sum(e."costMinor") FILTER (WHERE NOT e."future") OVER (PARTITION BY p."id"), 0) / 100.0)::double precision AS "purchaseExpenseTotal",
         count(*) FILTER (WHERE e."costMinor" IS NULL) OVER (PARTITION BY p."id")::int AS "purchaseUnpricedExpenseCount",
         -- Settlement compares against INCURRED spend only; see
-        -- FinancialReconciliationInput. The full total above is what the
-        -- candidate row displays.
+        -- FinancialReconciliationInput. The total above, which the candidate
+        -- row displays, leaves out planned lines too.
         --
         -- Deliberately NOT settleableExpenseTotalSql /
         -- settleableUnpricedExpenseCountSql from repo/financial-reconciliation.

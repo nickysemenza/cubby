@@ -1,9 +1,13 @@
 import {
   refreshNegativeAdjustmentShares,
+  refreshPlannedLineTotals,
   refreshShipmentActivity,
 } from "./db-migrate";
 import { spendingCategoryAllocationSchema } from "@cubby/schemas/spending-classification";
-import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
+import {
+  moneyToMinor,
+  nullableWholeCentToMinor,
+} from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
@@ -13,6 +17,7 @@ import { createPurchaseEventRecord } from "~/domains/financial-transaction/serve
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
+import { drainStoredDerived } from "~/server/testing/background-queue";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 const ctx = withTestDb();
@@ -174,4 +179,49 @@ it("enqueues stale negative-adjustment ExpenseShares after deploy and becomes a 
     sql`SELECT "entityId"::text AS "entityId" FROM "DerivedDirtyTarget" WHERE compute = 'table:Expense'`,
   );
   expect(after.rows).toEqual([]);
+});
+
+it("recomputes stored Purchase totals that still count a planned line", async () => {
+  const db = getDb(ctx.db);
+  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Planned total fixture",
+  });
+  const order = await createPurchaseEventRecord(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-09-01",
+    statedTotal: moneyToMinor(100),
+    defaultTrade: "other",
+  });
+  for (const [cost, future] of [
+    [100, false],
+    [30, true],
+  ] as const)
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic line",
+      cost: nullableWholeCentToMinor(cost),
+      date: "2026-09-01",
+      lineKind: "principal",
+      costType: "services",
+      trade: "other",
+      future,
+      purchaseId: order.id,
+    });
+  await drainStoredDerived(ctx.db);
+  // What the previous Worker stored.
+  await db.execute(
+    sql`UPDATE "PurchaseReadSnapshot" SET "pricedExpenseTotalCents" = 13000 WHERE "purchaseId" = ${order.id}`,
+  );
+
+  await refreshPlannedLineTotals(db);
+  await drainStoredDerived(ctx.db);
+  const stored = await db.execute<{ total: string }>(
+    sql`SELECT "pricedExpenseTotalCents"::text AS total FROM "PurchaseReadSnapshot" WHERE "purchaseId" = ${order.id}`,
+  );
+  expect(stored.rows).toEqual([{ total: "10000" }]);
+
+  await refreshPlannedLineTotals(db);
+  const again = await db.execute<{ entityId: string }>(
+    sql`SELECT "entityId" FROM "DerivedDirtyTarget" WHERE compute = 'table:Purchase' AND "entityId" = ${order.id}`,
+  );
+  expect(again.rows).toEqual([]);
 });

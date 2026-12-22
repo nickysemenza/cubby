@@ -142,8 +142,8 @@ export function computePurchaseReadSnapshotRowsSql(purchaseIdsSql?: SQL): SQL {
       SELECT
         e."purchaseId",
         coalesce(sum(abs(e."costMinor")) FILTER (WHERE ${sql.raw(actualExpenseSql("e"))} AND e."economicRole" = ${vendorRole}), NULL)::bigint AS "vendorAbsMinor",
-        coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0)::bigint AS "vendorNetMinor",
-        coalesce(sum(e."costMinor"), 0)::bigint AS "pricedExpenseTotalCents",
+        coalesce(sum(e."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("e"))} AND e."economicRole" = ${vendorRole}), 0)::bigint AS "vendorNetMinor",
+        coalesce(sum(e."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("e"))}), 0)::bigint AS "pricedExpenseTotalCents",
         count(*)::int AS "expenseCount",
         count(*) FILTER (WHERE e."costMinor" IS NULL)::int AS "unpricedExpenseCount",
         bool_or(e."lineKind" = ${expenseLineKindSchema.enum.shipping}) AS "hasFreight"

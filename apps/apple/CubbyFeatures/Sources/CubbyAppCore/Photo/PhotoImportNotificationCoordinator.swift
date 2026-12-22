@@ -144,7 +144,8 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
     }
 
     /// Forgets what this session registered, without a server call: its credential is gone. The
-    /// device token and preference stay for the next sign-in, which registers again.
+    /// device token stays for the next sign-in, which registers again; the preference does too,
+    /// unless someone else signs in.
     package func endSession() {
         stopping = true
         sessionGeneration += 1

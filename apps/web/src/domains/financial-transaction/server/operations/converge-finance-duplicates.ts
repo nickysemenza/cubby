@@ -57,7 +57,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, financialTransaction, purchase } from "~/server/db/schema";
@@ -732,6 +732,7 @@ export async function convergeP2pReimbursementsPage(
     FROM "Purchase" p
     LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
     JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+      AND ${sql.raw(actualExpenseSql("e"))}
     WHERE ${notDeleted("p")}
       AND p."lifecycleDisposition" = ${activeDisposition}
       AND p.date BETWEEN ${purchaseFrom}::date AND ${purchaseTo}::date

@@ -115,7 +115,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
 import { hasNewerOrderSource } from "~/server/db/helpers/order-source-revision";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import {
   cookbook,
   entityExternalId,
@@ -993,6 +993,7 @@ export async function findCancellationConservationViolations(
         0::double precision AS "netQuantity"
       FROM "Purchase" p
       LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+        AND ${sql.raw(actualExpenseSql("e"))}
       WHERE ${notDeleted("p")}
         AND p."lifecycleDisposition" = ${cancelledDisposition}
         AND NOT EXISTS (

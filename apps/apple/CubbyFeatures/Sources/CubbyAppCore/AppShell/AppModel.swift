@@ -554,6 +554,7 @@ package final class AppModel {
 
     private func adoptCredentialWork(into account: String) {
         adoptWork(from: workOwner, to: accountWork(account))
+        NotificationPreferences.shared.claim(for: accountWork(account).draftNamespace)
         accountID = account
     }
 

@@ -31,7 +31,7 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 15;
+const PURCHASE_QUALITY_RULES_VERSION = 16;
 
 const linkedEmailEvidenceKinds = sqlEnumList(emailLinkEvidenceKind, [
   emailLinkEvidenceKind.enum.accepted,
