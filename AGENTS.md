@@ -9,6 +9,7 @@
 - Developers share member setup, recovery and permissions. Never log out, clear sessions or revoke access.
 - Apple: one builder per checkout. Test targets. Report gaps.
 - Break contracts alongside generated clients and callers.
+- Shared rules have one owner: server, generated Swift or Rust ([ADR 0040](docs/adr/0040-where-shared-rules-live.md)).
 - Synthetic tests only for high-risk logic or by request.
 - Issues only for deferred code (`kind` + `area:*`). Keep household cleanup private.
 - Public content/commits: synthetic only. No household amounts, counts, merchants, names, accounts or shortcodes.

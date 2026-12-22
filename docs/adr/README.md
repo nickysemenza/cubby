@@ -50,3 +50,4 @@ live contract details in place.
 | [0037](0037-vite-task.md)                                             | Share CI results and Worker builds through Vite Task                               |
 | [0038](0038-outings-artists-places-and-rankings.md)                   | Outings, Artists, Places, and pairwise rankings                                    |
 | [0039](0039-tiered-entity-quality-scoring.md)                         | Tiered record quality scoring with unpadded defect gates                           |
+| [0040](0040-where-shared-rules-live.md)                               | Where shared rules live: server, generated Swift or Rust                           |
