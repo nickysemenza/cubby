@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test";
 
-import { connect, fireAlarm, launch, quiet, type Harness } from "./harness.ts";
+import {
+  connect,
+  fireAlarm,
+  launch,
+  openSettings,
+  quiet,
+  type Harness,
+} from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 
 const ORDER_ONE = "https://shop.example/orders/501234";
@@ -387,7 +394,7 @@ test("guards stale socket callbacks and cleans up promptly on pause, grant switc
 
     // Explicit refusal/disablement closes the socket and stops reconnecting.
     const conn3 = mock.doorbell.connections[0]!;
-    await options.locator("#settings > summary").click();
+    await openSettings(options);
     await options.getByRole("button", { name: "Disable this browser" }).click();
     await expect.poll(() => conn3.closed).toBe(true);
     const attemptsAfterRefusal = mock.doorbell.attempts.length;

@@ -12,8 +12,6 @@ import {
   browserMediaUploadOut,
   browserQuickActionInput,
   browserQuickActionOut,
-  browserRunDecisionInput,
-  browserRunDecisionOut,
   browserRunInterventionInput,
   browserRunInterventionOut,
   browserRunScreenshotInput,
@@ -37,8 +35,6 @@ import {
   type BrowserMediaUploadOut,
   type BrowserQuickActionInput,
   type BrowserQuickActionOut,
-  type BrowserRunDecisionInput,
-  type BrowserRunDecisionOut,
   type BrowserRunInterventionInput,
   type BrowserRunInterventionOut,
   type BrowserRunScreenshotInput,
@@ -152,11 +148,6 @@ export type CaptureEndpointDeps = {
     grant: ActiveGrant,
     runShortcode: string,
   ): Promise<BrowserRunStatusOut | null>;
-  runDecision?(
-    grant: ActiveGrant,
-    runShortcode: string,
-    input: BrowserRunDecisionInput,
-  ): Promise<BrowserRunDecisionOut>;
   runIntervention?(
     grant: ActiveGrant,
     runShortcode: string,
@@ -884,7 +875,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       if (
         grant.unattended &&
         skipImages &&
-        histories?.length &&
         !evidence.pendingOnly &&
         !evidence.checkHistory &&
         !evidence.resumeParcel &&
@@ -892,7 +882,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         !response.claim &&
         !response.busy
       )
-        await deps.admitPurchaseGap?.(grant, histories);
+        await deps.admitPurchaseGap?.(grant, histories ?? []);
       return {
         ...pending,
         evidence: response,
@@ -983,35 +973,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           body.value,
         );
         return json(browserAgentCommandResultOut.parse(out), 200, headers);
-      });
-    },
-  };
-
-  /** `POST /api/capture/runs/$shortcode/decision`: Side Panel inline non-financial approval. */
-  const runDecision: HttpRouteHandlers<
-    { shortcode: string },
-    "POST" | "OPTIONS"
-  > = {
-    OPTIONS: preflight,
-    POST: async ({ request, params }) => {
-      const headers = corsHeaders(request);
-      const grant = await activeGrant(request, headers);
-      if (!grant.ok) return grant.refusal;
-      const parsed = runShortcode.safeParse(params.shortcode);
-      if (!parsed.success)
-        return refuse("invalid_payload", "Not a Run shortcode.", headers);
-      const body = await parseBody(request, browserRunDecisionInput, headers);
-      if (!body.ok) return body.response;
-      return guarded(headers, async () => {
-        if (!deps.runDecision) {
-          return refuse("not_found", "Run decision is unavailable.", headers);
-        }
-        const out = await deps.runDecision(
-          grant.grant,
-          parsed.data,
-          body.value,
-        );
-        return json(browserRunDecisionOut.parse(out), 200, headers);
       });
     },
   };
@@ -1146,7 +1107,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     context,
     investigate,
     runStatus,
-    runDecision,
     runIntervention,
     runUndo,
     runScreenshot,

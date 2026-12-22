@@ -199,6 +199,7 @@ export const undoRepairWriteResult = undoRequest.extend({
 
 export const repairWritesSwitch = z.strictObject({
   enabled: z.boolean(),
-  /** Let Cubby start repair Runs by itself. Left out, it stays as it was. */
+  /** Let Cubby start repair Runs by itself for the member who sets it. Left
+   * out, it stays as it was. */
   unattended: z.boolean().optional(),
 });

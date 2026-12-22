@@ -37,6 +37,7 @@ import {
   EntityEditFieldScopeProvider,
   EntityIntentFieldsCore as EntityIntentFields,
 } from "./entity-primitive-fields-core";
+import { useHostedDraft } from "./hosted-draft";
 import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
 import type {
   EditableEntity,
@@ -198,6 +199,16 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [discarding, setDiscarding] = useState(false);
   const changedFields = Object.keys(session.form.formState.dirtyFields);
   const dirty = changedFields.length > 0;
+  useHostedDraft({
+    open,
+    dirty,
+    request: sessionRequest,
+    form: session.form,
+    fieldLabel: (key) =>
+      entityMetadata(queryClient, request.entity).fields.fields.find(
+        (field) => field.key === key,
+      )?.label ?? key,
+  });
   const changedLabels =
     dirty && request.operation === "update"
       ? entityMetadata(queryClient, request.entity)

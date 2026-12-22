@@ -180,6 +180,22 @@ package final class Navigator {
         }
         paths[pathSection] = path
     }
+
+    /// Takes a record's screen off the visible stack, or clears it from the Mac detail column.
+    package func closeRecord(_ record: RecordSelection) {
+        #if os(iOS)
+            let stack = phoneTab.rootSection
+        #else
+            let stack = section
+        #endif
+        let route = Route.entityDetail(record.key, id: record.id)
+        if let index = paths[stack]?.lastIndex(of: route) {
+            paths[stack]?.remove(at: index)
+        } else if selectedRecords[stack] == record {
+            selectedRecords[stack] = nil
+        }
+    }
+
     /// What a link, intent or control asked Camera to show; `CameraView` takes it once its
     /// locations have loaded.
     package var pendingCamera: CameraRequest?

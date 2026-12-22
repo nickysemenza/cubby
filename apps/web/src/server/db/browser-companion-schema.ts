@@ -454,10 +454,10 @@ export const browserAgentCommand = pgTable(
 );
 
 /**
- * One evidence-cited repair proposal produced by a `purchase_repair` Pi Run
- * for a single frozen target Purchase. Member approval binds to the exact
- * `proposalHash` and `approvedActionIds`, and the apply step executes only
- * those approved actions inside Cubby's validated writers.
+ * The report a `purchase_repair` Pi Run finished with. New rows hold findings
+ * only. Older rows can also hold changes that a member approved or Cubby made
+ * on its own, with what `applyResult` recorded to undo them. The approval
+ * columns belong to those rows.
  */
 export const browserRepairProposal = pgTable(
   "BrowserRepairProposal",

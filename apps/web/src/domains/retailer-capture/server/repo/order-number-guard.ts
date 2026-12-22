@@ -21,15 +21,13 @@ import { findRepairWrites } from "./repair-writes";
  * Whether a member undid saving this order for this Purchase, or said it is
  * not this Purchase, whatever address its page has. Every repair that would
  * write the order's number or link asks this first. Only the member's own
- * later change to this number, a later approval of the very change, or a page
- * saved since, which took the member's own answer, settles it. What a Run, a
- * settlement or an undo writes does not.
+ * later change to this number, or a page saved since, which took the member's
+ * own answer, settles it. What a Run, a settlement or an undo writes does not.
  */
 export async function isOrderTakenBack(
   tx: Database,
   target: { id: PurchaseId; orderId: string | null },
   orderId: string | null | undefined,
-  approvedAt?: Date | null,
 ) {
   const orderKey = orderId && orderMemoryKey(orderId);
   if (!orderKey) return false;
@@ -65,7 +63,6 @@ export async function isOrderTakenBack(
     );
   const answers = [
     change?.at,
-    approvedAt,
     ...writes.flatMap((entry) => (entry.undone ? [] : entry.at)),
   ];
   return undone.some(

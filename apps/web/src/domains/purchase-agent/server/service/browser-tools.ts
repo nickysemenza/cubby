@@ -5,7 +5,6 @@ import {
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
-  browserRepairProposalPayload,
   piRepairReport,
   savedOrderProgress,
   inspectedOrder,
@@ -81,25 +80,6 @@ export const MemberInterventionSignal = defineSignal({
       note: { type: "string" },
     },
     required: ["interventionId", "action"],
-    additionalProperties: false,
-  } as const,
-});
-
-export const MemberApprovalSignal = defineSignal({
-  name: "cubby.browser.member_approval",
-  version: 1,
-  schema: {
-    type: "object",
-    properties: {
-      proposalId: { type: "string" },
-      decision: { type: "string", enum: ["approved", "rejected"] },
-      approvedActionIds: {
-        type: "array",
-        items: { type: "string" },
-      },
-      note: { type: "string" },
-    },
-    required: ["proposalId", "decision"],
     additionalProperties: false,
   } as const,
 });
@@ -877,14 +857,6 @@ const askMemberSchema = z.toJSONSchema(askMemberInput);
 
 const proposeRepairSchema = z.toJSONSchema(piRepairReport);
 
-const applyRepairSchema = z.toJSONSchema(
-  z.object({
-    proposalId: z
-      .uuid()
-      .describe("The exact proposalId approved by the member."),
-  }),
-);
-
 // ---- Extension builder ---------------------------------------------------
 
 const researchProductInput = z.strictObject({ focus: productResearchFocus });
@@ -1167,7 +1139,7 @@ export function initialInspectionHook(input: {
 
 export function browserRepairExtension(input: {
   checkpoint?: (stage: string, counts?: Record<string, number>) => void;
-  /** Nobody is there to answer, and only one page may be read. */
+  /** Nobody is there to answer. */
   unattended?: boolean;
   initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
@@ -1183,47 +1155,7 @@ export function browserRepairExtension(input: {
 }): Extension {
   const { services, generationFor, loadContext } = input;
 
-  // Approval already identifies the immutable selected actions. Recheck
-  // them at the writer without another model turn to repeat the same ID.
-  async function applyApproved(
-    proposalId: string,
-    generation: string,
-    api: ToolExecutionApi,
-    context: Context,
-  ) {
-    await api.details(
-      {
-        stage: "applying_repair",
-        label: "Applying approved repairs",
-        proposalId,
-      },
-      context,
-    );
-
-    const applied = await services().applyBrowserRepairProposal({
-      proposalId,
-      generation,
-      operationId: `apply-repair:${String(api.taskId)}`,
-    });
-
-    await api.commit(async (tx) => {
-      const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
-      if (doc.latestProposal) {
-        doc.latestProposal.status = applied.status;
-        doc.latestProposal.applyResult = applied.summary;
-      }
-      doc.stage = "completed";
-      doc.stageLabel = `Applied ${applied.summary.appliedCount} repair${applied.summary.appliedCount === 1 ? "" : "s"}`;
-    }, context);
-
-    return jsonResult(z.json().parse(applied), {
-      control: { terminate: true },
-    });
-  }
-
-  const withheld = new Set(
-    input.unattended ? ["ask_member", "browser_follow"] : [],
-  );
+  const withheld = new Set(input.unattended ? ["ask_member"] : []);
   return defineExtension({
     name: "cubby.browser_repair",
     hooks: input.initialInspection ? [input.initialInspection] : [],
@@ -1639,66 +1571,7 @@ export function browserRepairExtension(input: {
             );
           }
 
-          // Only a Run that parked on an older proposal still wakes here.
-          if (api.wake && api.checkpoint) {
-            const checkpoint = z
-              .object({ proposalId: z.uuid() })
-              .safeParse(api.checkpoint).data;
-            if (!checkpoint) {
-              return jsonResult(
-                { error: "Missing proposalId checkpoint on wake." },
-                { isError: true },
-              );
-            }
-            const sig = await api.readSignal(
-              MemberApprovalSignal,
-              checkpoint.proposalId,
-              context,
-            );
-            const current = await services().readBrowserRepairProposal({
-              proposalId: checkpoint.proposalId,
-              expireIfProposed: sig?.kind !== "value",
-            });
-            await api.commit(async (tx) => {
-              const doc = await tx.doc(
-                BrowserInvestigationDoc,
-                api.conversationId,
-              );
-              if (doc.latestProposal) {
-                doc.latestProposal.status = current.status;
-                doc.latestProposal.approvedActionIds =
-                  current.approvedActionIds;
-              }
-              doc.stage =
-                current.status === "approved" ? "applying_repair" : "completed";
-              doc.stageLabel =
-                current.status === "approved"
-                  ? "Member approved repair proposal — applying approved changes"
-                  : `Proposal ${current.status}`;
-            }, context);
-
-            if (current.status === "approved")
-              return applyApproved(
-                checkpoint.proposalId,
-                generation,
-                api,
-                context,
-              );
-
-            return jsonResult(
-              {
-                proposalId: checkpoint.proposalId,
-                decision: current.status,
-                ...(current.decisionNote ? { note: current.decisionNote } : {}),
-              },
-              { control: { terminate: true } },
-            );
-          }
-
-          const proposal = browserRepairProposalPayload.parse({
-            ...piRepairReport.parse(rawArgs),
-            actions: [],
-          });
+          const proposal = piRepairReport.parse(rawArgs);
           const memo = await api.memo<{ proposalId: string }>(
             "proposal-id",
             { proposalId: crypto.randomUUID() },
@@ -1728,7 +1601,7 @@ export function browserRepairExtension(input: {
               proposalId,
               taskId: String(api.taskId),
               status: saved.status,
-              proposal,
+              proposal: { ...proposal, actions: [] },
               approvedActionIds: null,
               applyResult: null,
             };
@@ -1752,29 +1625,6 @@ export function browserRepairExtension(input: {
             },
             { control: { terminate: true } },
           );
-        },
-      }),
-
-      // Older durable conversations may have already unlocked this tool.
-      // New proposals never advertise or unlock it.
-      defineTool({
-        name: "apply_purchase_repair",
-        deferred: true,
-        description:
-          "Apply ONLY the member-approved repair actions from an approved proposal through Cubby's validated writers, then finish the Run.",
-        parameters: applyRepairSchema,
-        replay: "safe",
-        execute: async (rawArgs, api, context) => {
-          const parsed = z.object({ proposalId: z.uuid() }).parse(rawArgs);
-          const generation = await generationFor(api, context);
-          if (!generation) {
-            return jsonResult(
-              { error: "Run generation unavailable." },
-              { isError: true },
-            );
-          }
-
-          return applyApproved(parsed.proposalId, generation, api, context);
         },
       }),
     ].filter((tool) => !withheld.has(tool.name)),

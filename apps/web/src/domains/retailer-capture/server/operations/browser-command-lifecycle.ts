@@ -41,12 +41,14 @@ import {
   isNotNull,
   isNull,
   lt,
+  not,
   or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
 
 import { releaseUnusedBrowserUploads } from "~/domains/image/server/repo/image-storage";
+import { itemizedByRun } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
@@ -65,6 +67,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  expense,
   purchase,
   run as runTable,
   runOperation,
@@ -78,7 +81,12 @@ import {
   isAllowedBrowserHost,
   isForbiddenBrowserHost,
 } from "../policy/browser-policy";
-import { isUnattended, unattendedPage } from "../policy/unattended-repair";
+import { foldTitle } from "../policy/order-item-evidence";
+import {
+  isUnattended,
+  loginUnproven,
+  unattendedPage,
+} from "../policy/unattended-repair";
 import {
   type CaptureMember,
   lockLiveGrant,
@@ -430,17 +438,47 @@ async function authorizedVisitKind(
   return null;
 }
 
-/** The Run's own order page. Never the store's home page, its order history
- * or a link seen on a page. */
+/** The folded titles of the items recorded on a Run's one purchase. */
+async function purchaseItems(db: Database, { input }: BrowserTarget) {
+  if (!("purchaseId" in input)) return new Set<string>();
+  const rows = await repositoryQueries(db)
+    .select({ name: expense.name })
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, parseEntityId("purchase", input.purchaseId)),
+        eq(expense.lineKind, "principal"),
+        eq(expense.lineBasis, "item_line"),
+        notDeleted(expense),
+      ),
+    );
+  return new Set(rows.map(({ name }) => foldTitle(name)));
+}
+
+/**
+ * The Run's own order page, and no other. Items it booked in an earlier
+ * dispatch prove no login now, so there is nothing left to read it for.
+ */
 async function unattendedVisitKind(
   db: Database,
   target: VisitTarget,
-  { kind, preferStart, url }: Parameters<typeof authorizedVisitKind>[2],
+  command: Parameters<typeof authorizedVisitKind>[2],
 ): Promise<BrowserVisit["kind"] | null> {
+  const { runId, generation, kind, preferStart, url } = command;
   if (
     target.input.initialUrl !== url ||
     (kind === "follow" && !preferStart) ||
-    (await orderBinding(db, target, url)) === false
+    (await orderBinding(db, target, url)) === false ||
+    (loginUnproven(target) &&
+      "purchaseId" in target.input &&
+      (await repositoryQueries(db).$count(
+        purchase,
+        and(
+          eq(purchase.id, parseEntityId("purchase", target.input.purchaseId)),
+          itemizedByRun(purchase.id, runId),
+          not(itemizedByRun(purchase.id, runId, generation)),
+        ),
+      )))
   )
     return null;
   return kind === "follow" ? "read" : kind;
@@ -518,7 +556,7 @@ async function collectAuthorizedStartUrls(
  */
 export async function deliverPurchaseRepairSignal(input: {
   runId: RunId;
-  signalKind: "browser_command" | "member_intervention" | "member_approval";
+  signalKind: "browser_command" | "member_intervention";
   taskId: string;
   key: string;
   value: Record<string, unknown>;
@@ -1544,7 +1582,12 @@ export async function reportBrowserCommandResult(
         loaded.input.admission;
       const kept =
         admission &&
-        unattendedPage(input.observation, row.url, admission.orderNumber);
+        unattendedPage(
+          input.observation,
+          row.url,
+          admission.orderNumber,
+          await purchaseItems(tx, loaded),
+        );
       const refusal =
         (kept && !kept.page && kept) ||
         (landed
@@ -1679,7 +1722,7 @@ export async function reportBrowserCommandResult(
       .from(browserAgentCommand)
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
       .where(eq(browserAgentCommand.id, commandId));
-    // No picture of a Run nobody asked for is kept, whatever became of it.
+    // A Run nobody asked for keeps no picture.
     if (owner && isUnattended(owner))
       await releaseUnusedBrowserUploads(
         db,

@@ -16,6 +16,10 @@ import {
   browserMediaUploadInput,
   browserMediaUploadOut,
   browserRunStatusOut,
+  browserQuickActionInput,
+  browserQuickActionOut,
+  browserSearchInput,
+  browserSearchOut,
   browserRunInterventionInput,
   browserRunInterventionOut,
   type BrowserClipInput,
@@ -454,6 +458,26 @@ export async function startMockCubby(): Promise<MockCubby> {
       issued.delete(issuedCommand.id);
     }
   }
+  const answerQuickAction = (path: string, body: unknown, send: Send) => {
+    if (!accept(path, browserQuickActionInput, body, send)) return;
+    return reply(
+      path,
+      browserQuickActionOut,
+      { ok: true, summary: "Saved this page.", entityUrl: "/PRJ-SYN23" },
+      send,
+    );
+  };
+  const answerSearch = (path: string, body: unknown, send: Send) => {
+    if (!accept(path, browserSearchInput, body, send)) return;
+    const task = {
+      kind: "task",
+      shortcode: "TSK-SYN25",
+      title: "Hang the shelves",
+      subtitle: null,
+      url: "/TSK-SYN25",
+    };
+    return reply(path, browserSearchOut, { results: [task] }, send);
+  };
   const answer = async (
     path: string,
     method: string,
@@ -512,8 +536,13 @@ export async function startMockCubby(): Promise<MockCubby> {
         send,
       );
     }
-    if (path === "/api/capture/clip") return answerClip(path, body, send);
-    if (path === "/api/capture/context") return answerContext(path, body, send);
+    const simple = {
+      "/api/capture/clip": answerClip,
+      "/api/capture/context": answerContext,
+      "/api/capture/quick-action": answerQuickAction,
+      "/api/capture/search": answerSearch,
+    }[path];
+    if (simple) return simple(path, body, send);
     if (path === "/api/capture/investigate") {
       const input = accept(path, browserInvestigateInput, body, send);
       if (!input) return;

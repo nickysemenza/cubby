@@ -22,11 +22,8 @@ import type {
   BrowserMediaUploadOut,
   BrowserOrderStage,
   BrowserQuickActionOut,
-  BrowserRunDecisionOut,
   BrowserRunInterventionOut,
-  BrowserRunScreenshotOut,
   BrowserRunStatusOut,
-  BrowserRunUndoOut,
   BrowserSearchOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
@@ -34,10 +31,7 @@ import type {
   browserInvestigateInput,
   browserMediaUploadInput,
   browserQuickActionInput,
-  browserRunDecisionInput,
   browserRunInterventionInput,
-  browserRunScreenshotInput,
-  browserRunUndoInput,
 } from "@cubby/schemas/browser-companion";
 
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
@@ -73,16 +67,10 @@ export type MediaContentType =
 export type InvestigateRequest = WireInput<typeof browserInvestigateInput>;
 export type InvestigateResponse = BrowserInvestigateOut;
 export type RunStatusResponse = BrowserRunStatusOut;
-export type RunDecisionRequest = WireInput<typeof browserRunDecisionInput>;
-export type RunDecisionResponse = BrowserRunDecisionOut;
 export type RunInterventionRequest = WireInput<
   typeof browserRunInterventionInput
 >;
 export type RunInterventionResponse = BrowserRunInterventionOut;
-export type RunUndoRequest = WireInput<typeof browserRunUndoInput>;
-export type RunUndoResponse = BrowserRunUndoOut;
-export type RunScreenshotRequest = WireInput<typeof browserRunScreenshotInput>;
-export type RunScreenshotResponse = BrowserRunScreenshotOut;
 export type SearchResponse = BrowserSearchOut;
 export type QuickActionRequest = WireInput<typeof browserQuickActionInput>;
 export type QuickActionResponse = BrowserQuickActionOut;
@@ -141,10 +129,6 @@ export function isHttpsUrl(value: string | null | undefined): value is string {
   return url.protocol === "https:" && !url.username && !url.password;
 }
 
-/**
- * `value` as origin and path only: no query string or fragment, so a signed
- * link's token never leaves the browser. Null for anything not https.
- */
 /** Strict up-to-two-round percent-decoding matching `cubby-capture`. */
 function hasSafeUrlPath(pathname: string): boolean {
   let current = pathname;
@@ -165,7 +149,8 @@ function hasSafeUrlPath(pathname: string): boolean {
 }
 
 /**
- * `value` as origin and path only; null for anything not https or carrying a
+ * `value` as origin and path only, so a signed link's token never leaves the
+ * browser; null for anything not https or carrying a
  * malformed or email-bearing path (single- or double-encoded).
  */
 export function bareUrl(value: string | null | undefined): string | null {

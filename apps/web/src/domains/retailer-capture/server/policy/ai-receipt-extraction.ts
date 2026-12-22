@@ -1019,7 +1019,8 @@ export function captureInputFromExtraction(
   target: {
     vendorShortcode: VendorShortcode;
     vendorName: string;
-    vendorAccountShortcode: VendorAccountShortcode;
+    /** Left out when the capture does not show whose account it is. */
+    vendorAccountShortcode: VendorAccountShortcode | undefined;
     externalKey: string;
     lineLinks?: ReadonlyMap<number, LineLinks>;
   },

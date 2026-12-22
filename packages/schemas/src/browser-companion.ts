@@ -897,25 +897,6 @@ export const browserRunStatusOut = z.object({
 });
 export type BrowserRunStatusOut = z.infer<typeof browserRunStatusOut>;
 
-/** `POST /api/capture/runs/:shortcode/decision`: Side Panel inline non-financial approval. */
-export const browserRunDecisionInput = z.strictObject({
-  proposalId: z.uuid(),
-  decision: z.enum(["approved", "rejected"]),
-  approvedActionIds: z
-    .array(z.string().trim().min(1).max(64))
-    .max(25)
-    .optional(),
-  note: z.string().trim().max(500).optional(),
-});
-export type BrowserRunDecisionInput = z.infer<typeof browserRunDecisionInput>;
-
-export const browserRunDecisionOut = z.object({
-  proposalId: z.uuid(),
-  status: z.string(),
-  approvedActionIds: z.array(z.string()),
-});
-export type BrowserRunDecisionOut = z.infer<typeof browserRunDecisionOut>;
-
 /** `POST /api/capture/runs/:shortcode/undo`: Side Panel or web instant Undo. */
 export const browserRunUndoInput = z.strictObject({
   proposalId: z.uuid(),

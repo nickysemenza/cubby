@@ -58,7 +58,6 @@ const MAX_LINE_IMAGES = 10;
 
 export type ClipTargets = {
   targetProductId?: string;
-  targetProjectId?: string;
   targetPurchaseId?: string;
   targetRecipeId?: string;
   /** Party shortcode when saving a product page straight to a wishlist. */
@@ -188,9 +187,6 @@ function targetFields(targets: ClipTargets) {
   return {
     ...(targets.targetProductId
       ? { targetProductId: targets.targetProductId }
-      : {}),
-    ...(targets.targetProjectId
-      ? { targetProjectId: targets.targetProjectId }
       : {}),
     ...(targets.targetPurchaseId
       ? { targetPurchaseId: targets.targetPurchaseId }
@@ -672,14 +668,12 @@ export async function clipBundle(
   }
   const hasExplicitTarget = Boolean(
     request.targets?.targetProductId ||
-    request.targets?.targetProjectId ||
     request.targets?.targetPurchaseId ||
     request.targets?.targetRecipeId ||
     request.stagedMediaKeys?.length,
   );
   const checkErrorPage =
     (request.destination === "auto" || request.destination === "product") &&
-    !request.targets?.targetProjectId &&
     !request.targets?.targetPurchaseId &&
     !request.targets?.targetRecipeId &&
     !request.stagedMediaKeys?.length;

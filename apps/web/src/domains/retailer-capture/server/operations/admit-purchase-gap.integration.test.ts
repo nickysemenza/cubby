@@ -7,6 +7,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type LedgerPartyId,
   type RunShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
@@ -15,7 +16,14 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
@@ -32,6 +40,7 @@ import {
   resumeAuthorizedRuns,
   pauseRunForAuthorization,
 } from "~/domains/run/server/repo/run-control";
+import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -46,19 +55,23 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorAccount } from "~/server/db/schema";
 import {
   expense,
+  financialAccount,
+  financialTransaction,
   financialTransactionAllocation,
   image,
   purchase,
   run,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 import { captureWasm } from "~/server/wasm-capture";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
-import { handleBrowserEvidence } from "../repo/browser-evidence";
+import { handleBrowserEvidence, signedInSince } from "../repo/browser-evidence";
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
-import { setRepairWritesSwitch } from "../repo/itemization-switch";
+import * as writesSwitch from "../repo/itemization-switch";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { updateMemberSettings } from "../repo/settings";
 import { admitPurchaseGap } from "./admit-purchase-gap";
@@ -76,10 +89,10 @@ import {
 } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { itemizePurchase } from "./itemize-purchase";
+import { linkProducts } from "./link-products";
 import { readMemberPage } from "./member-browser";
 import type { EnterRepair } from "./repair-target";
-import { saveOrderPage } from "./save-order-page";
-import { saveProductCover } from "./save-product-cover";
+import { saveOrderPage, undoRepairWrite } from "./save-order-page";
 
 const HOST = "store.example";
 const ORIGIN = `https://${HOST}`;
@@ -97,6 +110,13 @@ const setHouseholdClock = (iso: string) =>
 describe("a repair Run that Cubby starts by itself", () => {
   const ctx = withTestDb();
   const q = () => repositoryQueries(ctx.db);
+  /** The member who has the switches in hand, unless a test names another. */
+  let owner: LedgerPartyId;
+  const setRepairWritesSwitch = (
+    db: typeof ctx.db,
+    input: Parameters<typeof writesSwitch.setRepairWritesSwitch>[1],
+    by = owner,
+  ) => writesSwitch.setRepairWritesSwitch(db, input, by);
 
   beforeEach(() =>
     setCfEnv(
@@ -108,7 +128,10 @@ describe("a repair Run that Cubby starts by itself", () => {
       }),
     ),
   );
-  afterEach(() => setCfEnv(undefined));
+  afterEach(() => {
+    setCfEnv(undefined);
+    vi.restoreAllMocks();
+  });
 
   async function browser(userId: UserId): Promise<ActiveGrant> {
     const instance = await resolveBrowserInstance(
@@ -144,6 +167,22 @@ describe("a repair Run that Cubby starts by itself", () => {
     return { party, account, profile, primary: await browser(actor.userId) };
   }
 
+  /** Another member with an account at the same store and a browser. */
+  async function partnerOf(home: { vendor: { id: string } }) {
+    const partnerId = testUserId("synthetic-partner");
+    await q().insert(user).values({
+      id: partnerId,
+      name: "Synthetic partner",
+      email: "partner@example.test",
+      updatedAt: new Date(),
+    });
+    return member(
+      { ...ctx.actor, userId: partnerId },
+      home.vendor.id,
+      "Synthetic partner",
+    );
+  }
+
   async function household() {
     const { db, actor } = ctx;
     const vendor = await insert(db, "vendor", {
@@ -152,7 +191,8 @@ describe("a repair Run that Cubby starts by itself", () => {
       browserDomains: [HOST],
       orderUrlTemplate: `${ORIGIN}/orders/{orderId}`,
     });
-    const owner = await member(actor, vendor.id, "Synthetic member");
+    const home = await member(actor, vendor.id, "Synthetic member");
+    owner = home.party.id;
     await setRepairWritesSwitch(db, { enabled: true, unattended: true });
 
     const order = (
@@ -170,16 +210,16 @@ describe("a repair Run that Cubby starts by itself", () => {
         vendorId: vendor.id,
         orderId,
         itemizationExpectation: "required",
-        ...(change.account !== "none" && { vendorAccountId: owner.account.id }),
-        ...(change.pinned && { purchaserOverrideId: owner.party.id }),
+        ...(change.account !== "none" && { vendorAccountId: home.account.id }),
+        ...(change.pinned && { purchaserOverrideId: home.party.id }),
         ...(change.cancelled && { lifecycleDisposition: "cancelled" }),
       });
 
     /** Let this browser run every history check that is due. */
     async function check(
       found = true,
-      grant = owner.primary,
-      profile = owner.profile,
+      grant = home.primary,
+      profile = home.profile,
     ) {
       const checked: string[] = [];
       for (;;) {
@@ -211,11 +251,11 @@ describe("a repair Run that Cubby starts by itself", () => {
     }
 
     const admit = (
-      grant = owner.primary,
-      profile = owner.profile,
+      grant = home.primary,
+      profile = home.profile,
       now = new Date(),
     ) => admitPurchaseGap(db, grant, [profile], now);
-    return { ...owner, vendor, order, check, admit };
+    return { ...home, vendor, order, check, admit };
   }
 
   const load = async (code: RunShortcode | null) => {
@@ -372,18 +412,7 @@ describe("a repair Run that Cubby starts by itself", () => {
     };
     expect(await home.admit(home.primary, otherLogin)).toBeNull();
 
-    const partnerId = testUserId("synthetic-partner");
-    await q().insert(user).values({
-      id: partnerId,
-      name: "Synthetic partner",
-      email: "partner@example.test",
-      updatedAt: new Date(),
-    });
-    const partner = await member(
-      { ...ctx.actor, userId: partnerId },
-      home.vendor.id,
-      "Synthetic partner",
-    );
+    const partner = await partnerOf(home);
     expect(await home.admit(partner.primary, partner.profile)).toBeNull();
     expect(await home.admit(partner.primary, home.profile)).toBeNull();
 
@@ -417,6 +446,46 @@ describe("a repair Run that Cubby starts by itself", () => {
     });
     await finish(code);
     expect(await home.admit()).toBeNull();
+  });
+
+  it("starts nothing for a member who did not turn it on", async () => {
+    const home = await household();
+    const partner = await partnerOf(home);
+    await insert(ctx.db, "purchase", {
+      date: today(),
+      displayLabel: "Synthetic order",
+      vendorId: home.vendor.id,
+      vendorAccountId: partner.account.id,
+      orderId: "SYN-1002",
+      itemizationExpectation: "required",
+    });
+    await home.check(true, partner.primary, partner.profile);
+    const start = () => home.admit(partner.primary, partner.profile);
+    const own = (unattended?: boolean) =>
+      setRepairWritesSwitch(
+        ctx.db,
+        { enabled: true, ...(unattended !== undefined && { unattended }) },
+        partner.party.id,
+      );
+    expect(await own()).toEqual({ enabled: true, unattended: false });
+    expect(await start()).toBeNull();
+    expect(await own(true)).toEqual({ enabled: true, unattended: true });
+    const code = await start();
+    expect(code).not.toBeNull();
+
+    // The household stop stays above it, and each member keeps their own.
+    await setRepairWritesSwitch(ctx.db, { enabled: false });
+    expect(await visit(code, pageOf("SYN-1002"))).toMatchObject({
+      status: "refused",
+    });
+    await own(false);
+    expect(await setRepairWritesSwitch(ctx.db, { enabled: true })).toEqual({
+      enabled: true,
+      unattended: true,
+    });
+    expect(await visit(code, pageOf("SYN-1002"))).toMatchObject({
+      status: "refused",
+    });
   });
 
   it("starts nothing once the grant is gone", async () => {
@@ -614,6 +683,30 @@ describe("a repair Run that Cubby starts by itself", () => {
         { targetGrantId: home.primary.grantId },
       );
       return { home, code };
+    }
+    /** The member has the purchase of an earlier Run looked at. */
+    async function repairAsMember(
+      home: Awaited<ReturnType<typeof household>>,
+      code: RunShortcode | null,
+      grant = home.primary,
+    ) {
+      const { purchaseShortcode } = (await load(code)).input as {
+        purchaseShortcode: string;
+      };
+      return startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        {
+          purchaseShortcode: parseShortcodeFor("purchase", purchaseShortcode),
+          mode: "investigate",
+          url: pageOf("SYN-1001"),
+        },
+        { targetGrantId: grant.grantId },
+      );
     }
     const itemLines = () =>
       q().$count(expense, eq(expense.lineBasis, "item_line"));
@@ -1033,7 +1126,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       await expect(late).rejects.toThrow(/no longer active/);
     });
 
-    const proposal = (code: RunShortcode | null, actions: "note" | "none") =>
+    const saveReport = (code: RunShortcode | null) =>
       load(code).then(async (row) =>
         saveBrowserRepairProposal(ctx.db, row.id, {
           generation: row.dispatchEventId!,
@@ -1041,18 +1134,6 @@ describe("a repair Run that Cubby starts by itself", () => {
           piTaskId: "synthetic",
           proposal: {
             summary: "Review",
-            actions:
-              actions === "note"
-                ? [
-                    {
-                      id: "note",
-                      kind: "update_purchase_metadata",
-                      label: "Save a note",
-                      rationale: "Order read",
-                      notes: "Order read",
-                    },
-                  ]
-                : [],
             findings: [
               {
                 id: "info",
@@ -1067,17 +1148,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         }),
       );
 
-    it("keeps a proposal as findings, and none after a stop", async () => {
-      const { code, target } = await readyToItemize();
-      const saved = await proposal(code, "note");
-      expect(saved.applyResult?.appliedCount ?? 0).toBe(0);
-      const [row] = await q()
-        .select({ notes: purchase.notes })
-        .from(purchase)
-        .where(eq(purchase.id, target.id));
-      expect(row?.notes).toBeNull();
+    it("keeps a report, and none after a stop", async () => {
+      const { code } = await readyToItemize();
+      expect(await saveReport(code)).toMatchObject({ status: "findings_only" });
       await endings.switch();
-      await expect(proposal(code, "none")).rejects.toThrow(/no longer active/);
+      await expect(saveReport(code)).rejects.toThrow(/no longer active/);
       expect(await q().$count(browserRepairProposal)).toBe(1);
     });
 
@@ -1139,7 +1214,11 @@ describe("a repair Run that Cubby starts by itself", () => {
       /** A history check for a second order meets the store's challenge. */
       async function historyChallenge(
         home: Awaited<ReturnType<typeof household>>,
-        change: { off?: boolean; paused?: boolean },
+        change: {
+          off?: boolean;
+          paused?: boolean;
+          reason?: "challenge" | "identity";
+        },
       ) {
         await home.order("SYN-1002");
         const next = await handleBrowserEvidence(ctx.db, home.primary, {
@@ -1155,7 +1234,7 @@ describe("a repair Run that Cubby starts by itself", () => {
           lease: next.claim.lease,
           run: next.claim.run,
           ...(change.paused && { profilePaused: true }),
-          result: { kind: "refused", reason: "challenge" },
+          result: { kind: "refused", reason: change.reason ?? "challenge" },
         });
       }
       const again = async (code: RunShortcode | null) => {
@@ -1166,14 +1245,62 @@ describe("a repair Run that Cubby starts by itself", () => {
         return (await visit(code, pageOf("SYN-1001"), "reread")).status;
       };
 
-      it.each([{}, { off: true }])(
-        "is left alone after a history check: %j",
-        async (change) => {
-          const { home, code } = await started();
-          await historyChallenge(home, change);
-          expect(await again(code)).toBe("refused");
-        },
-      );
+      it.each([
+        { paused: true },
+        {},
+        { off: true },
+        { off: true, paused: true },
+        { reason: "identity" as const },
+        { reason: "identity" as const, paused: true },
+      ])("is left alone after a history check: %j", async (change) => {
+        const { home, code } = await started();
+        await historyChallenge(home, change);
+        expect(await again(code)).toBe("refused");
+      });
+
+      it("stays closed for another person's login until a check there finds an order", async () => {
+        const { home, code } = await started();
+        await historyChallenge(home, { reason: "identity", paused: true });
+        await finish(code);
+        const { runShortcode } = await repairAsMember(home, code);
+        await visit(runShortcode, pageOf("SYN-1001"));
+        await report(home.primary, await claimed(home.primary), {
+          text: "Order SYN-1001",
+        });
+        const open = () =>
+          q().$count(
+            vendorAccount,
+            signedInSince({ vendorAccountId: home.account.id }),
+          );
+        expect(await open()).toBe(0);
+        const check = async (grant: ActiveGrant) => {
+          const next = await handleBrowserEvidence(ctx.db, grant, {
+            action: "claim",
+            version: 1,
+            checkHistory: home.profile,
+          });
+          if (next.action !== "claim" || !next.claim)
+            throw new Error("No check");
+          await handleBrowserEvidence(ctx.db, grant, {
+            action: "report",
+            version: 1,
+            run: next.claim.run,
+            lease: next.claim.lease,
+            result: {
+              kind: "missing_order",
+              accountIdentityDigest: home.profile.accountIdentityDigest,
+              finalUrl: `${ORIGIN}/`,
+              orderFound: true,
+              hasNextPage: false,
+            },
+          });
+        };
+        // Another browser's login says nothing about this one's.
+        await check(await browser(ctx.actor.userId));
+        expect(await open()).toBe(0);
+        await check(home.primary);
+        expect(await open()).toBe(1);
+      });
 
       it("is left alone when it asked while Runs were off", async () => {
         const { home, code } = await started();
@@ -1236,6 +1363,134 @@ describe("a repair Run that Cubby starts by itself", () => {
         expect(await again(code)).toBe("queued");
         expect(await checkNow()).toBeNull();
       });
+    });
+
+    describe("a store that asked to sign in", () => {
+      const reason = async (
+        shortcode: string,
+        memberPartyId: LedgerPartyId,
+      ) => {
+        const work = await readRecordWorkQueueWith(
+          ctx.db,
+          await workQueueComposition(),
+          { memberPartyId, memberOnly: true, id: shortcode },
+        );
+        return work.items.find(({ key }) =>
+          key.startsWith("purchase-missing-items:"),
+        )?.reason;
+      };
+      /** The store stops a Run of Cubby's, then its member has a page read. */
+      async function stopThenRead(
+        page: Partial<BrowserCommandObservation>,
+        change: {
+          browser?: "other";
+          trigger?: "scheduled";
+          host?: string;
+        } = {},
+      ) {
+        const { home, code } = await started();
+        const { purchaseShortcode } = (await load(code)).input as {
+          purchaseShortcode: string;
+        };
+        await visit(code, pageOf("SYN-1001"));
+        await report(home.primary, await claimed(home.primary), {
+          challenge: { detected: true, reason: "login_required" },
+        });
+        await finish(code);
+        expect(await reason(purchaseShortcode, home.party.id)).toMatch(
+          /^Needs sign-in/u,
+        );
+        const grant = change.browser
+          ? await browser(ctx.actor.userId)
+          : home.primary;
+        const { runShortcode } = await repairAsMember(home, code, grant);
+        await visit(runShortcode, pageOf("SYN-1001"));
+        await report(grant, await claimed(grant), page);
+        if (change.host)
+          await q()
+            .update(browserAgentCommand)
+            .set({
+              observation: sql`${browserAgentCommand.observation} || ${JSON.stringify(
+                { finalUrl: `https://${change.host}/orders/SYN-1001` },
+              )}::jsonb`,
+            })
+            .where(eq(browserAgentCommand.status, "completed"));
+        if (change.trigger)
+          await q()
+            .update(run)
+            .set({ trigger: change.trigger })
+            .where(eq(run.shortcode, runShortcode));
+        const open = await q().$count(
+          vendorAccount,
+          signedInSince({ vendorAccountId: home.account.id }),
+        );
+        const row = await reason(purchaseShortcode, home.party.id);
+        return {
+          open: open === 1,
+          needsSignIn: !!row?.startsWith("Needs sign-in"),
+        };
+      }
+      const order = { text: "Order SYN-1001" };
+
+      it("is read again once its member had an order read there", async () => {
+        expect(await stopThenRead(order)).toEqual({
+          open: true,
+          needsSignIn: false,
+        });
+      });
+
+      it.each([
+        ["a public page", { kind: "page" as const }, {}],
+        [
+          "another sign-in page",
+          { challenge: { detected: true, reason: "login_required" as const } },
+          {},
+        ],
+        ["another browser", order, { browser: "other" as const }],
+        ["a Run of Cubby's own", order, { trigger: "scheduled" as const }],
+        ["a page of another store", order, { host: "mystore.example" }],
+      ])("stays closed after %s", async (_what, page, change) => {
+        expect(await stopThenRead(page, change)).toEqual({
+          open: false,
+          needsSignIn: true,
+        });
+      });
+    });
+
+    it("leaves a store alone that stopped its member's own repair", async () => {
+      const home = await household();
+      const target = await home.order("SYN-1001", {
+        account: "none",
+        pinned: true,
+      });
+      const { runShortcode } = await startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        {
+          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          mode: "repair",
+          url: pageOf("SYN-1001"),
+        },
+        { targetGrantId: home.primary.grantId },
+      );
+      await visit(runShortcode, pageOf("SYN-1001"));
+      const { id, claimToken } = await claimed(home.primary);
+      await reportBrowserCommandResult(ctx.db, home.primary, id, {
+        claimToken,
+        outcome: "failed",
+        errorCode: "login_required",
+        errorMessage: "Sign in",
+      });
+      expect(
+        await q().$count(
+          vendorAccount,
+          signedInSince({ vendorAccountId: home.account.id }),
+        ),
+      ).toBe(0);
     });
 
     it("goes by the newest check of the order", async () => {
@@ -1548,17 +1803,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         const home = await household();
         await home.order("SYN-1001");
         await home.check();
-        const partnerId = testUserId("synthetic-partner");
-        await q().insert(user).values({
-          id: partnerId,
-          name: "Synthetic partner",
-          email: "partner@example.test",
-          updatedAt: new Date(),
-        });
-        const partner = await member(
-          { ...ctx.actor, userId: partnerId },
-          home.vendor.id,
-          "Synthetic partner",
+        const partner = await partnerOf(home);
+        await setRepairWritesSwitch(
+          ctx.db,
+          { enabled: true, unattended: true },
+          partner.party.id,
         );
         await insert(ctx.db, "purchase", {
           date: today(),
@@ -1643,10 +1892,24 @@ describe("a repair Run that Cubby starts by itself", () => {
     });
 
     /** A Run that has read its page, up to the write. */
-    async function readyToItemize() {
+    async function readyToItemize({
+      checked = true,
+      ending = "4242",
+      printed = `Visa${ending && ` ending in ${ending}`} $20.00`,
+      /** Days from the order to the date Cubby recorded. */
+      lag = 0,
+      ...change
+    }: {
+      checked?: boolean;
+      ending?: string;
+      printed?: string;
+      lag?: number;
+      account?: "none";
+      pinned?: boolean;
+    } = {}) {
       const home = await household();
-      const target = await home.order("SYN-1001");
-      const day = target.date!;
+      const target = await home.order("SYN-1001", change);
+      const day = shiftPlainDate(target.date!, -lag);
       const card = await insert(ctx.db, "financialAccount", {
         name: "Synthetic card",
         identity: { kind: "cash" },
@@ -1690,13 +1953,12 @@ describe("a repair Run that Cubby starts by itself", () => {
         purchaseId: target.id,
         amountMinor: 2000n,
       });
-      await home.check();
+      if (checked) await home.check();
       const code = await home.admit();
       const active = await load(code);
       await visit(code, pageOf("SYN-1001"));
       const command = await claimed(home.primary);
-      await report(home.primary, command, {
-        text: `Order SYN-1001
+      const text = `Order SYN-1001
 Order placed ${day}
 Pine mug
 Qty: 1
@@ -1706,8 +1968,8 @@ Qty: 1
 $8.00
 Grand total $20.00
 Payment method
-Visa ending in 4242 $20.00`,
-      });
+${printed}`;
+      await report(home.primary, command, { text });
       const claim = {
         orderId: "SYN-1001",
         orderedAt: day,
@@ -1727,9 +1989,9 @@ Visa ending in 4242 $20.00`,
         payments: [
           {
             tender: "card" as const,
-            label: "Visa ending in 4242",
+            label: ending ? `Visa ending in ${ending}` : "Visa",
             amount: 20,
-            cardLastFour: "4242",
+            cardLastFour: ending || null,
           },
         ],
         refunds: [],
@@ -1768,8 +2030,267 @@ Visa ending in 4242 $20.00`,
             ),
           },
         );
-      return { home, target, code, itemize, enter, pageRef };
+      return {
+        home,
+        target,
+        code,
+        charge,
+        card,
+        itemize,
+        enter,
+        pageRef,
+        text,
+      };
     }
+
+    describe("without a history check", () => {
+      const lines = () =>
+        q().$count(expense, eq(expense.lineBasis, "item_line"));
+      const saveFrom = (
+        { target, enter, pageRef }: Awaited<ReturnType<typeof readyToItemize>>,
+        page = pageRef,
+      ) =>
+        saveOrderPage(
+          ctx.db,
+          { ...ctx.actor, writeSource: "pi_repair" },
+          enter,
+          {
+            requestKey: page,
+            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+            pageRef: page,
+            orderId: "SYN-1001",
+          },
+        );
+
+      it("saves nothing before the order page matches the payment in full", async () => {
+        const ready = await readyToItemize({ checked: false });
+        const { code, itemize } = ready;
+        const { input } = await load(code);
+        expect(input).toMatchObject({ admission: { orderNumber: "SYN-1001" } });
+        expect(input).not.toHaveProperty("admission.accountIdentityDigest");
+        const save = () => saveFrom(ready);
+        await expect(save()).rejects.toThrow(/Itemize this purchase first/);
+        expect(await itemize()).toMatchObject({ status: "applied" });
+        expect(await save()).toMatchObject({ status: "applied" });
+      });
+
+      it.each([
+        ["no printed card", { ending: "" }],
+        ["unknown card", {}],
+        ["another day", {}],
+        ["a card only the readers give", { printed: "Visa $20.00" }],
+        [
+          "digits that are no card's",
+          { printed: "Visa $20.00\nContact phone ending in 4242" },
+        ],
+        [
+          "digits under another label",
+          { printed: "Visa $20.00\nContact phone\n•••• 4242" },
+        ],
+        [
+          "a card from a list of them",
+          { printed: "Visa $20.00\nYour cards\nVisa ending in 4242" },
+        ],
+        [
+          "two different totals",
+          { printed: "Visa ending in 4242\nAmount charged $25.00" },
+        ],
+        [
+          "a card saved for later",
+          { printed: "Visa $20.00\nSaved cards\nVisa ending in 4242" },
+        ],
+        [
+          "two cards of the account",
+          { printed: "Visa ending in 4242 $20.00\nVisa ending in 4343" },
+        ],
+        ["an order from long before the recorded date", { lag: 8 }],
+        ["an order after the recorded date", { lag: -1 }],
+      ] as const)("changes nothing for %s", async (gap, change) => {
+        const { itemize, charge, card } = await readyToItemize({
+          checked: false,
+          ...change,
+        });
+        if (gap === "two cards of the account")
+          await q()
+            .update(financialAccount)
+            .set({
+              cardNumbers: ["4242", "4343"].map((last4) => ({
+                last4,
+                kind: "unknown" as const,
+                validFrom: null,
+                validTo: null,
+                note: null,
+              })),
+            })
+            .where(eq(financialAccount.id, card.id));
+        if (gap === "unknown card")
+          await q().update(financialAccount).set({ cardNumbers: [] });
+        if (gap === "another day")
+          await q()
+            .update(financialTransaction)
+            .set({ transactionDate: shiftPlainDate(today(), -25) })
+            .where(eq(financialTransaction.id, charge.id));
+        expect(await itemize()).toMatchObject({
+          status: "refused",
+          reason: "needs_member",
+          field: "payments",
+        });
+        expect(await lines()).toBe(0);
+      });
+
+      it("goes on after the bank's later date gave way to the order's", async () => {
+        const ready = await readyToItemize({ checked: false, lag: 3 });
+        expect(await ready.itemize()).toMatchObject({ status: "applied" });
+        expect(await saveFrom(ready)).toMatchObject({ status: "applied" });
+      });
+
+      it("stops once the recorded date changes", async () => {
+        const { target, itemize } = await readyToItemize({ checked: false });
+        await q()
+          .update(purchase)
+          .set({ date: shiftPlainDate(target.date!, 1) })
+          .where(eq(purchase.id, target.id));
+        await expect(itemize()).rejects.toThrow(/no longer active/);
+      });
+
+      it.each(["own", "shared", "lent"] as const)(
+        "names the store account only on a card nobody else uses: %s",
+        async (use) => {
+          const ready = await readyToItemize({
+            checked: false,
+            account: "none",
+            pinned: true,
+          });
+          const { home, target, card } = ready;
+          const partner = await partnerOf(home);
+          const everyone = await insert(ctx.db, "ledgerParty", {
+            kind: "household",
+            name: "Synthetic household",
+          });
+          await q()
+            .update(financialAccount)
+            .set({
+              identity: { kind: "credit_card", network: "visa" },
+              // One lent out is still its member's, and no less used by others.
+              ledgerPartyId: use === "lent" ? home.party.id : everyone.id,
+              primaryCardholderId: home.party.id,
+              authorizedUsers:
+                use === "own"
+                  ? []
+                  : [
+                      {
+                        ledgerPartyId: parseShortcodeFor(
+                          "ledgerParty",
+                          partner.party.shortcode,
+                        ),
+                        validFrom: null,
+                        validTo: null,
+                      },
+                    ],
+            })
+            .where(eq(financialAccount.id, card.id));
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await lines()).toBe(2);
+          expect(await saveFrom(ready)).toMatchObject({ status: "applied" });
+          const [row] = await q()
+            .select({ account: purchase.vendorAccountId })
+            .from(purchase)
+            .where(eq(purchase.id, target.id));
+          expect(row?.account).toBe(use === "own" ? home.account.id : null);
+        },
+      );
+
+      it.each([
+        ["the same payment", (text: string) => text, "applied"],
+        [
+          "another total",
+          (text: string) =>
+            text.replaceAll("$20.00", "$25.00").replace("$8.00", "$13.00"),
+          "refused",
+        ],
+        [
+          "another card",
+          (text: string) => text.replace("4242", "4343"),
+          "refused",
+        ],
+        [
+          "no card",
+          (text: string) => text.replace(" ending in 4242", ""),
+          "refused",
+        ],
+        [
+          "no clear total",
+          (text: string) =>
+            text
+              .replace(
+                "Grand total $20.00",
+                "Subtotal $20.00\nShipping $5.00\nAmount charged $25.00",
+              )
+              .replace("4242 $20.00", "4242 $25.00"),
+          "refused",
+        ],
+      ])(
+        "reads the order page again with %s",
+        async (_what, change, status) => {
+          const ready = await readyToItemize({ checked: false });
+          const { home, code } = ready;
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          await visit(code, pageOf("SYN-1001"), "reread");
+          const command = await claimed(home.primary);
+          await report(home.primary, command, { text: change(ready.text) });
+          expect(
+            await saveFrom(ready, await browserPageReference(command.id)),
+          ).toMatchObject({ status });
+          // Nor does the first page stand once a later one contradicts it.
+          expect(await saveFrom(ready)).toMatchObject({ status });
+        },
+      );
+
+      it.each(["before", "during"] as const)(
+        "books nothing after another read shows another card: %s the second reading",
+        async (when) => {
+          const { home, code, text, itemize } = await readyToItemize({
+            checked: false,
+          });
+          const reread = async () => {
+            await visit(code, pageOf("SYN-1001"), "reread");
+            await report(home.primary, await claimed(home.primary), {
+              text: text.replace("4242", "4343"),
+            });
+          };
+          if (when === "before") await reread();
+          expect(
+            await itemize("first", when === "during" ? reread : undefined),
+          ).toMatchObject({ status: "refused", field: "payments" });
+          expect(await lines()).toBe(0);
+        },
+      );
+
+      it("keeps the proof to the dispatch that gave it", async () => {
+        const ready = await readyToItemize({ checked: false });
+        const { code } = ready;
+        expect(await ready.itemize()).toMatchObject({ status: "applied" });
+        const { id } = await load(code);
+        const generation = crypto.randomUUID();
+        await q()
+          .update(run)
+          .set({ dispatchEventId: generation })
+          .where(eq(run.id, id));
+        // It could use nothing the page says, so the page is not read again.
+        expect(await visit(code, pageOf("SYN-1001"))).toMatchObject({
+          status: "refused",
+        });
+        await expect(
+          saveFrom({
+            ...ready,
+            enter: (db, work) =>
+              withTransactionDatabase(db, (tx) =>
+                work(tx, { runId: id, generation }),
+              ),
+          }),
+        ).rejects.toThrow(/Itemize this purchase first/);
+      });
+    });
 
     it("asks only what its member has to decide", async () => {
       const { home, target, pageRef, enter } = await readyToItemize();
@@ -1791,24 +2312,6 @@ Visa ending in 4242 $20.00`,
             memberPartyId: home.party.id,
           })
         ).items;
-      // The page is proven, so there is nothing to ask and nothing is saved.
-      await expect(save()).rejects.toThrow("can only itemize");
-      const cover = saveProductCover(
-        ctx.db,
-        { ...ctx.actor, writeSource: "pi_repair" },
-        enter,
-        {
-          requestKey: "cover",
-          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-          productShortcode: parseShortcodeFor("product", "PRD-2345"),
-          pageRef,
-          coverKey: parseShortcodeFor("image", "IMG-2345"),
-        },
-      );
-      await expect(cover).rejects.toThrow("can only itemize");
-      expect(await questions()).toEqual([]);
-      expect(await q().$count(browserOrderLocator)).toBe(0);
-
       const saved = {
         ledgerPartyId: home.party.id,
         vendorId: home.vendor.id,
@@ -1847,6 +2350,89 @@ Visa ending in 4242 $20.00`,
           detailUrl: pageOf("SYN-1001"),
         },
       ]);
+    });
+
+    it("links its items from its order page, and opens no other", async () => {
+      const ready = await readyToItemize();
+      const { home, target, code, enter } = ready;
+      const actor = { ...ctx.actor, writeSource: "pi_repair" as const };
+      const purchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
+      const itemized = await ready.itemize();
+      if (itemized.status !== "applied") throw new Error("Not itemized");
+      const link = async (pageRef: string) => {
+        const { lines } = await linkProducts(ctx.db, actor, enter, {
+          requestKey: pageRef,
+          purchaseShortcode,
+          pageRef,
+          lines: itemized.expenseShortcodes.map((expenseShortcode) => ({
+            expenseShortcode,
+            choices: [{ create: {} }],
+          })),
+        });
+        return lines;
+      };
+      // That page came without links, which says nothing about its items.
+      expect(await link(ready.pageRef)).toMatchObject(
+        [1, 2].map(() => ({ status: "refused", reason: "page_unusable" })),
+      );
+      expect(await q().$count(needsYouQuestion)).toBe(0);
+
+      const listing = (name: string) =>
+        `${ORIGIN}/products/${name.replaceAll(" ", "-")}`;
+      const readAgain = async () => {
+        await visit(code, pageOf("SYN-1001"), "reread");
+        const command = await claimed(home.primary);
+        expect(command.skipImages).toBe(true);
+        await report(home.primary, command, {
+          text: ready.text,
+          links: ["Pine mug", "Oak tray", "Pine mug rack"].map((label, i) => ({
+            ref: `l${i}`,
+            label,
+            href: listing(label),
+            kind: "other",
+          })),
+        });
+        return command.id;
+      };
+      const stored = async (id: string) => {
+        const [row] = await q()
+          .select()
+          .from(browserAgentCommand)
+          .where(eq(browserAgentCommand.id, id));
+        return row!.observation!;
+      };
+      const again = await readAgain();
+      expect((await stored(again)).links.map(({ label }) => label)).toEqual([
+        "Pine mug",
+        "Oak tray",
+      ]);
+      const linked = await link(await browserPageReference(again));
+      // Lines come back by id, in no set order.
+      const [named] = await q()
+        .select({ code: expense.shortcode })
+        .from(expense)
+        .where(eq(expense.name, "Pine mug"));
+      const mug = linked.find((line) => line.expenseShortcode === named?.code);
+      if (mug?.status !== "applied") throw new Error(JSON.stringify(linked));
+
+      // A Product without a cover stays a finding.
+      for (const kind of ["read", "follow", "reread"] as const)
+        expect([
+          kind,
+          await visit(code, listing("Pine mug"), kind),
+        ]).toMatchObject([kind, { status: "refused" }]);
+
+      const undo = (receiptRef: string) =>
+        undoRepairWrite(ctx.db, ctx.actor, home.party.id, {
+          purchaseShortcode,
+          receiptRef,
+        });
+      await undo(mug.receiptRef);
+      const [line] = await q()
+        .select({ productId: expense.productId })
+        .from(expense)
+        .where(eq(expense.shortcode, mug.expenseShortcode));
+      expect(line).toEqual({ productId: null });
     });
 
     it("itemizes its own purchase unless stopped, and never after an undo", async () => {

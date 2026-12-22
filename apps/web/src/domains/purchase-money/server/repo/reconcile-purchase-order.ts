@@ -505,7 +505,8 @@ function isIssuerCardFee(
   );
 }
 
-async function resolveAccountPurchaserId(
+/** The one member whose card or account this was on that day, if it was one's. */
+export async function resolveAccountPurchaserId(
   tx: Database,
   account: typeof financialAccount.$inferSelect,
   date: string | null,

@@ -81,8 +81,6 @@ import {
   readInitialBrowserPage,
   readBrowserRunStatusForGrant,
   saveBrowserRepairProposal,
-  decideBrowserRepairProposal,
-  applyBrowserRepairProposal,
   undoBrowserRepairProposal,
   computeStagedMediaDigests,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
@@ -98,7 +96,6 @@ import {
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
-import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
@@ -125,7 +122,6 @@ import {
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  device as deviceTable,
   email as emailTable,
   emailPurchaseLink,
   expense,
@@ -960,26 +956,14 @@ describe("non-agent host service authority", () => {
     for (const other of ["undo_repair_write", "set_repair_writes", "browser"])
       await expect(call(other, orderPage)).rejects.toThrow(/tool/i);
     // Nor can it leave a change waiting for the member to approve.
-    await expect(
-      local.saveBrowserRepairProposal({
-        generation,
-        proposalId: crypto.randomUUID(),
-        piTaskId: "older",
-        proposal: {
-          summary: "Older",
-          findings: [],
-          actions: [
-            {
-              id: "old",
-              label: "Older",
-              rationale: "Older way",
-              kind: "update_purchase_metadata",
-              orderId: "TEST-1001",
-            },
-          ],
-        },
-      }),
-    ).rejects.toThrow("proposes no changes");
+    const older = {
+      generation,
+      proposalId: crypto.randomUUID(),
+      piTaskId: "older",
+      proposal: { summary: "Older", findings: [], actions: [] },
+    };
+    expect(() => local.saveBrowserRepairProposal(older)).toThrow(/actions/);
+    expect(await db.$count(browserRepairProposal)).toBe(0);
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -1216,17 +1200,15 @@ describe("non-agent host service authority", () => {
       ).structuredContent,
     ).toMatchObject({ replayed: false });
 
-    // Runs Cubby starts by itself cannot be turned on yet.
-    expect(
+    // Runs Cubby starts by itself are off until a member turns them on.
+    expect(await unattendedEnabled(ctx.db, party.id)).toBe(false);
+    for (const unattended of [true, false]) {
       await member("run", {
         action: "set_repair_writes",
-        input: { enabled: true, unattended: true },
-      }),
-    ).toMatchObject({
-      isError: true,
-      content: [{ text: expect.stringContaining("by itself yet") }],
-    });
-    expect(await unattendedEnabled(ctx.db)).toBe(false);
+        input: { enabled: true, unattended },
+      });
+      expect(await unattendedEnabled(ctx.db, party.id)).toBe(unattended);
+    }
     await member("run", {
       action: "set_repair_writes",
       input: { enabled: false },
@@ -2617,6 +2599,28 @@ describe("non-agent host service authority", () => {
     expect((await read()).isError).toBe(true);
   });
 
+  function repairMail(
+    partyId: LedgerPartyId,
+    vendorId: VendorId | null,
+    number: string,
+  ) {
+    return syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: partyId,
+      mailboxId: "repair-test",
+      messageId: "synthetic-order",
+      vendorId: vendorId,
+      sender: "receipt@example.test",
+      subject: "Synthetic order",
+      receivedAt: new Date(),
+      rawChecksum: "a".repeat(64),
+      content: {
+        bodyText: "Order " + number,
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+  }
+
   async function reviewedParcelFixture(reference: "primary" | "alternate") {
     const url = "https://store.example/orders/TEST-495";
     const {
@@ -2723,7 +2727,7 @@ describe("non-agent host service authority", () => {
         },
       });
       const proposalId = crypto.randomUUID();
-      const proposal = { summary: "Order reviewed", findings: [], actions: [] };
+      const proposal = { summary: "Order reviewed", findings: [] };
       const { ClaimLapsedError } = await import("./agent-services");
       const save = host.saveBrowserRepairProposal({
         generation,
@@ -2747,371 +2751,11 @@ describe("non-agent host service authority", () => {
           })
           .from(browserRepairProposal)
           .where(eq(browserRepairProposal.runId, owned.id)),
-      ).toEqual(superseded ? [] : [{ id: proposalId, proposal }]);
-    },
-  );
-
-  it("holds package conflicts for review without blocking independent metadata", async () => {
-    const { owned, db, blue, green, generation } = await parcelFixture(
-      "https://store.example/orders/TEST-495",
-      "repair",
-    );
-    await db
-      .update(product)
-      .set({ name: "Blue clay 1 kg" })
-      .where(eq(product.shortcode, blue.productId));
-    await db
-      .update(expense)
-      .set({ name: "Blue clay 500 g", lineBasis: "item_line" })
-      .where(eq(expense.shortcode, blue.expenseId));
-    const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
-      generation,
-      proposalId: crypto.randomUUID(),
-      piTaskId: "metadata",
-      proposal: {
-        summary: "Check catalog metadata",
-        findings: [],
-        actions: [blue, green].map((item) => ({
-          kind: "update_product_metadata" as const,
-          id: item.productId,
-          label: "Save notes",
-          rationale: "Listing checked",
-          productShortcode: item.productId,
-          notes: "Listing checked",
-        })),
-      },
-    });
-    expect(result.pendingReviewActionIds).toEqual([blue.productId]);
-    expect(result.autoApprovedActionIds).toEqual([green.productId]);
-    expect(result.applyResult?.appliedCount).toBe(1);
-    const [held] = await db
-      .select({ notes: product.notes })
-      .from(product)
-      .where(eq(product.shortcode, blue.productId));
-    expect(held?.notes).toBeNull();
-  });
-
-  it.each([
-    "exact",
-    "changed after save",
-    "package conflict",
-    "other variant",
-    "unvisited",
-    "wrong code",
-    "truncated",
-  ])(
-    "binds automatic Product locators to their observed variant (%s)",
-    async (scenario) => {
-      const url = "https://store.example/products/blend";
-      const { owned, db, blue, member, generation, order } =
-        await parcelFixture(url, "repair");
-      if (scenario === "package conflict")
-        await db
-          .update(expense)
-          .set({ name: "Synthetic blend 500 g", lineBasis: "item_line" })
-          .where(eq(expense.shortcode, blue.expenseId));
-      const name =
-        scenario === "package conflict"
-          ? "Synthetic blend 1 kg"
-          : "Synthetic blend half cup bag";
-      await db
-        .update(product)
-        .set({ name })
-        .where(eq(product.shortcode, blue.productId));
-      const title =
-        scenario === "other variant" ? "Synthetic blend half cup jar" : name;
-      const sku = "BAG-A1";
-      await db.insert(browserAgentCommand).values({
-        runId: owned.id,
-        ledgerPartyId: member.id,
-        userId: ctx.actor.userId,
-        generation,
-        piTaskId: "listing",
-        kind: "read",
-        url,
-        expectedHost: "store.example",
-        status: "completed",
-        expiresAt: new Date(Date.now() + 60000),
-        completedAt: new Date(),
-        observation: {
-          url,
-          finalUrl: url,
-          origin: new URL(url).origin,
-          title,
-          kind: "product",
-          headings: [],
-          text: title + " SKU: " + sku,
-          tables: [],
-          identifiers: {},
-          links: [],
-          images: [],
-          challenge: { detected: false },
-          truncated: scenario === "truncated",
-          observedAt: new Date().toISOString(),
-        },
-      });
-      const proposalId = crypto.randomUUID();
-      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "save",
-        proposal: {
-          summary: "Verify product evidence",
-          findings: [],
-          actions: [
-            {
-              kind: "record_browser_evidence",
-              id: "listing",
-              label: "Save listing",
-              rationale: "Observed listing",
-              purchaseShortcode: order.shortcode,
-              productEvidence: [
-                {
-                  productShortcode: blue.productId,
-                  url: scenario === "unvisited" ? url + "-other" : url,
-                  sku: scenario === "wrong code" ? "JAR-A1" : sku,
-                },
-              ],
-            },
-          ],
-        },
-      });
-      const drift = scenario === "changed after save";
-      const exact = scenario === "exact" || drift;
-      expect(result.pendingReviewActionIds).toEqual(exact ? [] : ["listing"]);
-      expect(await db.select().from(browserProductEvidence)).toHaveLength(
-        exact ? 1 : 0,
+      ).toEqual(
+        superseded
+          ? []
+          : [{ id: proposalId, proposal: { ...proposal, actions: [] } }],
       );
-      if (!exact) return;
-      if (drift)
-        await db
-          .update(browserProductEvidence)
-          .set({ sku: "NEW-1" })
-          .where(eq(browserProductEvidence.url, url));
-      const undo = await undoBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        member,
-        owned.shortcode,
-        { proposalId },
-      );
-      expect(undo.undoneCount).toBe(drift ? 0 : 1);
-      expect(
-        await db
-          .select({ sku: browserProductEvidence.sku })
-          .from(browserProductEvidence),
-      ).toEqual(drift ? [{ sku: "NEW-1" }] : []);
-    },
-  );
-
-  it.each([
-    "selected",
-    "accessory listing",
-    "accessory link",
-    "accessory SKU",
-    "labeled SKU",
-    "color in SKU",
-    "actual accessory",
-    "catalog match",
-    "catalog conflict",
-    "recommendation",
-    "unrelated SKU",
-    "inline SKU",
-    "table SKU",
-    "partial SKU",
-    "recommended link",
-    "shared destination",
-    "duplicate link",
-    "ambiguous link",
-    "contradicted link",
-  ])(
-    "binds automatic Product links to the selected listing (%s)",
-    async (scenario) => {
-      const url = "https://store.example/products/ceramic-mug";
-      const { owned, db, blue, green, vendor, member, generation } =
-        await parcelFixture(url, "repair");
-      const mug = "Synthetic ceramic mug violet";
-      const lid = "Replacement lid for " + mug;
-      const name = scenario === "actual accessory" ? lid : mug;
-      await db
-        .update(expense)
-        .set({
-          name,
-          productId: null,
-          productQuantity: null,
-          lineBasis: "item_line",
-        })
-        .where(eq(expense.shortcode, blue.expenseId));
-      const shared = scenario === "shared destination";
-      const other = "Ceramic mug violet";
-      if (shared)
-        await db
-          .update(expense)
-          .set({
-            name: other,
-            productId: null,
-            productQuantity: null,
-            lineBasis: "item_line",
-          })
-          .where(eq(expense.shortcode, green.expenseId));
-      const sku = scenario === "color in SKU" ? "VIOLET-317" : "MUG-317";
-      const catalog = scenario.startsWith("catalog");
-      if (catalog) {
-        const source = "vendor-" + vendor.id;
-        await db.insert(externalSource).values({
-          slug: source,
-          label: "Synthetic issuer",
-          vendorId: vendor.id,
-        });
-        const [item] = await db
-          .update(product)
-          .set({
-            name:
-              scenario === "catalog match"
-                ? name
-                : "Synthetic ceramic mug ivory",
-          })
-          .where(eq(product.shortcode, blue.productId))
-          .returning({ id: product.id });
-
-        await db.insert(entityExternalId).values({
-          entityKind: "product",
-          entityId: item!.id,
-          source,
-          kind: "retailer_sku",
-          externalId: sku,
-          isPrimary: true,
-        });
-      }
-      const title =
-        scenario === "recommended link" ||
-        scenario === "recommendation" ||
-        scenario === "contradicted link"
-          ? "Synthetic ceramic mug ivory"
-          : scenario === "accessory listing"
-            ? lid
-            : name;
-      const linked = scenario.endsWith("link");
-      const links = linked
-        ? [url, scenario === "ambiguous link" ? url + "-other" : url].map(
-            (href, i) => ({
-              ref: String(i + 1),
-              href,
-              label: scenario === "accessory link" ? lid : name,
-              kind: "product" as const,
-            }),
-          )
-        : [];
-      const pageUrl =
-        scenario === "recommended link"
-          ? url + "-ivory"
-          : linked && scenario !== "contradicted link"
-            ? "https://store.example/orders/TEST-495"
-            : url;
-      await db.insert(browserAgentCommand).values({
-        runId: owned.id,
-        ledgerPartyId: member.id,
-        userId: ctx.actor.userId,
-        generation,
-        piTaskId: "read",
-        kind: "read",
-        url: pageUrl,
-        expectedHost: "store.example",
-        status: "completed",
-        expiresAt: new Date(Date.now() + 60000),
-        completedAt: new Date(),
-        observation: {
-          url: pageUrl,
-          finalUrl: pageUrl,
-          origin: new URL(url).origin,
-          title,
-          kind:
-            pageUrl === url || scenario === "recommended link"
-              ? "product"
-              : "order",
-          headings: [title],
-          text:
-            scenario === "color in SKU"
-              ? "Synthetic ceramic mug SKU: " + sku
-              : scenario === "accessory SKU"
-                ? lid + " SKU: " + sku
-                : scenario === "labeled SKU"
-                  ? "SYNTHETIC Ceramic-Mug (violet) — SKU: " + sku
-                  : scenario === "table SKU"
-                    ? "noise\n".repeat(601)
-                    : scenario === "partial SKU"
-                      ? name + " " + sku + "-XL"
-                      : catalog || scenario === "inline SKU"
-                        ? name + " " + sku
-                        : title + "\nYou might also like\nViolet plate " + sku,
-          tables: scenario === "table SKU" ? [{ rows: [[name, sku]] }] : [],
-          identifiers: { sku },
-          links,
-          images: [],
-          challenge: { detected: false },
-          truncated: false,
-          observedAt: new Date().toISOString(),
-        },
-      });
-      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId: crypto.randomUUID(),
-        piTaskId: "listing",
-        proposal: {
-          summary: "Check listing",
-          findings: [],
-          actions: [
-            {
-              id: "mug",
-              kind: "link_expense_product",
-              label: "Link mug",
-              rationale: "Listing identity",
-              expenseShortcode: blue.expenseId,
-              ...(catalog
-                ? {
-                    existingProductShortcode: blue.productId,
-                    evidenceIdentifiers: { sku },
-                  }
-                : {
-                    createProduct: {
-                      name,
-                      productUrl: url,
-                      ...(scenario.endsWith("SKU") ? { sku } : {}),
-                    },
-                  }),
-            },
-            ...(shared
-              ? [
-                  {
-                    id: "other",
-                    kind: "link_expense_product" as const,
-                    label: "Other mug",
-                    rationale: "Same listing",
-                    expenseShortcode: green.expenseId,
-                    createProduct: { name: other, productUrl: url },
-                  },
-                ]
-              : []),
-          ],
-        },
-      });
-      const automatic =
-        scenario === "labeled SKU" ||
-        scenario === "actual accessory" ||
-        scenario === "catalog match" ||
-        scenario === "selected" ||
-        scenario === "inline SKU" ||
-        scenario === "table SKU" ||
-        scenario === "duplicate link";
-      expect(result.autoApprovedActionIds).toEqual(automatic ? ["mug"] : []);
-      expect(result.pendingReviewActionIds).toEqual(
-        automatic ? [] : shared ? ["mug", "other"] : ["mug"],
-      );
-      const [line] = await db
-        .select({ productId: expense.productId })
-        .from(expense)
-        .where(eq(expense.shortcode, blue.expenseId));
-      expect(line!.productId !== null).toBe(automatic);
     },
   );
 
@@ -3331,12 +2975,10 @@ describe("non-agent host service authority", () => {
     "waived",
     "member decline",
     "released",
-    "member edit",
   ] as const)(
-    "rechecks product policy after reading the receipt (%s)",
+    "offers a Product match only where the line's policy expects one (%s)",
     async (scenario) => {
-      const { order, blue, owned, member, db, load, generation } =
-        await reviewedParcelFixture("primary");
+      const { blue, db, load } = await reviewedParcelFixture("primary");
       const target = eq(expense.shortcode, blue.expenseId);
       await db
         .update(expense)
@@ -3396,61 +3038,14 @@ describe("non-agent host service authority", () => {
             at: new Date("2026-01-02"),
           });
       }
-      const eligible =
-        scenario === "item" ||
-        scenario === "member edit" ||
-        scenario === "released";
+      const eligible = scenario === "item" || scenario === "released";
       const current = (await load()).purchase;
-      const proposalId = crypto.randomUUID();
-      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "catalog",
-        proposal: {
-          summary: "Check product",
-          findings: [],
-          actions: [
-            {
-              id: "cup",
-              kind: "link_expense_product",
-              label: "Link cup",
-              rationale: "Exact catalog match",
-              purchaseShortcode: order.shortcode,
-              expenseShortcode: blue.expenseId,
-              existingProductShortcode: blue.productId,
-            },
-          ],
-        },
-      });
-      expect(result.autoApprovedActionIds).toEqual(eligible ? ["cup"] : []);
-      expect(result.pendingReviewActionIds).toEqual(eligible ? [] : ["cup"]);
-      const read = async () =>
-        (await load()).purchase?.expenses.find(
-          (row) => row.shortcode === blue.expenseId,
-        );
-      expect((await read())?.productShortcode).toBe(
-        eligible ? blue.productId : null,
-      );
       expect(current?.gaps?.includes("unlinked_expense")).toBe(eligible);
       expect(
         current?.catalogCandidates.some(
           (row) => row.shortcode === blue.productId,
         ),
       ).toBe(eligible);
-      if (!eligible) return;
-      if (scenario === "member edit")
-        await db.update(expense).set({ productQuantity: 3 }).where(target);
-      const undo = await undoBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        member,
-        owned.shortcode,
-        { proposalId },
-      );
-      expect(undo.undoneCount).toBe(scenario === "member edit" ? 0 : 1);
-      expect((await read())?.productShortcode).toBe(
-        scenario === "member edit" ? blue.productId : null,
-      );
     },
   );
 
@@ -4037,683 +3632,6 @@ describe("non-agent host service authority", () => {
     },
   );
 
-  function repairMail(
-    partyId: LedgerPartyId,
-    vendorId: VendorId | null,
-    number: string,
-  ) {
-    return syntheticRetainedMail(ctx.db, {
-      ledgerPartyId: partyId,
-      mailboxId: "repair-test",
-      messageId: "synthetic-order",
-      vendorId: vendorId,
-      sender: "receipt@example.test",
-      subject: "Synthetic order",
-      receivedAt: new Date(),
-      rawChecksum: "a".repeat(64),
-      content: {
-        bodyText: "Order " + number,
-        bodyHtml: null,
-        snippet: null,
-      },
-    });
-  }
-
-  it.each(["apply", "undo"] as const)(
-    "keeps order and audit consistent when Mail arrives during %s",
-    async (phase) => {
-      const { db, vendor, order, owned, generation, member } =
-        await reviewedParcelFixture("primary");
-      const orderId = "TEST-495";
-      await db
-        .update(purchase)
-        .set({ orderId: null })
-        .where(eq(purchase.id, order.id));
-      await db
-        .update(browserOrderLocator)
-        .set({ orderKey: orderMemoryKey(orderId)!, orderId })
-        .where(eq(browserOrderLocator.purchaseId, order.id));
-      await db
-        .update(browserAgentCommand)
-        .set({
-          observation: sql`${browserAgentCommand.observation} || jsonb_build_object('text', ${"Order #" + orderId}::text)`,
-        })
-        .where(eq(browserAgentCommand.runId, owned.id));
-      const proposalId = crypto.randomUUID();
-      const apply = () =>
-        saveBrowserRepairProposal(ctx.db, owned.id, {
-          generation,
-          proposalId,
-          piTaskId: "order",
-          proposal: {
-            summary: "Check number",
-            findings: [],
-            actions: [
-              {
-                id: "repair",
-                label: "Order",
-                rationale: "Order detail",
-                kind: "update_purchase_metadata",
-                purchaseShortcode: order.shortcode,
-                orderId,
-              },
-            ],
-          },
-        });
-      const undo = () =>
-        undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
-          proposalId,
-        });
-      if (phase === "undo") await apply();
-      const snapshot = async () => ({
-        purchase: await db
-          .select({ orderId: purchase.orderId, updatedAt: purchase.updatedAt })
-          .from(purchase)
-          .where(eq(purchase.id, order.id)),
-        audit: await db
-          .select({ id: auditLog.id })
-          .from(auditLog)
-          .where(eq(auditLog.entityId, order.id))
-          .orderBy(auditLog.id),
-      });
-      const before = await snapshot();
-      expect(before.purchase[0]?.orderId).toBe(
-        phase === "undo" ? orderId : null,
-      );
-      const mail = await repairMail(member.id, vendor.id, orderId);
-      // SHARE permits the writer's row lock and preflight. Release the
-      // UPDATE only once PostgreSQL confirms it is waiting on this connection.
-      const ready = Promise.withResolvers<void>();
-      const arrival = db.transaction(async (tx) => {
-        await tx.execute(sql`LOCK TABLE "Purchase" IN SHARE MODE`);
-        await tx.insert(orderMailEvent).values({
-          orderMailId: mail.id,
-          event: "placed",
-          orderId,
-          sourceKey: "order-race",
-        });
-        ready.resolve();
-        await expect
-          .poll(
-            async () => {
-              const rows = await tx.execute(
-                sql`SELECT 1 FROM pg_locks
-          WHERE relation='"Purchase"'::regclass AND mode='RowExclusiveLock'
-            AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`,
-                "objects",
-              );
-              return rows.length;
-            },
-            { timeout: 5000 },
-          )
-          .toBe(1);
-      });
-      await Promise.race([ready.promise, arrival]);
-      const [, result] = await Promise.all([
-        arrival,
-        phase === "apply" ? apply() : undo(),
-      ]);
-      expect(result).toMatchObject(
-        phase === "apply"
-          ? { applyResult: { failedCount: 1, appliedCount: 0 } }
-          : { failedCount: 1, undoneCount: 0 },
-      );
-      expect(await snapshot()).toEqual(before);
-      expect(
-        await db
-          .select({ orderId: orderMailEvent.orderId })
-          .from(orderMailEvent)
-          .where(eq(orderMailEvent.orderMailId, mail.id)),
-      ).toEqual([{ orderId }]);
-    },
-  );
-
-  it("rejects duplicate order URL writes before saving either action", async () => {
-    const { owned, order, generation, url } =
-      await reviewedParcelFixture("primary");
-    const action = {
-      id: "locator",
-      label: "Order",
-      rationale: "Order details",
-      purchaseShortcode: order.shortcode,
-      kind: "update_purchase_metadata" as const,
-      orderLocatorUrl: url,
-    };
-    const proposalId = crypto.randomUUID();
-    const save = (extra: boolean) =>
-      saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "order",
-        proposal: {
-          summary: "Check order URL",
-          findings: [],
-          actions: extra
-            ? [
-                action,
-                {
-                  id: "evidence",
-                  label: "Detail",
-                  rationale: "Same order",
-                  kind: "record_browser_evidence",
-                  detailUrl: url.replace("store.example", "STORE.example"),
-                },
-              ]
-            : [action],
-        },
-      });
-    await expect(save(true)).rejects.toThrow("one order URL per Purchase");
-    // A corrected submission can still use the same task and proposal ID.
-    const accepted = await save(false);
-    expect([
-      ...(accepted.autoApprovedActionIds ?? []),
-      ...(accepted.pendingReviewActionIds ?? []),
-    ]).toEqual(["locator"]);
-  });
-
-  it.each([
-    ["unsupported", "number", "review"],
-    ["different", "number", "review"],
-    ["truncated", "number", "review"],
-    ["unbound", "number", "review"],
-    ["unverified", "number", "review"],
-    ["mail before", "number", "review"],
-    ["deleted original", "number", "review"],
-    ["vendorless", "number", "review"],
-    ["other purchase", "locator", "review"],
-    ["wrong locator", "locator", "review"],
-    ["wrong detail", "detail", "review"],
-    ["matched", "number", "undo"],
-    ["notes edited", "number", "undo"],
-    ["unrelated mail", "number", "undo"],
-    ["matching detail", "detail", "undo"],
-    ["matching locator", "locator", "undo"],
-    ["edited", "number", "preserve"],
-    ["vendor changed", "number", "preserve"],
-    ["mail after", "number", "preserve"],
-    ["detail order edited", "detail", "preserve"],
-    ["locator order edited", "locator", "preserve"],
-  ] as const)(
-    "checks the observed order against the purchase before automatic repair (%s)",
-    async (scenario, field, outcome) => {
-      const { db, vendor, order, owned, generation, url, member } =
-        await reviewedParcelFixture("primary");
-      const orderId = "TEST-495";
-      const locator = field !== "number";
-      if (!locator)
-        await db
-          .update(purchase)
-          .set({ orderId: null })
-          .where(eq(purchase.id, order.id));
-      if (scenario !== "unbound")
-        await db
-          .update(browserOrderLocator)
-          .set({ orderKey: orderMemoryKey(orderId)!, orderId })
-          .where(eq(browserOrderLocator.purchaseId, order.id));
-      if (
-        scenario === "unverified" ||
-        scenario === "matching locator" ||
-        scenario === "other purchase"
-      ) {
-        const patch =
-          scenario !== "other purchase"
-            ? { verifiedAt: null, detailUrl: null }
-            : {
-                purchaseId: (
-                  await insertWithShortcode(ctx.db, "purchase", {
-                    vendorId: vendor.id,
-                    date: "2026-01-02",
-                  })
-                ).id,
-              };
-        await db
-          .update(browserOrderLocator)
-          .set(patch)
-          .where(eq(browserOrderLocator.purchaseId, order.id));
-      }
-      if (scenario !== "unsupported") {
-        const text =
-          "Order #" +
-          (scenario === "different" || scenario.startsWith("wrong")
-            ? "OTHER-888"
-            : orderId);
-        await db
-          .update(browserAgentCommand)
-          .set({
-            observation: sql`${browserAgentCommand.observation} || jsonb_build_object('text', ${text}::text, 'truncated', ${scenario === "truncated"}::boolean)`,
-          })
-          .where(eq(browserAgentCommand.runId, owned.id));
-      }
-      const addMail = async (number: string) => {
-        const mail = await repairMail(
-          member.id,
-          scenario === "vendorless" ? null : vendor.id,
-          number,
-        );
-        if (scenario === "deleted original")
-          await db
-            .update(emailTable)
-            .set({ status: "deleted" })
-            .where(eq(emailTable.orderMailId, mail.id));
-        await insertAndReturn(ctx.db, orderMailEvent, {
-          orderMailId: mail.id,
-          event: "placed",
-          orderId: number,
-          sourceKey: "order-repair-test",
-        });
-      };
-      if (
-        scenario === "mail before" ||
-        scenario === "vendorless" ||
-        scenario === "deleted original"
-      )
-        await addMail(orderId);
-      if (scenario === "unrelated mail") await addMail("UNRELATED-1");
-      const proposalId = crypto.randomUUID();
-      const base = {
-        id: "repair",
-        label: "Order",
-        rationale: "Order details",
-        purchaseShortcode: order.shortcode,
-      };
-      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "order",
-        proposal: {
-          summary: "Check number",
-          findings: [],
-          actions: [
-            field === "detail"
-              ? {
-                  ...base,
-                  kind: "record_browser_evidence",
-                  detailUrl: url.replace("store.example", "STORE.example"),
-                }
-              : {
-                  ...base,
-                  kind: "update_purchase_metadata",
-                  ...(locator ? { orderLocatorUrl: url } : { orderId }),
-                },
-          ],
-        },
-      });
-      const numberChanged =
-        scenario === "edited" ||
-        scenario === "locator order edited" ||
-        scenario === "detail order edited";
-      const matched = outcome !== "review";
-      expect(result.autoApprovedActionIds).toEqual(matched ? ["repair"] : []);
-      expect(result.pendingReviewActionIds).toEqual(matched ? [] : ["repair"]);
-      const current = async () =>
-        (
-          await db
-            .select({ orderId: purchase.orderId })
-            .from(purchase)
-            .where(eq(purchase.id, order.id))
-        )[0]?.orderId;
-      expect(await current()).toBe(matched || locator ? orderId : null);
-      if (!matched) return;
-      if (numberChanged)
-        await db
-          .update(purchase)
-          .set({ orderId: "MEMBER-123" })
-          .where(eq(purchase.id, order.id));
-      if (scenario === "notes edited")
-        await db
-          .update(purchase)
-          .set({ notes: "Keep this note" })
-          .where(eq(purchase.id, order.id));
-      if (scenario === "vendor changed") {
-        const replacement = await insertWithShortcode(ctx.db, "vendor", {
-          name: "Replacement",
-        });
-        const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-          vendorId: replacement.id,
-          ledgerPartyId: member.id,
-        });
-        await db
-          .update(purchase)
-          .set({ vendorId: replacement.id, vendorAccountId: account.id })
-          .where(eq(purchase.id, order.id));
-      }
-      if (scenario === "mail after") await addMail(orderId);
-      const undo = await undoBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        member,
-        owned.shortcode,
-        { proposalId },
-      );
-      const held = outcome === "preserve";
-      expect(undo.undoneCount).toBe(held ? 0 : 1);
-      const [row] = await db
-        .select({ notes: purchase.notes })
-        .from(purchase)
-        .where(eq(purchase.id, order.id));
-      expect(row?.notes).toBe(
-        scenario === "notes edited" ? "Keep this note" : null,
-      );
-      expect(await current()).toBe(
-        numberChanged ? "MEMBER-123" : locator || held ? orderId : null,
-      );
-      const [saved] = await db
-        .select({ detailUrl: browserOrderLocator.detailUrl })
-        .from(browserOrderLocator)
-        .where(eq(browserOrderLocator.purchaseId, order.id));
-      expect(saved?.detailUrl).toBe(
-        scenario === "matching locator" ? null : url,
-      );
-    },
-  );
-
-  async function parcelReview(
-    reference: "primary" | "alternate",
-    pair = false,
-  ) {
-    const {
-      url,
-      member,
-      owned,
-      db,
-      order,
-      blue,
-      green,
-      sibling,
-      target,
-      load,
-      text,
-      generation,
-    } = await reviewedParcelFixture(reference);
-    const proposalId = crypto.randomUUID();
-    const otherSlip = "Packing slip for TESTTRACKB: 2 green cups only.";
-    const lineAction = (
-      id: string,
-      parcel: typeof target,
-      item: typeof blue,
-      trackingNumber: string,
-      evidenceQuote: string,
-    ) => ({
-      kind: "attach_parcel_line" as const,
-      id,
-      label: "Cups",
-      rationale: "Packing slip",
-      purchaseShortcode: order.shortcode,
-      shipmentShortcode: parcel.shortcode,
-      productShortcode: item.productId,
-      expenseShortcode: item.expenseId,
-      quantity: item.quantity,
-      trackingNumber,
-      sourceUrl: url,
-      evidenceQuote,
-    });
-    const save = (quote: string, quantity = 2) => {
-      const actions = [
-        lineAction("cups", target, { ...blue, quantity }, "TESTTRACKA", quote),
-      ];
-      if (pair)
-        actions.push(
-          lineAction("green", sibling, green, "TESTTRACKB", otherSlip),
-        );
-      return saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "review",
-        proposal: { summary: "Check parcel", findings: [], actions },
-      });
-    };
-    const slip = "2 Pine cup blue in TESTTRACKA";
-    const setPage = (excerpt: string) => {
-      const page = pair ? excerpt + "\n" + otherSlip : excerpt;
-      return db
-        .update(browserAgentCommand)
-        .set({
-          observation: sql`jsonb_set(${browserAgentCommand.observation}, '{text}', to_jsonb(${page}::text))`,
-        })
-        .where(eq(browserAgentCommand.runId, owned.id));
-    };
-    async function approve() {
-      await setPage(slip);
-      expect(await save(slip)).toMatchObject({ status: "proposed" });
-      const contents = async () =>
-        (await load()).purchase?.shipments.find(
-          (row) => row.shortcode === target.shortcode,
-        )?.items;
-      expect(await contents()).toEqual([]);
-      // The local coordinator is offline. Its retry must honor the persisted decision.
-      await expect(
-        decideBrowserRepairProposal(
-          ctx.db,
-          ctx.actor,
-          member,
-          owned.shortcode,
-          {
-            proposalId,
-            decision: "approved",
-            approvedActionIds: pair ? ["cups", "green"] : ["cups"],
-          },
-        ),
-      ).rejects.toThrow(/decision was saved/);
-      const apply = () =>
-        applyBrowserRepairProposal(ctx.db, owned.id, {
-          generation,
-          proposalId,
-          operationId: "apply",
-        });
-      return {
-        apply,
-        contents,
-        setPage,
-        slip,
-        db,
-        target,
-        sibling,
-        member,
-        order,
-        owned,
-        proposalId,
-        blue,
-        load,
-        green,
-      };
-    }
-
-    return { approve, save, text, slip, setPage, db, sibling, blue };
-  }
-
-  it("refuses clipped quotes, reused numbers and incomplete lines before review", async () => {
-    const { save, text, slip, setPage, db, sibling, blue } =
-      await parcelReview("primary");
-    await expect(save(text + " invented")).rejects.toThrow(/exact quote/);
-    // A real number elsewhere on the page cannot validate a clipped quote
-    // from a different package. Check the text outside both quote edges.
-    await setPage(
-      [text, slip + "9", "XTESTTRACKA: both blue cups", slip + "-2"].join("\n"),
-    );
-    await expect(save(slip)).rejects.toThrow(/exact quote/);
-    await expect(save("TESTTRACKA: both blue cups")).rejects.toThrow(
-      /exact quote/,
-    );
-    await expect(save(slip + "-2")).rejects.toThrow(/exact quote/);
-    // Separate shipment windows allow reuse. A number alone cannot pick one.
-    await updateShipmentRowWithIdentity(ctx.db, sibling.id, {
-      extraTrackingNumbers: [
-        {
-          trackingNumber: "test track a",
-          carrierId: null,
-          carrierName: null,
-        },
-      ],
-    });
-    await expect(save(text)).rejects.toThrow(/complete purchase line/);
-    await updateShipmentRowWithIdentity(ctx.db, sibling.id, {
-      extraTrackingNumbers: [],
-    });
-    await expect(save(text, 1)).rejects.toThrow(/complete purchase line/);
-    const [cup] = await db
-      .select({ id: product.id })
-      .from(product)
-      .where(eq(product.shortcode, blue.productId));
-    const [existing] = await db
-      .insert(shipmentItem)
-      .values({
-        shipmentId: sibling.id,
-        productId: cup!.id,
-        expenseId: null,
-        quantity: null,
-      })
-      .returning({ id: shipmentItem.id });
-    await expect(save(text)).rejects.toThrow(/complete purchase line/);
-    await db.delete(shipmentItem).where(eq(shipmentItem.id, existing!.id));
-  });
-  async function approvedParcel(
-    reference: "primary" | "alternate",
-    pair = false,
-  ) {
-    return (await parcelReview(reference, pair)).approve();
-  }
-
-  it("preserves an independent approved parcel when a legacy quote is clipped", async () => {
-    const { apply, contents, setPage, slip, load, sibling, green } =
-      await approvedParcel("primary", true);
-    await setPage(slip + "9");
-    const result = await apply();
-    expect(result).toMatchObject({
-      status: "partially_applied",
-      summary: { failedCount: 1, appliedCount: 1 },
-    });
-    expect(await apply()).toEqual(result);
-    expect(await contents()).toEqual([]);
-    expect(
-      (await load()).purchase?.shipments.find(
-        (row) => row.shortcode === sibling.shortcode,
-      )?.items,
-    ).toEqual([
-      {
-        expenseShortcode: green.expenseId,
-        productShortcode: green.productId,
-        quantity: 2,
-      },
-    ]);
-  });
-
-  it.each(["clipped quote", "removed reference", "reused number"] as const)(
-    "records a failed parcel action when approval proof changes (%s)",
-    async (cause) => {
-      const { apply, contents, setPage, slip, target, sibling } =
-        await approvedParcel("alternate");
-      if (cause === "clipped quote") await setPage(slip + "9");
-      else if (cause === "removed reference")
-        await updateShipmentRowWithIdentity(ctx.db, target.id, {
-          extraTrackingNumbers: [],
-        });
-      else
-        await updateShipmentRowWithIdentity(ctx.db, sibling.id, {
-          extraTrackingNumbers: [
-            {
-              trackingNumber: "test track a",
-              carrierId: null,
-              carrierName: null,
-            },
-          ],
-        });
-      const failed = await apply();
-      expect(failed).toMatchObject({
-        status: "failed",
-        summary: {
-          failedCount: 1,
-          appliedCount: 0,
-          outcomes: [
-            {
-              actionId: "cups",
-              status: "failed",
-              detail: expect.stringMatching(
-                cause === "clipped quote"
-                  ? /exact quote/
-                  : cause === "removed reference"
-                    ? /parcel or its purchase changed/
-                    : /complete purchase line/,
-              ),
-            },
-          ],
-        },
-      });
-      expect(await apply()).toEqual(failed);
-      expect(await contents()).toEqual([]);
-    },
-  );
-
-  it.each(["primary", "alternate"] as const)(
-    "member approves a parcel with quoted evidence and can undo it once (%s)",
-    async (reference) => {
-      const {
-        apply,
-        contents,
-        db,
-        target,
-        member,
-        order,
-        owned,
-        proposalId,
-        blue,
-      } = await approvedParcel(reference);
-      expect(await apply()).toMatchObject({ status: "applied" });
-      expect(await apply()).toMatchObject({ status: "applied" });
-      expect(await contents()).toEqual([
-        {
-          expenseShortcode: blue.expenseId,
-          productShortcode: blue.productId,
-          quantity: 2,
-        },
-      ]);
-      const undo = () =>
-        undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
-          proposalId,
-        });
-      if (reference === "alternate") {
-        await updateShipmentRowWithIdentity(ctx.db, target.id, {
-          extraTrackingNumbers: [],
-        });
-        // The cited reference was corrected. Undo still owns the exact
-        // item revision and must leave the corrected references alone.
-      }
-      const nextOwner = await insertWithShortcode(ctx.db, "ledgerParty", {
-        kind: "member",
-        name: "Synthetic new purchaser",
-      });
-      await db
-        .update(purchase)
-        .set({ purchaserOverrideId: nextOwner.id })
-        .where(eq(purchase.id, order.id));
-      expect(await undo()).toMatchObject({ failedCount: 1, undoneCount: 0 });
-      await db
-        .update(purchase)
-        .set({ purchaserOverrideId: null })
-        .where(eq(purchase.id, order.id));
-      expect(await contents()).toMatchObject([{ quantity: 2 }]);
-      await db
-        .update(shipmentItem)
-        .set({ quantity: 1 })
-        .where(eq(shipmentItem.shipmentId, target.id));
-      expect(await undo()).toMatchObject({ failedCount: 1 });
-      expect(await contents()).toMatchObject([{ quantity: 1 }]);
-      await db
-        .update(shipmentItem)
-        .set({ quantity: 2 })
-        .where(eq(shipmentItem.shipmentId, target.id));
-      expect(await undo()).toMatchObject({ undoneActionIds: ["cups"] });
-      expect(await contents()).toEqual([]);
-      expect(
-        (
-          await db
-            .select({ refs: shipment.extraTrackingNumbers })
-            .from(shipment)
-            .where(eq(shipment.id, target.id))
-        )[0]?.refs,
-      ).toEqual([]);
-      expect((await undo()).undoneCount).toBe(0);
-    },
-  );
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
     ["missing", "No packing slip available."],
     ["different parcel", "Packing slip for TESTTRACKA9: 2 Pine cup blue only."],
@@ -6038,7 +4956,6 @@ describe("non-agent host service authority", () => {
       piTaskId: "review",
       proposal: {
         summary: "Review possible missing orders",
-        actions: [],
         findings: [
           ...["70001", "70003", "70004", "70005"].map((orderId) => ({
             id: "order-" + orderId,
@@ -7641,8 +6558,7 @@ describe("non-agent host service authority", () => {
   );
 
   it("requires the live Purchase Agent grant inside every browser effect", async () => {
-    const { party, owned, db, order, source, generation, read } =
-      await receiptFixture("SYN-495");
+    const { owned, db, generation, read } = await receiptFixture("SYN-495");
     await read();
     const env = fromPartial<Env>({
       HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
@@ -7666,26 +6582,6 @@ describe("non-agent host service authority", () => {
         await setRevoked(new Date());
       },
     });
-    const proposalId = crypto.randomUUID();
-    const proposal = {
-      generation,
-      proposalId,
-      piTaskId: "receipt",
-      proposal: {
-        summary: "Review the order number",
-        findings: [],
-        actions: [
-          {
-            id: "number",
-            label: "Fill missing order number",
-            kind: "update_purchase_metadata" as const,
-            orderId: "SYN-495",
-            purchaseShortcode: order.shortcode,
-            rationale: `The retained receipt ${source.shortcode} identifies SYN-495.`,
-          },
-        ],
-      },
-    };
     const refusal = "Purchase Agent authorization is required";
     await expect(
       revoked.enqueueBrowserCommand({
@@ -7698,134 +6594,14 @@ describe("non-agent host service authority", () => {
     ).rejects.toThrow(refusal);
     await expect(
       revoked.saveBrowserRepairProposal({
-        ...proposal,
-        proposal: { ...proposal.proposal, actions: [] },
+        generation,
+        proposalId: crypto.randomUUID(),
+        piTaskId: "report",
+        proposal: { summary: "Reviewed", findings: [] },
       }),
     ).rejects.toThrow(refusal);
-    await setRevoked(null);
-    await saveBrowserRepairProposal(ctx.db, owned.id, proposal);
-    await expect(
-      decideBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        {
-          ...party,
-          shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
-        },
-        owned.shortcode,
-        { proposalId, decision: "approved", approvedActionIds: ["number"] },
-      ),
-    ).rejects.toThrow(/decision was saved/);
-    const apply = { generation, proposalId, operationId: "apply" };
-    await expect(revoked.applyBrowserRepairProposal(apply)).rejects.toThrow(
-      refusal,
-    );
-    await setRevoked(null);
-    expect(
-      (
-        await runServicesFor(
-          env,
-          testExecutionCtx,
-          owned.id,
-        ).applyBrowserRepairProposal(apply)
-      ).summary.appliedCount,
-    ).toBe(1);
+    expect(await db.$count(browserRepairProposal)).toBe(0);
   });
-
-  it.each(["empty", "edited", "already filled", "mail dependency"] as const)(
-    "receipt number review protects member edits and undo (%s)",
-    async (scenario) => {
-      const number = scenario === "mail dependency" ? "SYN-0" : "SYN-495";
-      const { party, owned, db, order, source, generation, read } =
-        await receiptFixture(number);
-      const member = {
-        ...party,
-        shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
-      };
-      const receipt = await read();
-      expect(receipt.structuredContent).toMatchObject({
-        text: "Synthetic private body for " + number,
-        truncated: false,
-      });
-      const proposalId = crypto.randomUUID();
-      const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "receipt",
-        proposal: {
-          summary: "Review the order number",
-          findings: [],
-          actions: [
-            {
-              id: "number",
-              label: "Fill missing order number",
-              kind: "update_purchase_metadata",
-              orderId: number,
-              purchaseShortcode: order.shortcode,
-              rationale:
-                "The retained receipt " +
-                source.shortcode +
-                " identifies " +
-                number +
-                ".",
-            },
-          ],
-        },
-      });
-      const current = async () =>
-        (
-          await db
-            .select({ number: purchase.orderId })
-            .from(purchase)
-            .where(eq(purchase.id, order.id))
-        )[0]?.number;
-      expect(saved.pendingReviewActionIds).toEqual(["number"]);
-      expect(await current()).toBeNull();
-      await expect(
-        decideBrowserRepairProposal(
-          ctx.db,
-          ctx.actor,
-          member,
-          owned.shortcode,
-          { proposalId, decision: "approved", approvedActionIds: ["number"] },
-        ),
-      ).rejects.toThrow(/decision was saved/);
-      if (scenario === "edited" || scenario === "already filled")
-        await db
-          .update(purchase)
-          .set({ orderId: scenario === "edited" ? "MEMBER-1" : number })
-          .where(eq(purchase.id, order.id));
-      const apply = () =>
-        applyBrowserRepairProposal(ctx.db, owned.id, {
-          generation,
-          proposalId,
-          operationId: "apply",
-        });
-      const applied = await apply();
-      expect(applied.summary.appliedCount).toBe(scenario === "empty" ? 1 : 0);
-      expect(applied.summary.failedCount).toBe(
-        scenario === "edited" || scenario === "mail dependency" ? 1 : 0,
-      );
-      expect((await apply()).summary).toEqual(applied.summary);
-      expect(await current()).toBe(
-        scenario === "edited"
-          ? "MEMBER-1"
-          : scenario === "mail dependency"
-            ? null
-            : number,
-      );
-      if (scenario !== "empty") return;
-      const undo = await undoBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        member,
-        owned.shortcode,
-        { proposalId },
-      );
-      expect(undo.undoneCount).toBe(1);
-      expect(await current()).toBeNull();
-    },
-  );
 
   it("only reveals an unlinked receipt after observing its exact order on this dispatch", async () => {
     const {
@@ -11886,303 +10662,4 @@ describe("non-agent host service authority", () => {
       }
     }
   }, 60_000);
-
-  it.each(["untouched", "edited", "device"] as const)(
-    "isolates ambiguous Vendor brands and undoes only untouched Products (%s)",
-    async (later) => {
-      const edited = later === "edited";
-      const { party, owned } = await services();
-      const db = getDb(ctx.db);
-      const member = {
-        ...party,
-        shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
-      };
-
-      const seller = await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic Supply Store",
-      });
-      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-        vendorId: seller.id,
-        ledgerPartyId: party.id,
-      });
-      const order = await insertWithShortcode(ctx.db, "purchase", {
-        vendorId: seller.id,
-        vendorAccountId: account.id,
-        date: "2026-10-02",
-        orderId: "SYN-BRAND-1",
-      });
-
-      const ambiguousBrand = "Synthetic Twin Brand";
-      await insertWithShortcode(ctx.db, "vendor", {
-        name: ambiguousBrand,
-      });
-      await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic Alias Maker",
-        aliases: [ambiguousBrand],
-      });
-      const clearBrand = await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic Clear Brand",
-      });
-
-      const line = (
-        name: string,
-        productId: typeof product.$inferSelect.id | null = null,
-      ) =>
-        insertWithShortcode(ctx.db, "expense", {
-          name,
-          purchaseId: order.id,
-          productId,
-          productQuantity: productId ? 1 : null,
-          lineKind: "principal",
-          cost: 1200n,
-          date: "2026-10-02",
-          costType: "materials",
-          trade: "other",
-        });
-      const items: {
-        id: typeof product.$inferSelect.id;
-        shortcode: typeof product.$inferSelect.shortcode;
-        name: string;
-      }[] = [];
-      for (const name of [
-        "Synthetic Mug",
-        "Synthetic Plate",
-        "Synthetic Bowl",
-        "Synthetic Spoon",
-      ]) {
-        const item = await insertWithShortcode(ctx.db, "product", {
-          name,
-          notes: "Original",
-        });
-        await line(name, item.id);
-        items.push(item);
-      }
-      const kettle = await line("Synthetic Kettle");
-      const teapot = await line("Synthetic Teapot");
-
-      const newBrand = "Synthetic Unused Brand";
-      const sku = "KETTLE-42";
-      if (edited) {
-        const source = "vendor-" + seller.id;
-        await db
-          .insert(externalSource)
-          .values({ slug: source, label: "Synthetic issuer" });
-      }
-
-      const generation = crypto.randomUUID();
-      const target: PurchaseRepairRunInput = {
-        kind: "purchase_repair",
-        mode: "repair",
-        purchaseId: order.id,
-        purchaseShortcode: order.shortcode,
-        initialUrl: null,
-        allowedOrigins: [],
-      };
-      await db
-        .update(run)
-        .set({
-          purpose: "purchase_repair",
-          dispatchEventId: generation,
-          input: target,
-        })
-        .where(eq(run.id, owned.id));
-
-      const proposalId = crypto.randomUUID();
-      const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        piTaskId: "brand-ambiguity",
-        proposal: {
-          summary: "Update Product brands and create unlinked Products",
-          findings: [],
-          actions: [
-            ...items.map((item, i) => ({
-              id: item.shortcode,
-              kind: "update_product_metadata" as const,
-              label: item.name,
-              rationale: "Brand printed on the listing",
-              productShortcode: item.shortcode,
-              brand:
-                i === 0
-                  ? ambiguousBrand
-                  : i === 1
-                    ? undefined
-                    : i === 2
-                      ? clearBrand.name
-                      : newBrand,
-              notes: "Listing checked",
-            })),
-            ...[kettle, teapot].map((item, i) => ({
-              id: item.shortcode,
-              kind: "link_expense_product" as const,
-              label: item.name,
-              rationale: "Brand printed on the listing",
-              expenseShortcode: item.shortcode,
-              createProduct: {
-                name: item.name,
-                ...(i === 0 && edited
-                  ? { brand: newBrand, sku }
-                  : { brand: i === 0 ? ambiguousBrand : clearBrand.name }),
-              },
-            })),
-          ],
-        },
-      });
-      expect(saved.applyResult).toMatchObject({
-        appliedCount: 2,
-        failedCount: 0,
-      });
-      const approvedActionIds = [
-        items[0]!.shortcode,
-        kettle.shortcode,
-        teapot.shortcode,
-      ];
-      expect(saved.pendingReviewActionIds).toEqual([
-        items[0]!.shortcode,
-        items[3]!.shortcode,
-        kettle.shortcode,
-        teapot.shortcode,
-      ]);
-      // Approve the ambiguous claim to exercise the writer's independent check.
-      // Leave the unfamiliar brand unselected: undo does not own a new Vendor.
-      // The offline coordinator reports a failed wake after saving the decision.
-      await expect(
-        decideBrowserRepairProposal(
-          ctx.db,
-          ctx.actor,
-          member,
-          owned.shortcode,
-          {
-            proposalId,
-            decision: "approved",
-            approvedActionIds,
-          },
-        ),
-      ).rejects.toThrow(/decision was saved/);
-      const apply = () =>
-        applyBrowserRepairProposal(ctx.db, owned.id, {
-          generation,
-          proposalId,
-          operationId: "apply-brand-ambiguity",
-        });
-      const applied = await apply();
-      expect(applied.status).toBe("partially_applied");
-      expect(applied.summary).toMatchObject({
-        appliedCount: 3,
-        failedCount: 2,
-      });
-      for (const actionId of [items[0]!.shortcode, kettle.shortcode]) {
-        expect(
-          applied.summary.outcomes.find((o) => o.actionId === actionId),
-        ).toMatchObject({
-          status: "failed",
-          detail: expect.stringMatching(
-            edited && actionId === kettle.shortcode
-              ? /incompatible source ownership/
-              : /ambiguous/i,
-          ),
-        });
-      }
-      expect(await apply()).toEqual(applied);
-      async function metadata() {
-        return db
-          .select({ brandId: product.brandId, notes: product.notes })
-          .from(product)
-          .where(
-            inArray(
-              product.id,
-              items.map((item) => item.id),
-            ),
-          )
-          .orderBy(product.name);
-      }
-      const changed = {
-        brandId: clearBrand.id,
-        notes: "Original\n\nListing checked",
-      };
-      const original = { brandId: null, notes: "Original" };
-      expect(await metadata()).toEqual([
-        changed,
-        original,
-        { ...changed, brandId: null },
-        original,
-      ]);
-      expect(
-        await db
-          .select({ id: product.id })
-          .from(product)
-          .where(eq(product.name, kettle.name)),
-      ).toEqual([]);
-      expect(
-        await db
-          .select({ name: product.name, brandId: product.brandId })
-          .from(expense)
-          .leftJoin(product, eq(product.id, expense.productId))
-          .where(inArray(expense.id, [kettle.id, teapot.id]))
-          .orderBy(expense.name),
-      ).toEqual([
-        { name: null, brandId: null },
-        { name: teapot.name, brandId: clearBrand.id },
-      ]);
-      // A refused SKU must not leave the newly resolved Brand behind.
-      expect(
-        await db
-          .select({ id: vendorTable.id })
-          .from(vendorTable)
-          .where(eq(vendorTable.name, newBrand)),
-      ).toEqual([]);
-      if (edited) {
-        await db
-          .update(product)
-          .set({ notes: "Later edit", updatedAt: new Date(Date.now() + 1000) })
-          .where(eq(product.name, teapot.name));
-      }
-      const [linked] = await db
-        .select({ id: product.id })
-        .from(product)
-        .where(eq(product.name, teapot.name));
-      if (later === "device") {
-        await insertWithShortcode(ctx.db, "device", {
-          name: "Synthetic device",
-          platform: "ios",
-          ledgerPartyId: party.id,
-          productId: linked!.id,
-        });
-      }
-      const undone = await undoBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        member,
-        owned.shortcode,
-        { proposalId },
-      );
-      expect(undone).toMatchObject({
-        undoneCount: 3,
-        failedCount: 0,
-      });
-      expect(await metadata()).toEqual([
-        original,
-        original,
-        original,
-        original,
-      ]);
-      expect(
-        await db
-          .select({ productId: expense.productId })
-          .from(expense)
-          .where(eq(expense.id, teapot.id)),
-      ).toEqual([{ productId: null }]);
-      const [created] = await db
-        .select({ deletedAt: product.deletedAt })
-        .from(product)
-        .where(eq(product.name, teapot.name));
-      expect(created).toBeDefined();
-      expect(created?.deletedAt === null).toBe(later !== "untouched");
-      const devices = await db
-        .select({ id: deviceTable.id })
-        .from(deviceTable)
-        .where(eq(deviceTable.productId, linked!.id));
-      expect(devices).toHaveLength(later === "device" ? 1 : 0);
-    },
-  );
 });

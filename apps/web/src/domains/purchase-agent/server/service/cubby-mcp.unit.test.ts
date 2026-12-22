@@ -1260,7 +1260,7 @@ it("keeps the current Run and generation when inspecting the next evidence page"
   ]);
 });
 
-it("gives a Run nobody started no tool to ask a member or follow a link", () => {
+it("gives a Run nobody started no tool to ask a member", () => {
   const names = (unattended: boolean) =>
     browserRepairExtension({
       unattended,
@@ -1270,7 +1270,7 @@ it("gives a Run nobody started no tool to ask a member or follow a link", () => 
       generationFor: async () => "synthetic-generation",
       loadContext: vi.fn(),
     }).tools?.map((tool) => tool.name) ?? [];
-  const withheld = ["ask_member", "browser_follow"];
+  const withheld = ["ask_member"];
   expect(names(false)).toEqual(expect.arrayContaining(withheld));
   expect(names(true)).toEqual(
     names(false).filter((name) => !withheld.includes(name)),

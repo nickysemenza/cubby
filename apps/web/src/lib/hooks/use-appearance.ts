@@ -16,6 +16,7 @@ const appearanceKey = "cubby.appearance";
 const appearanceSetting = z.enum(["system", "light", "dark"]);
 export type AppearanceSetting = z.infer<typeof appearanceSetting>;
 type ColorScheme = "light" | "dark";
+const hostedSelector = "[data-hosted-workspace],[data-hosted-records]";
 
 export const ColorSchemeOverrideContext = createContext<ColorScheme | null>(
   null,
@@ -34,10 +35,10 @@ const chromeMetaAttribute = "data-appearance-theme-color";
 
 /** Same resolution as `applyAppearance`, inlined into <head> so a stored
  * choice applies before first paint. */
-export const appearanceScript = `(function(){var d=document.documentElement,s="system";try{if(!d.hasAttribute("data-hosted-workspace")){var v=JSON.parse(localStorage.getItem(${JSON.stringify(appearanceKey)}));if(v==="light"||v==="dark")s=v}}catch(e){}var r=s==="system"?(matchMedia(${JSON.stringify(darkQuery)}).matches?"dark":"light"):s;d.dataset.theme=r;var m=document.createElement("meta");m.name="theme-color";m.setAttribute(${JSON.stringify(chromeMetaAttribute)},"");m.content=${JSON.stringify(themeColors)}[r];document.head.appendChild(m)})()`;
+export const appearanceScript = `(function(){var d=document.documentElement,s="system";try{if(!d.matches(${JSON.stringify(hostedSelector)})){var v=JSON.parse(localStorage.getItem(${JSON.stringify(appearanceKey)}));if(v==="light"||v==="dark")s=v}}catch(e){}var r=s==="system"?(matchMedia(${JSON.stringify(darkQuery)}).matches?"dark":"light"):s;d.dataset.theme=r;var m=document.createElement("meta");m.name="theme-color";m.setAttribute(${JSON.stringify(chromeMetaAttribute)},"");m.content=${JSON.stringify(themeColors)}[r];document.head.appendChild(m)})()`;
 
 function storedSetting(): AppearanceSetting {
-  if (document.documentElement.hasAttribute("data-hosted-workspace")) {
+  if (document.documentElement.matches(hostedSelector)) {
     return "system";
   }
   try {

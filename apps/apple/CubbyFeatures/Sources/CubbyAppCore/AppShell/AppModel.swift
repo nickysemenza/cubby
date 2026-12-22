@@ -434,7 +434,7 @@ package final class AppModel {
         let credential = CubbyCredential.bearer("preview.token")
         if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
         let model = AppModel(store: store, baseURL: baseURL)
-        model.nativeWorkspaces.forgetBrowserIdentity = {}
+        model.nativeWorkspaces.browser = .inert
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
         model.stubSession = URLSession(configuration: configuration)
@@ -716,7 +716,6 @@ package final class AppModel {
         let flows = photoImportFlows
         for flow in flows { flow.interrupt() }
         photoImportFlows.removeAll()
-        nativeWorkspaces.reset()
         stopAutomaticPhotoMatching()
         UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
         storedLibraryMetadataSync?.setSignedIn(false)
@@ -731,6 +730,8 @@ package final class AppModel {
         accountID = nil
         namedAccount = nil
         phase = .signedOut
+        // Once nothing can bootstrap, so a workspace cannot reopen for the ended login.
+        nativeWorkspaces.reset()
         ImageCaches.reset()
 
         cleanUp { [self, spotlight] in
@@ -831,9 +832,13 @@ package final class AppModel {
 
     /// Any screen that created, updated, or deleted an entity calls this with every entity kind
     /// the write could have changed (a placement touches inventory, location, and product).
-    package func recordEntityMutation(keys: Set<EntityKey>) {
+    /// A hosted web page that made the write names itself, so it is not told to re-read its own work.
+    package func recordEntityMutation(
+        keys: Set<EntityKey>, from origin: (any HostedWorkspaceSession)? = nil
+    ) {
         entityMutationKeys = keys
         entityMutationRevision += 1
+        nativeWorkspaces.entitiesChanged(keys, from: origin)
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }
 

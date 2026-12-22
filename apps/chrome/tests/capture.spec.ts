@@ -28,6 +28,7 @@ import {
   SECOND_ORDER,
   storedActivity,
   visit,
+  openSettings,
 } from "./harness.ts";
 import { purchaseShortcodeFor } from "./mock-cubby.ts";
 
@@ -93,8 +94,8 @@ test("without Chrome host access, a connected extension reads no store page and 
   const harness = await launch("restricted");
   try {
     const options = await connect(harness);
-    await expect(options.locator("#access-list")).toContainText(
-      "Chrome needs site access so Cubby can read pages and run investigations.",
+    await expect(options.locator("#access")).toContainText(
+      "Chrome needs site access so Cubby can read pages and fill in orders.",
     );
     await expect(
       options.getByRole("button", { name: "Allow on all sites" }),
@@ -316,6 +317,7 @@ test("denying a store, the local pause, or disconnecting stops collection", asyn
     });
     await options.bringToFront();
     await options.reload();
+    await openSettings(options);
     await options.getByLabel("Pause this browser").check();
     await expect(options.locator("#connection-status")).toHaveText(
       "Connected · Paused",
@@ -330,14 +332,37 @@ test("denying a store, the local pause, or disconnecting stops collection", asyn
         .filter((call) => !/\/(?:config|heartbeat)$/u.test(call.path)),
     ).toEqual([]);
     await popupFor(options, page);
-    await expect(options.locator("#result")).toHaveText(
-      "Paused. Nothing on this browser is read or sent.",
+    await expect(options.locator("#answer")).toContainText(
+      "Nothing on this browser is read or sent.",
     );
-    await options.getByLabel("Pause this browser").uncheck();
+    await options.getByRole("button", { name: "Resume Cubby" }).click();
     // Un-pausing reads the order page already open.
     await expect.poll(() => passiveClips(harness).length).toBe(1);
 
-    await options.locator("#settings > summary").click();
+    await openSettings(options);
+    // Another account signs in as the member clicks: this click isn't for it.
+    const revokes: string[] = [];
+    options.on("request", (request) => {
+      if (request.method() === "DELETE") revokes.push(request.url());
+    });
+    await options.evaluate(async () => {
+      const { config } = (await chrome.storage.local.get("config")) as {
+        config: { config: { grant: { id: string } } };
+      };
+      const { grant } = config.config;
+      const shown = grant.id;
+      grant.id = crypto.randomUUID();
+      // Click before Settings can redraw for the new account.
+      void chrome.storage.local.set({ config });
+      document.getElementById("disconnect")!.click();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      grant.id = shown;
+      await chrome.storage.local.set({ config });
+    });
+    await expect(options.locator("#connect-error")).toHaveText(
+      "Signed-in Cubby account changed; sync before disabling.",
+    );
+    expect(revokes).toEqual([]);
     await options.getByRole("button", { name: "Disable this browser" }).click();
     await expect(options.locator("#connection-status")).toHaveText(
       /Disabled:/u,
@@ -415,11 +440,11 @@ test("an origin for a Cubby this build was not configured for is refused", async
   const harness = await launch("consented");
   try {
     const options = await openOptions(harness);
-    await options.locator("#settings > summary").click();
+    await openSettings(options);
     await options.locator("#dev-origin-input").fill("https://cubby.example");
     await options.getByRole("button", { name: "Use server" }).click();
     await expect(options.locator("#connect-error")).toHaveText(
-      "That Cubby origin is not allowed by this build.",
+      "This build can’t use that server.",
     );
     expect(
       await harness.worker.evaluate(() =>

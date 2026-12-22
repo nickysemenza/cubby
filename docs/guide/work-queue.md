@@ -377,12 +377,17 @@ links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
 - An existing Product must already have exactly that listing, and be the only
-  one that does. While no Product has it, the one Product with the store's code
-  for the item links too, if it has the item's exact title and the page gives
-  no other size, pack count, version, model, color or brand. The page has to
-  call the code the item's, or have it in the address exactly where another
-  saved listing of the store has its code. The link then saves the listing. A matching name or barcode is
-  not enough.
+  one that does. If the title or page contradicts it, Cubby asks. That includes
+  the size, amount or color in the parts below the title, such as "S / Blue".
+  While no Product has it, the one Product with the store's code for the item
+  links too, if the page gives no other size, pack count, version, model, color
+  or brand. The listing's address has to have the code exactly where another
+  saved listing of the store has its code, and no parameter that the Product's
+  own saved address lacks. The title has to have most words of the Product's
+  name, and every number with its unit. A word it lacks asks if the title has
+  another word instead. A code the page only prints counts if the names are
+  equal, with the same rule for parameters. The link then saves the listing. A
+  matching name or barcode is not enough.
 - An item that already has its Product can be sent with that Product. If the
   Product has no page at the store, its name shares a word with the item's
   title, and nothing on the page speaks against it, Cubby saves the listing on
@@ -400,8 +405,9 @@ to several places, the result is `needs_choice`.
   between two items could be either's, so both ask. When the Product has a
   code on this listing, that is the one the page must match. A Product whose
   own code is just not printed still links.
-- Of several choices Cubby takes the one that is left when the title denies the
-  size, version or brand of every other.
+- Of several choices Cubby takes the Product with the listing, or with its code
+  as above. Without one it takes the choice that is left when the title denies
+  the size, version or brand of every other.
 
 Two unlinked items with one title also give `needs_choice`. An item a member
 left without a Product stays that way. Each item is written or refused by
@@ -492,24 +498,39 @@ itemization was saved on it, and names the receipt to undo first. For a link
 an older proposal saved, it names the Run to undo it in. It also refuses once the number or link changed or the Purchase moved to another
 vendor.
 
-The same setting has an `unattended` flag. It is off, and turning it on is
-refused for now. With it on, Cubby starts a repair by itself for a recent Purchase that lacks its
-items, but only in the browser whose own history check found that order. Such
-a Run opens the one order page, can only itemize that Purchase, and keeps
-anything else as findings. It may ask the owner where only they can decide. A
-page or Product it proved stays unsaved, without a question. The page must stay
+The same setting has an `unattended` flag. It is off until a member
+turns it on, and covers only that member and their own browsers. The household
+stop stays above it. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
+items. It needs one of two permits, both tied to one browser. Either that
+browser's own history check found the order, or the Purchase has a recorded payment
+and the order page itself shows whose login it is: its number, date, total and
+card must all match before anything is saved. The page has to print one card
+in the payment itself and one clear total, and the order's day may be at most a week before the recorded date. If
+others use that card too, the items are filled and the store account stays
+empty. The proof holds for that one dispatch and payment: every read of the
+page, before and after the items are saved, has to show the same total and card.
+A later dispatch does not read the page again. Such a Run makes the same changes as any other except a cover, for that one Purchase alone,
+and asks its owner where only they can decide. The order page must stay
 at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
-its text and tables, no links or pictures, and drops any other page unread.
-Pictures never leave the browser. Capture neither reveals nor uploads them for
-such a Run, and a Capture build too old for that is never given its pages.
+its text and tables, and drops any other page unread. It keeps a link only
+when its label is the title of an item already saved on the Purchase, so the
+Run reads the page a second time after it itemized. It opens no item's
+listing, so a missing cover is a finding. Pictures of an order page never leave the browser.
+Capture neither reveals nor uploads them, and a Capture build too old for that is never given any of its pages.
 The order number has to be a part of the address's path. If it is only in the
-query, the vendor's saved order list address must be the history page the
-browser checks, and the order page another one. Any other store waits for a
+query, the vendor needs a saved order list address, which the order page must
+differ from. After a history check it must also be the page that was checked. Any other store waits for a
 member. Everything the Run started on is checked again before each page, model
-request and write: the flag, the newest check of that order, the member's
+request and write: the flag, the permit, the member's
 blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
-Runs for that account until a later history check finds an order there. The
+Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things
+end the stop: a later history check that finds an order there, or an order or
+order list of that store that the same browser reads after it for a Run the member started.
+A history check that meets another person's login also ends these Runs for the
+account. Only a later check by the same browser that finds an order there ends
+that stop.
+A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet
 hours, and tries a Purchase again only when its evidence changes. A Purchase

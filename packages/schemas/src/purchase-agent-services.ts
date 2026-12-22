@@ -33,9 +33,8 @@ import {
   browserCommandObservation,
   browserCommandStatus,
   browserPageRef,
-  browserRepairApplySummary,
-  browserRepairProposalPayload,
   browserRepairProposalStatus,
+  piRepairReport,
   purchaseRepairMode,
   accountReconciliationRequest,
 } from "./browser-repair";
@@ -343,34 +342,12 @@ export const saveBrowserRepairProposalInput = z.object({
   proposalId: z.uuid(),
   generation: z.string().min(1),
   piTaskId: z.string().min(1).max(256),
-  proposal: browserRepairProposalPayload,
+  proposal: piRepairReport,
 });
 
 export const saveBrowserRepairProposalResult = z.object({
   proposalId: z.uuid(),
   status: browserRepairProposalStatus,
-  approvedActionIds: z.array(z.string()).nullable(),
-  decisionNote: z.string().nullable(),
-  autoApprovedActionIds: z.array(z.string()).optional(),
-  pendingReviewActionIds: z.array(z.string()).optional(),
-  applyResult: browserRepairApplySummary.nullable().optional(),
-});
-
-export const readBrowserRepairProposalInput = z.object({
-  proposalId: z.uuid(),
-  expireIfProposed: z.boolean().optional(),
-});
-
-export const applyBrowserRepairProposalInput = z.object({
-  proposalId: z.uuid(),
-  generation: z.string().min(1),
-  operationId: z.string().min(1).max(256),
-});
-
-export const applyBrowserRepairProposalResult = z.object({
-  proposalId: z.uuid(),
-  status: browserRepairProposalStatus,
-  summary: browserRepairApplySummary,
 });
 
 const repairExpenseContext = z.object({

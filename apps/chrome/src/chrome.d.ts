@@ -110,6 +110,7 @@ declare namespace chrome {
   }
 
   namespace windows {
+    function getCurrent(): Promise<{ id?: number }>;
     function update(id: number, options: { focused: true }): Promise<unknown>;
   }
   namespace tabs {
@@ -135,12 +136,6 @@ declare namespace chrome {
       options: { bypassCache: boolean },
     ): Promise<void>;
     function remove(tabId: number): Promise<void>;
-    const captureVisibleTab:
-      | ((
-          windowId: number | undefined,
-          options?: { format?: "jpeg" | "png"; quality?: number },
-        ) => Promise<string>)
-      | undefined;
     const group:
       | ((options: {
           tabIds: number | number[];

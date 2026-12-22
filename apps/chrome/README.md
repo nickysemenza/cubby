@@ -28,8 +28,16 @@ Scripts and WebAssembly ship in the extension.
 
 ## Clip and capture
 
-Use the toolbar popup to see what Cubby already knows about a page and save,
-itemize or enrich it where offered. Clips use `POST /api/capture/clip`.
+The toolbar popup and the side panel give one answer about the open page:
+what Cubby knows, two or three facts, at most one next step and a link to the
+record. When Cubby already has everything, there is nothing to do. The side
+panel adds the pages Cubby read and recent activity. The settings button
+holds everything else.
+
+On a new page, the main button saves a product, recipe or order. **More ways
+to save** adds a note, a wishlist, and a project or task. A page that is none
+of those can go to a project or task. Capture offers nothing to save on bank
+pages. Clips use `POST /api/capture/clip`.
 The page reader collects bounded text and tables, selected metadata, links
 and image candidates. It excludes form values, cookies and arbitrary script
 state. Images can be staged through `/api/capture/media-upload`.
@@ -42,49 +50,41 @@ a passive clip. A qualifying receipt is rechecked before sending, and
 recent fingerprints suppress repeats. The checkmark badge uses a cached
 index of known URLs. A plus badge suggests a manual clip.
 
-## Reconcile now and Pi browser reads
+## Fill in orders and Pi browser reads
 
-Open Capture on your store’s order history. On a recognized order grid,
-Capture checks the store domain and visible order numbers against Cubby.
-Follow the Vendor and Vendor Account links to check the match. Choose
-**Review order history** or **Fix visible orders** to start a review.
-Pi can follow a visible order number to its detail page even when the
-store uses a separate opaque order key. Opening Capture alone does
-not import orders or enroll the account in scheduled checks.
+Open Capture on a store’s order history. On a recognized order grid,
+Capture checks the store domain and visible order numbers against Cubby
+and says how many of them Cubby has. Choose **Fill in the rest** or
+**Check these orders** to have Cubby work on the others. On a single order
+with missing details, choose **Fill in this order**. Cubby can follow a
+visible order number to its detail page even when the store uses a separate
+opaque order key. Opening Capture alone does not import orders or enroll the
+account in scheduled checks.
 
 On a saved order, **Itemized** means Cubby has the line items. **Settled**
 requires posted payments visible to you that cover the order and pass
 reconciliation. A pending charge can leave the order at **Itemized**
 even when all the other checks pass.
 
-Use **Reconcile now** on a Purchase, Vendor or Vendor Account in Cubby, or the
-reconciliation controls under **Ask Pi** when offered in the extension.
-**Fill gaps** reuses fresh evidence and investigates missing, stale or
-conflicting facts. **Refresh all** revisits original sources, including
-prior successes. Either date bound on an account is inclusive and excludes
-undated purchases. Setting a date also detaches the current page in the
-extension. On eligible pages, **Attach this page** supplies current page
-evidence and starts checked. Clear it to start without that attachment.
-On a shared store platform, attaching the exact store history lets Pi
-see the same paired order links as a direct read of that history.
-Capture keeps links under that history even on numbered pages. A platform-wide
-order list can supply links for review. Automatic checks require a history
-specific to one store and a recognizable signed-in account. On a shared host,
-Cubby also checks that the address matches the Vendor’s saved order history
-before starting a check and again before accepting results. A bookmark alone
-cannot grant access to a site.
-Select **Use included credits and plan only** to prevent paid fallback for
-this reconciliation. Cubby skips the separate AI summary for these Runs.
-Identical requests join the active Run. The popup and side panel show the
-mode and selected dates. Account scans show how many saved purchases Pi
-loaded. When Capture pairs order numbers with links in the store history,
-a separate count shows how many of those distinct detail pages opened.
-It excludes orders without a usable link. An opened page can still need
-review or import.
+Capture shows **Cubby is working on this** until the Run ends, then reads the
+open page again and says what changed. Capture always fills gaps: it reuses
+fresh evidence and investigates missing, stale or conflicting facts. To
+revisit original sources, choose dates or limit a Run to included credits,
+use **Reconcile now** on the Purchase, Vendor or Vendor Account in Cubby.
+Identical requests join the active Run.
+
+A Run starts with evidence from the page you have open. On a shared store
+platform, starting from the exact store history lets Pi see the same paired
+order links as a direct read of that history. Capture keeps links under that
+history even on numbered pages. A platform-wide order list can supply links
+for review. Automatic checks require a history specific to one store and a
+recognizable signed-in account. On a shared host, Cubby also checks that the
+address matches the Vendor’s saved order history before starting a check and
+again before accepting results. A bookmark alone cannot grant access to a site.
 
 You can start from saved evidence
 in Work without Capture on this browser. Site visits require a connected,
-unpaused browser with access. Product investigations have their own action.
+unpaused browser with access. Start a Product investigation in Cubby.
 
 When you save a Product, Capture can send a printed serving weight, measured
 nutrients, ingredients and package weight from the listing to Work. Cubby
@@ -126,10 +126,11 @@ read the destination to gather product evidence.
 Commands have no general click, typing, form submission or arbitrary script
 action. Sign-in and challenges require the member.
 
-If Pi asks for a missing page, paste its HTTPS URL in the side panel or on
-the Run page. **Continue** checks whether Pi can read that page within the
-current selection. If Cubby refuses the URL, you can edit it or choose
-**Skip wait**. Skipping sends your optional note without the URL and lets
+If Pi asks a question or needs a missing page, answer in the popup, the side
+panel or on the Run page. **Continue** checks whether Pi can read a pasted
+HTTPS URL within the current selection. If Cubby refuses the URL, you can edit
+it or choose **Skip this question** (**Skip wait** on the Run page).
+Skipping sends your optional note without the URL and lets
 Pi continue with the evidence it already has. For a date range, Pi uses saved
 pages and verified links. Pasting a new URL cannot establish an order date.
 
@@ -192,8 +193,7 @@ page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to
 20 account enrollments. If a site omits a verifiable account marker,
 Capture cannot enroll it for automatic checks. When Cubby recognizes the
-Vendor Account, **Ask Pi** can still review the order history without
-enrollment. A visible order number alone does not identify its detail link.
+Vendor Account, **Check these orders** still works without enrollment. A visible order number alone does not identify its detail link.
 
 **Check this account** looks for one eligible order on the selected
 enrollment. It follows verified pages for that Run only. It leaves other

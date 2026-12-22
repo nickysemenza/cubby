@@ -35,15 +35,29 @@ package enum AppHooks {
     }
 #endif
 
+/// Which stack a screen that navigates in code pushes onto. A `NavigationLink` finds its own.
+package enum RecordStack {
+    /// The section stack `Navigator` owns.
+    case navigator
+    /// A sheet's or record window's own stack, which `Navigator` cannot see.
+    case local
+}
+
+package extension EnvironmentValues {
+    @Entry var recordStack = RecordStack.local
+}
+
 /// Sheet-owned stacks need destinations for links followed from image associations too.
 package struct RouteDestinationView: View {
     package let route: Route
+    private let stack: RecordStack
 
-    package init(route: Route) {
+    package init(route: Route, stack: RecordStack = .local) {
         self.route = route
+        self.stack = stack
     }
 
     package var body: some View {
-        AppHooks.routeDestination(route)
+        AppHooks.routeDestination(route).environment(\.recordStack, stack)
     }
 }

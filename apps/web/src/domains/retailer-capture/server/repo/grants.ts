@@ -213,7 +213,7 @@ export async function resolveBrowserInstance(
     const [row] = await q
       .select({
         grant: browserCompanionGrant,
-        unattended: unattendedSwitchHint,
+        unattended: unattendedSwitchHint(party.id),
       })
       .from(browserCompanionGrant)
       .where(
