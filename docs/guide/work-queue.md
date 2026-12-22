@@ -571,7 +571,8 @@ A lead changes nothing. It counts only when the list goes on below its order to 
 than a week before the Purchase's date, with no page left out or cut off, and prints the Purchase's total exactly once. It ends when the Purchase's date or payment changes, or when a
 newer search looks for that Purchase. When exactly one order fits a Purchase and no other, a separate
 repair starts on that order's page, which has to show number, date, total and the card that paid.
-That card may be shared with the member, but not one that another member alone uses.
+That card may be shared with the member, but not one that another member alone uses. A receipt mail
+cannot stand in for that page.
 A list that links to an order whose number another member's account holds ends the search and
 drops its leads. A number that is only printed does not. After that, or after a search that never got
 to read the list or did not finish, that browser searches no history of this account for 30 days, or

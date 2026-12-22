@@ -440,6 +440,12 @@ async function checkRequest(
   if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
+  // A search found this number in the browser, whose login no mail proves.
+  if (!pageRef && !target.orderId && isUnattended(scope.loaded.run))
+    refuse(
+      "needs_member",
+      "Cubby found this order by itself, so only the order's own page can prove it.",
+    );
   const cited = pageRef
     ? null
     : await citedOrderMail(tx, scope, request, mails, writing);

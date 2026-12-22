@@ -2059,6 +2059,54 @@ describe("a repair Run that Cubby starts by itself", () => {
       return { card, charge };
     }
 
+    /** A mail of the member's that its store is proven to have sent. */
+    async function receiptMail(
+      home: Awaited<ReturnType<typeof household>>,
+      purchaseId: PurchaseId,
+      text: string,
+    ) {
+      const checksum = "a".repeat(64);
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: home.party.id,
+        vendorId: home.vendor.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-order",
+        sender: `orders@${HOST}`,
+        subject: "Your order",
+        receivedAt: new Date(),
+        rawChecksum: checksum,
+        content: {
+          bodyText: text,
+          bodyHtml: null,
+          snippet: null,
+          headers: {
+            from: `orders@${HOST}`,
+            "authentication-results": `mx.google.com; dmarc=pass header.from=${HOST}`,
+          },
+        },
+      });
+      const [stored] = await q()
+        .update(email)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(email.id, mail.emailId))
+        .returning({ shortcode: email.shortcode });
+      const event = await insertAndReturn(ctx.db, orderMailEvent, {
+        orderMailId: mail.id,
+        event: "placed",
+        orderId: null,
+        sourceKey: "synthetic-order",
+      });
+      await seedEmailLinkDecision(ctx.db, {
+        eventId: event.id,
+        purchaseId,
+        decision: "linked",
+        evidenceChecksum: checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "member",
+      });
+      return parseShortcodeFor("email", stored!.shortcode);
+    }
+
     /** A Run that has read its page, up to the write. */
     async function readyToItemize({
       checked = true,
@@ -2211,46 +2259,7 @@ ${printed}`;
       it("does not take a receipt mail as proof of whose login it is", async () => {
         const ready = await readyToItemize({ checked: false });
         const { home, target, text, itemize } = ready;
-        const checksum = "a".repeat(64);
-        const mail = await syntheticRetainedMail(ctx.db, {
-          ledgerPartyId: home.party.id,
-          vendorId: home.vendor.id,
-          mailboxId: "synthetic-mailbox",
-          messageId: "synthetic-order",
-          sender: `orders@${HOST}`,
-          subject: "Your order",
-          receivedAt: new Date(),
-          rawChecksum: checksum,
-          content: {
-            bodyText: text,
-            bodyHtml: null,
-            snippet: null,
-            headers: {
-              from: `orders@${HOST}`,
-              "authentication-results": `mx.google.com; dmarc=pass header.from=${HOST}`,
-            },
-          },
-        });
-        const [stored] = await q()
-          .update(email)
-          .set({ classification: "related", status: "completed" })
-          .where(eq(email.id, mail.emailId))
-          .returning({ shortcode: email.shortcode });
-        const event = await insertAndReturn(ctx.db, orderMailEvent, {
-          orderMailId: mail.id,
-          event: "placed",
-          orderId: null,
-          sourceKey: "synthetic-order",
-        });
-        await seedEmailLinkDecision(ctx.db, {
-          eventId: event.id,
-          purchaseId: target.id,
-          decision: "linked",
-          evidenceChecksum: checksum,
-          decidedByUserId: ctx.actor.userId,
-          proposedBy: "member",
-        });
-        const cited = parseShortcodeFor("email", stored!.shortcode);
+        const cited = await receiptMail(home, target.id, text);
         expect(await itemize("first", undefined, cited)).toMatchObject({
           status: "applied",
         });
@@ -3588,22 +3597,22 @@ Visa ending in 4242 $45.00`;
       async function fill(
         home: Awaited<ReturnType<typeof household>>,
         bought: string,
+        from: "its page" | "a mail" = "its page",
       ) {
         const code = await home.admit();
         const active = await load(code);
         await visit(code, pageOf("SYN-1001"));
         const command = await claimed(home.primary);
         const day = shiftPlainDate(today(), -1);
-        await report(home.primary, command, {
-          text: `Order SYN-1001
+        const text = `Order SYN-1001
 Order placed ${day}
 Pine mug
 Qty: 1
 $20.00
 Grand total $20.00
 Payment method
-Visa ending in 5555 $20.00`,
-        });
+Visa ending in 5555 $20.00`;
+        await report(home.primary, command, { text });
         const order = {
           orderId: "SYN-1001",
           orderedAt: day,
@@ -3647,7 +3656,20 @@ Visa ending in 5555 $20.00`,
           {
             requestKey: "first",
             purchaseShortcode: parseShortcodeFor("purchase", bought),
-            pageRef: await browserPageReference(command.id),
+            ...(from === "a mail"
+              ? {
+                  emailShortcode: await receiptMail(
+                    home,
+                    (
+                      await q()
+                        .select({ id: purchase.id })
+                        .from(purchase)
+                        .where(eq(purchase.shortcode, bought))
+                    )[0]!.id,
+                    text,
+                  ),
+                }
+              : { pageRef: await browserPageReference(command.id) }),
             order,
           },
           {
@@ -3685,6 +3707,18 @@ Visa ending in 5555 $20.00`,
           );
         },
       );
+
+      it("fills a purchase it found an order for from no mail", async () => {
+        const { home, bought, code } = await searching();
+        await readList(home.primary, code, ["SYN-1001", OLD]);
+        await lead(code, [{ purchaseShortcode: bought, orderId: "SYN-1001" }]);
+        await finish(code);
+        await payWith(home, bought, "shared");
+        expect(await fill(home, bought, "a mail")).toMatchObject({
+          result: { status: "refused", reason: "needs_member" },
+          orderId: null,
+        });
+      });
 
       it("searches for no purchase that another member paid or made", async () => {
         const { home, bought, code } = await searching();
