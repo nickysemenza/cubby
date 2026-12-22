@@ -204,6 +204,14 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
     orderId: z.string(),
     undone: z.boolean(),
   }),
+  z.object({
+    kind: z.literal("link_products"),
+    receiptRef: repairWriteRef,
+    purchaseShortcode,
+    expenseShortcode,
+    productShortcode,
+    undone: z.boolean(),
+  }),
 ]);
 export type RunRepairWrite = z.infer<typeof runRepairWrite>;
 
@@ -216,6 +224,8 @@ export function repairWritesLabel(
   const live = writes.filter((write) => !write.undone);
   const items = live.find((write) => write.kind === "itemize_purchase");
   if (items) return `Added ${counted(items.itemCount, "item")}`;
+  const links = live.filter((write) => write.kind === "link_products").length;
+  if (links) return `Linked ${counted(links, "item")}`;
   return live.length ? `Saved ${counted(live.length, "order page")}` : null;
 }
 

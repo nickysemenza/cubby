@@ -26,7 +26,7 @@ describe("runWhatLine", () => {
 });
 
 describe("runOutcomeLine", () => {
-  it("counts an itemized purchase as a change", () => {
+  it("counts a repair's direct writes", () => {
     const outcome = (updated: number) =>
       runOutcomeLine(
         {
@@ -41,7 +41,7 @@ describe("runOutcomeLine", () => {
         },
         { ...fromPartial<RunPhraseContext>({}), outcomeCounts: null },
       );
-    expect(outcome(1)).toBe("1 purchase itemized");
+    expect(outcome(1)).toBe("1 change made");
     expect(outcome(0)).toBe("Nothing changed");
   });
 });

@@ -240,12 +240,24 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
     });
     expect(preview).toMatchObject({ scanned: 1, bound: 1, remaining: 0 });
 
+    // Undoing a repair Run's link leaves a hold that keeps every sweep away.
+    const [unbound] = await getDb(ctx.db).select().from(expense);
+    const reconsider = () =>
+      reconsiderRetainedImportProductsForProducts(ctx.db, ctx.actor, [
+        photoProduct!.id,
+      ]);
+    const hold = {
+      channel: "assignment" as const,
+      subject: `repairLine:${unbound!.id}`,
+      field: "productId",
+      value: null,
+    };
+    await appendDecisions(ctx.db, ctx.actor, [{ ...hold, kind: "none" }]);
+    expect((await reconsider()).boundCount).toBe(0);
+    await appendDecisions(ctx.db, ctx.actor, [{ ...hold, kind: "release" }]);
+
     // Reconsideration proves brand + model + color + size live and converges.
-    const reconsidered = await reconsiderRetainedImportProductsForProducts(
-      ctx.db,
-      ctx.actor,
-      [photoProduct!.id],
-    );
+    const reconsidered = await reconsider();
     expect(reconsidered.boundCount).toBe(1);
 
     // Assert final converged state: 1 Product, 1 InventoryEntry with sourceExpenseId linked, zero duplicate stock, accurate net spend!

@@ -6,7 +6,8 @@ export type RunCapability =
   | "commit_purchase_import"
   | "photo_commit"
   | "itemize_purchase"
-  | "save_order_page";
+  | "save_order_page"
+  | "link_products";
 
 /**
  * Everything generic Run code needs to know about one purpose. Code outside
@@ -51,7 +52,11 @@ const RUN_PURPOSE_POLICY = {
   },
   // Its direct writes. Everything else a repair changes goes through a proposal.
   purchase_repair: {
-    capabilities: new Set(["itemize_purchase", "save_order_page"]),
+    capabilities: new Set([
+      "itemize_purchase",
+      "save_order_page",
+      "link_products",
+    ]),
     control: "owner",
     mailSources: null,
     successorKeepsParent: false,

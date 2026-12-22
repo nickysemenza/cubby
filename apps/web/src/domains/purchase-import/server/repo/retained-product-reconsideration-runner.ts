@@ -17,6 +17,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { productLinkHeld } from "~/domains/expense/server/repo/product-link-hold";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
   externalIdKey,
@@ -222,16 +223,7 @@ function eligibleUnboundLinesQuery(
           SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
             AND waiver."check"=${dataCheck.enum.expense_product_resolution}
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM (
-            SELECT d."actorKind", d.kind FROM "Decision" d
-            WHERE d.subject='expense:'||expense.id::text
-              AND d.channel=${"assignment"}
-              AND d.slot='productId'
-            ORDER BY d.at DESC, d.id DESC LIMIT 1
-          ) held
-          WHERE held."actorKind"=${"member"} AND held.kind <> ${"release"}
-        )
+        AND NOT ${productLinkHeld(sql`expense.id`)}
         AND ${extra}`,
   };
 }
@@ -656,16 +648,7 @@ async function affectedLinesForLearnedSkus(
         SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
           AND waiver."check"=${dataCheck.enum.expense_product_resolution}
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM (
-          SELECT d."actorKind", d.kind FROM "Decision" d
-          WHERE d.subject='expense:'||expense.id::text
-            AND d.channel=${"assignment"}
-            AND d.slot='productId'
-          ORDER BY d.at DESC, d.id DESC LIMIT 1
-        ) held
-        WHERE held."actorKind"=${"member"} AND held.kind <> ${"release"}
-      )
+      AND NOT ${productLinkHeld(sql`expense.id`)}
   `);
   return z.array(affectedSkuLine).parse(rows);
 }

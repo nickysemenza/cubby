@@ -15,6 +15,7 @@ import {
 import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
@@ -70,6 +71,13 @@ export type EnterRepair = <T>(
   db: Database,
   work: (tx: Database, dispatch: RepairDispatch) => Promise<T>,
 ) => Promise<T>;
+
+/** Enter under the money lock. */
+export const enterToWrite = <T>(
+  db: Database,
+  enter: EnterRepair,
+  work: Parameters<typeof enter<T>>[1],
+) => withMoneyLock(db, (locked) => enter(locked, work), { limits: "queued" });
 
 type RepairInput = NonNullable<
   Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
@@ -156,17 +164,18 @@ export async function lockRepairTarget(
   return { loaded, generation, target };
 }
 
-type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
+export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
 
 /** The one completed page of this dispatch the reference names, and every
- * page the dispatch read, which may contradict it. */
+ * page the Run read, also before a restart, which may contradict it. */
 export async function readRunPage(
   tx: Database,
   { loaded, generation }: RepairScope,
   pageRef: string,
 ) {
-  const rows = await completedRunPages(tx, loaded.run.id, generation);
+  const rows = await completedRunPages(tx, loaded.run.id, null);
   for (const row of rows) {
+    if (row.generation !== generation) continue;
     if ((await browserPageReference(row.id)) !== pageRef) continue;
     const page = await deliverableObservation(tx, row, loaded);
     const grantId = loaded.input.targetGrantId ?? row.targetGrantId;

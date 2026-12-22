@@ -1,12 +1,23 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { and, eq, exists, getColumnTable, is, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  getColumns,
+  getColumnTable,
+  is,
+  or,
+  sql,
+} from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   edgeScopeWhere,
   INCOMING_EDGES,
 } from "~/server/db/entity-incoming-edges";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product } from "~/server/generated/identity-storage-tables.gen";
@@ -18,6 +29,8 @@ import { product } from "~/server/generated/identity-storage-tables.gen";
 export async function hasRepairProductDependencies(
   db: Database,
   id: ProductId,
+  /** Rows the repair wrote with the Product, which are no use of it. */
+  own: readonly string[] = [],
 ) {
   const query = repositoryQueries(db);
   const references = Object.entries(INCOMING_EDGES.product).flatMap(
@@ -30,17 +43,34 @@ export async function hasRepairProductDependencies(
       const table = getColumnTable(edge.column);
       if (!is(table, PgTable))
         throw new Error("Cannot verify Product dependency " + key);
+      const { id: row } = getColumns(table);
       return [
         exists(
           query
             .select({ one: sql`1` })
             .from(table)
             .where(
-              and(eq(edge.column, id), edgeScopeWhere(edge), notDeleted(table)),
+              and(
+                eq(edge.column, id),
+                edgeScopeWhere(edge),
+                notDeleted(table),
+                own.length && row
+                  ? sql`${row}::text <> ALL(${textArrayParam(own)})`
+                  : undefined,
+              ),
             ),
         ),
       ];
     },
+  );
+  // An old code that a merge pointed at this Product still has to open it.
+  references.push(
+    exists(
+      query
+        .select({ one: sql`1` })
+        .from(entityIdentity)
+        .where(eq(entityIdentity.mergedIntoId, id)),
+    ),
   );
   const [row] = await query
     .select({ id: product.id })
