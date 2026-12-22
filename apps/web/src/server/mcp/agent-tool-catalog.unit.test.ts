@@ -176,7 +176,7 @@ describe("agent tool catalog", () => {
       properties: { action: { enum: ["itemize_purchase", "describe"] } },
     });
     expect(JSON.stringify(write)).not.toMatch(
-      /lifecycle|start_repair|undo_itemize_purchase|set_itemization/,
+      /lifecycle|start_repair|undo_repair_write|set_repair_writes/,
     );
     expect([...runPurposePolicy("purchase_repair").capabilities]).toEqual([
       "itemize_purchase",
@@ -196,7 +196,7 @@ describe("agent tool catalog", () => {
         "purchase_repair",
       ),
     ).toBe("refused");
-    for (const action of ["undo_itemize_purchase", "set_itemization"])
+    for (const action of ["undo_repair_write", "set_repair_writes"])
       expect(requiresMemberSession(`run.${action}`)).toBe(true);
   });
 

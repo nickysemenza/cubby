@@ -61,7 +61,7 @@ import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
-import { setItemizationSwitch } from "../repo/itemization-switch";
+import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 
 const HOST = "store.example";
@@ -1381,9 +1381,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
     const before = await stateOf();
     expect(
-      await during(() => setItemizationSwitch(ctx.db, { enabled: false })),
+      await during(() => setRepairWritesSwitch(ctx.db, { enabled: false })),
     ).toMatchObject({ status: "refused", reason: "stopped" });
-    await setItemizationSwitch(ctx.db, { enabled: true });
+    await setRepairWritesSwitch(ctx.db, { enabled: true });
     const other = await repairRun(home, target);
     await expect(
       other.itemize(
@@ -1633,11 +1633,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const home = await household();
     const target = await bankPurchase(home);
     const { itemize } = await repairRun(home, target);
-    await setItemizationSwitch(ctx.db, { enabled: false });
+    await setRepairWritesSwitch(ctx.db, { enabled: false });
     expect(await refusal(() => itemize())).toBe("stopped");
-    await setItemizationSwitch(ctx.db, { enabled: true });
+    await setRepairWritesSwitch(ctx.db, { enabled: true });
     const receipt = applied(await itemize());
-    await setItemizationSwitch(ctx.db, { enabled: false });
+    await setRepairWritesSwitch(ctx.db, { enabled: false });
     expect(await itemize()).toMatchObject({ replayed: true });
     await undo(target.id, receipt.receiptRef);
     expect(await refusal(() => itemize({ requestKey: "second" }))).toBe(

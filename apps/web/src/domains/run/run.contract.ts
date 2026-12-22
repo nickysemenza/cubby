@@ -50,11 +50,11 @@ import {
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
 import {
-  itemizationSwitch,
+  repairWritesSwitch,
   itemizePurchaseInput,
   itemizePurchaseResult,
-  undoItemizationInput,
-  undoItemizationResult,
+  undoRepairWriteInput,
+  undoRepairWriteResult,
 } from "@cubby/schemas/purchase-itemization";
 import { runHistoryOut } from "@cubby/schemas/run";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
@@ -383,24 +383,24 @@ export const runContract = defineContract(
     }),
     itemizePurchase: mutation({
       description:
-        "Replace the bank placeholder on a repair Run's target purchase with the item lines printed on a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Copy every value as printed. A second reader that never sees your values must read the same order from the stored page. Cubby then matches the order itself and refuses unless it lands on the target with every recorded cent unchanged. A refusal changes nothing and names a reason. The receipt can be undone with undo_itemize_purchase.",
+        "Replace the bank placeholder on a repair Run's target purchase with the item lines printed on a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Copy every value as printed. A second reader that never sees your values must read the same order from the stored page. Cubby then matches the order itself and refuses unless it lands on the target with every recorded cent unchanged. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
       input: itemizePurchaseInput,
       output: itemizePurchaseResult,
       invalidates: ["runOnly", "purchase", "expense"],
     }),
-    undoItemizePurchase: mutation({
+    undoRepairWrite: mutation({
       description:
         "Members only. Undo one itemization by its receiptRef. Restores the placeholder, the purchase and its links, and removes the created lines. Refuses when anything on the purchase changed since. The order is then held, so only a new explicit request can itemize it again.",
       destructive: true,
-      input: undoItemizationInput,
-      output: undoItemizationResult,
+      input: undoRepairWriteInput,
+      output: undoRepairWriteResult,
       invalidates: ["runOnly", "purchase", "expense"],
     }),
-    setItemization: mutation({
+    setRepairWrites: mutation({
       description:
-        "Members only. Stop or resume itemizing purchases from pages for the household. Stopping takes effect at once. Undo and reads keep working.",
-      input: itemizationSwitch,
-      output: itemizationSwitch,
+        "Members only. Stop or resume every purchase change a repair Run makes from pages, for the household. Stopping takes effect at once. Undo and reads keep working.",
+      input: repairWritesSwitch,
+      output: repairWritesSwitch,
       invalidates: ["runOnly"],
     }),
     repairImage: query({
@@ -530,7 +530,7 @@ export const runContract = defineContract(
               .max(25),
           })
           .optional(),
-        /** Items this Run booked. Pass receiptRef to undo_itemize_purchase. */
+        /** Items this Run booked. Pass receiptRef to undo_repair_write. */
         itemization: runItemization.optional(),
         publicManual: publicManualCase.optional(),
         /**

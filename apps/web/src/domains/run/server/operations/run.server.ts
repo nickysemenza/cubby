@@ -40,7 +40,7 @@ import {
   readMemberPage,
 } from "~/domains/retailer-capture/server/operations/member-browser";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
-import { setItemizationSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import {
   repairReceiptSource,
@@ -393,7 +393,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         ),
       request,
     ),
-  undoItemizePurchase: async (context, input) => {
+  undoRepairWrite: async (context, input) => {
     requireMemberControl(context.actorContext);
     const party = await memberParty(context);
     const [target] = await getDb(context.db)
@@ -418,10 +418,10 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
     return { ...input, replayed };
   },
-  setItemization: async (context, input) => {
+  setRepairWrites: async (context, input) => {
     requireMemberControl(context.actorContext);
     await memberParty(context);
-    return setItemizationSwitch(context.db, input);
+    return setRepairWritesSwitch(context.db, input);
   },
   repairImage: async (context, { runId, stagedMediaKeys }) =>
     readRepairImages(() =>

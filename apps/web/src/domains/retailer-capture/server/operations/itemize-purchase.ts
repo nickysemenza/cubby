@@ -79,7 +79,7 @@ import {
 } from "../policy/printed-order";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
-import { itemizationEnabled } from "../repo/itemization-switch";
+import { repairWritesEnabled } from "../repo/itemization-switch";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { completedRunPages } from "../repo/repair-receipt";
 import { readCapturedObservation } from "../repo/settle-receipt";
@@ -537,7 +537,7 @@ async function checkRequest(
       replay: applied(target.shortcode, prior.receipt, true, prior.undone),
     };
   }
-  if (!(await itemizationEnabled(tx)))
+  if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
   const { page, grantId, commandId } = await readRunPage(

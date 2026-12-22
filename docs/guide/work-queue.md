@@ -362,13 +362,13 @@ unavailable or over budget, retry the same request later. Two readers can
 still make the same mistake, so undo remains the last safeguard.
 Investigations and scripts cannot itemize.
 
-A member can reverse the change with `run.undo_itemize_purchase` and the
+A member can reverse the change with `run.undo_repair_write` and the
 `receiptRef` from the result. Undo restores the placeholder and its links
 exactly, and refuses if anything on the Purchase or its items changed
 afterwards. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
 instead of booking it. Only a new itemize request lifts the mark. A member
-can stop new itemizing for the whole household with `run.set_itemization`.
+can stop new itemizing for the whole household with `run.set_repair_writes`.
 Replays and undo keep working while it is off.
 
 In **Reconcile now**, **Use included credits and plan only** limits a single

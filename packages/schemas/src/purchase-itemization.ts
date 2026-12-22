@@ -187,15 +187,15 @@ export const itemizePurchaseInput = itemizePurchaseRequest.extend({
   runId: runShortcode.optional(),
 });
 
-export const undoItemizationInput = z.strictObject({
+export const undoRepairWriteInput = z.strictObject({
   purchaseShortcode,
   receiptRef: itemizationRef,
 });
-export const undoItemizationResult = z.object({
+export const undoRepairWriteResult = z.object({
   purchaseShortcode,
   receiptRef: itemizationRef,
   /** True when this receipt was already undone. */
   replayed: z.boolean(),
 });
 
-export const itemizationSwitch = z.strictObject({ enabled: z.boolean() });
+export const repairWritesSwitch = z.strictObject({ enabled: z.boolean() });

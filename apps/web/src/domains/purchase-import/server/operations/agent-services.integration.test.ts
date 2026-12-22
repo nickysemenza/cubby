@@ -919,7 +919,7 @@ describe("non-agent host service authority", () => {
     });
 
     const undo = { purchaseShortcode: target!.shortcode, receiptRef };
-    await expect(call("undo_itemize_purchase", undo)).rejects.toThrow(/tool/i);
+    await expect(call("undo_repair_write", undo)).rejects.toThrow(/tool/i);
     const member = memberClient();
     expect(
       (
@@ -930,13 +930,13 @@ describe("non-agent host service authority", () => {
       ).structuredContent,
     ).toMatchObject({ itemization: { receiptRef, undone: false } });
     expect(
-      (await member("run", { action: "undo_itemize_purchase", input: undo }))
+      (await member("run", { action: "undo_repair_write", input: undo }))
         .structuredContent,
     ).toMatchObject({ receiptRef, replayed: false });
     expect((await context()).purchase?.gaps).toContain("missing_items");
 
     await member("run", {
-      action: "set_itemization",
+      action: "set_repair_writes",
       input: { enabled: false },
     });
     const again = { ...request, requestKey: "second", runId: owned.shortcode };
@@ -945,7 +945,7 @@ describe("non-agent host service authority", () => {
         .structuredContent,
     ).toMatchObject({ status: "refused", reason: "stopped" });
     await member("run", {
-      action: "set_itemization",
+      action: "set_repair_writes",
       input: { enabled: true },
     });
     expect(
