@@ -91,6 +91,7 @@ import {
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
+  DIRECT_RUN_STEP_REASON,
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
   type HostedRunStepPurpose,
@@ -151,7 +152,7 @@ export function isIsolateMemoryLimitError(error: unknown): boolean {
 /** Backoff before the nth retry of a failed coordinator page: 15s, 30s, 60s, then 120s. */
 const coordinatorRetryDelaySeconds = (failures: number) =>
   15 * 2 ** Math.min(Math.max(failures - 1, 0), 3);
-const SLOT_UNAVAILABLE_FALLBACK_SECONDS = 15;
+const SLOT_UNAVAILABLE_RETRY_SECONDS = 15;
 const COORDINATOR_SEND_WINDOW_MS = 120_000;
 const SWEEP_TURN_DELAY_SECONDS = 60;
 const SHOP_BACKFILL_PACE_MS = 60_000;
@@ -525,6 +526,8 @@ async function executeCoordinatorStep(
     { maxSlots: MAX_COORDINATOR_SLOTS, leaseMs: COORDINATOR_SLOT_LEASE_MS },
   );
   if (!slot.acquired) {
+    if (stepReason === DIRECT_RUN_STEP_REASON)
+      return { status: "skipped", detail: "left_to_queued_step" };
     if (slot.reason === "already_held") {
       const retry = heldCoordinatorRetry(
         purpose,
@@ -543,9 +546,8 @@ async function executeCoordinatorStep(
             : "coordinator_lease_recovery",
       };
     }
-    const delaySeconds = slot.earliestExpiryMs
-      ? Math.min(180, secondsUntil(slot.earliestExpiryMs, 15))
-      : SLOT_UNAVAILABLE_FALLBACK_SECONDS;
+    // A page frees its slot when it ends, long before its lease expires.
+    const delaySeconds = SLOT_UNAVAILABLE_RETRY_SECONDS;
     await requeueRunStep(row.id, parsedPurpose, {
       delaySeconds,
       reason: "slot_unavailable",

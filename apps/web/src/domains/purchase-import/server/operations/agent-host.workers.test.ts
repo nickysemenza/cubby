@@ -771,7 +771,8 @@ describe("coordinator idle settlement", () => {
       );
       (await host.agent!).dispatch = async () => ({ accepted: true });
       const expected = [
-        ...Array.from({ length: 23 }, () => "sent"),
+        ...Array.from({ length: 22 }, () => "sent"),
+        "here",
         "here",
         "here",
       ];

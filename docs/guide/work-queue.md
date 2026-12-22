@@ -459,7 +459,9 @@ Pi proposes no changes. What these four cannot save, such as another name or
 brand, a better photo, a parcel's contents or a price difference, it reports as
 a finding, and the Run ends without waiting. Older proposals can still be
 approved and undone. A Run that saved or asked something and then
-stopped without its summary still completes, marked "No summary".
+stopped without its summary still completes, marked "No summary". When a
+temporary model error stops a Run that saved something, it completes too,
+marked "Pi stopped before it finished".
 
 Each part gives the reason and its answers. For an item these are the likely
 Products, first the one that has the page's listing or else the item's store

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
+import { streamFailed } from "~/server/ai/gateway-request";
 import {
   declaredRefusal,
   refusedBeforeSending,
@@ -97,7 +98,7 @@ export async function runAgentTurn(
             responseBytes: Buffer.byteLength(body),
           });
           return {
-            ok: response.ok,
+            ok: response.ok && !streamFailed(body),
             output: {
               status: response.status,
               headers: Object.fromEntries(

@@ -172,12 +172,14 @@ import { MCP_TOOL_BINDINGS } from "~/server/mcp/tool-bindings";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
 import { startAgentRunFixture } from "../service/import-run.fixtures";
 import {
   checkCoordinatorAndFenceDispatch,
   fenceDispatchOnDb,
+  wakeWaitingDispatch,
   runServicesFor,
 } from "./agent-services";
 import { repairSignalKey } from "./repair-signal";
@@ -2715,6 +2717,100 @@ describe("non-agent host service authority", () => {
       generation,
     };
   }
+
+  it.each([
+    ["for the member", true],
+    ["for an alarm", false],
+  ])("wakes a Run %s, past the queue: %s", async (_, memberRequested) => {
+    const { owned } = await parcelFixture(
+      "https://store.example/orders/TEST-496",
+    );
+    const sent: unknown[] = [];
+    const queued: unknown[] = [];
+    const env = fromPartial<Env>({
+      HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      BACKGROUND_QUEUE: fromPartial({
+        sendBatch: async (batch: { body: unknown }[]) => {
+          queued.push(...batch.map(({ body }) => body));
+        },
+      }),
+      BACKGROUND_WORKER: fromPartial({
+        fetch: async (_url: string, init: RequestInit) => {
+          sent.push(JSON.parse(String(init.body)));
+          // Losing this call loses nothing: the queue has the step too.
+          throw new Error("synthetic transport failure");
+        },
+      }),
+    });
+    await expect(
+      wakeWaitingDispatch(env, testExecutionCtx, owned.id, {
+        memberRequested,
+      }),
+    ).resolves.toBe("woken");
+    expect(await Promise.allSettled(pendingWaitUntil)).not.toContainEqual(
+      expect.objectContaining({ status: "rejected" }),
+    );
+    expect(queued).toMatchObject([{ kind: "run_step", runId: owned.id }]);
+    expect(sent).toEqual(
+      memberRequested
+        ? [
+            {
+              event: "queue",
+              queue: "cubby-background",
+              messages: [
+                {
+                  body: {
+                    ...z.looseObject({}).parse(queued[0]),
+                    reason: "member_direct",
+                  },
+                },
+              ],
+            },
+          ]
+        : [],
+    );
+  });
+
+  it.each(["pool_full", "already_held"] as const)(
+    "lets only the queued step retry when its slot is %s",
+    async (reason) => {
+      const { owned } = await parcelFixture(
+        "https://store.example/orders/TEST-497",
+      );
+      const retries: unknown[] = [];
+      const gate = fromPartial({
+        acquireSlot: async () => ({
+          acquired: false,
+          reason,
+          activeCount: 4,
+          earliestExpiryMs: null,
+        }),
+      });
+      const env = fromPartial<Env>({
+        CRON_GATE: { idFromName: () => fromPartial({}), get: () => gate },
+        BACKGROUND_QUEUE: {
+          sendBatch: async (batch: { body: { kind: string } }[]) => {
+            retries.push(
+              ...batch.filter(({ body }) => body.kind === "run_step"),
+            );
+          },
+        },
+      });
+      const step = (stepReason: string) =>
+        withCfEnv(env, () =>
+          executeRunStepJob(ctx.db, {
+            runId: owned.id,
+            purpose: "purchase_repair",
+            reason: stepReason,
+          }),
+        );
+      expect(await step("member_direct")).toMatchObject({ status: "skipped" });
+      expect(retries).toEqual([]);
+      expect(await step("member_prompt")).toMatchObject({ status: "waiting" });
+      expect(retries).toHaveLength(1);
+    },
+  );
 
   it.each([false, true])(
     "rechecks the dispatch after a proposal checkout timeout (superseded=%s)",

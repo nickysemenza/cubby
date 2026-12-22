@@ -116,16 +116,25 @@ it.each([
     [{ ...LINK, undone: true }],
     "Changes undone \u00B7 No summary",
   ],
+  [
+    "completed",
+    false,
+    0,
+    [LINK],
+    "Linked 1 item \u00B7 Pi stopped before it finished",
+    "Synthetic model overload",
+  ],
   ["failed", true, 1, [LINK], "Failed"],
   ["cancelled", true, 1, [LINK, PAGE], "Cancelled"],
 ])(
   "lists what a %s Run saved and asked",
-  (status, summed, asked, writes, badge) => {
+  (status, summed, asked, writes, badge, error?: string) => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BrowserRepairRunView
           run={fromPartial({
             status,
+            dispatch: { error: error ?? null },
             startedAt: "2026-11-01T00:00:00Z",
             endedAt: "2026-11-01T00:00:03Z",
           })}
@@ -148,6 +157,10 @@ it.each([
       </QueryClientProvider>,
     );
     expect(screen.getByText(badge)).toBeTruthy();
+    // A Run that stopped early does not look done.
+    expect(screen.getByText(badge).className.includes("warning")).toBe(
+      Boolean(error) || status === "failed",
+    );
     const listed = screen.getByRole("list", { name: "Saved and asked" });
     expect(listed.children).toHaveLength(writes.length + asked);
   },

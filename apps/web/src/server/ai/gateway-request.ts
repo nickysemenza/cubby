@@ -256,8 +256,8 @@ function sseEventFeed(
 }
 
 /** One SSE event's type and, when it reports a failure, only its error. */
-function classifyStreamEvent(event: EventSourceMessage) {
-  if (event.data.length > 16_384) return { type: event.event ?? "unnamed" };
+function classifyStreamEvent(event: EventSourceMessage, maxData = 16_384) {
+  if (event.data.length > maxData) return { type: event.event ?? "unnamed" };
   let decoded: unknown;
   try {
     decoded = JSON.parse(event.data);
@@ -299,6 +299,21 @@ function classifyStreamEvent(event: EventSourceMessage) {
         })
         .parse(envelope.data),
   };
+}
+
+/** Whether a stream, read to its end, reports a failure after its HTTP 200. */
+export function streamFailed(body: string): boolean {
+  let failed = false;
+  const feed = sseEventFeed(
+    (event) => {
+      const seen = classifyStreamEvent(event, Infinity);
+      failed ||= "error" in seen || seen.type === "error";
+    },
+    () => undefined,
+    Infinity,
+  );
+  feed(new TextEncoder().encode(`${body}\n\n`));
+  return failed;
 }
 
 /** Event types seen before a stream error, without their data. */

@@ -385,6 +385,12 @@ export function runOutcomeLine(
       ? `${counts} before it failed`
       : "Nothing changed before it failed";
   if (!counts) return ended ? "Nothing changed" : "Nothing changed yet";
+  if (
+    purpose === "purchase_repair" &&
+    row.status === "completed" &&
+    row.dispatchError
+  )
+    return `${counts} before Pi stopped`;
   return ended ? counts : `${counts} so far`;
 }
 

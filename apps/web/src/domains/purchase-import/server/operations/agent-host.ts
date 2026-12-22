@@ -81,10 +81,11 @@ const retirementLog = createLogger("purchase-agent.retirement");
 const serviceLog = createLogger("run-service");
 
 /**
- * Cloudflare allows 32 Worker invocations per request. The other 8 cover the
- * page itself, its trace export and a script sandbox for each of six turns.
+ * Cloudflare allows 32 Worker invocations per request. The other 9 cover the
+ * request that woke the Run, the page itself, its trace export and a script
+ * sandbox for each of six turns.
  */
-const MAX_SENT_CALLS_PER_PAGE = 24;
+const MAX_SENT_CALLS_PER_PAGE = 23;
 
 const AGENT_IDENTITY_PREFIXES = new Set([
   "import-run",

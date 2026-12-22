@@ -158,17 +158,18 @@ export async function readRunRepairWrites(
   ];
 }
 
-/** Whether this dispatch of a repair Run saved something or asked its member,
- * also when either has since been undone or answered. */
+/** Whether this dispatch of a repair Run saved something or, unless `asks` is
+ * off, asked its member, also when either has since been undone or answered. */
 export async function repairLeftWork(
   tx: Database,
   runId: RunId,
   generation: string,
+  { asks = true } = {},
 ) {
   const [items, writes, asked] = await Promise.all([
     readRunItemizations(tx, runId, generation),
     findRepairWrites(tx, { runId, generation }),
-    readRunAsks(tx, runId, generation),
+    asks ? readRunAsks(tx, runId, generation) : [],
   ]);
   return items.length + writes.length + asked.length > 0;
 }
