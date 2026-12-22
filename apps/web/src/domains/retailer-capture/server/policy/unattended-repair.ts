@@ -9,15 +9,27 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 
 import { documentOrder } from "./order-finding";
+import { foldTitle } from "./order-item-evidence";
 
 /**
- * A repair Run nobody asked for. It opens its one order page, may itemize its
- * own purchase and leaves everything else as findings, or as a question where
- * only its member can decide. The stored trigger is the only mark, so resuming
- * a Run cannot widen it. A member's restart makes a manual Run.
+ * A repair Run nobody asked for. It opens its one order page, and changes
+ * nothing but its own purchase. The stored trigger is the only mark, so resuming a Run cannot
+ * widen it. A member's restart makes a manual Run.
  */
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;
+
+/** Nothing has shown yet whose login the browser has. Only an order page that
+ * matches the recorded payment in full does, so nothing is saved before. */
+export const loginUnproven = ({
+  run,
+  input,
+}: {
+  run: Parameters<typeof isUnattended>[0];
+  input: { admission?: RepairAdmission } | object;
+}) =>
+  isUnattended(run) &&
+  !("admission" in input && input.admission?.accountIdentityDigest);
 
 /** An address in one spelling, or null when its encoding could be read in
  * more than one way. */
@@ -67,14 +79,14 @@ export async function namesOrder(
   const digests = spelled.map((own) => sha256Hex(url.origin + own));
   if (
     listed?.toLowerCase() === path.toLowerCase() ||
-    (await Promise.all(digests)).includes(history.key)
+    (history && (await Promise.all(digests)).includes(history.key))
   )
     return false;
   return (
     address.parts.some(named) ||
     (address.query.some(([, value]) => named(value)) &&
       index?.origin === url.origin &&
-      (await sha256Hex(index.origin + index.pathname)) === history.key)
+      (await sha256Hex(index.origin + index.pathname)) === history?.key)
   );
 }
 
@@ -104,31 +116,60 @@ function printsAnother(text: string, key: string) {
 
 /**
  * What Cubby keeps of a page an unattended Run read, or why it keeps nothing.
- * No member has approved unattended reads of an order list, so the page has to
- * be the one the Run was started for and show that order alone, also in the
- * parts that are not kept as text. Links and pictures are dropped: the Run
- * may open nothing else.
  */
-export function unattendedPage(
-  page: BrowserCommandObservation,
-  start: string,
-  orderNumber: string,
-):
+type KeptPage =
   | { page: BrowserCommandObservation }
-  | { page: null; errorCode: string; errorMessage: string } {
+  | { page: null; errorCode: string; errorMessage: string };
+
+const refuse = (errorCode: string, why: string) => ({
+  page: null,
+  errorCode,
+  errorMessage: `${why} Cubby did not keep the page.`,
+});
+
+/** Why neither kind of page is kept, or null. */
+function unusable(page: BrowserCommandObservation, address: string) {
   if (page.challenge.detected)
     return {
       page: null,
       errorCode: page.challenge.reason ?? "login_required",
       errorMessage: "The store asked for a sign-in or a check.",
     };
-  const refuse = (errorCode: string, why: string) => ({
-    page: null,
-    errorCode,
-    errorMessage: `${why} Cubby did not keep the page.`,
-  });
-  if (!sameAddress(page.finalUrl, start))
-    return refuse("other_page", "The store led to another address.");
+  return sameAddress(page.finalUrl, address)
+    ? null
+    : refuse("other_page", "The store led to another address.");
+}
+
+/** What a kept page says of itself. Everything else is added on purpose. */
+const bare = (page: BrowserCommandObservation, address: string) => ({
+  url: address,
+  finalUrl: address,
+  origin: new URL(address).origin,
+  title: page.title,
+  headings: [],
+  text: "",
+  tables: [],
+  identifiers: {},
+  links: [],
+  images: [],
+  challenge: { detected: false },
+  truncated: false,
+  observedAt: page.observedAt,
+});
+
+/**
+ * The order page has to be the one the Run was started for and show that order
+ * alone, also in the parts that are not kept as text. Of its links only those
+ * named as one of the purchase's `items` stay, and no pictures.
+ */
+export function unattendedPage(
+  page: BrowserCommandObservation,
+  start: string,
+  orderNumber: string,
+  items: ReadonlySet<string> = new Set(),
+): KeptPage {
+  const refusal = unusable(page, start);
+  if (refusal) return refusal;
   const key = normalizeOrderKey(orderNumber);
   if (
     page.kind !== "order" ||
@@ -156,22 +197,14 @@ export function unattendedPage(
     return refuse("order_list", "The page may show other orders.");
   return {
     page: {
-      url: start,
-      finalUrl: start,
-      origin: new URL(start).origin,
-      title,
+      ...bare(page, start),
       kind: page.kind,
       headings,
       text,
       tables,
       ...(jsonLdSummary && { jsonLdSummary }),
       ...(collapsedItems && { collapsedItems }),
-      identifiers: {},
-      links: [],
-      images: [],
-      challenge: { detected: false },
-      truncated: false,
-      observedAt: page.observedAt,
+      links: page.links.filter(({ label }) => items.has(foldTitle(label))),
     },
   };
 }

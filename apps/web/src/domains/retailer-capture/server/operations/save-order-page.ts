@@ -60,7 +60,6 @@ import {
 import { undoProductLink } from "./link-products";
 import {
   askAfter,
-  assertMayWrite,
   assertSameRequest,
   enterToWrite,
   lockRepairTarget,
@@ -128,7 +127,6 @@ export async function writeOrderPage(
     requestKey,
   });
   if (prior) {
-    assertMayWrite(scope);
     assertSameRequest(prior, requestDigest);
     return applied(target.shortcode, prior.receipt, true, prior.undone);
   }
@@ -216,7 +214,6 @@ export async function writeOrderPage(
       },
       row,
     );
-  assertMayWrite(scope);
 
   if (fill) {
     await fillOrderNumber(tx, actor, target, orderId);

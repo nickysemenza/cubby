@@ -43,9 +43,9 @@ class RepairNotAdmitted extends Error {}
 
 /**
  * Start a private repair Run for the newest purchase that lacks its required
- * items, on the one browser whose login has already shown the order. The
- * permit is a completed history check: same grant, same account identity,
- * same order number. Nothing else about the browser is taken as proof.
+ * items. Either a completed history check of this browser has shown the order
+ * in this login, or the Run saves nothing until the order page itself matches
+ * the recorded payment. Nothing else about the browser is taken as proof.
  */
 export async function admitPurchaseGap(
   db: Database,
@@ -85,9 +85,10 @@ export async function admitPurchaseGap(
             "household",
           );
           const busy = await busyEvidenceScopes(tx, grant, now);
+          const { accountIdentityDigest } = candidate.admission;
           if (
             (await closed(tx, grant, now)) ||
-            busy.profile(candidate.admission.accountIdentityDigest) ||
+            (accountIdentityDigest && busy.profile(accountIdentityDigest)) ||
             (await nextCandidate(tx, grant, histories))?.clientKey !==
               candidate.clientKey
           )
@@ -105,7 +106,7 @@ export async function admitPurchaseGap(
 
 /** The switch and the sample limits. */
 async function closed(db: Database, { member }: ActiveGrant, now: Date) {
-  if (!(await unattendedEnabled(db))) return true;
+  if (!(await unattendedEnabled(db, member.ledgerPartyId))) return true;
   const today = householdDateTime(householdLocalDate(now)).toISOString();
   const [used] = await repositoryQueries(db)
     .select({
@@ -139,8 +140,9 @@ async function nextCandidate(
 ): Promise<Candidate | null> {
   for await (const order of repairableOrders(db, grant, histories)) {
     const { id, key, admission, url, money, askedAt, foundAt } = order;
-    // A member already had this repaired or looked at since the check.
-    if (order.open || (askedAt && foundAt && askedAt > foundAt)) continue;
+    // A member already had this repaired or looked at, and no check found it
+    // since.
+    if (order.open || (askedAt && !(foundAt && foundAt >= askedAt))) continue;
     const evidence = [EVIDENCE_VERSION, id, key, admission.binding, url, money];
     const clientKey = KEY_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
     const [spent] = await repositoryQueries(db)

@@ -1,5 +1,6 @@
 import {
   browserEvidenceRunInput,
+  historyOrderNumber,
   type RepairAdmission,
 } from "@cubby/schemas/browser-repair";
 import {
@@ -10,11 +11,13 @@ import {
 } from "@cubby/schemas/identifiers";
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
+  dateBeforeItemizing,
   itemizationNeverUndone,
   itemizedByRun,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -28,7 +31,12 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, run } from "~/server/db/schema";
+import {
+  financialTransactionAllocation,
+  purchase,
+  run,
+  vendorAccount,
+} from "~/server/db/schema";
 
 import type { loadRepairRun } from "../operations/browser-command-lifecycle";
 import {
@@ -41,20 +49,19 @@ import {
   sameAddress,
 } from "../policy/unattended-repair";
 import {
-  atAccountStore,
   evidenceRuns,
   orderCheckBinding,
   orderDiscoveries,
   signedInSince,
 } from "./browser-evidence";
-import type { CaptureMember } from "./grants";
-import { unattendedEnabled } from "./itemization-switch";
+import { memberAccounts, type CaptureMember } from "./grants";
+import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
 import { memberOwnsPurchase, purchaseOrderKey } from "./purchase-scope";
 import { readMemberSettings } from "./settings";
 import { resolveStoreVendor } from "./store-resolver";
 
 const WINDOW_DAYS = 30;
-const CANDIDATE_LIMIT = 20;
+const CANDIDATE_LIMIT = 50;
 
 const openRun = inArray(run.status, [
   "running",
@@ -111,7 +118,8 @@ async function foundChecks(db: Database, { grantId, member }: Browser) {
 
 /**
  * The purchases a Run nobody asked for may itemize, newest first, each with
- * the check that found its order and the page to start on. Admission picks
+ * the page to start on and the check that found its order, if one did. Without
+ * a check it needs a recorded payment for its page to match. Admission picks
  * one. The Run it starts goes on only while `own` still finds the same facts,
  * or after its own items took the purchase off the list.
  */
@@ -121,11 +129,11 @@ export async function* repairableOrders(
   histories: Parameters<typeof orderDiscoveries>[2]["histories"],
   own?: { runId: RunId; purchaseId: PurchaseId; url: string | null },
 ) {
-  const { member } = browser;
+  const { grantId, member } = browser;
+  const accounts = await memberAccounts(db, member);
+  if (!accounts.length) return;
   const profiles = await orderDiscoveries(db, member, { histories });
-  if (!profiles.length) return;
   const checks = await foundChecks(db, browser);
-  if (!checks.size) return;
   const settings = await readMemberSettings(db, member);
   const orderKeys = [...checks.values()].map(({ orderNumber }) =>
     normalizeOrderKey(orderNumber),
@@ -133,7 +141,10 @@ export async function* repairableOrders(
   const purchaseId = outer(purchase.id);
   const repairs = sql`FROM ${run} WHERE ${run.purpose} = ${runPurpose.enum.purchase_repair}
     AND ${run.input}->>'purchaseId' = ${purchaseId}::text AND ${notDeleted(run)}`;
-  const rows = await repositoryQueries(db)
+  const paid = sql<boolean>`EXISTS (SELECT 1 FROM ${financialTransactionAllocation} paid
+    WHERE paid."purchaseId" = ${purchaseId} AND ${notDeleted("paid")})`;
+  const q = repositoryQueries(db);
+  const rows = await q
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
@@ -150,6 +161,11 @@ export async function* repairableOrders(
         WHERE l."purchaseId" = ${purchaseId} AND l."ledgerPartyId" = ${member.ledgerPartyId}
           AND l."vendorId" = ${outer(purchase.vendorId)} AND l."detailUrl" IS NOT NULL
         ORDER BY l."updatedAt" DESC, l."detailUrl" LIMIT 1)`,
+      paid,
+      // The order's day may replace the bank's once this Run itemized it.
+      date: own
+        ? sql<string>`coalesce(${dateBeforeItemizing(purchase.id, own.runId)}, ${purchase.date}::text)`
+        : sql<string>`${purchase.date}::text`,
       open: sql<boolean>`EXISTS (SELECT 1 ${repairs} AND ${openRun} AND ${isNull(run.retiredAt)})`,
       askedAt:
         sql<Date | null>`(SELECT max(coalesce(${run.endedAt}, ${run.updatedAt})) ${repairs}
@@ -165,12 +181,25 @@ export async function* repairableOrders(
         memberOwnsPurchase(member),
         isNull(purchase.sourceCurrency),
         sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`,
-        inArray(purchaseOrderKey, orderKeys),
+        isNotNull(purchase.orderId),
+        or(inArray(purchaseOrderKey, orderKeys), paid),
         itemizationNeverUndone(purchase.id),
-        // oxlint-disable-next-line cubby/sql-parameter-shape -- at most 20 accounts, each with its own sign-in rule, not a record set.
+        sql`EXISTS (SELECT 1 FROM ${browserCompanionGrant}
+          WHERE ${browserCompanionGrant.id} = ${grantId} AND ${browserCompanionGrant.revokedAt} IS NULL)`,
         or(
-          ...profiles.map(({ account }) =>
-            and(atAccountStore(account), signedInSince(member, account)),
+          inArray(
+            purchase.vendorAccountId,
+            accounts.map((account) =>
+              parseEntityId("vendorAccount", account.vendorAccountId),
+            ),
+          ),
+          and(
+            unattendedSwitchHint(member.ledgerPartyId),
+            isNull(purchase.vendorAccountId),
+            inArray(
+              purchase.vendorId,
+              accounts.map(({ vendorId }) => parseEntityId("vendor", vendorId)),
+            ),
           ),
         ),
       ),
@@ -179,31 +208,72 @@ export async function* repairableOrders(
     .limit(CANDIDATE_LIMIT);
 
   for (const row of rows) {
-    const profile = profiles.find(({ account }) =>
+    // A member has at most one live account at a store.
+    const account = accounts.find(({ vendorAccountId, vendorId }) =>
       row.vendorAccountId
-        ? row.vendorAccountId === account.vendorAccountId
-        : row.vendorId === account.vendorId,
+        ? row.vendorAccountId === vendorAccountId
+        : row.vendorId === vendorId,
     );
-    if (!profile) continue;
-    const { account, history, digest } = profile;
-    const binding = await orderCheckBinding(
-      account,
-      { accountIdentityDigest: digest, history },
-      [row.id],
-    );
-    const check = checks.get(binding);
+    if (!account) continue;
     const key = normalizeOrderKey(row.orderId ?? "");
-    if (!check || normalizeOrderKey(check.orderNumber) !== key) continue;
-    const admission: RepairAdmission = {
-      vendorAccount: parseShortcodeFor(
-        "vendorAccount",
-        account.vendorAccountShortcode,
-      ),
-      accountIdentityDigest: digest,
-      history,
-      orderNumber: check.orderNumber,
-      binding,
+    const vendorAccountCode = parseShortcodeFor(
+      "vendorAccount",
+      account.vendorAccountShortcode,
+    );
+    const profile = profiles.find(
+      (one) => one.account.vendorAccountId === account.vendorAccountId,
+    );
+    const login = profile && {
+      accountIdentityDigest: profile.digest,
+      history: profile.history,
     };
+    const checked =
+      login && (await orderCheckBinding(account, login, [row.id]));
+    const check = checked ? checks.get(checked) : undefined;
+    const found =
+      check && normalizeOrderKey(check.orderNumber) === key ? check : undefined;
+    let admission: RepairAdmission;
+    if (found && checked)
+      admission = {
+        vendorAccount: vendorAccountCode,
+        ...login,
+        orderNumber: found.orderNumber,
+        binding: checked,
+      };
+    else {
+      const orderNumber = historyOrderNumber.safeParse(key).data;
+      if (!row.paid || !orderNumber) continue;
+      const index = URL.parse(account.historyBookmark ?? "");
+      const facts = [
+        account.vendorAccountId,
+        account.vendorId,
+        grantId,
+        row.id,
+        row.date,
+      ];
+      admission = {
+        vendorAccount: vendorAccountCode,
+        ...(index && {
+          history: {
+            origin: index.origin,
+            key: await sha256Hex(index.origin + index.pathname),
+          },
+        }),
+        orderNumber,
+        binding: await sha256Hex(JSON.stringify(["order_page", ...facts])),
+      };
+    }
+    const signedIn = await q.$count(
+      vendorAccount,
+      and(
+        eq(
+          vendorAccount.id,
+          parseEntityId("vendorAccount", account.vendorAccountId),
+        ),
+        signedInSince(account),
+      ),
+    );
+    if (!signedIn) continue;
     let start: URL | undefined;
     for (const raw of [row.saved, purchaseOrderUrl({ ...account, ...row })]) {
       const page = URL.parse(verifiedPageUrl(raw ?? "") ?? "");
@@ -224,7 +294,13 @@ export async function* repairableOrders(
       store.kind === "resolved" &&
       store.account?.vendorAccountId === account.vendorAccountId
     )
-      yield { ...row, key, admission, url: start.href, foundAt: check.endedAt };
+      yield {
+        ...row,
+        key,
+        admission,
+        url: start.href,
+        foundAt: found?.endedAt,
+      };
   }
 }
 
@@ -247,12 +323,15 @@ export async function mayContinue(
   if (!("admission" in input && input.admission && input.targetGrantId))
     return false;
   const { admission, purchaseId, targetGrantId, initialUrl } = input;
+  const { vendorAccount: account, accountIdentityDigest, history } = admission;
   return withTransactionDatabase(db, async (tx) => {
-    if (!(await unattendedEnabled(tx))) return false;
+    if (!(await unattendedEnabled(tx, member.ledgerPartyId))) return false;
     const orders = repairableOrders(
       tx,
       { grantId: targetGrantId, member },
-      [admission],
+      accountIdentityDigest && history
+        ? [{ vendorAccount: account, accountIdentityDigest, history }]
+        : [],
       {
         runId: id,
         purchaseId: parseEntityId("purchase", purchaseId),

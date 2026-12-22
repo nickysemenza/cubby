@@ -359,8 +359,10 @@ export type BrowserEvidenceResponse = z.infer<typeof browserEvidenceResponse>;
  * ties it to one purchase, account, login and history. */
 export const repairAdmission = z.strictObject({
   vendorAccount: vendorAccountShortcode,
-  accountIdentityDigest: identityDigest,
-  history: historyBinding,
+  /** The login a history check found the order in. Without one, the order page
+   * has to show whose login it is. */
+  accountIdentityDigest: identityDigest.optional(),
+  history: historyBinding.optional(),
   orderNumber: historyOrderNumber,
   binding: identityDigest,
 });
@@ -383,6 +385,8 @@ export const browserEvidenceRunInput = z.strictObject({
   retryAfter: z.iso.datetime().nullable(),
   /** The store last asked for a sign-in or a check, whatever came after. */
   challengedAt: z.iso.datetime().optional(),
+  /** The browser last had another person's login, whatever came after. */
+  otherLoginAt: z.iso.datetime().optional(),
   result: retainedResult.nullable(),
 });
 export type BrowserEvidenceRunInput = z.infer<typeof browserEvidenceRunInput>;

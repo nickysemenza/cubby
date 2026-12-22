@@ -751,7 +751,6 @@ describe("capture browser evidence protocol", () => {
     const histories = [profile];
     const current = { skipImages: true };
 
-    await poll({}, current);
     await poll({ histories, pendingOnly: true }, current);
     await poll({ checkHistory: profile }, current);
     browserEvidence.mockResolvedValueOnce({ ...idle, busy: true });
@@ -761,7 +760,7 @@ describe("capture browser evidence protocol", () => {
     unattended = true;
     // A build that would still upload the page's pictures.
     await poll({ histories });
-    expect(browserEvidence).toHaveBeenCalledTimes(6);
+    expect(browserEvidence).toHaveBeenCalledTimes(5);
     expect(admitPurchaseGap).not.toHaveBeenCalled();
     expect(claimAgentCommand).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -774,6 +773,9 @@ describe("capture browser evidence protocol", () => {
       expect.objectContaining({ grantId: GRANT_ID, member }),
       histories,
     );
+    // A browser that nobody enrolled at a store.
+    await poll({}, current);
+    expect(admitPurchaseGap).toHaveBeenLastCalledWith(expect.anything(), []);
   });
 
   it("advertises evidence only to an explicit capability with the current grant", async () => {

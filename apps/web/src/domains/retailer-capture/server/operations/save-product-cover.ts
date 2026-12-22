@@ -39,7 +39,6 @@ import {
 } from "./browser-repair";
 import { differ } from "./link-products";
 import {
-  assertMayWrite,
   assertSameRequest,
   enterToWrite,
   lockRepairTarget,
@@ -185,7 +184,6 @@ async function checkCover(
     verb: "changed",
     ofAccount: true,
   });
-  assertMayWrite(scope);
   const kind = "save_product_cover" as const;
   const requestDigest = digestValue({ ...request, requestKey: null });
   const [prior] = await findRepairWrites(tx, {

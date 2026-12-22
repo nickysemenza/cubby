@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/browser-repair";
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
+  parseEntityId,
   parseShortcodeFor,
   userId,
   type ExpenseId,
@@ -111,7 +112,7 @@ import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
-import { setRepairWritesSwitch } from "../repo/itemization-switch";
+import * as writesSwitch from "../repo/itemization-switch";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { readRunAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
@@ -189,6 +190,15 @@ const readingOf = (change: Reading = {}) => ({
 // Every member, store, order, item and amount here is synthetic.
 describe("itemizing a repair Run's purchase from a stored page", () => {
   const ctx = withTestDb();
+  const setRepairWritesSwitch = (
+    db: typeof ctx.db,
+    input: Parameters<typeof writesSwitch.setRepairWritesSwitch>[1],
+  ) =>
+    writesSwitch.setRepairWritesSwitch(
+      db,
+      input,
+      parseEntityId("ledgerParty", crypto.randomUUID()),
+    );
   const q = () => repositoryQueries(ctx.db);
 
   async function household() {

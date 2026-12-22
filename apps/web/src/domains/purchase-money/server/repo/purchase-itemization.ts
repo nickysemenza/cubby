@@ -290,13 +290,25 @@ export const itemizationNeverUndone = (purchaseId: AnyColumn) =>
     WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
       AND ${decision.kind} = ${decisionKind.enum.none} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text)`;
 
-/** This Run booked the Purchase's items. Beside {@link itemizationNeverUndone},
- * its receipt still stands. */
-export const itemizedByRun = (purchaseId: AnyColumn, runId: RunId) =>
-  sql`EXISTS (SELECT 1 FROM ${decision}
+const bookedByRun = (purchaseId: AnyColumn, runId: RunId) =>
+  sql`FROM ${decision}
     WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
       AND ${decision.kind} = ${decisionKind.enum.set} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text
-      AND ${decision.value}->>'runId' = ${runId})`;
+      AND ${decision.value}->>'runId' = ${runId}`;
+
+/** This Run, or only this dispatch of it, booked the Purchase's items. Beside
+ * {@link itemizationNeverUndone}, its receipt still stands. */
+export const itemizedByRun = (
+  purchaseId: AnyColumn,
+  runId: RunId,
+  generation?: string,
+) => sql`EXISTS (SELECT 1 ${bookedByRun(purchaseId, runId)}
+  ${generation ? sql`AND ${decision.value}->>'generation' = ${generation}` : sql``})`;
+
+/** The date the Purchase had before this Run booked its items, if it did. */
+export const dateBeforeItemizing = (purchaseId: AnyColumn, runId: RunId) =>
+  sql`(SELECT ${decision.value}->'purchaseBefore'->>'date' ${bookedByRun(purchaseId, runId)}
+    ORDER BY ${decision.at} LIMIT 1)`;
 
 /** Every receipt this Purchase ever had, newest first, and its undo if any. */
 export async function readItemizations(tx: Database, purchaseId: PurchaseId) {

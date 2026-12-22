@@ -1,6 +1,8 @@
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import { and, or, sql, type SQL } from "drizzle-orm";
 
+import { unattendedSwitchHint } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { stoppedAccounts } from "~/domains/retailer-capture/server/repo/store-stops";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, vendor } from "~/server/db/schema";
 import { liveWaiver } from "~/server/generic/data-quality/repo/sql";
@@ -15,6 +17,14 @@ import {
   workPurchaseSourceOwners,
   workAcceptedOrderOwnersFor,
 } from "./work-owners";
+
+const LIST_ITEMS = "Review the retained order or add an itemized receipt.";
+/** Cubby would read this order itself, had its store not asked to sign in. */
+const needsSignIn = sql`EXISTS (
+  SELECT 1 FROM work_stopped_accounts stopped
+  WHERE ${unattendedSwitchHint(sql`stopped."ledgerPartyId"`)} AND (stopped.id = ${purchase.vendorAccountId}
+    OR (${purchase.vendorAccountId} IS NULL AND stopped."vendorId" = ${purchase.vendorId}
+      AND stopped."ledgerPartyId" = ${purchase.purchaserOverrideId})))`;
 
 /** A live Purchase that needs its items listed and lists none, or lists them
  * as `unless` allows. Work and repair admission read the same rule. */
@@ -33,7 +43,7 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
   family: "research",
   executor: "human",
   inputLabel: "Purchases missing required item details",
-  reason: "Review the retained order or add an itemized receipt.",
+  reason: LIST_ITEMS,
   read: (scope) => {
     const eligible = and(
       purchaseMissesItems(),
@@ -53,8 +63,18 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
         JOIN ${purchase} ON ${purchase.id} = ${targetTable}.id
         JOIN ${vendor} ON ${vendor.id} = ${purchase.vendorId} AND ${notDeleted(vendor)}`,
       eligible: undefined,
-      ctes: [targets, own],
+      ctes: [
+        targets,
+        own,
+        {
+          name: "work_stopped_accounts",
+          sql: sql`SELECT * FROM ${stoppedAccounts} stopped`,
+        },
+      ],
       columns: {
+        reason: sql`CASE WHEN ${needsSignIn}
+          THEN 'Needs sign-in. This store asked Cubby to sign in, so Cubby stopped reading its orders. Sign in there in Chrome, then choose Investigate in Chrome on one of its purchases. '
+          ELSE '' END || ${LIST_ITEMS}`,
         id: sql`${purchase.shortcode}`,
         name: sql`coalesce(${purchase.displayLabel}, ${vendor.name})`,
         date: sql`${purchase.date}`,

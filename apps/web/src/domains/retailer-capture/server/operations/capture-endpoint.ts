@@ -884,7 +884,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       if (
         grant.unattended &&
         skipImages &&
-        histories?.length &&
         !evidence.pendingOnly &&
         !evidence.checkHistory &&
         !evidence.resumeParcel &&
@@ -892,7 +891,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         !response.claim &&
         !response.busy
       )
-        await deps.admitPurchaseGap?.(grant, histories);
+        await deps.admitPurchaseGap?.(grant, histories ?? []);
       return {
         ...pending,
         evidence: response,

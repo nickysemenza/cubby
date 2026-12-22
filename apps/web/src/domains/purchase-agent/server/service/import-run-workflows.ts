@@ -270,10 +270,11 @@ save what they prove and report the rest with citations.
      Use \`collapsedItems\` to account for folded rows. Only cite visible text.
 `;
 
-/** Overrides the steps above that need a member or a second page. */
+/** Overrides the steps above that need a member or another page. */
 const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answer you. This overrides the steps above.
-- Read the target's own order page and nothing else. Cubby refuses the store's home page, its order history and every link.
-- If that page is itemizable, itemize the purchase, then finish. That is the only change you can make. Report anything else as a finding.
+- Read the target's own order page. Cubby refuses the store's home page, its order history and any other order. That page shows no links until its items are saved, and never a photo.
+- Do step 5a first. Once it is applied, call \`browser_reread\` once for the order page, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
+- Skip step 5d. Cubby refuses every item's listing. Report a Product without a cover as a finding.
 - If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.`;
 
 /** The run carries identity and tools; the workflow is shared Markdown. */
