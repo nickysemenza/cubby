@@ -30,7 +30,7 @@ import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
-import { samePayment } from "../policy/printed-order";
+import { provenCard } from "../policy/printed-order";
 import { loginUnproven } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
@@ -344,13 +344,7 @@ export async function readOrderPage(
       "The page is not one complete order with this purchase's order number.",
     );
   // The proof stands for the payment it was made on, whatever is read later.
-  if (
-    loginUnproven(loaded) &&
-    !samePayment(
-      read.pages.filter(({ finalUrl }) => finalUrl === read.page.finalUrl),
-      target.statedTotal,
-    )
-  )
+  if (loginUnproven(loaded) && !provenCard(read.pages, target.statedTotal))
     refuse(
       "page_unusable",
       "The page does not show the total and the card this purchase was itemized from.",

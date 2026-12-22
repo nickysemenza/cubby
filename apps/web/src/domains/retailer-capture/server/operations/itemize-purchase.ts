@@ -16,6 +16,7 @@ import type {
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
+import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
@@ -69,10 +70,11 @@ import {
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
 import {
-  agreedCard,
   checkReadingsAgree,
   checkStoredPage,
   ItemizationRefused,
+  provenCard,
+  readingsGiveCard,
   refuse,
 } from "../policy/printed-order";
 import { loginUnproven } from "../policy/unattended-repair";
@@ -144,8 +146,8 @@ const PROOF_LAG_DAYS = 7;
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount, and for a date
  * printed without its year also a day near it on that very card. Where the
- * page alone shows whose login it is, `proof` holds the one card it was paid
- * with, and the order must be from the week before the recorded date.
+ * page alone shows whose login it is, `proof` says if both readings give its
+ * card, and the order must be from the week before the recorded date.
  *
  * Returns whether that card is the member's alone, as only then it shows whose
  * store account this is.
@@ -162,7 +164,7 @@ async function checkRecordedPayment(
     cardEndings: string[];
     yearInferred: boolean;
     tenderInferred: boolean;
-    proof: { card: string | null; ledgerPartyId: LedgerPartyId } | null;
+    proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
   { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
 ) {
@@ -220,7 +222,7 @@ async function checkRecordedPayment(
   if (
     proof &&
     !(
-      proof.card &&
+      proof.cardAgreed &&
       payments.length &&
       paid === totalMinor &&
       lag >= 0 &&
@@ -251,8 +253,9 @@ async function checkRecordedPayment(
     );
   for (const { account, paidAt } of proof ? payments : [])
     if (
+      !soleCardAccess(account.authorizedUsers, paidAt) ||
       (await resolveAccountPurchaserId(tx, account, paidAt)) !==
-      proof?.ledgerPartyId
+        proof?.ledgerPartyId
     )
       return false;
   return true;
@@ -499,7 +502,7 @@ async function checkRequest(
   if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
-  const { page, grantId, commandId } = await readRunPage(
+  const { page, pages, grantId, commandId } = await readRunPage(
     tx,
     scope,
     request.pageRef,
@@ -528,8 +531,17 @@ async function checkRequest(
     page.finalUrl,
     refuse,
   );
+  const card = loginUnproven(scope.loaded)
+    ? (provenCard(pages, moneyToMinor(request.order.total)) ??
+      refuse(
+        "needs_member",
+        "Nothing but this page shows whose login the browser has, and not every read of it clearly prints this total and the one card that paid it.",
+        "payments",
+      ))
+    : null;
   return {
     ...scope,
+    card,
     requestDigest,
     receipts,
     page,
@@ -571,6 +583,7 @@ async function writeItemization(
     receipts,
     requestDigest,
     page,
+    card,
     grantId,
     commandId,
     facts,
@@ -605,9 +618,9 @@ async function writeItemization(
       tenderInferred: [request.order, reading.order].some(({ payments }) =>
         payments.some((payment) => payment.amount === null),
       ),
-      proof: loginUnproven(loaded)
+      proof: card
         ? {
-            card: agreedCard(page, [order, read]),
+            cardAgreed: readingsGiveCard(card, [order, read]),
             ledgerPartyId: member.ledgerPartyId,
           }
         : null,

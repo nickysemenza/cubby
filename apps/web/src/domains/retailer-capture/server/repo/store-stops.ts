@@ -28,9 +28,9 @@ const asksMember = sql.join(
  * The accounts whose store asked for a sign-in or a check, or where a history
  * check met another person's login, and nothing has shown since that this is
  * over. A Run Cubby starts leaves them alone, so it can never be what reopens
- * one. That takes a later history check that finds an order. After a sign-in or
- * a check, an order or order list of that store does too, once the same browser
- * read it for a Run its member started.
+ * one. That takes a later history check that finds an order, after another
+ * login by the same browser. After a sign-in or a check, an order or order list
+ * of that store does too, once that browser read it for a Run its member started.
  */
 export const stoppedAccounts = sql`(
   SELECT account.id, account."vendorId", account."ledgerPartyId"
@@ -61,6 +61,7 @@ export const stoppedAccounts = sql`(
       WHERE ${notDeleted("found")} AND found."ledgerPartyId" = account."ledgerPartyId"
         AND found.status = ${runStatus.enum.completed} AND found."endedAt" > stop.at
         AND found.input->'approval'->>'vendorAccount' = account.shortcode
+        AND (NOT stop.other_login OR found.input->>'grantId' = stop.browser)
         AND found.input->'result'->>'orderFound' = 'true')
     AND NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} page
       JOIN ${run} own ON own.id = page."runId" AND ${notDeleted("own")}

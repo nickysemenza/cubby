@@ -1276,7 +1276,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         expect(await again(code)).toBe("refused");
       });
 
-      it("stays closed for another person's login until a check finds an order", async () => {
+      it("stays closed for another person's login until a check there finds an order", async () => {
         const { home, code } = await started();
         await historyChallenge(home, { reason: "identity", paused: true });
         await finish(code);
@@ -1291,25 +1291,32 @@ describe("a repair Run that Cubby starts by itself", () => {
             signedInSince({ vendorAccountId: home.account.id }),
           );
         expect(await open()).toBe(0);
-        const next = await handleBrowserEvidence(ctx.db, home.primary, {
-          action: "claim",
-          version: 1,
-          checkHistory: home.profile,
-        });
-        if (next.action !== "claim" || !next.claim) throw new Error("No check");
-        await handleBrowserEvidence(ctx.db, home.primary, {
-          action: "report",
-          version: 1,
-          run: next.claim.run,
-          lease: next.claim.lease,
-          result: {
-            kind: "missing_order",
-            accountIdentityDigest: home.profile.accountIdentityDigest,
-            finalUrl: `${ORIGIN}/`,
-            orderFound: true,
-            hasNextPage: false,
-          },
-        });
+        const check = async (grant: ActiveGrant) => {
+          const next = await handleBrowserEvidence(ctx.db, grant, {
+            action: "claim",
+            version: 1,
+            checkHistory: home.profile,
+          });
+          if (next.action !== "claim" || !next.claim)
+            throw new Error("No check");
+          await handleBrowserEvidence(ctx.db, grant, {
+            action: "report",
+            version: 1,
+            run: next.claim.run,
+            lease: next.claim.lease,
+            result: {
+              kind: "missing_order",
+              accountIdentityDigest: home.profile.accountIdentityDigest,
+              finalUrl: `${ORIGIN}/`,
+              orderFound: true,
+              hasNextPage: false,
+            },
+          });
+        };
+        // Another browser's login says nothing about this one's.
+        await check(await browser(ctx.actor.userId));
+        expect(await open()).toBe(0);
+        await check(home.primary);
         expect(await open()).toBe(1);
       });
 
@@ -2095,6 +2102,18 @@ ${printed}`;
           { printed: "Visa $20.00\nContact phone ending in 4242" },
         ],
         [
+          "digits under another label",
+          { printed: "Visa $20.00\nContact phone\n•••• 4242" },
+        ],
+        [
+          "a card from a list of them",
+          { printed: "Visa $20.00\nYour cards\nVisa ending in 4242" },
+        ],
+        [
+          "two different totals",
+          { printed: "Visa ending in 4242\nAmount charged $25.00" },
+        ],
+        [
           "a card saved for later",
           { printed: "Visa $20.00\nSaved cards\nVisa ending in 4242" },
         ],
@@ -2152,7 +2171,7 @@ ${printed}`;
         await expect(itemize()).rejects.toThrow(/no longer active/);
       });
 
-      it.each(["own", "shared"] as const)(
+      it.each(["own", "shared", "lent"] as const)(
         "names the store account only on a card nobody else uses: %s",
         async (use) => {
           const ready = await readyToItemize({
@@ -2170,7 +2189,8 @@ ${printed}`;
             .update(financialAccount)
             .set({
               identity: { kind: "credit_card", network: "visa" },
-              ledgerPartyId: everyone.id,
+              // One lent out is still its member's, and no less used by others.
+              ledgerPartyId: use === "lent" ? home.party.id : everyone.id,
               primaryCardholderId: home.party.id,
               authorizedUsers:
                 use === "own"
@@ -2216,6 +2236,17 @@ ${printed}`;
           (text: string) => text.replace(" ending in 4242", ""),
           "refused",
         ],
+        [
+          "no clear total",
+          (text: string) =>
+            text
+              .replace(
+                "Grand total $20.00",
+                "Subtotal $20.00\nShipping $5.00\nAmount charged $25.00",
+              )
+              .replace("4242 $20.00", "4242 $25.00"),
+          "refused",
+        ],
       ])(
         "reads the order page again with %s",
         async (_what, change, status) => {
@@ -2233,9 +2264,29 @@ ${printed}`;
         },
       );
 
+      it.each(["before", "during"] as const)(
+        "books nothing after another read shows another card: %s the second reading",
+        async (when) => {
+          const { home, code, text, itemize } = await readyToItemize({
+            checked: false,
+          });
+          const reread = async () => {
+            await visit(code, pageOf("SYN-1001"), "reread");
+            await report(home.primary, await claimed(home.primary), {
+              text: text.replace("4242", "4343"),
+            });
+          };
+          if (when === "before") await reread();
+          expect(
+            await itemize("first", when === "during" ? reread : undefined),
+          ).toMatchObject({ status: "refused", field: "payments" });
+          expect(await lines()).toBe(0);
+        },
+      );
+
       it("keeps the proof to the dispatch that gave it", async () => {
         const ready = await readyToItemize({ checked: false });
-        const { home, code } = ready;
+        const { code } = ready;
         expect(await ready.itemize()).toMatchObject({ status: "applied" });
         const { id } = await load(code);
         const generation = crypto.randomUUID();
@@ -2243,20 +2294,18 @@ ${printed}`;
           .update(run)
           .set({ dispatchEventId: generation })
           .where(eq(run.id, id));
-        await visit(code, pageOf("SYN-1001"));
-        const command = await claimed(home.primary);
-        await report(home.primary, command, { text: ready.text });
+        // It could use nothing the page says, so the page is not read again.
+        expect(await visit(code, pageOf("SYN-1001"))).toMatchObject({
+          status: "refused",
+        });
         await expect(
-          saveFrom(
-            {
-              ...ready,
-              enter: (db, work) =>
-                withTransactionDatabase(db, (tx) =>
-                  work(tx, { runId: id, generation }),
-                ),
-            },
-            await browserPageReference(command.id),
-          ),
+          saveFrom({
+            ...ready,
+            enter: (db, work) =>
+              withTransactionDatabase(db, (tx) =>
+                work(tx, { runId: id, generation }),
+              ),
+          }),
         ).rejects.toThrow(/Itemize this purchase first/);
       });
     });

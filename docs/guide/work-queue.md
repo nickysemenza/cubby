@@ -498,11 +498,12 @@ stop stays above it. With it on, Cubby starts a repair by itself for a recent Pu
 items. It needs one of two permits, both tied to one browser. Either that
 browser's own history check found the order, or the Purchase has a recorded payment
 and the order page itself shows whose login it is: its number, date, total and
-card must all match before anything is saved. The page has to name one card
-as the payment, and the order's day may be at most a week before the recorded date. If
+card must all match before anything is saved. The page has to print one card
+in the payment itself and one clear total, and the order's day may be at most a week before the recorded date. If
 others use that card too, the items are filled and the store account stays
-empty. The proof holds for that one dispatch and payment: each later
-read has to show the same total and card. Such a Run makes the same changes as any other except a cover, for that one Purchase alone,
+empty. The proof holds for that one dispatch and payment: every read of the
+page, before and after the items are saved, has to show the same total and card.
+A later dispatch does not read the page again. Such a Run makes the same changes as any other except a cover, for that one Purchase alone,
 and asks its owner where only they can decide. The order page must stay
 at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
 its text and tables, and drops any other page unread. It keeps a link only
@@ -521,7 +522,8 @@ Runs for that account, and Work says "Needs sign-in" on its Purchases. Two thing
 end the stop: a later history check that finds an order there, or an order or
 order list of that store that the same browser reads after it for a Run the member started.
 A history check that meets another person's login also ends these Runs for the
-account. Only a later check that finds an order there ends that stop.
+account. Only a later check by the same browser that finds an order there ends
+that stop.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet

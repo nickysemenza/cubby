@@ -41,12 +41,14 @@ import {
   isNotNull,
   isNull,
   lt,
+  not,
   or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
 
 import { releaseUnusedBrowserUploads } from "~/domains/image/server/repo/image-storage";
+import { itemizedByRun } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
@@ -80,7 +82,11 @@ import {
   isForbiddenBrowserHost,
 } from "../policy/browser-policy";
 import { foldTitle } from "../policy/order-item-evidence";
-import { isUnattended, unattendedPage } from "../policy/unattended-repair";
+import {
+  isUnattended,
+  loginUnproven,
+  unattendedPage,
+} from "../policy/unattended-repair";
 import {
   type CaptureMember,
   lockLiveGrant,
@@ -449,16 +455,30 @@ async function purchaseItems(db: Database, { input }: BrowserTarget) {
   return new Set(rows.map(({ name }) => foldTitle(name)));
 }
 
-/** The Run's own order page, and no other. */
+/**
+ * The Run's own order page, and no other. Items it booked in an earlier
+ * dispatch prove no login now, so there is nothing left to read it for.
+ */
 async function unattendedVisitKind(
   db: Database,
   target: VisitTarget,
-  { kind, preferStart, url }: Parameters<typeof authorizedVisitKind>[2],
+  command: Parameters<typeof authorizedVisitKind>[2],
 ): Promise<BrowserVisit["kind"] | null> {
+  const { runId, generation, kind, preferStart, url } = command;
   if (
     target.input.initialUrl !== url ||
     (kind === "follow" && !preferStart) ||
-    (await orderBinding(db, target, url)) === false
+    (await orderBinding(db, target, url)) === false ||
+    (loginUnproven(target) &&
+      "purchaseId" in target.input &&
+      (await repositoryQueries(db).$count(
+        purchase,
+        and(
+          eq(purchase.id, parseEntityId("purchase", target.input.purchaseId)),
+          itemizedByRun(purchase.id, runId),
+          not(itemizedByRun(purchase.id, runId, generation)),
+        ),
+      )))
   )
     return null;
   return kind === "follow" ? "read" : kind;
