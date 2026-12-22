@@ -657,7 +657,8 @@ const exactWholeCents = (value: number) =>
  *
  * A page can print the line total beside a count, where a reader takes it for
  * the price of one. When the prices as printed add up to the printed subtotal
- * and the multiplied ones do not, they are the line totals.
+ * (or, without one, to the total less its charges) and the multiplied ones do
+ * not, they are the line totals.
  */
 export function normalizeCountedLineAmounts(
   order: BrowserExtractedOrder,
@@ -681,11 +682,16 @@ export function normalizeCountedLineAmounts(
     return { ...line, amount: totalCents / 100 };
   });
   if (!changed) return order;
+  const itemsTotal =
+    order.subtotal ??
+    (order.total === null
+      ? null
+      : order.charges.reduce((rest, { amount }) => rest - amount, order.total));
   const addsUp = (rows: typeof lines) =>
-    order.subtotal !== null &&
+    itemsTotal !== null &&
     rows.every(({ amount }) => amount !== null) &&
     rows.reduce((sum, { amount }) => sum + cents(amount!), 0) ===
-      cents(order.subtotal);
+      cents(itemsTotal);
   const asPrinted = order.lines.map((line, index) =>
     line === lines[index]
       ? line

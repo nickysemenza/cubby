@@ -2,7 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
-import { Pool } from "pg";
+import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -327,7 +327,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     if (typeof baseCompute !== "function")
       throw new Error("Expected project.rollups compute");
 
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const client = await pool.connect();
     try {
       // Allocate a LOWER DerivedDirtyTarget.version on p1 inside an open TX.
@@ -489,7 +489,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
     await updateProjectCost(item.id, 200);
 
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const client = await pool.connect();
     try {
       const computedV1 = Promise.withResolvers<void>();
@@ -878,7 +878,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
           WHERE "entityKind" = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
       );
 
-      const pool = new Pool({ connectionString: ctx.databaseUrl });
+      const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
       const client = await pool.connect();
       try {
         let publishCalled = false;
@@ -928,7 +928,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
     const holder = crypto.randomUUID();
     expect(await acquireDrainLease(ctx.db, holder, 60_000)).toBe(true);
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const client = await pool.connect();
     try {
       const baseSearchSink = derivedComputes["search.project"];
@@ -1070,7 +1070,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     });
     await drainAll();
 
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const client = await pool.connect();
     try {
       // Seed an initial dirty row on Recipe so drainDerivedWrites runs recipe.totals.
@@ -1495,7 +1495,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
     await updateProjectCost(item.id, 200);
 
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const client = await pool.connect();
     try {
       const computedV1 = Promise.withResolvers<void>();
