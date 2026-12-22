@@ -9,6 +9,7 @@ import {
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
+import { WEIGHED_ITEM_RULE } from "@cubby/schemas/purchase-itemization";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
 import settlementRules from "cubby/agent-skills/purchase-import/references/financial-settlement.md?raw";
@@ -165,6 +166,9 @@ save what they prove and report the rest with citations.
    date, every item and the grand total. Read it once, or reuse
    savedEvidence.initialPage. Its \`savedPageRef\` is the \`pageRef\` of steps
    5a to 5c.
+   - When that page folds its items away (\`collapsedItems\`) or counts items it
+     does not list, first follow its own link to the full item list, invoice or
+     print view, and work from that page. Without such a link, report that.
    - Do not open a listing to link an item, check its variant or find its code.
      Cubby compares the order page with its own records.
    - Open listings only for a missing cover (step 5d), for a \`product\` target,
@@ -174,13 +178,15 @@ save what they prove and report the rest with citations.
    whose gap is not there. Each turn takes seconds, so send calls that do not
    need each other's result together in one turn. After a, or at once without
    it, one turn holds: \`inspect_target_purchase\` if a was applied, the save of
-   b, the Product lookup of c by printed titles, and \`repair_shop\`. The next
+   b unless a was refused, the Product lookup of c by printed titles, and \`repair_shop\`. The next
    turn holds \`link_products\`.
    a. Items. For a \`purchase\` target with \`missing_items\`, call
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
-      none. Once it is applied, call \`inspect_target_purchase\` once for the new
-      Expense shortcodes. When it is refused, still do b to d.
+      none. ${WEIGHED_ITEM_RULE}
+      Once it is applied, call \`inspect_target_purchase\` once for the new
+      Expense shortcodes. When it is refused, that is
+      the result: skip b, and still do c and d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If
@@ -273,7 +279,7 @@ save what they prove and report the rest with citations.
 
 /** Overrides the steps above that need a member or another page. */
 const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answer you. This overrides the steps above.
-- Read the target's own order page. Cubby refuses the store's home page, its order history and any other order. That page shows no links until its items are saved, and never a photo.
+- Read the target's own order page. Cubby refuses the store's home page, its order history, any other order and other views of this one. That page shows no links until its items are saved, and never a photo.
 - Do step 5a first. Once it is applied, call \`browser_reread\` once for the order page, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
 - Skip step 5d. Cubby refuses every item's listing. Report a Product without a cover as a finding.
 - If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.`;

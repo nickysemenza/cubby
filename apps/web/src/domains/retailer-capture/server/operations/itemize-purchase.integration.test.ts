@@ -2448,6 +2448,51 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await undo(made.order.id, receipt.receiptRef);
       expect(await liveBooks()).toEqual(before);
     });
+    describe("with charges its tip could be", () => {
+      async function orderWithTips(...dates: string[]) {
+        const home = await household();
+        const order = await chargedPart(home, 20);
+        const tips = [];
+        for (const date of dates)
+          tips.push(await chargedPart(home, 2, { date }));
+        const { itemize } = await repairRun(home, order, TIPPED);
+        return { order, tips, itemize: () => itemize({ order: tipped }) };
+      }
+      const EARLIER = "2026-02-02";
+      const LATER = "2026-02-05";
+
+      it.each([
+        ["the later of two, when the other came before the order", LATER],
+        ["the order day's of two, when the other came before it", DAY],
+      ])("joins %s", async (_what, date) => {
+        const { order, tips, itemize } = await orderWithTips(EARLIER, date);
+        const before = await liveBooks();
+        const receipt = applied(await itemize());
+        const { identities } = await books();
+        const into = tips.map(
+          ({ id }) => identities.find((row) => row.id === id)!.mergedIntoId,
+        );
+        expect(into).toEqual([null, order.id]);
+        await undo(order.id, receipt.receiptRef);
+        expect(await liveBooks()).toEqual(before);
+      });
+
+      it("still joins a lone one from the day before the order", async () => {
+        const { itemize } = await orderWithTips(EARLIER);
+        expect(await itemize()).toMatchObject({ status: "applied" });
+      });
+
+      it.each([
+        ["two later ones", ["2026-02-04", LATER]],
+        ["two earlier ones", ["2026-02-01", EARLIER]],
+        ["an earlier one and two later ones", [EARLIER, "2026-02-04", LATER]],
+      ])("changes nothing with %s", async (_what, dates) => {
+        const { itemize } = await orderWithTips(...dates);
+        const before = await evidence();
+        expect(await refusal(itemize)).toBe("several_matches");
+        expect(await evidence()).toEqual(before);
+      });
+    });
     const placeholderOf = async ({ id }: { id: PurchaseId }) =>
       (await lines(id))[0]!.shortcode;
     it.each<[string, string, (made: Tipped) => Promise<unknown>]>([

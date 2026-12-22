@@ -11096,24 +11096,35 @@ async function evaluateOrderSettlementSetForObservation(
         })
       : new Map<string, string[]>();
 
-  const plan = planOrderSettlementSet({
-    order: {
-      accepted,
-      vendorId: effectiveVendorId,
-      purchaserId,
-      orderTotalMinor,
-      remainingCapacityMinor,
-      payments: paymentLegs,
-      billedUnitsByAmountMinor: billedUnitsByAmountMinor(candidate),
-      existingAllocations,
-    },
-    candidates: input.joinInto
-      ? await withOldObservedCharges(tx, loaded.candidates)
-      : loaded.candidates,
-    competingOrdersByTransactionId,
-    requiredTransactionId,
-  });
-
+  const planOf = (candidates: readonly SettlementCandidateCharge[]) =>
+    planOrderSettlementSet({
+      order: {
+        accepted,
+        vendorId: effectiveVendorId,
+        purchaserId,
+        orderTotalMinor,
+        remainingCapacityMinor,
+        payments: paymentLegs,
+        billedUnitsByAmountMinor: billedUnitsByAmountMinor(candidate),
+        existingAllocations,
+      },
+      candidates,
+      competingOrdersByTransactionId,
+      requiredTransactionId,
+    });
+  const charges = input.joinInto
+    ? await withOldObservedCharges(tx, loaded.candidates)
+    : loaded.candidates;
+  let plan = planOf(charges);
+  if (input.joinInto && plan.kind === "ambiguous") {
+    // A charge cannot come before its order. Only a tie is settled by this.
+    const since = planOf(
+      charges.filter(
+        ({ occurredAt }) => occurredAt.toISOString().slice(0, 10) >= orderDate,
+      ),
+    );
+    if (since.kind === "proved") plan = since;
+  }
   return { plan, loaded, orderDate, orderTotalMinor };
 }
 

@@ -20,6 +20,10 @@ import {
 const printedText = z.string().trim().min(1).max(500);
 const dollars = z.number().finite().min(-1_000_000).max(1_000_000);
 
+/** Said to both readers of an order, so they give one quantity. */
+export const WEIGHED_ITEM_RULE =
+  "For a weighed or measured item (produce, deli, meat), such as '2 / 1.50 lb ($4.00/lb) / $6.00', set quantity to the printed weight/measure (1.5), unit to its printed unit (lb, kg, oz — never 'each') and unitPrice to the printed price per unit (4); amount is the final printed charge for that line (6). Leave out a count of pieces printed beside the weight (the 2). An estimated weight or charge is never the quantity or amount. A weight adjusted from an estimate is final and needs no warning.";
+
 const itemizedOrderClaim = z.strictObject({
   orderId: z
     .string()
