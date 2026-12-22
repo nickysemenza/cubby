@@ -366,7 +366,8 @@ purchaser. Cubby refuses when several charges fit, naming them, when one
 charge paid the whole total, or when another order of the store near that date
 prints a tip that could be one of these charges. A member combines the two when
 the other Purchase has Product links, stock or merged Purchases of its own, or
-a member said it is not this order. The Purchase that joins the other may already have
+a member said it is not this order. A Run whose login only the order page can
+prove joins nothing. The Purchase that joins the other may already have
 this order's number, unless another live Purchase has it too. The items take the order's date, and each bank
 charge keeps its own.
 

@@ -8,10 +8,12 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
+  type PurchaseId,
   type RunShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -51,10 +53,12 @@ import {
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorAccount } from "~/server/db/schema";
 import {
   expense,
+  externalSource,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
@@ -1909,17 +1913,104 @@ describe("a repair Run that Cubby starts by itself", () => {
       });
     });
 
+    /** The order's tip as a second bank charge, on a purchase of its own. */
+    async function chargedApart(
+      { party, vendor }: Awaited<ReturnType<typeof household>>,
+      target: { id: PurchaseId },
+      charge: typeof financialTransaction.$inferSelect,
+      tip: number,
+    ) {
+      const amount = moneyToMinor(tip);
+      const { accountId } = charge;
+      const day = charge.transactionDate!;
+      const second = await seedBankTransaction(ctx.db, {
+        accountId,
+        kind: "purchase",
+        status: "posted",
+        amount,
+        transactionDate: day,
+        postedDate: day,
+        merchant: vendor.name,
+      });
+      const { id: purchaseId } = await insert(ctx.db, "purchase", {
+        date: day,
+        vendorId: vendor.id,
+        purchaserOverrideId: party.id,
+      });
+      await insert(ctx.db, "expense", {
+        purchaseId,
+        name: vendor.name,
+        cost: amount,
+        date: day,
+        lineBasis: "allocation",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        bookingTransactionCode: second.shortcode,
+      });
+      await q()
+        .insert(financialTransactionAllocation)
+        .values({ transactionId: second.id, purchaseId, amountMinor: amount });
+      await q()
+        .update(purchase)
+        .set({ statedTotal: null, purchaserOverrideId: party.id })
+        .where(eq(purchase.id, target.id));
+      await q()
+        .update(expense)
+        .set({ bookingTransactionCode: charge.shortcode })
+        .where(eq(expense.purchaseId, target.id));
+      // The bank's own records say these are two charges.
+      await q()
+        .insert(externalSource)
+        .values({ slug: "monarch", label: "Monarch" })
+        .onConflictDoNothing();
+      const batch = await insert(ctx.db, "transactionImport", {
+        source: "monarch",
+        label: "Synthetic import",
+        fingerprint: crypto.randomUUID(),
+      });
+      for (const accepted of [charge, second]) {
+        const id = parseEntityId(
+          "sourceTransactionRecord",
+          crypto.randomUUID(),
+        );
+        await insert(ctx.db, "sourceTransactionRecord", {
+          id,
+          eventId: id,
+          source: "monarch",
+          batchId: batch.id,
+          identityScope: `monarch:${accountId}`,
+          identityKind: "provider",
+          providerIdentity: id,
+          providerTransactionId: id,
+          accountId,
+          accountDescriptor: "Synthetic card",
+          statementDate: day,
+          amount: accepted.amount,
+          providerAmount: accepted.amount,
+          rawDescription: vendor.name,
+          providerStatus: "posted",
+          factFingerprint: id,
+          acceptedTransactionId: accepted.id,
+        });
+      }
+    }
+
     /** A Run that has read its page, up to the write. */
     async function readyToItemize({
       checked = true,
       ending = "4242",
-      printed = `Visa${ending && ` ending in ${ending}`} $20.00`,
+      /** Charged apart from the rest of the order. */
+      tip = 0,
+      printed = `Visa${ending && ` ending in ${ending}`} $${20 + tip}.00`,
       /** Days from the order to the date Cubby recorded. */
       lag = 0,
       ...change
     }: {
       checked?: boolean;
       ending?: string;
+      tip?: number;
       printed?: string;
       lag?: number;
       account?: "none";
@@ -1971,6 +2062,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         purchaseId: target.id,
         amountMinor: 2000n,
       });
+      if (tip) await chargedApart(home, target, charge, tip);
       if (checked) await home.check();
       const code = await home.admit();
       const active = await load(code);
@@ -1984,7 +2076,7 @@ $12.00
 Oak tray
 Qty: 1
 $8.00
-Grand total $20.00
+${tip ? `Tip $${tip}.00\n` : ""}Grand total $${20 + tip}.00
 Payment method
 ${printed}`;
       await report(home.primary, command, { text });
@@ -1992,7 +2084,7 @@ ${printed}`;
         orderId: "SYN-1001",
         orderedAt: day,
         currency: "USD",
-        total: 20,
+        total: 20 + tip,
         subtotal: null,
         lines: [
           { title: "Pine mug", amount: 12 },
@@ -2003,12 +2095,14 @@ ${printed}`;
           unit: null,
           unitPrice: null,
         })),
-        charges: [],
+        charges: tip
+          ? [{ kind: "tip" as const, label: "Tip", amount: tip }]
+          : [],
         payments: [
           {
             tender: "card" as const,
             label: ending ? `Visa ending in ${ending}` : "Visa",
-            amount: 20,
+            amount: 20 + tip,
             cardLastFour: ending || null,
           },
         ],
@@ -2155,6 +2249,25 @@ ${printed}`;
         });
         expect(await lines()).toBe(0);
       });
+
+      it.each([
+        [true, { status: "applied" }, 3],
+        [
+          false,
+          { status: "refused", reason: "needs_member", field: "payments" },
+          0,
+        ],
+      ])(
+        "joins a tip charged apart only once a history check knew the login: %s",
+        async (checked, result, count) => {
+          const { itemize } = await readyToItemize({ checked, tip: 2 });
+          expect(await itemize()).toMatchObject(result);
+          expect(await lines()).toBe(count);
+          expect(await q().$count(purchase, notDeleted(purchase))).toBe(
+            checked ? 1 : 2,
+          );
+        },
+      );
 
       it("goes on after the bank's later date gave way to the order's", async () => {
         const ready = await readyToItemize({ checked: false, lag: 3 });

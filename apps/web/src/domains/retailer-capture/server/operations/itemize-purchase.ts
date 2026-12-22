@@ -651,6 +651,12 @@ async function writeItemization(
   const [line, ...more] = before.expenses.map((e) => String(e.costMinor));
   const split = tipAndRest(request.order);
   const isPart = !more.length && split.some((part) => String(part) === line);
+  if (isPart && card)
+    refuse(
+      "needs_member",
+      "Nothing but this page shows whose login the browser has, and no one recorded payment of its whole total supports it.",
+      "payments",
+    );
   const amounts = isPart ? split : null;
   const corroborated = amounts !== null || (await checkMoney(before));
   // Both readings must be fit to book, though only the claim is booked.
