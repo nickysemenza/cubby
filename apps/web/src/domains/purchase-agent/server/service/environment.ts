@@ -173,8 +173,13 @@ export interface RunServices {
     input: z.input<typeof reconcileSettledRunInput>,
   ): Promise<{ reconciled: boolean; status: string }>;
   /** Repair callbacks already settled in Postgres. */
-  settledRepairSignals(): ReturnType<
-    typeof import("~/domains/retailer-capture/server/operations/browser-repair").listSettledPurchaseRepairSignals
+  settledRepairSignals(): Promise<
+    Array<{
+      signalKind: "browser_command" | "member_approval";
+      taskId: string;
+      key: string;
+      value: Record<string, unknown>;
+    }>
   >;
   /** Public, preview-only evidence for an authorized Product repair target. */
   readonly productResearch?: ProductResearchService;
