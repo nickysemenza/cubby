@@ -68,6 +68,7 @@ import {
   softDeleteEntityRows,
   syncObservationFactKeys,
 } from "./reconcile-purchase-order";
+import { loadSiblingVendorIds } from "./sibling-vendors";
 
 /**
  * The receipt and dependency-tested inverse of one itemization: the kernel
@@ -493,7 +494,7 @@ function withParts(graph: ItemizationGraph): ItemizationGraph {
 /** Lock every Purchase that could be a part of these amounts, or has the
  * order's number. A Run on one of them locks it before its browser's key, so
  * this must come before that too. */
-export const lockPossibleParts = (
+export const lockPossibleParts = async (
   tx: Database,
   vendorId: VendorId,
   amounts: readonly bigint[],
@@ -508,7 +509,10 @@ export const lockPossibleParts = (
     )
     .where(
       and(
-        eq(purchase.vendorId, vendorId),
+        inArray(purchase.vendorId, [
+          vendorId,
+          ...(await loadSiblingVendorIds(tx, vendorId)),
+        ]),
         or(
           inArray(expense.cost, [...amounts]),
           matchingOrderIdSql(purchase.orderId, sql`${orderId}::text`),
@@ -566,6 +570,15 @@ export async function joinItemizationParts(
     },
     actor,
   );
+  // A sibling store's account came along, but is not one at this store.
+  if (
+    target.vendorAccountId === null &&
+    joint.parts!.some((part) => part.purchase.vendorId !== target.vendorId)
+  )
+    await repositoryQueries(tx)
+      .update(purchase)
+      .set({ vendorAccountId: null })
+      .where(eq(purchase.id, target.id));
   return {
     purchaseIds,
     others,

@@ -3132,13 +3132,54 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     /** A Purchase an older mail import left with only the order's number. */
     async function orderShell(home: Household, runId: RunId) {
+      // Two stores of the known sibling pair, by their recorded domains.
+      await q()
+        .update(vendorTable)
+        .set({ browserDomains: [HOST, "amazon.com"] })
+        .where(eq(vendorTable.id, home.vendor.id));
+      const grocer = await insert(ctx.db, "vendor", {
+        name: "Synthetic grocer",
+        website: "https://grocer.example",
+        browserDomains: ["wholefoodsmarket.com"],
+      });
+      const account = await insert(ctx.db, "vendorAccount", {
+        ledgerPartyId: home.party.id,
+        vendorId: grocer.id,
+      });
       const [shell] = await createPurchaseEventRecords(
         ctx.db,
         "purchase",
-        [{ vendorId: home.vendor.id, orderId: ORDER, statedTotal: 2200n }],
+        [
+          {
+            vendorId: grocer.id,
+            vendorAccountId: account.id,
+            orderId: ORDER,
+            statedTotal: 2200n,
+          },
+        ],
         ctx.actor,
       );
-      for (const mark of ["a", "b"]) {
+      // The import logged each of its later passes, which changed nothing.
+      const same = { from: null, to: null };
+      await q()
+        .insert(auditLog)
+        .values(
+          [1, 2].map(() => ({
+            entityKind: "purchase" as const,
+            entityId: shell!.id,
+            action: "update" as const,
+            channel: "mcp" as const,
+            userId: ctx.actor.userId,
+            runId,
+            changes: {
+              header: same,
+              expenses: same,
+              documents: same,
+              paymentEvidence: same,
+            },
+          })),
+        );
+      for (const mark of ["a", "b", "c"]) {
         const sender = "Synthetic store <orders@mail.store.example>";
         const mail = await syntheticRetainedMail(ctx.db, {
           ledgerPartyId: home.party.id,
@@ -3218,22 +3259,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const { home, order, run: active, itemize } = await tippedOrder();
       const shell = await orderShell(home, active.id);
       const before = { ...(await liveBooks()), ...(await mailLinks()) };
-      expect(before.links).toMatchObject([
-        { purchaseId: shell.id },
-        { purchaseId: shell.id },
-      ]);
+      const mails = (purchaseId: PurchaseId) =>
+        ["a", "b", "c"].map(() => ({ purchaseId }));
+      expect(before.links).toMatchObject(mails(shell.id));
       const money = await cents();
 
       const receipt = applied(await itemize());
       expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
       expect(await cents()).toEqual(money);
-      expect((await stateOf(order.id)).purchases).toMatchObject([
-        { orderId: ORDER, statedTotalMinor: 2200 },
-      ]);
-      expect((await mailLinks()).links).toMatchObject([
-        { purchaseId: order.id },
-        { purchaseId: order.id },
-      ]);
+      const [filled] = await q()
+        .select()
+        .from(purchase)
+        .where(eq(purchase.id, order.id));
+      expect(filled).toMatchObject({
+        orderId: ORDER,
+        statedTotal: 2200n,
+        vendorId: home.vendor.id,
+      });
+      // Its own store's account, or none: never the sibling's.
+      const accounts = await q()
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(eq(vendorAccount.vendorId, home.vendor.id));
+      expect([null, accounts[0]!.id]).toContain(filled!.vendorAccountId);
+      expect((await mailLinks()).links).toMatchObject(mails(order.id));
 
       await undo(order.id, receipt.receiptRef);
       expect({ ...(await liveBooks()), ...(await mailLinks()) }).toEqual(
@@ -3258,6 +3307,38 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               userId: ctx.actor.userId,
               changes: { notes: { from: null, to: "Synthetic" } },
             }),
+      ],
+      [
+        "an update that cannot be read",
+        "needs_member",
+        (id) =>
+          q()
+            .insert(auditLog)
+            .values({
+              entityKind: "purchase",
+              entityId: id,
+              action: "update",
+              userId: ctx.actor.userId,
+              changes: fromPartial<Record<string, never>>({
+                header: "Synthetic" as never,
+              }),
+            }),
+      ],
+      [
+        "another member's account",
+        "account_conflict",
+        async (id) => {
+          const other = await insert(ctx.db, "ledgerParty", {
+            kind: "member",
+            name: "Other synthetic member",
+          });
+          await q()
+            .update(vendorAccount)
+            .set({ ledgerPartyId: other.id })
+            .where(
+              sql`${vendorAccount.id} = (SELECT "vendorAccountId" FROM "Purchase" WHERE id = ${id})`,
+            );
+        },
       ],
       [
         "an expense",

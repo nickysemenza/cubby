@@ -18928,12 +18928,14 @@ function couldCharge(order: ExtractedOrderCandidate, charge: ChargeMatchRead) {
 }
 
 /** A Purchase that says nothing but this order's number, as an older mail
- * import left one: no money, no document and no member's edit. What else may
- * hang on it is checked with the order's other parts. */
-const emptyOrderShells = (
+ * import left one: no money, no document and no edit. Its store may be the
+ * target's sibling, on this member's account there. What else may hang on it
+ * is checked with the order's other parts. */
+const emptyOrderShells = async (
   tx: Database,
   target: typeof purchase.$inferSelect,
   orderId: string,
+  ledgerPartyId: LedgerPartyId | null,
 ) =>
   repositoryQueries(tx)
     .select({ id: purchase.id })
@@ -18941,13 +18943,21 @@ const emptyOrderShells = (
     .where(
       and(
         ne(purchase.id, target.id),
-        eq(purchase.vendorId, target.vendorId),
+        inArray(purchase.vendorId, [
+          target.vendorId,
+          ...(await loadSiblingVendorIds(tx, target.vendorId)),
+        ]),
         notDeleted(purchase),
         matchingOrderIdSql(purchase.orderId, sql`${orderId}::text`),
+        sql`(${purchase.vendorAccountId} IS NULL OR EXISTS (SELECT 1 FROM ${vendorAccount} own WHERE own.id = ${purchase.vendorAccountId} AND own."ledgerPartyId" = ${ledgerPartyId} AND ${notDeleted("own")}))`,
         sql`NOT EXISTS (SELECT 1 FROM ${expense} line WHERE line."purchaseId" = ${purchase.id} AND ${notDeleted("line")})`,
         sql`NOT EXISTS (SELECT 1 FROM ${financialTransactionAllocation} paid WHERE paid."purchaseId" = ${purchase.id} AND ${notDeleted("paid")})`,
         sql`NOT EXISTS (SELECT 1 FROM ${entityAttachment} document WHERE document."entityId" = ${purchase.id} AND ${notDeleted("document")})`,
-        sql`NOT EXISTS (SELECT 1 FROM ${auditLog} WHERE ${auditLog.entityId} = ${purchase.id} AND ${eq(auditLog.action, "update")} AND ${ne(auditLog.channel, "system")})`,
+        // An import also logs updates that changed no field. One whose fields
+        // cannot be read as from and to counts as an edit.
+        sql`NOT EXISTS (SELECT 1 FROM ${auditLog} WHERE ${auditLog.entityId} = ${purchase.id} AND ${eq(auditLog.action, "update")} AND ${ne(auditLog.channel, "system")}
+          AND NOT coalesce((SELECT bool_and(coalesce(field.value->'from' = field.value->'to', false))
+            FROM jsonb_each(CASE WHEN jsonb_typeof(${auditLog.changes}) = 'object' THEN ${auditLog.changes} ELSE '{}' END) field), false))`,
       ),
     );
 
@@ -19084,6 +19094,7 @@ export async function planOrderParts(
       tx,
       target,
       ctx.candidate.orderId,
+      observation.ledgerPartyId,
     ))
       purchaseIds.push(id);
   const parts = purchaseIds.filter((id) => id !== target.id);
