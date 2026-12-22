@@ -1,8 +1,8 @@
 import {
   expenseShortcode,
-  productShortcode,
   purchaseShortcode,
 } from "@cubby/schemas/identifier-fields";
+import { productChoice } from "@cubby/schemas/repair-writes";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -17,13 +17,7 @@ import { memberOwnsPurchase } from "./purchase-scope";
 
 /** What a member can answer: save the order's page, choose the item's
  * Product, or leave the purchase as it is. */
-const repairChoice = z.union([
-  z.enum(["save", "leave"]),
-  z.strictObject({ existing: productShortcode }),
-  z.strictObject({
-    create: z.strictObject({ brand: z.string().optional() }),
-  }),
-]);
+const repairChoice = z.union([z.enum(["save", "leave"]), productChoice]);
 
 /** One thing a repair Run could not decide, and the page it read. */
 const repairAsk = z.object({
@@ -33,13 +27,23 @@ const repairAsk = z.object({
   runId: z.string(),
   generation: z.string(),
   pageRef: z.string(),
-  /** Digest of what the page showed. "Leave it" stands until this changes. */
+  /** Digest of what "leave it" is about. It stands until this changes. */
   seen: z.string(),
+  /** Digest of all the member is shown and what it rests on. An answer counts
+   * only while this is still so. */
+  shown: z.string(),
   title: z.string(),
   /** Why the Run did not decide it, in plain words. */
   reason: z.string(),
   choices: z.array(z.object({ choice: repairChoice, label: z.string() })),
-  item: z.object({ id: z.string(), shortcode: expenseShortcode }).optional(),
+  /** The item, and what the Run proposed for it. */
+  item: z
+    .object({
+      id: z.string(),
+      shortcode: expenseShortcode,
+      choices: z.array(productChoice),
+    })
+    .optional(),
   /** The order the page shows, and the page and number saved then. */
   order: z
     .object({
@@ -53,14 +57,14 @@ const repairAsk = z.object({
 });
 export type RepairAsk = z.output<typeof repairAsk>;
 
-type Choice = RepairAsk["choices"][number]["choice"];
+export type RepairChoice = z.output<typeof repairChoice>;
 
-/** Names one answer to what this page showed. It means the same after the
- * question changes, and nothing once the page shows something else. */
-export const answerId = ({ slot, seen }: RepairAsk, choice: Choice) =>
+/** Names one answer to what this part showed, and nothing once that changed.
+ * It means the same after other parts change. */
+export const answerId = ({ slot, shown }: RepairAsk, choice: RepairChoice) =>
   [
     slot,
-    seen.slice(0, 12),
+    shown.slice(0, 12),
     typeof choice === "string"
       ? choice
       : "existing" in choice

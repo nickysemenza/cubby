@@ -1204,7 +1204,10 @@ export async function answerNeedsYouQuestion(
   /** The member, and how their answers to a repair question are applied. */
   repair?: {
     memberPartyId: string;
-    answer: (tx: Database, row: NeedsYouQuestionRow) => Promise<string>;
+    answer: (
+      tx: Database,
+      row: NeedsYouQuestionRow,
+    ) => Promise<{ notice: string } | { error: Error }>;
   },
 ): Promise<AnswerNeedsYouResult> {
   const result = await withMoneyLock<AnswerTransactionResult>(
@@ -1234,7 +1237,7 @@ export async function answerNeedsYouQuestion(
           questionId: row.id,
           actionId: input.actionId,
           kind: "repair_choice",
-          notice: await repair.answer(tx, row),
+          ...(await repair.answer(tx, row)),
         };
 
       const action = row.actions.find(

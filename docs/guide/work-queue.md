@@ -402,28 +402,38 @@ and Today. Only the owner sees the question and can answer it. A Purchase has
 one open question at most, with one part for each item and one for the order
 page. A later Run updates the part it asks about again. The Run does not wait
 for the answer. A part closes by itself once the item has a Product, the page
-is saved, or the Purchase no longer needs it.
+is saved, or the Purchase stops needing it.
 
 Each part gives the reason and its answers. For an item these are the likely
 Products, first the one that has the page's listing or else the item's store
-code, then a new Product, or none. For an order page the owner can save it, which replaces a page already
-saved for the order when the question says so, or leave the Purchase as it is.
-Several parts share one save. It checks each answer against the current state
-and writes all of them or none, naming each part that changed. Parts without
+code, then a new Product, or none. For an order page the owner can save it,
+which replaces a page already saved for the order when the question says so,
+or leave the Purchase as it is.
+What speaks against another answer than the Run's own is part of that answer.
+Several parts share one save, which writes all of them or none. Parts without
 an answer stay open.
 
+Before anything is written, each answered part is looked at again: the
+Purchase and its date, the item and its amount, the offered Products with
+their codes and listings, the page's address and links, and every reason to
+ask. If any of it changed, also for "leave it", nothing is saved and the part
+shows what is true now. A part whose page or item is gone is dropped.
+
 An answer makes the write its Run could not make, with the same checks,
-receipt and undo. When the owner picks an existing Product and no other
-Product has the page's listing, Cubby saves the listing on it, so the same
-item links by itself next time. Undoing the answer removes that listing.
-Leaving an item or page as it is lasts until the page shows something else
-about it. Leaving also works while a member has stopped these changes.
+receipt and undo. When the owner picks an existing Product and no Product has
+the page's listing, Cubby saves the listing on it, so the same item links by
+itself next time. An address the page links from two items of the Purchase
+proves neither, so it always asks and is never saved. Leaving an item as it is
+lasts until its title, its listing or the offered Products change, and leaving
+a page until its address does. Leaving also works while a member has stopped
+these changes.
 
 Undoing a link clears the Product and restores the item's earlier Product
 and quantity decisions. It refuses if anyone decided the Product or
 quantity again since, even to the same value, or changed a code or listing
-saved with a new Product. A new Product is removed unless it was edited or
-something else uses it. The item is then held, so only a member can link it.
+saved with the link. That listing is removed. A new Product is too, unless it
+was edited or something else uses it. The item is then held, so only a member
+can link it.
 
 A member can reverse any of these changes with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all

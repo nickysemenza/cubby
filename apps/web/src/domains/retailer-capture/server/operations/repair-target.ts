@@ -12,6 +12,7 @@ import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, ne, or, type SQL } from "drizzle-orm";
 
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
   assertRunCapability,
   type RunCapability,
@@ -55,23 +56,40 @@ export class RepairRefused extends Error {
 }
 /** What only the purchase's member can settle, and what to ask them. */
 export class RepairDoubt extends RepairRefused {
+  readonly ask: RepairAsk;
   constructor(
     readonly scope: RepairScope,
-    readonly ask: Omit<RepairAsk, "purchaseShortcode" | "runId" | "generation">,
+    ask: Omit<
+      RepairAsk,
+      "purchaseShortcode" | "runId" | "generation" | "shown"
+    >,
+    /** What the question rests on besides its own words. */
+    facts: unknown,
   ) {
     super("needs_choice", ask.reason);
+    const { target, loaded, generation } = scope;
+    const { id, shortcode, vendorId, orderId, date, displayLabel } = target;
+    const bought = { id, vendorId, orderId, date, displayLabel };
+    this.ask = {
+      ...ask,
+      reason: ask.reason || "What made Cubby unsure is gone. Choose again.",
+      purchaseShortcode: parseShortcodeFor("purchase", shortcode),
+      runId: loaded.run.id,
+      generation,
+      // Another read of the same page keeps the answers.
+      shown: digestValue({ ...ask, pageRef: null, facts, bought }),
+    };
   }
 }
+/** Whether to stop and ask: a Run when it has a doubt, and an answer once, to
+ * see that what the member was shown is still so. */
+export const mustAsk = ({ confirmed }: RepairScope, reason: string) =>
+  confirmed ? confirmed === "check" : reason !== "";
 /** Leave the question of a refused write, which was rolled back. */
 export async function askAfter(tx: Database, error: RepairRefused) {
   if (!(error instanceof RepairDoubt)) return;
-  const { target, loaded, generation } = error.scope;
-  await askMember(tx, target, loaded.member.ledgerPartyId, {
-    ...error.ask,
-    purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-    runId: loaded.run.id,
-    generation,
-  });
+  const { target, loaded } = error.scope;
+  await askMember(tx, target, loaded.member.ledgerPartyId, error.ask);
 }
 export function refuse(reason: RepairRefusal, detail: string): never {
   throw new RepairRefused(reason, detail);
@@ -92,8 +110,9 @@ export function assertSameRequest(
 export type RepairDispatch = {
   runId: RunId;
   generation: string | null;
-  /** The member answered what this dispatch left open. The Run may be over. */
-  confirmed?: boolean;
+  /** The member answered what this dispatch left open. The Run may be over.
+   * Each answer is checked first, which only asks again, and then saved. */
+  confirmed?: "check" | "save";
 };
 /**
  * Authorize the caller's private repair in a transaction and work inside it.
@@ -148,7 +167,7 @@ function targetPurchase(
 export async function lockRepairTarget(
   tx: Database,
   actor: ActorContext,
-  { runId, generation, confirmed = false }: RepairDispatch,
+  { runId, generation, confirmed }: RepairDispatch,
   purchaseShortcode: string,
   {
     capability,

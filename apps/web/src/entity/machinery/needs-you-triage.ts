@@ -74,9 +74,8 @@ export function useNeedsYouDecision() {
       { questionId: item.id, actionId: action.id, actionIds },
       {
         onSuccess: (result) => {
-          // It stays open while any part is.
-          if (!actionIds || actionIds.length === questionParts(item).length)
-            markAnswered(item.id);
+          // A question with parts closes once the next read drops it.
+          if (!questionParts(item).length) markAnswered(item.id);
           if (result.notice) toast.success(result.notice);
         },
         onError: (error) => {

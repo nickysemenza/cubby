@@ -64,6 +64,7 @@ import {
   lockRepairTarget,
   readOrderPage,
   refuse,
+  mustAsk,
   RepairDoubt,
   RepairRefused,
   repairUnauthorized,
@@ -130,7 +131,7 @@ export async function writeOrderPage(
     assertSameRequest(prior, requestDigest);
     return applied(target.shortcode, prior.receipt, true, prior.undone);
   }
-  if (!(await repairWritesEnabled(tx)))
+  if (dispatch.confirmed !== "check" && !(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped changes from repair Runs.");
 
   if (
@@ -174,7 +175,8 @@ export async function writeOrderPage(
     requireSavedNumber: fill,
     lock: true,
   });
-  const saved = await savedPage(tx, member.ledgerPartyId, target, orderKey);
+  const row = await savedPage(tx, member.ledgerPartyId, target, orderKey);
+  const saved = row?.detailUrl ?? null;
   const other = saved !== null && saved !== orderUrl;
   const reason = [
     (await isOrderTakenBack(tx, target, orderId)) &&
@@ -184,25 +186,33 @@ export async function writeOrderPage(
   ]
     .filter(Boolean)
     .join(" ");
-  if (reason && !scope.confirmed)
-    throw new RepairDoubt(scope, {
-      slot: "order",
-      pageRef: request.pageRef,
-      seen: digestValue({ orderKey, orderUrl, saved }),
-      title: `Order ${orderId}`,
-      reason,
-      choices: [
-        {
-          choice: "save",
-          label: [
-            fill ? "Yes, save this order's number and " : "Yes, ",
-            other ? "replace the saved page" : fill ? "page" : "save its page",
-          ].join(""),
-        },
-        { choice: "leave", label: "No, leave the purchase as it is" },
-      ],
-      order: { orderKey, orderId, url: orderUrl, saved, had: target.orderId },
-    });
+  if (mustAsk(scope, reason))
+    throw new RepairDoubt(
+      scope,
+      {
+        slot: "order",
+        pageRef: request.pageRef,
+        seen: digestValue({ orderKey, orderUrl, saved }),
+        title: `Order ${orderId}`,
+        reason,
+        choices: [
+          {
+            choice: "save",
+            label: [
+              fill ? "Yes, save this order's number and " : "Yes, ",
+              other
+                ? "replace the saved page"
+                : fill
+                  ? "page"
+                  : "save its page",
+            ].join(""),
+          },
+          { choice: "leave", label: "No, leave the purchase as it is" },
+        ],
+        order: { orderKey, orderId, url: orderUrl, saved, had: target.orderId },
+      },
+      row,
+    );
   assertMayWrite(scope);
 
   if (fill) {
@@ -258,7 +268,12 @@ async function savedPage(
   orderKey: string,
 ) {
   const [row] = await repositoryQueries(tx)
-    .select({ url: browserOrderLocator.detailUrl })
+    .select({
+      detailUrl: browserOrderLocator.detailUrl,
+      verifiedAt: browserOrderLocator.verifiedAt,
+      purchaseId: browserOrderLocator.purchaseId,
+      orderId: browserOrderLocator.orderId,
+    })
     .from(browserOrderLocator)
     .where(
       and(
@@ -267,7 +282,7 @@ async function savedPage(
         eq(browserOrderLocator.orderKey, orderKey),
       ),
     );
-  return row?.url ?? null;
+  return row ?? null;
 }
 
 const locatorFields = (locator: {

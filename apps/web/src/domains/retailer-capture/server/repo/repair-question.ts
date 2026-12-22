@@ -77,7 +77,7 @@ export async function askMember(
     open?.memberPartyId === memberPartyId
       ? (readRepairAsks(open.metadata)?.repairAsks ?? [])
       : [];
-  const known = older.some(({ slot }) => slot === ask.slot);
+  const bySlot = new Map([...older, ask].map((one) => [one.slot, one]));
   await upsertNeedsYouQuestion(tx, {
     dedupeKey: open?.dedupeKey ?? `${clusterKey}:${crypto.randomUUID()}`,
     clusterKey,
@@ -89,10 +89,6 @@ export async function askMember(
     // Read from the entries still open, by `repairQuestionView`.
     prompt: ask.title,
     actions: [],
-    metadata: {
-      repairAsks: known
-        ? older.map((one) => (one.slot === ask.slot ? ask : one))
-        : [...older, ask],
-    },
+    metadata: { repairAsks: [...bySlot.values()] },
   });
 }

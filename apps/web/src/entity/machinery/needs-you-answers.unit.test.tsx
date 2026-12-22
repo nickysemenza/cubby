@@ -1,5 +1,11 @@
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -9,9 +15,11 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { NeedsYouCard } from "./needs-you-card";
+import { useNeedsYouDecision } from "./needs-you-triage";
 
 type Question = Extract<NeedsYouQuestionWire, { kind: "triage_decision" }>;
 type NeedsYouPart = NonNullable<Question["parts"]>[number];
@@ -110,5 +118,36 @@ describe("a repair question", () => {
     expect(button("Use Pine mug")).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(button("Save 1 answer"));
     expect(onAnswer).toHaveBeenLastCalledWith({ id: "3.leave" }, ["3.leave"]);
+  });
+
+  it("stays when a Run asked about another item meanwhile", async () => {
+    const decide = vi.fn();
+    const restore = overrideOperationDispatch(async (operation) => {
+      if (operation !== "machinery.decide") throw new Error(operation);
+      decide();
+      return {
+        ok: true,
+        data: { questionId: question([mug]).id, actionId: "2.use" },
+      };
+    });
+    function Questions({ parts }: { parts: NeedsYouPart[] }) {
+      const { answered, apply, pendingKey } = useNeedsYouDecision();
+      const item = question(parts);
+      return answered.has(item.id) ? null : (
+        <NeedsYouCard
+          item={item}
+          pending={pendingKey === item.id}
+          onAnswer={(...answer) => apply(item, ...answer)}
+        />
+      );
+    }
+    const { rerender } = render(<Questions parts={[mug]} />, {
+      wrapper: harness.wrapper,
+    });
+    fireEvent.click(button("Use Pine mug"));
+    await waitFor(() => expect(decide).toHaveBeenCalledOnce());
+    rerender(<Questions parts={[tray]} />);
+    await waitFor(() => expect(button("Use Oak tray")).toBeEnabled());
+    restore();
   });
 });
