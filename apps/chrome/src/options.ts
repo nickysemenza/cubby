@@ -1,137 +1,67 @@
-import {
-  browserHistoryProfile,
-  type BrowserHistoryProfile,
-} from "@cubby/schemas/browser-evidence";
-import type { DataCheckOf } from "@cubby/schemas/data-quality";
-import { sentenceCase } from "@cubby/schemas/values/text-case";
-/** The toolbar popup, persistent side panel, and options page. */
-import {
-  readEvidenceDocument,
-  supportsBrowserEvidence,
-} from "./background-evidence.ts";
+/**
+ * Capture's popup and side panel: one answer about the current page.
+ *
+ * Both surfaces say what Cubby knows, show a few facts, offer at most one next
+ * step and link to the record. The side panel adds what Cubby did and earlier
+ * activity. Settings live in `settings.ts`, one button away.
+ */
 import type {
   ClipDestination,
   ClipIntent,
-  InvestigateResponse,
   PageContext,
+  QuickActionRequest,
   QuickActionResponse,
-  RunDecisionResponse,
   RunInterventionResponse,
-  RunScreenshotResponse,
   RunStatusResponse,
-  RunUndoResponse,
   SearchResponse,
   Stage,
 } from "./api.ts";
-import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
-import type { ClipResult, ClipTargets } from "./clip.ts";
+import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import {
   ALLOW_LOCAL_ORIGINS,
-  BROWSER_NAME,
   BROWSER_TARGET,
   CAPTURE_ORIGINS,
-  UPDATER_ENABLED,
 } from "./capture-origins.ts";
+import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
-  BROAD_ORIGINS,
   carrierEligibility,
-  orderCheckAccess,
-  hasBroadAccess,
-  hasHostPermission,
   isConfigFresh,
   isDenied,
   isKnownUrlOffline,
   syncConfig,
 } from "./config-sync.ts";
-import { displayDomain, isSharedCommercePage } from "./deny-list.ts";
+import { displayDomain } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
+import { contextRequest, sendToWorker, type Detected } from "./messages.ts";
 import {
-  contextRequest,
-  detectedOrderHistory,
-  sendToWorker,
-  type Detected,
-} from "./messages.ts";
+  changePause,
+  initSettings,
+  refreshUpdaterStatus,
+  renderAccess,
+  renderConnectionSettings,
+  renderEvidenceControls,
+} from "./settings.ts";
 import {
   ensureDefaultConnection,
-  isAllowedCaptureOrigin,
-  listOptedOutHistoryOrigins,
   readSession,
   readState,
-  setPaused,
-  writeConnection,
   type ActivityRecord,
+  type Connection,
   type ExtensionState,
   type SessionState,
-  verificationTabs,
-  resumeCarrierChecks,
-  consumeVerificationTab,
-  orderHistoryProfiles,
-  evidencePaused,
-  updateOrderHistoryProfile,
-  setTrackingOriginChoice,
-  setParcelChecksPaused,
 } from "./state.ts";
-import type { UpdaterStatus } from "./updater.ts";
-
-const byId = <T extends HTMLElement>(id: string) =>
-  document.getElementById(id) as T;
-
-const connectionStatus = byId("connection-status");
-const connectionDot = byId("connection-dot");
-const connectPanel = byId("connect-panel");
-const signinLink = byId<HTMLAnchorElement>("signin-link");
-const retrySyncBtn = byId<HTMLButtonElement>("retry-sync");
-const reenableBrowserBtn = byId<HTMLButtonElement>("reenable-browser");
-const devOriginRow = byId("dev-origin-row");
-const devOriginForm = byId<HTMLFormElement>("dev-origin-form");
-const devOriginInput = byId<HTMLInputElement>("dev-origin-input");
-const connectError = byId<HTMLParagraphElement>("connect-error");
-const account = byId("account");
-const manage = byId<HTMLAnchorElement>("manage");
-const pauseRow = byId<HTMLLabelElement>("pause-row");
-const pause = byId<HTMLInputElement>("pause");
-const result = byId<HTMLParagraphElement>("result");
-const captureList = byId<HTMLOListElement>("captures");
-const capturesEmpty = byId<HTMLParagraphElement>("captures-empty");
-const searchSection = byId("search-section");
-const searchInput = byId<HTMLInputElement>("cubby-search");
-const searchResults = byId<HTMLUListElement>("search-results");
-
-const STAGE_LABELS: Record<Stage, string> = {
-  settled: "Settled",
-  itemized: "Itemized",
-  needs_review: "Needs review",
-  captured: "Captured",
-};
-// Keep the popup independent of the full cross-entity check catalog.
-const purchaseCheckLabels: Record<DataCheckOf<"purchase">, string> = {
-  purchase_vendor_account: "Missing vendor account",
-  purchase_date: "Missing date",
-  order_id: "Missing order ID",
-  stated_total: "Missing order total",
-  empty_expenses: "No expense lines",
-  purchase_spending_category_origin: "Review category source",
-  purchase_itemization_expectation: "Check whether items are expected",
-  purchase_itemization: "Missing item details",
-  purchase_primary_evidence: "Missing order or receipt evidence",
-  purchase_needs_you: "Needs review",
-  unpriced_expense: "Missing line price",
-  paperwork_mismatch: "Receipt totals disagree",
-  settlement_reference: "No settlement evidence",
-  cancellation_integrity: "Incomplete cancellation",
-  settlement_mismatch: "Payment total differs",
-  settlement_party_conflict: "Check payment owner",
-  settlement_tender_conflict: "Check payment account",
-};
-const MAX_SHOWN_PURCHASE_GAPS = 3;
-const KIND_LABELS: Record<PageKind, string> = {
-  order: "Order",
-  order_list: "Orders",
-  product: "Product",
-  recipe: "Recipe",
-  pdf: "PDF",
-  page: "Page",
-};
+import {
+  button,
+  byId,
+  connectionKeyOf,
+  count,
+  currentTab,
+  element,
+  link,
+  money,
+  shortDate,
+  showError,
+} from "./ui.ts";
 
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 function applyTheme() {
@@ -142,34 +72,19 @@ function applyTheme() {
 applyTheme();
 systemTheme.addEventListener("change", applyTheme);
 
-const hasSidePanelApi = Boolean(
-  (
-    chrome as unknown as {
-      sidePanel?: { open?: (opts: { windowId?: number }) => Promise<void> };
-    }
-  ).sidePanel?.open,
-);
 const isSidePanel =
   new URLSearchParams(window.location.search).get("surface") === "sidepanel";
 document.body.dataset["surface"] = isSidePanel ? "sidepanel" : "popup";
-byId("access-heading").textContent = `${BROWSER_NAME} access`;
+
+type SidePanelApi = {
+  open?: (opts: { windowId: number }) => Promise<void>;
+};
+const sidePanel = (chrome as unknown as { sidePanel?: SidePanelApi }).sidePanel;
 let sidePanelOpen = isSidePanel;
-const panelNav = byId("panel-nav");
-const panelPageLink = byId<HTMLAnchorElement>("panel-page-link");
-const panelWork = byId<HTMLAnchorElement>("panel-work");
-const openPanelButton = byId<HTMLButtonElement>("open-panel");
-const panelOpenMessage = byId("panel-open-message");
-openPanelButton.addEventListener("click", () =>
-  openSidePanel(page?.tab.windowId ?? localPage?.windowId),
-);
-if (isSidePanel) byId<HTMLDetailsElement>("history-drawer").open = true;
+const canOpenSidePanel = () => Boolean(sidePanel?.open) && !sidePanelOpen;
 
 async function refreshSidePanelOpen(windowId?: number) {
-  if (isSidePanel) {
-    sidePanelOpen = true;
-    return;
-  }
-  if (typeof chrome.runtime.getContexts !== "function") return;
+  if (isSidePanel || typeof chrome.runtime.getContexts !== "function") return;
   const contexts = await chrome.runtime
     .getContexts({
       contextTypes: ["SIDE_PANEL"],
@@ -179,152 +94,36 @@ async function refreshSidePanelOpen(windowId?: number) {
   sidePanelOpen = contexts.length > 0;
 }
 
-/** Opens Chrome's persistent Side Panel directly inside a user gesture. */
-function openSidePanel(windowId?: number) {
-  if (isSidePanel) return;
-  const api = (
-    chrome as unknown as {
-      sidePanel?: { open?: (opts: { windowId?: number }) => Promise<void> };
-    }
-  ).sidePanel;
-  const open = api?.open?.bind(api);
-  if (!open) return;
-  panelOpenMessage.textContent = "";
-  const show = (id: number) => {
-    void open({ windowId: id })
-      .then(() => {
-        sidePanelOpen = true;
-        void render();
-      })
-      .catch(() => {
-        panelOpenMessage.textContent =
-          "Use Chrome’s side panel menu to open Cubby.";
-      });
-  };
-  if (windowId !== undefined) {
-    show(windowId);
-    return;
-  }
-  const winApi = (
-    chrome as unknown as {
-      windows?: { getCurrent?: () => Promise<{ id?: number }> };
-    }
-  ).windows;
-  void winApi
-    ?.getCurrent?.()
-    .then((win) => {
-      if (win?.id !== undefined) show(win.id);
+let ownWindowId: number | undefined;
+void chrome.windows?.getCurrent().then(({ id }) => {
+  ownWindowId = id;
+});
+
+/** Opens Chrome's side panel. Chrome requires this inside the click itself. */
+function openSidePanel() {
+  if (ownWindowId === undefined || !sidePanel?.open) return;
+  void sidePanel
+    .open({ windowId: ownWindowId })
+    .then(() => {
+      sidePanelOpen = true;
+      return render();
     })
-    .catch(() => {});
+    .catch(() => showError("Use Chrome’s side panel menu to open Cubby."));
 }
 
-/** Sets the one `type` listener of `target`, replacing the previous one. */
-const handlers = new WeakMap<EventTarget, Map<string, EventListener>>();
-function handle(target: EventTarget, type: string, listener: EventListener) {
-  const byType = handlers.get(target) ?? new Map<string, EventListener>();
-  const previous = byType.get(type);
-  if (previous) target.removeEventListener(type, previous);
-  byType.set(type, listener);
-  handlers.set(target, byType);
-  target.addEventListener(type, listener);
+let settingsOpen = false;
+function showSettings(open: boolean) {
+  settingsOpen = open;
+  renderView();
+  byId(open ? "close-settings" : "open-settings").focus();
 }
-
-function showError(message: string | null) {
-  connectError.hidden = message === null;
-  connectError.textContent = message ?? "";
-}
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  options: { className?: string; text?: string } = {},
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (options.className) node.className = options.className;
-  if (options.text !== undefined) node.textContent = options.text;
-  return node;
-}
-
-function link(href: string, text: string, className = "entity-link") {
-  const anchor = element("a", { className, text });
-  anchor.href = href;
-  anchor.target = "_blank";
-  anchor.rel = "noreferrer";
-  return anchor;
-}
-
-/** Web and app links for a Cubby entity shortcode. */
-function entityLinks(
-  origin: string,
-  shortcode: string,
-  label = "Open in Cubby",
-) {
-  const wrap = element("span", { className: "entity-links" });
-  wrap.append(
-    link(new URL("/" + shortcode, origin).href, `${label} ↗`),
-    link("cubby://entity/" + shortcode, "App", "entity-link app-link"),
-  );
-  return wrap;
-}
-
-function searchLink(origin: string, query: string, text: string) {
-  const url = new URL("/search", origin);
-  url.searchParams.set("q", query);
-  return link(url.href, text, "order-link");
-}
-
-/** A searchable radio list of Cubby entities. */
-function picker(
-  container: HTMLElement,
-  name: string,
-  options: { value: string; label: string; group: string }[],
-  onChange: (value: string | null) => void,
-  initialValue?: string | null,
-) {
-  container.replaceChildren();
-  const search = element("input");
-  search.type = "search";
-  search.placeholder = "Search…";
-  search.setAttribute("aria-label", "Search destinations");
-  const list = element("ul", { className: "picker-list" });
-  const draw = () => {
-    const query = search.value.trim().toLowerCase();
-    let matchedInitial: string | null = null;
-    list.replaceChildren(
-      ...options
-        .filter(
-          (option) =>
-            !query ||
-            option.label.toLowerCase().includes(query) ||
-            option.value.toLowerCase().includes(query),
-        )
-        .map((option) => {
-          const item = element("li");
-          const label = element("label", { className: "check" });
-          const input = element("input");
-          input.type = "radio";
-          input.name = name;
-          input.value = option.value;
-          if (initialValue && option.value === initialValue) {
-            input.checked = true;
-            matchedInitial = option.value;
-          }
-          input.addEventListener("change", () => onChange(option.value));
-          label.append(
-            input,
-            element("span", { text: option.label }),
-            element("span", { className: "muted", text: option.group }),
-          );
-          item.append(label);
-          return item;
-        }),
-    );
-    if (!list.children.length)
-      list.append(element("li", { className: "muted", text: "No matches." }));
-    onChange(matchedInitial);
-  };
-  search.addEventListener("input", draw);
-  container.append(search, list);
-  draw();
+/** Recent activity sits beside the answer in the panel, in settings elsewhere. */
+function renderView() {
+  byId("page-view").hidden = settingsOpen;
+  byId("settings").hidden = !settingsOpen;
+  byId("open-settings").hidden = settingsOpen;
+  byId("history").hidden = !connKey || settingsOpen === isSidePanel;
+  byId("open-panel").hidden = !canOpenSidePanel();
 }
 
 type ContextState =
@@ -336,7 +135,7 @@ type ContextState =
   | "failed"
   | "account_changed";
 
-type PageInfo = {
+export type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
   connKey: string | null;
@@ -351,7 +150,6 @@ let page: PageInfo | null = null;
 let pageRevision = 0;
 let localPage: {
   url: string;
-  windowId?: number;
   known: boolean;
   denied: boolean;
   connKey: string;
@@ -376,7 +174,6 @@ async function readLocalPage(
   const denied = isDenied(url, state);
   return {
     url,
-    windowId: tab.windowId,
     known:
       !denied &&
       !state.paused &&
@@ -385,25 +182,6 @@ async function readLocalPage(
     connKey,
   };
 }
-let liveRunStatus: RunStatusResponse | null = null;
-const liveRunStatusByCode = new Map<string, RunStatusResponse>();
-const lastRunProposalStatusByCode = new Map<string, string | null>();
-const lastRunAppliedCountByCode = new Map<string, number>();
-let runPollConsecutiveFailures = 0;
-let runPollTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** The tab the popup describes: the active tab, unless it is this page or private. */
-async function currentTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (
-    !tab?.url ||
-    tab.incognito ||
-    tab.url.startsWith(chrome.runtime.getURL(""))
-  )
-    return null;
-  return tab;
-}
-
 function hasContextMatch(context: PageContext | null): boolean {
   return Boolean(
     context?.purchase ||
@@ -435,16 +213,6 @@ async function resolveLoadPageTab(pinnedTab?: {
   return tab;
 }
 
-function previousPageContext(
-  tabId: number,
-  url: string,
-  connKey: string | null,
-) {
-  return page?.tab.id === tabId && page.url === url && page.connKey === connKey
-    ? page.context
-    : null;
-}
-
 /** Reads the current page, with explicit revision-guarded context states. */
 async function loadPage(
   state: ExtensionState,
@@ -457,14 +225,17 @@ async function loadPage(
   const pinnedTab = options.pinnedTab;
   const tab = await resolveLoadPageTab(pinnedTab);
   if (pinnedTab && !tab) return;
-  const connection = state.connection;
+  const { connection } = state;
+  const url = tab?.url ?? "";
   if (
-    !tab?.url ||
+    !tab ||
     tab.id === undefined ||
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
-    !isConfigFresh(state.config)
+    !isConfigFresh(state.config) ||
+    !/^https?:/u.test(url) ||
+    new URL(url).origin === connection.origin
   ) {
     if (isSidePanel && !pinnedTab) {
       page = null;
@@ -473,19 +244,6 @@ async function loadPage(
     return;
   }
   void refreshSidePanelOpen(tab.windowId);
-  const url = tab.url;
-  const parsedTabUrl = URL.canParse(url) ? new URL(url) : null;
-  if (
-    !parsedTabUrl ||
-    (parsedTabUrl.protocol !== "https:" && parsedTabUrl.protocol !== "http:") ||
-    parsedTabUrl.origin === connection.origin
-  ) {
-    if (isSidePanel && !pinnedTab) {
-      page = null;
-      await render();
-    }
-    return;
-  }
   const denied = isDenied(url, state);
   const rev = ++pageRevision;
   const grantId = state.config?.config.grant.id ?? null;
@@ -494,7 +252,8 @@ async function loadPage(
   if (rev !== pageRevision) return;
   localPage = hint;
   const allowAutoContext = mode === "active" || Boolean(hint?.known);
-  const lastContext = previousPageContext(tab.id, url, connKey);
+  const samePage =
+    page?.tab.id === tab.id && page.url === url && page.connKey === connKey;
   const info: PageInfo = {
     tab,
     url,
@@ -502,7 +261,7 @@ async function loadPage(
     grantId,
     denied,
     detected: null,
-    context: lastContext,
+    context: samePage ? page!.context : null,
     contextState:
       !allowAutoContext && !denied && !state.paused ? "deferred" : "idle",
   };
@@ -527,20 +286,18 @@ async function loadPage(
     return;
   }
   info.detected = detected;
-  if (!detected) {
+  if (!detected || skipPageContext(detected)) {
     info.context = null;
     info.contextState = "unmatched";
     await render();
     return;
   }
-  const skipAutoContext = skipPageContext(detected);
-  if (skipAutoContext) info.context = null;
-  info.contextState = skipAutoContext ? "unmatched" : "loading";
+  info.contextState = "loading";
   await render();
-  if (!skipAutoContext) {
-    await loadContext(info, rev);
-    if (rev === pageRevision) await render();
-  }
+  await loadContext(info, rev);
+  if (rev !== pageRevision) return;
+  await render();
+  if (refreshWhenLoaded) await refreshCurrentPageAfterMutation();
 }
 
 function skipPageContext(detected: Detected) {
@@ -551,75 +308,56 @@ function skipPageContext(detected: Detected) {
   );
 }
 
-/** Asks Cubby what it knows about the detected page (exact + Jev fuzzy + pantry + order-list diff). */
-async function loadContext(info: PageInfo, rev = pageRevision) {
+/**
+ * This browser's state, while `info` is still the open page of the same
+ * account. Checked again after every request, before its answer is used.
+ */
+async function stateFor(info: PageInfo, rev: number) {
   const state = await readState();
-  const { connection } = state;
-  const liveConnKey = connectionKeyOf(
-    connection,
-    state.config?.config.grant.id,
-  );
+  const { connection, config } = state;
+  const grantId = config?.config.grant.id ?? null;
+  const tab = await chrome.tabs.get(info.tab.id!).catch(() => null);
+  return rev === pageRevision &&
+    tab?.url === info.url &&
+    !state.paused &&
+    connection &&
+    !connection.refusedAt &&
+    !connection.signedOut &&
+    connectionKeyOf(connection, grantId) === info.connKey
+    ? { ...state, connection, grantId }
+    : null;
+}
+
+/** Asks Cubby what it knows about the detected page. */
+async function loadContext(info: PageInfo, rev = pageRevision) {
+  const state = await stateFor(info, rev);
+  if (!state) return;
+  const { detected } = info;
   if (
-    rev !== pageRevision ||
-    state.paused ||
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    (info.connKey !== null && liveConnKey !== info.connKey) ||
-    !info.detected ||
-    skipPageContext(info.detected) ||
-    !isHttpsUrl(info.detected.pageUrl) ||
-    isDenied(info.detected.pageUrl, state)
+    !detected ||
+    skipPageContext(detected) ||
+    !isHttpsUrl(detected.pageUrl) ||
+    isDenied(detected.pageUrl, state)
   ) {
-    info.contextState = state.paused ? "idle" : "unmatched";
+    info.contextState = "unmatched";
     return;
   }
-  if (info.tab.id !== undefined) {
-    const liveTab = await chrome.tabs.get(info.tab.id).catch(() => null);
-    if (rev !== pageRevision || !liveTab?.url || liveTab.url !== info.url) {
-      return;
-    }
-  }
-  const response = await cubby<PageContext>(connection, "context", {
-    body: contextRequest(info.detected),
-    expectedGrantId: state.config?.config.grant.id ?? null,
+  const response = await cubby<PageContext>(state.connection, "context", {
+    body: contextRequest(detected),
+    expectedGrantId: state.grantId,
   }).catch(() => null);
-  if (rev !== pageRevision) return;
-  const postState = await readState();
-  const postConnKey = connectionKeyOf(
-    postState.connection,
-    postState.config?.config.grant.id,
-  );
-  if (
-    rev !== pageRevision ||
-    postState.paused ||
-    (info.connKey !== null && postConnKey !== info.connKey)
-  ) {
-    return;
-  }
-  if (info.tab.id !== undefined) {
-    const postTab = await chrome.tabs.get(info.tab.id).catch(() => null);
-    if (rev !== pageRevision || !postTab?.url || postTab.url !== info.url) {
-      return;
-    }
-  }
+  if (!(await stateFor(info, rev))) return;
   if (response?.ok) {
-    info.context = response.body;
-    info.contextState = hasContextMatch(response.body)
-      ? "matched"
-      : "unmatched";
-    if (info.tab.id !== undefined) {
-      const hit =
-        response.body.purchase ?? response.body.product ?? response.body.recipe;
-      if (hit) {
-        void sendToWorker({
-          type: "set-tab-badge",
-          tabId: info.tab.id,
-          badge: "known",
-          title: `In Cubby · ${hit.shortcode}`,
-        }).catch(() => {});
-      }
-    }
+    const { body } = response;
+    info.context = body;
+    info.contextState = hasContextMatch(body) ? "matched" : "unmatched";
+    const hit = body.purchase ?? body.product ?? body.recipe;
+    if (hit)
+      void sendToWorker({
+        type: "set-tab-badge",
+        tabId: info.tab.id!,
+        title: `In Cubby · ${hit.shortcode}`,
+      }).catch(() => {});
   } else if (response?.status === 409) {
     info.context = null;
     info.contextState = "account_changed";
@@ -628,17 +366,12 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   }
 }
 
-function isRefreshedProposalStatus(status: string | null | undefined): boolean {
-  return (
-    status === "applied" ||
-    status === "partially_applied" ||
-    status === "reverted" ||
-    // A repair Run saves as it goes, and ends with its findings.
-    status === "findings_only"
-  );
-}
+/** A Run ended while this page was still being checked; check it once more. */
+let refreshWhenLoaded = false;
 
+/** Reads the open page again after Cubby changed its record. */
 async function refreshCurrentPageAfterMutation() {
+  refreshWhenLoaded = page?.contextState === "loading";
   // Never auto-transmit an unconfirmed/deferred tab or a tab the member
   // switched to after the last explicit context check.
   if (
@@ -649,3890 +382,1297 @@ async function refreshCurrentPageAfterMutation() {
   ) {
     return;
   }
-  const expectedTabId = page.tab.id;
-  const expectedUrl = page.url;
-  const expectedRev = pageRevision;
-  const st = await readState();
-  if (
-    expectedRev !== pageRevision ||
-    st.paused ||
-    !st.connection ||
-    st.connection.refusedAt ||
-    st.connection.signedOut
-  ) {
-    return;
-  }
-  await loadPage(st, {
-    mode: "active",
-    pinnedTab: { id: expectedTabId, url: expectedUrl, rev: expectedRev },
-  });
+  await readAgain(page);
 }
 
-async function pollActiveRunOnce() {
-  if (runPollTimer !== null) {
-    clearTimeout(runPollTimer);
-    runPollTimer = null;
-  }
-  const session = await readSession();
-  const activeRun = session.activeRun;
-  if (!activeRun) {
-    liveRunStatus = null;
-    liveRunStatusByCode.clear();
-    return;
-  }
-  const activeCodes = new Set(session.activeRuns.map((r) => r.runShortcode));
-  for (const code of liveRunStatusByCode.keys()) {
-    if (!activeCodes.has(code)) {
-      liveRunStatusByCode.delete(code);
-      lastRunProposalStatusByCode.delete(code);
-      lastRunAppliedCountByCode.delete(code);
-    }
-  }
-  const toPoll = session.activeRuns.filter(
-    (r) => r.runShortcode === activeRun.runShortcode || !r.terminal,
+/** Reads `info`'s page again, for the account that asked and no other. */
+async function readAgain(info: PageInfo, rev = pageRevision) {
+  const state = await stateFor(info, rev);
+  if (state)
+    await loadPage(state, {
+      pinnedTab: { id: info.tab.id!, url: info.url, rev },
+    });
+}
+
+const runStatuses = new Map<string, RunStatusResponse>();
+/** Runs this view has seen working, so it refreshes the page once each ends. */
+const watchedRuns = new Set<string>();
+let runPollFailures = 0;
+let runPollTimer: ReturnType<typeof setTimeout> | null = null;
+
+type ActiveRun = SessionState["activeRuns"][number];
+const runEnded = (run: ActiveRun) => {
+  const status = runStatuses.get(run.runShortcode);
+  return status ? status.status !== "running" : Boolean(run.terminal);
+};
+
+/** Reads each Run until this view has seen how it ended. */
+async function pollRuns() {
+  if (runPollTimer !== null) clearTimeout(runPollTimer);
+  runPollTimer = null;
+  const key = connKey;
+  const expectedGrantId = grantId;
+  const { activeRuns } = await readSession();
+  if (!expectedGrantId || key !== connKey) return;
+  const codes = new Set(activeRuns.map((run) => run.runShortcode));
+  for (const code of runStatuses.keys())
+    if (!codes.has(code)) runStatuses.delete(code);
+  for (const run of activeRuns)
+    if (!run.terminal) watchedRuns.add(run.runShortcode);
+  const pending = activeRuns.filter(
+    ({ runShortcode }) =>
+      (runStatuses.get(runShortcode)?.status ?? "running") === "running",
   );
   const results = await Promise.all(
-    toPoll.map((r) =>
+    pending.map(({ runShortcode }) =>
       sendToWorker<RunStatusResponse | null>({
         type: "run-status",
-        runShortcode: r.runShortcode,
+        runShortcode,
+        expectedGrantId,
       }).catch(() => null),
     ),
   );
-  let anyRunning = false;
-  let anyTransientFailure = false;
-  let shouldRefreshPage = false;
-  for (let idx = 0; idx < toPoll.length; idx++) {
-    const runItem = toPoll[idx]!;
-    const status = results[idx];
+  if (key !== connKey) return;
+  let running = false;
+  let failed = false;
+  let changed = false;
+  for (const [index, status] of results.entries()) {
     if (!status) {
-      if (!runItem.terminal) anyTransientFailure = true;
+      failed ||= !pending[index]!.terminal;
       continue;
     }
-    liveRunStatusByCode.set(status.runShortcode, status);
-    if (status.runShortcode === activeRun.runShortcode) {
-      liveRunStatus = status;
-    }
-    if (status.status === "running") {
-      anyRunning = true;
-    }
-    const nextProposalStatus = status.pendingProposal?.status ?? null;
-    const prevProposalStatus = lastRunProposalStatusByCode.get(
-      status.runShortcode,
-    );
-    const appliedCount = (status.pendingProposal?.actions ?? []).filter(
-      (a) => a.outcomeStatus === "applied",
-    ).length;
-    const prevAppliedCount =
-      lastRunAppliedCountByCode.get(status.runShortcode) ?? 0;
-    if (
-      appliedCount > prevAppliedCount ||
-      (prevProposalStatus !== undefined &&
-        prevProposalStatus !== nextProposalStatus &&
-        isRefreshedProposalStatus(nextProposalStatus))
-    ) {
-      shouldRefreshPage = true;
-    }
-    lastRunProposalStatusByCode.set(status.runShortcode, nextProposalStatus);
-    lastRunAppliedCountByCode.set(status.runShortcode, appliedCount);
+    const code = status.runShortcode;
+    // Cubby can save part of its work before it stops to ask.
+    changed ||=
+      Boolean(status.pendingIntervention) &&
+      !runStatuses.get(code)?.pendingIntervention;
+    runStatuses.set(code, status);
+    if (status.status === "running") running = true;
+    else changed = watchedRuns.delete(code) || changed;
   }
-  if (anyRunning) {
-    runPollConsecutiveFailures = 0;
-  } else if (anyTransientFailure) {
-    runPollConsecutiveFailures += 1;
-  } else {
-    runPollConsecutiveFailures = 0;
-  }
+  runPollFailures = !running && failed ? runPollFailures + 1 : 0;
   await render();
-  if (shouldRefreshPage) {
-    void refreshCurrentPageAfterMutation();
-  }
-  if (anyRunning) {
-    runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
-  } else if (anyTransientFailure && runPollConsecutiveFailures <= 5) {
-    const delay = Math.min(
-      15_000,
-      2_500 * 2 ** (runPollConsecutiveFailures - 1),
-    );
-    runPollTimer = setTimeout(() => void pollActiveRunOnce(), delay);
-  }
+  if (key !== connKey) return;
+  if (changed) void refreshCurrentPageAfterMutation();
+  if (runPollTimer !== null || (!running && !failed) || runPollFailures > 5)
+    return;
+  runPollTimer = setTimeout(
+    () => void pollRuns(),
+    Math.min(15_000, 2_500 * 2 ** Math.max(0, runPollFailures - 1)),
+  );
 }
 
+/** Forgets everything read for the previous account. */
 function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
-  lastSearchConnectionKey = currentConnKey;
-  interventionDraft = { id: "", url: "", note: "" };
-  lastRenderedRunSig = "";
-  runActionMessage = null;
-  clearSearch();
-  ++projectSaveSearchSeq;
-  ++projectSaveSubmitSeq;
-  ++actionOutcomeSeq;
-  if (projectSaveSearchTimer !== null) {
-    clearTimeout(projectSaveSearchTimer);
-    projectSaveSearchTimer = null;
-  }
-  projectSaveKey = "";
-  selectedProjectSaveTarget = null;
-  projectSaveContext = null;
-  const projectSaveSearchEl = document.getElementById(
-    "project-save-search",
-  ) as HTMLInputElement | null;
-  if (projectSaveSearchEl) projectSaveSearchEl.value = "";
-  const projectSaveResultsEl = document.getElementById("project-save-results");
-  if (projectSaveResultsEl) {
-    projectSaveResultsEl.hidden = true;
-    projectSaveResultsEl.replaceChildren();
-  }
-  const projectSaveStatusEl = document.getElementById("project-save-status");
-  if (projectSaveStatusEl) {
-    projectSaveStatusEl.hidden = true;
-    projectSaveStatusEl.textContent = "";
-    projectSaveStatusEl.classList.remove("problem");
-  }
-  liveRunStatus = null;
-  liveRunStatusByCode.clear();
-  lastRunProposalStatusByCode.clear();
-  lastRunAppliedCountByCode.clear();
-  runPollConsecutiveFailures = 0;
-  busyActionKey = null;
-  recipeMealDrafts.clear();
-  clipKey = "";
-  ++clipSaveSeq;
-  headerKey = "";
-  const clipNoteEl = document.getElementById(
-    "clip-note",
-  ) as HTMLInputElement | null;
-  if (clipNoteEl) clipNoteEl.value = "";
-  const clipTagsEl = document.getElementById(
-    "clip-tags",
-  ) as HTMLInputElement | null;
-  if (clipTagsEl) clipTagsEl.value = "";
-  const clipResultEl = document.getElementById("clip-result");
-  if (clipResultEl) {
-    clipResultEl.hidden = true;
-    clipResultEl.textContent = "";
-    clipResultEl.classList.remove("problem");
-  }
+  busy = null;
+  resetAction();
+  questionKey = "";
+  questionNote = null;
+  moreKey = "";
+  runStatuses.clear();
+  watchedRuns.clear();
+  runPollFailures = 0;
+  if (runPollTimer !== null) clearTimeout(runPollTimer);
+  runPollTimer = null;
+  if (currentConnKey) void pollRuns();
   if (localPage && localPage.connKey !== currentConnKey) localPage = null;
   if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
     ++pageRevision;
     page = null;
-    memoryOutcome = null;
   }
 }
 
 let configSyncFailed = false;
+let grantId: string | null = null;
+let connKey: string | null = null;
 
-function connectionStatusText(options: {
-  connection: ExtensionState["connection"];
-  config: NonNullable<ExtensionState["config"]>["config"] | null;
-  paused: boolean;
-  offline: boolean;
-  isDisabled: boolean;
-  needsSignIn: boolean;
-}): string {
-  const { connection, config, paused, isDisabled, needsSignIn } = options;
-  if (!connection) {
+function connectionStatusText(state: ExtensionState): string {
+  const { connection } = state;
+  if (!connection)
     return ALLOW_LOCAL_ORIGINS ? "Select a Cubby server" : "Not configured";
-  }
-  if (isDisabled) {
+  if (connection.refusedAt)
     return "Disabled: " + (connection.refusal ?? "Disabled in Cubby");
-  }
-  const prompt =
-    BROWSER_TARGET === "safari"
-      ? "Sign in to the Cubby app"
-      : "Sign in to Cubby";
-  if (connection.signedOut) return prompt;
-  if (!config) {
-    return needsSignIn ? prompt : "Connection unavailable";
-  }
-  if (paused) return "Connected · Paused";
-  return options.offline ? "Cubby unavailable" : "Connected";
-}
-
-async function renderHandoff(grantId: string | null, signal: AbortSignal) {
-  const row = byId("access-handoff");
-  const controls = byId("open-handoff");
-  row.hidden = true;
-  controls.replaceChildren();
-  if (!grantId) return;
-  const targets = await verificationTabs(grantId);
-  if (signal.aborted) return;
-  row.hidden = !targets.length;
-  for (const target of targets) {
-    const button = element("button", {
-      className: "secondary",
-      text: "Open " + displayDomain(target.origin),
-    });
-    button.type = "button";
-    button.addEventListener(
-      "click",
-      () => {
-        if (button.disabled) return;
-        button.disabled = true;
-        void (async () => {
-          try {
-            const live = (await verificationTabs(grantId)).find(
-              (t) =>
-                t.tabId === target.tabId &&
-                t.page === target.page &&
-                t.expires === target.expires,
-            );
-            if (signal.aborted || !live) return;
-            const tab = await chrome.tabs
-              .update(live.tabId, { active: true })
-              .catch(() => null);
-            await consumeVerificationTab(live).catch(() => {});
-            if (tab?.windowId !== undefined)
-              await chrome.windows
-                .update(tab.windowId, { focused: true })
-                .catch(() => null);
-          } finally {
-            if (!signal.aborted) {
-              button.remove();
-              row.hidden = !controls.childElementCount;
-            }
-          }
-        })();
-      },
-      { signal },
-    );
-    controls.append(button);
-  }
+  if (connection.signedOut) return "Sign in to Cubby";
+  if (configSyncFailed) return "Cubby unavailable";
+  if (!state.config) return "Checking…";
+  return state.paused ? "Connected · Paused" : "Connected";
 }
 
 let evidenceControls = new AbortController();
-let discoveryCheck: { grantId: string; pending: boolean } | null = null;
-
-const orderHistoryPage = browserHistoryProfile.omit({
-  accountIdentityDigest: true,
-});
-
-async function proveOrderHistory(
-  info: PageInfo,
-  grantId: string,
-  target: Pick<BrowserHistoryProfile, "vendorAccount" | "historyUrl">,
-  existing?: BrowserHistoryProfile,
-) {
-  const rev = pageRevision;
-  const tabId = info.tab.id;
-  const message = byId("order-history-message");
-  const unchanged = async (state: ExtensionState) => {
-    if (
-      state.paused ||
-      configSyncFailed ||
-      state.config?.config.grant.id !== grantId ||
-      connectionKeyOf(state.connection, grantId) !== info.connKey ||
-      isDenied(target.historyUrl, state) ||
-      !(await hasHostPermission(target.historyUrl))
-    )
-      return false;
-    const tab = await currentTab();
-    return (
-      page === info &&
-      pageRevision === rev &&
-      info.context?.vendorAccount?.shortcode === target.vendorAccount &&
-      tab?.id === tabId &&
-      tab?.url === target.historyUrl &&
-      !tab.pendingUrl
-    );
-  };
-  const state = await readState();
-  const changed =
-    "Open the signed-in order history and check its access in Chrome.";
-  if (tabId === undefined || !state.connection || !(await unchanged(state))) {
-    message.textContent = changed;
-    return;
-  }
-  const proofRequest = {
-    kind: "enroll_order" as const,
-    ...(existing
-      ? { accountIdentityDigest: existing.accountIdentityDigest }
-      : {}),
-  };
-  const proofArgs: Parameters<typeof readEvidenceDocument> = [
-    target.historyUrl,
-    proofRequest,
-    false,
-    "",
-    isSharedCommercePage(target.historyUrl) ? target.historyUrl : null,
-  ];
-  const [proof] = await chrome.scripting
-    .executeScript({
-      target: { tabId },
-      func: readEvidenceDocument,
-      args: proofArgs,
-    })
-    .catch(() => []);
-  if (proof?.result?.kind !== "profile") {
-    message.textContent =
-      existing &&
-      proof?.result?.kind === "refused" &&
-      proof.result.reason === "identity"
-        ? "Sign in to the original store account to resume."
-        : proof?.result?.kind === "refused" &&
-            proof.result.reason === "identity"
-          ? "Automatic checks need a recognizable store account. You can still use Ask Pi to review this page."
-          : "Couldn’t verify the signed-in account.";
-    return;
-  }
-  const { identity: accountIdentityDigest } = proof.result;
-  if (existing && existing.accountIdentityDigest !== accountIdentityDigest) {
-    message.textContent = "Sign in to the original store account to resume.";
-    return;
-  }
-  const profile =
-    existing ??
-    browserHistoryProfile.safeParse({
-      ...target,
-      accountIdentityDigest,
-    }).data;
-  if (!profile) {
-    message.textContent = changed;
-    return;
-  }
-  if (!(await unchanged(await readState()))) {
-    message.textContent = changed;
-    return;
-  }
-  const detected = await sendToWorker<Detected | null>({
-    type: "detect",
-    tabId,
-  });
-  if (!detected || !detectedOrderHistory(detected, target.historyUrl)) {
-    message.textContent = changed;
-    return;
-  }
-  const context = await cubby<PageContext>(state.connection, "context", {
-    body: contextRequest(detected),
-    expectedGrantId: grantId,
-  });
-  if (
-    !context.ok ||
-    context.body.vendorAccount?.shortcode !== target.vendorAccount
-  ) {
-    message.textContent =
-      "The Cubby account for this store could not be verified.";
-    return;
-  }
-  const outcome = await updateOrderHistoryProfile(
-    grantId,
-    profile,
-    existing ? "resume" : "enroll",
-    async (current) => {
-      if (!proof?.documentId || !(await unchanged(current))) return false;
-      // Hydration can switch accounts without changing the active tab or URL.
-      const [latest] = await chrome.scripting
-        .executeScript({
-          target: { tabId, documentIds: [proof.documentId] },
-          func: readEvidenceDocument,
-          args: proofArgs,
-        })
-        .catch(() => []);
-      return (
-        latest?.result?.kind === "profile" &&
-        latest.result.identity === accountIdentityDigest &&
-        (await unchanged(await readState()))
-      );
-    },
-  );
-  message.textContent = {
-    updated: existing
-      ? "Account verified for eligible checks."
-      : "Order checks enabled.",
-    enrolled: "This account is already enrolled.",
-    limit: "You can enable checks for up to 20 accounts.",
-    changed,
-  }[outcome];
-  await render();
-}
-
-async function renderOrderHistoryControls(
-  state: ExtensionState,
-  grantId: string | null,
-  ready: boolean,
-  signal: AbortSignal,
-) {
-  const section = byId("order-history-profiles");
-  section.hidden = !grantId;
-  if (!grantId) {
-    byId("order-history-message").textContent = "";
-    return;
-  }
-  const [profiles, optedOutOrigins] = await Promise.all([
-    orderHistoryProfiles(grantId),
-    listOptedOutHistoryOrigins(),
-  ]);
-  const access = await Promise.all(
-    profiles.map(async (profile) => {
-      const status = await orderCheckAccess(grantId, state, profile);
-      // Revoking host access must not hide a saved pause or prevent a new one.
-      const paused =
-        status === "verification_paused" ||
-        (status !== "eligible" &&
-          (await evidencePaused(grantId, profile.accountIdentityDigest)));
-      return { status, paused };
-    }),
-  );
-  if (signal.aborted) return;
-  const list = byId("order-history-controls");
-  list.replaceChildren();
-  const info = page;
-  const trustedInfo =
-    ready &&
-    info &&
-    info.grantId === grantId &&
-    info.connKey === connectionKeyOf(state.connection, grantId) &&
-    !isDenied(info.url, state) &&
-    (info.contextState === "matched" || info.contextState === "unmatched")
-      ? info
-      : null;
-  const trustedAccount = trustedInfo?.context?.vendorAccount ?? null;
-  const candidate =
-    trustedInfo &&
-    trustedAccount &&
-    detectedOrderHistory(trustedInfo.detected, trustedInfo.url)
-      ? orderHistoryPage.safeParse({
-          vendorAccount: trustedAccount.shortcode,
-          historyUrl: trustedInfo.url,
-        })
-      : null;
-  const target = candidate?.success ? candidate.data : null;
-  const button = (label: string, action: () => Promise<void>) => {
-    const control = element("button", { className: "secondary", text: label });
-    control.type = "button";
-    // Refresh detaches listeners before the asynchronous profile read
-    // replaces these buttons. Don't leave a clickable control without a handler.
-    signal.addEventListener(
-      "abort",
-      () => {
-        control.disabled = true;
-      },
-      { once: true },
-    );
-    control.addEventListener(
-      "click",
-      () => {
-        control.disabled = true;
-        void action()
-          .catch(() => {
-            byId("order-history-message").textContent =
-              "Couldn’t update order checks. Try again.";
-          })
-          .finally(() => {
-            control.disabled = signal.aborted;
-          });
-      },
-      { signal },
-    );
-    return control;
-  };
-  for (const [index, profile] of profiles.entries()) {
-    const row = element("div", { className: "actions" });
-    const change = async (action: "pause" | "revoke") => {
-      const result = await updateOrderHistoryProfile(grantId, profile, action);
-      byId("order-history-message").textContent =
-        result !== "updated"
-          ? "This enrollment changed. Check its current status."
-          : action === "pause"
-            ? "Order checks paused for this account."
-            : "Order checks stopped for this account.";
-      await render();
-    };
-    const vendorName =
-      trustedAccount?.shortcode === profile.vendorAccount
-        ? trustedAccount.vendorName.trim()
-        : "";
-    row.append(
-      link(
-        profile.historyUrl,
-        (vendorName || displayDomain(profile.historyUrl)) + " order history",
-      ),
-    );
-    const status = access[index]?.status;
-    if (status === "denied" || status === "permission_missing") {
-      row.append(
-        element("span", {
-          text:
-            status === "denied"
-              ? "This site is blocked in Capture settings."
-              : "Allow site access in Chrome to check this account.",
-        }),
-      );
-    }
-    if (access[index]?.paused) {
-      row.append(element("span", { text: "Order checks paused" }));
-      if (
-        info &&
-        status === "verification_paused" &&
-        target?.historyUrl === profile.historyUrl &&
-        target.vendorAccount === profile.vendorAccount
-      ) {
-        row.append(
-          button("Verify this account", () =>
-            proveOrderHistory(info, grantId, target, profile),
-          ),
-        );
-      }
-    } else {
-      if (ready && status === "eligible") {
-        row.append(
-          button("Check this account", async () => {
-            const status = byId("order-history-message");
-            const progress = document.createTextNode("Checking this account…");
-            status.replaceChildren(progress);
-            const result = await sendToWorker<number | null>({
-              type: "check-now",
-              grantId,
-              history: profile,
-            });
-            if (
-              (await readState()).config?.config.grant.id !== grantId ||
-              status.firstChild !== progress
-            )
-              return;
-            status.textContent =
-              result === null
-                ? "Couldn’t confirm this check. Try again."
-                : result
-                  ? "See Recent activity for the result."
-                  : "No new check started for this account.";
-          }),
-        );
-      }
-      row.append(
-        button("Pause checks for this account", () => change("pause")),
-      );
-    }
-    row.append(button("Stop checking", () => change("revoke")));
-    list.append(row);
-  }
-  const enrolledOrigins = new Set(
-    profiles.map((entry) => new URL(entry.historyUrl).origin),
-  );
-  for (const origin of optedOutOrigins) {
-    if (enrolledOrigins.has(origin)) continue;
-    const row = element("div", { className: "actions" });
-    row.append(
-      element("span", { text: displayDomain(origin) + " order history" }),
-      element("span", { className: "muted", text: "Off" }),
-    );
-    list.append(row);
-  }
-  if (
-    info &&
-    target &&
-    !profiles.some((entry) => entry.vendorAccount === target.vendorAccount)
-  ) {
-    const sameStore = profiles.some(
-      (entry) =>
-        new URL(entry.historyUrl).origin === new URL(target.historyUrl).origin,
-    );
-    list.append(
-      button(
-        sameStore ? "Add another account" : "Enable checks for this account",
-        () => proveOrderHistory(info, grantId, target),
-      ),
-    );
-  }
-}
-
-async function renderEvidenceControls(
-  state: ExtensionState,
-  currentGrantId: string | null,
-  liveReady: boolean,
-  version: number,
-  signal: AbortSignal,
-) {
-  if (!supportsBrowserEvidence) return;
-  void renderHandoff(currentGrantId, signal);
-  await renderOrderHistoryControls(state, currentGrantId, liveReady, signal);
-  if (signal.aborted) return;
-  const status = byId("check-now-status");
-  if (discoveryCheck?.grantId !== currentGrantId) {
-    discoveryCheck = null;
-    status.textContent = "";
-  }
-  byId("check-now-row").hidden = !currentGrantId;
-  if (currentGrantId) {
-    const check = byId<HTMLButtonElement>("check-now");
-    check.disabled = !liveReady || !!discoveryCheck?.pending;
-    check.addEventListener(
-      "click",
-      () => {
-        if (discoveryCheck?.pending) return;
-        const attempt = { grantId: currentGrantId, pending: true };
-        discoveryCheck = attempt;
-        check.disabled = true;
-        status.textContent = "Checking for work…";
-        void sendToWorker<number | null>({
-          type: "check-now",
-          grantId: currentGrantId,
-        })
-          .catch(() => null)
-          .then((count) => {
-            if (discoveryCheck !== attempt) return;
-            attempt.pending = false;
-            status.textContent =
-              count === null
-                ? "Couldn’t reach Capture."
-                : count
-                  ? "See Recent activity for the result."
-                  : "No new check started.";
-            return render();
-          });
-      },
-      { signal },
-    );
-  }
-  const pauses = byId("tracking-pauses");
-  pauses.replaceChildren();
-  pauses.hidden = true;
-  const tracking = byId("tracking-sites");
-  const trackingControls = byId("tracking-controls");
-  const trackingSiteList = byId("tracking-site-list");
-  tracking.hidden = !currentGrantId;
-  if (trackingSiteList.dataset.grant !== currentGrantId) {
-    trackingControls.replaceChildren();
-    trackingControls.hidden = true;
-    trackingSiteList.replaceChildren();
-    trackingSiteList.dataset.grant = currentGrantId ?? "";
-  }
-  if (currentGrantId) {
-    const { enabled, packagesPaused, sites } = await carrierEligibility(
-      currentGrantId,
-      state,
-    );
-    if (signal.aborted || version !== revision) return;
-    const labelByOrigin = new Map(sites.map((s) => [s.origin, s.label]));
-    const runnableCount = sites.filter((s) => s.status === "eligible").length;
-    trackingControls.hidden = !enabled.length && !packagesPaused;
-    if (trackingControls.hidden) {
-      trackingControls.replaceChildren();
-    } else {
-      const selected =
-        enabled
-          .map((origin) => labelByOrigin.get(origin) ?? displayDomain(origin))
-          .join(", ") || "No sites selected";
-      const label =
-        trackingControls.querySelector("span") ??
-        element("span", { className: "muted" });
-      label.textContent = packagesPaused
-        ? enabled.length
-          ? "Package checks paused (" + selected + ")"
-          : "Package checks paused (No sites selected)"
-        : runnableCount === 0
-          ? "No sites active"
-          : "On for " +
-            runnableCount +
-            (runnableCount === 1 ? " site" : " sites");
-      // Check now and storage events can refresh the page mid-press.
-      // Replace the button only when the grant or the action changes.
-      const action = packagesPaused
-        ? "Resume package checks"
-        : "Pause package checks";
-      if (trackingControls.querySelector("button")?.textContent !== action) {
-        const toggle = element("button", {
-          className: "secondary",
-          text: action,
-        });
-        toggle.type = "button";
-        toggle.addEventListener("click", () => {
-          if (
-            !toggle.isConnected ||
-            trackingSiteList.dataset.grant !== currentGrantId
-          )
-            return;
-          toggle.disabled = true;
-          void setParcelChecksPaused(currentGrantId, !packagesPaused)
-            .then(() => render())
-            .catch(() => {
-              toggle.disabled = false;
-            });
-        });
-        trackingControls.replaceChildren(label, toggle);
-      }
-    }
-    // Keep keyboard focus across storage updates. Listeners stay with the
-    // controls for this grant and disappear when its list is replaced.
-    if (sites.length === 0) {
-      trackingSiteList.replaceChildren(
-        element("span", {
-          className: "muted",
-          text: "No tracking sites configured on your Vendors yet.",
-        }),
-      );
-    } else {
-      for (const el of trackingSiteList.querySelectorAll("span.muted")) {
-        el.remove();
-      }
-      const activeOrigins = new Set(sites.map((s) => s.origin));
-      for (const input of trackingSiteList.querySelectorAll<HTMLInputElement>(
-        "input[type=checkbox]",
-      )) {
-        if (!activeOrigins.has(input.value)) {
-          input.closest("label")?.remove();
-        }
-      }
-      for (const { origin, label: siteLabel } of sites) {
-        let box = trackingSiteList.querySelector<HTMLInputElement>(
-          `input[value="${CSS.escape(origin)}"]`,
-        );
-        if (!box) {
-          const label = element("label");
-          box = element("input");
-          box.type = "checkbox";
-          box.value = origin;
-          box.addEventListener("change", () => {
-            const grantId = trackingSiteList.dataset.grant;
-            if (!grantId) return;
-            const selected = [
-              ...trackingSiteList.querySelectorAll<HTMLInputElement>(
-                "input[type=checkbox]:checked",
-              ),
-            ].map((input) => input.value);
-            void setTrackingOriginChoice(
-              grantId,
-              origin,
-              box!.checked,
-              undefined,
-              selected,
-            );
-          });
-          label.append(box, " " + siteLabel);
-          trackingSiteList.append(label);
-        } else {
-          const labelEl = box.closest("label");
-          if (labelEl && labelEl.textContent?.trim() !== siteLabel) {
-            labelEl.replaceChildren(box, " " + siteLabel);
-          }
-        }
-        box.checked = enabled.includes(origin);
-      }
-    }
-
-    for (const { origin, label: carrier, status, userChosen } of sites) {
-      if (
-        status === "disabled" ||
-        status === "package_paused" ||
-        status === "eligible" ||
-        (!userChosen &&
-          (status === "denied" || status === "permission_missing"))
-      )
-        continue;
-      const denied = status === "denied";
-      const permitted = status !== "permission_missing";
-      const host = displayDomain(origin);
-      const resume = element("button", {
-        className: "secondary",
-        text: denied
-          ? host + " blocked"
-          : permitted
-            ? "Resume " + host
-            : "Allow " + host,
-      });
-      resume.type = "button";
-
-      resume.disabled = denied;
-      resume.addEventListener(
-        "click",
-        () => {
-          void (async () => {
-            if (
-              !permitted &&
-              !(await chrome.permissions.request({ origins: [origin + "/*"] }))
-            )
-              return;
-            if (
-              isDenied(origin, await readState()) ||
-              !(await hasHostPermission(origin))
-            )
-              return;
-            await resumeCarrierChecks(currentGrantId, origin);
-            await render();
-          })();
-        },
-        { signal },
-      );
-      const notice = document.createElement("div");
-      notice.append(
-        element("strong", { text: carrier + " tracking paused" }),
-        element("span", {
-          text: denied
-            ? "This site is blocked in Capture settings."
-            : !permitted
-              ? "Allow site access to check incoming packages."
-              : "Finish any verification on the " +
-                carrier +
-                " tracking page. If the tracking page loads normally, choose Resume to restart checks, then Retry parcel in Recent activity for the selected failed check.",
-        }),
-        resume,
-      );
-      pauses.append(notice);
-      pauses.hidden = false;
-    }
-  }
-}
-function renderSignInLink(primaryOrigin: string | null, isDisabled: boolean) {
-  signinLink.hidden =
-    (BROWSER_TARGET !== "safari" && !primaryOrigin) || isDisabled;
-  if (BROWSER_TARGET === "safari") {
-    signinLink.href = "cubby://";
-    signinLink.textContent = "Open Cubby app to sign in →";
-  } else if (primaryOrigin) {
-    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
-    signinLink.textContent = "Sign in to Cubby →";
-  }
-}
-
 let revision = 0;
 async function render() {
   const version = ++revision;
-  const state = await readState();
-  const session = await readSession();
-  const { connection } = state;
+  const [state, session] = await Promise.all([readState(), readSession()]);
   if (version !== revision) return;
-  const usable = Boolean(
-    connection && !connection.refusedAt && !connection.signedOut,
-  );
+  const { connection } = state;
   const config = state.config?.config ?? null;
-  const primaryOrigin = connection?.origin ?? CAPTURE_ORIGINS[0] ?? null;
-  const needsSignIn = Boolean(
-    !connection || connection.signedOut || (!connection.refusedAt && !config),
+  const usable = Boolean(
+    connection && !connection.refusedAt && !connection.signedOut && config,
   );
-  const isDisabled = Boolean(connection?.refusedAt);
-  connectPanel.hidden = usable && !!config && !configSyncFailed;
-  renderSignInLink(primaryOrigin, isDisabled);
-  retrySyncBtn.hidden =
-    !connection || isDisabled || (usable && !!config && !configSyncFailed);
-  reenableBrowserBtn.hidden = !isDisabled;
-  devOriginRow.hidden = !ALLOW_LOCAL_ORIGINS;
-  if (
-    ALLOW_LOCAL_ORIGINS &&
-    document.activeElement !== devOriginInput &&
-    connection?.origin
-  ) {
-    devOriginInput.value = connection.origin;
+  const ready = usable && !state.paused && !configSyncFailed;
+  grantId = usable ? (config?.grant.id ?? null) : null;
+  const nextConnKey = usable ? connectionKeyOf(connection, grantId) : null;
+  if (nextConnKey !== connKey) {
+    connKey = nextConnKey;
+    resetMemberCachesOnConnectionChange(connKey);
   }
-  byId("settings").hidden = !connection && !ALLOW_LOCAL_ORIGINS;
-  manage.hidden = !primaryOrigin;
-  if (primaryOrigin)
-    manage.href = new URL(
-      "/settings/connections#browser-companion",
-      primaryOrigin,
-    ).href;
-  pauseRow.hidden = !usable || !config;
-  if (!pause.disabled) pause.checked = state.paused;
-  const liveReady = usable && !state.paused && !!config && !configSyncFailed;
-  connectionStatus.classList.toggle("on", liveReady);
-  connectionDot.classList.toggle("on", liveReady);
-  connectionDot.classList.toggle("warn", usable && state.paused);
-  const usableConn = usable && config ? connection : null;
-  const currentGrantId = usableConn ? (config?.grant.id ?? null) : null;
+  const dot = byId("connection-dot");
+  dot.classList.toggle("on", ready);
+  dot.classList.toggle("warn", !ready);
+  byId("connection-status").textContent = connectionStatusText(state);
+  renderView();
+  renderConnectionSettings(state);
+  const question =
+    ready && !page?.denied && !localPage?.denied ? questionRun(session) : null;
+  paint(answerFor(state, session, question));
+  renderQuestion(question);
+  renderSteps(state, session);
+  renderMore(state);
+  renderBusy();
+  renderRecent(state, session);
   evidenceControls.abort();
   evidenceControls = new AbortController();
-  await renderEvidenceControls(
-    state,
-    currentGrantId,
-    liveReady,
-    version,
-    evidenceControls.signal,
-  );
-  if (version !== revision) return;
-  const currentConnKey = connectionKeyOf(usableConn, currentGrantId);
-  activeSearchConnection = usableConn;
-  activeSearchGrantId = currentGrantId;
-  if (currentConnKey !== lastSearchConnectionKey) {
-    resetMemberCachesOnConnectionChange(currentConnKey);
-  }
-  searchSection.hidden = !usable || !config;
-  connectionStatus.textContent = connectionStatusText({
-    connection,
-    config,
-    paused: state.paused,
-    offline: configSyncFailed,
-    isDisabled,
-    needsSignIn,
-  });
-  account.hidden = !usable || !config;
-  account.textContent = config
-    ? [connection?.deviceLabel ?? config.grant.deviceLabel, config.member.name]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
-
-  latestSessionActiveRuns = session.activeRuns;
-  renderCurrent(state);
-  renderActiveRun(state, session);
-  renderRecent(state, session);
-  await renderAccess(state);
-  if (version !== revision) return;
-  renderUpdater();
+  await Promise.all([
+    renderAccess(state),
+    renderEvidenceControls(
+      state,
+      grantId,
+      ready,
+      () => version === revision,
+      evidenceControls.signal,
+    ),
+  ]);
 }
 
-let updaterStatus: UpdaterStatus | null = null;
-let updaterMessage: string | null = null;
+/** One button (a function) or link (an address) under the answer. */
+type Action = {
+  id: string;
+  label: string;
+  go: string | (() => void);
+  primary?: boolean;
+};
+const primary = (id: string, label: string, go: Action["go"]): Action => ({
+  id,
+  label,
+  go,
+  primary: true,
+});
 
-function renderUpdater() {
-  const banner = byId("update-banner");
-  const bannerText = byId("update-banner-text");
-  const bannerMsg = byId("update-banner-msg");
-  const checkRow = byId("updater-check-row");
-  const inlineReload = byId<HTMLButtonElement>("updater-inline-reload");
-  const inlineMsg = byId("updater-inline-msg");
-  const statusText = byId("updater-status-text");
-  const devRow = byId("updater-dev-row");
-  const devLabel = byId("updater-dev-label");
-
-  if (!UPDATER_ENABLED || !updaterStatus?.ok) {
-    banner.hidden = true;
-    checkRow.hidden = true;
-    devRow.hidden = true;
-    inlineReload.hidden = true;
-    inlineMsg.hidden = true;
-    return;
-  }
-
-  checkRow.hidden = false;
-  const hasStaged = Boolean(
-    updaterStatus.stagedVersion &&
-    updaterStatus.stagedVersion !== updaterStatus.runningVersion,
-  );
-  const hasInstalledUpdate = Boolean(
-    updaterStatus.installedVersion &&
-    updaterStatus.installedVersion !== updaterStatus.runningVersion,
-  );
-  const canReload = hasStaged || hasInstalledUpdate;
-  const readyVersion = hasStaged
-    ? updaterStatus.stagedVersion
-    : updaterStatus.installedVersion;
-  banner.hidden = !canReload;
-  inlineReload.hidden = !canReload;
-  if (canReload) {
-    bannerText.textContent = `Update ${readyVersion} ready`;
-  }
-  bannerMsg.hidden = !updaterMessage;
-  bannerMsg.textContent = updaterMessage ?? "";
-  inlineMsg.hidden = !updaterMessage;
-  inlineMsg.textContent = updaterMessage ?? "";
-
-  if (hasStaged) {
-    statusText.textContent = `Update ${updaterStatus.stagedVersion} staged`;
-  } else if (hasInstalledUpdate) {
-    statusText.textContent = `Update ${updaterStatus.installedVersion} ready to reload`;
-  } else if (updaterStatus.status === "up_to_date") {
-    statusText.textContent = `Up to date (v${updaterStatus.runningVersion})`;
-  } else if (updaterStatus.status === "held_local") {
-    statusText.textContent = updaterStatus.latestKnownRelease
-      ? `Release ${updaterStatus.latestKnownRelease} held by local build`
-      : "Holding local build";
-  } else {
-    statusText.textContent = updaterStatus.latestKnownRelease
-      ? `Latest: ${updaterStatus.latestKnownRelease}`
-      : "";
-  }
-
-  const isDev = updaterStatus.source === "dev";
-  devRow.hidden = !isDev;
-  if (isDev) {
-    devLabel.textContent = updaterStatus.releaseFloor
-      ? `Local build · floor ${updaterStatus.releaseFloor}`
-      : "Local build";
-  }
-}
-
-async function refreshUpdaterStatus() {
-  if (!UPDATER_ENABLED) return;
-  const res = await sendToWorker<UpdaterStatus | null>({
-    type: "updater-status",
-  }).catch(() => null);
-  updaterStatus = res;
-  renderUpdater();
-}
-
-let selectedRunActionIds = new Set<string>();
-let lastRunProposalKey: string | null = null;
-let runActionMessage: {
-  runShortcode: string;
-  text: string;
-  problem: boolean;
-} | null = null;
-let runActionBusy = false;
-let lastRenderedRunSig = "";
-const openRunDetails = new Set<string>();
-let interventionDraft: { id: string; url: string; note: string } = {
-  id: "",
-  url: "",
-  note: "",
+type Answer = {
+  title: string;
+  detail?: string | null;
+  facts?: (string | null | false | undefined)[];
+  actions?: Action[];
+  link?: { href: string; text: string } | null;
+  note?: Note | null;
 };
 
-function runStatusBadge(status: RunStatusResponse | null): {
-  label: string;
-  cls: string;
-} {
-  if (!status) return { label: "Investigating", cls: "pill info" };
-  if (status.pendingIntervention)
-    return { label: "Needs you", cls: "pill warn" };
-  const proposal = status.pendingProposal;
-  if (proposal) {
-    if (proposal.status === "proposed")
-      return { label: "Needs review", cls: "pill warn" };
-    if (proposal.status === "reverted")
-      return { label: "Reverted", cls: "pill" };
-    if (proposal.status === "partially_applied")
-      return { label: "Partial", cls: "pill warn" };
-    if (proposal.status === "approved")
-      return { label: "Applying…", cls: "pill info" };
-    if (proposal.status === "applied") {
-      return {
-        label: proposal.decisionSource === "auto" ? "Auto-applied" : "Applied",
-        cls: "pill ok",
-      };
-    }
-    if (proposal.status === "findings_only")
-      return { label: "Checked", cls: "pill ok" };
-    if (proposal.status === "rejected")
-      return { label: "Rejected", cls: "pill" };
-    if (proposal.status === "failed")
-      return { label: "Failed", cls: "pill problem" };
-  }
-  if (status.status === "completed") return { label: "Done", cls: "pill ok" };
-  if (status.status === "failed")
-    return { label: "Failed", cls: "pill problem" };
-  if (status.status === "cancelled") return { label: "Cancelled", cls: "pill" };
-  if (status.stage === "waiting_for_chrome")
-    return { label: "Reading page", cls: "pill info" };
-  return { label: "Investigating", cls: "pill info" };
-}
-
-type RunProposal = NonNullable<RunStatusResponse["pendingProposal"]>;
-type RunIntervention = NonNullable<RunStatusResponse["pendingIntervention"]>;
-
-function syncRunProposalSelection(
-  runShortcode: string,
-  proposal: RunProposal | null,
-) {
-  const proposalKey = proposal?.proposalId
-    ? `${runShortcode}:${proposal.proposalId}:${proposal.status}`
-    : null;
-  if (proposalKey && proposalKey !== lastRunProposalKey) {
-    lastRunProposalKey = proposalKey;
-    const pendingIds = new Set(proposal?.pendingReviewActionIds ?? []);
-    selectedRunActionIds = new Set(
-      (proposal?.actions ?? [])
-        .filter((a) => {
-          const isPending =
-            proposal?.status === "proposed" &&
-            !a.outcomeStatus &&
-            (pendingIds.size === 0 || pendingIds.has(a.id));
-          return isPending && a.nonFinancial;
-        })
-        .map((a) => a.id),
-    );
-  } else if (!proposalKey) {
-    lastRunProposalKey = null;
-    selectedRunActionIds.clear();
-  }
-}
-
-function triggerRunUndo(
-  runShortcode: string,
-  proposalId: string,
-  actionIds?: string[],
-) {
-  if (runActionBusy) return;
-  runActionBusy = true;
-  runActionMessage = {
-    runShortcode,
-    text: actionIds?.length ? "Undoing change…" : "Undoing all changes…",
-    problem: false,
-  };
-  void render();
-  void sendToWorker<
-    { ok: true; result: RunUndoResponse } | { ok: false; message: string }
-  >({
-    type: "run-undo",
-    runShortcode,
-    ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
-    undo: {
-      proposalId,
-      ...(actionIds?.length ? { actionIds } : {}),
-    },
-  })
-    .catch(() => null)
-    .then((res) => {
-      runActionBusy = false;
-      if (!res?.ok) {
-        runActionMessage = {
-          runShortcode,
-          text: res?.message ?? "Could not undo changes.",
-          problem: true,
-        };
-      } else if (res.result.failedCount > 0 && res.result.undoneCount === 0) {
-        runActionMessage = {
-          runShortcode,
-          text:
-            res.result.messages[0] ??
-            `Could not revert ${res.result.failedCount} change${res.result.failedCount === 1 ? "" : "s"}.`,
-          problem: true,
-        };
-      } else if (res.result.failedCount > 0) {
-        runActionMessage = {
-          runShortcode,
-          text: `Reverted ${res.result.undoneCount} · ${res.result.failedCount} skipped.`,
-          problem: true,
-        };
-      } else {
-        runActionMessage = {
-          runShortcode,
-          text: `Reverted ${res.result.undoneCount} ${res.result.undoneCount === 1 ? "change" : "changes"}.`,
-          problem: false,
-        };
-      }
-      if (res?.ok && res.result.undoneCount > 0) {
-        void refreshCurrentPageAfterMutation();
-      }
-      void pollActiveRunOnce();
-      void render();
-    });
-}
-
-function triggerRunDecision(
-  runShortcode: string,
-  proposalId: string,
-  decision: "approved" | "rejected",
-  approvedActionIds?: string[],
-) {
-  if (runActionBusy) return;
-  runActionBusy = true;
-  runActionMessage = {
-    runShortcode,
-    text:
-      decision === "approved"
-        ? "Applying approved updates…"
-        : "Rejecting proposal…",
-    problem: false,
-  };
-  void render();
-  void sendToWorker<
-    { ok: true; result: RunDecisionResponse } | { ok: false; message: string }
-  >({
-    type: "run-decision",
-    runShortcode,
-    ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
-    decision: {
-      proposalId,
-      decision,
-      ...(approvedActionIds ? { approvedActionIds } : {}),
-    },
-  })
-    .catch(() => null)
-    .then((res) => {
-      runActionBusy = false;
-      runActionMessage = res?.ok
-        ? {
-            runShortcode,
-            text:
-              decision === "approved"
-                ? `Approved ${res.result.approvedActionIds.length} update(s) — applying…`
-                : "Proposal rejected.",
-            problem: false,
-          }
-        : {
-            runShortcode,
-            text:
-              res?.message ??
-              (decision === "approved"
-                ? "Could not approve updates."
-                : "Could not reject proposal."),
-            problem: true,
-          };
-      if (res?.ok && decision === "approved") {
-        void refreshCurrentPageAfterMutation();
-      }
-      void pollActiveRunOnce();
-      void render();
-    });
-}
-
-function buildRunInterventionBox(
-  runShortcode: string,
-  iv: RunIntervention,
-): HTMLElement {
-  const grantId = activeSearchGrantId;
-  const draft = interventionDraft;
-  const ivBox = element("div", { className: "run-intervention-box" });
-  const ivInputs = element("div", { className: "run-intervention-inputs" });
-  if (iv.kind === "missing_url") {
-    const urlInput = element("input");
-    urlInput.type = "text";
-    urlInput.placeholder = "Paste order URL (optional)";
-    urlInput.value = draft.url;
-    urlInput.addEventListener("input", () => {
-      draft.url = urlInput.value;
-    });
-    ivInputs.append(urlInput);
-  }
-  const noteInput = element("input");
-  noteInput.type = "text";
-  noteInput.placeholder = "Note for Pi (optional)";
-  noteInput.value = draft.note;
-  noteInput.addEventListener("input", () => {
-    draft.note = noteInput.value;
-  });
-  ivInputs.append(noteInput);
-  ivBox.append(ivInputs);
-
-  const ivBtns = element("div", { className: "actions" });
-  if (iv.openUrl && isHttpsUrl(iv.openUrl)) {
-    const openSiteBtn = element("button", {
-      className: "secondary",
-      text: "Open site ↗",
-    });
-    openSiteBtn.type = "button";
-    openSiteBtn.addEventListener("click", () => {
-      if (iv.openUrl)
-        void sendToWorker({ type: "open-url-tab", url: iv.openUrl });
-    });
-    ivBtns.append(openSiteBtn);
-  }
-  const sendIv = (action: "continue" | "cancel") => {
-    if (
-      !iv.interventionId ||
-      !iv.taskId ||
-      runActionBusy ||
-      !grantId ||
-      grantId !== activeSearchGrantId ||
-      draft !== interventionDraft
-    )
-      return;
-    const submittedUrl =
-      action === "continue" && iv.kind === "missing_url"
-        ? draft.url.trim()
-        : "";
-    const submittedNote = draft.note.trim();
-    if (submittedUrl && !isHttpsUrl(submittedUrl)) {
-      runActionMessage = {
-        runShortcode,
-        text: "Enter a valid HTTPS page URL or clear the field.",
-        problem: true,
-      };
-      void render();
-      return;
-    }
-    runActionBusy = true;
-    runActionMessage = {
-      runShortcode,
-      text: action === "continue" ? "Resuming…" : "Skipping wait…",
-      problem: false,
-    };
-    void render();
-    void sendToWorker<
-      | { ok: true; result: RunInterventionResponse }
-      | { ok: false; message: string }
-    >({
-      type: "run-intervention",
-      runShortcode,
-      expectedGrantId: grantId,
-      intervention: {
-        interventionId: iv.interventionId,
-        taskId: iv.taskId,
-        action,
-        ...(submittedUrl ? { url: submittedUrl } : {}),
-        ...(submittedNote ? { note: submittedNote } : {}),
-      },
-    })
-      .catch(() => null)
-      .then((res) => {
-        runActionBusy = false;
-        if (draft !== interventionDraft || grantId !== activeSearchGrantId) {
-          void render();
-          return;
-        }
-        const accepted =
-          res?.ok && res.result.accepted && res.result.action === action;
-        runActionMessage = accepted
-          ? {
-              runShortcode,
-              text:
-                action === "continue"
-                  ? "Resumed investigation."
-                  : "Skipped wait.",
-              problem: false,
-            }
-          : {
-              runShortcode,
-              text:
-                res && !res.ok
-                  ? res.message
-                  : "Could not confirm the response.",
-              problem: true,
-            };
-        void pollActiveRunOnce();
-        void render();
-      });
-  };
-  const contBtn = element("button", { text: "Continue" });
-  contBtn.type = "button";
-  contBtn.disabled = runActionBusy;
-  contBtn.addEventListener("click", () => sendIv("continue"));
-  const cancelBtn = element("button", {
-    className: "secondary",
-    text: "Skip wait",
-  });
-  cancelBtn.type = "button";
-  cancelBtn.disabled = runActionBusy;
-  cancelBtn.addEventListener("click", () => sendIv("cancel"));
-  ivBtns.append(contBtn, cancelBtn);
-  ivBox.append(ivBtns);
-  return ivBox;
-}
-
-function appendSidePanelProposal(
-  card: HTMLElement,
-  runShortcode: string,
-  origin: string,
-  status: RunStatusResponse | null,
-  proposal: RunProposal,
-) {
-  const pendingSet = new Set(proposal.pendingReviewActionIds ?? []);
-  const isPendingAction = (a: RunProposal["actions"][number]) =>
-    proposal.status === "proposed" &&
-    !a.outcomeStatus &&
-    (pendingSet.size === 0 || pendingSet.has(a.id));
-  const canDecide =
-    proposal.status === "proposed" &&
-    status?.status === "running" &&
-    Boolean(proposal.proposalId);
-  const pendingActions = proposal.actions.filter(isPendingAction);
-  const canApproveInline =
-    canDecide &&
-    !proposal.hasFinancialActions &&
-    pendingActions.some((a) => a.nonFinancial);
-
-  const list = element("ul", { className: "run-action-list" });
-  for (const action of proposal.actions) {
-    const li = element("li", { className: "run-action-row" });
-    const pending = isPendingAction(action);
-    if (pending && canDecide) {
-      const cb = element("input", { className: "run-action-check" });
-      cb.type = "checkbox";
-      cb.disabled = !canApproveInline || !action.nonFinancial || runActionBusy;
-      cb.checked =
-        canApproveInline &&
-        action.nonFinancial &&
-        selectedRunActionIds.has(action.id);
-      cb.addEventListener("change", () => {
-        if (cb.checked) selectedRunActionIds.add(action.id);
-        else selectedRunActionIds.delete(action.id);
-        lastRenderedRunSig = "";
-        void render();
-      });
-      li.append(cb);
-    } else {
-      const iconCls =
-        action.outcomeStatus === "applied"
-          ? "run-action-icon ok"
-          : action.outcomeStatus === "failed"
-            ? "run-action-icon problem"
-            : "run-action-icon muted";
-      const iconGlyph =
-        action.outcomeStatus === "applied"
-          ? "✓"
-          : action.outcomeStatus === "undone"
-            ? "↩"
-            : action.outcomeStatus === "failed"
-              ? "!"
-              : "·";
-      li.append(element("span", { className: iconCls, text: iconGlyph }));
-    }
-
-    const body = element("div", { className: "run-action-body" });
-    const head = element("div", { className: "run-action-head" });
-    head.append(
-      element("span", { className: "run-action-title", text: action.label }),
-    );
-    if (
-      action.outcomeStatus === "applied" &&
-      action.reversible &&
-      proposal.proposalId
-    ) {
-      const pid = proposal.proposalId;
-      const undoBtn = element("button", {
-        className: "secondary run-mini-btn",
-        text: "Undo",
-      });
-      undoBtn.type = "button";
-      undoBtn.disabled = runActionBusy;
-      undoBtn.addEventListener("click", () =>
-        triggerRunUndo(runShortcode, pid, [action.id]),
-      );
-      head.append(undoBtn);
-    }
-    body.append(head);
-
-    const subParts: string[] = [];
-    if (action.outcomeDetail) subParts.push(action.outcomeDetail);
-    else if (action.rationale) subParts.push(action.rationale);
-    if (action.landedCostAttribution) subParts.push("Includes shipping/tax");
-    if (pending && !action.nonFinancial) subParts.push("Review in Cubby web");
-    if (subParts.length) {
-      body.append(
-        element("span", {
-          className: "run-action-sub",
-          text: subParts.join(" · "),
-        }),
-      );
-    }
-    if (action.entityShortcode) {
-      body.append(
-        link(
-          new URL("/" + action.entityShortcode, origin).href,
-          `${action.entityShortcode} ↗`,
-          "order-link",
-        ),
-      );
-    }
-    li.append(body);
-    list.append(li);
-  }
-  card.append(list);
-
-  if (canDecide && proposal.hasFinancialActions) {
-    card.append(
-      element("p", {
-        className: "run-notice",
-        text: "Includes financial changes — review & approve in Cubby web.",
-      }),
-    );
-  }
-  if (canDecide && proposal.proposalId) {
-    const pid = proposal.proposalId;
-    const decideRow = element("div", { className: "actions" });
-    if (canApproveInline) {
-      const approveBtn = element("button", {
-        text: `Approve (${selectedRunActionIds.size})`,
-      });
-      approveBtn.type = "button";
-      approveBtn.disabled = runActionBusy || selectedRunActionIds.size === 0;
-      approveBtn.addEventListener("click", () => {
-        if (selectedRunActionIds.size > 0) {
-          triggerRunDecision(runShortcode, pid, "approved", [
-            ...selectedRunActionIds,
-          ]);
-        }
-      });
-      decideRow.append(approveBtn);
-    }
-    const rejectBtn = element("button", {
-      className: "secondary",
-      text: "Reject",
-    });
-    rejectBtn.type = "button";
-    rejectBtn.disabled = runActionBusy;
-    rejectBtn.addEventListener("click", () =>
-      triggerRunDecision(runShortcode, pid, "rejected"),
-    );
-    decideRow.append(rejectBtn);
-    card.append(decideRow);
-  }
-}
-
-function buildRunDetailsDrawer(
-  key: string,
-  label: string,
-  count: number,
-  items: HTMLElement[],
-): HTMLElement {
-  const d = element("details", { className: "run-sub-details" });
-  d.open = openRunDetails.has(key);
-  d.addEventListener("toggle", () => {
-    if (d.open) openRunDetails.add(key);
-    else openRunDetails.delete(key);
-  });
-  const sum = element("summary");
-  sum.append(
-    `${label} `,
-    element("span", { className: "count-chip", text: String(count) }),
-  );
-  const list = element("ul", { className: "run-flat-list" });
-  list.append(...items);
-  d.append(sum, list);
-  return d;
-}
-
-function appendSidePanelDetails(
-  card: HTMLElement,
-  status: RunStatusResponse,
-  proposal: RunProposal | null,
-) {
-  const steps = status.steps ?? [];
-  if (steps.length > 0) {
-    card.append(
-      buildRunDetailsDrawer(
-        "steps",
-        "Pages observed",
-        steps.length,
-        steps.map((step) => {
-          const li = element("li");
-          const main = element("div", { className: "run-step-main" });
-          main.append(
-            element("span", {
-              className: "run-step-title",
-              text: step.title || displayDomain(step.url) || step.url,
-            }),
-            element("span", { className: "run-step-url", text: step.url }),
-          );
-          const pillCls =
-            step.status === "completed"
-              ? "pill ok"
-              : step.status === "failed" || step.status === "expired"
-                ? "pill problem"
-                : "pill info";
-          li.append(
-            main,
-            element("span", { className: pillCls, text: step.status }),
-          );
-          return li;
-        }),
-      ),
-    );
-  }
-  const findings = proposal?.findings ?? [];
-  if (findings.length > 0) {
-    card.append(
-      buildRunDetailsDrawer(
-        "findings",
-        "Findings",
-        findings.length,
-        findings.map((finding) => {
-          const li = element("li");
-          const main = element("div", { className: "run-step-main" });
-          main.append(
-            element("span", {
-              className: "run-step-title",
-              text: finding.title,
-            }),
-            element("p", {
-              className: "run-finding-detail",
-              text: finding.detail,
-            }),
-          );
-          const pillCls =
-            finding.severity === "gap"
-              ? "pill warn"
-              : finding.severity === "warning"
-                ? "pill problem"
-                : "pill";
-          li.append(
-            main,
-            element("span", {
-              className: pillCls,
-              text: finding.missingOrderId
-                ? `#${finding.missingOrderId}`
-                : finding.severity,
-            }),
-          );
-          return li;
-        }),
-      ),
-    );
-  }
-  const screenshots = status.screenshots ?? [];
-  if (screenshots.length > 0) {
-    card.append(
-      buildRunDetailsDrawer(
-        "screenshots",
-        "Screenshots",
-        screenshots.length,
-        screenshots.map((shot) => {
-          const li = element("li");
-          const main = element("div", { className: "run-step-main" });
-          main.append(
-            element("span", {
-              className: "run-step-title",
-              text: shot.title || displayDomain(shot.pageUrl) || "Screenshot",
-            }),
-            element("span", {
-              className: "run-step-url",
-              text: shot.note || shot.pageUrl,
-            }),
-          );
-          li.append(
-            main,
-            element("span", { className: "pill ok", text: "attached" }),
-          );
-          return li;
-        }),
-      ),
-    );
-  }
-}
-
-function buildRunActionBar(options: {
-  run: NonNullable<SessionState["activeRun"]>;
-  origin: string;
-  status: RunStatusResponse | null;
-  proposal: RunProposal | null;
-  iv: RunIntervention | null;
-  canAttachScreenshot: boolean;
-}): HTMLElement {
-  const { run, origin, status, proposal, iv, canAttachScreenshot } = options;
-  const reversibleIds = (proposal?.actions ?? [])
-    .filter((a) => a.outcomeStatus === "applied" && a.reversible)
-    .map((a) => a.id);
-  const actions = element("div", { className: "actions" });
-  const runHref = new URL(status?.runUrl ?? run.runUrl, origin).href;
-  if (hasSidePanelApi && !sidePanelOpen) {
-    const openPanelBtn = element("button", { text: "Open Side Panel" });
-    openPanelBtn.type = "button";
-    openPanelBtn.addEventListener("click", () =>
-      openSidePanel(page?.tab.windowId),
-    );
-    actions.append(openPanelBtn);
-  }
-  const showGlobalUndo =
-    reversibleIds.length > 0 &&
-    Boolean(proposal?.proposalId) &&
-    (!isSidePanel || reversibleIds.length > 1);
-  if (showGlobalUndo && proposal?.proposalId) {
-    const pid = proposal.proposalId;
-    const undoAllBtn = element("button", {
-      className: "secondary",
-      text:
-        reversibleIds.length === 1
-          ? "Undo"
-          : `Undo all (${reversibleIds.length})`,
-    });
-    undoAllBtn.type = "button";
-    undoAllBtn.disabled = runActionBusy;
-    undoAllBtn.addEventListener("click", () =>
-      triggerRunUndo(run.runShortcode, pid),
-    );
-    actions.append(undoAllBtn);
-  }
-  if (canAttachScreenshot && page?.tab.id !== undefined) {
-    const tabId = page.tab.id;
-    const shotBtn = element("button", {
-      className: "secondary",
-      text: "Attach screenshot",
-    });
-    shotBtn.type = "button";
-    shotBtn.disabled = runActionBusy;
-    shotBtn.addEventListener("click", () => {
-      if (runActionBusy) return;
-      runActionBusy = true;
-      runActionMessage = {
-        runShortcode: run.runShortcode,
-        text: "Attaching screenshot…",
-        problem: false,
-      };
-      void render();
-      void sendToWorker<
-        | { ok: true; result: RunScreenshotResponse }
-        | { ok: false; message: string }
-      >({
-        type: "run-screenshot",
-        runShortcode: run.runShortcode,
-        tabId,
-        ...(activeSearchGrantId
-          ? { expectedGrantId: activeSearchGrantId }
-          : {}),
-      })
-        .catch(() => null)
-        .then((res) => {
-          runActionBusy = false;
-          runActionMessage = res?.ok
-            ? {
-                runShortcode: run.runShortcode,
-                text: "Screenshot attached to run.",
-                problem: false,
-              }
-            : {
-                runShortcode: run.runShortcode,
-                text: res?.message ?? "Could not attach screenshot.",
-                problem: true,
-              };
-          void pollActiveRunOnce();
-          void render();
-        });
-    });
-    actions.append(shotBtn);
-  }
-  if (!isSidePanel && iv?.openUrl && isHttpsUrl(iv.openUrl)) {
-    actions.append(link(iv.openUrl, "Open site ↗", "button-link secondary"));
-  }
-  actions.append(
-    link(
-      runHref,
-      proposal?.status === "proposed" ? "Review in Cubby ↗" : "Cubby ↗",
-      "entity-link",
-    ),
-  );
-  return actions;
-}
-
-function buildRunSwitcher(
-  session: SessionState,
-  activeShortcode: string,
-): HTMLElement {
-  const switcher = element("div", { className: "run-switcher" });
-  for (const item of session.activeRuns) {
-    const itemStatus = liveRunStatusByCode.get(item.runShortcode);
-    const isSelected = item.runShortcode === activeShortcode;
-    const tabBtn = element("button", {
-      className: isSelected ? "run-tab active" : "run-tab",
-    });
-    tabBtn.type = "button";
-    const dotCls =
-      itemStatus?.pendingProposal?.status === "proposed" ||
-      itemStatus?.pendingIntervention
-        ? "run-tab-dot warn"
-        : itemStatus?.status === "completed" || item.terminal
-          ? "run-tab-dot done"
-          : "run-tab-dot live";
-    tabBtn.append(element("span", { className: dotCls }));
-    if (item.imageUrl && isHttpsUrl(item.imageUrl)) {
-      const tabThumb = element("img", { className: "run-tab-thumb" });
-      tabThumb.alt = "";
-      tabThumb.referrerPolicy = "no-referrer";
-      tabThumb.src = item.imageUrl;
-      tabThumb.addEventListener("error", () => tabThumb.remove());
-      tabBtn.append(tabThumb);
-    }
-    tabBtn.append(
-      element("span", {
-        className: "run-tab-label",
-        text: item.targetLabel || item.runShortcode,
-      }),
-    );
-    tabBtn.addEventListener("click", () => {
-      if (isSelected) return;
-      liveRunStatus = liveRunStatusByCode.get(item.runShortcode) ?? null;
-      lastRenderedRunSig = "";
-      void sendToWorker({
-        type: "select-active-run",
-        runShortcode: item.runShortcode,
-      }).then(() => {
-        void render();
-        void pollActiveRunOnce();
-      });
-    });
-    switcher.append(tabBtn);
-  }
-  return switcher;
-}
-
-function appendRunProgress(
-  card: HTMLElement,
-  status: RunStatusResponse | null,
-) {
-  const scope = status?.reconciliation;
-  const saved = status?.savedOrders;
-  if (!scope && !saved) return;
-  const progress = element("div", { className: "run-summary run-progress" });
-  if (scope) {
-    const { from, to } = scope;
-    const mode = scope.mode === "refresh_all" ? "Refresh all" : "Fill gaps";
-    let dates = "";
-    if (from && to) dates = `${from} to ${to}`;
-    else if (from) dates = `From ${from}`;
-    else if (to) dates = `Through ${to}`;
-    progress.append(
-      element("div", { text: dates ? `${mode} · ${dates}` : mode }),
-    );
-  }
-  if (saved) {
-    const orders = saved.total === 1 ? "order" : "orders";
-    const text =
-      saved.total === 0
-        ? "No saved orders in this selection"
-        : `${saved.loaded} of ${saved.total} saved ${orders} loaded`;
-    progress.append(element("div", { text }));
-    const details = saved.storeDetails;
-    if (details && details.total > 0) {
-      const unit = details.total === 1 ? "order detail" : "order details";
-      progress.append(
-        element("div", {
-          text: `${details.opened} of ${details.total} store ${unit} opened`,
-        }),
-      );
-    }
-  }
-  card.append(progress);
-}
-
-function buildRunSummaryElement(
-  run: SessionState["activeRuns"][number],
-  subtitle: string,
-): HTMLElement {
-  if (run.imageUrl && isHttpsUrl(run.imageUrl)) {
-    const summaryRow = element("div", { className: "run-summary-row" });
-    const runThumb = element("img", { className: "run-thumb" });
-    runThumb.alt = "";
-    runThumb.referrerPolicy = "no-referrer";
-    runThumb.src = run.imageUrl;
-    runThumb.addEventListener("error", () => runThumb.remove());
-    summaryRow.append(
-      runThumb,
-      element("p", { className: "run-summary", text: subtitle }),
-    );
-    return summaryRow;
-  }
-  return element("p", { className: "run-summary", text: subtitle });
-}
-
-function buildRunHeader(
-  run: NonNullable<SessionState["activeRun"]>,
-  origin: string,
-  status: RunStatusResponse | null,
-) {
-  const badge = runStatusBadge(status);
-  const header = element("div", { className: "run-header" });
-  const titleWrap = element("div", { className: "run-title" });
-  titleWrap.append(
-    element("span", { className: badge.cls, text: badge.label }),
-    link(
-      new URL(status?.runUrl ?? run.runUrl, origin).href,
-      run.targetLabel,
-      "run-target",
-    ),
-  );
-  const dismiss = element("button", {
-    className: "secondary run-dismiss",
-    text: "Dismiss",
-  });
-  dismiss.type = "button";
-  dismiss.addEventListener("click", () => {
-    liveRunStatusByCode.delete(run.runShortcode);
-    lastRunProposalStatusByCode.delete(run.runShortcode);
-    if (liveRunStatus?.runShortcode === run.runShortcode) {
-      liveRunStatus = null;
-    }
-    if (runActionMessage?.runShortcode === run.runShortcode) {
-      runActionMessage = null;
-    }
-    lastRenderedRunSig = "";
-    lastRunProposalKey = null;
-    selectedRunActionIds.clear();
-    void sendToWorker({
-      type: "dismiss-active-run",
-      runShortcode: run.runShortcode,
-    }).then(() => {
-      void render();
-      void pollActiveRunOnce();
-    });
-  });
-  header.append(titleWrap, dismiss);
-  return header;
-}
-
-function canAttachScreenshotToRun(state: ExtensionState): boolean {
-  return Boolean(
-    (isSidePanel || !hasSidePanelApi) &&
-    !state.paused &&
-    page &&
-    !page.denied &&
-    page.tab.id !== undefined &&
-    !page.detected?.challenge &&
-    !page.detected?.multiRecord,
-  );
-}
-
-function renderActiveRun(state: ExtensionState, session: SessionState) {
-  const section = byId("active-run-section");
-  const card = byId("active-run");
-  const run = session.activeRun;
-  const origin = state.connection?.origin;
-  if (
-    !run ||
-    !origin ||
-    state.connection?.refusedAt ||
-    state.connection?.signedOut ||
-    !state.config
-  ) {
-    section.hidden = true;
-    card.replaceChildren();
-    lastRenderedRunSig = "";
-    lastRunProposalKey = null;
-    selectedRunActionIds.clear();
-    return;
-  }
-  section.hidden = false;
-
-  const status =
-    liveRunStatusByCode.get(run.runShortcode) ??
-    (liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null);
-  const proposal = status?.pendingProposal ?? null;
-  syncRunProposalSelection(run.runShortcode, proposal);
-
-  const canAttachScreenshot = canAttachScreenshotToRun(state);
-  const msgForRun =
-    runActionMessage?.runShortcode === run.runShortcode
-      ? runActionMessage
-      : null;
-
-  const runsSummary = session.activeRuns.map((r) => ({
-    code: r.runShortcode,
-    label: r.targetLabel,
-    terminal: Boolean(r.terminal),
-    status: liveRunStatusByCode.get(r.runShortcode)?.status ?? null,
-    proposal:
-      liveRunStatusByCode.get(r.runShortcode)?.pendingProposal?.status ?? null,
-  }));
-
-  const sig = JSON.stringify({
-    grantId: activeSearchGrantId,
-    code: run.runShortcode,
-    runsSummary,
-    status,
-    msgForRun,
-    runActionBusy,
-    sidePanelOpen,
-    canAttachScreenshot,
-    stale: runPollConsecutiveFailures > 0 || configSyncFailed,
-    paused: state.paused,
-    pageUrl: canAttachScreenshot ? page?.url : null,
-    isSidePanel,
-    selected: [...selectedRunActionIds].sort(),
-  });
-  if (sig === lastRenderedRunSig && card.childElementCount > 0) return;
-  lastRenderedRunSig = sig;
-  card.replaceChildren();
-
-  if (session.activeRuns.length > 1) {
-    card.append(buildRunSwitcher(session, run.runShortcode));
-  }
-
-  card.append(buildRunHeader(run, origin, status));
-
-  const subtitle = status?.pendingIntervention
-    ? status.pendingIntervention.prompt
-    : proposal
-      ? proposal.summary
-      : status?.summary || status?.stage || `Checking ${run.targetLabel}…`;
-  card.append(buildRunSummaryElement(run, subtitle));
-  appendRunProgress(card, status);
-  if (state.paused || runPollConsecutiveFailures > 0 || configSyncFailed) {
-    card.append(
-      element("p", {
-        className: "case-freshness",
-        text: state.paused
-          ? "Browser reads paused."
-          : "Last reported status · Cubby is unavailable.",
-      }),
-    );
-  }
-
-  const iv = status?.pendingIntervention ?? null;
-  if (iv && status?.status === "running") {
-    const id = JSON.stringify([
-      activeSearchGrantId,
-      run.runShortcode,
-      iv.taskId,
-      iv.interventionId,
-    ]);
-    if (interventionDraft.id !== id) {
-      interventionDraft = { id, url: "", note: "" };
-    }
-    if (isSidePanel) card.append(buildRunInterventionBox(run.runShortcode, iv));
-  }
-
-  if (isSidePanel && proposal && proposal.actions.length > 0) {
-    appendSidePanelProposal(card, run.runShortcode, origin, status, proposal);
-  }
-
-  if (msgForRun) {
-    const statusMsg = element("p", {
-      className: msgForRun.problem
-        ? "run-status-msg problem"
-        : "run-status-msg",
-      text: msgForRun.text,
-    });
-    statusMsg.setAttribute("role", "status");
-    card.append(statusMsg);
-  }
-
-  card.append(
-    buildRunActionBar({
-      run,
-      origin,
-      status,
-      proposal,
-      iv,
-      canAttachScreenshot,
-    }),
-  );
-
-  if (isSidePanel && status) appendSidePanelDetails(card, status, proposal);
-}
-
-function targetsFor(value: string | null): ClipTargets {
-  if (!value) return {};
-  const [kind, shortcode = ""] = value.split(":");
-  return kind === "product"
-    ? { targetProductId: shortcode }
-    : kind === "project"
-      ? { targetProjectId: shortcode }
-      : kind === "purchase"
-        ? { targetPurchaseId: shortcode }
-        : kind === "wishlist"
-          ? { wishlistPartyId: shortcode }
-          : {};
-}
-
-async function renderAccess(state: ExtensionState) {
-  const config = state.config?.config;
-  const section = byId("access");
-  const list = byId("access-list");
-  if (!config || !state.connection || state.connection.refusedAt) {
-    section.hidden = true;
-    return;
-  }
-  if (await hasBroadAccess()) {
-    section.hidden = true;
-    list.replaceChildren();
-    return;
-  }
-  const item = element("li", { className: "card access-row" });
-  item.append(
-    element("span", {
-      text: `${BROWSER_NAME} needs site access so Cubby can read pages and run investigations.`,
-    }),
-  );
-  const grant = element("button", { text: "Allow on all sites" });
-  grant.type = "button";
-  grant.addEventListener("click", () => {
-    void chrome.permissions
-      .request({ origins: BROAD_ORIGINS })
-      .catch(() => false)
-      .then((allowed) => {
-        if (!allowed)
-          showError(`${BROWSER_NAME} access to all sites is still off.`);
-        void sendToWorker({ type: "sync-config" }).finally(() => {
-          void render();
-        });
-      });
-  });
-  item.append(grant);
-  section.hidden = false;
-  list.replaceChildren(item);
-}
-
-const usd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-});
-const dateFormat = new Intl.DateTimeFormat("en-US", {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-});
-
-function money(amount: number | null | undefined) {
-  return amount == null || !Number.isFinite(amount) ? null : usd.format(amount);
-}
-
-function shortDate(value: string | null) {
-  if (!value) return null;
-  const date = new Date(
-    /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value + "T12:00" : value,
-  );
-  return Number.isNaN(date.getTime()) ? null : dateFormat.format(date);
-}
-
-function outcomeLabel(record: ActivityRecord) {
-  if (record.kind === "background" && record.previews?.length)
-    return "Preview only";
-  if (record.outcome === "failed") return "Not sent";
-  if (record.outcome === "refused") return "Refused";
-  if (record.outcome === "needs_human") return "Needs you";
-  if (record.stage) return STAGE_LABELS[record.stage];
-  if (record.outcome === "replayed") return "Already in Cubby";
-  return record.outcome === "saved" ? "Saved" : "Sent";
-}
-
-const isProblem = (record: ActivityRecord) =>
-  ["failed", "refused", "needs_human"].includes(record.outcome) ||
-  record.stage === "needs_review";
-
-function thumbnail(imageUrl: string | undefined, state: ExtensionState) {
-  if (!imageUrl || !isHttpsUrl(imageUrl)) return null;
-  const url = new URL(imageUrl);
-  const cubbyHosted =
-    state.connection !== null && url.origin === state.connection.origin;
-  if (url.search || url.hash || (!cubbyHosted && isDenied(url.href, state)))
-    return null;
-  const image = element("img", { className: "order-thumb" });
-  image.alt = "";
-  image.loading = "lazy";
-  image.referrerPolicy = "no-referrer";
-  image.src = url.href;
-  image.addEventListener("error", () => image.remove(), { once: true });
-  return image;
-}
-
-function activityRow(
-  origin: string,
-  record: ActivityRecord,
-  state: ExtensionState,
-) {
-  const row = element("li");
-  const heading = element("div", { className: "order-heading" });
-  const title = element("h3", { className: "order-title", text: record.title });
-  if (record.entityShortcode) {
-    title.replaceChildren(
-      link(new URL("/" + record.entityShortcode, origin).href, record.title),
-    );
-  }
-  heading.append(title);
-  if (record.total != null && Number.isFinite(record.total))
-    heading.append(
-      element("span", {
-        className: "order-amount",
-        text: usd.format(record.total),
-      }),
-    );
-  const meta = element("div", { className: "order-meta" });
-  const when = new Date(record.at);
-  if (!Number.isNaN(when.getTime())) {
-    const time = element("time", {
-      text:
-        (record.kind === "clip" ? "Saved " : "Captured ") +
-        dateFormat.format(when),
-    });
-    time.dateTime = record.at;
-    meta.append(time);
-  }
-  if (record.entityShortcode) {
-    meta.append(
-      link(
-        new URL("/" + record.entityShortcode, origin).href,
-        record.entityShortcode + " ↗",
-        "order-link",
-      ),
-      link(
-        "cubby://entity/" + record.entityShortcode,
-        "App",
-        "entity-link app-link",
-      ),
-    );
-  } else if (record.orderId)
-    meta.append(searchLink(origin, record.orderId, record.orderId + " ↗"));
-  const status = element("span", {
-    className: "order-status",
-    text: outcomeLabel(record),
-  });
-  status.classList.toggle("problem", isProblem(record));
-  const activityScore = displayCompletenessPercent(
-    record.completenessScore ?? null,
-    (record.openGapCount ?? 0) > 0,
-  );
-  if (activityScore != null) {
-    status.textContent += ` · ${activityScore}% complete`;
-  }
-  meta.append(status);
-  const grantId = state.config?.config.grant.id;
-  const resumeParcel = record.entityShortcode;
-  const retryOrigin = record.retryOrigin ?? null;
-  if (
-    grantId &&
-    !state.paused &&
-    resumeParcel &&
-    record.key === "evidence:" + resumeParcel &&
-    retryOrigin
-  ) {
-    const retry = element("button", {
-      className: "secondary",
-      text: "Retry parcel",
-    });
-    retry.type = "button";
-    const feedback = element("span", { className: "muted" });
-    feedback.setAttribute("role", "status");
-    const retryParcel = async () => {
-      retry.disabled = true;
-      const current = await readState();
-      if (
-        current.config?.config.grant.id !== grantId ||
-        current.paused ||
-        current.connection?.signedOut ||
-        current.connection?.refusedAt
-      ) {
-        feedback.textContent =
-          "Check the current browser connection before retrying.";
-        retry.disabled = false;
-        return;
-      }
-      const { sites, enabled, packagesPaused } = await carrierEligibility(
-        grantId,
-        current,
-      );
-      const siteStatus = sites.find(
-        (entry) => entry.origin === retryOrigin,
-      )?.status;
-      const problem =
-        !enabled.length || !siteStatus || siteStatus === "disabled"
-          ? "disabled"
-          : packagesPaused
-            ? "package_paused"
-            : siteStatus;
-      if (problem && problem !== "eligible") {
-        feedback.textContent = {
-          disabled: "Enable the carrier in settings after verification.",
-          package_paused:
-            "Resume package checks in Capture settings before retrying.",
-          denied: "This site is blocked in Capture settings.",
-          permission_missing:
-            "Allow site access at the top of Capture before retrying.",
-          verification_paused:
-            "Resume tracking at the top of Capture before retrying.",
-        }[problem];
-        retry.disabled = false;
-        return;
-      }
-      feedback.textContent = "Checking this parcel…";
-      const count = await sendToWorker<number | null>({
-        type: "check-now",
-        grantId,
-        resumeParcel,
-      }).catch(() => null);
-      feedback.textContent =
-        count === null
-          ? "Couldn’t reach Capture."
-          : count
-            ? "See the new check in Recent activity."
-            : "No retry started. Check that tracking is enabled and this parcel still needs verification.";
-      retry.disabled = !!count;
-    };
-    retry.addEventListener("click", () => {
-      void retryParcel().catch(() => {
-        retry.disabled = false;
-        feedback.textContent = "Couldn’t read tracking settings.";
-      });
-    });
-    meta.append(retry, feedback);
-  }
-  row.append(heading, meta);
-  if (record.enrichment)
-    row.append(
-      element("p", { className: "order-enrichment", text: record.enrichment }),
-    );
-  const previews = record.previews ?? [];
-  if (previews.length) {
-    const products = element("ul", { className: "order-products" });
-    const shown =
-      record.kind === "background" ? previews : previews.slice(0, 2);
-    for (const product of shown) {
-      const item = element("li", { className: "order-item" });
-      const image = thumbnail(product.imageUrl, state);
-      if (image) item.append(image);
-      item.append(
-        element("span", { className: "order-item-body", text: product.title }),
-      );
-      products.append(item);
-    }
-    row.append(products);
-    const count = record.productCount ?? previews.length;
-    if (count > shown.length)
-      row.append(
-        element("p", {
-          className: "order-more",
-          text: `+${count - shown.length} more`,
-        }),
-      );
-  }
-  return row;
-}
-
-function percent(score: number | null) {
-  if (score == null) return null;
-  return Math.max(
-    0,
-    Math.min(100, Math.round(score <= 1 ? score * 100 : score)),
-  );
-}
-
-function displayCompletenessPercent(score: number | null, hasGaps: boolean) {
-  const value = percent(score);
-  // Line and photo work can remain outside the scored purchase checks.
-  return hasGaps && value === 100 ? null : value;
-}
-
-const plural = (count: number, one: string, many: string) =>
-  `${count} ${count === 1 ? one : many}`;
-
-function purchaseCheckLabel(check: string): string {
-  const key = check.trim();
-  if (!key) return "";
-  if (Object.hasOwn(purchaseCheckLabels, key)) {
-    return purchaseCheckLabels[key as DataCheckOf<"purchase">];
-  }
-  return sentenceCase(key);
-}
-
-function purchaseQualityGapSummary(
-  purchase: NonNullable<PageContext["purchase"]>,
-): { count: number; text: string } {
-  const labels: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of purchase.openGaps) {
-    const key = raw.trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    const label = purchaseCheckLabel(key);
-    if (label) labels.push(label);
-  }
-  const count = Math.max(purchase.openGapCount, labels.length);
-  if (count === 0) return { count: 0, text: "" };
-  const head = plural(count, "purchase quality gap", "purchase quality gaps");
-  if (labels.length === 0) return { count, text: head };
-  const shown = labels.slice(0, MAX_SHOWN_PURCHASE_GAPS);
-  const remaining = count - shown.length;
-  const details =
-    remaining > 0
-      ? `${shown.join(", ")}, +${remaining} more`
-      : shown.join(", ");
-  return { count, text: `${head}: ${details}` };
-}
-
-function gapSummary(purchase: NonNullable<PageContext["purchase"]>) {
-  return [
-    purchase.unlinkedItemCount > 0
-      ? plural(
-          purchase.unlinkedItemCount,
-          "item needs a Product link",
-          "items need Product links",
-        )
-      : "",
-    purchase.missingCoverCount > 0
-      ? plural(purchase.missingCoverCount, "missing photo", "missing photos")
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-let actionOutcomeSeq = 0;
-let memoryOutcome: {
-  url: string;
-  connKey: string | null;
+type Note = {
   text: string;
-  problem: boolean;
-  shortcode: string | null;
-} | null = null;
-let quickActionPendingUrl: string | null = null;
-let busyActionKey: string | null = null;
-let latestSessionActiveRuns: SessionState["activeRuns"] = [];
-const recipeMealDrafts = new Map<
-  string,
-  { date: string; mealType: string; servings: string }
->();
+  problem?: boolean;
+  link?: { href: string; text: string } | null;
+};
 
-function isTargetRunActive(
-  targetKind: "purchase" | "vendor_account" | "product",
-  shortcode: string,
-): boolean {
-  return latestSessionActiveRuns.some((run) => {
-    if (
-      run.terminal ||
-      run.targetKind !== targetKind ||
-      run.targetShortcode !== shortcode
-    ) {
-      return false;
-    }
-    const status = liveRunStatusByCode.get(run.runShortcode);
-    return !status || status.status === "running";
-  });
-}
-
-let attachmentChoice: { page: PageInfo; attach: boolean } | null = null;
-
-// The popup can redraw while the member is choosing how to fund this Run.
-const includedPages = new WeakSet<PageInfo>();
-
-function piActions(
-  button: HTMLButtonElement,
-  info: PageInfo,
-  target: "purchase" | "vendor_account" | "product",
-): HTMLElement {
-  const group = element("fieldset", { className: "pi-actions" });
-  group.append(element("legend", { text: "Ask Pi" }));
-  if (
-    info.detected &&
-    !info.detected.challenge &&
-    !info.detected.multiRecord &&
-    isHttpsUrl(info.detected.pageUrl) &&
-    info.tab.id !== undefined
-  ) {
-    const label = element("label", { className: "pi-attachment" });
-    const input = element("input");
-    input.className = "pi-attach-page";
-    input.type = "checkbox";
-    input.checked =
-      attachmentChoice?.page === info ? attachmentChoice.attach : true;
-    input.addEventListener("change", () => {
-      attachmentChoice = { page: info, attach: input.checked };
-    });
-    label.append(
-      input,
-      element("span", {
-        text: `Attach this page · ${displayDomain(info.detected.pageUrl)}`,
-      }),
-    );
-    group.append(label);
-  }
-  if (target !== "product") {
-    const label = element("label", {
-      className: "pi-scope",
-      text: "Reconcile now",
-    });
-    const mode = element("select");
-    mode.className = "pi-mode";
-    mode.add(new Option("Fill gaps", "fill_gaps"));
-    mode.add(new Option("Refresh all", "refresh_all"));
-    label.append(mode);
-    group.append(label);
-    const funding = element("label", { className: "pi-attachment" });
-    const included = element("input");
-    included.type = "checkbox";
-    included.className = "pi-included-only";
-    included.checked = includedPages.has(info);
-    included.addEventListener("change", () => {
-      if (page !== info || !included.isConnected) return;
-      for (const choice of document.querySelectorAll<HTMLInputElement>(
-        ".pi-included-only",
-      )) {
-        choice.checked = included.checked;
-      }
-      if (included.checked) includedPages.add(info);
-      else includedPages.delete(info);
-    });
-    funding.append(
-      included,
-      element("span", { text: "Use included credits and plan only" }),
-    );
-    group.append(funding);
-    if (target === "vendor_account") {
-      const dates = element("details", { className: "pi-dates" });
-      dates.append(element("summary", { text: "Limit order dates" }));
-      const field = (name: string) => {
-        const label = element("label", { text: name, className: "pi-scope" });
-        const date = element("input");
-        date.type = "date";
-        date.name = name.toLowerCase();
-        label.append(date);
-        dates.append(label);
-        return date;
-      };
-      const from = field("From"),
-        to = field("To");
-      dates.append(
-        element("p", {
-          text: "Includes both dates. A date limit excludes undated orders and detaches this page.",
-        }),
-      );
-      dates.addEventListener("input", () => {
-        to.min = from.value;
-        from.max = to.value;
-        const box = group.querySelector<HTMLInputElement>(".pi-attach-page");
-        if (box) {
-          box.disabled = !!(from.value || to.value);
-          if (box.disabled) box.checked = false;
-        }
-      });
-      group.append(dates);
-    }
-  }
-  group.append(button);
-  return group;
-}
-
-async function launchInvestigate(options: {
-  targetKind: "purchase" | "vendor_account" | "product";
-  shortcode: string;
-  url?: string;
-  imageUrl?: string;
-  focusOrderIds?: string[];
-  focusPurchaseShortcodes?: string[];
-  targetLabel: string;
-  button: HTMLButtonElement;
-  info: PageInfo;
-}) {
-  const actionKey = `investigate:${options.targetKind}:${options.shortcode}`;
-  if (busyActionKey === actionKey || page !== options.info) return;
-  const group = options.button.closest("fieldset");
-  const from = group?.querySelector<HTMLInputElement>('[name="from"]');
-  const to = group?.querySelector<HTMLInputElement>('[name="to"]');
-  if ((from && !from.reportValidity()) || (to && !to.reportValidity())) return;
-  const mode = group?.querySelector<HTMLSelectElement>(".pi-mode")?.value;
-  const includedOnly =
-    group?.querySelector<HTMLInputElement>(".pi-included-only")?.checked ===
-    true;
-  const attach =
-    !from?.value &&
-    !to?.value &&
-    group?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
-  // Open Chrome's Side Panel synchronously inside the user gesture so the
-  // member watches Pi's live steps and approvals without switching tabs.
-  openSidePanel(options.info.tab.windowId);
-  const reqSeq = ++actionOutcomeSeq;
-  const reqConnKey = options.info.connKey;
-  busyActionKey = actionKey;
-  options.button.disabled = true;
-  memoryOutcome = {
-    url: options.info.url,
-    connKey: reqConnKey,
-    text: "Starting Pi investigation…",
-    problem: false,
-    shortcode: null,
-  };
-  void render();
-  if (attach) {
-    const tab = await currentTab();
-    if (
-      page !== options.info ||
-      tab?.id !== options.info.tab.id ||
-      tab?.url !== options.info.url ||
-      tab.pendingUrl
-    ) {
-      if (busyActionKey === actionKey) busyActionKey = null;
-      if (reqSeq !== actionOutcomeSeq) return;
-      memoryOutcome = {
-        url: options.info.url,
-        connKey: reqConnKey,
-        text: "The page changed. Check the current page before attaching it.",
-        problem: true,
-        shortcode: null,
-      };
-      await render();
-      return;
-    }
-  }
-  void sendToWorker<
-    { ok: true; run: InvestigateResponse } | { ok: false; message: string }
-  >({
-    type: "investigate",
-    ...(options.targetKind !== "product" && {
-      ...(includedOnly && { includedOnly: true as const }),
-      reconciliation: {
-        mode: mode === "refresh_all" ? "refresh_all" : "fill_gaps",
-        ...(from?.value && { from: from.value }),
-        ...(to?.value && { to: to.value }),
-      },
-    }),
-    targetKind: options.targetKind,
-    shortcode: options.shortcode,
-    ...(attach && options.url ? { url: options.url } : {}),
-    ...(attach && options.imageUrl ? { imageUrl: options.imageUrl } : {}),
-    ...(attach && options.info.tab.id !== undefined
-      ? { tabId: options.info.tab.id }
-      : {}),
-    ...(attach && options.focusOrderIds?.length
-      ? { focusOrderIds: options.focusOrderIds }
-      : {}),
-    ...(attach && options.focusPurchaseShortcodes?.length
-      ? { focusPurchaseShortcodes: options.focusPurchaseShortcodes }
-      : {}),
-    targetLabel: options.targetLabel,
-    ...(options.info.grantId ? { expectedGrantId: options.info.grantId } : {}),
-  })
-    .catch(() => null)
-    .then(async (res) => {
-      if (busyActionKey === actionKey) busyActionKey = null;
-      options.button.disabled = false;
-      if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
-        return;
-      if (!res?.ok) {
-        memoryOutcome = {
-          url: options.info.url,
-          connKey: reqConnKey,
-          text: res?.message ?? "Couldn’t start investigation.",
-          problem: true,
-          shortcode: null,
-        };
-        await render();
-        return;
-      }
-      memoryOutcome = {
-        url: options.info.url,
-        connKey: reqConnKey,
-        text: `Started ${res.run.runShortcode}.`,
-        problem: false,
-        shortcode: res.run.runShortcode,
-      };
-      await render();
-      void pollActiveRunOnce();
-    });
-}
-
-function runDirectClip(options: {
-  info: PageInfo;
-  destination: ClipDestination;
-  intent?: ClipIntent;
-  targets?: ClipTargets;
-  busyText: string;
-  button: HTMLButtonElement;
-}) {
-  if (options.info.tab.id === undefined) return;
-  const actionKey = `clip:${options.destination}:${options.intent ?? ""}:${options.info.url}`;
-  if (busyActionKey === actionKey) return;
-  const reqSeq = ++actionOutcomeSeq;
-  const reqConnKey = options.info.connKey;
-  busyActionKey = actionKey;
-  options.button.disabled = true;
-  memoryOutcome = {
-    url: options.info.url,
-    connKey: reqConnKey,
-    text: options.busyText,
-    problem: false,
-    shortcode: null,
-  };
-  void render();
-  void sendToWorker<ClipResult>({
-    type: "clip",
-    tabId: options.info.tab.id,
-    destination: options.destination,
-    ...(options.intent ? { intent: options.intent } : {}),
-    ...(options.targets ? { targets: options.targets } : {}),
-    ...(options.info.detected?.pageUrl
-      ? { expectedPageUrl: options.info.detected.pageUrl }
-      : {}),
-    expectedTabUrl: options.info.url,
-    ...(options.info.grantId ? { expectedGrantId: options.info.grantId } : {}),
-  })
-    .catch(() => null)
-    .then(async (outcome) => {
-      if (busyActionKey === actionKey) busyActionKey = null;
-      if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
-        return;
-      memoryOutcome = outcome?.ok
-        ? {
-            url: options.info.url,
-            connKey: reqConnKey,
-            text: clipSummary(outcome.response),
-            problem:
-              outcome.response.stage === "needs_review" ||
-              outcome.response.reviewReasons.length > 0,
-            shortcode: outcome.response.entity?.shortcode ?? null,
-          }
-        : {
-            url: options.info.url,
-            connKey: reqConnKey,
-            text: outcome?.message ?? "Couldn’t save this page.",
-            problem: true,
-            shortcode: null,
-          };
-      if (outcome?.ok) await loadContext(options.info);
-      await render();
-    });
-}
-
-function addFact(
-  grid: HTMLElement,
-  label: string,
-  value: string | HTMLElement,
-  tone?: "pos" | "warn",
-) {
-  grid.append(element("span", { className: "fact-k", text: label }));
-  const cell = element("span", {
-    className: tone ? `fact-v ${tone}` : "fact-v",
-  });
-  if (typeof value === "string") cell.textContent = value;
-  else cell.append(value);
-  grid.append(cell);
-}
-
-function formatStockLocations(
-  product: NonNullable<PageContext["product"]>,
-): string | null {
-  const locs = product.stockLocations ?? [];
-  if (locs.length > 0) {
-    return locs
-      .map((loc) => {
-        const unit =
-          loc.unit && !/^(?:each|count|unit|units|item|items)$/iu.test(loc.unit)
-            ? ` ${loc.unit}`
-            : "";
-        return loc.count != null
-          ? `${loc.locationName} (${loc.count}${unit})`
-          : loc.locationName;
-      })
-      .join(" · ");
-  }
-  const countUnit =
-    product.stockUnit &&
-    !/^(?:each|count|unit|units|item|items)$/iu.test(product.stockUnit)
-      ? ` ${product.stockUnit}`
-      : "";
-  const qtyLabel =
-    product.stockCount != null ? `${product.stockCount}${countUnit}` : null;
-  const moreRooms =
-    product.otherLocationCount > 0
-      ? ` +${product.otherLocationCount} more`
-      : "";
-  return product.primaryLocation
-    ? qtyLabel
-      ? `${product.primaryLocation} (${qtyLabel})${moreRooms}`
-      : `${product.primaryLocation}${moreRooms}`
+let painted = "";
+let paintedPage: PageInfo | null = null;
+/** Draws the answer, only when it changed, without losing keyboard focus. */
+function paint(answer: Answer) {
+  const next = JSON.stringify([connKey, answer]);
+  if (next === painted && paintedPage === page) return;
+  painted = next;
+  paintedPage = page;
+  const box = byId("answer");
+  const focused = box.contains(document.activeElement)
+    ? document.activeElement?.id
     : null;
+  const title = byId("answer-title");
+  title.textContent = answer.title;
+  const detail = byId("answer-detail");
+  detail.textContent = answer.detail ?? "";
+  detail.hidden = !answer.detail;
+  const facts = (answer.facts ?? []).filter(Boolean);
+  const list = byId("answer-facts");
+  list.hidden = !facts.length;
+  list.replaceChildren(
+    ...facts.map((fact) => element("li", { text: fact as string })),
+  );
+  const actions = answer.actions ?? [];
+  const row = byId("answer-actions");
+  row.hidden = !actions.length;
+  row.replaceChildren(
+    ...actions.map(({ id, label, go, ...action }) => {
+      const className = action.primary ? "primary" : "secondary";
+      const node =
+        typeof go === "string"
+          ? link(go, label, `button ${className}`)
+          : button(label, go, className);
+      node.id = id;
+      return node;
+    }),
+  );
+  const open = byId<HTMLAnchorElement>("answer-link");
+  open.hidden = !answer.link;
+  open.textContent = answer.link?.text ?? "";
+  if (answer.link) open.href = answer.link.href;
+  const note = byId("answer-note");
+  note.hidden = !answer.note;
+  note.classList.toggle("problem", Boolean(answer.note?.problem));
+  note.replaceChildren(answer.note?.text ?? "");
+  if (answer.note?.link)
+    note.append(" ", link(answer.note.link.href, answer.note.link.text));
+  if (focused !== null)
+    (document.getElementById(focused ?? "") ?? title).focus({
+      preventScroll: true,
+    });
 }
 
-function formatPriceDelta(
-  pagePrice: number | undefined,
-  pageCurrency: string | undefined,
-  product: NonNullable<PageContext["product"]>,
-): { text: string; tone?: "pos" | "warn" } | null {
-  const recordedCurrency = (product.lastPriceCurrency ?? "USD").toUpperCase();
-  const observedCurrency = (pageCurrency ?? "USD").toUpperCase();
-  const unitPrice = product.lastUnitPrice;
-  const lineTotal = product.lastPrice;
+const isRunning = (run: ActiveRun | undefined): run is ActiveRun =>
+  run !== undefined && !runEnded(run);
 
-  // Never compare an unknown-quantity line total against a single-unit listing
-  // price — only compare when an explicit per-unit price and matching currency exist.
-  if (unitPrice == null || !Number.isFinite(unitPrice)) {
-    if (lineTotal == null || !Number.isFinite(lineTotal)) return null;
-    const fmt =
-      recordedCurrency === "USD"
-        ? money(lineTotal)
-        : `${recordedCurrency} ${lineTotal.toFixed(2)}`;
-    return fmt ? { text: `${fmt} last line total` } : null;
-  }
+/** The newest Run Cubby started for the record this page shows. */
+function pageRun(session: SessionState): ActiveRun | undefined {
+  const { purchase, product, vendorAccount } = page?.context ?? {};
+  const record = purchase ?? product ?? (isOrderList() ? vendorAccount : null);
+  return session.activeRuns.find(
+    (run) => run.targetShortcode === record?.shortcode,
+  );
+}
+const isSettled = ({ contextState }: PageInfo) =>
+  contextState === "matched" || contextState === "unmatched";
+const isOrderList = () =>
+  Boolean(page) && effectivePageKind(page!) === "order_list";
 
-  const lastFmt =
-    recordedCurrency === "USD"
-      ? money(unitPrice)
-      : `${recordedCurrency} ${unitPrice.toFixed(2)}`;
-  if (!lastFmt) return null;
-  const qtySuffix =
-    product.lastUnitQuantity && product.lastUnitQuantity !== 1
-      ? `/unit (qty ${product.lastUnitQuantity})`
-      : "";
+function questionRun(session: SessionState) {
+  const own = pageRun(session);
+  const askOf = (entry: ActiveRun | undefined) => {
+    const ask =
+      isRunning(entry) &&
+      runStatuses.get(entry.runShortcode)?.pendingIntervention;
+    return ask && ask.interventionId !== answeredId ? ask : null;
+  };
+  const run = [own, ...session.activeRuns].find(askOf);
+  const ask = askOf(run);
+  // On its own page the question is the answer, once that page is read.
+  return run && ask ? { run, ask, own: run === own && isSettled(page!) } : null;
+}
+type Question = ReturnType<typeof questionRun>;
 
-  if (pagePrice === undefined || recordedCurrency !== observedCurrency) {
-    return { text: `${lastFmt}${qtySuffix} last paid` };
-  }
-
-  const pageFmt =
-    observedCurrency === "USD"
-      ? money(pagePrice)
-      : `${observedCurrency} ${pagePrice.toFixed(2)}`;
-  const diff = Math.round((pagePrice - unitPrice) * 100) / 100;
-  const diffFmt =
-    observedCurrency === "USD"
-      ? money(Math.abs(diff))
-      : `${observedCurrency} ${Math.abs(diff).toFixed(2)}`;
-  if (Math.abs(diff) < 0.01) {
-    return { text: `${pageFmt} · Same as last paid${qtySuffix}`, tone: "pos" };
-  }
-  if (diff < 0) {
+function answerFor(
+  state: ExtensionState,
+  session: SessionState,
+  question: Question,
+): Answer {
+  const account = accountAnswer(state);
+  if (account) return account;
+  const { origin } = state.connection!;
+  const info = page;
+  const hint = localPage?.connKey === connKey ? localPage : null;
+  if (info?.denied || hint?.denied)
     return {
-      text: `${pageFmt} · ${diffFmt} lower than ${lastFmt}${qtySuffix}`,
-      tone: "pos",
+      title: "Cubby doesn’t read this page",
+      detail: "Nothing here is read or sent.",
     };
-  }
-  return {
-    text: `${pageFmt} · ${diffFmt} higher than ${lastFmt}${qtySuffix}`,
-    tone: "warn",
-  };
-}
-
-/** Parameterized renderer for Jev fuzzy Product and Recipe matches. */
-function renderFuzzyMatch(options: {
-  memory: HTMLElement;
-  origin: string;
-  info: PageInfo;
-  shortcode: string;
-  name: string;
-  details: string | null;
-  destination: "product" | "recipe";
-  linkIntent?: ClipIntent;
-  linkTargets: ClipTargets;
-}) {
-  const { memory, origin, info } = options;
-  const top = element("div", { className: "memory-top" });
-  const badges = element("div", { className: "memory-badges" });
-  badges.append(
-    element("span", { className: "pill warn", text: "Possible match" }),
-    element("strong", { className: "memory-code", text: options.shortcode }),
-  );
-  top.append(badges);
-  memory.append(
-    top,
-    element("p", {
-      text: `Looks like ${options.name}${options.details ? ` · ${options.details}` : ""}`,
-    }),
-  );
-  const actions = element("div", { className: "actions memory-actions" });
-  const linkBtn = element("button", { text: "Link & enrich existing" });
-  linkBtn.type = "button";
-  linkBtn.id = "fuzzy-link";
-  linkBtn.addEventListener("click", () =>
-    runDirectClip({
-      info,
-      destination: options.destination,
-      ...(options.linkIntent ? { intent: options.linkIntent } : {}),
-      targets: options.linkTargets,
-      busyText: "Linking & enriching…",
-      button: linkBtn,
-    }),
-  );
-  const saveNewBtn = element("button", {
-    className: "secondary",
-    text: "Save as new",
+  if (state.paused)
+    return {
+      title: "Cubby is paused",
+      detail: "Nothing on this browser is read or sent.",
+      actions: [
+        primary("resume", "Resume Cubby", () => void changePause(false)),
+      ],
+    };
+  if (!info) return waitingAnswer(state, hint);
+  const answer = pageAnswer(origin, info, hint?.known ?? false);
+  const run = pageRun(session);
+  if (!run || !isSettled(info)) return { ...answer, note: actionNote(info) };
+  const status = runStatuses.get(run.runShortcode);
+  const runLink = (text: string) => ({
+    href: new URL(status?.runUrl ?? run.runUrl, origin).href,
+    text,
   });
-  saveNewBtn.type = "button";
-  saveNewBtn.id = "fuzzy-save-new";
-  saveNewBtn.addEventListener("click", () =>
-    runDirectClip({
-      info,
-      destination: options.destination,
-      targets: { forceCreate: true },
-      busyText: "Saving as new…",
-      button: saveNewBtn,
-    }),
-  );
-  actions.append(linkBtn, saveNewBtn);
-  memory.append(
-    actions,
-    entityLinks(origin, options.shortcode, "Open existing"),
-  );
-}
-
-function purchaseEnrichLabel(
-  purchase: NonNullable<PageContext["purchase"]>,
-): string {
-  if (purchase.unlinkedItemCount > 0 && purchase.missingCoverCount > 0) {
-    return "Enrich order";
-  }
-  if (purchase.unlinkedItemCount > 0) return "Link products";
-  if (purchase.missingCoverCount > 0) return "Add missing photos";
-  return "Enrich order";
-}
-
-function buildPurchaseActions(
-  origin: string,
-  info: PageInfo,
-  purchase: NonNullable<PageContext["purchase"]>,
-): { actions: HTMLElement; linksPurchaseDirectly: boolean } {
-  const actions = element("div", { className: "actions memory-actions" });
-  const entityHref = new URL("/" + purchase.shortcode, origin).href;
-  let linksPurchaseDirectly = false;
-  let piLabel = "Repair with Pi";
-
-  if (purchase.recommendedAction === "review") {
-    const reviewHref = purchase.hasHeldEvidence
-      ? new URL("/work?tab=engineering", origin).href
-      : entityHref;
-    linksPurchaseDirectly = !purchase.hasHeldEvidence;
-    actions.append(
-      link(
-        reviewHref,
-        purchase.hasHeldEvidence
-          ? "Review receipt in Cubby ↗"
-          : "Review in Cubby ↗",
-        "button-link",
-      ),
-    );
-    piLabel = "Investigate with Pi";
-  } else if (purchase.recommendedAction === "itemize") {
-    const itemize = element("button", { text: "Itemize order" });
-    itemize.type = "button";
-    itemize.id = "memory-action";
-    itemize.disabled = busyActionKey === `clip:order:itemize:${info.url}`;
-    itemize.addEventListener("click", () =>
-      runDirectClip({
-        info,
-        destination: "order",
-        intent: "itemize",
-        targets: { targetPurchaseId: purchase.shortcode },
-        busyText: "Itemizing…",
-        button: itemize,
-      }),
-    );
-    actions.append(itemize);
-  } else if (purchase.recommendedAction === "enrich") {
-    const enrich = element("button", { text: purchaseEnrichLabel(purchase) });
-    enrich.type = "button";
-    enrich.id = "memory-action";
-    enrich.disabled =
-      info.tab.id === undefined ||
-      busyActionKey === `clip:order:enrich:${info.url}`;
-    enrich.addEventListener("click", () =>
-      runDirectClip({
-        info,
-        destination: "order",
-        intent: "enrich",
-        targets: { targetPurchaseId: purchase.shortcode },
-        busyText: "Enriching order…",
-        button: enrich,
-      }),
-    );
-    actions.append(enrich);
-  } else {
-    linksPurchaseDirectly = true;
-    actions.append(link(entityHref, "Open in Cubby ↗", "button-link"));
-    piLabel = "Check with Pi";
-  }
-
-  const investigateKey = `investigate:purchase:${purchase.shortcode}`;
-  const investigate = element("button", {
-    text: piLabel,
-    ...(actions.childElementCount > 0 ? { className: "secondary" } : {}),
-  });
-  investigate.type = "button";
-  investigate.id = "memory-investigate";
-  investigate.disabled =
-    busyActionKey === investigateKey ||
-    isTargetRunActive("purchase", purchase.shortcode);
-  investigate.addEventListener("click", () => {
-    const safePageUrl =
-      info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-    void launchInvestigate({
-      targetKind: "purchase",
-      shortcode: purchase.shortcode,
-      ...(safePageUrl ? { url: safePageUrl } : {}),
-      ...(info.detected?.image ? { imageUrl: info.detected.image } : {}),
-      targetLabel: purchase.title || purchase.shortcode,
-      button: investigate,
-      info,
-    });
-  });
-  actions.append(piActions(investigate, info, "purchase"));
-  return { actions, linksPurchaseDirectly };
-}
-
-function renderPurchaseMemory(
-  memory: HTMLElement,
-  origin: string,
-  info: PageInfo,
-  purchase: NonNullable<PageContext["purchase"]>,
-) {
-  const qualityGaps = purchaseQualityGapSummary(purchase);
-  const linePhotoGaps = purchase.itemized ? gapSummary(purchase) : "";
-  const hasGaps =
-    qualityGaps.count > 0 ||
-    purchase.unlinkedItemCount > 0 ||
-    purchase.missingCoverCount > 0;
-  const score = displayCompletenessPercent(purchase.completenessScore, hasGaps);
-  const top = element("div", { className: "memory-top" });
-  const badges = element("div", { className: "memory-badges" });
-  badges.append(
-    element("span", { className: "pill ok", text: "In Cubby" }),
-    element("span", {
-      className: purchase.stage === "needs_review" ? "pill warn" : "pill purch",
-      text: STAGE_LABELS[purchase.stage],
-    }),
-  );
-  if (purchase.hasHeldEvidence) {
-    badges.append(
-      element("span", {
-        className: "pill warn",
-        text: "Receipt held for review",
-      }),
-    );
-  }
-  top.append(
-    badges,
-    element("strong", { className: "memory-code", text: purchase.shortcode }),
-  );
-  memory.append(top);
-
-  const facts = element("div", { className: "fact-grid" });
-  if (purchase.title) addFact(facts, "Order", purchase.title);
-  if (money(purchase.amount)) addFact(facts, "Total", money(purchase.amount)!);
-  if (shortDate(purchase.date))
-    addFact(facts, "Placed", shortDate(purchase.date)!);
-  if (score != null) {
-    addFact(
-      facts,
-      "Quality checks",
-      `${score}% complete`,
-      !hasGaps && score === 100 ? "pos" : undefined,
-    );
-  }
-  if (facts.childElementCount > 0) memory.append(facts);
-
-  if (score != null) {
-    const meter = element("div", { className: "meter" });
-    const fill = element("div", {
-      className:
-        !hasGaps && score === 100 ? "meter-fill-pos" : "meter-fill-warn",
-    });
-    fill.style.width = `${Math.max(4, Math.min(100, score))}%`;
-    meter.append(fill);
-    memory.append(meter);
-  }
-
-  if (qualityGaps.text) {
-    memory.append(
-      element("p", {
-        className: "memory-gaps memory-quality-gaps",
-        text: qualityGaps.text,
-      }),
-    );
-  }
-  if (linePhotoGaps) {
-    memory.append(
-      element("p", {
-        className: "memory-gaps memory-line-gaps",
-        text: linePhotoGaps,
-      }),
-    );
-  }
-
-  const { actions, linksPurchaseDirectly } = buildPurchaseActions(
-    origin,
-    info,
-    purchase,
-  );
-  const footerLinks = linksPurchaseDirectly
-    ? (() => {
-        const wrap = element("span", { className: "entity-links" });
-        wrap.append(
-          link(
-            "cubby://entity/" + purchase.shortcode,
-            "App",
-            "entity-link app-link",
-          ),
-        );
-        return wrap;
-      })()
-    : entityLinks(origin, purchase.shortcode);
-  memory.append(actions, footerLinks);
-}
-
-function renderOrderListMemory(
-  memory: HTMLElement,
-  origin: string,
-  info: PageInfo,
-  diff: NonNullable<PageContext["orderListDiff"]>,
-  vendorAcct: PageContext["vendorAccount"],
-) {
-  const top = element("div", { className: "memory-top" });
-  const badges = element("div", { className: "memory-badges" });
-  const allGood =
-    diff.missingCount === 0 && diff.gapCount === 0 && diff.heldCount === 0;
-  badges.append(
-    element("span", {
-      className: allGood ? "pill ok" : "pill info",
-      text: allGood ? "Synced" : "Order history",
-    }),
-    element("span", {
-      className: "pill",
-      text: `${diff.visibleCount} visible`,
-    }),
-  );
-  top.append(badges);
-  if (vendorAcct && !info.context?.vendor) {
-    top.append(
-      element("strong", {
-        className: "memory-code",
-        text: vendorAcct.shortcode,
-      }),
-    );
-  }
-  memory.append(top);
-
-  const facts = element("div", { className: "fact-grid" });
-  addFact(
-    facts,
-    "Recorded",
-    `${diff.recordedCount} of ${diff.visibleCount} in Cubby`,
-    diff.recordedCount === diff.visibleCount ? "pos" : undefined,
-  );
-  if (diff.missingCount > 0) {
-    addFact(facts, "Missing", `${diff.missingCount} not in Cubby`, "warn");
-  }
-  if (diff.gapCount > 0) {
-    addFact(
-      facts,
-      "Needs work",
-      `${diff.gapCount} ${diff.gapCount === 1 ? "order" : "orders"} with gaps`,
-      "warn",
-    );
-  }
-  if (diff.heldCount > 0) {
-    addFact(facts, "Held", `${diff.heldCount} awaiting review`, "warn");
-  }
-  memory.append(facts);
-
-  if (diff.missingOrderIds.length > 0 || diff.gapShortcodes.length > 0) {
-    const detailWrap = element("div", { className: "order-diff-lists" });
-    if (diff.missingOrderIds.length > 0) {
-      const group = element("div", { className: "order-diff-group" });
-      group.append(
-        element("span", {
-          className: "order-diff-label",
-          text: "Missing orders",
-        }),
-      );
-      const chips = element("div", { className: "order-diff-chips" });
-      const shown = diff.missingOrderIds.slice(0, 6);
-      for (const orderId of shown) {
-        chips.append(
-          element("span", {
-            className: "order-diff-chip warn",
-            text: `#${orderId}`,
-          }),
-        );
-      }
-      const omitted = Math.max(0, diff.missingCount - shown.length);
-      if (omitted > 0) {
-        chips.append(
-          element("span", {
-            className: "order-diff-chip muted",
-            text: `+${omitted} more`,
-          }),
-        );
-      }
-      group.append(chips);
-      detailWrap.append(group);
-    }
-    if (diff.gapShortcodes.length > 0) {
-      const group = element("div", { className: "order-diff-group" });
-      group.append(
-        element("span", {
-          className: "order-diff-label",
-          text: "Needs repair",
-        }),
-      );
-      const chips = element("div", { className: "order-diff-chips" });
-      const shown = diff.gapShortcodes.slice(0, 5);
-      for (const code of shown) {
-        chips.append(
-          link(
-            new URL(`/${encodeURIComponent(code)}`, origin).href,
-            code,
-            "order-diff-chip link",
-          ),
-        );
-      }
-      const omitted = Math.max(0, diff.gapCount - shown.length);
-      if (omitted > 0) {
-        chips.append(
-          element("span", {
-            className: "order-diff-chip muted",
-            text: `+${omitted} more`,
-          }),
-        );
-      }
-      group.append(chips);
-      detailWrap.append(group);
-    }
-    memory.append(detailWrap);
-  }
-
-  if (vendorAcct) {
-    const actions = element("div", { className: "actions memory-actions" });
-    const hasWork = diff.missingCount > 0 || diff.gapCount > 0;
-    const investigateKey = `investigate:vendor_account:${vendorAcct.shortcode}`;
-    const investigate = element("button", {
-      text: hasWork ? "Fix visible orders" : "Review order history",
-    });
-    investigate.type = "button";
-    investigate.id = "memory-investigate";
-    investigate.disabled =
-      busyActionKey === investigateKey ||
-      isTargetRunActive("vendor_account", vendorAcct.shortcode);
-    investigate.addEventListener("click", () => {
-      const safePageUrl =
-        info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-      void launchInvestigate({
-        targetKind: "vendor_account",
-        shortcode: vendorAcct.shortcode,
-        ...(safePageUrl ? { url: safePageUrl } : {}),
-        ...(diff.missingOrderIds.length > 0
-          ? { focusOrderIds: diff.missingOrderIds }
-          : {}),
-        ...(diff.gapShortcodes.length > 0
-          ? { focusPurchaseShortcodes: diff.gapShortcodes }
-          : {}),
-        targetLabel: vendorAcct.vendorName,
-        button: investigate,
-        info,
-      });
-    });
-    actions.append(piActions(investigate, info, "vendor_account"));
-    if (diff.heldCount > 0) {
-      actions.append(
-        link(
-          new URL("/work?tab=engineering", origin).href,
-          "Review held orders ↗",
-          "button-link secondary",
-        ),
-      );
-    }
-    memory.append(
-      actions,
-      entityLinks(origin, vendorAcct.shortcode, "Open account"),
-    );
-  } else if (diff.heldCount > 0) {
-    const actions = element("div", { className: "actions memory-actions" });
-    actions.append(
-      link(
-        new URL("/work?tab=engineering", origin).href,
-        "Review held orders ↗",
-        "button-link",
-      ),
-    );
-    memory.append(actions);
-  }
-}
-
-function renderProductMemory(
-  memory: HTMLElement,
-  origin: string,
-  info: PageInfo,
-  product: NonNullable<PageContext["product"]>,
-) {
-  const stock = formatStockLocations(product);
-  const priceDelta = formatPriceDelta(
-    info.detected?.pagePrice,
-    info.detected?.pageCurrency,
-    product,
-  );
-  const top = element("div", { className: "memory-top" });
-  const badges = element("div", { className: "memory-badges" });
-  badges.append(element("span", { className: "pill ok", text: "In Cubby" }));
-  if (product.primaryLocation) {
-    badges.append(
-      element("span", {
-        className: "pill pantry",
-        text: product.primaryLocation,
-      }),
-    );
-  }
-  if (product.productKind === "durable") {
-    badges.append(element("span", { className: "pill", text: "Durable" }));
-  }
-  top.append(
-    badges,
-    element("strong", { className: "memory-code", text: product.shortcode }),
-  );
-  memory.append(top);
-
-  const facts = element("div", { className: "fact-grid" });
-  addFact(facts, "Product", product.name);
-  if (stock) {
-    const dated = shortDate(product.stockUpdatedAt);
-    const stockText = product.stockStale
-      ? dated
-        ? `${stock} · as of ${dated} (re-verify)`
-        : `${stock} · undated (re-verify)`
-      : dated
-        ? `${stock} · verified ${dated}`
-        : stock;
-    addFact(
-      facts,
-      "On hand",
-      stockText,
-      product.stockStale ? "warn" : undefined,
-    );
-  }
-  if (product.purchaseCount > 0) {
-    const histWrap = element("span");
-    const summary = [
-      `Bought ${product.purchaseCount}×`,
-      shortDate(product.lastPurchasedAt)
-        ? `last ${shortDate(product.lastPurchasedAt)}`
-        : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    histWrap.append(summary);
-    if (product.lastPurchaseShortcode) {
-      histWrap.append(
-        " ",
-        link(
-          new URL("/" + product.lastPurchaseShortcode, origin).href,
-          `${product.lastPurchaseShortcode} ↗`,
-          "order-link",
-        ),
-      );
-    }
-    addFact(facts, "History", histWrap);
-  }
-  if (priceDelta) addFact(facts, "Price", priceDelta.text, priceDelta.tone);
-  if (product.maintenanceHistory.length > 0) {
-    const list = element("div", { className: "product-sublist" });
-    for (const item of product.maintenanceHistory.slice(0, 3)) {
-      const row = element("div", { className: "product-subitem" });
-      row.append(item.name);
-      const metaParts = [
-        shortDate(item.lastCompletedOn)
-          ? `last ${shortDate(item.lastCompletedOn)}`
-          : `${item.completionCount}×`,
-        item.medianIntervalDays
-          ? `every ~${Math.round(item.medianIntervalDays)}d`
+  if (question?.own)
+    return {
+      title: question.ask.prompt,
+      detail: run.targetLabel,
+      link: answer.link ?? null,
+    };
+  if (isRunning(run)) {
+    const saved = status?.savedOrders;
+    return {
+      title: "Cubby is working on this",
+      detail: run.targetLabel,
+      facts: [
+        status?.summary,
+        saved?.total
+          ? `${saved.loaded} of ${saved.total} saved orders checked`
           : null,
-      ].filter(Boolean);
-      if (metaParts.length) {
-        row.append(
-          " ",
-          element("span", {
-            className: "product-subitem-meta",
-            text: `· ${metaParts.join(" · ")}`,
-          }),
-        );
-      }
-      list.append(row);
-    }
-    addFact(facts, "Upkeep", list);
+      ],
+      actions: canOpenSidePanel()
+        ? [{ id: "watch", label: "Watch in side panel", go: openSidePanel }]
+        : [],
+      link: answer.link ?? null,
+    };
   }
-  if (product.projectTools.length > 0) {
-    const list = element("div", { className: "order-diff-chips" });
-    for (const tool of product.projectTools.slice(0, 4)) {
-      list.append(
-        link(
-          new URL("/" + tool.projectShortcode, origin).href,
-          tool.projectName,
-          "order-diff-chip link",
-        ),
-      );
-    }
-    addFact(facts, "Projects", list);
-  }
-  const wishlistParties = info.context?.wishlistParties ?? [];
-  const savedWishlistIds = new Set(product.wishlistPartyIds ?? []);
-  if (savedWishlistIds.size > 0 && wishlistParties.length > 0) {
-    const names = wishlistParties
-      .filter((party) => savedWishlistIds.has(party.shortcode as never))
-      .map((party) => party.name);
-    if (names.length > 0) {
-      addFact(facts, "Wishlist", names.join(", "));
-    }
-  }
-  memory.append(facts);
-
-  if (wishlistParties.length > 0) {
-    const wishlistRow = element("div", { className: "meal-plan-row" });
-    const partySelect = element("select");
-    partySelect.id = "memory-wishlist-party";
-    partySelect.ariaLabel = "Wishlist";
-    const defaultParty =
-      info.context?.currentPartyId ?? wishlistParties[0]?.shortcode ?? "";
-    for (const party of wishlistParties) {
-      const saved = savedWishlistIds.has(party.shortcode as never);
-      const opt = element("option", {
-        text: saved ? `${party.name} ✓` : party.name,
-      });
-      opt.value = party.shortcode;
-      if (party.shortcode === defaultParty) opt.selected = true;
-      partySelect.append(opt);
-    }
-    const wishlistBtn = element("button", {
-      className: "secondary",
-      text: "Save to wishlist",
-    });
-    wishlistBtn.type = "button";
-    wishlistBtn.id = "memory-wishlist-save";
-    wishlistBtn.disabled = quickActionPendingUrl === info.url;
-    wishlistBtn.addEventListener("click", () => {
-      if (quickActionPendingUrl === info.url || !partySelect.value) return;
-      const reqSeq = ++actionOutcomeSeq;
-      const reqConnKey = info.connKey;
-      const selectedParty = partySelect.value;
-      quickActionPendingUrl = info.url;
-      memoryOutcome = {
-        url: info.url,
-        connKey: reqConnKey,
-        text: "Saving to wishlist…",
-        problem: false,
-        shortcode: null,
-      };
-      void render();
-      void sendToWorker<
-        | { ok: true; result: QuickActionResponse }
-        | { ok: false; message: string }
-      >({
-        type: "quick-action",
-        action: {
-          action: "save_product_to_wishlist",
-          productShortcode: product.shortcode,
-          ledgerPartyId: selectedParty,
-        },
-        ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
-      })
-        .then(async (res) => {
-          if (reqSeq !== actionOutcomeSeq) return;
-          if (res?.ok) {
-            await loadContext(info);
+  const summary = status?.summary ?? "";
+  return {
+    ...answer,
+    note:
+      actionNote(info) ??
+      (status?.status === "completed"
+        ? {
+            text: summary || "Cubby finished checking this page.",
+            link: runLink("See what changed"),
           }
-          memoryOutcome = res?.ok
-            ? {
-                url: info.url,
-                connKey: reqConnKey,
-                text: res.result.summary,
-                problem: false,
-                shortcode: null,
-              }
-            : {
-                url: info.url,
-                connKey: reqConnKey,
-                text: res?.message ?? "Could not save to wishlist.",
-                problem: true,
-                shortcode: null,
-              };
-        })
-        .finally(() => {
-          if (quickActionPendingUrl === info.url) quickActionPendingUrl = null;
-          void render();
-        });
-    });
-    wishlistRow.append(partySelect, wishlistBtn);
-    memory.append(wishlistRow);
-  }
-
-  const actions = element("div", { className: "actions memory-actions" });
-  const investigateKey = `investigate:product:${product.shortcode}`;
-  const investigate = element("button", { text: "Enrich Product" });
-  investigate.type = "button";
-  investigate.id = "memory-investigate";
-  investigate.disabled =
-    busyActionKey === investigateKey ||
-    isTargetRunActive("product", product.shortcode);
-  investigate.addEventListener("click", () => {
-    const safePageUrl =
-      info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-    void launchInvestigate({
-      targetKind: "product",
-      shortcode: product.shortcode,
-      ...(safePageUrl ? { url: safePageUrl } : {}),
-      ...(info.detected?.image ? { imageUrl: info.detected.image } : {}),
-      targetLabel: product.name,
-      button: investigate,
-      info,
-    });
-  });
-  actions.append(piActions(investigate, info, "product"));
-  if (!product.hasCover && info.detected?.image && info.tab.id !== undefined) {
-    const addCover = element("button", {
-      className: "secondary",
-      text: "Add cover photo",
-    });
-    addCover.type = "button";
-    addCover.id = "memory-action";
-    addCover.disabled = busyActionKey === `clip:product:enrich:${info.url}`;
-    addCover.addEventListener("click", () =>
-      runDirectClip({
-        info,
-        destination: "product",
-        intent: "enrich",
-        targets: { targetProductId: product.shortcode },
-        busyText: "Adding cover photo…",
-        button: addCover,
-      }),
-    );
-    actions.append(addCover);
-  } else {
-    actions.append(
-      element("span", {
-        className: "action-hint",
-        text: "Checks specs, identifiers & cover",
-      }),
-    );
-  }
-  memory.append(actions, entityLinks(origin, product.shortcode, "Open"));
+        : status
+          ? {
+              text: `Cubby couldn’t finish this. ${summary}`.trim(),
+              problem: true,
+              link: runLink("See what happened"),
+            }
+          : null),
+  };
 }
 
-function renderRecipeMemory(
-  memory: HTMLElement,
-  origin: string,
-  info: PageInfo,
-  recipe: NonNullable<PageContext["recipe"]>,
-) {
-  const cooked =
-    recipe.cookCount > 0
-      ? [
-          `Cooked ${recipe.cookCount}×`,
-          shortDate(recipe.lastCookedAt)
-            ? `last ${shortDate(recipe.lastCookedAt)}`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : "Not cooked yet";
-
-  const top = element("div", { className: "memory-top" });
-  const badges = element("div", { className: "memory-badges" });
-  badges.append(
-    element("span", { className: "pill ok", text: "In Cubby" }),
-    element("span", { className: "pill cook", text: "Recipe" }),
-  );
-  top.append(
-    badges,
-    element("strong", { className: "memory-code", text: recipe.shortcode }),
-  );
-  memory.append(top);
-
-  const facts = element("div", { className: "fact-grid" });
-  addFact(facts, "Recipe", recipe.title);
-  addFact(facts, "History", cooked);
-  const pantry = recipe.pantry;
-  if (pantry && pantry.totalCount > 0) {
-    const pantryText =
-      pantry.status === "ready"
-        ? `${pantry.availableCount}/${pantry.totalCount} ready to cook`
-        : [
-            `${pantry.availableCount}/${pantry.totalCount} on hand`,
-            pantry.insufficientCount > 0
-              ? `${pantry.insufficientCount} missing`
-              : null,
-            pantry.unknownCount > 0
-              ? `${pantry.unknownCount} unmeasured`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-    addFact(
-      facts,
-      "Pantry",
-      pantryText,
-      pantry.status === "ready"
-        ? "pos"
-        : pantry.insufficientCount > 0
-          ? "warn"
-          : undefined,
-    );
-    if (pantry.shortfalls.length > 0) {
-      const formatted = pantry.shortfalls
-        .map((item) =>
-          item.needed ? `${item.name} (${item.needed})` : item.name,
-        )
-        .join(", ");
-      addFact(facts, "Need to buy", formatted, "warn");
-    } else if (pantry.missingNames.length > 0) {
-      addFact(facts, "Missing", pantry.missingNames.join(", "), "warn");
-    }
-  }
-  memory.append(facts);
-
-  if (pantry && pantry.totalCount > 0) {
-    const meter = element("div", { className: "meter" });
-    const pct = Math.round((pantry.availableCount / pantry.totalCount) * 100);
-    const fill = element("div", {
-      className:
-        pantry.status === "ready" ? "meter-fill-pos" : "meter-fill-warn",
-    });
-    fill.style.width = `${Math.max(4, Math.min(100, pct))}%`;
-    meter.append(fill);
-    memory.append(meter);
-  }
-
-  const nowLocal = new Date();
-  const todayIso = [
-    nowLocal.getFullYear(),
-    String(nowLocal.getMonth() + 1).padStart(2, "0"),
-    String(nowLocal.getDate()).padStart(2, "0"),
-  ].join("-");
-  const draftKey = `${info.url}|${recipe.shortcode}`;
-  const savedDraft = recipeMealDrafts.get(draftKey);
-  const planRow = element("div", { className: "meal-plan-row" });
-  const dateInput = element("input");
-  dateInput.type = "date";
-  dateInput.value = savedDraft?.date || todayIso;
-  dateInput.ariaLabel = "Meal date";
-  const mealSelect = element("select");
-  mealSelect.ariaLabel = "Meal type";
-  for (const [val, label] of [
-    ["dinner", "Dinner"],
-    ["lunch", "Lunch"],
-    ["breakfast", "Breakfast"],
-    ["snack", "Snack"],
-  ] as const) {
-    const opt = element("option", { text: label });
-    opt.value = val;
-    mealSelect.append(opt);
-  }
-  if (savedDraft?.mealType) mealSelect.value = savedDraft.mealType;
-  const servingsInput = element("input");
-  servingsInput.type = "number";
-  servingsInput.min = "0.5";
-  servingsInput.max = "40";
-  servingsInput.step = "0.5";
-  servingsInput.ariaLabel = "Servings";
-  servingsInput.placeholder = recipe.servings
-    ? `${recipe.servings} srv`
-    : "Servings";
-  if (savedDraft !== undefined) {
-    servingsInput.value = savedDraft.servings;
-  } else if (recipe.servings) {
-    servingsInput.value = String(recipe.servings);
-  }
-  planRow.append(dateInput, mealSelect, servingsInput);
-  memory.append(planRow);
-
-  const actions = element("div", { className: "actions memory-actions" });
-  const mealBtn = element("button", { text: "Add to tonight’s dinner" });
-  mealBtn.type = "button";
-  const saveDraftAndSync = () => {
-    recipeMealDrafts.set(draftKey, {
-      date: dateInput.value,
-      mealType: mealSelect.value,
-      servings: servingsInput.value,
-    });
-    const isTonightDinner =
-      dateInput.value === todayIso && mealSelect.value === "dinner";
-    mealBtn.textContent = isTonightDinner
-      ? "Add to tonight’s dinner"
-      : `Add to ${mealSelect.value}`;
+/** What stands between this browser and Cubby, or null when nothing does. */
+function accountAnswer(state: ExtensionState): Answer | null {
+  const { connection } = state;
+  const retry: Action = {
+    id: "retry-sync",
+    label: "Try again",
+    go: () => {
+      showError(null);
+      void start();
+    },
   };
-  dateInput.addEventListener("change", saveDraftAndSync);
-  mealSelect.addEventListener("change", saveDraftAndSync);
-  servingsInput.addEventListener("input", saveDraftAndSync);
-  saveDraftAndSync();
-  mealBtn.disabled = quickActionPendingUrl === info.url;
-  mealBtn.addEventListener("click", () => {
-    if (quickActionPendingUrl === info.url) return;
-    const parsedServings = Number(servingsInput.value);
-    const chosenDate = /^\d{4}-\d{2}-\d{2}$/u.test(dateInput.value)
-      ? dateInput.value
-      : todayIso;
-    const chosenMealType = mealSelect.value as
-      | "breakfast"
-      | "lunch"
-      | "dinner"
-      | "snack";
-    const reqSeq = ++actionOutcomeSeq;
-    const reqConnKey = info.connKey;
-    quickActionPendingUrl = info.url;
-    memoryOutcome = {
-      url: info.url,
-      connKey: reqConnKey,
-      text: `Adding to ${chosenMealType}…`,
-      problem: false,
-      shortcode: null,
+  if (!connection)
+    return ALLOW_LOCAL_ORIGINS
+      ? {
+          title: "Choose a Cubby server",
+          detail: "Enter its address in settings.",
+          actions: [
+            primary("choose-server", "Choose a server", () =>
+              showSettings(true),
+            ),
+          ],
+        }
+      : { title: "Cubby isn’t set up in this build" };
+  if (connection.refusedAt)
+    return {
+      title: "Cubby is off in this browser",
+      detail: "Nothing on this browser is read or sent.",
+      actions: [
+        primary("reenable-browser", "Turn Cubby back on", () =>
+          once(null, async () => {
+            showError(null);
+            await start(
+              await sendToWorker<boolean>({ type: "re-enable-browser" }).catch(
+                () => false,
+              ),
+            );
+          }),
+        ),
+      ],
     };
+  if (connection.signedOut)
+    return {
+      title: "Sign in to Cubby",
+      detail: "Capture uses your Cubby sign-in. Sign in, then come back here.",
+      actions: [
+        BROWSER_TARGET === "safari"
+          ? primary("signin-link", "Open the Cubby app", "cubby://")
+          : primary(
+              "signin-link",
+              "Sign in",
+              new URL("/auth/sign-in", connection.origin || CAPTURE_ORIGINS[0])
+                .href,
+            ),
+        retry,
+      ],
+    };
+  if (configSyncFailed)
+    return {
+      title: "Cubby is unavailable",
+      detail: localPage?.known
+        ? "This page was in Cubby at the last sync."
+        : "Check your connection and try again.",
+      actions: [retry],
+    };
+  return state.config ? null : { title: "Checking Cubby…" };
+}
+
+function waitingAnswer(state: ExtensionState, hint: typeof localPage): Answer {
+  if (!hint)
+    return {
+      title: "Open a website",
+      detail: "Cubby shows what it knows about the page here.",
+    };
+  return {
+    title: hint.known ? "This page is in Cubby" : "Checking this page…",
+    detail: hint.known
+      ? isConfigFresh(state.config)
+        ? "Checking the record…"
+        : "Known from the last sync. Checking the record…"
+      : displayDomain(hint.url),
+  };
+}
+
+function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
+  const { context, detected } = info;
+  const domain = displayDomain(info.url);
+  const open = (path: string, text = "Open in Cubby") => ({
+    href: new URL(path, origin).href,
+    text,
+  });
+  const record = context?.purchase ?? context?.product ?? context?.recipe;
+  switch (info.contextState) {
+    case "deferred":
+      return {
+        title: "This page hasn’t been checked",
+        detail: domain,
+        actions: [
+          primary("check-page", "Check in Cubby", () => void checkPage(info)),
+        ],
+      };
+    case "failed":
+      return {
+        title: "Cubby is unavailable",
+        detail: "This page wasn’t checked. Try again in a moment.",
+        actions: [
+          primary("retry-page", "Try again", () => {
+            void loadContext(info).then(render);
+          }),
+        ],
+        link: record
+          ? open("/" + record.shortcode, "Open last known record")
+          : null,
+      };
+    case "account_changed":
+      return {
+        title: "The Cubby account changed",
+        detail: "Sync before using this page.",
+        actions: [primary("sync-account", "Sync account", () => void start())],
+      };
+    case "idle":
+    case "loading":
+      if (!record)
+        return {
+          title: known ? "This page is in Cubby" : "Checking this page…",
+          detail: known ? "Checking the record…" : domain,
+        };
+      break;
+    case "matched":
+    case "unmatched":
+      break;
+  }
+  if (!detected && info.contextState === "unmatched")
+    return {
+      title: "Cubby couldn’t read this page",
+      detail: "Reload the page, then open Capture again.",
+    };
+  if (detected?.challenge)
+    return {
+      title: "This site needs you first",
+      detail: "Sign in or finish its check, then open Capture again.",
+    };
+  if (detected && skipPageContext(detected))
+    return {
+      title: "This page lists several records",
+      detail: "Open one of them to see it in Cubby.",
+    };
+  if (context?.purchase) return purchaseAnswer(info, context.purchase, open);
+  if (context?.orderListDiff || isOrderList())
+    return orderListAnswer(info, open);
+  if (context?.orderStatus === "held")
+    return {
+      title: "This receipt needs a check",
+      detail: "Cubby kept it aside for you.",
+      actions: [primary("review", "Review in Cubby", open(REVIEW_PATH).href)],
+    };
+  if (context?.product) {
+    const { product } = context;
+    const saved = new Set<string>(product.wishlistPartyIds ?? []);
+    const names = (context.wishlistParties ?? [])
+      .filter((party) => saved.has(party.shortcode))
+      .map((party) => party.name);
+    return {
+      title: "This product is in Cubby",
+      detail: product.name,
+      facts: [
+        product.purchaseCount
+          ? count(product.purchaseCount, "Bought once", "Bought # times")
+          : "Not bought yet",
+        product.lastPurchasedAt &&
+          `Last on ${shortDate(product.lastPurchasedAt)}`,
+        names.length > 0 &&
+          `On the wishlist for ${new Intl.ListFormat("en-US").format(names)}`,
+      ],
+      actions: product.hasCover
+        ? []
+        : photoAction(info, "product", "enrich", {
+            targetProductId: product.shortcode,
+          }),
+      link: open("/" + product.shortcode),
+    };
+  }
+  if (context?.recipe) {
+    const { recipe } = context;
+    return {
+      title: "This recipe is in Cubby",
+      detail: recipe.title,
+      facts: [
+        recipe.cookCount
+          ? count(recipe.cookCount, "Cooked once", "Cooked # times")
+          : "Not cooked yet",
+        recipe.lastCookedAt && `Last on ${shortDate(recipe.lastCookedAt)}`,
+      ],
+      actions: recipe.hasCover
+        ? []
+        : photoAction(info, "recipe", undefined, {
+            targetRecipeId: recipe.shortcode,
+          }),
+      link: open("/" + recipe.shortcode),
+    };
+  }
+  if (context?.fuzzyProduct)
+    return similarAnswer(
+      info,
+      "product",
+      context.fuzzyProduct.name,
+      { targetProductId: context.fuzzyProduct.shortcode },
+      open("/" + context.fuzzyProduct.shortcode, "Open the match in Cubby"),
+    );
+  if (context?.fuzzyRecipe)
+    return similarAnswer(
+      info,
+      "recipe",
+      context.fuzzyRecipe.title,
+      { targetRecipeId: context.fuzzyRecipe.shortcode },
+      open("/" + context.fuzzyRecipe.shortcode, "Open the match in Cubby"),
+    );
+  return newPageAnswer(info, open);
+}
+
+type Open = (path: string, text?: string) => { href: string; text: string };
+const REVIEW_PATH = "/work?tab=engineering";
+
+function purchaseAnswer(
+  info: PageInfo,
+  purchase: NonNullable<PageContext["purchase"]>,
+  open: Open,
+): Answer {
+  const { recommendedAction: next, openGapCount } = purchase;
+  const missing =
+    next === "itemize"
+      ? "Items missing"
+      : purchase.unlinkedItemCount > 0
+        ? count(
+            purchase.unlinkedItemCount,
+            "# item to match",
+            "# items to match",
+          )
+        : purchase.missingCoverCount > 0
+          ? count(
+              purchase.missingCoverCount,
+              "# photo missing",
+              "# photos missing",
+            )
+          : openGapCount > 0
+            ? count(openGapCount, "# detail missing", "# details missing")
+            : purchase.stage === "settled" && "Payment matches";
+  const answer: Answer = {
+    title:
+      next === "review"
+        ? "This order needs a check"
+        : next === "view" && openGapCount === 0
+          ? "This order is complete"
+          : next === "view"
+            ? "This order is in Cubby"
+            : "This order is missing details",
+    detail: purchase.title,
+    facts: [money(purchase.amount), shortDate(purchase.date), missing],
+    link: open("/" + purchase.shortcode),
+  };
+  if (next === "review")
+    return {
+      ...answer,
+      link: null,
+      actions: [
+        primary(
+          "review",
+          "Review in Cubby",
+          open(purchase.hasHeldEvidence ? REVIEW_PATH : answer.link!.href).href,
+        ),
+      ],
+    };
+  if (next === "view") return answer;
+  return {
+    ...answer,
+    actions: [
+      primary("fill-in", "Fill in this order", () =>
+        fillIn(info, {
+          targetKind: "purchase",
+          shortcode: purchase.shortcode,
+          targetLabel: purchase.title || purchase.shortcode,
+        }),
+      ),
+    ],
+  };
+}
+
+function orderListAnswer(info: PageInfo, open: Open): Answer {
+  const { orderListDiff: diff, vendorAccount, vendor } = info.context ?? {};
+  const target = vendorAccount?.shortcode ?? vendor?.vendorId;
+  const name = vendorAccount?.vendorName ?? vendor?.vendorName;
+  const answer: Answer = {
+    title: !diff
+      ? name
+        ? "This is an order history Cubby knows"
+        : "Cubby doesn’t know this store account"
+      : diff.recordedCount === diff.visibleCount
+        ? "Every order here is in Cubby"
+        : `${diff.recordedCount} of ${diff.visibleCount} orders here are in Cubby`,
+    detail: name ?? "Open an order to save it.",
+    facts: diff
+      ? [
+          diff.gapCount > 0 &&
+            count(
+              diff.gapCount,
+              "# order is missing details",
+              "# orders are missing details",
+            ),
+          diff.heldCount > 0 &&
+            count(
+              diff.heldCount,
+              "# receipt needs a check",
+              "# receipts need a check",
+            ),
+        ]
+      : [],
+    link: diff?.heldCount
+      ? open(REVIEW_PATH, "Review in Cubby")
+      : target
+        ? open("/" + target, `Open ${name} in Cubby`)
+        : null,
+  };
+  if (!vendorAccount || (diff && !diff.missingCount && !diff.gapCount))
+    return answer;
+  return {
+    ...answer,
+    actions: [
+      primary("fill-in", diff ? "Fill in the rest" : "Check these orders", () =>
+        fillIn(info, {
+          targetKind: "vendor_account",
+          shortcode: vendorAccount.shortcode,
+          targetLabel: vendorAccount.vendorName,
+          focusOrderIds: diff?.missingOrderIds ?? [],
+          focusPurchaseShortcodes: diff?.gapShortcodes ?? [],
+        }),
+      ),
+    ],
+  };
+}
+
+function photoAction(
+  info: PageInfo,
+  destination: ClipDestination,
+  intent: ClipIntent | undefined,
+  targets: ClipTargets,
+): Action[] {
+  if (!info.detected?.image) return [];
+  return [
+    {
+      id: "add-photo",
+      label: "Add photo",
+      go: () =>
+        savePage(info, "Adding the photo…", destination, targets, intent),
+    },
+  ];
+}
+
+/** Two records may be the same; only the member can say. */
+function similarAnswer(
+  info: PageInfo,
+  kind: "product" | "recipe",
+  name: string,
+  targets: ClipTargets,
+  match: Answer["link"],
+): Answer {
+  return {
+    title: `Is this a ${kind} you already have?`,
+    detail: name,
+    actions: [
+      primary("link-match", "Link this page", () =>
+        savePage(
+          info,
+          "Linking…",
+          kind,
+          targets,
+          kind === "recipe" ? "enrich" : undefined,
+        ),
+      ),
+      {
+        id: "save-new",
+        label: `Save as new ${kind}`,
+        go: () => savePage(info, "Saving…", kind, { forceCreate: true }),
+      },
+    ],
+    link: match ?? null,
+  };
+}
+
+/** Whether a new page has something Cubby can save as its own record. */
+function hasRecordToSave(info: PageInfo) {
+  const { detected } = info;
+  if (!detected) return false;
+  if (detected.kind !== "page") return true;
+  return (
+    !isBankPage(info) &&
+    (Boolean(detected.orderId) ||
+      detected.candidateOrderIds.length > 0 ||
+      detected.passiveDecision?.action === "suggest")
+  );
+}
+
+function newPageAnswer(info: PageInfo, open: Open): Answer {
+  const { detected, context } = info;
+  // A saved page can take a moment to match its new record.
+  if (note?.shortcode && note.url === info.url && note.connKey === info.connKey)
+    return { title: "Saved to Cubby", link: open("/" + note.shortcode) };
+  const answer = {
+    title: "Not in Cubby yet",
+    detail: detected?.title || null,
+    facts: [displayDomain(info.url)],
+  };
+  const kind = detected?.kind ?? "page";
+  if (kind === "pdf")
+    return { ...answer, facts: ["Right-click a link to a PDF to save it"] };
+  if (!hasRecordToSave(info)) return answer;
+  const product = kind === "product";
+  const known = product || kind === "recipe" || kind === "order";
+  const save = primary(
+    "clip-save",
+    known ? `Save ${kind}` : "Save to Cubby",
+    () =>
+      savePage(
+        info,
+        "Saving…",
+        known ? kind : "auto",
+        product ? noteTargets() : {},
+        kind === "order" ? "save" : undefined,
+      ),
+  );
+  const wishlist: Action = {
+    id: "save-wishlist",
+    label: "Save to wishlist",
+    go: () => saveToWishlist(info),
+  };
+  return {
+    ...answer,
+    actions:
+      product && context?.wishlistParties?.length ? [save, wishlist] : [save],
+  };
+}
+
+async function checkPage(info: PageInfo) {
+  const rev = pageRevision;
+  const state = await stateFor(info, rev);
+  if (state && (await ensureFreshConfig(state.connection)))
+    await readAgain(info, rev).catch(() => {});
+  await render();
+}
+
+/** The one action under way, and the page it is for, if any. */
+let busy: { info: PageInfo | null } | null = null;
+
+/**
+ * Runs one member action at a time. Buttons stay busy until `work` has also
+ * read back what it changed, so a second click never sends twice. Once the
+ * action's page or account is gone, `live` turns false.
+ */
+function once(
+  info: PageInfo | null,
+  work: (live: () => boolean) => Promise<void>,
+) {
+  if (busy) return;
+  const own = { info };
+  busy = own;
+  const live = () => busy === own;
+  renderBusy();
+  void work(live)
+    .catch(() => {})
+    .then(() => {
+      if (!live()) return;
+      busy = null;
+      return render();
+    });
+}
+
+/** A disabled button drops focus, so a busy one only ignores clicks. */
+function renderBusy() {
+  for (const node of document.querySelectorAll(
+    "#answer-actions button, #question button, #more button",
+  ))
+    if (busy) node.setAttribute("aria-disabled", "true");
+    else node.removeAttribute("aria-disabled");
+}
+document.addEventListener(
+  "click",
+  (event) => {
+    if (!(event.target as Element).closest('[aria-disabled="true"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+  },
+  { capture: true },
+);
+
+/** What the member's last action on a page did. */
+let note:
+  | (Note & {
+      url: string;
+      connKey: string | null;
+      shortcode?: string | null;
+    })
+  | null = null;
+const actionNote = (info: PageInfo): Note | null =>
+  note?.url === info.url && note.connKey === info.connKey ? note : null;
+
+/** Lets go of what the last page was doing. */
+function resetAction() {
+  if (busy?.info) busy = null;
+  note = null;
+  refreshWhenLoaded = false;
+}
+
+/** Runs one member action for `info`; late answers never touch another page. */
+function act(
+  info: PageInfo,
+  text: string,
+  work: () => Promise<
+    (Note & { shortcode?: string | null; saved?: boolean }) | null
+  >,
+) {
+  if (busy || page !== info) return;
+  const at = { url: info.url, connKey: info.connKey };
+  note = { ...at, text };
+  once(info, async (live) => {
     void render();
-    void sendToWorker<
-      { ok: true; result: QuickActionResponse } | { ok: false; message: string }
+    const done = await work().catch(() => null);
+    if (!live()) return;
+    note = {
+      ...at,
+      ...(done ?? {
+        text: "Couldn’t reach Cubby. Check your connection and try again.",
+        problem: true,
+      }),
+    };
+    if (!note.text) note = null;
+    if (!done?.saved || page !== info) return;
+    void render();
+    await loadContext(info);
+  });
+}
+
+/** Asks Cubby to fill in a record, starting from the page in view. */
+function fillIn(
+  info: PageInfo,
+  target: {
+    targetKind: "purchase" | "vendor_account";
+    shortcode: string;
+    targetLabel: string;
+    focusOrderIds?: string[];
+    focusPurchaseShortcodes?: string[];
+  },
+) {
+  const { focusOrderIds, focusPurchaseShortcodes, ...record } = target;
+  const { detected, tab } = info;
+  const attach =
+    detected &&
+    !detected.challenge &&
+    !detected.multiRecord &&
+    isHttpsUrl(detected.pageUrl) &&
+    tab.id !== undefined;
+  act(info, "Starting…", async () => {
+    if (attach) {
+      const live = await currentTab();
+      if (live?.id !== tab.id || live?.url !== info.url || live.pendingUrl)
+        return {
+          text: "The page changed. Open Capture again on the page you want.",
+          problem: true,
+        };
+    }
+    const res = await sendToWorker<
+      { ok: true } | { ok: false; message: string } | null
+    >({
+      type: "investigate",
+      ...record,
+      ...(attach
+        ? {
+            url: detected.pageUrl,
+            tabId: tab.id!,
+            ...(focusOrderIds ? { focusOrderIds } : {}),
+            ...(focusPurchaseShortcodes ? { focusPurchaseShortcodes } : {}),
+          }
+        : {}),
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
+    });
+    if (!res) return null;
+    if (!res.ok) return { text: res.message, problem: true };
+    void pollRuns();
+    return { text: "" };
+  });
+}
+
+function savePage(
+  info: PageInfo,
+  text: string,
+  destination: ClipDestination,
+  targets: ClipTargets,
+  intent?: ClipIntent,
+) {
+  const tabId = info.tab.id;
+  if (tabId === undefined) return;
+  act(info, text, async () => {
+    const res = await sendToWorker<ClipResult | null>({
+      type: "clip",
+      tabId,
+      destination,
+      targets,
+      ...(intent ? { intent } : {}),
+      ...(info.detected ? { expectedPageUrl: info.detected.pageUrl } : {}),
+      expectedTabUrl: info.url,
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
+    });
+    if (!res) return null;
+    if (!res.ok) return { text: res.message, problem: true };
+    const { response } = res;
+    return {
+      text: clipSummary(response),
+      problem:
+        response.stage === "needs_review" || response.reviewReasons.length > 0,
+      shortcode: response.entity?.shortcode ?? null,
+      saved: true,
+    };
+  });
+}
+
+function quickAction(info: PageInfo, action: QuickActionRequest) {
+  act(info, "Saving…", async () => {
+    const res = await sendToWorker<
+      | { ok: true; result: QuickActionResponse }
+      | { ok: false; message: string }
+      | null
     >({
       type: "quick-action",
+      action,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
-      action: {
-        action: "add_recipe_to_meal",
-        recipeShortcode: recipe.shortcode,
-        date: chosenDate,
-        mealType: chosenMealType,
-        ...(Number.isFinite(parsedServings) && parsedServings > 0
-          ? { servings: parsedServings }
-          : {}),
+    });
+    if (!res) return null;
+    if (!res.ok) return { text: res.message, problem: true };
+    const { origin } = new URL(info.connKey!.split("|")[0]!);
+    return {
+      text: res.result.summary,
+      link: {
+        href: new URL(res.result.entityUrl, origin).href,
+        text: "Open what you saved",
       },
-    })
-      .catch(() => null)
-      .then((res) => {
-        if (
-          reqSeq !== actionOutcomeSeq ||
-          lastSearchConnectionKey !== reqConnKey
-        ) {
-          return;
-        }
-        memoryOutcome = res?.ok
-          ? {
-              url: info.url,
-              connKey: reqConnKey,
-              text: res.result.summary,
-              problem: false,
-              shortcode: null,
-            }
-          : {
-              url: info.url,
-              connKey: reqConnKey,
-              text: res?.message ?? "Could not add to meal plan.",
-              problem: true,
-              shortcode: null,
-            };
-      })
-      .finally(() => {
-        if (quickActionPendingUrl === info.url) quickActionPendingUrl = null;
-        void render();
-      });
+      saved: true,
+    };
   });
-  actions.append(mealBtn);
-  if (!recipe.hasCover && info.detected?.image && info.tab.id !== undefined) {
-    const addCover = element("button", {
-      className: "secondary",
-      text: "Add cover photo",
-    });
-    addCover.type = "button";
-    addCover.id = "memory-action";
-    addCover.addEventListener("click", () =>
-      runDirectClip({
-        info,
-        destination: "recipe",
-        targets: { targetRecipeId: recipe.shortcode },
-        busyText: "Adding cover photo…",
-        button: addCover,
-      }),
-    );
-    actions.append(addCover);
-  }
-  memory.append(actions, entityLinks(origin, recipe.shortcode, "Open"));
 }
 
-let renderedMemoryPage: PageInfo | null = null;
-let renderedMemorySignature = "";
+const noteInput = byId<HTMLInputElement>("save-note");
+const tagsInput = byId<HTMLInputElement>("save-tags");
+const partySelect = byId<HTMLSelectElement>("wishlist-party");
+const projectSearch = byId<HTMLInputElement>("project-search");
+const projectResults = byId("project-results");
 
-/** Live facts and actions for the record associated with this tab. */
-function renderMemory(origin: string, info: PageInfo) {
-  const context = info.context;
-  const memory = byId("memory");
-  const signature = JSON.stringify([
-    context,
-    busyActionKey,
-    memoryOutcome,
-    quickActionPendingUrl,
-    latestSessionActiveRuns.map((run) => [
-      run.runShortcode,
-      run.terminal,
-      liveRunStatusByCode.get(run.runShortcode)?.status,
-    ]),
+const noteTargets = (): ClipTargets => {
+  const text = noteInput.value.trim();
+  return text ? { note: text } : {};
+};
+
+function saveToWishlist(info: PageInfo) {
+  const party = partySelect.value;
+  if (!party) return;
+  const text = noteInput.value.trim();
+  const product = info.context?.product;
+  if (product) {
+    quickAction(info, {
+      action: "save_product_to_wishlist",
+      productShortcode: product.shortcode,
+      ledgerPartyId: party,
+      ...(text ? { note: text } : {}),
+    });
+    return;
+  }
+  const tags = tagsInput.value
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  savePage(info, "Saving…", "product", {
+    ...noteTargets(),
+    wishlistPartyId: party,
+    ...(text ? { wishlistNote: text } : {}),
+    ...(tags.length ? { wishlistTags: tags } : {}),
+  });
+}
+
+function saveToProject(target: {
+  kind: "project" | "task";
+  shortcode: string;
+}) {
+  const info = page;
+  const url = info?.detected?.pageUrl;
+  if (!info || !url) return;
+  const text = noteInput.value.trim();
+  const product = info.context?.product?.shortcode;
+  quickAction(info, {
+    action: "save_page_to_project",
+    target,
+    url,
+    title: (info.detected?.title || displayDomain(url)).slice(0, 280),
+    ...(text ? { note: text } : {}),
+    ...(product ? { productShortcode: product } : {}),
+  });
+}
+
+let moreKey = "";
+/** Notes, wishlists, projects and tasks: every other place a page can go. */
+function renderMore(state: ExtensionState) {
+  const info = page;
+  const detected = info?.detected;
+  const kind = info ? effectivePageKind(info) : "page";
+  const box = byId<HTMLDetailsElement>("more");
+  box.hidden =
+    !connKey ||
+    state.paused ||
+    configSyncFailed ||
+    !info ||
+    info.denied ||
+    !detected ||
+    detected.challenge === true ||
+    !isHttpsUrl(detected.pageUrl) ||
+    (info.contextState !== "matched" && info.contextState !== "unmatched") ||
+    ["order", "order_list", "pdf"].includes(kind) ||
+    isBankPage(info);
+  if (box.hidden || !info) return;
+  const { product, wishlistParties, recentProjects, currentPartyId } =
+    info.context ?? {};
+  const parties = wishlistParties ?? [];
+  const projects = (recentProjects ?? []).slice(0, 5);
+  const isNew = !hasContextMatch(info.context) && detected?.kind === "product";
+  byId("save-note-label").textContent = isNew
+    ? "Variant or note"
+    : "Note to save with it";
+  byId("save-tags-row").hidden = !isNew || !parties.length;
+  byId("wishlist-row").hidden =
+    !parties.length || !(product || (isNew && parties.length > 1));
+  byId("wishlist-save").hidden = !product;
+  const key = JSON.stringify([
+    connKey,
+    info.tab.id,
+    info.url,
+    parties.map((party) => party.shortcode),
+    projects.map((project) => project.shortcode),
   ]);
-  if (
-    !memory.hidden &&
-    renderedMemoryPage === info &&
-    renderedMemorySignature === signature
-  )
-    return;
-  renderedMemoryPage = info;
-  renderedMemorySignature = signature;
-  memory.replaceChildren();
-  const appendOutcome = () => {
-    if (
-      memoryOutcome?.url !== info.url ||
-      memoryOutcome.connKey !== info.connKey
-    ) {
-      return;
-    }
-    const outcome = element("p", {
-      className: "memory-result",
-      text: memoryOutcome.text,
-    });
-    outcome.id = "memory-result";
-    outcome.setAttribute("role", "status");
-    outcome.classList.toggle("problem", memoryOutcome.problem);
-    memory.append(outcome);
-  };
-
-  if (info.detected?.kind === "order_list" && context?.vendor) {
-    const { vendor, vendorAccount } = context;
-    const identity = element("div", { className: "entity-links" });
-    identity.append(
-      link(
-        new URL("/" + vendor.vendorId, origin).href,
-        vendor.vendorName + " · " + vendor.vendorId,
-        "entity-link",
-      ),
-    );
-    if (vendorAccount)
-      identity.append(
-        link(
-          new URL("/" + vendorAccount.shortcode, origin).href,
-          vendorAccount.shortcode,
-          "entity-link",
-        ),
-      );
-    memory.append(identity);
-  }
-  if (context?.purchase) {
-    renderPurchaseMemory(memory, origin, info, context.purchase);
-    appendOutcome();
-  } else if (context?.orderListDiff) {
-    renderOrderListMemory(
-      memory,
-      origin,
-      info,
-      context.orderListDiff,
-      context.vendorAccount,
-    );
-    appendOutcome();
-  } else if (context?.orderStatus === "held") {
-    const actions = element("div", { className: "actions memory-actions" });
-    actions.append(
-      link(
-        new URL("/work?tab=engineering", origin).href,
-        "Review in Cubby ↗",
-        "button-link",
-      ),
-    );
-    memory.append(
-      element("span", { className: "pill warn", text: "Held for review" }),
-      element("p", {
-        text: "Cubby holds this order’s receipt for your review.",
-      }),
-      actions,
-    );
-  } else if (context?.product) {
-    renderProductMemory(memory, origin, info, context.product);
-    appendOutcome();
-  } else if (context?.recipe) {
-    renderRecipeMemory(memory, origin, info, context.recipe);
-    appendOutcome();
-  } else if (context?.fuzzyProduct) {
-    const match = context.fuzzyProduct;
-    const stock = formatStockLocations(match);
-    const details = [
-      match.purchaseCount > 0 ? `Bought ${match.purchaseCount}×` : null,
-      money(match.lastPrice) ? `last ${money(match.lastPrice)}` : null,
-      stock,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    renderFuzzyMatch({
-      memory,
-      origin,
-      info,
-      shortcode: match.shortcode,
-      name: match.name,
-      details: details || null,
-      destination: "product",
-      linkTargets: { targetProductId: match.shortcode },
-    });
-    appendOutcome();
-  } else if (context?.fuzzyRecipe) {
-    const match = context.fuzzyRecipe;
-    renderFuzzyMatch({
-      memory,
-      origin,
-      info,
-      shortcode: match.shortcode,
-      name: match.title,
-      details: null,
-      destination: "recipe",
-      linkIntent: "enrich",
-      linkTargets: { targetRecipeId: match.shortcode },
-    });
-    appendOutcome();
-  }
-  memory.hidden = memory.childElementCount === 0;
+  if (key === moreKey) return;
+  moreKey = key;
+  // A plain page has no other way in, so these are its answer.
+  box.open = kind === "page" && !hasRecordToSave(info);
+  byId("more-label").textContent = box.open
+    ? "Save this page"
+    : "More ways to save";
+  for (const input of [noteInput, tagsInput, projectSearch]) input.value = "";
+  projectResults.replaceChildren();
+  partySelect.replaceChildren(
+    ...parties.map((party) => new Option(party.name, party.shortcode)),
+  );
+  if (parties.some((party) => party.shortcode === currentPartyId))
+    partySelect.value = currentPartyId!;
+  byId("recent-projects").replaceChildren(
+    ...projects.map(({ name, shortcode }) =>
+      button(name, () => saveToProject({ kind: "project", shortcode })),
+    ),
+  );
 }
 
-function renderSimilar(origin: string, info: PageInfo) {
-  const box = byId("similar");
-  const similar = info.context?.similarProducts ?? [];
-  if (!similar.length) {
-    box.hidden = true;
-    box.replaceChildren();
+byId("wishlist-save").addEventListener("click", () => {
+  if (page) saveToWishlist(page);
+});
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+projectSearch.addEventListener("input", () => {
+  if (searchTimer !== null) clearTimeout(searchTimer);
+  const query = projectSearch.value.trim();
+  const key = moreKey;
+  if (query.length < 2) {
+    projectResults.replaceChildren();
     return;
   }
-  box.hidden = false;
-  box.replaceChildren(
-    element("p", { className: "similar-heading", text: "Similar in Cubby" }),
-  );
-  const list = element("ul", { className: "similar-list" });
-  for (const item of similar.slice(0, 3)) {
-    const li = element("li");
-    li.append(
-      element("span", { className: "similar-name", text: item.name }),
-      link(
-        new URL("/" + item.shortcode, origin).href,
-        item.shortcode + " ↗",
-        "order-link",
-      ),
-    );
-    list.append(li);
+  searchTimer = setTimeout(() => {
+    void (async () => {
+      if (!grantId || key !== moreKey) return;
+      const res = await sendToWorker<
+        { ok: true; result: SearchResponse } | { ok: false } | null
+      >({ type: "search", query, expectedGrantId: grantId }).catch(() => null);
+      if (key !== moreKey || projectSearch.value.trim() !== query) return;
+      const hits = (res?.ok ? res.result.results : []).flatMap(
+        ({ kind, title, shortcode }) =>
+          kind === "project" || kind === "task"
+            ? [button(title, () => saveToProject({ kind, shortcode }))]
+            : [],
+      );
+      projectResults.replaceChildren(
+        ...(hits.length
+          ? hits
+          : [
+              element("p", {
+                className: "muted",
+                text: res?.ok
+                  ? "No project or task matches."
+                  : "Couldn’t search Cubby. Try again.",
+              }),
+            ]),
+      );
+      renderBusy();
+    })();
+  }, 180);
+});
+
+let questionKey = "";
+/** The last question Cubby took an answer to; its Run can lag behind. */
+let answeredId: string | null = null;
+let questionNote: Note | null = null;
+let shownQuestion: Question = null;
+const questionUrl = byId<HTMLInputElement>("question-url");
+const questionText = byId<HTMLInputElement>("question-text");
+
+/** Cubby's open question. A draft belongs to one question and one account. */
+function renderQuestion(question: Question) {
+  shownQuestion = question;
+  const section = byId("question");
+  const focused = section.contains(document.activeElement);
+  section.hidden = !question;
+  if (!question) {
+    if (focused) byId("answer-title").focus({ preventScroll: true });
+    return;
   }
-  box.append(list);
+  const key = JSON.stringify([
+    grantId,
+    question.run.runShortcode,
+    question.ask.taskId,
+    question.ask.interventionId,
+  ]);
+  if (key !== questionKey) {
+    questionKey = key;
+    questionNote = null;
+    questionUrl.value = "";
+    questionText.value = "";
+  }
+  const { ask, run, own } = question;
+  byId("question-heading").hidden = own;
+  byId("question-prompt").textContent = ask.prompt;
+  byId("question-target").textContent = run.targetLabel;
+  byId("question-url-row").hidden = ask.kind !== "missing_url";
+  byId("question-text-label").textContent =
+    ask.kind === "clarification" ? "Your answer" : "Note (optional)";
+  byId("question-open").hidden = !isHttpsUrl(ask.openUrl);
+  const status = byId("question-status");
+  status.hidden = !questionNote;
+  status.textContent = questionNote?.text ?? "";
+  status.classList.toggle("problem", Boolean(questionNote?.problem));
+}
+
+function answerQuestion(action: "continue" | "cancel") {
+  const question = shownQuestion;
+  const key = questionKey;
+  const expectedGrantId = grantId;
+  const { interventionId, taskId, kind } = question?.ask ?? {};
+  if (!question || !interventionId || !taskId || busy || !expectedGrantId)
+    return;
+  const url =
+    action === "continue" && kind === "missing_url"
+      ? questionUrl.value.trim()
+      : "";
+  const text = questionText.value.trim();
+  if (url && !isHttpsUrl(url)) {
+    questionNote = {
+      text: "Enter a page address that starts with https://, or clear the field.",
+      problem: true,
+    };
+    void render();
+    questionUrl.focus();
+    return;
+  }
+  questionNote = { text: "Sending…" };
+  once(null, async () => {
+    void render();
+    const res = await sendToWorker<
+      | { ok: true; result: RunInterventionResponse }
+      | { ok: false; message: string }
+      | null
+    >({
+      type: "run-intervention",
+      runShortcode: question.run.runShortcode,
+      expectedGrantId,
+      intervention: {
+        interventionId,
+        taskId,
+        action,
+        ...(url ? { url } : {}),
+        ...(text ? { note: text } : {}),
+      },
+    }).catch(() => null);
+    if (res?.ok && res.result.accepted && res.result.action === action)
+      answeredId = interventionId;
+    else if (key === questionKey)
+      questionNote = {
+        text:
+          res && !res.ok
+            ? res.message
+            : "Couldn’t confirm your answer. Try again.",
+        problem: true,
+      };
+    await pollRuns();
+  });
+}
+
+byId("question-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  answerQuestion("continue");
+});
+byId("question-skip").addEventListener("click", () => answerQuestion("cancel"));
+byId("question-open").addEventListener("click", () => {
+  const url = shownQuestion?.ask.openUrl;
+  if (url) void sendToWorker({ type: "open-url-tab", url });
+});
+
+/** The pages Cubby read for this record, in the side panel. */
+function renderSteps(state: ExtensionState, session: SessionState) {
+  const run = connKey && !state.paused ? pageRun(session) : undefined;
+  const status = run && runStatuses.get(run.runShortcode);
+  const steps = status?.steps ?? [];
+  byId("steps-section").hidden = !isSidePanel || !steps.length;
+  if (!isSidePanel || !status || !state.connection) return;
+  const runLink = byId<HTMLAnchorElement>("steps-link");
+  runLink.href = new URL(status.runUrl, state.connection.origin).href;
+  byId("steps").replaceChildren(
+    ...steps.map((step) => {
+      const done = step.status === "completed";
+      const failed =
+        !done &&
+        (!isRunning(run) || ["failed", "expired"].includes(step.status));
+      const row = element("li", {
+        className: failed ? "problem" : done ? "done" : "",
+      });
+      row.append(
+        step.title || displayDomain(step.url),
+        element("small", {
+          text: failed ? "Couldn’t read" : done ? "Read" : "Reading…",
+        }),
+      );
+      return row;
+    }),
+  );
 }
 
 function effectivePageKind(info: PageInfo): PageKind {
@@ -4546,7 +1686,7 @@ function effectivePageKind(info: PageInfo): PageKind {
   return detected.kind;
 }
 
-const STATEMENT_PAGE_CUES = [
+const BANK_PAGE_WORDS = [
   "statement",
   "transactions",
   "activity",
@@ -4572,1161 +1712,228 @@ const STATEMENT_PAGE_CUES = [
   "applecard",
 ] as const;
 
-function isStatementLikePage(info: PageInfo): boolean {
-  if (info.detected?.challenge) return false;
-  const kind = effectivePageKind(info);
-  if (
-    kind === "product" ||
-    kind === "recipe" ||
-    kind === "order" ||
-    kind === "order_list" ||
-    kind === "pdf"
-  ) {
+/** Bank and card pages: Capture offers to save nothing from them. */
+function isBankPage(info: PageInfo): boolean {
+  if (info.detected?.challenge || effectivePageKind(info) !== "page")
     return false;
-  }
-  let hostAndPath = "";
-  try {
-    const parsed = new URL(info.url);
-    hostAndPath = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
-  } catch {
-    hostAndPath = info.url.toLowerCase();
-  }
+  const { hostname, pathname } = new URL(info.url);
+  const hostAndPath = `${hostname}${pathname}`.toLowerCase();
   const title = (info.detected?.title ?? info.tab.title ?? "").toLowerCase();
-  return STATEMENT_PAGE_CUES.some(
+  return BANK_PAGE_WORDS.some(
     (cue) => hostAndPath.includes(cue) || title.includes(cue),
   );
 }
 
-let headerKey = "";
-/**
- * Persistent page identity header (48x48 photo + title + kind + store).
- * Mounted ONCE per detected page outside `#memory` and `#clipper`, so the
- * image node never unmounts or flashes while `/api/capture/context` resolves.
- */
-function renderPageHeader(info: PageInfo) {
-  const header = byId("page-header");
-  const detected = info.detected;
-  if (!detected || detected.kind === "pdf") {
-    header.hidden = true;
-    return;
-  }
-  const kind = effectivePageKind(info);
-  header.hidden = false;
-  byId("clip-kind").textContent = KIND_LABELS[kind];
-  byId("clip-title").textContent = detected.title || displayDomain(info.url);
-  byId("page-store").textContent =
-    info.context?.vendor?.vendorName || displayDomain(info.url);
+const STAGE_LABELS: Record<Stage, string> = {
+  settled: "Settled",
+  itemized: "Itemized",
+  needs_review: "Needs review",
+  captured: "Captured",
+};
 
-  const nextImageKey = `${info.url}|${kind}|${detected.image ?? ""}`;
-  if (headerKey !== nextImageKey) {
-    headerKey = nextImageKey;
-    const slot = byId("clip-image-slot");
-    slot.replaceChildren();
-    if (
-      detected.image &&
-      (kind === "product" || kind === "recipe" || kind === "order")
-    ) {
-      const image = element("img", { className: "clip-thumb" });
-      image.alt = "";
-      image.referrerPolicy = "no-referrer";
-      image.src = detected.image;
-      image.addEventListener("error", () => image.remove(), { once: true });
-      slot.append(image);
-    }
-  }
+function outcomeLabel(record: ActivityRecord) {
+  if (record.kind === "background" && record.previews?.length)
+    return "Preview only";
+  if (record.outcome === "failed") return "Not sent";
+  if (record.outcome === "refused") return "Refused";
+  if (record.outcome === "needs_human") return "Needs you";
+  if (record.stage) return STAGE_LABELS[record.stage];
+  if (record.outcome === "replayed") return "Already in Cubby";
+  return record.outcome === "saved" ? "Saved" : "Sent";
 }
 
-let clipPage: PageInfo | null = null;
-let clipKey = "";
-let clipSaveSeq = 0;
-/** The primary save action for an unseen page (shown only after context resolves unmatched). */
-function renderClipper(state: ExtensionState, info: PageInfo) {
-  const clipper = byId("clipper");
-  const detected = info.detected;
-  const config = state.config?.config;
-  const matched = hasContextMatch(info.context);
-  const readyForSave = info.contextState === "unmatched";
-  if (
-    !detected ||
-    !config ||
-    matched ||
-    !readyForSave ||
-    detected.kind === "pdf"
-  ) {
-    clipper.hidden = true;
-    return;
-  }
-  clipper.hidden = false;
-  const vendorAcct = info.context?.vendorAccount ?? null;
-  const wishlistParties = (info.context?.wishlistParties ?? []).map(
-    (party) => ({
-      value: "wishlist:" + party.shortcode,
-      label: party.name,
-      group: party.shortcode,
-    }),
-  );
-  const defaultWishlistValue = info.context?.currentPartyId
-    ? "wishlist:" + info.context.currentPartyId
-    : (wishlistParties[0]?.value ?? null);
-  const key = `${info.connKey ?? ""}|${info.grantId ?? ""}|${info.tab.id ?? ""}|${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}|${wishlistParties.length}`;
-  if (clipPage === info && clipKey === key) return;
-  clipPage = info;
-  clipKey = key;
-  ++clipSaveSeq;
-  byId<HTMLInputElement>("clip-note").value = "";
-  byId<HTMLInputElement>("clip-tags").value = "";
+const isProblem = (record: ActivityRecord) =>
+  ["failed", "refused", "needs_human"].includes(record.outcome) ||
+  record.stage === "needs_review";
 
-  const modeField = byId<HTMLFieldSetElement>("clip-mode");
-  const pickerBox = byId("clip-picker");
-  const projects = (info.context?.recentProjects ?? []).map((project) => ({
-    value: "project:" + project.shortcode,
-    label: project.name,
-    group: project.shortcode,
-  }));
-  byId("clip-mode-wishlist-label").hidden = wishlistParties.length === 0;
-  byId("clip-mode-project-label").hidden = projects.length === 0;
-  modeField.hidden =
-    detected.kind !== "product" ||
-    (projects.length === 0 && wishlistParties.length === 0);
-  byId("clip-note-row").hidden = detected.kind !== "product";
-  const clipTagsRow = byId("clip-tags-row");
-  clipTagsRow.hidden = true;
-
-  const save = byId<HTMLButtonElement>("clip-save");
-  const defaultSaveLabel =
-    detected.kind === "recipe"
-      ? "Save recipe"
-      : detected.kind === "order"
-        ? "Save order"
-        : detected.kind === "product"
-          ? "Save product"
-          : "Save to Cubby";
-  const investigateBtn = byId<HTMLButtonElement>("clip-investigate");
-  const clipPi = byId("clip-pi");
-  clipPi.hidden = !vendorAcct;
-  const clipResult = byId("clip-result");
-  clipResult.hidden = true;
-  let chosen: string | null = null;
-
-  const drawPicker = () => {
-    const mode =
-      document.querySelector<HTMLInputElement>(
-        'input[name="clip-mode"]:checked',
-      )?.value ?? "product";
+/** Checks one parcel again after the member cleared what stopped it. */
+function retryParcel(
+  resumeParcel: string,
+  retryOrigin: string,
+  initiatingGrantId: string,
+): HTMLElement[] {
+  const feedback = element("span", { className: "muted" });
+  feedback.setAttribute("role", "status");
+  const check = async () => {
+    retry.disabled = true;
+    const current = await readState();
     if (
-      detected.kind === "product" &&
-      mode === "wishlist" &&
-      wishlistParties.length
+      current.config?.config.grant.id !== initiatingGrantId ||
+      current.paused ||
+      current.connection?.signedOut ||
+      current.connection?.refusedAt
     ) {
-      pickerBox.hidden = false;
-      clipTagsRow.hidden = false;
-      save.textContent = "Save to wishlist";
-      picker(
-        pickerBox,
-        "clip-target",
-        wishlistParties,
-        (value) => {
-          chosen = value;
-          save.disabled = !value;
-        },
-        defaultWishlistValue,
-      );
-    } else if (
-      detected.kind === "product" &&
-      mode === "project" &&
-      projects.length
-    ) {
-      pickerBox.hidden = false;
-      clipTagsRow.hidden = true;
-      save.textContent = defaultSaveLabel;
-      picker(pickerBox, "clip-target", projects, (value) => {
-        chosen = value;
-        save.disabled = !value;
-      });
-    } else {
-      pickerBox.hidden = true;
-      clipTagsRow.hidden = true;
-      chosen = null;
-      save.disabled = false;
-      save.textContent = defaultSaveLabel;
+      feedback.textContent =
+        "Check the current browser connection before retrying.";
+      retry.disabled = false;
+      return;
     }
+    const { sites, enabled, packagesPaused } = await carrierEligibility(
+      initiatingGrantId,
+      current,
+    );
+    const siteStatus = sites.find(
+      (entry) => entry.origin === retryOrigin,
+    )?.status;
+    const problem =
+      !enabled.length || !siteStatus || siteStatus === "disabled"
+        ? "disabled"
+        : packagesPaused
+          ? "package_paused"
+          : siteStatus;
+    if (problem && problem !== "eligible") {
+      feedback.textContent = {
+        disabled: "Turn on this carrier in settings after verification.",
+        package_paused:
+          "Resume package checks in Capture settings before retrying.",
+        denied: "This site is blocked in Capture settings.",
+        permission_missing:
+          "Allow site access at the top of Capture before retrying.",
+        verification_paused:
+          "Resume tracking at the top of Capture before retrying.",
+      }[problem];
+      retry.disabled = false;
+      return;
+    }
+    feedback.textContent = "Checking this parcel…";
+    const started = await sendToWorker<number | null>({
+      type: "check-now",
+      grantId: initiatingGrantId,
+      resumeParcel,
+    }).catch(() => null);
+    feedback.textContent =
+      started === null
+        ? "Couldn’t reach Capture."
+        : started
+          ? "See the new check in Recent activity."
+          : "No retry started. Check that tracking is enabled and this parcel still needs verification.";
+    retry.disabled = !!started;
   };
-  for (const radio of document.querySelectorAll<HTMLInputElement>(
-    'input[name="clip-mode"]',
-  ))
-    handle(radio, "change", drawPicker);
-  drawPicker();
-
-  const destination: ClipDestination =
-    detected.kind === "recipe"
-      ? "recipe"
-      : detected.kind === "order"
-        ? "order"
-        : detected.kind === "product"
-          ? "product"
-          : "auto";
-  save.hidden = detected.kind === "order_list";
-
-  if (vendorAcct) {
-    investigateBtn.hidden = false;
-    clipPi.replaceChildren(piActions(investigateBtn, info, "vendor_account"));
-    investigateBtn.textContent =
-      detected.kind === "order_list" ? "Review order history" : "Check with Pi";
-    investigateBtn.disabled = false;
-    handle(investigateBtn, "click", () => {
-      const safePageUrl =
-        info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-      void launchInvestigate({
-        targetKind: "vendor_account",
-        shortcode: vendorAcct.shortcode,
-        ...(safePageUrl ? { url: safePageUrl } : {}),
-        targetLabel: vendorAcct.vendorName,
-        button: investigateBtn,
-        info,
-      });
+  const retry = button("Retry parcel", () => {
+    void check().catch(() => {
+      retry.disabled = false;
+      feedback.textContent = "Couldn’t read tracking settings.";
     });
-  } else {
-    investigateBtn.hidden = true;
-  }
+  });
+  return [retry, feedback];
+}
 
-  handle(save, "click", () => {
-    if (!info.tab.id) return;
-    const reqSeq = ++clipSaveSeq;
-    const reqClipKey = key;
-    save.disabled = true;
-    const noteValue =
-      detected.kind === "product"
-        ? byId<HTMLInputElement>("clip-note").value.trim()
-        : "";
-    const parsedTargets = targetsFor(chosen);
-    const wishlistTags = parsedTargets.wishlistPartyId
-      ? byId<HTMLInputElement>("clip-tags")
-          .value.split(",")
-          .map((tag) => tag.trim())
-          .filter(Boolean)
-      : [];
-    const targets: ClipTargets = {
-      ...parsedTargets,
-      ...(noteValue ? { note: noteValue } : {}),
-      ...(parsedTargets.wishlistPartyId && noteValue
-        ? { wishlistNote: noteValue }
-        : {}),
-      ...(wishlistTags.length ? { wishlistTags } : {}),
+type ActivityRow = {
+  at: number;
+  title: string;
+  href: string | null;
+  outcome: string;
+  problem?: boolean;
+  facts?: (string | null | undefined)[];
+  /** A parcel check that stopped, to run again. */
+  parcel?: { shortcode: string; origin: string } | null;
+};
+
+function activityRow(row: ActivityRow) {
+  const title = element("h3");
+  title.append(row.href ? link(row.href, row.title) : row.title);
+  const facts = element("p", { className: "muted" });
+  const status = element("span", { text: row.outcome });
+  status.classList.toggle("problem", Boolean(row.problem));
+  facts.append(status);
+  for (const fact of row.facts ?? [])
+    if (fact) facts.append(" · ", element("span", { text: fact }));
+  const item = element("li");
+  item.append(title, facts);
+  if (row.parcel && grantId)
+    item.append(
+      ...retryParcel(row.parcel.shortcode, row.parcel.origin, grantId),
+    );
+  return item;
+}
+
+function activityRows(
+  { origin }: Connection,
+  state: ExtensionState,
+  session: SessionState,
+): ActivityRow[] {
+  const at = (path: string) => new URL(path, origin).href;
+  const saved = state.activity.map((record) => {
+    const { entityShortcode: shortcode, orderId, retryOrigin } = record;
+    return {
+      at: Date.parse(record.at),
+      title: record.title,
+      href: shortcode
+        ? at("/" + shortcode)
+        : orderId
+          ? at("/search?q=" + encodeURIComponent(orderId))
+          : null,
+      outcome: outcomeLabel(record),
+      problem: isProblem(record),
+      facts: [
+        shortDate(record.at),
+        money(record.total),
+        record.enrichment,
+        record.previews?.map((preview) => preview.title).join(", "),
+      ],
+      parcel:
+        !state.paused &&
+        shortcode &&
+        retryOrigin &&
+        record.key === "evidence:" + shortcode
+          ? { shortcode, origin: retryOrigin }
+          : null,
     };
-    clipResult.hidden = false;
-    clipResult.classList.remove("problem");
-    clipResult.textContent = "Saving…";
-    void sendToWorker<ClipResult>({
-      type: "clip",
-      tabId: info.tab.id,
-      destination,
-      ...(destination === "order" ? { intent: "save" as const } : {}),
-      targets,
-      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
-    }).then(async (outcome) => {
-      if (reqSeq !== clipSaveSeq || clipKey !== reqClipKey) return;
-      save.disabled = false;
-      clipResult.replaceChildren();
-      if (!outcome?.ok) {
-        clipResult.classList.add("problem");
-        clipResult.textContent = outcome?.message ?? "Couldn’t save.";
-        return;
-      }
-      const response = outcome.response;
-      clipResult.classList.toggle(
-        "problem",
-        response.stage === "needs_review" || response.reviewReasons.length > 0,
-      );
-      clipResult.append(element("span", { text: clipSummary(response) }));
-      if (response.entity && state.connection)
-        clipResult.append(
-          " ",
-          entityLinks(state.connection.origin, response.entity.shortcode),
-        );
-      await loadContext(info);
-      await render();
-    });
   });
-}
-
-function renderPageState(text: string, tone?: "warning" | "problem") {
-  const status = byId("page-state");
-  if (status.textContent !== text) status.textContent = text;
-  status.hidden = !text;
-  status.dataset["tone"] = tone ?? "";
-}
-
-function clearPageActions() {
-  projectSaveContext = null;
-  for (const id of [
-    "page-header",
-    "memory",
-    "clipper",
-    "project-save-drawer",
-    "similar",
-  ])
-    byId(id).hidden = true;
-}
-
-function renderLocalPageState(state: ExtensionState, hint: typeof localPage) {
-  if (hint?.denied) {
-    renderPageState("Cubby doesn’t read this page.");
-  } else if (state.paused) {
-    renderPageState(
-      "Paused. Nothing on this browser is read or sent.",
-      "warning",
-    );
-  } else if (hint) {
-    const domain = displayDomain(hint.url);
-    if (configSyncFailed) {
-      renderPageState(
-        hint.known
-          ? `${domain} · Known from the last sync. Cubby is unavailable.`
-          : `${domain} · Cubby is unavailable.`,
-        "warning",
-      );
-    } else {
-      renderPageState(
-        hint.known
-          ? isConfigFresh(state.config)
-            ? `${domain} · Known to Cubby · Checking record…`
-            : `${domain} · Known from the last sync · Checking record…`
-          : `${domain} · Checking page…`,
-      );
-    }
-  } else {
-    renderPageState("Open a website to see its Cubby context.");
-  }
-}
-
-function renderCurrent(state: ExtensionState) {
-  const section = byId("current");
-  const { connection } = state;
-  const config = state.config?.config;
-  result.textContent = "";
-  result.classList.remove("problem");
-  const usable =
-    connection && !connection.refusedAt && !connection.signedOut
-      ? connection
-      : null;
-  const hint =
-    localPage?.connKey === connectionKeyOf(connection, config?.grant.id)
-      ? localPage
-      : null;
-  section.hidden = !usable || (!page && !hint && !isSidePanel);
-  panelPageLink.hidden = section.hidden;
-  if (!usable || !page) {
-    clearPageActions();
-    renderLocalPageState(state, hint);
-    return;
-  }
-  const info = page;
-  if (info.denied || state.paused) {
-    clearPageActions();
-    renderPageState("");
-    result.textContent = info.denied
-      ? "Cubby doesn’t read this page."
-      : "Paused. Nothing on this browser is read or sent.";
-    return;
-  }
-  if (info.contextState === "deferred") {
-    clearPageActions();
-    renderPageState("Page hasn’t been checked in Cubby.");
-    result.replaceChildren();
-    const row = element("div", { className: "row-actions" });
-    row.append(
-      element("span", {
-        className: "muted",
-        text: displayDomain(info.url),
-      }),
-    );
-    const checkBtn = element("button", {
-      className: "btn primary",
-      text: "Check in Cubby",
-    });
-    checkBtn.type = "button";
-    checkBtn.addEventListener("click", () => {
-      void (async () => {
-        const latest = await readState();
-        if (!latest.connection || latest.connection.refusedAt) return;
-        if (info.tab.id === undefined) return;
-        const pinnedTab = { id: info.tab.id, url: info.url, rev: pageRevision };
-        checkBtn.disabled = true;
-        const synced = await ensureFreshConfig(latest.connection);
-        if (synced) {
-          await loadPage(await readState(), {
-            mode: "active",
-            pinnedTab,
-          }).catch(() => {});
-        }
-        checkBtn.disabled = false;
-        await render();
-      })();
-    });
-    row.append(checkBtn);
-    result.append(row);
-    return;
-  }
-  renderPageHeader(info);
-  if (
-    info.contextState === "failed" ||
-    info.contextState === "account_changed"
-  ) {
-    byId("memory").hidden = true;
-    byId("clipper").hidden = true;
-    byId("similar").hidden = true;
-    byId("project-save-drawer").hidden = true;
-    projectSaveContext = null;
-    const accountChanged = info.contextState === "account_changed";
-    renderPageState(
-      accountChanged
-        ? "The signed-in Cubby account changed. Sync before using this page."
-        : "Cubby is unavailable. The page couldn’t be checked.",
-      "warning",
-    );
-    const row = element("span", { className: "row-actions" });
-    const lastMatch =
-      info.context?.purchase ?? info.context?.product ?? info.context?.recipe;
-    if (!accountChanged && lastMatch) {
-      row.append(
-        link(
-          new URL("/" + lastMatch.shortcode, usable.origin).href,
-          "Last known record ↗",
-        ),
-      );
-    }
-    const retryBtn = element("button", {
-      className: "secondary",
-      text: accountChanged ? "Sync account" : "Retry check",
-    });
-    retryBtn.type = "button";
-    retryBtn.addEventListener("click", () => {
-      retryBtn.disabled = true;
-      void (accountChanged ? start() : loadContext(info).then(() => render()));
-    });
-    row.append(retryBtn);
-    result.append(row);
-    return;
-  }
-  const status = info.detected?.challenge
-    ? "Sign-in or verification required on this site."
-    : info.detected?.multiRecord && skipPageContext(info.detected)
-      ? "This page lists several records."
-      : info.contextState === "loading" || info.contextState === "idle"
-        ? hint?.known
-          ? "Known to Cubby · Checking record…"
-          : "Checking this page…"
-        : info.contextState === "unmatched" && !info.detected
-          ? `${BROWSER_NAME} couldn’t read this page.`
-          : info.contextState === "unmatched"
-            ? "No matching record in Cubby."
-            : "";
-  renderPageState(status);
-  if (info.contextState === "idle" || info.contextState === "loading") {
-    for (const id of ["memory", "clipper", "project-save-drawer", "similar"]) {
-      byId(id).hidden = true;
-    }
-    return;
-  }
-  const hadAttachmentFocus =
-    document.activeElement?.classList.contains("pi-attach-page");
-  renderMemory(usable.origin, info);
-  renderClipper(state, info);
-  if (hadAttachmentFocus) {
-    section
-      .querySelector<HTMLInputElement>(".pi-attach-page")
-      ?.focus({ preventScroll: true });
-  }
-  renderProjectSaveDrawer(state, info);
-  renderSimilar(usable.origin, info);
-}
-
-let projectSaveKey = "";
-let selectedProjectSaveTarget: {
-  kind: "project" | "task";
-  shortcode: string;
-  title: string;
-} | null = null;
-let projectSaveSearchTimer: ReturnType<typeof setTimeout> | null = null;
-let projectSaveSearchSeq = 0;
-let projectSaveSubmitSeq = 0;
-
-let projectSaveListenersWired = false;
-let projectSaveContext: {
-  origin: string;
-  installationId: string;
-  connKey: string | null;
-  grantId: string | null;
-  tabId: number | undefined;
-  url: string;
-  safeUrl: string;
-  title: string;
-  productShortcode?: string;
-} | null = null;
-
-function wireProjectSaveListenersOnce() {
-  if (projectSaveListenersWired) return;
-  projectSaveListenersWired = true;
-  const quickBox = byId("project-save-quick");
-  const searchInput = byId<HTMLInputElement>("project-save-search");
-  const resultsEl = byId("project-save-results");
-  const noteInput = byId<HTMLInputElement>("project-save-note");
-  const saveBtn = byId<HTMLButtonElement>("project-save-btn");
-  const statusEl = byId("project-save-status");
-
-  searchInput.addEventListener("input", () => {
-    if (projectSaveSearchTimer !== null) {
-      clearTimeout(projectSaveSearchTimer);
-      projectSaveSearchTimer = null;
-    }
-    const ctx = projectSaveContext;
-    const q = searchInput.value.trim();
-    const seq = ++projectSaveSearchSeq;
-    if (!ctx || q.length < 2) {
-      resultsEl.hidden = true;
-      resultsEl.replaceChildren();
-      return;
-    }
-    projectSaveSearchTimer = setTimeout(() => {
-      projectSaveSearchTimer = null;
-      void sendToWorker<SearchResponse | null>({
-        type: "search",
-        query: q,
-        limit: 6,
-        kinds: ["project", "task"],
-        expectedOrigin: ctx.origin,
-        expectedInstallationId: ctx.installationId,
-        ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
-      })
-        .catch(() => null)
-        .then((res) => {
-          if (seq !== projectSaveSearchSeq) return;
-          resultsEl.replaceChildren();
-          const items = (res?.results ?? []).filter(
-            (item) => item.kind === "project" || item.kind === "task",
-          );
-          if (items.length === 0) {
-            resultsEl.hidden = true;
-            return;
-          }
-          for (const item of items) {
-            const li = element("li");
-            const btn = element("button", {
-              className: "search-hit",
-              text: `${item.title} (${item.shortcode})`,
-            });
-            btn.type = "button";
-            btn.addEventListener("click", () => {
-              selectedProjectSaveTarget = {
-                kind: item.kind as "project" | "task",
-                shortcode: item.shortcode,
-                title: item.title,
-              };
-              for (const el of quickBox.querySelectorAll(".quick-chip")) {
-                el.classList.remove("selected");
-              }
-              resultsEl.hidden = true;
-              saveBtn.disabled = false;
-              saveBtn.textContent = `Save to ${item.title}`;
-            });
-            li.append(btn);
-            resultsEl.append(li);
-          }
-          resultsEl.hidden = false;
-        });
-    }, 180);
-  });
-
-  saveBtn.addEventListener("click", () => {
-    const target = selectedProjectSaveTarget;
-    const ctx = projectSaveContext;
-    if (!target || !ctx) return;
-    const reqSeq = ++projectSaveSubmitSeq;
-    const reqConnKey = ctx.connKey;
-    saveBtn.disabled = true;
-    statusEl.hidden = false;
-    statusEl.classList.remove("problem");
-    statusEl.textContent = "Saving…";
-    const note = noteInput.value.trim();
-    void sendToWorker<
-      { ok: true; result: QuickActionResponse } | { ok: false; message: string }
-    >({
-      type: "quick-action",
-      ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
-      action: {
-        action: "save_page_to_project",
-        target:
-          target.kind === "project"
-            ? { kind: "project", shortcode: target.shortcode }
-            : { kind: "task", shortcode: target.shortcode },
-        url: ctx.safeUrl,
-        title: ctx.title,
-        ...(note ? { note } : {}),
-        ...(ctx.productShortcode
-          ? { productShortcode: ctx.productShortcode }
-          : {}),
-      },
-    })
-      .catch(() => null)
-      .then((res) => {
-        if (
-          reqSeq !== projectSaveSubmitSeq ||
-          projectSaveContext?.connKey !== reqConnKey ||
-          ctx.tabId !== page?.tab.id ||
-          ctx.url !== page?.url
-        ) {
-          return;
-        }
-        saveBtn.disabled = false;
-        statusEl.replaceChildren();
-        if (!res?.ok) {
-          statusEl.classList.add("problem");
-          statusEl.textContent = res?.message ?? "Could not save to Cubby.";
-          return;
-        }
-        statusEl.classList.remove("problem");
-        statusEl.append(
-          element("span", { text: res.result.summary }),
-          " ",
-          link(
-            new URL(res.result.entityUrl, ctx.origin).href,
-            "Open ↗",
-            "order-link",
-          ),
-        );
-      });
-  });
-}
-
-function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
-  const drawer = byId<HTMLDetailsElement>("project-save-drawer");
-  const connection = state.connection;
-  const detected = info.detected;
-  const safeUrl = detected?.pageUrl ?? bareUrl(info.url);
-  const kind = effectivePageKind(info);
-  if (
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    !detected ||
-    !safeUrl ||
-    !isHttpsUrl(safeUrl) ||
-    detected.challenge ||
-    kind === "order" ||
-    kind === "order_list" ||
-    kind === "pdf" ||
-    isStatementLikePage(info)
-  ) {
-    projectSaveContext = null;
-    drawer.hidden = true;
-    return;
-  }
-  drawer.hidden = false;
-  projectSaveContext = {
-    origin: connection.origin,
-    installationId: connection.installationId,
-    connKey: info.connKey,
-    grantId: info.grantId,
-    tabId: info.tab.id,
-    url: info.url,
-    safeUrl,
-    title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
-    ...(info.context?.product?.shortcode
-      ? { productShortcode: info.context.product.shortcode }
-      : {}),
-  };
-  wireProjectSaveListenersOnce();
-
-  const recentProjects = info.context?.recentProjects ?? [];
-  const nextKey = `${info.connKey ?? ""}|${info.tab.id ?? ""}|${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
-  const quickBox = byId("project-save-quick");
-  const searchInput = byId<HTMLInputElement>("project-save-search");
-  const resultsEl = byId("project-save-results");
-  const noteInput = byId<HTMLInputElement>("project-save-note");
-  const saveBtn = byId<HTMLButtonElement>("project-save-btn");
-  const statusEl = byId("project-save-status");
-
-  const syncSaveBtn = () => {
-    if (!selectedProjectSaveTarget) {
-      saveBtn.disabled = true;
-      saveBtn.textContent = "Pick a Project or Task";
-      return;
-    }
-    saveBtn.disabled = false;
-    saveBtn.textContent = `Save to ${selectedProjectSaveTarget.title}`;
-  };
-
-  if (projectSaveKey !== nextKey) {
-    projectSaveKey = nextKey;
-    selectedProjectSaveTarget = null;
-    searchInput.value = "";
-    noteInput.value = "";
-    resultsEl.hidden = true;
-    resultsEl.replaceChildren();
-    statusEl.hidden = true;
-    statusEl.textContent = "";
-    statusEl.classList.remove("problem");
-
-    quickBox.replaceChildren();
-    for (const proj of recentProjects.slice(0, 5)) {
-      const chip = element("button", {
-        className: "quick-chip",
-        text: proj.name,
-      });
-      chip.type = "button";
-      chip.addEventListener("click", () => {
-        selectedProjectSaveTarget = {
-          kind: "project",
-          shortcode: proj.shortcode,
-          title: proj.name,
-        };
-        for (const el of quickBox.querySelectorAll(".quick-chip")) {
-          el.classList.toggle("selected", el === chip);
-        }
-        resultsEl.hidden = true;
-        syncSaveBtn();
-      });
-      quickBox.append(chip);
-    }
-    syncSaveBtn();
-  }
-}
-
-let lastActivitySignature = "";
-function renderRecent(state: ExtensionState, session: SessionState) {
-  const { connection } = state;
-  const section = byId("history");
-  const available = Boolean(
-    connection &&
-    !connection.refusedAt &&
-    !connection.signedOut &&
-    state.config,
-  );
-  section.hidden = !available;
-  panelNav.hidden = !available || !isSidePanel;
-  byId("popup-activity").hidden = !available || isSidePanel;
-  openPanelButton.hidden = !hasSidePanelApi || isSidePanel || sidePanelOpen;
-  if (!available || !connection) {
-    captureList.replaceChildren();
-    byId("latest-activity").replaceChildren();
-    lastActivitySignature = "";
-    return;
-  }
-  panelWork.href = new URL("/work", connection.origin).href;
-  const origin = connection.origin;
   const runs = session.activeRuns.map((run) => {
-    const status = liveRunStatusByCode.get(run.runShortcode);
+    const status = runStatuses.get(run.runShortcode);
     return {
       at: run.startedAt,
       title: run.targetLabel,
-      outcome: status
-        ? runStatusBadge(status).label
-        : run.terminal
-          ? "Pi case"
-          : "Pi case started",
-      href: new URL(status?.runUrl ?? run.runUrl, origin).href,
+      href: at(run.runUrl),
+      outcome: isRunning(run)
+        ? status?.pendingIntervention
+          ? "Needs you"
+          : "Working"
+        : !status || status.status === "completed"
+          ? "Finished"
+          : "Couldn’t finish",
     };
   });
-  const rows = [
-    ...state.activity.map((activity) => ({
-      at: Date.parse(activity.at),
-      title: activity.title,
-      outcome: outcomeLabel(activity),
-      href: activity.entityShortcode
-        ? new URL("/" + activity.entityShortcode, origin).href
-        : null,
-      activity,
-    })),
-    ...runs.map((run) => ({ ...run, activity: null })),
-  ]
+  return [...saved, ...runs]
     .sort((a, b) => (b.at || 0) - (a.at || 0))
     .slice(0, 20);
-  const signature = JSON.stringify([
-    origin,
-    state.config?.config.grant.id,
-    state.paused,
-    rows,
-  ]);
-  if (signature === lastActivitySignature) return;
-  lastActivitySignature = signature;
-  byId("history-count").textContent = String(rows.length);
-  captureList.replaceChildren(
-    ...rows.map((row) => {
-      if (row.activity) return activityRow(origin, row.activity, state);
-      const item = element("li");
-      item.append(
-        row.href ? link(row.href, row.title, "order-title") : row.title,
-        element("span", { className: "order-meta", text: row.outcome }),
-      );
-      return item;
-    }),
+}
+
+let shownActivity = "";
+/** Everything this browser saved or asked Cubby to do, newest first. */
+function renderRecent(state: ExtensionState, session: SessionState) {
+  const rows =
+    connKey && state.connection
+      ? activityRows(state.connection, state, session)
+      : [];
+  // Redrawing drops keyboard focus, so do it only when something changed.
+  const key = JSON.stringify([connKey, rows]);
+  if (key === shownActivity) return;
+  shownActivity = key;
+  byId("captures").replaceChildren(...rows.map(activityRow));
+  byId("captures-empty").hidden = rows.length > 0;
+  const [first] = rows;
+  const label = first && `${first.outcome} · ${first.title}`;
+  byId("latest-activity").replaceChildren(
+    label
+      ? first.href
+        ? link(first.href, label)
+        : label
+      : connKey
+        ? "Nothing saved yet"
+        : "",
   );
-  capturesEmpty.hidden = rows.length > 0;
-  const latest = byId("latest-activity");
-  const first = rows[0];
-  if (!first) {
-    latest.textContent = "No browser activity yet";
-  } else {
-    const label = `${first.outcome} · ${first.title}`;
-    latest.replaceChildren(first.href ? link(first.href, label) : label);
-    latest.title = label;
-  }
 }
 
-// Instant ⌘⇧Y household search inside the popup.
-let searchTimer: ReturnType<typeof setTimeout> | null = null;
-let searchSeq = 0;
-let lastSearchConnectionKey: string | null = null;
-let activeSearchConnection: ExtensionState["connection"] = null;
-let activeSearchGrantId: string | null = null;
-
-function connectionKeyOf(
-  connection: ExtensionState["connection"],
-  grantId?: string | null,
-): string | null {
-  if (!connection || connection.refusedAt || connection.signedOut) return null;
-  return `${connection.origin}|${connection.installationId}|${grantId ?? ""}`;
-}
-
-function clearSearch() {
-  if (searchTimer !== null) {
-    clearTimeout(searchTimer);
-    searchTimer = null;
-  }
-  searchSeq++;
-  searchInput.value = "";
-  searchResults.hidden = true;
-  searchResults.replaceChildren();
-}
-
-searchInput.addEventListener("input", () => {
-  if (searchTimer !== null) {
-    clearTimeout(searchTimer);
-    searchTimer = null;
-  }
-  const query = searchInput.value.trim();
-  const initiatingConn = activeSearchConnection;
-  const initiatingGrantId = activeSearchGrantId;
-  const initiatingKey = connectionKeyOf(initiatingConn, initiatingGrantId);
-  if (!query || !initiatingConn || !initiatingKey || !initiatingGrantId) {
-    searchSeq++;
-    searchResults.hidden = true;
-    searchResults.replaceChildren();
-    return;
-  }
-  const seq = ++searchSeq;
-  searchTimer = setTimeout(() => {
-    searchTimer = null;
-    void (async () => {
-      if (seq !== searchSeq) return;
-      const state = await readState();
-      if (
-        seq !== searchSeq ||
-        connectionKeyOf(
-          state.connection,
-          state.config?.config.grant.id ?? null,
-        ) !== initiatingKey
-      ) {
-        return;
-      }
-      const origin = initiatingConn.origin;
-      const res = await sendToWorker<SearchResponse | null>({
-        type: "search",
-        query,
-        limit: 8,
-        expectedOrigin: initiatingConn.origin,
-        expectedInstallationId: initiatingConn.installationId,
-        expectedGrantId: initiatingGrantId,
-      }).catch(() => null);
-      if (seq !== searchSeq) return;
-      const freshState = await readState();
-      if (
-        seq !== searchSeq ||
-        connectionKeyOf(
-          freshState.connection,
-          freshState.config?.config.grant.id ?? null,
-        ) !== initiatingKey
-      ) {
-        return;
-      }
-      const hits = res?.results ?? [];
-      searchResults.hidden = false;
-      if (!hits.length) {
-        searchResults.replaceChildren(
-          element("li", {
-            className: "search-empty",
-            text: "No matches in Cubby.",
-          }),
-        );
-        return;
-      }
-      searchResults.replaceChildren(
-        ...hits.map((hit) => {
-          const li = element("li");
-          const a = element("a", { className: "search-hit" });
-          a.href = new URL(hit.url, origin).href;
-          a.target = "_blank";
-          a.rel = "noreferrer";
-          const main = element("span", { className: "search-hit-main" });
-          main.append(
-            element("span", { className: "search-hit-title", text: hit.title }),
-          );
-          if (hit.subtitle) {
-            main.append(
-              element("span", {
-                className: "search-hit-sub",
-                text: hit.subtitle,
-              }),
-            );
-          }
-          a.append(
-            main,
-            element("span", {
-              className: "search-hit-code",
-              text: hit.shortcode,
-            }),
-          );
-          li.append(a);
-          return li;
-        }),
-      );
-    })();
-  }, 180);
-});
-
-searchInput.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    clearSearch();
-  } else if (event.key === "Enter") {
-    const first =
-      searchResults.querySelector<HTMLAnchorElement>("a.search-hit");
-    if (first) {
-      event.preventDefault();
-      window.open(first.href, "_blank", "noreferrer");
-    }
-  }
-});
-
-pause.addEventListener("change", () => {
-  const paused = pause.checked;
-  // A render begun before the click can still be reading the old setting.
-  pause.disabled = true;
-  void setPaused(paused).then(
-    () => {
-      pause.disabled = false;
-      if (!paused) void start();
-      else void render();
-    },
-    () => {
-      pause.disabled = false;
-      showError("Could not save the browser pause setting.");
-      void render();
-    },
-  );
-});
-
-retrySyncBtn.addEventListener("click", () => {
-  retrySyncBtn.disabled = true;
-  showError(null);
-  void ensureDefaultConnection()
-    .then(() => sendToWorker<boolean>({ type: "sync-config" }))
-    .catch(() => false)
-    .then(async (ok) => {
-      retrySyncBtn.disabled = false;
-      if (!ok) {
-        const latest = await readState();
-        if (!latest.connection?.signedOut && !latest.connection?.refusedAt) {
-          showError("Could not reach Cubby. Check that you are signed in.");
-        }
-      }
-      await start();
-    });
-});
-
-reenableBrowserBtn.addEventListener("click", () => {
-  reenableBrowserBtn.disabled = true;
-  showError(null);
-  void sendToWorker<boolean>({ type: "re-enable-browser" })
-    .catch(() => false)
-    .then(async () => {
-      reenableBrowserBtn.disabled = false;
-      await start();
-    });
-});
-
-devOriginForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const raw = devOriginInput.value.trim();
-  let origin: string;
-  try {
-    origin = new URL(raw).origin;
-  } catch {
-    showError("Enter a valid http:// or https:// Cubby origin.");
-    return;
-  }
-  if (!isAllowedCaptureOrigin(origin)) {
-    showError("That Cubby origin is not allowed by this build.");
-    return;
-  }
-  showError(null);
-  activeSearchConnection = null;
-  clearSearch();
-  const submitBtn = devOriginForm.querySelector<HTMLButtonElement>(
-    'button[type="submit"]',
-  );
-  if (submitBtn) submitBtn.disabled = true;
-  void (async () => {
-    const ok = await sendToWorker<boolean>({
-      type: "set-dev-origin",
-      origin,
-    }).catch(() => false);
-    if (submitBtn) submitBtn.disabled = false;
-    if (ok) {
-      const latest = await readState();
-      await loadPage(latest, {
-        mode: isSidePanel ? "known_only" : "active",
-      }).catch(() => {});
-    }
-    await render();
-  })();
-});
-
-function triggerStagedUpdateReload() {
-  const bannerBtn = byId<HTMLButtonElement>("update-reload");
-  const inlineBtn = byId<HTMLButtonElement>("updater-inline-reload");
-  bannerBtn.disabled = true;
-  inlineBtn.disabled = true;
-  updaterMessage = "Applying update…";
-  renderUpdater();
-  void sendToWorker<{ ok: boolean; deferred?: boolean; message?: string }>({
-    type: "updater-activate",
-  })
-    .catch(() => null)
-    .then((res) => {
-      bannerBtn.disabled = false;
-      inlineBtn.disabled = false;
-      if (!res?.ok) {
-        updaterMessage = res?.message ?? "Could not reload right now.";
-        renderUpdater();
-      }
-    });
-}
-
-byId("update-reload").addEventListener("click", triggerStagedUpdateReload);
-byId("updater-inline-reload").addEventListener(
-  "click",
-  triggerStagedUpdateReload,
-);
-
-byId("updater-check").addEventListener("click", () => {
-  const btn = byId<HTMLButtonElement>("updater-check");
-  btn.disabled = true;
-  byId("updater-status-text").textContent = "Checking…";
-  void sendToWorker<UpdaterStatus | null>({ type: "updater-check" })
-    .catch(() => null)
-    .then((res) => {
-      btn.disabled = false;
-      updaterStatus = res;
-      updaterMessage = null;
-      renderUpdater();
-    });
-});
-
-byId("updater-reset").addEventListener("click", () => {
-  const btn = byId<HTMLButtonElement>("updater-reset");
-  btn.disabled = true;
-  updaterMessage = "Fetching latest release…";
-  renderUpdater();
-  void sendToWorker<{ ok: boolean; message?: string }>({
-    type: "updater-reset-release",
-  })
-    .catch(() => null)
-    .then((res) => {
-      btn.disabled = false;
-      if (!res?.ok) {
-        updaterMessage = res?.message ?? "Could not reset to release.";
-        renderUpdater();
-      }
-    });
-});
-
-let disconnectPending = false;
-byId("disconnect").addEventListener("click", () => {
-  if (disconnectPending) return;
-  const disconnectBtn = byId<HTMLButtonElement>("disconnect");
-  const initiatingGrantId = activeSearchGrantId;
-  if (!initiatingGrantId) {
-    showError("Sync Cubby before disabling this browser.");
-    return;
-  }
-  disconnectPending = true;
-  disconnectBtn.disabled = true;
-  void (async () => {
-    try {
-      const { connection, config } = await readState();
-      const liveGrantId = config?.config.grant.id ?? null;
-      if (liveGrantId !== initiatingGrantId) {
-        showError("Signed-in Cubby account changed; sync before disabling.");
-        await render();
-        return;
-      }
-      if (!connection) {
-        await render();
-        return;
-      }
-      const res = await cubby(connection, "grant", {
-        method: "DELETE",
-        timeout: 8_000,
-        expectedGrantId: initiatingGrantId,
-      }).catch(() => null);
-      if (res && res.status === 409) {
-        showError("Signed-in Cubby account changed; sync before disabling.");
-        await render();
-        return;
-      }
-      const wrote = await writeConnection(
-        {
-          ...connection,
-          signedOut: false,
-          refusedAt: new Date().toISOString(),
-          refusal: "Disabled on this browser.",
-        },
-        { onlyForGrantId: initiatingGrantId },
-      );
-      if (!wrote) {
-        showError("Signed-in Cubby account changed; sync before disabling.");
-        await render();
-        return;
-      }
-      activeSearchConnection = null;
-      activeSearchGrantId = null;
-      clearSearch();
-      page = null;
-      liveRunStatus = null;
-      liveRunStatusByCode.clear();
-      lastRunProposalStatusByCode.clear();
-      await render();
-    } finally {
-      disconnectPending = false;
-      disconnectBtn.disabled = false;
-    }
-  })();
-});
+byId("open-settings").addEventListener("click", () => showSettings(true));
+byId("close-settings").addEventListener("click", () => showSettings(false));
+byId("open-panel").addEventListener("click", openSidePanel);
 
 let renderQueued = false;
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && Object.hasOwn(changes, "connection")) {
-    activeSearchConnection = null;
-    clearSearch();
-  }
-  if (
-    area === "session" &&
-    (Object.hasOwn(changes, "activeRun") ||
-      Object.hasOwn(changes, "activeRuns") ||
-      Object.hasOwn(changes, "selectedRunShortcode"))
-  ) {
-    void pollActiveRunOnce();
-  }
+  if (area === "session" && Object.hasOwn(changes, "activeRuns"))
+    void pollRuns();
   if (
     (area === "local" &&
       Object.keys(changes).some(
@@ -5747,11 +1954,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
           key.startsWith("evidencePause:") ||
           key.startsWith("evidencePauseAuto:"),
       )) ||
-    (area === "session" &&
-      (Object.hasOwn(changes, "evidenceHandoff") ||
-        Object.hasOwn(changes, "activeRun") ||
-        Object.hasOwn(changes, "activeRuns") ||
-        Object.hasOwn(changes, "selectedRunShortcode")))
+    (area === "session" && Object.hasOwn(changes, "evidenceHandoff"))
   ) {
     if (renderQueued) return;
     renderQueued = true;
@@ -5773,9 +1976,7 @@ async function ensureFreshConfig(
     synced = res?.status === "ok";
   }
   configSyncFailed = !synced;
-  if (synced) {
-    showError(null);
-  }
+  if (synced) showError(null);
   return synced;
 }
 
@@ -5791,7 +1992,7 @@ if (isSidePanel) {
         const rev = ++pageRevision;
         page = null;
         localPage = null;
-        memoryOutcome = null;
+        resetAction();
         const state = await readState();
         const hint = await readLocalPage(state, tab);
         if (rev !== pageRevision) return;
@@ -5828,7 +2029,8 @@ if (isSidePanel) {
 }
 
 /** Render local identity first, then refresh policy before reading any DOM. */
-async function start() {
+/** `synced` when the worker has just refreshed Cubby's settings itself. */
+async function start(synced = false) {
   await ensureDefaultConnection();
   const state = await readState();
   const tab = await currentTab();
@@ -5842,27 +2044,28 @@ async function start() {
   void refreshUpdaterStatus();
   const { connection } = state;
   if (connection && !connection.refusedAt) {
-    void pollActiveRunOnce();
-    const synced = await ensureFreshConfig(connection);
-    if (synced && rev === pageRevision) {
+    // A new account starts its own polling; this restarts one that gave up.
+    if (runPollFailures) void pollRuns();
+    if (synced) configSyncFailed = false;
+    const fresh = synced || (await ensureFreshConfig(connection));
+    if (fresh && rev === pageRevision) {
       await loadPage(await readState(), {
         mode: isSidePanel ? "known_only" : "active",
         ...(tab?.url && tab.id !== undefined
           ? { pinnedTab: { id: tab.id, url: tab.url, rev } }
           : {}),
       }).catch(() => {});
-    } else if (!synced) {
-      const latest = await readState();
-      if (
-        latest.connection &&
-        !latest.connection.refusedAt &&
-        !latest.connection.signedOut
-      ) {
-        showError("Couldn’t refresh Cubby settings. Click Retry sync.");
-      }
     }
   }
   await render();
 }
 
+initSettings({
+  page: () => page,
+  pageRevision: () => pageRevision,
+  offline: () => configSyncFailed,
+  close: () => showSettings(false),
+  render,
+  reload: start,
+});
 void start();

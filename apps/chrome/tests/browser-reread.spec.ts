@@ -301,11 +301,14 @@ test("a Run rereads the loaded document and follows an observed link in its own 
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
     status("RUN-BBBB", "cancelled");
-    await page.evaluate(() =>
-      chrome.runtime.sendMessage({
-        type: "run-status",
-        runShortcode: "RUN-BBBB",
-      }),
+    await page.evaluate(
+      (expectedGrantId) =>
+        chrome.runtime.sendMessage({
+          type: "run-status",
+          runShortcode: "RUN-BBBB",
+          expectedGrantId,
+        }),
+      mock.config.grant.id,
     );
     await expect.poll(runner).toBeUndefined();
     expect(context.pages().filter((tab) => tab.url() === detail)).toEqual([

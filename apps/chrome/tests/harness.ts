@@ -228,6 +228,11 @@ export async function openOptions(harness: Harness): Promise<Page> {
   return page;
 }
 
+/** Settings sit behind the answer; Recent activity joins them in the popup. */
+export async function openSettings(options: Page) {
+  await options.getByRole("button", { name: "Open settings" }).click();
+}
+
 export async function connect(harness: Harness) {
   await harness.context.addCookies([
     {
@@ -239,7 +244,7 @@ export async function connect(harness: Harness) {
     },
   ]);
   const options = await openOptions(harness);
-  await options.locator("#settings > summary").click();
+  await openSettings(options);
   await options.locator("#dev-origin-input").fill(harness.mock.origin);
   await options.getByRole("button", { name: "Use server" }).click();
   await expect(

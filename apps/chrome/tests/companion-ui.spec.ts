@@ -8,9 +8,12 @@ import {
   connect,
   launch,
   LIST_URL,
+  openSettings,
   ORDER_URL,
   popupFor,
+  quiet,
   visit,
+  type Harness,
 } from "./harness.ts";
 import type { MockContext } from "./mock-cubby.ts";
 
@@ -32,16 +35,37 @@ const purchase: NonNullable<MockContext["purchase"]> = {
   recommendedAction: "enrich",
 };
 
-test("popup uses the local index, offers a useful action, and lets Pi start without attachment", async () => {
+const panelFor = async (harness: Harness, width = 320) => {
+  const panel = await harness.context.newPage();
+  await panel.goto(
+    `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
+  );
+  await panel.setViewportSize({ width, height: 900 });
+  return panel;
+};
+
+const knowOrder = async (harness: Harness) => {
+  const hash = await knownIndexHash(`url:${normalizeKnownUrl(ORDER_URL)}`);
+  harness.mock.setConfig((config) => {
+    config.knownIndex.hashes = [hash];
+  });
+  harness.mock.contexts.set(ORDER_URL, { purchase });
+};
+
+/** The Run the mock started, for a test to move along. */
+const startedRun = async (harness: Harness) => {
+  await expect.poll(() => harness.mock.runStatuses.size).toBe(1);
+  const [status] = harness.mock.runStatuses.values();
+  if (!status) throw Error("Missing synthetic Run");
+  return status;
+};
+
+test("the popup answers from the local index first and takes the action by keyboard", async () => {
   const harness = await launch("consented");
   try {
-    const hash = await knownIndexHash(`url:${normalizeKnownUrl(ORDER_URL)}`);
-    harness.mock.setConfig((config) => {
-      config.knownIndex.hashes = [hash];
-    });
-    harness.mock.contexts.set(ORDER_URL, { purchase });
+    await knowOrder(harness);
     const popup = await connect(harness);
-    await popup.setViewportSize({ width: 396, height: 720 });
+    await popup.setViewportSize({ width: 380, height: 600 });
     const order = await visit(harness, ORDER_URL);
     let releaseContext = () => {};
     const contextGate = new Promise<void>((resolve) => {
@@ -54,245 +78,140 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
         await route.continue();
       },
     );
+    const fill = popup.getByRole("button", { name: "Fill in this order" });
     try {
       await popupFor(popup, order);
-      await expect(
-        popup.getByText("Known to Cubby · Checking record…", { exact: false }),
-      ).toBeVisible();
-      await expect(
-        popup.getByRole("button", { name: "Link products" }),
-      ).toBeHidden();
+      await expect(popup.locator("#answer-title")).toHaveText(
+        "This page is in Cubby",
+      );
+      await expect(fill).toBeHidden();
     } finally {
       releaseContext();
     }
-    await expect(
-      popup.getByRole("button", { name: "Link products" }),
-    ).toBeVisible();
-    const ask = popup.getByRole("group", { name: "Ask Pi" });
-    const attachment = ask.getByRole("checkbox", { name: /Attach this page/u });
-    await expect(attachment).toBeChecked();
-    await popup.bringToFront();
-    await attachment.focus();
-    await expect(attachment).toBeFocused();
-    await attachment.press("Space");
-    await ask
-      .getByRole("checkbox", { name: "Use included credits and plan only" })
-      .check();
-    await ask
-      .getByRole("combobox", { name: "Reconcile now" })
-      .selectOption("refresh_all");
+    await expect(fill).toBeInViewport({ ratio: 1 });
     expect(
-      await ask.evaluate(
-        (element) =>
-          element.scrollWidth <= element.clientWidth &&
-          element.getBoundingClientRect().right <= window.innerWidth,
+      await popup.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
       ),
     ).toBe(true);
-    await expect(ask.getByRole("button")).toBeInViewport({ ratio: 1 });
-    await expect(attachment).not.toBeChecked();
-    // The order visit also records a passive clip. Let it reach the popup
-    // before asserting that the subsequent Pi request is the newest event.
-    await expect(popup.locator("#latest-activity")).toContainText(
-      await order.title(),
-    );
-    await order.bringToFront();
-    await ask.getByRole("button", { name: "Repair with Pi" }).click();
+    await fill.focus();
+    await fill.press("Enter");
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
-      includedOnly: true,
-      reconciliation: { mode: "refresh_all" },
+      reconciliation: { mode: "fill_gaps" },
       shortcode: purchase.shortcode,
+      url: ORDER_URL,
     });
-    expect(harness.mock.investigations[0]).not.toHaveProperty("url");
-    expect(harness.mock.investigations[0]).not.toHaveProperty(
-      "initialObservation",
+    // The action is gone, so focus moves to what replaced it.
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
     );
-    await expect(popup.locator("#latest-activity")).toContainText(
-      purchase.title ?? "",
-    );
+    await expect(popup.locator("#answer-title")).toBeFocused();
   } finally {
     await harness.cleanup();
   }
 });
 
-test("a dated account reconciliation excludes the current page and order hints", async () => {
+for (const surface of ["popup", "panel"] as const)
+  test(`the open page refreshes when Cubby finishes working on it · ${surface}`, async () => {
+    const harness = await launch("consented");
+    try {
+      await knowOrder(harness);
+      const popup = await connect(harness);
+      const panel = surface === "panel" ? await panelFor(harness) : null;
+      const order = await visit(harness, ORDER_URL);
+      await popupFor(popup, order);
+      const view = panel ?? popup;
+      await expect(view.locator("#answer-title")).toHaveText(
+        "This order is missing details",
+      );
+      await popup.getByRole("button", { name: "Fill in this order" }).click();
+      const status = await startedRun(harness);
+      await expect(view.locator("#answer-title")).toHaveText(
+        "Cubby is working on this",
+      );
+      const reads = harness.mock.callsTo("context").length;
+      // Cubby saves directly: the Run ends with no proposal to watch.
+      harness.mock.contexts.set(ORDER_URL, {
+        purchase: {
+          ...purchase,
+          openGapCount: 0,
+          unlinkedItemCount: 0,
+          recommendedAction: "view",
+        },
+      });
+      status.status = "completed";
+      status.stage = "completed";
+      status.summary = "Added 1 item.";
+      await expect(view.locator("#answer-title")).toHaveText(
+        "This order is complete",
+      );
+      await expect(view.locator("#answer-note")).toContainText("Added 1 item.");
+      await quiet(3_000);
+      // One refresh for each open view, and none after that.
+      expect(harness.mock.callsTo("context").length - reads).toBe(
+        panel ? 2 : 1,
+      );
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+test("an account check reports its progress", async () => {
   const harness = await launch("consented");
   try {
     const popup = await connect(harness);
-    await popup.setViewportSize({ width: 396, height: 720 });
     const list = await visit(harness, LIST_URL);
     await popupFor(popup, list);
-    const group = popup.getByRole("group", { name: "Ask Pi" });
-    await group.getByText("Limit order dates").click();
-    const attachment = group.getByRole("checkbox", {
-      name: /Attach this page/u,
-    });
-    await expect(attachment).toBeChecked();
-    await group.getByLabel("From", { exact: true }).fill("2026-05-01");
-    await group.getByLabel("To", { exact: true }).fill("2026-05-30");
-    await expect(attachment).toBeDisabled();
-    expect(
-      await group.evaluate(
-        (element) =>
-          element.scrollWidth <= element.clientWidth &&
-          element.getBoundingClientRect().right <= window.innerWidth,
-      ),
-    ).toBe(true);
-    await expect(group.getByRole("button")).toBeInViewport({ ratio: 1 });
-    await expect(attachment).not.toBeChecked();
-    await group.getByRole("button").click();
-    await expect.poll(() => harness.mock.investigations.length).toBe(1);
-    expect(harness.mock.investigations[0]).toEqual({
-      targetKind: "vendor_account",
-      shortcode: "VACCT-SHP22",
-      mode: "repair",
-      reconciliation: {
-        mode: "fill_gaps",
-        from: "2026-05-01",
-        to: "2026-05-30",
-      },
-    });
-    const [status] = harness.mock.runStatuses.values();
-    if (!status) throw Error("Missing account reconciliation");
-    status.reconciliation = {
-      mode: "fill_gaps",
-      from: "2026-05-01",
-      to: "2026-05-30",
-    };
+    await popup.getByRole("button", { name: "Check these orders" }).click();
+    const status = await startedRun(harness);
     status.savedOrders = { loaded: 25, total: 77 };
-    const progress = popup.locator(".run-progress");
-    const lines = popup.locator(".run-progress > div");
-    await expect(lines).toHaveText([
-      "Fill gaps · 2026-05-01 to 2026-05-30",
-      "25 of 77 saved orders loaded",
+    await expect(popup.locator("#answer-facts li")).toHaveText([
+      "25 of 77 saved orders checked",
     ]);
-    status.savedOrders = {
-      loaded: 25,
-      total: 77,
-      storeDetails: { opened: 0, total: 14 },
-    };
-    await expect(lines).toHaveText([
-      "Fill gaps · 2026-05-01 to 2026-05-30",
-      "25 of 77 saved orders loaded",
-      "0 of 14 store order details opened",
-    ]);
-    status.savedOrders = {
-      loaded: 25,
-      total: 77,
-      storeDetails: { opened: 6, total: 14 },
-    };
-    await expect(lines).toHaveText([
-      "Fill gaps · 2026-05-01 to 2026-05-30",
-      "25 of 77 saved orders loaded",
-      "6 of 14 store order details opened",
-    ]);
-    status.savedOrders = {
-      loaded: 77,
-      total: 77,
-      storeDetails: { opened: 6, total: 14 },
-    };
-    await expect(lines).toHaveText([
-      "Fill gaps · 2026-05-01 to 2026-05-30",
-      "77 of 77 saved orders loaded",
-      "6 of 14 store order details opened",
-    ]);
-    await expect(progress).not.toContainText("verified");
-    expect(
-      await progress.evaluate(
-        (el) =>
-          el.scrollWidth <= el.clientWidth &&
-          el.getBoundingClientRect().right <= window.innerWidth,
-      ),
-    ).toBe(true);
-
-    const panel = await harness.context.newPage();
-    await panel.goto(
-      `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
-    );
-    await panel.setViewportSize({ width: 320, height: 720 });
-    const panelProgress = panel.locator(".run-progress");
-    await expect(panel.locator(".run-progress > div")).toHaveText([
-      "Fill gaps · 2026-05-01 to 2026-05-30",
-      "77 of 77 saved orders loaded",
-      "6 of 14 store order details opened",
-    ]);
-    expect(
-      await panelProgress.evaluate(
-        (el) =>
-          el.scrollWidth <= el.clientWidth &&
-          el.getBoundingClientRect().right <= window.innerWidth,
-      ),
-    ).toBe(true);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("panel retains the same Pi case and history while unknown tabs stay local", async () => {
+test("the panel shows what happened and keeps unknown tabs local", async () => {
+  test.setTimeout(90_000);
   const harness = await launch("consented");
   try {
-    const hash = await knownIndexHash(`url:${normalizeKnownUrl(ORDER_URL)}`);
-    harness.mock.setConfig((config) => {
-      config.knownIndex.hashes = [hash];
-    });
-    harness.mock.contexts.set(ORDER_URL, { purchase });
+    await knowOrder(harness);
     await harness.serve(
       OTHER_URL,
       "<title>Synthetic reading list</title><h1>Reading list</h1>",
     );
     const popup = await connect(harness);
-    const panel = await harness.context.newPage();
-    await panel.goto(
-      `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
-    );
-    await panel.setViewportSize({ width: 320, height: 900 });
+    const panel = await panelFor(harness);
     const order = await visit(harness, ORDER_URL);
     await popupFor(popup, order);
-    await expect(
-      panel.getByRole("button", { name: "Link products" }),
-    ).toBeVisible();
-    await popup
-      .getByRole("group", { name: "Ask Pi" })
-      .getByRole("button", { name: "Repair with Pi" })
-      .click();
-    await expect.poll(() => harness.mock.investigations.length).toBe(1);
-    expect(harness.mock.investigations[0]).toMatchObject({
-      url: ORDER_URL,
-      reconciliation: { mode: "fill_gaps" },
-    });
-    const firstRun = await panel.locator(".run-target").getAttribute("href");
-    expect(firstRun).toMatch(/\/runs\/RUN-/u);
-    await expect(panel.locator("#active-run")).toContainText(
-      "Reading store page",
-    );
-    await expect(
-      panel
-        .locator("#captures")
-        .getByRole("link", { name: purchase.title ?? "" }),
-    ).toHaveAttribute("href", firstRun!);
-    await expect(
-      panel.getByRole("link", { name: "All work ↗" }),
-    ).toHaveAttribute("href", `${harness.mock.origin}/work`);
+    await panel.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
+    status.steps = [
+      {
+        id: "1",
+        kind: "read",
+        url: ORDER_URL,
+        title: "Order details",
+        status: "completed",
+      },
+    ];
+    await expect(panel.locator("#steps li")).toHaveText(["Order detailsRead"]);
+    await expect(popup.locator("#steps")).toBeHidden();
+    const run = panel
+      .locator("#captures")
+      .getByRole("link", { name: purchase.title ?? "" });
+    await expect(run).toHaveAttribute("href", /\/runs\/RUN-/u);
 
     await visit(harness, OTHER_URL);
-    await expect(
-      panel.getByRole("button", { name: "Check in Cubby" }),
-    ).toBeVisible();
-    await expect(panel.locator(".run-target")).toHaveAttribute(
-      "href",
-      firstRun!,
-    );
-    await expect(
-      panel
-        .locator("#captures")
-        .getByRole("link", { name: purchase.title ?? "" }),
-    ).toBeVisible();
-
-    // Exercise wider fallback fonts even on machines with narrow system fonts.
-    await panel.addStyleTag({
-      content: ".entity-link {font-family: monospace; letter-spacing: .45px}",
-    });
+    const check = panel.getByRole("button", { name: "Check in Cubby" });
+    await expect(check).toBeVisible();
+    await expect(run).toBeVisible();
     for (const [width, colorScheme] of [
       [320, "dark"],
       [560, "light"],
@@ -310,8 +229,8 @@ test("panel retains the same Pi case and history while unknown tabs stay local",
     // A refresh of the known order can finish after switching tabs.
     for (const call of harness.mock.callsTo("context"))
       expect(call.body).toMatchObject({ url: ORDER_URL });
-    await panel.getByRole("button", { name: "Check in Cubby" }).click();
-    await expect(panel.getByText("No matching record in Cubby.")).toBeVisible();
+    await check.click();
+    await expect(panel.getByText("Not in Cubby yet")).toBeVisible();
     expect(harness.mock.callsTo("context").at(-1)?.body).toMatchObject({
       url: OTHER_URL,
     });
@@ -320,13 +239,10 @@ test("panel retains the same Pi case and history while unknown tabs stay local",
   }
 });
 
-test("account mismatch and offline cache are distinct, and neither offers a page attachment", async () => {
+test("a changed account and an unreachable Cubby are distinct, and neither can act on the page", async () => {
   const harness = await launch("consented");
   try {
-    const hash = await knownIndexHash(`url:${normalizeKnownUrl(ORDER_URL)}`);
-    harness.mock.setConfig((config) => {
-      config.knownIndex.hashes = [hash];
-    });
+    await knowOrder(harness);
     const popup = await connect(harness);
     const order = await visit(harness, ORDER_URL);
     await popup.route(`${harness.mock.origin}/api/capture/context`, (route) =>
@@ -336,16 +252,20 @@ test("account mismatch and offline cache are distinct, and neither offers a page
     await expect(
       popup.getByRole("button", { name: "Sync account" }),
     ).toBeVisible();
-    await expect(popup.getByRole("group", { name: "Ask Pi" })).toBeHidden();
+    const fill = popup.getByRole("button", { name: "Fill in this order" });
+    await expect(fill).toBeHidden();
 
     await harness.mock.close();
     await popupFor(popup, order);
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is unavailable",
+    );
+    await expect(popup.locator("#answer")).toContainText(
+      "in Cubby at the last sync",
+    );
+    await expect(fill).toBeHidden();
     await expect(
-      popup.getByText(/Known from the last sync\. Cubby is unavailable/u),
-    ).toBeVisible();
-    await expect(popup.getByRole("group", { name: "Ask Pi" })).toBeHidden();
-    await expect(
-      popup.getByRole("button", { name: "Retry sync" }),
+      popup.getByRole("button", { name: "Try again" }),
     ).toBeVisible();
   } finally {
     await harness.cleanup();
@@ -363,7 +283,7 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
           (candidate) => candidate.url === url,
         );
         if (!tab?.id) throw new Error("Missing order tab");
-        const start = (mode: string, includedOnly?: true) =>
+        const start = (focusOrderIds?: string[]) =>
           chrome.runtime.sendMessage({
             type: "investigate",
             targetKind: "purchase",
@@ -371,21 +291,16 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
             url,
             tabId: tab.id,
             targetLabel: "Synthetic lamp",
-            reconciliation: { mode },
-            ...(includedOnly && { includedOnly }),
+            ...(focusOrderIds && { focusOrderIds }),
           });
-        await Promise.all([start("fill_gaps"), start("fill_gaps")]);
-        await start("refresh_all");
-        await start("refresh_all", true);
+        await Promise.all([start(), start()]);
+        await start(["SYN-1"]);
       },
       { url: ORDER_URL, shortcode: purchase.shortcode },
     );
     expect(
       harness.mock.investigations.map((row) => Boolean(row.initialObservation)),
-    ).toEqual([true, false, true, true]);
-    expect(harness.mock.investigations.at(-1)).toMatchObject({
-      includedOnly: true,
-    });
+    ).toEqual([true, false, true]);
   } finally {
     await harness.cleanup();
   }
@@ -394,18 +309,13 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
 test("panel never sends a rejected member URL when skipping a wait", async () => {
   const harness = await launch("consented");
   try {
-    harness.mock.contexts.set(ORDER_URL, { purchase });
+    await knowOrder(harness);
     const popup = await connect(harness);
-    const panel = await harness.context.newPage();
-    await panel.goto(
-      `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
-    );
+    const panel = await panelFor(harness);
     const order = await visit(harness, ORDER_URL);
     await popupFor(popup, order);
-    await popup.getByRole("button", { name: "Repair with Pi" }).click();
-    await expect.poll(() => harness.mock.runStatuses.size).toBe(1);
-    const [status] = harness.mock.runStatuses.values();
-    if (!status) throw Error("Missing synthetic investigation");
+    await popup.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
     status.pendingIntervention = {
       interventionId: "first",
       taskId: "1",
@@ -413,10 +323,13 @@ test("panel never sends a rejected member URL when skipping a wait", async () =>
       prompt: "Which page?",
       openUrl: null,
     };
-    const box = panel.locator(".run-intervention-box");
-    const input = box.getByPlaceholder("Paste order URL (optional)");
+    // The question is the answer on its own page, in both views.
+    await expect(popup.locator("#answer-title")).toHaveText("Which page?");
+    await expect(popup.locator("#question")).toBeVisible();
+    const box = panel.locator("#question");
+    const input = box.getByLabel("Page address");
     await input.fill(ORDER_URL);
-    const note = box.getByPlaceholder("Note for Pi (optional)");
+    const note = box.getByLabel("Note (optional)");
     await note.fill("Original browser");
     // A fast status poll can rebuild the form before the next assertion.
     // Wait for the panel to render each account, even if the form stays visible.
@@ -445,13 +358,15 @@ test("panel never sends a rejected member URL when skipping a wait", async () =>
     await input.fill("http://shop.example.com");
     await box.getByRole("button", { name: "Continue" }).click();
     await expect(
-      panel.getByText("Enter a valid HTTPS page URL or clear the field."),
+      panel.getByText("Enter a page address that starts with https://", {
+        exact: false,
+      }),
     ).toBeVisible();
     await input.fill(ORDER_URL);
     await box.getByRole("button", { name: "Continue" }).click();
     await expect(panel.getByText("Outside selection.")).toBeVisible();
     await expect(input).toHaveValue(ORDER_URL);
-    await box.getByRole("button", { name: "Skip wait" }).click();
+    await box.getByRole("button", { name: "Skip this question" }).click();
     const calls = () =>
       harness.mock.callsTo("runs/" + status.runShortcode + "/intervention");
     await expect.poll(() => calls().length).toBe(2);
@@ -464,6 +379,200 @@ test("panel never sends a rejected member URL when skipping a wait", async () =>
       },
       { interventionId: "first", taskId: "1", action: "cancel" },
     ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/** Holds matching requests back, from the pages and the worker alike. */
+const hold = async (harness: Harness, path: RegExp) => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held = 0;
+  await harness.context.route(path, async (route) => {
+    held += 1;
+    await gate;
+    await route.continue();
+  });
+  return { held: () => held, release: () => release() };
+};
+
+test("a Run that ends as another account signs in never sends it the open page", async () => {
+  const harness = await launch("consented");
+  try {
+    await knowOrder(harness);
+    const popup = await connect(harness);
+    const order = await visit(harness, ORDER_URL);
+    await popupFor(popup, order);
+    await popup.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
+    );
+    const other = structuredClone(harness.mock.config);
+    other.grant.id = crypto.randomUUID();
+    other.member.name = "Another member";
+    // The account changes just as the Run's answer arrives, and each redraw
+    // is slower than the last to notice.
+    await popup.evaluate(async (config) => {
+      const { local, session } = chrome.storage;
+      const { config: cached } = await local.get("config");
+      const get = session.get.bind(session);
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      let delay = 0;
+      Object.defineProperty(chrome.runtime, "sendMessage", {
+        configurable: true,
+        value: async (message: { type: string }) => {
+          const answer = (await send(message)) as { status?: string } | null;
+          if (
+            message.type === "run-status" &&
+            answer?.status === "completed" &&
+            !delay
+          ) {
+            delay = 500;
+            void local.set({ config: Object.assign({}, cached, { config }) });
+          }
+          return answer;
+        },
+      });
+      Object.defineProperty(session, "get", {
+        configurable: true,
+        value: async (keys: string[]) => {
+          if (delay && keys.includes("activeRuns")) {
+            const wait = delay;
+            delay += 500;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+          }
+          return get(keys);
+        },
+      });
+    }, other);
+    const sent: string[] = [];
+    popup.on("request", (request) =>
+      sent.push(new URL(request.url()).pathname),
+    );
+    status.status = "completed";
+    status.stage = "completed";
+    await expect(popup.locator("#account")).toContainText("Another member");
+    await quiet(3_000);
+    expect(sent).toEqual([]);
+    await expect(popup.locator("#question")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a second click sends nothing while a save or an answer is finishing", async () => {
+  const harness = await launch("consented");
+  try {
+    await knowOrder(harness);
+    await harness.serve(
+      OTHER_URL,
+      "<title>Synthetic reading list</title><h1>Reading list</h1>",
+    );
+    harness.mock.contexts.set(OTHER_URL, {
+      recentProjects: [{ shortcode: "PRJ-SYN2", name: "Garden shed" }],
+    });
+    const popup = await connect(harness);
+    await popupFor(popup, await visit(harness, OTHER_URL));
+    const save = popup.getByRole("button", { name: "Garden shed" });
+    await expect(save).toBeEnabled();
+    const context = await hold(harness, /\/api\/capture\/context$/u);
+    await save.click();
+    await expect.poll(context.held).toBe(1);
+    await expect(save).toHaveAttribute("aria-disabled", "true");
+    await save.dispatchEvent("click");
+    context.release();
+    await expect(save).toBeEnabled();
+    expect(harness.mock.callsTo("quick-action")).toHaveLength(1);
+
+    await popupFor(popup, await visit(harness, ORDER_URL));
+    await popup.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
+    status.pendingIntervention = {
+      interventionId: "first",
+      taskId: "1",
+      kind: "clarification",
+      prompt: "Which lamp?",
+      openUrl: null,
+    };
+    await popup.getByLabel("Your answer").fill("The desk lamp");
+    const answer = popup.getByRole("button", { name: "Continue" });
+    const calls = () =>
+      harness.mock.callsTo("runs/" + status.runShortcode + "/intervention");
+    const runs = await hold(harness, /\/api\/capture\/runs\/[^/]+$/u);
+    await answer.click();
+    await expect.poll(() => calls().length).toBe(1);
+    await expect.poll(runs.held).toBeGreaterThan(0);
+    await expect(answer).toHaveAttribute("aria-disabled", "true");
+    await answer.dispatchEvent("click");
+    await popup.getByLabel("Your answer").press("Enter");
+    await quiet(500);
+    expect(calls()).toHaveLength(1);
+    status.pendingIntervention = null;
+    runs.release();
+    // The form is gone, so focus moves to the answer.
+    await expect(popup.locator("#question")).toBeHidden();
+    await expect(popup.locator("#answer-title")).toBeFocused();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a Run is asked about only for the account that started it", async () => {
+  const harness = await launch("consented");
+  try {
+    const popup = await connect(harness);
+    const ask = (expectedGrantId: string) =>
+      popup.evaluate(
+        (grant) =>
+          chrome.runtime.sendMessage({
+            type: "run-status",
+            runShortcode: "RUN-SYN45",
+            expectedGrantId: grant,
+          }),
+        expectedGrantId,
+      );
+    // The poll left just before the account changed.
+    expect(await ask(crypto.randomUUID())).toBeNull();
+    expect(harness.mock.callsTo("runs/RUN-SYN45")).toHaveLength(0);
+    await ask(harness.mock.config.grant.id);
+    expect(harness.mock.callsTo("runs/RUN-SYN45")).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a disabled browser opens no address, since its block list is gone", async () => {
+  const harness = await launch("consented");
+  try {
+    const popup = await connect(harness);
+    harness.mock.setConfig((config) => {
+      config.settings.deniedDomains = ["fixtures.example"];
+      config.effectiveDeniedDomains = ["fixtures.example"];
+    });
+    await popup.reload();
+    const open = () =>
+      popup.evaluate(
+        (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
+        OTHER_URL,
+      );
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async () =>
+          JSON.stringify(await chrome.storage.local.get("config")),
+        ),
+      )
+      .toContain("fixtures.example");
+    expect(await open()).toBe(false);
+    await openSettings(popup);
+    await popup.getByRole("button", { name: "Disable this browser" }).click();
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is off in this browser",
+    );
+    expect(await open()).toBe(false);
   } finally {
     await harness.cleanup();
   }

@@ -219,7 +219,7 @@ export async function prepareStorage() {
   await ensureDefaultConnection();
 }
 
-const SESSION_RUN_KEYS = ["activeRuns", "selectedRunShortcode"] as const;
+const SESSION_RUN_KEYS = ["activeRuns"] as const;
 
 const SESSION_MEMBER_KEYS = [
   "evidenceHandoff",
@@ -462,8 +462,6 @@ export type ActiveRun = {
   targetKind?: "purchase" | "vendor_account" | "product";
   targetShortcode?: string;
   seedScope?: string;
-  /** Optional HTTPS thumbnail from the page the Run started on. */
-  imageUrl?: string | null;
   startedAt: number;
   /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
   terminal?: boolean;
@@ -473,9 +471,7 @@ const MAX_ACTIVE_RUNS = 5;
 
 export type SessionState = {
   runner: RunnerTab | null;
-  activeRun: ActiveRun | null;
   activeRuns: ActiveRun[];
-  selectedRunShortcode: string | null;
   /** Receipt fingerprint → when passive capture sent it. */
   passiveSent: Record<string, number> | null;
 };
@@ -483,19 +479,12 @@ export type SessionState = {
 export async function readSession(): Promise<SessionState> {
   const stored = await chrome.storage.session.get([
     "runner",
-    ...SESSION_RUN_KEYS,
+    "activeRuns",
     "passiveSent",
   ]);
-  const activeRuns = (stored["activeRuns"] as ActiveRun[] | undefined) ?? [];
-  const activeRun =
-    activeRuns.find((r) => r.runShortcode === stored["selectedRunShortcode"]) ??
-    activeRuns[0] ??
-    null;
   return {
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
-    activeRun,
-    activeRuns,
-    selectedRunShortcode: activeRun?.runShortcode ?? null,
+    activeRuns: (stored["activeRuns"] as ActiveRun[] | undefined) ?? [],
     passiveSent:
       (stored["passiveSent"] as Record<string, number> | undefined) ?? null,
   };
@@ -554,10 +543,7 @@ export function upsertActiveRun(
       run,
       ...session.activeRuns.filter((r) => r.runShortcode !== run.runShortcode),
     ].slice(0, MAX_ACTIVE_RUNS);
-    await chrome.storage.session.set({
-      activeRuns: next,
-      selectedRunShortcode: run.runShortcode,
-    });
+    await chrome.storage.session.set({ activeRuns: next });
   });
 }
 
@@ -568,54 +554,11 @@ export function markActiveRunTerminal(
   return writeInOrder(async () => {
     const state = await readState();
     if (!isActiveGrant(state, null, expectedGrantId)) return;
-    const session = await readSession();
-    let changed = false;
-    const next = session.activeRuns.map((r) => {
-      if (r.runShortcode !== runShortcode || r.terminal) return r;
-      changed = true;
-      return { ...r, terminal: true };
-    });
-    if (!changed) return;
-    await chrome.storage.session.set({ activeRuns: next });
-  });
-}
-
-export function selectActiveRun(runShortcode: string): Promise<void> {
-  return writeInOrder(async () => {
-    const session = await readSession();
-    const found = session.activeRuns.find(
-      (r) => r.runShortcode === runShortcode,
-    );
-    if (!found) return;
-    await chrome.storage.session.set({
-      selectedRunShortcode: found.runShortcode,
-    });
-  });
-}
-
-export function dismissActiveRun(runShortcode?: string): Promise<void> {
-  return writeInOrder(async () => {
-    const session = await readSession();
-    const targetCode = runShortcode ?? session.activeRun?.runShortcode ?? null;
-    if (!targetCode) {
-      await chrome.storage.session.remove([...SESSION_RUN_KEYS]);
-      return;
-    }
-    const next = session.activeRuns.filter(
-      (r) => r.runShortcode !== targetCode,
-    );
-    const selected =
-      next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
-      next[0] ??
-      null;
-    if (!selected) {
-      await chrome.storage.session.remove([...SESSION_RUN_KEYS]);
-    } else {
-      await chrome.storage.session.set({
-        activeRuns: next,
-        selectedRunShortcode: selected.runShortcode,
-      });
-    }
+    const { activeRuns } = await readSession();
+    const run = activeRuns.find((r) => r.runShortcode === runShortcode);
+    if (!run || run.terminal) return;
+    run.terminal = true;
+    await chrome.storage.session.set({ activeRuns });
   });
 }
 

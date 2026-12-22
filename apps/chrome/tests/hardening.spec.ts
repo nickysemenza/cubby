@@ -448,11 +448,13 @@ test("a receipt held for review with no Purchase offers Review in Cubby, never S
     const options = await connect(harness);
     const order = await visit(harness, ORDER_URL);
     await popupFor(options, order);
-    await expect(options.locator("#memory")).toContainText("Held for review");
+    await expect(options.locator("#answer")).toContainText(
+      "This receipt needs a check",
+    );
     await expect(
-      options.getByRole("link", { name: "Review in Cubby ↗" }),
+      options.getByRole("link", { name: "Review in Cubby" }),
     ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
-    await expect(options.locator("#clipper")).toBeHidden();
+    await expect(options.locator("#clip-save")).toBeHidden();
     await expect(
       options.getByRole("button", { name: "Save order" }),
     ).toBeHidden();
@@ -592,7 +594,7 @@ test("product image selection prefers the hero photo over banners, logos and ads
     const product = await visit(harness, PRODUCT_URL);
     await popupFor(options, product);
     await options.getByRole("button", { name: "Save product" }).click();
-    await expect(options.locator("#clip-result")).toContainText(
+    await expect(options.locator("#answer-note")).toContainText(
       "Saved product",
     );
 
@@ -647,7 +649,7 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     const options = await connect(harness);
     const dpTab = await visit(harness, dpUrl);
     await popupFor(options, dpTab);
-    await expect(options.locator("#clip-kind")).toHaveText("Product");
+    await expect(options.locator("#clip-save")).toHaveText("Save product");
     // Unrelated hosts never mint global ASINs client-side.
     const dpContext = harness.mock
       .callsTo("context")
@@ -659,7 +661,8 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     // Articles under /p/ mentioning a price stay Page, never Product.
     const articleTab = await visit(harness, articleUrl);
     await popupFor(options, articleTab);
-    await expect(options.locator("#clip-kind")).toHaveText("Page");
+    await expect(options.locator("#more")).toContainText("Save this page");
+    await expect(options.locator("#clip-save")).toBeHidden();
 
     // Multi-buybox product pages (one-time + subscribe + buy now + comparison
     // card) still detect as Product, while foreign-card collection grids stay Page.
@@ -680,7 +683,7 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     );
     const multiBuyTab = await visit(harness, multiBuyUrl);
     await popupFor(options, multiBuyTab);
-    await expect(options.locator("#clip-kind")).toHaveText("Product");
+    await expect(options.locator("#clip-save")).toHaveText("Save product");
 
     const gridUrl = `${SHOP}/products/snacks`;
     await harness.serve(
@@ -694,7 +697,8 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     );
     const gridTab = await visit(harness, gridUrl);
     await popupFor(options, gridTab);
-    await expect(options.locator("#clip-kind")).toHaveText("Page");
+    await expect(options.locator("#more")).toContainText("Save this page");
+    await expect(options.locator("#clip-save")).toBeHidden();
 
     const unlinkedGridUrl = `${SHOP}/products/unlinked-snacks`;
     await harness.serve(
@@ -708,7 +712,8 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     );
     const unlinkedGridTab = await visit(harness, unlinkedGridUrl);
     await popupFor(options, unlinkedGridTab);
-    await expect(options.locator("#clip-kind")).toHaveText("Page");
+    await expect(options.locator("#more")).toContainText("Save this page");
+    await expect(options.locator("#clip-save")).toBeHidden();
 
     // 404 error pages are refused instead of creating bogus Products.
     const notFoundUrl = `${SHOP}/missing-page`;
@@ -716,13 +721,12 @@ test("listing URLs without structured metadata detect as products cleanly and kn
       notFoundUrl,
       `<!doctype html><html><head><title>404</title></head><body><h1>404 Not Found</h1></body></html>`,
     );
-    const notFoundTab = await visit(harness, notFoundUrl);
-    await popupFor(options, notFoundTab);
+    await visit(harness, notFoundUrl);
     const clipsBefore404 = harness.mock.clips.length;
-    await options.locator("#clip-save").click();
-    await expect(options.locator("#clip-result")).toContainText(
-      /error or 404/i,
-    );
+    expect(await clipFrom(options, notFoundUrl, "auto")).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/error or 404/i),
+    });
     expect(harness.mock.clips.length).toBe(clipsBefore404);
 
     // destination: "auto" refuses generic non-product homepages without posting.
@@ -739,17 +743,21 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     });
     expect(harness.mock.clips.length).toBe(clipsBefore404);
 
-    // Known recipes show Cubby memory, cook count, and offer Add cover photo when missing.
+    // Known recipes say so and offer only the photo Cubby is missing.
     const recipeTab = await visit(harness, recipeUrl);
     await popupFor(options, recipeTab);
-    await expect(options.locator("#memory")).toContainText("In Cubby");
-    await expect(options.locator("#memory")).toContainText("RCP-SYN42");
-    await expect(options.locator("#memory")).toContainText("Synthetic Cookies");
-    await expect(options.locator("#memory")).toContainText("Cooked 2×");
+    await expect(options.locator("#answer")).toContainText(
+      "This recipe is in Cubby",
+    );
     await expect(
-      options.getByRole("button", { name: "Add cover photo" }),
+      options.getByRole("link", { name: "Open in Cubby" }),
+    ).toHaveAttribute("href", `${harness.mock.origin}/RCP-SYN42`);
+    await expect(options.locator("#answer")).toContainText("Synthetic Cookies");
+    await expect(options.locator("#answer")).toContainText("Cooked 2 times");
+    await expect(
+      options.getByRole("button", { name: "Add photo" }),
     ).toBeVisible();
-    await expect(options.locator("#clipper")).toBeHidden();
+    await expect(options.locator("#clip-save")).toBeHidden();
   } finally {
     await harness.cleanup();
   }
@@ -852,7 +860,7 @@ test("Cubby-origin bridge survives reinjection and reports session changes", asy
   }
 });
 
-test("webmail inbox with order id + unrelated price triggers zero passive uploads, and product thumbnail never flashes across context load", async () => {
+test("webmail inbox with order id + unrelated price triggers zero passive uploads, and a known product offers nothing to save", async () => {
   const harness = await launch("consented");
   try {
     const inboxUrl = `${SHOP}/mail/u/0/inbox`;
@@ -920,12 +928,11 @@ test("webmail inbox with order id + unrelated price triggers zero passive upload
 
     const productTab = await visit(harness, productUrl);
     await popupFor(options, productTab);
-    await expect(options.locator("#memory")).toContainText("PRD-SYN55");
-    await expect(options.locator("#memory")).toContainText("$24.99 last paid");
-    await expect(
-      options.locator("#clip-image-slot img.clip-thumb"),
-    ).toBeVisible();
-    await expect(options.locator("#clipper")).toBeHidden();
+    await expect(options.locator("#answer")).toContainText(
+      "This product is in Cubby",
+    );
+    await expect(options.locator("#answer")).toContainText("Bought once");
+    await expect(options.locator("#clip-save")).toBeHidden();
   } finally {
     await harness.cleanup();
   }
