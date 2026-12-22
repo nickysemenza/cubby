@@ -455,12 +455,13 @@ function addsTo(known: readonly (string | null | undefined)[], text: string) {
   return !/^(?:from|to|paidyou)*$/u.test(left);
 }
 
-/** Names a row by what it was for, rather than repeating the seller. */
+/** Names a row by what it was for. One that only repeats the seller says what
+ * is missing instead: "Purchase" would read as a Purchase record. */
 function reviewRow(
   expense: UnconfirmedExpense,
   seller: string | undefined,
 ): UnconfirmedExpense {
-  const { paymentApp, transaction, notes, possibleOrigin } = expense;
+  const { paymentApp, transaction, notes } = expense;
   const repeatsSeller = (name: string) =>
     seller !== undefined && fold(name) === fold(seller);
   const { person, memo } = paymentApp ?? { person: null, memo: null };
@@ -469,9 +470,11 @@ function reviewRow(
       ? `${memo} · ${expense.name}`
       : memo
     : repeatsSeller(expense.name)
-      ? (expense.amount ?? 0) < 0
-        ? "Refund"
-        : "Purchase"
+      ? paymentApp
+        ? "No note"
+        : (expense.amount ?? 0) < 0
+          ? "Refund, no item details"
+          : "No item details"
       : expense.name;
   const noted = [notes, transaction?.notes].filter(
     (text) => text != null && addsTo([name, person], text),
@@ -480,12 +483,6 @@ function reviewRow(
     ...expense,
     name,
     notes: [...new Set(noted)].join(" · ") || null,
-    possibleOrigin: possibleOrigin && {
-      ...possibleOrigin,
-      name: repeatsSeller(possibleOrigin.name)
-        ? "Purchase"
-        : possibleOrigin.name,
-    },
   };
 }
 
@@ -863,7 +860,7 @@ const reviewColumns = (categoryWidth: number) =>
     );
     add(
       createNameColumn(helper, "expense", "name", {
-        header: "What",
+        header: "Expense",
         enableSorting: false,
       }),
     );
