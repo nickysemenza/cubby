@@ -13,7 +13,10 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   itemizationNeverUndone,
   itemizedByRun,
@@ -49,7 +52,7 @@ import {
 } from "./browser-evidence";
 import type { CaptureMember } from "./grants";
 import { unattendedEnabled } from "./itemization-switch";
-import { memberOwnsPurchase, purchaseOrderKey } from "./purchase-scope";
+import { memberOwnsPurchase } from "./purchase-scope";
 import { readMemberSettings } from "./settings";
 import { resolveStoreVendor } from "./store-resolver";
 
@@ -127,9 +130,7 @@ export async function* repairableOrders(
   const checks = await foundChecks(db, browser);
   if (!checks.size) return;
   const settings = await readMemberSettings(db, member);
-  const orderKeys = [...checks.values()].map(({ orderNumber }) =>
-    normalizeOrderKey(orderNumber),
-  );
+  const orderNumbers = [...checks.values()].map((check) => check.orderNumber);
   const purchaseId = outer(purchase.id);
   const repairs = sql`FROM ${run} WHERE ${run.purpose} = ${runPurpose.enum.purchase_repair}
     AND ${run.input}->>'purchaseId' = ${purchaseId}::text AND ${notDeleted(run)}`;
@@ -165,7 +166,7 @@ export async function* repairableOrders(
         memberOwnsPurchase(member),
         isNull(purchase.sourceCurrency),
         sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`,
-        inArray(purchaseOrderKey, orderKeys),
+        vendorOrderIdsSql(purchase.orderId, orderNumbers),
         itemizationNeverUndone(purchase.id),
         // oxlint-disable-next-line cubby/sql-parameter-shape -- at most 20 accounts, each with its own sign-in rule, not a record set.
         or(

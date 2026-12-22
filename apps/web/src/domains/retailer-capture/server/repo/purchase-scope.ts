@@ -1,6 +1,7 @@
 import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
 import { and, sql, type SQL } from "drizzle-orm";
 
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import {
@@ -32,7 +33,8 @@ export function memberOwnsPurchase(
         AND ${notDeleted("owner")})))`;
 }
 
-export const purchaseOrderKey = sql<string>`upper(regexp_replace(trim(${purchase.orderId}), '^#[[:space:]]*', ''))`;
+/** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */
+export const purchaseOrderKey = normalizedOrderIdSql(purchase.orderId);
 
 export function purchaseWindow(request?: AccountReconciliationRequest) {
   return and(

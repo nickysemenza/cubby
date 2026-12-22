@@ -17,7 +17,10 @@ import {
   lookupBulkProductCandidates,
   productCandidateDedupKey,
 } from "~/domains/product/server/repo/bulk-candidates";
-import { ORDER_ID_REUSE_DAYS } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  normalizeOrderKey,
+  ORDER_ID_REUSE_DAYS,
+} from "~/domains/purchase-money/server/policy/order-identity";
 import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
@@ -133,13 +136,11 @@ function collectOrderPurchaseCandidates(
     });
   };
   const vendorPurchases = ctx.purchasesByVendor.get(vendorId) ?? [];
-  const normalizedOrderId = order.orderId?.trim().toLowerCase() ?? null;
+  const orderKey = normalizeOrderKey(order.orderId ?? "");
+  const isSameOrder = (row: PreviewPurchaseRow) =>
+    orderKey !== "" && normalizeOrderKey(row.orderId ?? "") === orderKey;
   const sameOrder = (rows: readonly PreviewPurchaseRow[]) =>
-    normalizedOrderId === null
-      ? []
-      : rows.filter(
-          (row) => row.orderId?.trim().toLowerCase() === normalizedOrderId,
-        );
+    rows.filter(isSameOrder);
   const own = sameOrder(vendorPurchases);
   const orderParty = order.vendorAccountId
     ? (ctx.accountsByCode.get(order.vendorAccountId)?.ledgerPartyId ?? null)
@@ -147,8 +148,7 @@ function collectOrderPurchaseCandidates(
   const siblingIds = new Set(ctx.siblingVendorIds.get(vendorId) ?? []);
   const siblingOrderEligible = (row: PreviewPurchaseRow) =>
     siblingIds.has(row.vendorId) &&
-    normalizedOrderId !== null &&
-    row.orderId?.trim().toLowerCase() === normalizedOrderId &&
+    isSameOrder(row) &&
     orderParty !== null &&
     row.purchaserId === orderParty &&
     (!row.date ||
@@ -165,7 +165,7 @@ function collectOrderPurchaseCandidates(
     )
       push(row, "target");
   }
-  if (normalizedOrderId !== null) {
+  if (orderKey) {
     // Reconcile converges a sibling retailer's Purchase of this exact order
     // (Amazon mail of a Whole Foods Market order) when this Vendor has none,
     // only within the reuse window and for the same explicit member.

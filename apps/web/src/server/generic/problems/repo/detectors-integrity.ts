@@ -805,6 +805,10 @@ type DuplicateIssuerOrderIdRow = {
  * Bounded read-only detector for issuer-scoped order-ID duplicates independent
  * of date and stated total (catches original + zeroed cancellation, revised
  * totals, and undated duplicates while honoring explicit `distinct` decisions).
+ *
+ * Deliberately looser than `normalizeOrderKey`: it also ignores hyphens, so
+ * `AB-12` and `AB12` are listed together. This only asks a member. Anything
+ * that links or merges must compare the strict key.
  */
 export async function findDuplicateIssuerOrderIds(
   db: Database,
