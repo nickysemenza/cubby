@@ -1267,11 +1267,6 @@ describe("a repair Run that Cubby starts by itself", () => {
         const { home, code } = await started();
         await historyChallenge(home, { reason: "identity", paused: true });
         await finish(code);
-        const { runShortcode } = await repairAsMember(home, code);
-        await visit(runShortcode, pageOf("SYN-1001"));
-        await report(home.primary, await claimed(home.primary), {
-          text: "Order SYN-1001",
-        });
         const open = () =>
           q().$count(
             vendorAccount,
@@ -2114,7 +2109,6 @@ ${printed}`;
         requestKey = "first",
         during: (beforeSend: () => Promise<void>) => Promise<void> = async () =>
           undefined,
-        page = pageRef,
       ) =>
         itemizePurchase(
           ctx.db,
@@ -2123,7 +2117,7 @@ ${printed}`;
           {
             requestKey,
             purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-            pageRef: page,
+            pageRef,
             order: claim,
           },
           {
@@ -2386,12 +2380,11 @@ ${printed}`;
         },
       );
 
-      describe("lifts a stop of the store account", () => {
-        type Ready = Awaited<ReturnType<typeof readyToItemize>>;
+      describe("a stop of the store account", () => {
         /** A browser that is gone by now met a stop there, a day ago unless
          * the test says when. */
         async function stoppedBefore(
-          { home }: Pick<Ready, "home">,
+          { home }: { home: Awaited<ReturnType<typeof household>> },
           change: { login?: "other"; at?: Date; grant?: ActiveGrant } = {},
         ) {
           const met = change.grant ?? (await browser(ctx.actor.userId));
@@ -2423,160 +2416,52 @@ ${printed}`;
             .set({ revokedAt: new Date() })
             .where(eq(browserCompanionGrant.id, met.grantId));
         }
-        /** Its member asked for the Run, as a stop leaves no other. */
-        const byMember = async (
-          change?: Parameters<typeof readyToItemize>[0],
-        ) => {
-          const ready = await readyToItemize({ checked: false, ...change });
-          await q()
-            .update(run)
-            .set({ trigger: "manual" })
-            .where(eq(run.shortcode, ready.code!));
-          return ready;
-        };
-        const open = ({ home }: Ready) =>
+        const ended = ({ account }: Awaited<ReturnType<typeof household>>) =>
           q().$count(
             vendorAccount,
-            signedInSince({ vendorAccountId: home.account.id }),
+            signedInSince({ vendorAccountId: account.id }),
           );
 
-        it.each([{ login: "other" as const }, {}])(
-          "once an order page proves the member's own login: %j",
-          async (stop) => {
-            const ready = await byMember();
-            await stoppedBefore(ready, stop);
-            expect(await open(ready)).toBe(0);
-            const saved = await ready.itemize();
-            expect(saved).toMatchObject({ status: "applied" });
-            expect(await open(ready)).toBe(1);
-            if (saved.status !== "applied") return;
-            await undoPurchaseItemization(
-              ctx.db,
-              { ...ctx.actor, writeSource: "repair_undo" },
-              { purchaseId: ready.target.id, receiptRef: saved.receiptRef },
-            );
-            expect(await open(ready)).toBe(0);
-          },
-        );
-
-        it("not by a page asked for before the stop", async () => {
-          const ready = await byMember();
-          await stoppedBefore(ready, { login: "other", at: new Date() });
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(0);
-        });
-
-        it("not by a page that was already open", async () => {
-          const ready = await byMember();
-          await stoppedBefore(ready, { login: "other" });
-          await q().update(browserAgentCommand).set({ piTaskId: "seed" });
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(0);
-        });
-
         it.each([
-          ["no card", { printed: "Visa $20.00" }],
-          ["a date too far from the payment", { lag: 8 }],
+          ["of another login", { login: "other" as const }],
+          ["by a browser that is gone", {}],
         ])(
-          "not by a page with %s, which still saves",
-          async (_what, change) => {
-            const ready = await byMember(change);
-            await stoppedBefore(ready, { login: "other" });
-            expect(await ready.itemize()).toMatchObject({ status: "applied" });
-            expect(await open(ready)).toBe(0);
+          "%s ends once its member starts a Run there",
+          async (_what, stop) => {
+            const home = await household();
+            await home.order("SYN-1001");
+            await home.check();
+            const code = await home.admit();
+            await finish(code);
+            await finish((await repairAsMember(home, code)).runShortcode);
+            // The check, and the member's own earlier Run, came before the stop.
+            const before = new Date(Date.now() - 2 * 86_400_000);
+            await q().update(run).set({ createdAt: before, endedAt: before });
+            await stoppedBefore({ home }, stop);
+            expect(await ended(home)).toBe(0);
+            const { runShortcode } = await repairAsMember(home, code);
+            expect(await ended(home)).toBe(1);
+            const own = eq(run.shortcode, runShortcode);
+            await q().update(run).set({ trigger: "scheduled" }).where(own);
+            expect(await ended(home)).toBe(0);
+            // One about a product opens nobody's orders.
+            await q()
+              .update(run)
+              .set({
+                trigger: "manual",
+                input: sql`${run.input} || '{"productId":"any"}'::jsonb`,
+              })
+              .where(own);
+            expect(await ended(home)).toBe(0);
           },
         );
-
-        it.each([
-          ["loaded before the stop", true, 0],
-          ["loaded after the stop", false, 1],
-        ])("by reading a page again: %s", async (_when, late, opened) => {
-          const ready = await byMember();
-          await stoppedBefore(ready, {
-            login: "other",
-            ...(late && { at: new Date() }),
-          });
-          await visit(ready.code, pageOf("SYN-1001"), "reread");
-          const command = await claimed(ready.home.primary);
-          await report(ready.home.primary, command, { text: ready.text });
-          const page = await browserPageReference(command.id);
-          expect(await ready.itemize("first", undefined, page)).toMatchObject({
-            status: "applied",
-          });
-          expect(await open(ready)).toBe(opened);
-        });
-
-        it("not by items of a Run that Cubby started", async () => {
-          const ready = await readyToItemize({ checked: false });
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          await stoppedBefore(ready, { login: "other" });
-          expect(await open(ready)).toBe(0);
-        });
-
-        it("not by a page that gave the purchase its order number", async () => {
-          const ready = await byMember();
-          await stoppedBefore(ready, { login: "other" });
-          await q()
-            .update(purchase)
-            .set({ orderId: null })
-            .where(eq(purchase.id, ready.target.id));
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(0);
-        });
-
-        it("not by a page whose number this Run saved from it", async () => {
-          const ready = await byMember();
-          const { home, target } = ready;
-          await stoppedBefore(ready, { login: "other" });
-          await q()
-            .update(purchase)
-            .set({ orderId: null })
-            .where(eq(purchase.id, target.id));
-          // A link saved earlier lets the Run fill the number.
-          await q()
-            .insert(browserOrderLocator)
-            .values({
-              ledgerPartyId: home.party.id,
-              vendorId: home.vendor.id,
-              purchaseId: target.id,
-              orderKey: "order:SYN-1001",
-              orderId: "SYN-1001",
-              verifiedAt: new Date(),
-              detailUrl: pageOf("SYN-1001"),
-            });
-          expect(await saveFrom(ready)).toMatchObject({ status: "applied" });
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(0);
-        });
-
-        it("not by a page that shows another order", async () => {
-          const ready = await byMember();
-          await stoppedBefore(ready, { login: "other" });
-          await visit(ready.code, pageOf("SYN-1001"), "reread");
-          const command = await claimed(ready.home.primary);
-          await report(ready.home.primary, command, {
-            text: `${ready.text}\nBuy again from SYN-1002`,
-          });
-          const page = await browserPageReference(command.id);
-          expect(await ready.itemize("first", undefined, page)).toMatchObject({
-            status: "applied",
-          });
-          expect(await open(ready)).toBe(0);
-        });
-
-        it("not by an order whose tip was charged apart", async () => {
-          const ready = await byMember({ tip: 2 });
-          await stoppedBefore(ready, { login: "other" });
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(0);
-        });
 
         it.each([
           ["before the other login", 86_400_000, false],
           ["at the same moment", 0, false],
           ["before it, for a paid order", 86_400_000, true],
         ])(
-          "but starts nothing from a check made %s",
+          "ended by a later check, starts nothing from one made %s",
           async (_when, earlier, paid) => {
             const home = await household();
             const stale = await home.order("SYN-1002");
@@ -2606,29 +2491,6 @@ ${printed}`;
             expect(await home.admit()).toBeNull();
           },
         );
-
-        it("not by a card someone else uses too", async () => {
-          const ready = await byMember();
-          await stoppedBefore(ready, { login: "other" });
-          const partner = await partnerOf(ready.home);
-          await q()
-            .update(financialAccount)
-            .set({
-              authorizedUsers: [
-                {
-                  ledgerPartyId: parseShortcodeFor(
-                    "ledgerParty",
-                    partner.party.shortcode,
-                  ),
-                  validFrom: null,
-                  validTo: null,
-                },
-              ],
-            })
-            .where(eq(financialAccount.id, ready.card.id));
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(0);
-        });
       });
 
       it("keeps the proof to the dispatch that gave it", async () => {

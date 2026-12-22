@@ -1,14 +1,15 @@
 import {
-  browserCommandKind,
   browserCommandObservation,
   browserCommandStatus,
   browserEvidenceRefusal,
 } from "@cubby/schemas/browser-repair";
-import { runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
-import { provedLogin } from "~/domains/purchase-money/server/repo/itemization-receipt";
-import { browserAgentCommand } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
 
@@ -34,10 +35,9 @@ const asksMember = sql.join(
  * login by the same browser. After a sign-in or a check, an order or order list
  * of that store does too, once that browser read it for a Run its member started.
  *
- * In any browser, an order page loaded after the stop ends it once a Run its
- * member started saved its items and it showed the member's own login, as
- * `provedLogin` says. Reading a page again does not load it, so the Run must
- * have opened a page there after the stop: that closes any it had open before.
+ * A stop for another login, or by a browser that is gone, also ends when the
+ * member starts a repair at that store. That proves no login: a Run Cubby
+ * starts there still has to, before it saves anything.
  */
 export const stoppedAccounts = sql`(
   SELECT account.id, account."vendorId", account."ledgerPartyId"
@@ -81,13 +81,11 @@ export const stoppedAccounts = sql`(
         AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`)}
         AND page.observation->>'kind' IN (${kind.enum.order}, ${kind.enum.order_list})
         AND page.observation->'challenge'->>'detected' = 'false')
-    AND NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} page
-      JOIN ${run} own ON own.id = page."runId" AND ${notDeleted("own")}
-      JOIN ${browserAgentCommand} loaded ON loaded."runId" = page."runId"
-        AND loaded."targetGrantId" = page."targetGrantId"
-        AND loaded."createdAt" <= page."createdAt"
-      WHERE own.trigger = ${runTrigger.enum.manual}
-        AND page."ledgerPartyId" = account."ledgerPartyId"
-        AND loaded.kind = ${browserCommandKind.enum.read} AND loaded."piTaskId" <> ${"seed"}
-        AND loaded.status = ${browserCommandStatus.enum.completed} AND loaded."createdAt" > stop.at
-        AND ${provedLogin(sql`(own.input->>'purchaseId')`, sql`page.id`, sql`account.id`)}))`;
+    AND NOT EXISTS (SELECT 1 FROM ${run} own
+      WHERE ${notDeleted("own")} AND own.purpose = ${runPurpose.enum.purchase_repair}
+        AND own.trigger = ${runTrigger.enum.manual}
+        AND own.input->>'productId' IS NULL
+        AND own."ledgerPartyId" = account."ledgerPartyId"
+        AND own."vendorId" = account."vendorId" AND own."createdAt" > stop.at
+        AND (stop.other_login OR NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} met
+          WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL))))`;

@@ -56,7 +56,6 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { normalizeOrderKey } from "../policy/order-identity";
-import { FIELD, subjectOf } from "./itemization-receipt";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
   joinOrderParts,
@@ -272,9 +271,6 @@ const receiptSchema = z.object({
   /** The page the claim was proved against, and the read that stored it. */
   pageRef: z.string(),
   commandId: z.string(),
-  /** The store account whose login that page alone showed to be the member's
-   * own: it matched the recorded payment on a card only they use. */
-  provenAccountId: z.string().optional(),
   /** The model behind the claim, the one behind the blind reading, and that
    * reading's digest. */
   claimModel: z.string().nullable(),
@@ -308,6 +304,9 @@ const receiptSchema = z.object({
     .default(null),
 });
 type ItemizationReceipt = z.output<typeof receiptSchema>;
+
+const FIELD = "itemization";
+const subjectOf = (purchaseId: string) => `purchaseItemization:${purchaseId}`;
 
 const undoneValue = z.object({
   receiptRef: z.string(),
@@ -565,7 +564,6 @@ export async function recordItemization(
     | "requestDigest"
     | "pageRef"
     | "commandId"
-    | "provenAccountId"
     | "claimModel"
     | "readerModel"
     | "readingDigest"
