@@ -10,7 +10,10 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decisionCurrentState } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 
-import { normalizeOrderKey } from "../policy/order-identity";
+import {
+  normalizeOrderKey,
+  ORDER_ID_REUSE_DAYS,
+} from "../policy/order-identity";
 import { arePurchasersCompatible } from "../policy/order-match";
 import { orderIdentityTokens } from "../policy/payment-keys";
 import { resolveCanonicalEntityId } from "./canonical-entity";
@@ -116,16 +119,18 @@ async function undoneOrders(
 /**
  * Whether this evidence is for an order the household undid. Evidence that
  * prints no order number counts when its store, total and day are that
- * order's, unless a member already said which Purchase it belongs to.
+ * order's, unless a member already said which Purchase it belongs to. The
+ * same number on a day far from that order's is `reused`: a store may number
+ * another order alike, so a member tells the two apart.
  */
-export async function isUndoneOrder(
+export async function matchUndoneOrder(
   tx: Database,
   scope: OrderScope & {
     booking: { totalMinor: bigint | null; date: string | null };
     hasMemberTarget: boolean;
     linkedPurchaseId: string | null;
   },
-): Promise<boolean> {
+): Promise<"undone" | "reused" | null> {
   const numbered = normalizeOrderKey(scope.candidate?.orderId ?? "") !== "";
   const found = await undoneOrders(
     tx,
@@ -138,7 +143,20 @@ export async function isUndoneOrder(
           linkedPurchaseId: scope.linkedPurchaseId,
         },
   );
-  return found.length > 0;
+  if (!found.length) return null;
+  const { date } = scope.booking;
+  const isReused = found.every(({ value }) => {
+    const order = undoneOrder.parse(value);
+    return (
+      numbered &&
+      scope.linkedPurchaseId !== order.purchaseId &&
+      date !== null &&
+      order.date !== null &&
+      Math.abs(plainDateDaysBetween(order.date, date)) > ORDER_ID_REUSE_DAYS
+    );
+  });
+  if (!isReused) return "undone";
+  return scope.hasMemberTarget ? null : "reused";
 }
 
 /** Record the undo for every printed identity of the order. */

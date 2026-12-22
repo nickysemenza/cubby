@@ -206,7 +206,7 @@ import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/c
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import {
   ITEMIZATION_UNDONE,
-  isUndoneOrder,
+  matchUndoneOrder,
 } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadMerchantConfirmationContext,
@@ -3950,7 +3950,8 @@ async function tryConvergeUnallocatedBankTxForMultiLegOrder(
   const ctx = await loadObservationReconcileContext(tx, observation);
   if (ctx.kind !== "ready") {
     // An undone order explains nothing, so the charge books by its own rules.
-    if (ctx.reason === ITEMIZATION_UNDONE) return null;
+    if (ctx.kind === "conflict" || ctx.reason === ITEMIZATION_UNDONE)
+      return null;
     return { kind: "noop", reason: "awaiting_complete_payment_proof" };
   }
   const [survivorExpenses, survivorAllocs] = await Promise.all([
@@ -11721,18 +11722,7 @@ async function resolveOrCreateSettlementSetSurvivor(
     if (existingOwner.kind !== "none") {
       return {
         ok: false,
-        refusal: {
-          kind: "conflict",
-          reason: "order_id_reused_outside_window",
-          observationId: observation.id,
-          gaps: [
-            makeGap(
-              "decision",
-              "This Vendor and printed order ID already have a Purchase outside the reuse window. Confirm whether the two orders are distinct before booking.",
-              "purchaseEvent.order.order-id-reuse-conflict",
-            ),
-          ],
-        },
+        refusal: orderNumberReused(observation.id),
       };
     }
   }
@@ -17208,6 +17198,20 @@ async function resolveLinkedPurchaseForObservation(
   return { kind: "resolved", linkedPurchaseId, isImplicit };
 }
 
+/** The store printed this order number before, on a clearly other day. */
+const orderNumberReused = (observationId: string) => ({
+  kind: "conflict" as const,
+  reason: "order_id_reused_outside_window",
+  observationId,
+  gaps: [
+    makeGap(
+      "decision",
+      "This Vendor and printed order ID already have a Purchase outside the reuse window. Confirm whether the two orders are distinct before booking.",
+      "purchaseEvent.order.order-id-reuse-conflict",
+    ),
+  ],
+});
+
 async function loadObservationReconcileContext(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -17348,22 +17352,28 @@ async function loadObservationReconcileContext(
     : null;
 
   // A cancellation books nothing, so it may still reach an undone order.
-  if (
-    candidate.sourceEvent !== mailEvent.enum.cancelled &&
-    (await isUndoneOrder(tx, {
-      vendorIds: [effectiveVendorId, observation.vendorId, ...siblingVendorIds],
-      ledgerPartyId: observation.ledgerPartyId,
-      candidate,
-      booking: orderBookingInput(effectiveObs, {
-        purchaseDate: null,
-        receivedAt: linkedEmail?.receivedAt ?? null,
-      }),
-      hasMemberTarget:
-        scopeDecisions.explicitPurchaseId !== null ||
-        scopeDecisions.explicitPurchaseNone,
-      linkedPurchaseId: observation.purchaseId,
-    }))
-  )
+  const undone =
+    candidate.sourceEvent === mailEvent.enum.cancelled
+      ? null
+      : await matchUndoneOrder(tx, {
+          vendorIds: [
+            effectiveVendorId,
+            observation.vendorId,
+            ...siblingVendorIds,
+          ],
+          ledgerPartyId: observation.ledgerPartyId,
+          candidate,
+          booking: orderBookingInput(effectiveObs, {
+            purchaseDate: null,
+            receivedAt: linkedEmail?.receivedAt ?? null,
+          }),
+          hasMemberTarget:
+            scopeDecisions.explicitPurchaseId !== null ||
+            scopeDecisions.explicitPurchaseNone,
+          linkedPurchaseId: observation.purchaseId,
+        });
+  if (undone === "reused") return orderNumberReused(observation.id);
+  if (undone === "undone")
     return { kind: "noop" as const, reason: ITEMIZATION_UNDONE };
 
   return {
@@ -17633,7 +17643,7 @@ async function reconcileOrderObservationTarget(
   const { observation } = loaded;
 
   const ctx = await loadObservationReconcileContext(tx, observation);
-  if (ctx.kind === "noop") return ctx;
+  if (ctx.kind !== "ready") return ctx;
   const invoice =
     observation.extraction.status === "ready"
       ? shipmentCharge(ctx.candidate)
