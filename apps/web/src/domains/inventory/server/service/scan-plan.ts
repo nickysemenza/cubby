@@ -46,7 +46,7 @@ export interface ScanFacts {
  * A row of this product sitting somewhere other than where it was just scanned.
  * Never acted on during the sweep — it queues for the end-of-sweep review.
  */
-interface ScanStray {
+export interface ScanStray {
   entryId: InventoryShortcode;
   location: { id: LocationShortcode; name: string };
   amount: Amount;
@@ -79,6 +79,14 @@ export type ScanPlan =
       strays: readonly ScanStray[];
     };
 
+/** One stock row as an offer to move it. */
+export const strayFromStock = (row: ScanStockRow): ScanStray => ({
+  entryId: row.id,
+  location: { id: row.location.id, name: row.location.name },
+  amount: row.amount,
+  ambiguousQuantity: row.amount.value > 1,
+});
+
 export function planScan(
   facts: ScanFacts,
   currentLocationId: LocationShortcode,
@@ -86,12 +94,7 @@ export function planScan(
   const here = facts.stock.find((row) => row.location.id === currentLocationId);
   const strays = facts.stock
     .filter((row) => row.location.id !== currentLocationId)
-    .map((row): ScanStray => ({
-      entryId: row.id,
-      location: row.location,
-      amount: row.amount,
-      ambiguousQuantity: row.amount.value > 1,
-    }));
+    .map(strayFromStock);
 
   if (here) {
     return {
