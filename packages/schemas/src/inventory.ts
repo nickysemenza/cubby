@@ -29,6 +29,7 @@ import {
 import { moneyNullable } from "./money";
 import { generatedInventoryItemFieldSchemas } from "./generated/entity-field-schemas.inventory.gen";
 import { inventoryOwnershipSelection } from "./inventory-ownership";
+import { scanStrayOut } from "./scan";
 
 const inventoryValuationBasis = z.enum([
   "receipt",
@@ -385,6 +386,16 @@ export const inventoryLocationSnapshotInput = z.object({
 export const inventoryLocationSnapshotOut = z.object({
   items: inventoryWithLocationAndProductListOut,
   snapshotToken: z.string().min(1),
+  elsewhere: z
+    .array(
+      z
+        .object({ productId: productShortcode, strays: z.array(scanStrayOut) })
+        .meta({ id: "InventoryStockElsewhere" }),
+    )
+    .optional()
+    .describe(
+      "Stock the listed products also hold at other locations, so a recount can offer to move it. Absent for installed fixtures.",
+    ),
 });
 
 export const inventoryFindDuplicatesInput = z.object({

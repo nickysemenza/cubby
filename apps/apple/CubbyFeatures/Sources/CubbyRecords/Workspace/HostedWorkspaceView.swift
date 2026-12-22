@@ -212,11 +212,11 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
             } catch is CancellationError { return } catch {
                 guard await authorized(attempt), !Task.isCancelled else { return }
                 if case NativeWorkspaceError.bootstrap(401, _) = error {
-                    await model.signOut()
+                    await expireSession()
                 } else if case NativeWorkspaceError.bootstrap(426, _) = error {
                     requireUpdate()
                 } else if (error as? URLError)?.code == .userAuthenticationRequired {
-                    await model.signOut()
+                    await expireSession()
                 } else {
                     fail(error)
                 }
@@ -258,6 +258,12 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
         }
     }
 
+    /// The server refused this page's login. It ends only that login, and only on this device.
+    private func expireSession() async {
+        guard let credentialRevision else { return }
+        await credentials.expire(revision: credentialRevision)
+    }
+
     private func fail(_ failure: any Error) {
         readinessTask?.cancel()
         ready = false
@@ -293,7 +299,7 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
                 case .changed:
                     mutationRevision = model.entityMutationRevision + 1
                     model.recordEntityMutation(keys: event.entities ?? Set(EntityKey.allCases))
-                case .authRequired: await model.signOut()
+                case .authRequired: await expireSession()
                 case .updateRequired: requireUpdate()
                 }
             }
@@ -321,7 +327,7 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
             if ["https", "http", "mailto", "tel"].contains(url.scheme ?? "") { externalURL(url) }
             return .cancel
         }
-        if url.path == "/auth" || url.path.hasPrefix("/auth/") { await model.signOut(); return .cancel }
+        if url.path == "/auth" || url.path.hasPrefix("/auth/") { await expireSession(); return .cancel }
         if policy.isWorkspaceEntry(url, surface: surface) {
             if action.targetFrame == nil { webView.load(URLRequest(url: url)); return .cancel }
             return .allow
@@ -350,7 +356,7 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
             let url = response.response.url, policy.isWorkspaceDocument(url, surface: surface)
         else { return .cancel }
         if let http = response.response as? HTTPURLResponse {
-            if http.statusCode == 401 { await model.signOut(); return .cancel }
+            if http.statusCode == 401 { await expireSession(); return .cancel }
             if http.statusCode == 426 { requireUpdate(); return .cancel }
             if http.statusCode >= 400 {
                 responseFailureStatus = http.statusCode

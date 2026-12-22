@@ -4,22 +4,38 @@ import CubbyPhotoServices
 import Foundation
 
 package extension AppModel {
-    private var photoImportDirectory: URL {
+    private var photoImportDirectory: URL { photoImportDirectory(baseURL) }
+
+    private func photoImportDirectory(_ server: URL) -> URL {
         URL.applicationSupportDirectory.appendingPathComponent("Cubby/photo-imports", isDirectory: true)
-            .appendingPathComponent(baseURL.absoluteString.data(using: .utf8)!.sha256Hex, isDirectory: true)
+            .appendingPathComponent(Data(server.absoluteString.utf8).sha256Hex, isDirectory: true)
     }
 
-    /// The signed-in account on this server, as an opaque digest: pending commits and their
-    /// journals belong to it, so a sign-out or account switch never sends one account's photos
-    /// with another's credential. The client has no stable account id, so the session credential
-    /// stands in for it (the same key Camera's recount drafts use).
-    private var photoCommitOwner: String {
-        let credentialKey: String =
-            switch credential {
-            case .some(.bearer(let token)), .some(.apiKey(let token)): token
-            case nil: "signed-out"
-            }
-        return "\(baseURL.absoluteString)|\(credentialKey)".data(using: .utf8)!.sha256Hex
+    /// Whose unsent work this session reads and writes. Another account on the same device and
+    /// server never sees it, so one person's photos are never sent as another's.
+    var workOwner: WorkOwner {
+        accountID.map(accountWork) ?? WorkOwner(server: baseURL, credential: credential)
+    }
+
+    internal func accountWork(_ account: String) -> WorkOwner {
+        WorkOwner(server: baseURL, accountID: account)
+    }
+
+    internal func photoCommitStore(owner: WorkOwner) -> PendingPhotoCommitStore {
+        PendingPhotoCommitStore(
+            directory: photoImportDirectory(owner.server)
+                .appendingPathComponent("pending-commits", isDirectory: true)
+                .appendingPathComponent(owner.photoKey, isDirectory: true))
+    }
+
+    /// The count drafts' namespace for as long as this session lasts, then nil: progress a count
+    /// saves late never lands under whoever signed in next.
+    var sessionDraftNamespace: @MainActor () -> String? {
+        let session = sessionGeneration
+        return { [weak self] in
+            guard let self, self.sessionGeneration == session else { return nil }
+            return self.workOwner.draftNamespace
+        }
     }
 
     /// The app-owned queue of photo commits waiting out their Undo window or still sending.
@@ -31,14 +47,12 @@ package extension AppModel {
     /// routes Undo and confirmation back to the manifest that owned them. One per account and
     /// server; switching either retires the previous one.
     var photoCommits: PhotoCommitCoordinator {
-        let key = PhotoCommitCoordinatorRegistry.Key(model: ObjectIdentifier(self), owner: photoCommitOwner)
+        let key = PhotoCommitCoordinatorRegistry.Key(model: ObjectIdentifier(self), owner: workOwner)
         if let coordinator = PhotoCommitCoordinatorRegistry.coordinators[key] { return coordinator }
         retirePhotoCommits()
         let queue = PendingPhotoCommitQueue(
             client: client,
-            store: PendingPhotoCommitStore(
-                directory: photoImportDirectory.appendingPathComponent("pending-commits", isDirectory: true)
-                    .appendingPathComponent(key.owner, isDirectory: true)),
+            store: photoCommitStore(owner: key.owner),
             attachFollowUp: PhotoCommitCoordinator.followUp(client: client),
             reportError: { error, context in Diagnostics.report(error, context: context) })
         if phase == .signedIn { queue.recover() }
@@ -47,14 +61,62 @@ package extension AppModel {
         return coordinator
     }
 
-    /// Suspends this model's pending photo commits (sign-out, account or server switch). When
-    /// `discardPersisted` is true (explicit sign-out, where the session token is revoked), drops
-    /// the revoked session's journals and retained files so they are not stranded on disk.
-    func retirePhotoCommits(discardPersisted: Bool = false) {
+    /// Suspends this model's pending photo commits (session end, account or server switch) and
+    /// returns the queues: each may still finish one journal write, so the next session waits for
+    /// `waitUntilStopped()`. `discardPersisted` (the member's own sign-out) also deletes the
+    /// journals and retained files; otherwise they wait for the same account.
+    @discardableResult
+    func retirePhotoCommits(discardPersisted: Bool = false) -> [PendingPhotoCommitQueue] {
         let model = ObjectIdentifier(self)
-        for (key, coordinator) in PhotoCommitCoordinatorRegistry.coordinators where key.model == model {
-            coordinator.suspend(discardPersisted: discardPersisted)
-            PhotoCommitCoordinatorRegistry.coordinators.removeValue(forKey: key)
+        return PhotoCommitCoordinatorRegistry.coordinators.filter { $0.key.model == model }
+            .map { key, coordinator in
+                coordinator.suspend(discardPersisted: discardPersisted)
+                PhotoCommitCoordinatorRegistry.coordinators.removeValue(forKey: key)
+                return coordinator.queue
+            }
+    }
+
+    /// Keeps the running coordinator, whose queue has just moved to `owner`'s journals.
+    internal func rekeyPhotoCommits(to owner: WorkOwner) {
+        let model = ObjectIdentifier(self)
+        guard
+            let coordinator = PhotoCommitCoordinatorRegistry.coordinators.removeValue(
+                forKey: .init(model: model, owner: workOwner))
+        else { return }
+        PhotoCommitCoordinatorRegistry.coordinators[.init(model: model, owner: owner)] = coordinator
+    }
+
+    /// Moves everything kept under one owner to another.
+    internal func adoptWork(from: WorkOwner, to: WorkOwner) {
+        do {
+            try photoCommitStore(owner: to).adopt(photoCommitStore(owner: from))
+            try PhotoImportOwners(directory: photoImportDirectory(from.server))
+                .replace(from.photoKey, with: to.photoKey)
+        } catch {
+            // Whatever did not move stays under the credential and is tried again next time.
+            Diagnostics.report(error, context: "photos.commitQueue.adopt")
+        }
+        CountDrafts.move(from: from, to: to)
+    }
+
+    internal func discardCountDrafts() { CountDrafts.discard(workOwner) }
+
+    /// Import runs kept before owners were recorded belong to the login this app already had. That
+    /// is known only the first time this version opens a server; a run found without an owner
+    /// after a fresh sign-in could be anyone's, so it stays on disk unsent.
+    internal func claimUnownedPhotoImports(from login: CredentialProvider.Login?) {
+        let key = "cubby.photo-import-owners.v1.\(Data(baseURL.absoluteString.utf8).sha256Hex)"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        do {
+            if let login {
+                let owner =
+                    login.accountID.map(accountWork)
+                    ?? WorkOwner(server: baseURL, credential: login.credential)
+                try PhotoImportOwners(directory: photoImportDirectory).claimUnowned(for: owner.photoKey)
+            }
+            UserDefaults.standard.set(true, forKey: key)
+        } catch {
+            Diagnostics.report(error, context: "photos.import.claim")
         }
     }
 
@@ -68,16 +130,25 @@ package extension AppModel {
     var hasPendingPhotoImports: Bool { photoImportFlows.contains { $0.hasPendingWork } }
 
     func makePhotoImportFlow() -> PhotoImportRunFlow {
+        let id = UUID().uuidString
+        do {
+            try PhotoImportOwners(directory: photoImportDirectory).record(workOwner.photoKey, for: id)
+        } catch {
+            Diagnostics.report(error, context: "photos.import.owner")
+        }
         let flow = PhotoImportRunFlow(
             client: client, activityCenter: backgroundActivity,
-            checkpointURL: photoImportDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+            checkpointURL: photoImportDirectory.appendingPathComponent("\(id).json"))
         photoImportFlows.append(flow)
         return flow
     }
 
     func recoverPhotoImports() {
+        let owners = PhotoImportOwners(directory: photoImportDirectory)
+        let owner = workOwner.photoKey
         do {
-            for url in try PhotoImportRunCheckpoint.journals(in: photoImportDirectory) {
+            for url in try PhotoImportRunCheckpoint.journals(in: photoImportDirectory)
+            where owners.owner(of: url) == owner {
                 let existing = photoImportFlows.first {
                     $0.liveActivityBatchID == url.deletingPathExtension().lastPathComponent
                 }
@@ -111,7 +182,7 @@ package extension AppModel {
             if FileManager.default.fileExists(atPath: photoImportDirectory.path) {
                 let selections = try FileManager.default.contentsOfDirectory(
                     at: photoImportDirectory, includingPropertiesForKeys: nil
-                ).filter { $0.pathExtension == "selection" }
+                ).filter { $0.pathExtension == "selection" && owners.owner(of: $0) == owner }
                 for url in selections {
                     let checkpoint = url.deletingPathExtension().appendingPathExtension("json")
                     guard !FileManager.default.fileExists(atPath: checkpoint.path),
@@ -129,6 +200,7 @@ package extension AppModel {
                         }
                     }
                 }
+                try owners.sweep(keeping: Set(photoImportFlows.map(\.liveActivityBatchID)))
             }
         } catch {
             Diagnostics.report(error, context: "photos.import.recover")
@@ -170,12 +242,12 @@ package extension AppModel {
 }
 
 /// Stored storage for `AppModel.photoCommits`, which an extension cannot hold itself. Keyed by
-/// model and account-on-server, so no two accounts or servers ever share a queue.
+/// model and owner, so no two accounts or servers ever share a queue.
 @MainActor
 private enum PhotoCommitCoordinatorRegistry {
     struct Key: Hashable {
         let model: ObjectIdentifier
-        let owner: String
+        let owner: WorkOwner
     }
 
     static var coordinators: [Key: PhotoCommitCoordinator] = [:]

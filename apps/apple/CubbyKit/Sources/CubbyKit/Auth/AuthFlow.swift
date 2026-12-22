@@ -113,7 +113,14 @@ public actor AuthFlow {
     /// Signs out on the server, then always clears the stored credential — even if the request
     /// fails — so a dead session on the server never leaves a stale credential on the device.
     public func signOut() async throws {
+        try await signOut(await credentials.requestState())
+    }
+
+    /// Signs out only the login that `login` was read from. A login that replaced it is untouched
+    /// and this throws `.superseded`.
+    public func signOut(_ login: CredentialProvider.RequestState) async throws {
         let authentication = await credentials.requestState()
+        guard await credentials.isSameLogin(as: login) else { throw AuthError.superseded }
         var request = URLRequest(url: baseURL.appending(path: "/api/auth/sign-out"))
         request.httpMethod = "POST"
         request.setValue("cubby-mobile://", forHTTPHeaderField: "Origin")
@@ -138,6 +145,28 @@ public actor AuthFlow {
             await credentials.invalidate(for: authentication)
             throw error
         }
+    }
+
+    /// Reads which account this credential belongs to and keeps the id with the credential. Better
+    /// Auth's session read answers `null` for a credential it does not know.
+    public func identifyAccount() async throws {
+        let authentication = await credentials.requestState()
+        guard authentication.credential != nil else { return }
+        var request = URLRequest(
+            url: baseURL.appending(path: "/api/auth/get-session"),
+            cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("cubby-mobile://", forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var fields = HTTPFields()
+        NativeRequestHeaders.apply(authentication, identity: identity, to: &fields)
+        for field in fields {
+            request.setValue(field.value, forHTTPHeaderField: field.name.rawName)
+        }
+        let (data, response) = try await send(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw Self.error(for: status, body: data) }
+        guard let session = try JSONDecoder().decode(SessionRead?.self, from: data) else { return }
+        await credentials.recordAccount(session.user.id, for: authentication)
     }
 
     private func send(_ request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (
@@ -226,6 +255,11 @@ public actor AuthFlow {
         default: return .http(status: status, body: String(decoding: body, as: UTF8.self))
         }
     }
+}
+
+private struct SessionRead: Decodable {
+    struct User: Decodable { let id: String }
+    let user: User
 }
 
 private struct SignInBody: Encodable {

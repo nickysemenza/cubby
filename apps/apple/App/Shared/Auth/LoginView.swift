@@ -60,7 +60,9 @@ struct LoginView: View {
                                 if let error = model.activeError {
                                     // The field values stay; signing in again is the retry.
                                     ActionFailureNotice(
-                                        title: "Couldn’t sign in", diagnostic: error.diagnostic)
+                                        title: error.diagnostic.context == AppModel.expiredContext
+                                            ? "Sign in again" : "Couldn’t sign in",
+                                        diagnostic: error.diagnostic)
                                 }
                             }
                             .disabled(submitting)

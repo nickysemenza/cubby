@@ -1,4 +1,3 @@
-import CryptoKit
 import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
@@ -43,13 +42,15 @@ final class LocationPhotoPassModel {
 
     private let client: CubbyClient
     private let scope: LocationCode?
-    private let storageKey: String
+    private let namespace: @MainActor () -> String?
+    private var storageKey: String? {
+        namespace().map { "\(CountDrafts.photoPassPrefix)\($0).\(scope?.rawValue ?? "house")" }
+    }
 
-    init(client: CubbyClient, scope: LocationCode?, host: String, credential: String) {
+    init(client: CubbyClient, scope: LocationCode?, namespace: @escaping @MainActor () -> String?) {
         self.client = client
         self.scope = scope
-        let digest = SHA256.hash(data: Data(credential.utf8)).map { String(format: "%02x", $0) }.joined()
-        storageKey = "cubby.photo-pass.v1.\(host).\(digest).\(scope?.rawValue ?? "house")"
+        self.namespace = namespace
     }
 
     var current: LocationTreeNode? {
@@ -69,7 +70,7 @@ final class LocationPhotoPassModel {
             let saved =
                 restart
                 ? nil
-                : UserDefaults.standard.data(forKey: storageKey)
+                : storageKey.flatMap { UserDefaults.standard.data(forKey: $0) }
                     .flatMap { try? JSONDecoder().decode(SavedPass.self, from: $0) }
             if let saved {
                 let finished = saved.ids.prefix(saved.cursor)
@@ -149,13 +150,13 @@ final class LocationPhotoPassModel {
     }
 
     func restart() async {
-        UserDefaults.standard.removeObject(forKey: storageKey)
+        if let storageKey { UserDefaults.standard.removeObject(forKey: storageKey) }
         scannedStop = nil
         await load(restart: true)
     }
 
     private func save() {
-        guard
+        guard let storageKey,
             let data = try? JSONEncoder().encode(
                 SavedPass(
                     ids: stops.map(\.rawValue), cursor: cursor, completed: completed,
@@ -175,18 +176,7 @@ package struct LocationPhotoPassView: View {
         self.scope = scope
     }
 
-    private var credentialKey: String {
-        switch appModel.credential {
-        case .some(.bearer(let token)), .some(.apiKey(let token)): token
-        case nil: "signed-out"
-        }
-    }
-
-    private var taskKey: String {
-        let digest = SHA256.hash(data: Data(credentialKey.utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        return "\(appModel.host).\(digest).\(scope?.rawValue ?? "house")"
-    }
+    private var taskKey: String { "\(appModel.sessionGeneration).\(scope?.rawValue ?? "house")" }
 
     package var body: some View {
         Group {
@@ -200,7 +190,7 @@ package struct LocationPhotoPassView: View {
         .navigationTitle("Location photo pass")
         .task(id: taskKey) {
             let pass = LocationPhotoPassModel(
-                client: appModel.client, scope: scope, host: appModel.host, credential: credentialKey)
+                client: appModel.client, scope: scope, namespace: appModel.sessionDraftNamespace)
             self.pass = pass
             await pass.load()
         }

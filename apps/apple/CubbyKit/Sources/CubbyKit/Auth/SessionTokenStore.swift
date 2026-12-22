@@ -6,14 +6,19 @@ public struct CubbyAuthState: Sendable, Equatable, Codable {
     public let version: Int
     public var credential: CubbyCredential
     public var sessionDataCookies: [String: String]
+    /// The server's id for the account this credential signed in, once a session read has answered.
+    /// Kept with the credential so an offline launch still knows whose unsent work it holds.
+    public var accountID: String?
 
     public init(
         credential: CubbyCredential,
-        sessionDataCookies: [String: String] = [:]
+        sessionDataCookies: [String: String] = [:],
+        accountID: String? = nil
     ) {
         self.version = 1
         self.credential = credential
         self.sessionDataCookies = sessionDataCookies
+        self.accountID = accountID
     }
 }
 

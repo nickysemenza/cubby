@@ -107,10 +107,15 @@ public struct RecountRow: Sendable, Hashable, Identifiable {
 public struct RecountSnapshot: Sendable, Hashable {
     public let rows: [RecountRow]
     public let token: String
+    /// Stock these products also hold at other locations. Empty from a server that omits it.
+    public let elsewhere: [ProductCode: [ScanStrayOut]]
 
-    public init(rows: [RecountRow], token: String) {
+    public init(
+        rows: [RecountRow], token: String, elsewhere: [ProductCode: [ScanStrayOut]] = [:]
+    ) {
         self.rows = rows
         self.token = token
+        self.elsewhere = elsewhere
     }
 }
 
