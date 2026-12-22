@@ -498,6 +498,67 @@ export function orchardAxisStyle(tokens: ChartTokens) {
   };
 }
 
+/** A category axis without grid lines; `label` picks its ticks and wording. */
+export function categoryAxis(
+  tokens: ChartTokens,
+  data: readonly string[],
+  label: object = {},
+  extra: object = {},
+) {
+  const axis = orchardAxisStyle(tokens);
+  return {
+    type: "category" as const,
+    data: [...data],
+    ...axis,
+    splitLine: { show: false },
+    ...extra,
+    axisLabel: { ...axis.axisLabel, ...label },
+  };
+}
+
+/** A value axis whose ticks read through `formatter`; `extra` sets its range. */
+export function valueAxis(
+  tokens: ChartTokens,
+  formatter: (value: number) => string,
+  extra: object = {},
+) {
+  const axis = orchardAxisStyle(tokens);
+  return {
+    type: "value" as const,
+    ...axis,
+    ...extra,
+    axisLabel: { ...axis.axisLabel, formatter },
+  };
+}
+
+/** A tooltip for the hovered category; `render` gets its index and the series items there. */
+export function axisTooltip(
+  tokens: ChartTokens,
+  render: (index: number, items: readonly unknown[]) => string,
+  pointer: "line" | "shadow" = "line",
+) {
+  return {
+    ...orchardTooltipOption(tokens),
+    trigger: "axis" as const,
+    axisPointer:
+      pointer === "line"
+        ? {
+            type: "line" as const,
+            lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
+          }
+        : { type: "shadow" as const },
+    formatter: (params: unknown) => {
+      const items: readonly unknown[] = Array.isArray(params)
+        ? params
+        : [params];
+      const first = items[0] as { dataIndex?: number } | undefined;
+      return typeof first?.dataIndex === "number"
+        ? render(first.dataIndex, items)
+        : "";
+    },
+  };
+}
+
 export function formatCurrencyAxisTick(value: number): string {
   return formatCompactCurrency(value);
 }
@@ -524,6 +585,43 @@ export function tooltipSwatchHtml(
     return `<span style="display:inline-block;width:10px;height:10px;border-radius:3px;flex-shrink:0;background-color:var(--card);background-image:radial-gradient(${safeColor} 1px,transparent 1.4px);background-size:4px 4px;box-shadow:inset 0 0 0 1px ${safeColor};"></span>`;
   }
   return `<span style="display:inline-block;width:10px;height:10px;border-radius:3px;flex-shrink:0;background:${safeColor};"></span>`;
+}
+
+export const tooltipHeadingHtml = (text: string) =>
+  `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(text)}</div>`;
+
+export const tooltipRowHtml = (
+  swatchHtml: string,
+  label: string,
+  value: string,
+) =>
+  `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${swatchHtml}<span>${escapeTooltipHtml(label)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(value)}</strong></div>`;
+
+/** The hovered category, then one row per series; `format` returns `null` to skip a value. */
+export function seriesTooltipHtml(
+  tokens: ChartTokens,
+  items: readonly unknown[],
+  format: (value: number) => string | null,
+): string {
+  const heading = (items[0] as { axisValueLabel?: string } | undefined)
+    ?.axisValueLabel;
+  const rows = items.map((raw) => {
+    const item = raw as {
+      seriesName?: string;
+      value?: number | null;
+      color?: string;
+    };
+    const value = Number(item.value ?? Number.NaN);
+    const text = Number.isFinite(value) ? format(value) : null;
+    return text === null
+      ? ""
+      : tooltipRowHtml(
+          tooltipSwatchHtml(item.color ?? tokens.palette[0] ?? ""),
+          item.seriesName ?? "",
+          text,
+        );
+  });
+  return (heading ? tooltipHeadingHtml(heading) : "") + rows.join("");
 }
 
 // ---------------------------------------------------------------------------

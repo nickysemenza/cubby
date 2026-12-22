@@ -7,9 +7,11 @@ import { isolatedReadingMarks } from "~/domains/plot/ui/plot-scale";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import {
   escapeTooltipHtml,
-  orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
+  axisTooltip,
+  categoryAxis,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -98,7 +100,6 @@ export function MeasurementChart({
     : "Daily measurements";
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const primary = tokens.resolveColor("var(--chart-1)");
     const mid = Math.floor(days / 2);
     const seriesValues = data.map((p) => p.y);
@@ -106,50 +107,26 @@ export function MeasurementChart({
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 14, right: 24, bottom: 32, left: 56 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: {
-          type: "line",
-          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
-        },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as
-            | { dataIndex?: number; value?: number | null }
-            | undefined;
-          const pt =
-            typeof first?.dataIndex === "number"
-              ? data[first.dataIndex]
-              : undefined;
-          if (!pt || pt.y == null) return "";
-          return `${escapeTooltipHtml(formatCalendarDay(pt.x, "dateShort"))} · <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(format(pt.y))}</strong>`;
-        },
-      },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: data.map((p) => p.x),
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+      tooltip: axisTooltip(tokens, (index) => {
+        const pt = data[index];
+        if (!pt || pt.y == null) return "";
+        return `${escapeTooltipHtml(formatCalendarDay(pt.x, "dateShort"))} · <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(format(pt.y))}</strong>`;
+      }),
+      xAxis: categoryAxis(
+        tokens,
+        data.map((p) => p.x),
+        {
           interval: (index: number) =>
             index === 0 || index === mid || index === data.length - 1,
           formatter: (v: string) => formatCalendarDay(v, "monthDay"),
         },
-      },
-      yAxis: {
-        type: "value",
+        { boundaryGap: false },
+      ),
+      yAxis: valueAxis(tokens, (v) => formatCount(v, 2), {
         min: low - pad,
         max: high + pad,
         splitNumber: 4,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (v: number) => formatCount(v, 2),
-        },
-      },
+      }),
       series: [
         {
           name: "Daily reading",

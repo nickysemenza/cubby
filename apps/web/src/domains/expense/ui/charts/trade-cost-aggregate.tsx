@@ -12,12 +12,13 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import {
-  escapeTooltipHtml,
   formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
-  tooltipSwatchHtml,
   useChartTokens,
+  axisTooltip,
+  seriesTooltipHtml,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
@@ -110,40 +111,15 @@ export function TradeBarsAggregate({
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 10, right: 32, bottom: 32, left: 190 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { axisValueLabel?: string } | undefined;
-          const header = first?.axisValueLabel
-            ? `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(first.axisValueLabel)}</div>`
-            : "";
-          const lines = items
-            .map((raw) => {
-              const item = raw as {
-                seriesName?: string;
-                value?: number;
-                color?: string;
-              };
-              const val = Number(item.value ?? 0);
-              if (!val) return "";
-              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(String(item.color ?? tokens.palette[0]))}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(val))}</strong></div>`;
-            })
-            .filter(Boolean);
-          return header + lines.join("");
-        },
-      },
-      xAxis: {
-        type: "value",
-        ...axis,
-        splitNumber: 5,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (val: number) => formatCurrencyAxisTick(val),
-        },
-      },
+      tooltip: axisTooltip(
+        tokens,
+        (_index, items) =>
+          seriesTooltipHtml(tokens, items, (value) =>
+            value ? formatCurrency(value) : null,
+          ),
+        "shadow",
+      ),
+      xAxis: valueAxis(tokens, formatCurrencyAxisTick, { splitNumber: 5 }),
       yAxis: {
         type: "category",
         data: rows.map((row) => tradeLabelForKey(row.trade)),
