@@ -355,6 +355,17 @@ the page prints no year or no paid amount, the recorded bank payment must
 supply it. A refusal saves nothing and returns the reason, with the field
 when the readings disagree.
 
+Some stores charge a tip apart from its order, so the bank feed books two
+Purchases. If the page prints one tip and a total, and the Run's Purchase holds
+exactly the tip or the rest, Cubby joins the other one into it before booking
+the items. Each amount must be exactly one settled charge on the printed card
+near the order date, on an otherwise untouched Purchase of the same store and
+buyer. A charge without a bank status counts as settled after 14 days, unless a
+posted one could be the same. The parts may share a category, trade, project or
+purchaser. Cubby refuses when several charges fit, naming them, or when one
+charge paid the whole total. The items take the order's date, and each bank
+charge keeps its own.
+
 Each page is read a second time once per Run, before any lock is taken. A
 corrected request is compared with that same reading. If the reader is
 unavailable or over budget, retry the same request later. Two readers can
@@ -479,7 +490,7 @@ older proposal the member approves after the undo still applies, for that one
 change.
 
 Undoing an itemization restores the placeholder and its links
-exactly, and refuses if anything on the Purchase or its items changed
+exactly, along with any Purchase that was joined into this one, and refuses if anything on the Purchase or its items changed
 afterwards. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
 instead of booking it. Only a new itemize request lifts the mark. A member

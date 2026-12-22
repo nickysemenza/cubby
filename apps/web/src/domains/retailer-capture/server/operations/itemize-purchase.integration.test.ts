@@ -8,6 +8,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   userId,
+  type EntityId,
   type ExpenseId,
   type ProductId,
   type PurchaseId,
@@ -91,9 +92,11 @@ import {
   decisionCurrentState,
   entityAttachment,
   entityExternalId,
+  entityIdentity,
   expense,
   expenseAttribution,
   externalSource,
+  financialTransaction,
   financialTransactionAllocation,
   image,
   ledgerSourceClaim,
@@ -621,7 +624,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   /** The same order from a source of its own, settled as every import is. */
   const importOrder = async (
     { party, vendor }: Household,
-    order: { orderId?: string | null; orderedAt?: string },
+    order: Reading,
     externalKey: string = crypto.randomUUID(),
   ) =>
     withTransactionDatabase(ctx.db, async (tx) => {
@@ -1907,6 +1910,619 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
       { timeout: 1_500, interval: 20 },
     );
+
+  describe("an order charged in several parts", () => {
+    it("itemizes a purchase two charges paid when the page prints one payment", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { amount: 15 });
+      const tip = await seedBankTransaction(ctx.db, {
+        accountId: home.card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 500n,
+        transactionDate: "2026-02-04",
+        postedDate: "2026-02-04",
+        merchant: home.vendor.name,
+      });
+      await q().insert(financialTransactionAllocation).values({
+        transactionId: tip.id,
+        purchaseId: target.id,
+        amountMinor: 500n,
+      });
+      await q()
+        .update(expense)
+        .set({ cost: 2000n })
+        .where(eq(expense.purchaseId, target.id));
+      await q()
+        .update(purchase)
+        .set({ statedTotal: null })
+        .where(eq(purchase.id, target.id));
+      const before = await stateOf(target.id);
+      const { itemize } = await repairRun(home, target);
+
+      const receipt = applied(await itemize());
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      expect((await stateOf(target.id)).allocations).toEqual(
+        before.allocations,
+      );
+      expect(await booked()).toEqual({ purchases: 1, expenses: 2 });
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    const TIP = { kind: "tip", label: "Tip", amount: 2 } as const;
+    const tipped: Claim = {
+      ...claim,
+      total: 22,
+      charges: [TIP],
+      payments: [{ ...claim.payments[0]!, amount: 22 }],
+    };
+    const TIPPED = {
+      page: {
+        text: pageText("22.00").replace("Grand", "Tip $2.00\nGrand"),
+      },
+      reading: claimAsExtraction(tipped),
+    };
+
+    /** One bank charge on a Purchase of its own, as its import leaves it. */
+    async function chargedPart(
+      home: Household,
+      amount: number,
+      {
+        category,
+        status = "posted",
+        ...options
+      }: {
+        category?: EntityId<"spendingCategory">;
+        status?: "posted" | "observed";
+        date?: string;
+        orderId?: string;
+      } = {},
+    ) {
+      const part = await bankPurchase(home, { amount, ...options });
+      await q()
+        .update(purchase)
+        .set({ statedTotal: null, spendingCategoryId: category ?? null })
+        .where(eq(purchase.id, part.id));
+      const [link] = await q()
+        .select({ id: financialTransactionAllocation.transactionId })
+        .from(financialTransactionAllocation)
+        .where(eq(financialTransactionAllocation.purchaseId, part.id));
+      await verifiedByBank(home, link!.id, { amount, status, ...options });
+      return { ...part, transactionId: link!.id };
+    }
+    /** Give a charge the bank record that proves it is a charge of its own. */
+    async function verifiedByBank(
+      { card }: Household,
+      transactionId: EntityId<"financialTransaction">,
+      {
+        amount,
+        status = "posted",
+        date = DAY,
+      }: { amount: number; status?: "posted" | "observed"; date?: string },
+    ) {
+      await q()
+        .insert(externalSource)
+        .values({ slug: "monarch", label: "Monarch" })
+        .onConflictDoNothing();
+      const batch = await insert(ctx.db, "transactionImport", {
+        source: "monarch",
+        label: "Synthetic import",
+        fingerprint: crypto.randomUUID(),
+      });
+      const id = parseEntityId("sourceTransactionRecord", crypto.randomUUID());
+      await insert(ctx.db, "sourceTransactionRecord", {
+        id,
+        eventId: id,
+        source: "monarch",
+        batchId: batch.id,
+        identityScope: `monarch:${card.id}`,
+        identityKind: "provider",
+        providerIdentity: id,
+        providerTransactionId: id,
+        accountId: card.id,
+        accountDescriptor: "Synthetic card",
+        statementDate: date,
+        amount: moneyToMinor(amount),
+        providerAmount: moneyToMinor(amount),
+        rawDescription: "Synthetic ceramics",
+        providerStatus: status === "observed" ? null : status,
+        factFingerprint: id,
+        acceptedTransactionId: transactionId,
+      });
+      if (status === "observed")
+        await q()
+          .update(financialTransaction)
+          .set({ status })
+          .where(eq(financialTransaction.id, transactionId));
+    }
+    /** An order's charge and its tip's, and a Run on the order's page. */
+    async function tippedOrder(
+      options: Parameters<typeof chargedPart>[2] = {},
+    ) {
+      const home = await household();
+      const order = await chargedPart(home, 20, options);
+      const { orderId: _own, ...shared } = options;
+      const tip = await chargedPart(home, 2, shared);
+      const active = await repairRun(home, order, TIPPED);
+      const itemize = (change: Partial<ItemizePurchaseRequest> = {}) =>
+        active.itemize({ order: tipped, ...change });
+      return { ...active, home, order, tip, itemize };
+    }
+    /** The books, and which rows are live under which merge redirect. */
+    const books = async () => ({
+      ...(await stateOf()),
+      identities: await q()
+        .select({
+          id: entityIdentity.id,
+          deletedAt: entityIdentity.deletedAt,
+          mergedIntoId: entityIdentity.mergedIntoId,
+        })
+        .from(entityIdentity)
+        .where(inArray(entityIdentity.kind, ["purchase", "expense"]))
+        .orderBy(asc(entityIdentity.id)),
+    });
+    /** Live money of the whole household, and of each person. */
+    const cents = async () => {
+      const amount = sql<string>`sum(${expense.cost})`;
+      const [total] = await q()
+        .select({ amount })
+        .from(expense)
+        .where(notDeleted(expense));
+      const people = await q()
+        .select({
+          party: expenseAttribution.ledgerPartyId,
+          role: expenseAttribution.role,
+          amount,
+        })
+        .from(expenseAttribution)
+        .innerJoin(expense, eq(expense.id, expenseAttribution.expenseId))
+        .where(and(notDeleted(expense), notDeleted(expenseAttribution)))
+        .groupBy(expenseAttribution.ledgerPartyId, expenseAttribution.role)
+        .orderBy(asc(expenseAttribution.role));
+      return { total: total!.amount, people };
+    };
+    /** Rows an undo restores under their own ids; the rest it retires. */
+    const liveBooks = async () => {
+      const now = await books();
+      const live = <T>(rows: T[]) =>
+        rows.filter((row) => !(row as { deletedAt: unknown }).deletedAt);
+      return {
+        purchases: live(now.purchases),
+        expenses: live(now.expenses),
+        allocations: now.allocations,
+        attributions: now.attributions,
+        identities: live(now.identities),
+      };
+    };
+
+    it("joins an order's charge and its tip's into one purchase, and undoes both exactly", async () => {
+      const { order, tip, itemize } = await tippedOrder();
+      const before = await liveBooks();
+      const money = await cents();
+
+      const receipt = applied(await itemize());
+      expect(await lines(order.id)).toMatchObject([
+        ...ITEMS,
+        { name: "Tip", cost: 200n },
+      ]);
+      expect(await cents()).toEqual(money);
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+      const after = await stateOf();
+      expect(after.allocations).toEqual(
+        before.allocations.map((row) => ({
+          ...(row as object),
+          purchaseId: order.id,
+        })),
+      );
+      // The items take the order's day; each bank charge keeps its own.
+      expect(
+        await q()
+          .selectDistinct({ date: expense.date })
+          .from(expense)
+          .where(notDeleted(expense)),
+      ).toEqual([{ date: DAY }]);
+      const [redirect] = await q()
+        .select({ into: entityIdentity.mergedIntoId })
+        .from(entityIdentity)
+        .where(eq(entityIdentity.id, tip.id));
+      expect(redirect!.into).toBe(order.id);
+
+      const settled = await evidence();
+      expect(await itemize()).toEqual({ ...receipt, replayed: true });
+      expect(await evidence()).toEqual(settled);
+
+      expect(await undo(order.id, receipt.receiptRef)).toEqual({
+        replayed: false,
+      });
+      expect(await liveBooks()).toEqual(before);
+      expect(await cents()).toEqual(money);
+      const undone = await evidence();
+      expect(await undo(order.id, receipt.receiptRef)).toEqual({
+        replayed: true,
+      });
+      expect(await evidence()).toEqual(undone);
+    });
+
+    it("combines an undone order again only when it is asked to", async () => {
+      const { home, order, itemize } = await tippedOrder();
+      const before = await liveBooks();
+      const receipt = applied(await itemize());
+      await undo(order.id, receipt.receiptRef);
+      await reconcileObservation();
+      for (const change of [{}, { orderId: null }])
+        await importOrder(home, { ...claimAsExtraction(tipped), ...change });
+      expect(await liveBooks()).toEqual(before);
+
+      const again = applied(await itemize({ requestKey: "second" }));
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+      await undo(order.id, again.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    it("joins them from the tip's purchase", async () => {
+      const { home, tip } = await tippedOrder();
+      const before = await liveBooks();
+      const { itemize } = await repairRun(home, tip, TIPPED);
+      const receipt = applied(await itemize({ order: tipped }));
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+      await undo(tip.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    it("saves the order page once the parts are one, and unwinds both", async () => {
+      const { home, order, savePage, itemize } = await tippedOrder();
+      const before = await liveBooks();
+      const { receiptRef } = applied(await itemize());
+      const page = await savePage({ requestKey: "again" });
+      if (page.status !== "applied") throw new Error(JSON.stringify(page));
+      await expect(undoWrite(home, order.id, receiptRef)).rejects.toThrow(
+        page.receiptRef,
+      );
+      await undoWrite(home, order.id, page.receiptRef);
+      await undoWrite(home, order.id, receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    const category = (name: string) =>
+      insert(ctx.db, "spendingCategory", { name });
+
+    it("joins parts that share a category a member gave both", async () => {
+      const { id } = await category("Synthetic supplies");
+      const { order, tip, itemize } = await tippedOrder({ category: id });
+      await q()
+        .insert(auditLog)
+        .values(
+          [order, tip].map((part) => ({
+            entityKind: "purchase" as const,
+            entityId: part.id,
+            action: "update" as const,
+            userId: ctx.actor.userId,
+            changes: { spendingCategoryId: { from: null, to: id } },
+          })),
+        );
+      const before = await liveBooks();
+      const receipt = applied(await itemize());
+      expect((await stateOf(order.id)).purchases).toMatchObject([
+        { spendingCategoryId: id },
+      ]);
+      await undo(order.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    it("takes a charge without a bank status once it is old", async () => {
+      const { order, itemize } = await tippedOrder({ status: "observed" });
+      const before = await liveBooks();
+      vi.useFakeTimers({ now: new Date("2026-02-16"), toFake: ["Date"] });
+      try {
+        expect(await refusal(() => itemize())).toBe("total_differs");
+      } finally {
+        vi.useRealTimers();
+      }
+      const receipt = applied(await itemize());
+      await undo(order.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    /** The same order from mail that prints both charges. */
+    const mailedParts = (home: Household) =>
+      importOrder(home, {
+        ...claimAsExtraction({
+          ...tipped,
+          payments: [20, 2].map((amount) => ({
+            ...claim.payments[0]!,
+            amount,
+          })),
+          tender: "split_or_stored_value",
+        }),
+      });
+    it.each<[string, () => Promise<Parameters<typeof chargedPart>[2]>, number]>(
+      [
+        ["plain parts", async () => ({}), 1],
+        [
+          "parts with a category",
+          async () => ({ category: (await category("Synthetic")).id }),
+          2,
+        ],
+        [
+          "charges without a bank status",
+          async () => ({ status: "observed" as const }),
+          2,
+        ],
+      ],
+    )("leaves what mail combines as it was: %s", async (_what, make, kept) => {
+      const { home } = await tippedOrder(await make());
+      await mailedParts(home);
+      expect((await booked()).purchases).toBe(kept);
+    });
+
+    type Tipped = Awaited<ReturnType<typeof tippedOrder>>;
+    const placeholderOf = async ({ id }: { id: PurchaseId }) =>
+      (await lines(id))[0]!.shortcode;
+    it.each<[string, string, (made: Tipped) => Promise<unknown>]>([
+      [
+        "two equal tip charges",
+        "several_matches",
+        ({ home }) => chargedPart(home, 2),
+      ],
+      [
+        "a charge for the whole total",
+        "several_matches",
+        ({ home }) => chargedPart(home, 22),
+      ],
+      [
+        "charges that only add up to the total",
+        "total_differs",
+        async ({ order, tip }) => {
+          for (const [part, cost] of [
+            [order, 1500n],
+            [tip, 700n],
+          ] as const) {
+            await q()
+              .update(expense)
+              .set({ cost })
+              .where(eq(expense.purchaseId, part.id));
+            await q()
+              .update(financialTransaction)
+              .set({ amount: cost })
+              .where(eq(financialTransaction.id, part.transactionId));
+            await q()
+              .update(financialTransactionAllocation)
+              .set({ amountMinor: cost })
+              .where(eq(financialTransactionAllocation.purchaseId, part.id));
+          }
+        },
+      ],
+      [
+        "a tip on another card",
+        "total_differs",
+        async ({ home, tip }) => {
+          const card = await insert(ctx.db, "financialAccount", {
+            name: "Other synthetic card",
+            identity: { kind: "cash" },
+            ledgerPartyId: home.party.id,
+            cardNumbers: [
+              {
+                last4: "7777",
+                kind: "primary",
+                validFrom: null,
+                validTo: null,
+                note: null,
+              },
+            ],
+          });
+          await q()
+            .update(financialTransaction)
+            .set({ accountId: card.id })
+            .where(eq(financialTransaction.id, tip.transactionId));
+        },
+      ],
+      [
+        "a tip another member bought",
+        "needs_member",
+        async ({ tip }) => {
+          const guest = await insert(ctx.db, "ledgerParty", {
+            kind: "guest",
+            name: "Synthetic guest",
+          });
+          await q()
+            .update(purchase)
+            .set({ purchaserOverrideId: guest.id })
+            .where(eq(purchase.id, tip.id));
+        },
+      ],
+      [
+        "a tip in another category",
+        "needs_member",
+        async ({ tip }) =>
+          q()
+            .update(purchase)
+            .set({ spendingCategoryId: (await category("Other")).id })
+            .where(eq(purchase.id, tip.id)),
+      ],
+      [
+        "an edited tip line",
+        "needs_member",
+        async ({ tip }) =>
+          updateExpense(
+            ctx.db,
+            await placeholderOf(tip),
+            { name: "Synthetic gift" },
+            ctx.actor,
+          ),
+      ],
+      [
+        "a renamed tip purchase",
+        "needs_member",
+        ({ tip }) =>
+          q()
+            .insert(auditLog)
+            .values({
+              entityKind: "purchase",
+              entityId: tip.id,
+              action: "update",
+              userId: ctx.actor.userId,
+              changes: { displayLabel: { from: null, to: "Synthetic gift" } },
+            }),
+      ],
+      [
+        "a tip that has notes",
+        "needs_member",
+        ({ tip }) =>
+          q()
+            .update(purchase)
+            .set({ notes: "Synthetic note" })
+            .where(eq(purchase.id, tip.id)),
+      ],
+      [
+        "a tip with an order number of its own",
+        "total_differs",
+        ({ tip }) =>
+          q()
+            .update(purchase)
+            .set({ orderId: "TEST-7007" })
+            .where(eq(purchase.id, tip.id)),
+      ],
+      [
+        "a tip that is not posted",
+        "total_differs",
+        ({ tip }) =>
+          q()
+            .update(financialTransaction)
+            .set({ status: "pending" })
+            .where(eq(financialTransaction.id, tip.transactionId)),
+      ],
+      [
+        "a tip without a bank status beside a posted one",
+        "several_matches",
+        async ({ home, tip }) => {
+          await q()
+            .update(financialTransaction)
+            .set({ status: "observed" })
+            .where(eq(financialTransaction.id, tip.transactionId));
+          await chargedPart(home, 2);
+        },
+      ],
+      [
+        "a refunded tip",
+        "needs_member",
+        ({ home, tip }) => refunded(home, tip.id),
+      ],
+    ])("changes nothing with %s", async (_what, reason, change) => {
+      const made = await tippedOrder();
+      await change(made);
+      expect(await refusal(() => made.itemize())).toBe(reason);
+    });
+
+    /** Money back on a purchase, linked to its refund at the bank. */
+    async function refunded({ card, vendor }: Household, id: PurchaseId) {
+      const back = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        kind: "refund",
+        status: "posted",
+        amount: -200n,
+        transactionDate: DAY,
+        postedDate: DAY,
+        merchant: vendor.name,
+      });
+      const [link] = await q()
+        .insert(financialTransactionAllocation)
+        .values({ transactionId: back.id, purchaseId: id, amountMinor: -200n })
+        .returning({ id: financialTransactionAllocation.id });
+      return link!.id;
+    }
+
+    it("undoes only once a later refund is taken back, and while stopped", async () => {
+      const { home, order, itemize } = await tippedOrder();
+      const before = await liveBooks();
+      await setRepairWritesSwitch(ctx.db, { enabled: false });
+      expect(await refusal(() => itemize())).toBe("stopped");
+      await setRepairWritesSwitch(ctx.db, { enabled: true });
+      const receipt = applied(await itemize());
+      await setRepairWritesSwitch(ctx.db, { enabled: false });
+      const link = await refunded(home, order.id);
+      const now = await evidence();
+      await expect(undo(order.id, receipt.receiptRef)).rejects.toThrow(
+        "changed after the itemization",
+      );
+      expect(await evidence()).toEqual(now);
+      await q()
+        .delete(financialTransactionAllocation)
+        .where(eq(financialTransactionAllocation.id, link));
+      await undo(order.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    it("undoes a receipt written before parts could join", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const before = await stateOf(target.id);
+      const { itemize } = await repairRun(home, target);
+      const { receiptRef } = applied(await itemize());
+      const [stored] = await q()
+        .select()
+        .from(decision)
+        .where(eq(decision.slot, "itemization"));
+      const { joined, ...older } = stored!.value as Record<string, unknown>;
+      expect(joined).toBeNull();
+      await q()
+        .insert(decision)
+        .values({
+          ...stored!,
+          id: crypto.randomUUID(),
+          at: new Date(stored!.at.getTime() + 1),
+          value: older as typeof decision.$inferSelect.value,
+        });
+      await undo(target.id, receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    it("waits for a Run on the other part without a lock cycle", async () => {
+      const { tip, itemize } = await tippedOrder();
+      let writing: ReturnType<typeof itemize> | undefined;
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        // The other Run locks its purchase, and then its browser's key.
+        await repositoryQueries(tx)
+          .select({ id: purchase.id })
+          .from(purchase)
+          .where(eq(purchase.id, tip.id))
+          .for("no key update");
+        writing = itemize();
+        await untilBlocked(tx);
+        await repositoryQueries(tx)
+          .select({ id: browserCompanionGrant.id })
+          .from(browserCompanionGrant)
+          .for("no key update");
+      });
+      applied(await writing!);
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+    });
+
+    it("writes once when a Run on each part asks at the same time", async () => {
+      const { home, tip, itemize } = await tippedOrder();
+      const money = await cents();
+      const other = await repairRun(home, tip, TIPPED);
+      const both = [itemize, () => other.itemize({ order: tipped })];
+      const results = await Promise.allSettled(both.map((run) => run()));
+      const wrote = results.map(
+        (result) =>
+          result.status === "fulfilled" && result.value.status === "applied",
+      );
+      expect(wrote.filter(Boolean)).toHaveLength(1);
+      // It lost to the join, and not to a lock cycle.
+      expect(results[wrote.indexOf(false)]).toMatchObject({
+        reason: { message: expect.stringContaining("no longer") },
+      });
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+      expect(await cents()).toEqual(money);
+      // Asking again does not help the one that lost: its purchase is gone.
+      const settled = await evidence();
+      await expect(both[wrote.indexOf(false)]!()).rejects.toThrow(
+        "no longer active",
+      );
+      expect(await evidence()).toEqual(settled);
+    });
+  });
 
   describe("saving the order page", () => {
     const PAGE = `https://${HOST}/orders/1001`;
