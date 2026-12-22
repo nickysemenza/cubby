@@ -381,6 +381,9 @@ to several places, the result is `needs_choice`.
   for the item links too, if it has the item's exact title and nothing in that
   title denies its size, version or brand. The link then saves the listing. A
   matching name or barcode is not enough.
+- If the page prints the title as a label of its own but links it nowhere, the
+  only Product with exactly that title links. If there is none, a new Product
+  is made without a store page.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
   never gets a store code.

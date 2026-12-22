@@ -519,7 +519,8 @@ async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
  * this store that the order page links from the item's title. A new Product
  * must be the first with that listing. An existing one must be the only one
  * with it or, while nobody has it, the only one with the store code printed
- * for the item, under the item's own title. Otherwise codes, sizes and names
+ * for the item, under the item's own title. Where the page links the item
+ * nowhere, that title alone has to be the Product's, or nobody's. Otherwise codes, sizes and names
  * only stop a Product: when the pages name two codes for the item, or a code,
  * size or version that is not the Product's. What the title says of a size or
  * version stands, whatever the lines around it say. The listing is returned
@@ -673,6 +674,12 @@ async function weighListing(
         foldTitle(name) === foldTitle(item.name),
     ) &&
     !deniedBy(existing);
+  /** Whether no other Product has the item's title. */
+  const isAlone = (existing: string | null) =>
+    !existing ||
+    (productsOf(rows.filter((row) => row.named)).join() ===
+      productsOf(rows.filter((row) => row.shortcode === existing)).join() &&
+      !deniedBy(existing));
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
   const doubtsOf = (existing: string | null, isOffer = false) => {
@@ -689,7 +696,7 @@ async function weighListing(
       coded.length === 1 ? coded[0] : below.find(([code]) => code === existing);
     if (destinations > 1)
       ask("The page links this item to more than one listing.");
-    else if (!listing)
+    else if (!listing && !(evidence.isUnlinked && isAlone(existing)))
       ask("The page links no listing at this store for this item.");
     else if (evidence.alsoLinks)
       ask("The page links another item of this purchase to the same listing.");

@@ -4307,6 +4307,63 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    describe("on a page that links the item nowhere", () => {
+      const name = "Pine syrup 8 oz";
+      const bare = (text = name) => ({ page: orderPage(text, { links: [] }) });
+
+      it.each([
+        ["a new Product", false],
+        ["the one Product of that name", true],
+      ])("links %s, and undo takes it back", async (_, isKnown) => {
+        const item = await itemized([name], bare());
+        const { home, target, code, link } = item;
+        const choice = isKnown
+          ? { existing: await stocked(home, name) }
+          : newMug;
+        const live = () => q().$count(product, notDeleted(product));
+        const before = await live();
+        const receipt = linked(
+          await link([{ expenseShortcode: code, choices: [choice] }]),
+        );
+        expect(receipt.created).toBe(!isKnown);
+        expect(await q().$count(browserProductEvidence)).toBe(0);
+        await undoWrite(home, target.id, receipt.receiptRef);
+        expect(await live()).toBe(before);
+      });
+
+      it.each<[string, string, string[], boolean]>([
+        ["two Products of that name", name, [name, name], true],
+        ["a Product of another name", name, ["Pine syrup"], true],
+        ["a new Product beside its namesake", name, [name], false],
+        [
+          "a title the page has only in a longer one",
+          `${name} rack`,
+          [],
+          false,
+        ],
+      ])("asks for %s", async (_, text, known, isExisting) => {
+        const { home, code, link } = await itemized([name], bare(text));
+        const [existing] = await Promise.all(
+          known.map((one) => stocked(home, one)),
+        );
+        const choices = [isExisting ? { existing: existing! } : newMug];
+        expect(
+          reasons(await link([{ expenseShortcode: code, choices }])),
+        ).toEqual(["needs_choice"]);
+      });
+
+      it("asks for its namesake of another size", async () => {
+        const { home, code, link } = await itemized([name], bare());
+        const existing = await stocked(home, name);
+        await q().update(product).set({ size: "16 oz" });
+        expect(
+          reasons(
+            await link([{ expenseShortcode: code, choices: [{ existing }] }]),
+          ),
+        ).toEqual(["needs_choice"]);
+      });
+    });
+
     // What the title says stands. A neighbour's size says nothing about it.
     it.each<[string, string, string[], number | null]>([
       ["its own size", "Pine syrup 8 oz", ["Pine syrup 8 oz"], 0],
