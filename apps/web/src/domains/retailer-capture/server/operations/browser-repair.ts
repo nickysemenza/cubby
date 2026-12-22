@@ -4207,6 +4207,22 @@ export async function resolveGrantParty(
   };
 }
 
+const stoppedEarly = (
+  row: Pick<typeof runTable.$inferSelect, "status" | "dispatchError">,
+) => row.status === "completed" && Boolean(row.dispatchError);
+
+/** Capture says of a completed Run that Cubby finished the page. */
+function captureRunStatus(
+  row: Pick<typeof runTable.$inferSelect, "status" | "dispatchError">,
+): BrowserRunStatusOut["status"] {
+  if (stoppedEarly(row)) return "failed";
+  return row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "cancelled"
+    ? row.status
+    : "running";
+}
+
 /** Lightweight bearer-authenticated Run status for the Chrome popup & Side Panel. */
 export async function readBrowserRunStatusForGrant(
   db: Database,
@@ -4220,6 +4236,7 @@ export async function readBrowserRunStatusForGrant(
       currentTarget: currentRepairTarget(),
       shortcode: runTable.shortcode,
       status: runTable.status,
+      dispatchError: runTable.dispatchError,
       notes: runTable.notes,
       input: runTable.input,
       createdAt: runTable.createdAt,
@@ -4350,14 +4367,6 @@ export async function readBrowserRunStatusForGrant(
               ? "waiting_for_chrome"
               : "investigating";
 
-  const statusNormalized: BrowserRunStatusOut["status"] =
-    row.status === "running" ||
-    row.status === "completed" ||
-    row.status === "failed" ||
-    row.status === "cancelled"
-      ? row.status
-      : "running";
-
   const sc = parseShortcodeFor("run", row.shortcode);
   const outcomeByActionId = new Map(
     (latestProposal?.applyResult?.outcomes ?? []).map((o) => [o.actionId, o]),
@@ -4403,7 +4412,7 @@ export async function readBrowserRunStatusForGrant(
 
   return {
     runShortcode: sc,
-    status: statusNormalized,
+    status: captureRunStatus(row),
     ...(row.currentTarget &&
       parsedInput.success &&
       parsedInput.data.targetKind !== "product" && {
@@ -4414,7 +4423,9 @@ export async function readBrowserRunStatusForGrant(
             : undefined,
       }),
     stage,
-    summary: latestProposal?.proposal.summary ?? row.notes ?? null,
+    summary: stoppedEarly(row)
+      ? "Pi stopped before it finished. What it saved is kept."
+      : (latestProposal?.proposal.summary ?? row.notes ?? null),
     targetLabel,
     targetShortcode,
     steps: await Promise.all(

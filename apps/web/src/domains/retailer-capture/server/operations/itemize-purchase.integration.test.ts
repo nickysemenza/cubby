@@ -30,6 +30,7 @@ import {
 } from "@cubby/schemas/repair-writes";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
@@ -121,6 +122,7 @@ import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
 import {
   loadPurchaseRepairContext,
+  readBrowserRunStatusForGrant,
   undoBrowserRepairProposal,
 } from "./browser-repair";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
@@ -5214,14 +5216,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
 
       it.each([
-        ["saved", "agent_transient", false, "completed", null],
-        ["saved", "agent_failed", false, "failed", "agent_failed"],
-        ["saved", "agent_transient", true, "paused_auth", "execution_limit"],
-        ["asked", "agent_transient", false, "failed", "agent_transient"],
-        ["idle", "agent_transient", false, "failed", "agent_transient"],
+        ["saved", "agent_transient", false, "completed", null, true],
+        ["saved", "agent_failed", false, "failed", "agent_failed", false],
+        [
+          "saved",
+          "agent_transient",
+          true,
+          "paused_auth",
+          "execution_limit",
+          false,
+        ],
+        ["asked", "agent_transient", false, "failed", "agent_transient", false],
+        ["idle", "agent_transient", false, "failed", "agent_transient", false],
       ] as const)(
         "settles a Run that %s when its last model turn ends %s (unfunded: %s): %s",
-        async (left, failureCode, fundingUnavailable, status, code) => {
+        async (left, failureCode, unfunded, status, code, early) => {
           const item =
             left === "asked" ? await unsure() : await itemized(["Pine mug"]);
           const saved = left === "saved";
@@ -5237,7 +5246,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             operationId: "settled",
             generation: item.run.dispatchEventId,
             failure: { failureCode, detail },
-            fundingUnavailable,
+            fundingUnavailable: unfunded,
           });
           const [ended] = await q()
             .select()
@@ -5248,6 +5257,22 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             dispatchError: expect.stringContaining(detail),
             failureCode: code,
           });
+          // Capture must not say that Cubby finished the page.
+          const chrome = await readBrowserRunStatusForGrant(
+            ctx.db,
+            fromPartial({
+              member: {
+                userId: ctx.actor.userId,
+                ledgerPartyId: item.run.ledgerPartyId!,
+              },
+            }),
+            item.run.shortcode,
+          );
+          expect(chrome?.status).toBe(unfunded ? "running" : "failed");
+          expect(
+            chrome?.summary?.startsWith("Pi stopped before it finished") ??
+              false,
+          ).toBe(early);
         },
       );
 

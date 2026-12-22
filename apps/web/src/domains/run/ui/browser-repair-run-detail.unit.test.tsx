@@ -121,7 +121,7 @@ it.each([
     false,
     0,
     [LINK],
-    "Linked 1 item \u00B7 Pi couldn't write its summary",
+    "Linked 1 item \u00B7 Pi stopped before it finished",
     "Synthetic model overload",
   ],
   ["failed", true, 1, [LINK], "Failed"],
@@ -157,6 +157,10 @@ it.each([
       </QueryClientProvider>,
     );
     expect(screen.getByText(badge)).toBeTruthy();
+    // A Run that stopped early does not look done.
+    expect(screen.getByText(badge).className.includes("warning")).toBe(
+      Boolean(error) || status === "failed",
+    );
     const listed = screen.getByRole("list", { name: "Saved and asked" });
     expect(listed.children).toHaveLength(writes.length + asked);
   },

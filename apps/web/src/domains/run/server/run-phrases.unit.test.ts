@@ -27,12 +27,13 @@ describe("runWhatLine", () => {
 
 describe("runOutcomeLine", () => {
   it("counts a repair's direct writes", () => {
-    const outcome = (updated: number) =>
+    const outcome = (updated: number, dispatchError: string | null = null) =>
       runOutcomeLine(
         {
           ...fromPartial<RunPhraseRow>({
             purpose: "purchase_repair",
             status: "completed",
+            dispatchError,
           }),
           ordersSeen: 0,
           imported: 0,
@@ -42,6 +43,9 @@ describe("runOutcomeLine", () => {
         { ...fromPartial<RunPhraseContext>({}), outcomeCounts: null },
       );
     expect(outcome(1)).toBe("1 change made");
+    expect(outcome(1, "Synthetic model overload")).toBe(
+      "1 change made before Pi stopped",
+    );
     expect(outcome(0)).toBe("Nothing changed");
   });
 });
