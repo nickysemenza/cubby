@@ -1,7 +1,10 @@
 import {
   classifyPurchaseExpenseSides,
   type PurchaseExpenseSide,
+  type PurchaseExpenseSideAllocationInput,
+  type PurchaseExpenseSidePurchaseInput,
 } from "./expense-side";
+import { isRefundPairedLine } from "./refund-paired";
 
 export type CapacityRead = {
   purchaseDate?: string | null;
@@ -34,60 +37,106 @@ export type CapacityRead = {
     date?: string | null;
   }[];
 };
+
+type CapacityLine = CapacityRead["lines"][number];
+
+/** Purchase facts that apply when the graph omits its own. */
+export type CapacityPurchaseFallback =
+  Required<PurchaseExpenseSidePurchaseInput>;
+
+const NO_PURCHASE_FALLBACK: CapacityPurchaseFallback = {
+  date: null,
+  statedTotalMinor: null,
+  sourceCurrency: null,
+  sourceStatedTotalMinor: null,
+};
+
+const isLiveSettlement = (entry: CapacityRead["settlements"][number]) =>
+  !entry.deleted && !entry.accountDeleted && entry.status !== "void";
+
 /** The capacity graph's allocations as refund-pair evidence. */
 export function capacityRefundPairs(graph: Pick<CapacityRead, "settlements">) {
   return graph.settlements.map((entry) => ({
     transactionCode: entry.transactionCode,
     amountMinor: entry.amountMinor,
-    live: !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+    live: isLiveSettlement(entry),
   }));
 }
 const sign = (value: bigint) => (value < 0n ? -1 : value > 0n ? 1 : 0);
 
-function classifyCapacityLines(graph: CapacityRead) {
-  const liveBookingKind = new Map<string, string>();
-  for (const entry of graph.settlements) {
-    if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
-      liveBookingKind.set(entry.transactionCode, entry.kind);
-    }
-  }
-  const actualLines = graph.lines.filter((line) => !line.future);
-  const adapted = actualLines.map((line) => ({
-    line,
-    economicRole: line.economicRole,
-    lineKind: line.lineKind,
-    date: line.date ?? null,
-    costMinor: line.costMinor,
-    sourceCurrency: line.sourceCurrency ?? null,
-    sourceCostMinor: line.sourceCostMinor ?? null,
-    bookingTransactionCode: line.bookingTransactionCode,
-    bookingTransactionKind:
-      line.bookingTransactionKind ??
-      (line.bookingTransactionCode
-        ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
-        : null),
-    claimDates: line.claimDates,
-  }));
-  const rawSides = classifyPurchaseExpenseSides({
-    purchase: {
-      date: graph.purchaseDate ?? null,
-      statedTotalMinor: graph.statedTotalMinor ?? null,
-      sourceCurrency: graph.sourceCurrency ?? null,
-      sourceStatedTotalMinor: graph.sourceStatedTotalMinor ?? null,
-    },
-    expenses: adapted,
-    allocations: graph.settlements.map((entry) => ({
+/** The graph's Purchase and allocations, and each line with its live booking kind. */
+function capacitySideInput<L extends CapacityLine>(
+  graph: CapacityRead,
+  fallback: CapacityPurchaseFallback,
+  lines: readonly L[],
+) {
+  const allocations: PurchaseExpenseSideAllocationInput[] =
+    graph.settlements.map((entry) => ({
       transactionCode: entry.transactionCode,
       transactionKind: entry.kind,
       amountMinor: entry.amountMinor,
-      live: !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+      live: isLiveSettlement(entry),
+    }));
+  const liveBookingKind = new Map(
+    graph.settlements
+      .filter(isLiveSettlement)
+      .map((entry) => [entry.transactionCode, entry.kind]),
+  );
+  return {
+    purchase: {
+      date: graph.purchaseDate ?? fallback.date,
+      statedTotalMinor: graph.statedTotalMinor ?? fallback.statedTotalMinor,
+      sourceCurrency: graph.sourceCurrency ?? fallback.sourceCurrency,
+      sourceStatedTotalMinor:
+        graph.sourceStatedTotalMinor ?? fallback.sourceStatedTotalMinor,
+    },
+    allocations,
+    expenses: lines.map((line) => ({
+      ...line,
+      date: line.date ?? null,
+      bookingTransactionKind:
+        line.bookingTransactionKind ??
+        (line.bookingTransactionCode
+          ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
+          : null),
     })),
-  });
-  const byLine = new Map<CapacityRead["lines"][number], PurchaseExpenseSide>();
-  for (const entry of adapted) {
-    byLine.set(entry.line, rawSides.get(entry) ?? "out_of_scope");
-  }
-  return byLine;
+  };
+}
+
+/** Each incurred line's charge or refund side; planned (`future`) lines have none. */
+export function classifyCapacityLines(
+  graph: CapacityRead,
+  fallback: CapacityPurchaseFallback,
+): Map<CapacityLine, PurchaseExpenseSide> {
+  const lines = graph.lines.filter((line) => !line.future);
+  const input = capacitySideInput(graph, fallback, lines);
+  const sides = classifyPurchaseExpenseSides(input);
+  return new Map(
+    lines.map((line, index) => [
+      line,
+      sides.get(input.expenses[index]!) ?? "out_of_scope",
+    ]),
+  );
+}
+
+/**
+ * The graph as `bookingAction` facts. `lines` is separate because a caller may
+ * have re-read them, and only it knows which costs another line carries.
+ */
+export function capacityBookingFacts(
+  graph: CapacityRead,
+  fallback: CapacityPurchaseFallback,
+  lines: readonly (CapacityLine & { carriedElsewhere: boolean })[],
+) {
+  const input = capacitySideInput(graph, fallback, lines);
+  const refundPairs = capacityRefundPairs(graph);
+  return {
+    ...input,
+    expenses: input.expenses.map((line) => ({
+      ...line,
+      refundPaired: isRefundPairedLine(line, refundPairs),
+    })),
+  };
 }
 
 function isInvalidLinkedSettlement(
@@ -122,7 +171,7 @@ export function availableSpendingMinor(
     )
   )
     return null;
-  const sides = classifyCapacityLines(graph);
+  const sides = classifyCapacityLines(graph, NO_PURCHASE_FALLBACK);
   const targetSide: PurchaseExpenseSide =
     amountMinor < 0n ? "refund" : "charge";
   const matching = lines.filter(
@@ -193,7 +242,7 @@ export function computeAuthoritativeOrderCapacity(
   ) {
     return null;
   }
-  const sides = classifyCapacityLines(graph);
+  const sides = classifyCapacityLines(graph, NO_PURCHASE_FALLBACK);
   if (vendorLines.some((line) => sides.get(line) !== "charge")) {
     return null;
   }

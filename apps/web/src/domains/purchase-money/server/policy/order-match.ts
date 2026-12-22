@@ -11,10 +11,12 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
-import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import {
   availableSpendingMinor,
+  capacityBookingFacts,
   capacityRefundPairs,
+  classifyCapacityLines,
+  type CapacityPurchaseFallback,
   type CapacityRead,
 } from "~/domains/financial-transaction/server/policy/recorded-spending";
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
@@ -74,6 +76,16 @@ export type BankPurchaseMatchCandidate = {
   previouslySettledSameDirectionMinor: bigint;
 };
 
+/** A candidate's own row supplies the date and total its graph omits, never a currency. */
+const candidatePurchaseFallback = (
+  candidate: BankPurchaseMatchCandidate,
+): CapacityPurchaseFallback => ({
+  date: candidate.date,
+  statedTotalMinor: candidate.statedTotal,
+  sourceCurrency: null,
+  sourceStatedTotalMinor: null,
+});
+
 function hasEligibleUnsettledRefundLineInWindow(
   candidate: BankPurchaseMatchCandidate,
   txInput: BankTxMatchInput,
@@ -81,7 +93,6 @@ function hasEligibleUnsettledRefundLineInWindow(
 ): boolean {
   if (txInput.amountMinor >= 0n && txInput.kind !== "refund") return false;
   const refundPairs = capacityRefundPairs(candidate.capacity);
-  const liveBookingKind = new Map<string, string>();
   const reimbursementCodes = new Set(
     candidate.capacity.lines
       .filter((line) => line.economicRole === "reimbursement")
@@ -97,54 +108,16 @@ function hasEligibleUnsettledRefundLineInWindow(
       !reimbursementCodes.has(entry.transactionCode) &&
       entry.amountMinor < 0n,
   );
-  for (const entry of candidate.capacity.settlements) {
-    if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
-      liveBookingKind.set(entry.transactionCode, entry.kind);
-    }
-  }
-  const actualVendorLines = candidate.capacity.lines.filter(
-    (line) => !line.future && line.economicRole === "vendor",
+  const sides = classifyCapacityLines(
+    candidate.capacity,
+    candidatePurchaseFallback(candidate),
   );
-  const adapted = actualVendorLines.map((line) => ({
-    line,
-    economicRole: line.economicRole,
-    lineKind: line.lineKind,
-    date: line.date ?? null,
-    costMinor: line.costMinor,
-    sourceCurrency: line.sourceCurrency ?? null,
-    sourceCostMinor: line.sourceCostMinor ?? null,
-    bookingTransactionCode: line.bookingTransactionCode,
-    bookingTransactionKind:
-      line.bookingTransactionKind ??
-      (line.bookingTransactionCode
-        ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
-        : null),
-    claimDates: line.claimDates,
-  }));
-  const sides = classifyPurchaseExpenseSides({
-    purchase: {
-      date: candidate.capacity.purchaseDate ?? candidate.date,
-      statedTotalMinor:
-        candidate.capacity.statedTotalMinor ?? candidate.statedTotal,
-      sourceCurrency: candidate.capacity.sourceCurrency ?? null,
-      sourceStatedTotalMinor: candidate.capacity.sourceStatedTotalMinor ?? null,
-    },
-    expenses: adapted,
-    allocations: candidate.capacity.settlements.map((entry) => ({
-      transactionCode: entry.transactionCode,
-      transactionKind: entry.kind,
-      amountMinor: entry.amountMinor,
-      live: !entry.deleted && !entry.accountDeleted && entry.status !== "void",
-    })),
-  });
-  const refundLines = adapted
-    .filter(
-      (entry) =>
-        sides.get(entry) === "refund" &&
-        entry.line.costMinor !== null &&
-        entry.line.costMinor < 0n,
-    )
-    .map((entry) => entry.line);
+  const refundLines = candidate.capacity.lines.filter(
+    (line) =>
+      sides.get(line) === "refund" &&
+      line.costMinor !== null &&
+      line.costMinor < 0n,
+  );
   if (refundLines.length === 0) return false;
 
   // Exclude refund lines explicitly paired to live refund allocations first.
@@ -301,49 +274,17 @@ export function matchBankTransactionToPurchases(
       ? available <= txInput.amountMinor
       : available === txInput.amountMinor;
     if (!capacityEligible) continue;
-    const refundPairs = capacityRefundPairs(candidate.capacity);
-    const liveBookingKind = new Map<string, string>();
-    for (const entry of candidate.capacity.settlements) {
-      if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
-        liveBookingKind.set(entry.transactionCode, entry.kind);
-      }
-    }
     const action = bookingAction({
       economicRole: "vendor",
       transactionAmountMinor: txInput.amountMinor,
-      purchase: {
-        date: candidate.capacity.purchaseDate ?? candidate.date,
-        statedTotalMinor:
-          candidate.capacity.statedTotalMinor ?? candidate.statedTotal,
-        sourceCurrency: candidate.capacity.sourceCurrency ?? null,
-        sourceStatedTotalMinor:
-          candidate.capacity.sourceStatedTotalMinor ?? null,
-      },
-      allocations: candidate.capacity.settlements.map((entry) => ({
-        transactionCode: entry.transactionCode,
-        transactionKind: entry.kind,
-        amountMinor: entry.amountMinor,
-        live:
-          !entry.deleted && !entry.accountDeleted && entry.status !== "void",
-      })),
-      expenses: candidate.capacity.lines.map((line) => ({
-        costMinor: line.costMinor,
-        future: line.future,
-        economicRole: line.economicRole,
-        lineKind: line.lineKind,
-        date: line.date,
-        sourceCurrency: line.sourceCurrency,
-        sourceCostMinor: line.sourceCostMinor,
-        bookingTransactionCode: line.bookingTransactionCode,
-        bookingTransactionKind:
-          line.bookingTransactionKind ??
-          (line.bookingTransactionCode
-            ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
-            : null),
-        claimDates: line.claimDates,
-        carriedElsewhere: false,
-        refundPaired: isRefundPairedLine(line, refundPairs),
-      })),
+      ...capacityBookingFacts(
+        candidate.capacity,
+        candidatePurchaseFallback(candidate),
+        candidate.capacity.lines.map((line) => ({
+          ...line,
+          carriedElsewhere: false,
+        })),
+      ),
       previouslySettledMinor: candidate.previouslySettledSameDirectionMinor,
     });
     if (action.kind === "ready" && action.action === "link_existing") {
