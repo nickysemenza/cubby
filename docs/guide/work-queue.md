@@ -363,10 +363,12 @@ near the order date, on an otherwise untouched Purchase of the same store and
 buyer, and all on one account. A charge without a bank status counts as settled after 14 days, unless a
 posted one could be the same. The parts may share a category, trade, project or
 purchaser. Cubby refuses when several charges fit, naming them, when one
-charge paid the whole total, or when another order of the store near that date
-prints a tip that could be one of these charges. A member combines the two when
-the other Purchase has Product links, stock or merged Purchases of its own, or
-a member said it is not this order. A Run whose login only the order page can
+charge paid the whole total, or when any stored copy of another order at the
+store, even one held, cancelled or unreadable, could be one of these charges by
+its total, tip or payment. A member combines the two when the other Purchase
+has Product links, stock or merged Purchases of its own, when a member said it
+or its charge is not this order, when a charge was once taken off either one,
+or when its page was saved as another order's. A Run whose login only the order page can
 prove joins nothing. The Purchase that joins the other may already have
 this order's number, unless another live Purchase has it too. The items take the order's date, and each bank
 charge keeps its own.

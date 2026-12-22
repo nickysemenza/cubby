@@ -2345,8 +2345,48 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ],
         }),
       );
+    /** Change the stored copy of that other order. */
+    async function rewriteOther(
+      change: (
+        copy: typeof sourceOrderObservation.$inferSelect,
+      ) => Partial<typeof sourceOrderObservation.$inferInsert>,
+    ) {
+      const copies = await q().select().from(sourceOrderObservation);
+      const copy = copies.find(
+        ({ extraction }) => extraction.candidate?.orderId === "TEST-2002",
+      )!;
+      await q()
+        .update(sourceOrderObservation)
+        .set(change(copy))
+        .where(eq(sourceOrderObservation.id, copy.id));
+    }
+    const mergedInto = (id: string, into: string) =>
+      q()
+        .update(entityIdentity)
+        .set({ mergedIntoId: into, deletedAt: new Date() })
+        .where(eq(entityIdentity.id, id));
+    /** A member's answer that two records are not the same. */
+    const keptApart = (...pair: [string, string]) => {
+      const [subject, other] = pair.toSorted((a, b) => (a < b ? -1 : 1));
+      return q().insert(decision).values({
+        subject: subject!,
+        slot: other!,
+        other: other!,
+        channel: "identity",
+        kind: "distinct",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    };
     it.each<[string, (made: Tipped) => Promise<unknown>]>([
       ["another tip", ({ home }) => otherOrder(home, 33, 3)],
+      [
+        "a purchase the tip is kept apart from",
+        async ({ home, tip }) => {
+          const { id } = await bankPurchase(home, { amount: 9 });
+          await keptApart(`purchase:${tip.id}`, `purchase:${id}`);
+        },
+      ],
       [
         "the same tip on another card",
         ({ home }) => otherOrder(home, 32, 2, { card: "7777" }),
@@ -2457,6 +2497,147 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               actorId: ctx.actor.userId,
             }),
       ],
+      ...Object.entries({
+        "a tip purchase kept apart from the order's": ({
+          order,
+          tip,
+        }: Tipped) => keptApart(`purchase:${tip.id}`, `purchase:${order.id}`),
+        "a tip charge kept apart from the order's purchase": ({ order, tip }) =>
+          keptApart(
+            `financialTransaction:${tip.transactionId}`,
+            `purchase:${order.id}`,
+          ),
+        "an order charge kept apart from the tip's purchase": ({
+          order,
+          tip,
+        }) =>
+          keptApart(
+            `financialTransaction:${order.transactionId}`,
+            `purchase:${tip.id}`,
+          ),
+        "a tip charge booked as not the order's": ({ order, tip }) =>
+          keptApart(
+            `purchaseEvent:${tip.transactionId}`,
+            `purchase:${order.id}`,
+          ),
+        "a tip kept apart from a purchase since merged into the order's":
+          async ({ home, order, tip }) => {
+            const { id } = await bankPurchase(home, { amount: 9 });
+            await mergedInto(id, order.id);
+            await keptApart(`purchase:${tip.id}`, `purchase:${id}`);
+          },
+        "a tip charge once taken off the order's purchase": ({ order, tip }) =>
+          q().insert(financialTransactionAllocation).values({
+            transactionId: tip.transactionId,
+            purchaseId: order.id,
+            amountMinor: 200n,
+            deletedAt: new Date(),
+          }),
+        "a tip whose page was saved as another order's": ({ home, tip }) =>
+          q()
+            .insert(browserOrderLocator)
+            .values({
+              ledgerPartyId: home.party.id,
+              vendorId: home.vendor.id,
+              orderKey: "order:TEST-2002",
+              orderId: "TEST-2002",
+              purchaseId: tip.id,
+              detailUrl: `https://${HOST}/orders/2002`,
+              verifiedAt: new Date(),
+            }),
+      } satisfies Record<string, (made: Tipped) => Promise<unknown>>).map(
+        ([what, change]): [
+          string,
+          string,
+          (made: Tipped) => Promise<unknown>,
+        ] => [what, "needs_member", change],
+      ),
+      ...Object.entries({
+        "at a store since merged into this one": async () => {
+          const [old] = await q()
+            .select()
+            .from(vendorTable)
+            .where(eq(vendorTable.name, "Other synthetic store"));
+          const [now] = await q()
+            .select()
+            .from(vendorTable)
+            .where(eq(vendorTable.name, "Synthetic ceramics"));
+          await rewriteOther(({ extraction }) => ({
+            vendorId: old!.id,
+            extraction,
+          }));
+          await mergedInto(old!.id, now!.id);
+        },
+        "held for review": () =>
+          rewriteOther(({ extraction }) => ({
+            extraction: {
+              ...extraction,
+              browserReviewHold: { detail: "Synthetic hold" },
+            },
+          })),
+        "whose items do not add up": () =>
+          rewriteOther(({ extraction: { candidate } }) => ({
+            extraction: {
+              status: "needs_review",
+              reason: "sum_mismatch",
+              detail: "Synthetic mismatch",
+              candidate: candidate!,
+            },
+          })),
+        "that was cancelled": () =>
+          rewriteOther(({ extraction: { candidate } }) => ({
+            extraction: {
+              status: "ready",
+              candidate: { ...candidate!, sourceEvent: "cancelled" },
+            },
+          })),
+        "that was read only in part": () =>
+          rewriteOther(({ extraction: { candidate } }) => ({
+            extraction: {
+              status: "unreadable",
+              detail: "Synthetic gap",
+              candidate: { ...candidate!, printedGrandTotal: null },
+            },
+          })),
+        "whose tip has no price": () =>
+          rewriteOther(({ extraction: { candidate } }) => ({
+            extraction: {
+              status: "needs_review",
+              reason: "unpriced_itemization",
+              detail: "Synthetic gap",
+              candidate: {
+                ...candidate!,
+                lines: candidate!.lines.map((line) => ({
+                  ...line,
+                  amount: null,
+                })),
+              },
+            },
+          })),
+        "from another member on this card": async () => {
+          const { id } = await insert(ctx.db, "ledgerParty", {
+            kind: "guest",
+            name: "Synthetic guest",
+          });
+          await rewriteOther(({ extraction }) => ({
+            ledgerPartyId: id,
+            extraction,
+          }));
+        },
+      }).map(
+        ([what, change]): [
+          string,
+          string,
+          (made: Tipped) => Promise<unknown>,
+        ] => [
+          `another order with this tip ${what}`,
+          "several_matches",
+          async ({ home }) => {
+            await otherOrder(home, 32, 2);
+            await change();
+          },
+        ],
+      ),
       [
         "a tip linked to a Product",
         "needs_member",
@@ -2475,10 +2656,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "needs_member",
         async ({ home, tip }) => {
           const { id } = await bankPurchase(home, { amount: 9 });
-          await q()
-            .update(entityIdentity)
-            .set({ mergedIntoId: tip.id, deletedAt: new Date() })
-            .where(eq(entityIdentity.id, id));
+          await mergedInto(id, tip.id);
         },
       ],
       [

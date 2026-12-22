@@ -28,6 +28,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import {
+  type ExtractedOrderCandidate,
   importExtractionReviewReason,
   isBrowserReviewHeld,
 } from "@cubby/schemas/purchase-import";
@@ -258,11 +259,8 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import type { Database } from "~/server/db/database";
-import {
-  columnArrayParam,
-  textArrayParam,
-} from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   withTransaction,
@@ -270,6 +268,11 @@ import {
 } from "~/server/db/helpers/core";
 import { hasNewerOrderSource } from "~/server/db/helpers/order-source-revision";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  columnArrayParam,
+  textArrayParam,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
@@ -9154,35 +9157,6 @@ async function loadOrderSettlementCandidates(
   };
 }
 
-/** Whether a charge could be the tip this order prints, or the rest of it. */
-function couldBePartOf(
-  order: NonNullable<
-    (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-  >,
-  charge: ChargeMatchRead,
-) {
-  const total = moneyToMinor(order.printedGrandTotal ?? 0);
-  const day = order.orderedAt?.slice(0, 10);
-  const cards = order.payments.map((payment) => payment.cardLastFour ?? null);
-  return order.lines
-    .filter((line) => line.lineKind === "tip")
-    .map((line) => moneyToMinor(line.amount ?? 0))
-    .flatMap((tip) => [tip, total - tip])
-    .some((amountMinor) =>
-      (cards.length ? cards : [null]).some((cardLastFour) =>
-        matchesPaymentCharge(
-          {
-            amountMinor,
-            chargedAt: day ? new Date(`${day}T12:00:00.000Z`) : null,
-            cardLastFour,
-            tender: "unknown",
-          },
-          charge,
-        ),
-      ),
-    );
-}
-
 async function findCompetingOrdersForCharges(
   tx: Database,
   input: {
@@ -9192,8 +9166,6 @@ async function findCompetingOrdersForCharges(
     purchaseId: PurchaseId | null;
     purchaserId: LedgerPartyId | null;
     charges: readonly ChargeMatchRead[];
-    /** Whether an order's tip may be a charge of its own. */
-    inParts?: boolean;
   },
 ): Promise<Map<string, string[]>> {
   const {
@@ -9330,11 +9302,7 @@ async function findCompetingOrdersForCharges(
           },
           charge,
         );
-      const matchesPart =
-        input.inParts &&
-        other.vendorId === effectiveVendorId &&
-        couldBePartOf(otherCand, charge);
-      if (matchesPaymentLeg || matchesSameVendorTotal || matchesPart) {
+      if (matchesPaymentLeg || matchesSameVendorTotal) {
         contenderKeys.push(otherKey);
       }
     }
@@ -11295,7 +11263,6 @@ async function evaluateOrderSettlementSetForObservation(
           purchaseId: existingSurvivor?.row.id ?? null,
           purchaserId,
           charges: loaded.candidates,
-          inParts: input.joinInto !== undefined,
         })
       : new Map<string, string[]>();
 
@@ -19092,6 +19059,35 @@ type RetireBankLumpOptions = {
   matchTotalMinor?: bigint;
 };
 
+/** Whether an order could have made this charge: all of it, its tip, the rest
+ * or a printed payment. A tip without a price, no date or no card may fit. */
+function couldCharge(order: ExtractedOrderCandidate, charge: ChargeMatchRead) {
+  const { amountMinor } = charge;
+  const cents = (amount?: number | null) => moneyToMinor(amount ?? 0);
+  const tips = order.lines.flatMap(({ lineKind, amount }) =>
+    lineKind !== "tip" ? [] : [amount === null ? amountMinor : cents(amount)],
+  );
+  const amounts = [
+    cents(order.printedGrandTotal),
+    sumMinor(order.lines.map(({ amount }) => cents(amount))),
+  ].flatMap((total) => [total, ...tips, ...tips.map((tip) => total - tip)]);
+  return (order.payments.length ? order.payments : [null]).some((paid) =>
+    [order.orderedAt, paid?.chargedAt ?? order.orderedAt].some(
+      (day) =>
+        [...amounts, cents(paid?.amount)].includes(amountMinor) &&
+        matchesPaymentCharge(
+          {
+            amountMinor,
+            chargedAt: day ? new Date(`${day.slice(0, 10)}T12:00:00Z`) : null,
+            cardLastFour: paid?.cardLastFour ?? null,
+            tender: "unknown",
+          },
+          charge,
+        ),
+    ),
+  );
+}
+
 /**
  * The other Purchases that are charges of this printed order, once each of its
  * `amounts` is exactly one settled charge on the printed card and one of them
@@ -19191,13 +19187,47 @@ export async function planOrderParts(
     !purchaseIds.includes(target.id)
   )
     return other;
+  const orderVendorId = ctx.effectiveVendorId;
+  const legIds = plan.legs.map((leg) => leg.transactionId);
+  // Every stored copy of another order counts, whatever became of it.
+  const copies = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(
+      sql`${sourceOrderObservation.vendorId} IN (SELECT id FROM ${entityIdentity} WHERE id = ${orderVendorId} OR "mergedIntoId" = ${orderVendorId})`,
+    );
+  if (
+    copies.some(
+      ({ extraction, extraction: { candidate: rival }, ...copy }) =>
+        rival &&
+        orderEventKey({ ...copy, extraction, orderVendorId }) !==
+          ctx.eventKey &&
+        loaded.candidates.some(
+          (leg) => legIds.includes(leg.id) && couldCharge(rival, leg),
+        ),
+    )
+  )
+    return unproved(
+      "several_matches",
+      "Another order Cubby knows at this store could have made one of these charges, so a member must say which order it paid.",
+    );
   const parts = purchaseIds.filter((id) => id !== target.id);
+  // Two of these, or what was merged into them, were said not to be the same, a
+  // charge was taken off the other Purchase, or a part saved as another order's.
+  const apart = await repositoryQueries(tx).$count(sql`(
+    WITH known AS (SELECT id::text FROM ${entityIdentity}
+      WHERE id = ANY(${uuidArrayParam([...purchaseIds, ...legIds])}) OR "mergedIntoId" = ANY(${uuidArrayParam(purchaseIds)}))
+    SELECT 1 FROM ${decisionCurrentState} WHERE ${eq(decisionCurrentState.kind, "distinct")}
+      AND "subjectKey" IN (TABLE known) AND split_part(other, ':', 2) IN (TABLE known)
+    UNION ALL SELECT 1 FROM ${financialTransactionAllocation} gone JOIN ${financialTransactionAllocation} kept USING ("transactionId")
+      WHERE gone."deletedAt" IS NOT NULL AND ${notDeleted("kept")} AND gone."purchaseId" <> kept."purchaseId"
+        AND gone."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND kept."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
+    UNION ALL SELECT 1 FROM ${browserOrderLocator} WHERE "purchaseId" = ANY(${uuidArrayParam(parts)})
+      AND "orderKey" LIKE 'order:%' AND "orderKey" <> ${`order:${normalizeOrderKey(ctx.candidate.orderId ?? "")}`}
+    UNION ALL SELECT 1 FROM ${entityIdentity} WHERE "mergedIntoId" = ANY(${uuidArrayParam(parts)})) apart`);
   // Undo could not put back what else hangs on a part, or was merged into it.
   if (
-    (await repositoryQueries(tx).$count(
-      entityIdentity,
-      inArray(entityIdentity.mergedIntoId, parts),
-    )) ||
+    apart ||
     (await hasUnsupportedDonorDependencies(
       tx,
       parts,
@@ -19208,7 +19238,7 @@ export async function planOrderParts(
   )
     return unproved(
       "needs_member",
-      "The purchase of the order's other charge has links, stock or merged purchases of its own, so a member must combine them.",
+      "The order's other charge was kept apart before, or its purchase has links, stock or merged purchases of its own, so a member must combine them.",
     );
   return { purchaseIds: parts };
 }
