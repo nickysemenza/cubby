@@ -1,4 +1,4 @@
-import { repairWritesSwitch } from "@cubby/schemas/purchase-itemization";
+import { repairWritesSwitch } from "@cubby/schemas/repair-writes";
 import { eq } from "drizzle-orm";
 import type { z } from "zod";
 

@@ -479,7 +479,7 @@ export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
 >;
 
-const browserRepairUndoRecord = z.object({
+export const browserRepairUndoRecord = z.object({
   reversible: z.boolean(),
   undoneAt: z.string().optional(),
   kind: z.enum([

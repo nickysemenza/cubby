@@ -860,6 +860,9 @@ describe("non-agent host service authority", () => {
     expect(
       await call("itemize_purchase", { ...request, runId: owned.shortcode }),
     ).toMatchObject({ isError: true });
+    // Only a member may save an order page so far.
+    const { order: _, ...orderPage } = request;
+    await expect(call("save_order_page", orderPage)).rejects.toThrow(/tool/i);
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -934,6 +937,28 @@ describe("non-agent host service authority", () => {
         .structuredContent,
     ).toMatchObject({ receiptRef, replayed: false });
     expect((await context()).purchase?.gaps).toContain("missing_items");
+
+    const page = await member("run", {
+      action: "save_order_page",
+      input: { ...orderPage, runId: owned.shortcode },
+    });
+    expect(page.structuredContent).toMatchObject({
+      status: "applied",
+      orderUrl: url,
+    });
+    expect(
+      (
+        await member("run", {
+          action: "undo_repair_write",
+          input: {
+            purchaseShortcode: target!.shortcode,
+            receiptRef: z
+              .object({ receiptRef: z.string() })
+              .parse(page.structuredContent).receiptRef,
+          },
+        })
+      ).structuredContent,
+    ).toMatchObject({ replayed: false });
 
     await member("run", {
       action: "set_repair_writes",

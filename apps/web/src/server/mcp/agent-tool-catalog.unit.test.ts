@@ -176,15 +176,17 @@ describe("agent tool catalog", () => {
       properties: { action: { enum: ["itemize_purchase", "describe"] } },
     });
     expect(JSON.stringify(write)).not.toMatch(
-      /lifecycle|start_repair|undo_repair_write|set_repair_writes/,
+      /lifecycle|start_repair|undo_repair_write|set_repair_writes|save_order_page/,
     );
-    expect([...runPurposePolicy("purchase_repair").capabilities]).toEqual([
-      "itemize_purchase",
-    ]);
+    const writes = ["itemize_purchase", "save_order_page"] as const;
+    expect([...runPurposePolicy("purchase_repair").capabilities]).toEqual(
+      writes,
+    );
     for (const purpose of runPurpose.options)
-      expect(runHasCapability(purpose, "itemize_purchase")).toBe(
-        purpose === "purchase_repair",
-      );
+      for (const write of writes)
+        expect(runHasCapability(purpose, write)).toBe(
+          purpose === "purchase_repair",
+        );
     for (const purpose of ["mail_import", "photo_inventory"] as const)
       expect(JSON.stringify(purchaseAgentToolCatalog(purpose))).not.toContain(
         "- itemize_purchase:",

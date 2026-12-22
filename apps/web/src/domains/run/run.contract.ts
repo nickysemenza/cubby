@@ -50,12 +50,16 @@ import {
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
 import {
-  repairWritesSwitch,
   itemizePurchaseInput,
   itemizePurchaseResult,
+} from "@cubby/schemas/purchase-itemization";
+import {
+  repairWritesSwitch,
+  saveOrderPageInput,
+  saveOrderPageResult,
   undoRepairWriteInput,
   undoRepairWriteResult,
-} from "@cubby/schemas/purchase-itemization";
+} from "@cubby/schemas/repair-writes";
 import { runHistoryOut } from "@cubby/schemas/run";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { runRestartInput } from "@cubby/schemas/run-fields";
@@ -388,9 +392,16 @@ export const runContract = defineContract(
       output: itemizePurchaseResult,
       invalidates: ["runOnly", "purchase", "expense"],
     }),
+    saveOrderPage: mutation({
+      description:
+        "Save a page a repair Run already read as the order page of its purchase, and add the order number when the purchase has none. Members supply runId. Delegated repairs omit it. Requires repair mode and a complete order page. The saved link is the page's own address. A new number needs a link saved earlier for this purchase. Otherwise the result is needs_choice. An existing number or link is never replaced. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
+      input: saveOrderPageInput,
+      output: saveOrderPageResult,
+      invalidates: ["runOnly", "purchase"],
+    }),
     undoRepairWrite: mutation({
       description:
-        "Members only. Undo one itemization by its receiptRef. Restores the placeholder, the purchase and its links, and removes the created lines. Refuses when anything on the purchase changed since. The order is then held, so only a new explicit request can itemize it again.",
+        "Members only. Undo one change of a repair Run by the receiptRef that itemize_purchase or save_order_page returned. Refuses when what it changed was changed again since. Undoing an itemization restores the placeholder, the purchase and its links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing an order page restores the prior number and link.",
       destructive: true,
       input: undoRepairWriteInput,
       output: undoRepairWriteResult,

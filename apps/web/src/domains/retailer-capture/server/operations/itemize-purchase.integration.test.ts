@@ -15,11 +15,12 @@ import type {
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
+import type { SaveOrderPageRequest } from "@cubby/schemas/repair-writes";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -27,6 +28,7 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestAndSettleRetailerCaptures } from "~/domains/purchase-import/server/operations/ingest-and-settle-captures";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   readItemizations,
   readRunItemization,
@@ -37,6 +39,7 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import {
   browserAgentCommand,
   browserCompanionGrant,
+  browserOrderLocator,
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -44,11 +47,13 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
+  entityExternalId,
   expense,
   expenseAttribution,
   externalSource,
   financialTransactionAllocation,
   ledgerSourceClaim,
+  orderMailEvent,
   purchase,
   run,
   shipmentItem,
@@ -63,6 +68,7 @@ import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
+import { saveOrderPage, undoRepairWrite } from "./save-order-page";
 
 const HOST = "store.example";
 const DAY = "2026-02-03";
@@ -329,7 +335,29 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ...deps,
         },
       );
-    return { run: active, itemize, reads };
+    const savePage = (
+      change: Partial<SaveOrderPageRequest> = {},
+      override: { generation?: string; actor?: ActorContext } = {},
+    ) =>
+      saveOrderPage(
+        ctx.db,
+        { ...(override.actor ?? ctx.actor), writeSource: "pi_repair" },
+        (db, work) =>
+          withTransactionDatabase(db, (tx) =>
+            work(tx, {
+              runId: active.id,
+              generation: override.generation ?? generation,
+            }),
+          ),
+        {
+          requestKey: "page",
+          purchaseShortcode: request.purchaseShortcode,
+          pageRef: request.pageRef,
+          orderId: ORDER,
+          ...change,
+        },
+      );
+    return { run: active, itemize, reads, savePage };
   }
 
   /** Everything the write may touch, without bookkeeping timestamps. */
@@ -1733,5 +1761,399 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       "changed after the itemization",
     );
     expect(await evidence()).toEqual(edited);
+  });
+
+  describe("saving the order page", () => {
+    const PAGE = `https://${HOST}/orders/1001`;
+    /** A verified link an earlier visit saved for this purchase. */
+    const saveLink = (
+      { party, vendor }: Household,
+      purchaseId: PurchaseId,
+      change: Partial<typeof browserOrderLocator.$inferInsert> = {},
+    ) =>
+      q()
+        .insert(browserOrderLocator)
+        .values({
+          ledgerPartyId: party.id,
+          vendorId: vendor.id,
+          orderKey: `order:${ORDER}`,
+          orderId: ORDER,
+          purchaseId,
+          detailUrl: PAGE,
+          verifiedAt: new Date("2026-02-04T00:00:00Z"),
+          ...change,
+        });
+    const links = () =>
+      q()
+        .select({
+          orderKey: browserOrderLocator.orderKey,
+          orderId: browserOrderLocator.orderId,
+          purchaseId: browserOrderLocator.purchaseId,
+          detailUrl: browserOrderLocator.detailUrl,
+          verifiedAt: browserOrderLocator.verifiedAt,
+        })
+        .from(browserOrderLocator)
+        .orderBy(asc(browserOrderLocator.orderKey));
+    /** The books, the saved links and the live aliases. */
+    const records = async () => ({
+      ...(await stateOf()),
+      links: await links(),
+      aliases: await q()
+        .select({ id: entityExternalId.id })
+        .from(entityExternalId)
+        .where(notDeleted(entityExternalId))
+        .orderBy(asc(entityExternalId.id)),
+    });
+    const everything = async () => ({
+      ...(await evidence()),
+      ...(await records()),
+    });
+    const saved = (result: Awaited<ReturnType<typeof saveOrderPage>>) => {
+      if (result.status !== "applied") throw new Error(JSON.stringify(result));
+      return result;
+    };
+    const undoWrite = (
+      { party }: Household,
+      purchaseId: PurchaseId,
+      receiptRef: string,
+    ) =>
+      undoRepairWrite(
+        ctx.db,
+        { ...ctx.actor, writeSource: "repair_undo" },
+        party.id,
+        { purchaseId, receiptRef },
+      );
+
+    it("fills a blank number and refreshes its link, replays, and undoes both", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await saveLink(home, target.id);
+      const { savePage } = await repairRun(home, target);
+      const before = await records();
+
+      const receipt = saved(await savePage());
+      expect(receipt).toMatchObject({
+        orderId: ORDER,
+        orderUrl: PAGE,
+        replayed: false,
+        undone: false,
+      });
+      const [row] = (await stateOf(target.id)).purchases;
+      expect(row).toMatchObject({ orderId: ORDER, statedTotalMinor: 2000 });
+      const [link] = await links();
+      expect(link!.verifiedAt! > before.links[0]!.verifiedAt!).toBe(true);
+
+      const settled = await everything();
+      expect(await savePage()).toEqual({ ...receipt, replayed: true });
+      await expect(savePage({ orderId: undefined })).rejects.toThrow(
+        "already used",
+      );
+      expect(await everything()).toEqual(settled);
+
+      const back = () => undoWrite(home, target.id, receipt.receiptRef);
+      expect(await back()).toEqual({ replayed: false });
+      expect(await records()).toEqual(before);
+      expect(await back()).toEqual({ replayed: true });
+      expect(await savePage()).toEqual({
+        ...receipt,
+        replayed: true,
+        undone: true,
+      });
+      expect(await records()).toEqual(before);
+    });
+
+    it("saves the first link of a numbered purchase, and removes it on undo", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const { savePage } = await repairRun(home, target);
+      const before = await records();
+      const receipt = saved(await savePage({ orderId: undefined }));
+      expect(await links()).toMatchObject([
+        { orderId: ORDER, detailUrl: PAGE, purchaseId: target.id },
+      ]);
+      expect(await stateOf()).toMatchObject({ purchases: before.purchases });
+      await undoWrite(home, target.id, receipt.receiptRef);
+      expect(await records()).toEqual(before);
+    });
+
+    type Case = {
+      orderId?: string;
+      page?: Partial<BrowserCommandObservation>;
+      request?: Partial<SaveOrderPageRequest>;
+      prepare?: (
+        home: Household,
+        target: { id: PurchaseId },
+      ) => Promise<unknown>;
+    };
+    const REFUSALS: [string, string, Case][] = [
+      [
+        "different_purchase",
+        "a purchase with another number",
+        { orderId: "TEST-2002" },
+      ],
+      [
+        "different_purchase",
+        "a page saved for another purchase",
+        {
+          prepare: async (home) =>
+            saveLink(
+              home,
+              (await bankPurchase(home, { date: "2026-05-20" })).id,
+            ),
+        },
+      ],
+      [
+        "number_missing",
+        "a purchase without a number and none given",
+        { request: { orderId: undefined } },
+      ],
+      ["page_unusable", "a cut-off page", { page: { truncated: true } }],
+      [
+        "page_unusable",
+        "an incomplete page",
+        {
+          page: {
+            incomplete: {
+              reason: "synthetic",
+              textChars: 0,
+              linkCount: 0,
+              retryable: true,
+            },
+          },
+        },
+      ],
+      [
+        "page_unusable",
+        "a page of another order",
+        { page: { text: pageText().replace(ORDER, "TEST-3003") } },
+      ],
+      [
+        "needs_choice",
+        "a number nothing ties to the purchase",
+        { prepare: async () => undefined },
+      ],
+      [
+        "needs_choice",
+        "a saved number without a verified link",
+        {
+          prepare: (home, target) =>
+            saveLink(home, target.id, {
+              detailUrl: null,
+              verifiedAt: null,
+            }),
+        },
+      ],
+      [
+        "needs_choice",
+        "another link saved for the numbered purchase",
+        {
+          orderId: ORDER,
+          prepare: (home, target) =>
+            saveLink(home, target.id, { detailUrl: `${PAGE}-older` }),
+        },
+      ],
+      [
+        "touches_mail",
+        "a number that retained mail carries",
+        {
+          prepare: async (home, target) => {
+            await saveLink(home, target.id);
+            const mail = await syntheticRetainedMail(ctx.db, {
+              ledgerPartyId: home.party.id,
+              vendorId: home.vendor.id,
+              mailboxId: "synthetic-mailbox",
+              messageId: "synthetic-order",
+              sender: "orders@example.test",
+              subject: "Synthetic order",
+              receivedAt: new Date("2026-02-03T12:00:00Z"),
+              rawChecksum: "e".repeat(64),
+              content: { bodyText: "Synthetic", bodyHtml: null, snippet: null },
+            });
+            await q().insert(orderMailEvent).values({
+              orderMailId: mail.id,
+              event: "placed",
+              orderId: ORDER,
+              sourceKey: "synthetic-order",
+            });
+          },
+        },
+      ],
+      [
+        "stopped",
+        "every write while the switch is off",
+        {
+          prepare: async (home, target) => {
+            await saveLink(home, target.id);
+            await setRepairWritesSwitch(ctx.db, { enabled: false });
+          },
+        },
+      ],
+    ];
+    it.each(REFUSALS)(
+      "answers %s for %s and writes nothing",
+      async (reason, _what, { orderId, page, request, prepare = null }) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        await (prepare
+          ? prepare(home, target)
+          : orderId || saveLink(home, target.id));
+        const { savePage } = await repairRun(home, target, { page });
+        const before = await everything();
+        expect(await savePage(request)).toMatchObject({
+          status: "refused",
+          reason,
+        });
+        expect(await everything()).toEqual(before);
+      },
+    );
+
+    it("refuses the wrong member, dispatch, purchase and mode", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const sibling = await bankPurchase(home, { date: "2026-05-20" });
+      await saveLink(home, target.id);
+      const { savePage } = await repairRun(home, target);
+      const inspecting = await repairRun(home, target, { mode: "investigate" });
+      const before = await everything();
+      const someoneElse = {
+        ...ctx.actor,
+        userId: userId.parse("someone-else"),
+      };
+      await expect(savePage({}, { actor: someoneElse })).rejects.toThrow(
+        "no longer active",
+      );
+      await expect(
+        savePage({}, { generation: crypto.randomUUID() }),
+      ).rejects.toThrow("no longer active");
+      await expect(
+        savePage({
+          purchaseShortcode: parseShortcodeFor("purchase", sibling.shortcode),
+        }),
+      ).rejects.toThrow("own target");
+      await expect(inspecting.savePage()).rejects.toThrow("only investigate");
+      const other = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Other synthetic member",
+      });
+      await q()
+        .update(purchase)
+        .set({ purchaserOverrideId: other.id })
+        .where(eq(purchase.id, target.id));
+      await expect(savePage()).rejects.toThrow("no longer active");
+      await q()
+        .update(purchase)
+        .set({ purchaserOverrideId: home.party.id })
+        .where(eq(purchase.id, target.id));
+      expect(await everything()).toEqual(before);
+    });
+
+    it("lets an account Run reach only that account's purchases in its window", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      // An account Run may open an order through the link saved for it.
+      await saveLink(home, target.id);
+      const { run: active, itemize, savePage } = await repairRun(home, target);
+      const accounts = await q()
+        .select()
+        .from(vendorAccount)
+        .orderBy(asc(vendorAccount.shortcode));
+      const own = accounts.find((a) => a.vendorId === home.vendor.id)!;
+      const aim = (from: string) =>
+        q()
+          .update(run)
+          .set({
+            input: {
+              kind: "purchase_repair",
+              targetKind: "vendor_account",
+              mode: "repair",
+              vendorAccountId: own.id,
+              vendorAccountShortcode: parseShortcodeFor(
+                "vendorAccount",
+                own.shortcode,
+              ),
+              vendorId: home.vendor.id,
+              vendorName: home.vendor.name,
+              initialUrl: null,
+              allowedOrigins: [HOST],
+              reconciliation: { mode: "fill_gaps", from },
+            },
+          })
+          .where(eq(run.id, active.id));
+      await aim(DAY);
+      // The purchase is the member's, but not on this account.
+      await expect(savePage()).rejects.toThrow("no longer available");
+      await q()
+        .update(purchase)
+        .set({ vendorAccountId: own.id })
+        .where(eq(purchase.id, target.id));
+      await aim("2026-03-01");
+      await expect(savePage()).rejects.toThrow("no longer available");
+      await aim(DAY);
+      await expect(itemize()).rejects.toThrow("own target");
+      saved(await savePage());
+    });
+
+    it("leaves nothing behind when it fails after the write", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await saveLink(home, target.id);
+      const { savePage } = await repairRun(home, target);
+      const before = await everything();
+      {
+        using _failure = vi
+          .spyOn(await import("../repo/repair-writes"), "recordRepairWrite")
+          .mockRejectedValue(new Error("synthetic failure"));
+        await expect(savePage()).rejects.toThrow("synthetic failure");
+      }
+      expect(await everything()).toEqual(before);
+      saved(await savePage());
+    });
+
+    it("refuses to undo once a member changed the number or the link", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await saveLink(home, target.id);
+      const { savePage } = await repairRun(home, target);
+      const receipt = saved(await savePage());
+      const number = (orderId: string) =>
+        q().update(purchase).set({ orderId }).where(eq(purchase.id, target.id));
+      await number("TEST-1001-B");
+      const back = () => undoWrite(home, target.id, receipt.receiptRef);
+      let edited = await everything();
+      await expect(back()).rejects.toThrow("orderId was modified");
+      expect(await everything()).toEqual(edited);
+      await number(ORDER);
+      await q()
+        .update(browserOrderLocator)
+        .set({ detailUrl: `${PAGE}-newer` });
+      edited = await everything();
+      await expect(back()).rejects.toThrow("locator URL changed");
+      expect(await everything()).toEqual(edited);
+    });
+
+    it("unwinds with an itemization of the same purchase", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await saveLink(home, target.id);
+      const { itemize, savePage } = await repairRun(home, target);
+      const before = await records();
+      const page = saved(await savePage());
+      const items = applied(await itemize());
+      const link = saved(await savePage({ requestKey: "again" }));
+      const back = ({ receiptRef }: { receiptRef: string }) =>
+        undoWrite(home, target.id, receiptRef);
+      // The number it filled is part of what the itemization restores.
+      await expect(back(page)).rejects.toThrow("Undo that first");
+      await back(link);
+      await back(items);
+      expect(await lines(target.id)).toMatchObject([{ basis: "allocation" }]);
+      await back(page);
+      const { purchases, allocations, links: restored } = await records();
+      expect({ purchases, allocations, restored }).toEqual({
+        purchases: before.purchases,
+        allocations: before.allocations,
+        restored: before.links,
+      });
+    });
   });
 });

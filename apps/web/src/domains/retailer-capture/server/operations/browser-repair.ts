@@ -191,7 +191,11 @@ import {
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import {
+  AppError,
+  constraintViolation,
+  createAppError,
+} from "~/server/errors/app-error";
 import { validateExternalHttpUrl } from "~/server/external-fetch";
 import {
   resolveLiveShortcode,
@@ -5814,7 +5818,7 @@ async function checkRepairMailEffects(
     !vendorId ||
     (await orderNumberTouchesMail(db, partyId, vendorId, numbers))
   )
-    throw new Error(
+    constraintViolation(
       "Review the linked mail before changing this order number.",
     );
 }
@@ -7205,7 +7209,7 @@ async function undoProductMetadataInTx(
   );
 }
 
-async function undoPurchaseMetadataInTx(
+export async function undoPurchaseMetadataInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
   txDb: Database,
   kernelCtx: UndoKernelCtx,
@@ -7218,7 +7222,8 @@ async function undoPurchaseMetadataInTx(
     undo.purchaseShortcode,
     "purchase",
   );
-  if (!purUuid) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
+  if (!purUuid)
+    constraintViolation(`${undo.purchaseShortcode} no longer exists.`);
   const [cur] = await repositoryQueries(txDb)
     .select({
       vendorId: purchase.vendorId,
@@ -7229,7 +7234,7 @@ async function undoPurchaseMetadataInTx(
     .where(eq(purchase.id, parseEntityId("purchase", purUuid)))
     .for("no key update")
     .limit(1);
-  if (!cur) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
+  if (!cur) constraintViolation(`${undo.purchaseShortcode} no longer exists.`);
   const patch: Record<string, unknown> = {};
   let numbers: string[] = [];
   // Receipts snapshot both fields. Only restore what the action changed.
@@ -7238,7 +7243,7 @@ async function undoPurchaseMetadataInTx(
     undo.before.orderId !== undo.after?.orderId
   ) {
     if ((cur.orderId ?? null) !== (undo.after?.orderId ?? null)) {
-      throw new Error(
+      constraintViolation(
         `${undo.purchaseShortcode} orderId was modified after Pi updated it; undo skipped.`,
       );
     }
@@ -7253,7 +7258,7 @@ async function undoPurchaseMetadataInTx(
     undo.before.notes !== undo.after?.notes
   ) {
     if ((cur.notes ?? null) !== (undo.after?.notes ?? null)) {
-      throw new Error(
+      constraintViolation(
         `${undo.purchaseShortcode} notes were modified after Pi updated them; undo skipped.`,
       );
     }
@@ -7730,13 +7735,13 @@ async function restoreOrderLocatorInTx(
     .for("no key update")
     .limit(1);
   if (!cur) {
-    throw new Error("Order locator no longer exists; undo skipped.");
+    constraintViolation("Order locator no longer exists; undo skipped.");
   }
   if (
     undo.after?.locatorDetailUrl !== undefined &&
     (cur.detailUrl ?? null) !== (undo.after.locatorDetailUrl ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator URL changed after Pi saved it; undo skipped.",
     );
   }
@@ -7744,7 +7749,7 @@ async function restoreOrderLocatorInTx(
     undo.after?.locatorPurchaseId !== undefined &&
     (cur.purchaseId ?? null) !== (undo.after.locatorPurchaseId ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator purchase association changed after Pi saved it; undo skipped.",
     );
   }
@@ -7752,7 +7757,7 @@ async function restoreOrderLocatorInTx(
     undo.after?.locatorOrderId !== undefined &&
     (cur.orderId ?? null) !== (undo.after.locatorOrderId ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator order ID changed after Pi saved it; undo skipped.",
     );
   }
@@ -7761,7 +7766,7 @@ async function restoreOrderLocatorInTx(
     (cur.verifiedAt?.toISOString() ?? null) !==
       (undo.after.locatorVerifiedAt ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator was reverified after Pi saved it; undo skipped.",
     );
   }

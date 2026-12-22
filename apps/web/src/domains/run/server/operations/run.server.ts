@@ -16,10 +16,7 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
-import {
-  readRunItemization,
-  undoPurchaseItemization,
-} from "~/domains/purchase-money/server/repo/purchase-itemization";
+import { readRunItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
 import {
   loadActivePurchaseRepairRun,
@@ -39,6 +36,11 @@ import {
   requestMemberPage,
   readMemberPage,
 } from "~/domains/retailer-capture/server/operations/member-browser";
+import type { EnterRepair } from "~/domains/retailer-capture/server/operations/repair-target";
+import {
+  saveOrderPage,
+  undoRepairWrite,
+} from "~/domains/retailer-capture/server/operations/save-order-page";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
@@ -191,6 +193,27 @@ async function withPrivateRepair<T>(
     );
   });
 }
+
+/**
+ * How a direct repair write enters its Run. The write opens its own
+ * transactions: the money lock comes before the Run row, as in every
+ * delegated write, and a model may read a page between two of them.
+ */
+const enterRepair =
+  (
+    context: AuthenticatedRequestContext,
+    shortcode: z.output<typeof runShortcode> | undefined,
+  ): EnterRepair =>
+  (db, work) =>
+    withPrivateRepair(
+      bindWriteContext(context, db),
+      shortcode,
+      async (tx, runId, generation) => {
+        await checkPiWriteScope(tx);
+        return work(tx, { runId, generation });
+      },
+      "no key update",
+    );
 
 /** Store the public selection. The Run resolves it in bounded pages. */
 function sweepScopes(input: SweepStartInput): SweepFamilyScope[] {
@@ -375,22 +398,18 @@ export const runHandlers = implementOperationDomain(runContract, {
       readMemberPage(tx, id, dispatch, input.pageRef),
     );
   },
-  // It opens its own transactions: a model reads the page between them, and
-  // the money lock comes before the Run row, as in every delegated write.
   itemizePurchase: async (context, { runId, ...request }) =>
     itemizePurchase(
       context.db,
       { ...context.actorContext, writeSource: "pi_repair" },
-      (db, work) =>
-        withPrivateRepair(
-          bindWriteContext(context, db),
-          runId,
-          async (tx, id, generation) => {
-            await checkPiWriteScope(tx);
-            return work(tx, { runId: id, generation });
-          },
-          "no key update",
-        ),
+      enterRepair(context, runId),
+      request,
+    ),
+  saveOrderPage: async (context, { runId, ...request }) =>
+    saveOrderPage(
+      context.db,
+      { ...context.actorContext, writeSource: "pi_repair" },
+      enterRepair(context, runId),
       request,
     ),
   undoRepairWrite: async (context, input) => {
@@ -409,11 +428,12 @@ export const runHandlers = implementOperationDomain(runContract, {
     if (!target)
       throw createAppError(
         "RUN_CONTROL_REFUSED",
-        "Only the member who owns this purchase can undo its itemization.",
+        "Only the member who owns this purchase can undo its repairs.",
       );
-    const { replayed } = await undoPurchaseItemization(
+    const { replayed } = await undoRepairWrite(
       context.db,
       { ...context.actorContext, writeSource: "repair_undo" },
+      party.id,
       { purchaseId: target.id, receiptRef: input.receiptRef },
     );
     return { ...input, replayed };
