@@ -26,8 +26,11 @@ import {
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 import {
+  acquireDrainLease,
   DERIVED_SOURCE_LOCK_PREFIX,
   readCapturedWrites,
+  releaseDrainLease,
+  renewDrainLease,
   requestDerivedRefresh,
   requestTargetSweep,
   withoutDerivedCapture,
@@ -612,6 +615,453 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       estimate: 450,
       stale: false,
     });
+  });
+
+  it("does not fence a drain_xmin target sweep on a concurrent source write without a drain, and preserves freshness once drained", async () => {
+    const item = await project("sweep drain_xmin write");
+    await drainAll();
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 100,
+      stale: false,
+    });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    const sweepComputed = Promise.withResolvers<void>();
+    const sweepResume = Promise.withResolvers<void>();
+
+    const sweepPromise = sweepDerivedTargetPage(
+      ctx.db,
+      {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          sweepComputed.resolve();
+          await sweepResume.promise;
+          return result;
+        },
+      },
+      "project.rollups",
+      { afterId: null, upTo: 1, processed: 0, fenceRetries: 0 },
+    );
+
+    let result: Awaited<ReturnType<typeof sweepDerivedTargetPage>>;
+    try {
+      await Promise.race([
+        sweepComputed.promise,
+        sweepPromise.then(() => {
+          throw new Error("Sweep finished before pausing");
+        }),
+      ]);
+      // Commit a source write WITHOUT running a drain: DerivedDirtyTarget grows,
+      // but DerivedDrain.xmin does not change.
+      await updateProjectCost(item.id, 600);
+    } finally {
+      sweepResume.resolve();
+      result = await sweepPromise;
+    }
+
+    expect(result.done).toBe(true);
+    // The sweep never deletes captured writes, so the newer write remains pending.
+    const pendingAfterSweep = (await readCapturedWrites(ctx.db, 100)).filter(
+      (row) => row.table === "Project" && row.entityId === item.id,
+    );
+    expect(pendingAfterSweep).toHaveLength(1);
+
+    const drainOutcome = await drainDerivedWrites(ctx.db, testComputes);
+    expect(drainOutcome.fenced).toEqual([]);
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 600,
+      stale: false,
+    });
+  });
+
+  it("escalates stuck sweep pages under the drain lease, releases the lease, and wakes derived_drain when writes are pending", async () => {
+    const item = await project("sweep lease escalation");
+    await drainAll();
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 100,
+      stale: false,
+    });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    const sweepComputed = Promise.withResolvers<void>();
+    const sweepResume = Promise.withResolvers<void>();
+    queue.messages.length = 0;
+
+    const sweepPromise = sweepDerivedTargetPage(
+      ctx.db,
+      {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          sweepComputed.resolve();
+          await sweepResume.promise;
+          return result;
+        },
+      },
+      "project.rollups",
+      { afterId: null, upTo: 1, processed: 0, fenceRetries: 2 },
+    );
+
+    let result: Awaited<ReturnType<typeof sweepDerivedTargetPage>>;
+    try {
+      await Promise.race([
+        sweepComputed.promise,
+        sweepPromise.then(() => {
+          throw new Error("Escalated sweep finished before pausing");
+        }),
+      ]);
+
+      // Drain lease must be actively held while the escalated sweep computes.
+      const during = await unwrapDb(ctx.db).execute<{
+        holder: string | null;
+        active: boolean;
+      }>(
+        sql`SELECT holder::text AS holder, (holder IS NOT NULL AND "leasedUntil" > now()) AS active
+          FROM "DerivedDrain" WHERE id = 1`,
+      );
+      expect(during.rows[0]?.active).toBe(true);
+      expect(during.rows[0]?.holder).not.toBeNull();
+
+      // A concurrent drain sees the held lease and skips cleanly.
+      const skippedDrain = await drainDerivedWrites(ctx.db, testComputes);
+      expect(skippedDrain.skipped).toBe(true);
+
+      // A concurrent source write lands during compute; lease_only must not self-fence.
+      await updateProjectCost(item.id, 700);
+    } finally {
+      const drainWakesBeforeResume = queue.messages.filter(
+        (m) => m.version === 4 && m.kind === "derived_drain",
+      ).length;
+      sweepResume.resolve();
+      result = await sweepPromise;
+      const drainWakesAfterResume = queue.messages.filter(
+        (m) => m.version === 4 && m.kind === "derived_drain",
+      ).length;
+      expect(drainWakesAfterResume).toBeGreaterThan(drainWakesBeforeResume);
+    }
+
+    expect(result.done).toBe(true);
+
+    // Drain lease must be released when the escalated sweep page finishes.
+    const after = await unwrapDb(ctx.db).execute<{
+      holder: string | null;
+      leasedUntil: Date | null;
+    }>(
+      sql`SELECT holder::text AS holder, "leasedUntil" FROM "DerivedDrain" WHERE id = 1`,
+    );
+    expect(after.rows[0]?.holder).toBeNull();
+    expect(after.rows[0]?.leasedUntil).toBeNull();
+
+    // Pending captured writes must wake derived_drain after lease release.
+    expect(queue.messages).toContainEqual({
+      version: 4,
+      kind: "derived_drain",
+    });
+
+    await drainDerivedWrites(ctx.db, testComputes);
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 700,
+      stale: false,
+    });
+  });
+
+  it("defers escalated sweep pages without incrementing fenceRetries when another holder owns the drain lease", async () => {
+    await project("sweep lease busy");
+    await drainAll();
+
+    const otherHolder = crypto.randomUUID();
+    expect(await acquireDrainLease(ctx.db, otherHolder, 60_000)).toBe(true);
+    try {
+      const beforeMs = Date.now();
+      const result = await sweepDerivedTargetPage(
+        ctx.db,
+        testComputes,
+        "project.rollups",
+        { afterId: null, upTo: 3, processed: 5, fenceRetries: 2 },
+      );
+
+      expect(result.done).toBe(false);
+      expect(result.cursor).toEqual({
+        afterId: null,
+        upTo: 3,
+        processed: 5,
+        fenceRetries: 2,
+      });
+      expect(result.availableAt).toBeInstanceOf(Date);
+      expect(result.availableAt!.getTime()).toBeGreaterThanOrEqual(
+        beforeMs + 1_500,
+      );
+
+      const lease = await unwrapDb(ctx.db).execute<{ holder: string | null }>(
+        sql`SELECT holder::text AS holder FROM "DerivedDrain" WHERE id = 1`,
+      );
+      expect(lease.rows[0]?.holder).toBe(otherHolder);
+    } finally {
+      await releaseDrainLease(ctx.db, otherHolder);
+    }
+  });
+
+  it("fences a drain_xmin target sweep when a concurrent drain renews its lease during compute or publish", async () => {
+    const item = await project("Alpha Sweep Lease Renew");
+    await drainAll();
+
+    const holder = crypto.randomUUID();
+    expect(await acquireDrainLease(ctx.db, holder, 60_000)).toBe(true);
+    try {
+      // 1. Lease renewal during compute fences before publish.
+      const baseCompute = derivedComputes["project.rollups"];
+      if (typeof baseCompute !== "function")
+        throw new Error("Expected project.rollups compute");
+
+      const sweepComputed = Promise.withResolvers<void>();
+      const sweepResume = Promise.withResolvers<void>();
+      const beforeComputeFenceMs = Date.now();
+
+      const computeFencePromise = sweepDerivedTargetPage(
+        ctx.db,
+        {
+          ...testComputes,
+          "project.rollups": async (db, ids) => {
+            const result = await baseCompute(db, ids);
+            sweepComputed.resolve();
+            await sweepResume.promise;
+            return result;
+          },
+        },
+        "project.rollups",
+        { afterId: null, upTo: 1, processed: 0, fenceRetries: 0 },
+      );
+
+      let computeFenceResult: Awaited<
+        ReturnType<typeof sweepDerivedTargetPage>
+      >;
+      try {
+        await Promise.race([
+          sweepComputed.promise,
+          computeFencePromise.then(() => {
+            throw new Error("Sweep finished before pausing");
+          }),
+        ]);
+        await renewDrainLease(ctx.db, holder, 60_000);
+      } finally {
+        sweepResume.resolve();
+        computeFenceResult = await computeFencePromise;
+      }
+
+      expect(computeFenceResult.done).toBe(false);
+      expect(computeFenceResult.cursor).toEqual({
+        afterId: null,
+        upTo: 1,
+        processed: 0,
+        fenceRetries: 1,
+      });
+      expect(computeFenceResult.availableAt).toBeInstanceOf(Date);
+      expect(computeFenceResult.availableAt!.getTime()).toBeGreaterThanOrEqual(
+        beforeComputeFenceMs + 900,
+      );
+
+      // 2. Lease renewal committed right between pre-write check and post-write
+      //    assertSourceRevisionCommitFence rolls back the sink write cleanly.
+      const baseSearchSink = derivedComputes["search.project"];
+      if (!baseSearchSink || !isDerivedSink(baseSearchSink))
+        throw new Error("Expected search.project sink");
+
+      await unwrapDb(ctx.db).execute(
+        sql`UPDATE "SearchDocument" SET title = 'Synthetic Pre-Sweep Title'
+          WHERE "entityKind" = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
+      );
+
+      const pool = new Pool({ connectionString: ctx.databaseUrl });
+      const client = await pool.connect();
+      try {
+        let publishCalled = false;
+        const postWriteResult = await sweepDerivedTargetPage(
+          ctx.db,
+          {
+            ...testComputes,
+            "search.project": derivedSink({
+              preparationBatchSize: baseSearchSink.preparationBatchSize,
+              prepare: (db, ids) => baseSearchSink.prepare(db, ids),
+              publish: async (tx, ids, prepared, followUpLimit) => {
+                publishCalled = true;
+                await baseSearchSink.publish(tx, ids, prepared, followUpLimit);
+                await client.query(
+                  `UPDATE "DerivedDrain" SET "leasedUntil" = now() + interval '60 seconds'
+                   WHERE id = 1 AND holder = $1::uuid`,
+                  [holder],
+                );
+              },
+            }),
+          },
+          "project.searchDocument",
+          { afterId: null, upTo: 2, processed: 0, fenceRetries: 0 },
+        );
+
+        expect(publishCalled).toBe(true);
+        expect(postWriteResult.done).toBe(false);
+        expect(postWriteResult.cursor).toEqual({
+          afterId: null,
+          upTo: 2,
+          processed: 0,
+          fenceRetries: 1,
+        });
+      } finally {
+        client.release();
+        await pool.end();
+      }
+      expect(await readSearchTitle(item.id)).toBe("Synthetic Pre-Sweep Title");
+    } finally {
+      await releaseDrainLease(ctx.db, holder);
+    }
+  });
+
+  it("fences a drain_xmin target sweep immediately via FOR SHARE NOWAIT when an uncommitted drain holds a lock on DerivedDrain", async () => {
+    const item = await project("Alpha Sweep Uncommitted Drain");
+    await drainAll();
+
+    const holder = crypto.randomUUID();
+    expect(await acquireDrainLease(ctx.db, holder, 60_000)).toBe(true);
+    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const client = await pool.connect();
+    try {
+      const baseSearchSink = derivedComputes["search.project"];
+      if (!baseSearchSink || !isDerivedSink(baseSearchSink))
+        throw new Error("Expected search.project sink");
+
+      await unwrapDb(ctx.db).execute(
+        sql`UPDATE "SearchDocument" SET title = 'Synthetic Uncommitted Title'
+          WHERE "entityKind" = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
+      );
+
+      let publishCalled = false;
+      const result = await sweepDerivedTargetPage(
+        ctx.db,
+        {
+          ...testComputes,
+          "search.project": derivedSink({
+            preparationBatchSize: baseSearchSink.preparationBatchSize,
+            prepare: (db, ids) => baseSearchSink.prepare(db, ids),
+            publish: async (tx, ids, prepared, followUpLimit) => {
+              publishCalled = true;
+              await baseSearchSink.publish(tx, ids, prepared, followUpLimit);
+              // Hold an uncommitted row lock on DerivedDrain (xmin unchanged for other readers).
+              await client.query("BEGIN");
+              await client.query(
+                `UPDATE "DerivedDrain" SET "leasedUntil" = now() + interval '60 seconds'
+                 WHERE id = 1 AND holder = $1::uuid`,
+                [holder],
+              );
+            },
+          }),
+        },
+        "project.searchDocument",
+        { afterId: null, upTo: 2, processed: 0, fenceRetries: 0 },
+      );
+
+      expect(publishCalled).toBe(true);
+      expect(result.done).toBe(false);
+      expect(result.cursor).toEqual({
+        afterId: null,
+        upTo: 2,
+        processed: 0,
+        fenceRetries: 1,
+      });
+      expect(await readSearchTitle(item.id)).toBe(
+        "Synthetic Uncommitted Title",
+      );
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+      await pool.end();
+      await releaseDrainLease(ctx.db, holder);
+    }
+  });
+
+  it("rolls back an escalated sweep and preserves the new holder lease when its drain lease is stolen mid-compute", async () => {
+    const item = await project("Synthetic Stolen Lease");
+    await drainAll();
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 100,
+      stale: false,
+    });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    const sweepComputed = Promise.withResolvers<void>();
+    const sweepResume = Promise.withResolvers<void>();
+    const thiefHolder = crypto.randomUUID();
+
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "ProjectReadSnapshot"
+        SET rollups = jsonb_set(rollups, '{rollup,subtree,costEstimate}', '999'::jsonb)
+        WHERE "entityId" = ${item.id}::uuid`,
+    );
+
+    const sweepPromise = sweepDerivedTargetPage(
+      ctx.db,
+      {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const computed = await baseCompute(db, ids);
+          sweepComputed.resolve();
+          await sweepResume.promise;
+          return computed;
+        },
+      },
+      "project.rollups",
+      { afterId: null, upTo: 4, processed: 0, fenceRetries: 2 },
+    );
+
+    let result: Awaited<ReturnType<typeof sweepDerivedTargetPage>>;
+    try {
+      await Promise.race([
+        sweepComputed.promise,
+        sweepPromise.then(() => {
+          throw new Error("Escalated sweep finished before pausing");
+        }),
+      ]);
+
+      // Simulate lease expiry and theft by another drain holder before publish.
+      await unwrapDb(ctx.db).execute(
+        sql`UPDATE "DerivedDrain"
+          SET holder = ${thiefHolder}::uuid, "leasedUntil" = now() + interval '60 seconds'
+          WHERE id = 1`,
+      );
+    } finally {
+      sweepResume.resolve();
+      result = await sweepPromise;
+    }
+
+    try {
+      expect(result.done).toBe(false);
+      expect(result.cursor).toEqual({
+        afterId: null,
+        upTo: 4,
+        processed: 0,
+        fenceRetries: 3,
+      });
+      // Stale write was rolled back when renewDrainLease threw DrainLeaseLost.
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: 999,
+        stale: false,
+      });
+      // Finally block must not clobber the new holder's lease.
+      const lease = await unwrapDb(ctx.db).execute<{ holder: string | null }>(
+        sql`SELECT holder::text AS holder FROM "DerivedDrain" WHERE id = 1`,
+      );
+      expect(lease.rows[0]?.holder).toBe(thiefHolder);
+    } finally {
+      await releaseDrainLease(ctx.db, thiefHolder);
+    }
   });
 
   it("avoids lock inversion and rolls back stale Recipe totals on concurrent Recipe UPDATE vs recipe.totals publish", async () => {
