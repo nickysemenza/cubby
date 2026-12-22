@@ -204,7 +204,7 @@ struct TodayModelTests {
         #expect(entry.location == "Town library")
         #expect(entry.isRecurring)
         #expect(entry.htmlLink?.host == "calendar.google.com")
-        #expect(entry.card(today: entry.start).detail?.contains("Community") == true)
+        #expect(entry.card.detail == "Community · Recurring")
         #expect(TodaySchedule(entries: entries, now: now).ongoing.map(\.id) == [entry.id])
         #expect(model.eventsError == "TEST: Still offline")
         #expect(!model.eventsIsLoading)
@@ -366,6 +366,10 @@ struct TodayModelTests {
           "items": [{
             "kind": "event", "id": "fixture", "title": "Reading group",
             "startDate": "2026-12-14", "endDateExclusive": "2026-12-15",
+            "card": {
+              "statusLabel": "Recurring", "money": null, "context": "5:00 PM – 6:00 PM · Town library",
+              "contextFull": null, "detail": "Community · Recurring", "gap": null, "tentative": null
+            },
             "interaction": "read-only", "allDay": false, "recurring": true,
             "startAt": "2026-12-15T01:00:00.000Z", "endAt": "2026-12-15T02:00:00.000Z",
             "timeZone": "America/Los_Angeles", "location": "Town library",

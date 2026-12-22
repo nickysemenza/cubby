@@ -130,6 +130,8 @@ extension CalendarWindow {
     /// What a day holds, in reading order. Spans running through the day are left out: the
     /// Running strip carries them once. `plansAhead` marks a day still ahead with no dinner.
     func marks(on day: EpochDay, model: CalendarModel, plansAhead: Bool = false) -> [CalendarDayMark] {
+        // A strip that moved to a new week draws before that week is read.
+        guard range.contains(day) else { return [] }
         let today = model.today
         let entries = self.entries(on: day, where: model.isVisible).filter {
             !$0.isMultiDay || $0.lateDays(today: today) != nil
@@ -180,7 +182,7 @@ struct CalendarRunningStrip: View {
         ScrollView(.horizontal) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(entries) { entry in
-                    let card = entry.card(today: today)
+                    let card = entry.card
                     let ends = CalendarStyle.monthDay(entry.end - 1)
                     Button {
                         onOpen(entry)
@@ -320,7 +322,7 @@ struct CalendarDayRows: View {
     private func slotCell(_ label: String, _ meals: [CalendarEntry]) -> some View {
         let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
         if let meal = meals.first {
-            let card = meal.card(today: model.today)
+            let card = meal.card
             Button {
                 onOpen(meal, day)
             } label: {
@@ -680,10 +682,9 @@ struct CalendarMonthDots: View {
                 }
             }
             .task(id: appModel.host) {
-                let model = CalendarModel(client: appModel.client, period: .week)
-                self.model = model
-                await model.load(prefetchingNeighbours: false)
+                model = CalendarModel(client: appModel.client, period: .week)
             }
+            .refreshesCalendarDay(model, prefetchingNeighbours: false)
             .onChange(of: appModel.entityMutationRevision) { _, _ in
                 Task { await model?.handleMutation(of: appModel.entityMutationKeys) }
             }

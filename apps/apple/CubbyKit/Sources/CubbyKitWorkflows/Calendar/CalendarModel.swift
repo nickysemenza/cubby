@@ -5,7 +5,8 @@ import Observation
 
 /// The calendar screen's state: the period and anchor, which kinds show, the selected day, and
 /// one cached read per window. It reads the window on show, prefetches the period before and after
-/// so stepping is instant, and drops its cache when a write touches a kind it reads.
+/// so stepping is instant, and drops its cache when a write touches a kind it reads. Cards are
+/// worded for the household day they were read on, so a new day re-reads what is held behind it.
 @MainActor
 @Observable
 public final class CalendarModel {
@@ -84,7 +85,13 @@ public final class CalendarModel {
 
     private let client: CubbyClient
     private let narrow: Narrow?
-    private var cache: [WindowKey: CalendarWindow] = [:]
+    /// A read window and the household day the server worded it for.
+    private struct Held {
+        let window: CalendarWindow
+        let readOn: EpochDay
+    }
+    private let householdDay: () -> EpochDay
+    private var cache: [WindowKey: Held] = [:]
     private var inFlight: [WindowKey: Task<CalendarWindow, any Error>] = [:]
     private var generation = 0
     private var lastGoogleRefresh: Date?
@@ -92,10 +99,12 @@ public final class CalendarModel {
 
     public init(
         client: CubbyClient, period: CalendarViewPeriod = .month, anchor: EpochDay? = nil,
-        lockedKinds: Set<CalendarEntryKind>? = nil, narrow: Narrow? = nil, today: EpochDay? = nil
+        lockedKinds: Set<CalendarEntryKind>? = nil, narrow: Narrow? = nil,
+        householdDay: @escaping () -> EpochDay = { CalendarDays.householdToday() }
     ) {
-        let today = today ?? CalendarDays.householdToday()
+        let today = householdDay()
         self.client = client
+        self.householdDay = householdDay
         self.period = period
         self.today = today
         self.anchor = anchor ?? today
@@ -147,7 +156,7 @@ public final class CalendarModel {
     }
 
     public func goToToday() {
-        today = CalendarDays.householdToday()
+        today = householdDay()
         anchor = today
     }
 
@@ -166,15 +175,19 @@ public final class CalendarModel {
     // MARK: Reading
 
     /// Reads the current window (from cache when held), then prefetches its neighbours unless a
-    /// glance (Today's week strip) never steps.
+    /// glance (Today's week strip) never steps. A window held from another household day shows at
+    /// once and stays if its new read fails.
     public func load(prefetchingNeighbours: Bool = true) async {
         let wanted = windowKey
         let token = generation
-        if let held = cache[wanted] {
-            window = held
+        let held = cache[wanted]
+        if let held {
+            window = held.window
             phase = .ready
         } else {
             phase = .loading
+        }
+        if held?.readOn != today {
             do {
                 let read = try await fetch(wanted)
                 guard token == generation, wanted == windowKey else { return }
@@ -184,7 +197,7 @@ public final class CalendarModel {
                 return
             } catch {
                 guard token == generation, wanted == windowKey else { return }
-                phase = .failed(error.userMessage)
+                if held == nil { phase = .failed(error.userMessage) }
                 return
             }
         }
@@ -195,19 +208,40 @@ public final class CalendarModel {
                 period: period
             ).visible
             guard token == generation, wanted == windowKey, !Task.isCancelled else { return }
-            let key = wanted.withRange(neighbour)
-            if cache[key] == nil { _ = try? await fetch(key) }
+            _ = try? await fetch(wanted.withRange(neighbour))
         }
     }
 
     /// Drops every cached window and reads the current one again behind what is shown.
     public func refresh() async {
-        generation += 1
+        cancelReads()
         cache = [:]
+        followToday()
+        await load()
+    }
+
+    /// Moves to the household's current day and re-reads what was read on another one. The screen
+    /// calls it at household midnight and on resume; a read that failed at midnight is still dated
+    /// the day before, so the next resume tries again.
+    public func refreshForHouseholdDay(prefetchingNeighbours: Bool = true) async {
+        if householdDay() != today {
+            cancelReads()
+            followToday()
+        }
+        await load(prefetchingNeighbours: prefetchingNeighbours)
+    }
+
+    private func cancelReads() {
+        generation += 1
         inFlight.values.forEach { $0.cancel() }
         inFlight = [:]
-        today = CalendarDays.householdToday()
-        await load()
+    }
+
+    /// A calendar showing today's period keeps showing it when the day changes.
+    private func followToday() {
+        let day = householdDay()
+        if anchor == today { anchor = day }
+        today = day
     }
 
     /// A write elsewhere: re-read when it touched a kind this calendar shows.
@@ -256,11 +290,12 @@ public final class CalendarModel {
     }
 
     private func fetch(_ key: WindowKey) async throws -> CalendarWindow {
-        if let held = cache[key] { return held }
+        let readOn = today
+        if let held = cache[key], held.readOn == readOn { return held.window }
         if let running = inFlight[key] { return try await running.value }
         let client = client
         let kinds = lockedKinds.map { Array(Set($0.map(\.source))) }
-        let rollTo = key.range.contains(today) ? today : nil
+        let rollTo = key.range.contains(readOn) ? readOn : nil
         let narrow = narrow
         let token = generation
         let task = Task { @MainActor in
@@ -275,7 +310,7 @@ public final class CalendarModel {
         defer { if token == generation { inFlight[key] = nil } }
         let read = try await task.value
         guard token == generation else { return read }
-        cache[key] = read
+        cache[key] = Held(window: read, readOn: readOn)
         // Twelve windows is a year of months or several years of weeks: plenty for back-and-forth.
         if cache.count > 12,
             let far = cache.keys.filter({ $0 != key })
