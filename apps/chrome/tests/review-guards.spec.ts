@@ -32,17 +32,17 @@ const deny = (harness: Harness, domains: string[]) =>
     config.effectiveDeniedDomains = ["blocked.example", ...domains];
   });
 
-/** Ages the worker's cached config, so its next sync asks Cubby again. */
-const staleConfig = (harness: Harness) =>
-  harness.worker.evaluate(async () => {
+/** Ages the worker's cached config; by default its next sync asks Cubby again. */
+const staleConfig = (harness: Harness, ageMs = Date.now()) =>
+  harness.worker.evaluate(async (ageMs) => {
     const { config } = await chrome.storage.local.get("config");
     await chrome.storage.local.set({
       config: {
         ...(config as Record<string, unknown>),
-        syncedAt: new Date(0).toISOString(),
+        syncedAt: new Date(Date.now() - ageMs).toISOString(),
       },
     });
-  });
+  }, ageMs);
 
 /** Sends `body` to the worker for the tab showing `url`, as the popup does. */
 const message = <T>(
@@ -100,6 +100,65 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
     await expect.poll(() => staging, { timeout: 15_000 }).toBeGreaterThan(0);
     await quiet(3_000);
     expect(passiveClips(harness)).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a settled page reuses config for 15 minutes, and at any age in quiet hours", async () => {
+  test.setTimeout(90_000);
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const settle = async (path: string) => {
+    const before = mock.callsTo("config").length;
+    const page = await visit(harness, `https://plain.example/${path}`);
+    await quiet(2_500);
+    await page.close();
+    return mock.callsTo("config").length - before;
+  };
+  try {
+    await harness.serve(
+      /^https:\/\/plain\.example\//u,
+      "<!doctype html><title>Notes</title><main><p>Plain page.</p></main>",
+    );
+    const options = await connect(harness);
+    await options.close();
+
+    await staleConfig(harness, 5 * 60_000);
+    expect(await settle("recent")).toBe(0);
+    await staleConfig(harness, 16 * 60_000);
+    expect(await settle("stale")).toBe(1);
+
+    const hour = new Date().getUTCHours();
+    mock.setConfig((config) => {
+      config.quietHours = {
+        timeZone: "UTC",
+        startHour: hour,
+        endHour: (hour + 2) % 24,
+      };
+    });
+    await staleConfig(harness);
+    // This sync, still outside the cached window, brings in the quiet hours.
+    expect(await settle("window")).toBe(1);
+    await staleConfig(harness);
+    expect(await settle("overnight")).toBe(0);
+
+    // A receipt still syncs before it is sent, whatever the hour.
+    const syncs = mock.callsTo("config").length;
+    await visit(harness, orderUrl(FIRST_ORDER));
+    await expect.poll(() => passiveClips(harness).length).toBe(1);
+    expect(mock.callsTo("config").length).toBeGreaterThan(syncs);
+
+    // A denial made overnight stops the next receipt.
+    deny(harness, ["shop.example"]);
+    await staleConfig(harness);
+    await visit(harness, orderUrl(SECOND_ORDER));
+    await quiet(3_500);
+    expect(passiveClips(harness)).toHaveLength(1);
+
+    // No cached config: even now the page must ask Cubby.
+    await harness.worker.evaluate(() => chrome.storage.local.remove("config"));
+    expect(await settle("empty")).toBe(1);
   } finally {
     await harness.cleanup();
   }

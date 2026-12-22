@@ -21,6 +21,7 @@ import {
   type HeartbeatRequest,
 } from "./api.ts";
 import { displayDomain, isDeniedUrl } from "./deny-list.ts";
+import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   trackingOriginsSnapshot,
   evidencePaused,
@@ -36,14 +37,31 @@ import {
   type ExtensionState,
 } from "./state.ts";
 
-/** Config younger than this is used as-is by a passive capture. */
+/** Config younger than this is reused by any sync that is not forced. */
 const FRESH_MS = 60_000;
+/** The config alarm's period, so a settled page rarely syncs on its own. */
+const SETTLED_PAGE_FRESH_MS = 15 * 60_000;
 
 /** Whether `cached` is within the fresh window (`FRESH_MS`). */
 export function isConfigFresh(
   cached: CachedConfig | null | undefined,
 ): boolean {
   return Boolean(cached && Date.now() - Date.parse(cached.syncedAt) < FRESH_MS);
+}
+
+/**
+ * Whether a settled page may be checked locally under `cached`. Quiet hours
+ * accept any age: a tab that reloads itself must not wake Neon overnight.
+ * Not enough to send anything; senders sync again first.
+ */
+export function isConfigUsableForSettledPage(
+  cached: CachedConfig | null | undefined,
+): boolean {
+  if (!cached) return false;
+  return (
+    Date.now() - Date.parse(cached.syncedAt) < SETTLED_PAGE_FRESH_MS ||
+    isQuietHoursNow(cached.config.quietHours)
+  );
 }
 
 export type SyncResult =

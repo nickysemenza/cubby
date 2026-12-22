@@ -77,6 +77,7 @@ import {
   orderCheckAccess,
   hasHostPermission,
   isConfigFresh,
+  isConfigUsableForSettledPage,
   isCubbyOrigin,
   isDenied,
   isKnownUrlOffline,
@@ -912,6 +913,20 @@ async function maybeAutoEnrollOrderHistory(
     const documentId = proof.documentId;
     const configOnly = proof.result.accountProof === "config";
 
+    // The settled page may have used an older config; recheck before sending.
+    if (
+      !(await usableConnection()) ||
+      !(await autoEnrollStillAllowed(
+        tabId,
+        rawUrl,
+        historyUrl,
+        connection,
+        grantId,
+        await readState(),
+      ))
+    ) {
+      return null;
+    }
     const context = await cubby<PageContext>(connection, "context", {
       body: { url: `${origin}/` },
       expectedGrantId: grantId,
@@ -1035,10 +1050,10 @@ async function onPageSettled(
     !cached.connection.refusedAt &&
     !isDeniedUrl(url) &&
     !onCubby(url, cached.connection.origin) &&
-    !isConfigFresh(cached.config)
+    !isConfigUsableForSettledPage(cached.config)
   ) {
-    // Cached config is stale; refresh via ETag BEFORE reading the DOM so
-    // newly denied sites are never read locally and un-denied sites recover.
+    // Cached config is missing or stale; refresh via ETag BEFORE reading the
+    // DOM so policy changes apply. Paths that send data revalidate again.
     const live = await usableConnection();
     if (!live) return null;
     cached = await readState();
