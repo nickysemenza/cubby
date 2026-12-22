@@ -177,6 +177,20 @@ extension NutritionDiaryModel {
         } catch { return }
     }
 
+    /// Foods the household logs often, with `personID`'s own portions first (`diary.recentFoods`).
+    func loadRecentFoods(personID: String) async {
+        do {
+            let out = try await client.diaryRecentFoods(
+                DiaryRecentFoodsInput(ledgerPartyId: personID, date: PlainDate(rawValue: day)))
+            guard !Task.isCancelled else { return }
+            applyRecentFoods(out.frequent.compactMap(RecentFrequentFood.init))
+        } catch is CancellationError {
+            // Superseded.
+        } catch  where !Task.isCancelled {
+            Diagnostics.report(error, context: "nutrition.diary.recentFoods")
+        } catch { return }
+    }
+
     private static func suggestion(from item: DiaryFoodSuggestion) -> DiaryFoodSuggestionItem? {
         guard let draft = draft(from: item.draft, key: item.key, name: item.name) else { return nil }
         return DiaryFoodSuggestionItem(
@@ -351,5 +365,28 @@ extension NutritionBudgetTarget {
         self.init(
             calories: targets.kcal, protein: targets.protein ?? 0, carbs: targets.carbs ?? 0,
             fat: targets.fat ?? 0)
+    }
+}
+
+extension RecentFrequentFood {
+    /// Nil for recipes, which are logged from their own suggestions, and for unknown sources.
+    init?(_ food: DiaryRecentFood) {
+        let source: Source
+        var fdcID: Int?
+        var portionDescription: String?
+        switch food.source {
+        case .product(let value): source = .product(id: value.productId.rawValue)
+        case .ingredient(let value): source = .ingredient(id: value.ingredientId)
+        case .manual(let value):
+            source = .manual(nutrients: value.nutrients)
+            fdcID = value.fdcId
+            portionDescription = value.portionDescription
+        case .recipe, .unrecognized: return nil
+        }
+        self.init(
+            id: food.key, name: food.name, source: source, fdcID: fdcID,
+            portionDescription: portionDescription,
+            lastAmount: food.amount.map { ($0.value, $0.unit) }, lastEaterID: food.amountLoggedBy,
+            count: food.timesLogged, lastDate: food.lastLoggedOn.rawValue, isEstimate: food.isEstimate)
     }
 }

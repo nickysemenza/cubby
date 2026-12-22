@@ -478,6 +478,10 @@ struct QuickLogFoodSheet: View {
                 guard editing == nil, !selectedPersonID.isEmpty else { return }
                 await model.loadSuggestions(slot: selectedSlot, personID: selectedPersonID)
             }
+            .task(id: selectedPersonID) {
+                guard editing == nil, !selectedPersonID.isEmpty else { return }
+                await model.loadRecentFoods(personID: selectedPersonID)
+            }
             .onAppear {
                 if focusSearch, editing == nil, mode == .search { searchFocused = true }
             }

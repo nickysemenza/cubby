@@ -69,27 +69,28 @@ struct DiaryFoodDraftTests {
     }
 
     @Test func recentUsdaRepeatKeepsTheStoredMassAndPortionName() throws {
-        let usda: JSONValue = [
-            "food": ["fdcId": 1234], "portionDescription": "Thin slice",
-        ]
-        let meal = EntityRow(
-            id: "MEL-0001", title: "Example meal", subtitle: nil, imageURL: nil,
-            raw: [
-                "date": "2027-01-03",
-                "foodEntries": [
-                    [
-                        "sourceKind": "manual", "name": "Example food", "usda": usda,
-                        "amount": ["value": 20.25, "unit": "g"], "ledgerPartyId": "person-a",
-                        "intakeIntent": "logged",
-                    ],
-                    [
-                        "sourceKind": "product", "productId": "PRD-0001", "usda": usda,
-                        "amount": ["value": 75, "unit": "g"], "ledgerPartyId": "person-a",
-                    ],
-                ],
-            ])
-        let foods = MealHistoryExtractor.recentAndFrequentFoods(from: [meal])
-        let recent = try #require(foods.first { $0.id == "usda:1234" })
+        let out = try JSONDecoder.cubby().decode(
+            DiaryRecentFoodsOut.self,
+            from: Data(
+                """
+                {"windowFrom":"2026-12-14","windowTo":"2027-01-03","recent":[],"frequent":[
+                  {"key":"usda:1234","name":"Example food",
+                   "source":{"sourceKind":"manual","name":"Example food","nutrients":{},
+                     "fdcId":1234,"portionDescription":"Thin slice"},
+                   "amount":{"value":20.25,"unit":"g"},"amountLoggedBy":"person-a","isEstimate":false,
+                   "evidence":null,"timesLogged":1,"lastLoggedOn":"2027-01-03"},
+                  {"key":"product:PRD-0001","name":"Example product",
+                   "source":{"sourceKind":"product","productId":"PRD-0001"},
+                   "amount":{"value":75,"unit":"g"},"amountLoggedBy":null,"isEstimate":false,
+                   "evidence":null,"timesLogged":1,"lastLoggedOn":"2027-01-03"},
+                  {"key":"recipe:RCP-0001","name":"Example recipe",
+                   "source":{"sourceKind":"recipe","recipeId":"RCP-0001"},
+                   "amount":null,"amountLoggedBy":null,"isEstimate":false,
+                   "evidence":null,"timesLogged":1,"lastLoggedOn":"2027-01-03"}]}
+                """.utf8))
+        let foods = out.frequent.compactMap(RecentFrequentFood.init)
+        #expect(foods.map(\.id) == ["usda:1234", "product:PRD-0001"])
+        let recent = try #require(foods.first)
         #expect(recent.lastEaterID == "person-a")
         let draft = recent.draft(for: "person-a")
         let entry = try #require(draft.entries(for: [("person-a", recent.lastAmount, 1)]).first)
@@ -97,7 +98,7 @@ struct DiaryFoodDraftTests {
         #expect(entry["amount"] == ["value": 20.25, "unit": "g"])
         #expect(entry["portionDescription"] == .string("Thin slice"))
 
-        let product = try #require(foods.first { $0.id == "product:PRD-0001" })
+        let product = try #require(foods.last)
         #expect(product.source.usesConfirmedHistory)
         #expect(product.fdcID == nil)
     }
