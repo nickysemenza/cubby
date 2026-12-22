@@ -3,7 +3,11 @@ import {
   type RunRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
-import { decisionChannel } from "@cubby/schemas/field-provenance";
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+} from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -30,7 +34,7 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 const SUBJECT = "repairWrite";
 const repairWrite = z.object({
   receiptRef: z.string(),
-  kind: z.literal("save_order_page"),
+  kind: z.enum(["save_order_page", "link_products"]),
   runId: z.string(),
   requestKey: z.string(),
   requestDigest: z.string(),
@@ -43,6 +47,26 @@ const repairWrite = z.object({
   purchaseId: z.string(),
   /** What the write replaced and what it left, for undo to compare. */
   undo: browserRepairUndoRecord,
+  /** The line a link changed, its own decisions before that, and which
+   * decisions stood right after. */
+  line: z
+    .object({
+      expenseId: z.string(),
+      decisionsAfter: z.array(z.string().nullable()),
+      /** The identifier rows of a Product it created, as it left them. */
+      createdRows: z.array(z.object({ id: z.string(), row: z.json() })),
+      decisionsBefore: z.array(
+        z.object({
+          subject: z.string(),
+          slot: z.string(),
+          kind: decisionKind.nullable(),
+          value: z.json(),
+          actorKind: decisionActorKind.optional(),
+          actorId: z.string().nullable().optional(),
+        }),
+      ),
+    })
+    .optional(),
 });
 export type RepairWrite = z.output<typeof repairWrite>;
 
@@ -101,24 +125,33 @@ export async function readRunRepairWrites(
       .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
     if (!own) return [];
   }
-  const [itemizations, pages] = await Promise.all([
+  const [itemizations, writes] = await Promise.all([
     readRunItemizations(db, runId),
     findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
   ]);
   return [
     ...itemizations,
-    ...pages.map(({ receipt, undone }) => ({
-      kind: receipt.kind,
-      receiptRef: receipt.receiptRef,
-      purchaseShortcode: parseShortcodeFor(
-        "purchase",
-        receipt.undo.purchaseShortcode ?? "",
-      ),
-      orderId: receipt.undo.after?.orderId ?? "",
-      undone,
-    })),
+    ...writes.map(({ receipt, undone }) => {
+      const { kind, receiptRef, undo } = receipt;
+      const shared = {
+        receiptRef,
+        purchaseShortcode: parseShortcodeFor(
+          "purchase",
+          undo.purchaseShortcode ?? "",
+        ),
+        undone,
+      };
+      return kind === "link_products"
+        ? { kind, ...shared, ...linkedLine(receipt) }
+        : { kind, ...shared, orderId: undo.after?.orderId ?? "" };
+    }),
   ];
 }
+
+export const linkedLine = ({ undo }: RepairWrite) => ({
+  expenseShortcode: parseShortcodeFor("expense", undo.expenseShortcode ?? ""),
+  productShortcode: parseShortcodeFor("product", undo.productShortcode ?? ""),
+});
 
 async function fileReceipt(
   tx: Database,
@@ -132,7 +165,7 @@ async function fileReceipt(
       channel: "assignment",
       kind,
       subject: `${SUBJECT}:${receipt.runId}`,
-      slot: `${receipt.requestKey}:${receipt.purchaseId}`,
+      slot: `${receipt.requestKey}:${receipt.line?.expenseId ?? receipt.purchaseId}`,
       field: SUBJECT,
       value: jsonSnapshot.parse(receipt),
       // Not when the transaction began: it may have waited for the money lock.
@@ -162,6 +195,10 @@ export async function recordRepairWrite(
     receiptRef: `repair_${crypto.randomUUID().replaceAll("-", "")}`,
   };
   await fileReceipt(tx, actor, receipt, "set");
+  await repositoryQueries(tx)
+    .update(run)
+    .set({ updated: sql`${run.updated} + 1` })
+    .where(eq(run.id, parseEntityId("run", write.runId)));
   return receipt;
 }
 

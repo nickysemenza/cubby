@@ -862,6 +862,51 @@ receipt reads in groups of three. Median retained heap was 82.0 and
 These cases omit the production database and concurrent queue traffic.
 A hosted memory fix remains unproven.
 
+### Coordinator service calls
+
+J1, J9 · Baseline `b36f116872`. Production coordinators were reset for memory
+while a repair write ran and the model was idle. Pi's heap and Cubby's
+executor shared one isolate. The executor's cost is its module graph, spread
+over hundreds of files with no single large allocation to remove.
+
+MCP calls, repair reads and writes, claims, review stops, settlement and
+browser repair commands now run in `PurchaseRunServices`, a stateless
+entrypoint of the same Worker. The coordinator keeps the model loop.
+Two local runs per case, median MiB:
+
+| Isolate                                    | Retained | Before GC |
+| ------------------------------------------ | -------: | --------: |
+| Coordinator, repair read and write inside  |    112.8 |     127.0 |
+| Coordinator, those calls sent out (`mail`) |     86.9 |     105.6 |
+| Executing isolate (`repair-write-alone`)   |    105.1 |     110.7 |
+
+The calls stop at a stub database, so page text, rows and the second reading
+are not in these figures. After `build:cf`, reproduce them with
+`node apps/web/tooling/workerd/memory-bench.ts --cases mail,repair-write-in-place,repair-write-alone --runs 2`.
+
+The executing side asks the coordinator before each database scope whether it
+still holds the claim that sent the call, and refuses without a yes in five
+seconds. A claim lost after the last check can still commit, as it could
+before. No answer to the call itself within 200 seconds counts as lost. A lost
+answer reaches Pi as an unknown outcome to repeat under the same request key.
+The scripted Mail replay settles all seven cases on the built Worker.
+[Postgres tests](../../apps/web/src/domains/purchase-import/server/operations/agent-services.integration.test.ts)
+send a repair write through the boundary with a lost, replaced or unconfirmed
+claim, a lapsed dispatch, an ended Run, another owner and a revoked grant.
+
+**Proof gap.** Cloudflare's docs do not say whether a loopback call from a
+Durable Object gets its own isolate. Local workerd cannot show it. One live
+Run must log `service.start` with `sameIsolate: 0`. If it logs 1, the memory
+has not moved. The executing isolate is also near the limit, so watch its own
+resets. Then compare coordinator memory and resets with the baseline.
+
+Cloudflare allows 32 Worker invocations per request and does not say whether
+loopback calls count. A page sends out at most 24, then runs the rest in the
+coordinator, where they share Pi's memory again. The next page starts a new
+count. In sampled production logs, no request covered two pages. A page that
+often switches keeps the old memory risk, so watch for
+`run service calls stay in the coordinator`.
+
 ### Saved receipt links and Product variants
 
 J1 · A shortened account page dropped secondary receipt URLs when the

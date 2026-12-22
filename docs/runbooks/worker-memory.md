@@ -27,7 +27,7 @@ pnpm --dir apps/web exec cf o11y telemetry query --body "$(
    traceId:.["$metadata"].traceId,
    sample:(.source | {runId,isolateId,isolateInvocation,stage,activeAgents,
      activeQueues,activeHttp,activeModelTurns,activeModelRequestBytes,
-     declaredBytes,entryBytes,requestBytes,responseBytes,answerBytes,
+     sameIsolate,declaredBytes,entryBytes,requestBytes,responseBytes,answerBytes,
      elapsedMs,fenceMs,pages,actions,findings,
      wasmKiB:(.wasm.memory.total_kb // .["wasm.memory.total_kb"])})}'
 ```
@@ -38,6 +38,7 @@ Join the Worker and coordinator by `runId`. Within each isolate, group by `isola
 - `worker.queue.start` records background batch size. Compare `worker.coordinator.start` and `worker.coordinator.return` with the agent's page boundaries.
 - `model.ready` precedes provider request construction. `model.admission` measures the serialized request entering durable answer lookup. A stored answer can skip `model.send`, `model.headers` and `model.buffered`. A fresh answer passes those stages before `model.answer`. Check Agent Tracing for provider timing and retries.
 - After `model.response`, `model.contextPending` precedes the wait for context accounting. `model.usagePending` follows local persistence and precedes the usage RPC. `model.recorded` means the call returned, including handled failures. A last checkpoint narrows the interval of a reset. Allocation can begin much earlier.
+- `service.start` opens a call that a coordinator sent to `PurchaseRunServices`. Its `isolateId` is the executing isolate. `sameIsolate: 1` means the call stayed in the coordinator's isolate and still shares Pi's memory. `run service answer lost` means the executing side died or was cut off. Pi is told the outcome is unknown and to repeat the request. `run service calls stay in the coordinator` means the page sent its 24 calls and runs the rest beside Pi's heap, to stay under Cloudflare's [32 Worker invocations per request](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/#limits). An answer lost without a matching `service.start` never ran. If one page shows several, that limit may count more than expected.
 - Entry bytes describe the newest stored transcript row. Model bytes describe UTF-8 payloads. WASM KiB measure linear memory. These values can overlap and cannot be summed to calculate heap usage.
 
 ### Trace a repair proposal
@@ -47,7 +48,7 @@ Follow the same Run through these stages. A reset can interrupt any step.
 | Stage                | What happened                                                     |
 | -------------------- | ----------------------------------------------------------------- |
 | `proposal.save`      | Pi reserved the proposal ID and is calling the service.           |
-| `proposal.writer`    | The service reached the database writer.                          |
+| `proposal.writer`    | The executing isolate reached the database writer.                |
 | `proposal.checked`   | Evidence checks finished. The transaction is next.                |
 | `proposal.saved`     | The service returned a new or existing proposal.                  |
 | `proposal.committed` | Pi committed the conversation document and recorded tool details. |
@@ -83,6 +84,9 @@ Build the same revision and run the disposable workload twice. Compare before-GC
 pnpm --dir apps/web run build:cf
 node apps/web/tooling/workerd/memory-bench.ts --cases mail,mail-routing,mail-pair --runs 2
 node apps/web/tooling/workerd/memory-bench.ts --cases mail-long,mail-long-traced --runs 2
+node apps/web/tooling/workerd/memory-bench.ts --cases repair-write-in-place,repair-write-alone --runs 2
 ```
+
+The repair cases make Pi's private repair calls beside its heap, then alone.
 
 The long cases run 80 scripted turns with synthetic Email handoffs and fake services. The traced case serializes spans to a local sink and fails if no spans arrive. Compare it with the untraced case from the same build. Neither exercises production provider streams or database calls.

@@ -4,6 +4,7 @@ import { wasmMemorySnapshot, withInvocationTrace } from "./tracing";
 const log = createLogger("isolate");
 let isolateId: string | undefined;
 let sequence = 0;
+export const currentIsolateId = () => (isolateId ??= crypto.randomUUID());
 const active = { http: 0, queue: 0, agent: 0, other: 0 };
 let turns = 0;
 let requestBytes = 0;
@@ -51,7 +52,7 @@ export async function withIsolateActivity<T>(
           : "other";
   const fields = {
     ...(typeof runId === "string" && { runId }),
-    isolateId: (isolateId ??= crypto.randomUUID()),
+    isolateId: currentIsolateId(),
     isolateInvocation: ++sequence,
   };
   active[kind]++;

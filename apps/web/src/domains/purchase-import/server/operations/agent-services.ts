@@ -651,6 +651,15 @@ export function runServicesFor(
           return coordinatorRetired(db, runId);
         }),
       ),
+    settledRepairSignals: () =>
+      retryTransientHostRead(() =>
+        withHostDatabase(env, ctx, async (db) =>
+          (await loadBrowserRepair()).listSettledPurchaseRepairSignals(
+            db,
+            runId,
+          ),
+        ),
+      ),
     authorizeRetirement: () =>
       withDatabase(async (db) => {
         return assertRetirableRun(db, runId);
@@ -948,21 +957,6 @@ export function runServicesFor(
       );
     },
   };
-}
-
-export function listPendingPurchaseRepairSignalsForRun(
-  env: Env,
-  ctx: HostContext,
-  runId: string,
-) {
-  return retryTransientHostRead(() =>
-    withHostDatabase(env, ctx, async (db) =>
-      (await loadBrowserRepair()).listSettledPurchaseRepairSignals(
-        db,
-        runEntityId.parse(runId),
-      ),
-    ),
-  );
 }
 
 export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {

@@ -68,6 +68,7 @@ import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/e
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
+import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-link-hold";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
 import {
   financialAccountPurchaser,
@@ -14208,6 +14209,19 @@ async function healReplayExpenseProducts(
   const expenseById = new Map<string, typeof expense.$inferSelect>(
     existingExpenses.map((e) => [e.id, e]),
   );
+  const held = await q
+    .select({ id: expense.id })
+    .from(expense)
+    .where(
+      and(
+        inArray(
+          expense.id,
+          existingExpenses.map(({ id }) => id),
+        ),
+        memberHoldsProductLink,
+      ),
+    );
+  const heldIds = new Set<string>(held.map(({ id }) => id));
   const usedIds = new Set<string>();
   const lineEntries: Array<{ stableLine: string; expenseId: string }> = [];
 
@@ -14232,7 +14246,11 @@ async function healReplayExpenseProducts(
     lineEntries.push({ stableLine, expenseId: matched.id });
 
     // Heal missing productId on an unlinked principal line (e.g. Shopify variant re-sync).
-    if (line.lineKind === "principal" && matched.productId === null) {
+    if (
+      line.lineKind === "principal" &&
+      matched.productId === null &&
+      !heldIds.has(matched.id)
+    ) {
       const choice = scopeDecisions.lineChoices.get(stableLine);
       let resolvedProd: string | null = null;
       if (choice?.kind === "existing" && choice.productId) {

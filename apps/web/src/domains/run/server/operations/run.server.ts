@@ -32,6 +32,7 @@ import {
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { itemizePurchase } from "~/domains/retailer-capture/server/operations/itemize-purchase";
+import { linkProducts } from "~/domains/retailer-capture/server/operations/link-products";
 import {
   requestMemberPage,
   readMemberPage,
@@ -415,6 +416,13 @@ export const runHandlers = implementOperationDomain(runContract, {
     ),
   saveOrderPage: async (context, { runId, ...request }) =>
     saveOrderPage(
+      context.db,
+      { ...context.actorContext, writeSource: "pi_repair" },
+      enterRepair(context, runId),
+      request,
+    ),
+  linkProducts: async (context, { runId, ...request }) =>
+    linkProducts(
       context.db,
       { ...context.actorContext, writeSource: "pi_repair" },
       enterRepair(context, runId),

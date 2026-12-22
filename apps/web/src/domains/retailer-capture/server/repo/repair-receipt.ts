@@ -132,7 +132,8 @@ export const repairReceiptSourcesSql = (
 export async function completedRunPages(
   db: Database,
   runId: RunId,
-  generation: string,
+  /** One dispatch of the Run, or every one it had. */
+  generation: string | null,
 ) {
   return repositoryQueries(db)
     .select({
@@ -150,7 +151,9 @@ export async function completedRunPages(
     .where(
       and(
         eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
+        generation === null
+          ? undefined
+          : eq(browserAgentCommand.generation, generation),
         eq(browserAgentCommand.status, "completed"),
       ),
     );

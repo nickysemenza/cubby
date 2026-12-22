@@ -1,0 +1,177 @@
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+
+import {
+  extractTitleEvidenceTokens,
+  titleEvidenceTokenSet,
+  tokenSetCorroboratesTitle,
+} from "./repair-title-proof";
+
+export const foldTitle = (text: string) =>
+  extractTitleEvidenceTokens(text).join(" ");
+const names = (text: string, title: string) =>
+  title !== "" && ` ${text} `.includes(` ${title} `);
+
+const BARCODES = ["upc", "ean", "gtin", "barcode"];
+const CODE_LABEL =
+  /\b(?:sku|asin|upc|ean|gtin|barcode)\b|\b(?:item|style|model|part|product|article|catalog)\s*(?:#|(?:no|number|code|id)\b)/giu;
+/** Ends each cell of a table whose header labels a code. */
+const CELL = "\u001F";
+
+/** What a text prints after each label of a store's code, or of a barcode,
+ * to the end of its cell or line as whole words, and the first of it. */
+export const labelledCodes = (text: string) => {
+  const printed = text.split(CODE_LABEL);
+  return [...text.matchAll(CODE_LABEL)].flatMap(([label], at) => {
+    const [cell = ""] = printed[at + 1]!.split(CELL);
+    const [code = ""] = cell.trimStart().split("\n");
+    const [first = ""] = /[\p{L}\p{N}]\S*/u.exec(code) ?? [];
+    // "Item #" and "Item no" are one kind, and so are all barcodes.
+    const [word = ""] = label.toLowerCase().split(/[^a-z]/u);
+    const isBarcode = BARCODES.includes(word);
+    const { words, digits } = codeText(code);
+    const [number = first] = isBarcode ? (/[1-9]\d+/u.exec(digits) ?? []) : [];
+    return first
+      ? [
+          {
+            kind: isBarcode ? "barcode" : word,
+            code: words,
+            first: codeText(isBarcode ? number : first).words,
+          },
+        ]
+      : [];
+  });
+};
+type LabelledCode = ReturnType<typeof labelledCodes>[number];
+
+/** Whether two codes of one kind differ. A line may go on after its code, so
+ * one that only says more is the same. */
+export const codesDiffer = (one: LabelledCode, other: LabelledCode) =>
+  one.kind === other.kind &&
+  (one.first !== other.first ||
+    (one.kind !== "barcode" &&
+      !one.code.startsWith(other.code) &&
+      !other.code.startsWith(one.code)));
+
+/** An item table's rows as text. Under a header that labels a code each cell
+ * is labelled too, so that an empty one states no code. */
+function rowTexts(rows: readonly (readonly string[])[]) {
+  const labels = rows[0]!.map((cell) =>
+    cell.search(CODE_LABEL) < 0 || labelledCodes(cell).length ? "" : cell,
+  );
+  const end = labels.some(Boolean) ? CELL : " ";
+  return rows.map((row, at) =>
+    row.map((cell, to) => `${at ? labels[to] : ""} ${cell}${end}`).join(""),
+  );
+}
+
+/**
+ * What a Run's pages say about one item of the order page it cites. The one
+ * destination of the item's exact label can prove a Product. The text around
+ * the item never does: it can only contradict one.
+ */
+export function orderItemEvidence(
+  page: BrowserCommandObservation,
+  /** Every page the Run read, before any link was withheld. */
+  pages: readonly BrowserCommandObservation[],
+  name: string,
+  otherNames: readonly string[],
+) {
+  const title = foldTitle(name);
+  const titles = [...new Set([title, ...otherNames.map(foldTitle)])];
+  const destination = ({ href }: { href: string }) =>
+    verifiedPageUrl(href) ?? href;
+  const destinations = new Set(
+    pages.flatMap(({ finalUrl, links }) =>
+      links
+        .filter(
+          ({ label, kind }) =>
+            foldTitle(label) === title &&
+            (kind === "product" || finalUrl === page.finalUrl),
+        )
+        .map(destination),
+    ),
+  );
+  const link =
+    tokenSetCorroboratesTitle(titleEvidenceTokenSet(name), name) &&
+    page.links.find(
+      ({ label, kind }) => kind === "product" && foldTitle(label) === title,
+    );
+
+  // The items a line names. "Pine mug" is not named by "Pine mug rack".
+  const named = (line: string) => {
+    const text = foldTitle(line);
+    const found = titles.filter((other) => names(text, other));
+    return found.filter(
+      (one) => !found.some((other) => other !== one && names(other, one)),
+    );
+  };
+  /** The item's own lines, and those with the lines below each. */
+  const own = [name];
+  const lines = [name];
+  /** Text around the item, and text that may as well be another item's: some
+   * stores print a code above its title, and some below. */
+  const mine: string[] = [];
+  const shared: string[] = [];
+  for (const read of pages) {
+    const isCited = read.finalUrl === page.finalUrl;
+    const sections = [
+      read.text.split("\n"),
+      ...read.tables.map(({ rows }) =>
+        rows.slice(1).some((row) => named(row.join(" ")).length)
+          ? rowTexts(rows)
+          : rows.map((row) => row.join(" ")),
+      ),
+    ].map((rows) => rows.map((line) => ({ line, items: named(line) })));
+    const isNamed = sections.flat().some(({ items }) => items.includes(title));
+    for (const rows of sections) {
+      if (isCited && (!isNamed || rows.every(({ items }) => !items.length)))
+        (titles.length > 1 ? shared : mine).push(
+          rows.map(({ line }) => line).join("\n"),
+        );
+      let above: string[] = [];
+      let between: string[] = [];
+      for (const row of [...rows, null]) {
+        if (row && !row.items.length) {
+          between.push(row.line);
+          continue;
+        }
+        const items = row?.items ?? [];
+        const around = new Set([...above, ...items]);
+        if (around.has(title))
+          (around.size > 1 ? shared : mine).push(between.join("\n"));
+        if (above.includes(title)) lines.push(...between);
+        if (row && items.includes(title)) {
+          if (items.length > 1) shared.push(row.line);
+          else {
+            own.push(row.line);
+            lines.push(row.line);
+          }
+        }
+        above = items;
+        between = [];
+      }
+    }
+  }
+  return {
+    destinations: destinations.size,
+    listing: link ? verifiedPageUrl(link.href) : null,
+    own,
+    lines,
+    mine,
+    shared,
+  };
+}
+export type OrderItemEvidence = ReturnType<typeof orderItemEvidence>;
+
+/** Text as whole words, to look a stored code up in, and its digit runs. */
+export const codeText = (text: string) => ({
+  words: ` ${text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()} `,
+  digits: text.replace(/(?<=\d)[\s-]+(?=\d)/gu, ""),
+});
+
+export const printsName = (text: string, name: string) =>
+  names(foldTitle(text), foldTitle(name));

@@ -65,7 +65,7 @@ import {
 } from "./work-item-context";
 
 // The transport needs a URL. No request leaves the Worker: `mcpFetch` hands
-// it to Cubby's MCP handler in process with the run's bearer.
+// it to Cubby's MCP handler in `PurchaseRunServices` with the run's bearer.
 const MCP_PLACEHOLDER_URL = "https://cubby-mcp.invalid/mcp";
 // Cubby's MCP handler serves only the modern era. A pin fails loudly instead
 // of falling back to the `initialize` handshake the handler rejects.

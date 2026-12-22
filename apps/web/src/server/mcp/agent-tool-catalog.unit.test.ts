@@ -176,9 +176,13 @@ describe("agent tool catalog", () => {
       properties: { action: { enum: ["itemize_purchase", "describe"] } },
     });
     expect(JSON.stringify(write)).not.toMatch(
-      /lifecycle|start_repair|undo_repair_write|set_repair_writes|save_order_page/,
+      /lifecycle|start_repair|undo_repair_write|set_repair_writes|save_order_page|link_products/,
     );
-    const writes = ["itemize_purchase", "save_order_page"] as const;
+    const writes = [
+      "itemize_purchase",
+      "save_order_page",
+      "link_products",
+    ] as const;
     expect([...runPurposePolicy("purchase_repair").capabilities]).toEqual(
       writes,
     );

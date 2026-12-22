@@ -361,8 +361,9 @@ export function runOutcomeLine(
           `${formatCount(progress.data.unrelated)} skipped`,
       ]);
   } else if (purpose === "purchase_repair" && row.updated > 0) {
-    // The only thing a repair counts here is a purchase it itemized.
-    counts = `${plural(row.updated, "purchase")} itemized`;
+    // A repair counts each direct write: an itemization, an order page or a
+    // Product link.
+    counts = `${plural(row.updated, "change")} made`;
   } else if (row.ordersSeen + row.imported + row.updated + row.skipped > 0) {
     counts = joined([
       row.imported > 0 && `${plural(row.imported, "order")} imported`,

@@ -368,10 +368,42 @@ missing order number is added only when a link saved earlier for this
 Purchase already has that number, and only when no retained mail carries it.
 Without that link the result is `needs_choice` and nothing is saved. An
 existing number or link is never replaced. The page must be on the Purchase's
-store and the member's one account there, as for itemizing. An account Run may do this for
-any Purchase of its account inside its dates. Pi cannot call it yet.
+store and the member's one account there, as for itemizing. An account Run
+may do this for any Purchase of its account inside its dates. Pi cannot call
+it yet.
 
-A member can reverse either change with `run.undo_repair_write` and its
+A member can link items of the Purchase to Products with
+`run.link_products`. The request names the Purchase's complete order page,
+and one choice for each item: an existing Product, or a new one named by the
+item's title. The proof is one listing at the Purchase's store that the page
+links from the item's exact title. If the pages the Run read link that title
+to several places, the result is `needs_choice`.
+
+- An existing Product must already have exactly that listing, and be the only
+  one that does. A matching name, SKU or barcode is not enough.
+- A new Product must be the first with that listing and with that name. It
+  gets the brand only when the title or row prints one Cubby knows, and it
+  never gets a store code.
+- Codes and sizes can only stop a link. Cubby takes everything the pages the
+  Run read print with the item, also from before a restart. It gives
+  `needs_choice` for two codes of one kind, two sizes or two variants, for one
+  that is not the chosen Product's, and for another Product's code. A code
+  between two items could be either's, so both ask. When the Product has a
+  code on this listing, that is the one the page must match. A Product whose
+  own code is just not printed still links.
+
+Two unlinked items with one title also give `needs_choice`. An item a member
+left without a Product stays that way. Each item is written or refused by
+itself and has its own receipt. No amount or share changes. Pi cannot call it
+yet.
+
+Undoing a link clears the Product and restores the item's earlier Product
+and quantity decisions. It refuses if anyone decided the Product or
+quantity again since, even to the same value, or changed a code or listing
+saved with a new Product. A new Product is removed unless it was edited or
+something else uses it. The item is then held, so only a member can link it.
+
+A member can reverse any of these changes with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`. Undoing an order page restores the
 prior number and link. No repair Run can then write that order's number or
@@ -385,7 +417,7 @@ exactly, and refuses if anything on the Purchase or its items changed
 afterwards. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
 instead of booking it. Only a new itemize request lifts the mark. A member
-can stop both changes for the whole household with `run.set_repair_writes`.
+can stop all these changes for the whole household with `run.set_repair_writes`.
 Replays and undo keep working while it is off.
 
 Every undo that takes back an order number or link, those of older proposals

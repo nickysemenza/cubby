@@ -6,7 +6,12 @@ import {
   repairRequestKey,
   repairWriteRef,
 } from "./browser-repair";
-import { purchaseShortcode, runShortcode } from "./identifier-fields";
+import {
+  expenseShortcode,
+  productShortcode,
+  purchaseShortcode,
+  runShortcode,
+} from "./identifier-fields";
 
 /** The direct writes of a private repair Run, and their one undo and stop. */
 
@@ -31,7 +36,8 @@ export const saveOrderPageInput = saveOrderPageRequest.extend({
   runId: runShortcode.optional(),
 });
 
-/** Why nothing was written. Every refusal leaves the Purchase as it was. */
+/** Why nothing was written. A refusal leaves the Purchase, or the one line it
+ * names, as it was. */
 const repairRefusal = z.enum([
   "stopped",
   "page_unusable",
@@ -41,6 +47,12 @@ const repairRefusal = z.enum([
   "different_purchase",
   "touches_mail",
   "needs_choice",
+  // One line of a Product link.
+  "not_on_purchase",
+  "already_linked",
+  "held",
+  "not_expected",
+  "failed",
 ]);
 export type RepairRefusal = z.infer<typeof repairRefusal>;
 
@@ -63,6 +75,73 @@ export const saveOrderPageResult = z.discriminatedUnion("status", [
   }),
 ]);
 export type SaveOrderPageResult = z.infer<typeof saveOrderPageResult>;
+
+const linkProductsRequest = z.strictObject({
+  requestKey: repairRequestKey,
+  purchaseShortcode,
+  pageRef: browserPageRef.describe(
+    "The completed page this Run read that shows the whole order.",
+  ),
+  lines: z
+    .array(
+      z.strictObject({
+        expenseShortcode,
+        choices: z
+          .array(
+            z.union([
+              z.strictObject({ existing: productShortcode }),
+              z.strictObject({
+                create: z
+                  .strictObject({
+                    brand: z.string().trim().min(1).max(120).optional(),
+                  })
+                  .describe("A new Product, named by the item's title."),
+              }),
+            ]),
+          )
+          .min(1)
+          .max(4)
+          .describe("One choice when it is clear. Several ask the member."),
+      }),
+    )
+    .min(1)
+    .max(20)
+    .refine(
+      (lines) =>
+        new Set(lines.map((line) => line.expenseShortcode)).size ===
+        lines.length,
+      "Give each item once.",
+    ),
+});
+export type LinkProductsRequest = z.output<typeof linkProductsRequest>;
+export const linkProductsInput = linkProductsRequest.extend({
+  runId: runShortcode.optional(),
+});
+
+/** Each line is written or refused by itself. */
+export const linkProductsResult = z.object({
+  purchaseShortcode,
+  lines: z.array(
+    z.discriminatedUnion("status", [
+      z.object({
+        status: z.literal("applied"),
+        expenseShortcode,
+        receiptRef: repairWriteRef,
+        productShortcode,
+        created: z.boolean(),
+        replayed: z.boolean(),
+        undone: z.boolean(),
+      }),
+      z.object({
+        status: z.literal("refused"),
+        expenseShortcode,
+        reason: repairRefusal,
+        detail: z.string(),
+      }),
+    ]),
+  ),
+});
+export type LinkProductsResult = z.infer<typeof linkProductsResult>;
 
 const undoRequest = z.strictObject({
   purchaseShortcode,

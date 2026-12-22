@@ -424,6 +424,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
         "apps/web/src/server/worker/{http,queue,scheduled}.ts",
         "apps/web/src/domains/calendar/server/operations/durable-object.ts",
         "apps/web/src/domains/purchase-import/server/operations/agent-host.ts",
+        "apps/web/src/domains/purchase-import/server/operations/run-service-executor.ts",
         "apps/web/src/domains/shop/server/operations/account-actor.ts",
         "apps/web/src/server/workflows/runs/run-purposes.ts",
         "apps/web/src/server/observability/tracing.ts",

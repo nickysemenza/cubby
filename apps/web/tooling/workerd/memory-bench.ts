@@ -61,6 +61,10 @@ const MODULES = {
   },
   router: { file: "assets/router.js" },
   mcp: { file: "assets/server/mcp/server.js", init: "init_server" },
+  repair: {
+    file: "assets/server/mcp/private-repair-read.js",
+    init: "init_private_repair_read",
+  },
 } satisfies Record<string, ModuleTarget>;
 
 /** Named workloads; a case is a comma list of steps run in one isolate. */
@@ -96,6 +100,9 @@ const CASES: Record<string, string> = {
   "call-entity-read": "call:entity_read.get",
   "call-purchase-import-read": "call:purchase_import_read.mail_read",
   "call-shipments": "call:shipments.record",
+  /** Pi's private repair calls beside its heap, then alone as their own isolate would hold them. */
+  "repair-write-in-place": "turn,repair:read,repair:write",
+  "repair-write-alone": "repair:read,repair:write",
   /** A mail turn, then one call to each family a Mail import Run writes or reads. */
   "mail-calls":
     "turn,call:purchase_import_read.mail_read,call:entity_read.get,call:shipments.record,call:entity.update,call:finance.allocate_settlement,call:purchase_import.prepare",
@@ -228,6 +235,22 @@ export class Probe extends PurchaseImportRunAgent{
       const text=await res.text()
       if(!res.ok||!text.includes('Authenticated MCP principal is missing'))throw Error('Unexpected tool response: '+text.slice(0,240))
       return Response.json({step,status:res.status,answer:text.slice(0,240)})
+    }
+    if(step.startsWith('repair:')){
+      // The real private repair call. Its tool and Run service graphs load,
+      // the action and input parse, then the stub database refuses.
+      const m=await load('repair')
+      const write=step==='repair:write'
+      const generation=crypto.randomUUID()
+      const db={}
+      const context={db,cachedDb:db,headers:new Headers(),requestHeaders:new Headers(),actorContext:{userId:'synthetic',channel:'mcp',oauthClientId:'synthetic',runId:RUN_ID,agentId:'pi:synthetic',generation},auth:{userId:'synthetic',sessionId:null},currentParty:async()=>null}
+      const principal={channel:'mcp',credential:'mcp-token',context,client:null,session:null,responseHeaders:new Headers(),budget:{ms:60000},delegation:{runId:RUN_ID,grantId:'synthetic',generation,scope:'purchase_repair'}}
+      const order={orderId:'SYN-1',orderedAt:'2026-01-02',currency:'USD',total:1,lines:[{title:'Synthetic item',quantity:1,amount:1}],payments:[],tender:'single_payment',confidence:'high'}
+      const args={action:write?'itemize_purchase':'repair_context',input:write?{requestKey:'bench',purchaseShortcode:'PUR-2345',pageRef:'page_'+'a'.repeat(32),order}:{},_runExecution:{runId:RUN_ID,operationId:'bench',generation}}
+      const result=await named(m,write?'writeRepair':'readRepair')(principal,args,new AbortController().signal)
+      const text=JSON.stringify(result)
+      if(!text.includes('Database handle has no registered runtime'))throw Error('Repair call did not reach its database: '+text.slice(0,600))
+      return Response.json({step,answer:text.slice(0,300)})
     }
     if(step==='services'){await this.loadAgentServices();return Response.json({step})}
     const agent=await this.loaded()
