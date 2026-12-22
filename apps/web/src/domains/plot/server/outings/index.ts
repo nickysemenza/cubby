@@ -23,7 +23,6 @@ import type {
   PlotOutingsInput,
   PlotOutingsOutput,
 } from "@cubby/schemas/plot";
-import { allocateProportionalMinor } from "@cubby/schemas/values/money";
 import {
   type SQL,
   and,
@@ -36,13 +35,16 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
-import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
-import { apportionSharesAcrossParties } from "~/domains/expense/server/repo/flow-sankey";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
+  loadExplicitBeneficiaries,
   loadOutingTicketCosts,
+  loadPurchaseAdjustments,
+  splitAcrossBeneficiaries,
+  splitAdjustmentsByPrincipal,
   type OutingMemberTicketCost,
 } from "~/domains/outing/server/repo/outing-cost";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
@@ -53,7 +55,6 @@ import {
   artist,
   entityLink,
   expense,
-  expenseAttribution,
   expenseContribution,
   inventoryEntry,
   ledgerParty,
@@ -70,7 +71,6 @@ import {
   rankingComparison,
   spendingCategory,
 } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
@@ -87,35 +87,6 @@ function numericToNumber(value: string | number | null): number | null {
   if (value === null) return null;
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function compareOptionalId(a: string | null, b: string | null): number {
-  const left = a ?? "";
-  const right = b ?? "";
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-/**
- * Symmetric signed minor-unit split via `allocateProportionalMinor`, matching
- * `outing-cost.ts` so refunds cancel tied charges to 0n.
- */
-function splitSignedMinor(
-  totalMinor: bigint,
-  weights: readonly bigint[],
-): bigint[] {
-  if (weights.length === 0 || totalMinor === 0n) {
-    return weights.map(() => 0n);
-  }
-  const totalWeight = weights.reduce((acc, weight) => acc + weight, 0n);
-  if (totalWeight <= 0n) {
-    return weights.map(() => 0n);
-  }
-  if (totalMinor < 0n) {
-    return allocateProportionalMinor(-totalMinor, weights).map(
-      (share) => -share,
-    );
-  }
-  return allocateProportionalMinor(totalMinor, weights);
 }
 
 /**
@@ -306,21 +277,18 @@ async function loadEntertainmentSpendingData(args: {
     shortcode: string;
     name: string;
   }[] = [];
-  let explicitBeneficiaries: {
-    expenseId: ExpenseId;
-    ledgerPartyId: LedgerPartyId | null;
-    weight: number;
-  }[] = [];
+  let explicitBeneficiaries: Awaited<
+    ReturnType<typeof loadExplicitBeneficiaries>
+  > = [];
   let contributionRows: {
     expenseId: ExpenseId;
     ledgerPartyId: LedgerPartyId | null;
     weight: bigint;
   }[] = [];
-  let allocatedAdjustments: {
-    adjustmentExpenseId: ExpenseId;
-    principalExpenseId: ExpenseId;
-    attributedCents: bigint;
-  }[] = [];
+  let adjustments: Awaited<ReturnType<typeof loadPurchaseAdjustments>> = {
+    allocatedAdjustments: [],
+    adjustmentBeneficiaries: [],
+  };
 
   const linkedPrincipals = entertainmentExpenseRows.filter(
     (row) =>
@@ -328,7 +296,6 @@ async function loadEntertainmentSpendingData(args: {
       row.lineKind === expenseLineKindSchema.enum.principal &&
       row.purchaseId !== null,
   );
-  const linkedPrincipalIds = linkedPrincipals.map((row) => row.id);
   const principalPurchaseIds = [
     ...new Set(
       linkedPrincipals
@@ -336,19 +303,6 @@ async function loadEntertainmentSpendingData(args: {
         .filter((id): id is PurchaseId => id !== null),
     ),
   ];
-
-  const vendorRole = sqlEnumConstant(
-    expenseEconomicRoleSchema,
-    expenseEconomicRoleSchema.enum.vendor,
-  );
-  const principalKind = sqlEnumConstant(
-    expenseLineKindSchema,
-    expenseLineKindSchema.enum.principal,
-  );
-  const unclassifiedKind = sqlEnumConstant(
-    expenseLineKindSchema,
-    expenseLineKindSchema.enum.unclassified,
-  );
 
   await runBounded(
     [
@@ -376,21 +330,10 @@ async function loadEntertainmentSpendingData(args: {
           );
       },
       async () => {
-        if (expenseIds.length === 0) return;
-        explicitBeneficiaries = await queryDb
-          .select({
-            expenseId: expenseAttribution.expenseId,
-            ledgerPartyId: expenseAttribution.ledgerPartyId,
-            weight: expenseAttribution.weight,
-          })
-          .from(expenseAttribution)
-          .where(
-            and(
-              inArray(expenseAttribution.expenseId, expenseIds),
-              eq(expenseAttribution.role, "beneficiary"),
-              notDeleted(expenseAttribution),
-            ),
-          );
+        explicitBeneficiaries = await loadExplicitBeneficiaries(
+          queryDb,
+          expenseIds,
+        );
       },
       async () => {
         if (expenseIds.length === 0) return;
@@ -411,166 +354,29 @@ async function loadEntertainmentSpendingData(args: {
           );
       },
       async () => {
-        if (
-          principalPurchaseIds.length === 0 ||
-          linkedPrincipalIds.length === 0
-        ) {
-          return;
-        }
-        // Allocate unlinked shared purchase adjustments onto linked principals
-        // using the same canonical expenseJointAllocationSql helper as outing-cost.ts.
-        const result = await queryDb.execute<{
-          adjustmentExpenseId: ExpenseId;
-          principalExpenseId: ExpenseId;
-          attributedCents: string;
-        }>(sql`
-          SELECT
-            alloc."expenseId" AS "adjustmentExpenseId",
-            alloc."principalExpenseId",
-            sum(alloc."attributedCents"::bigint)::text AS "attributedCents"
-          FROM (${expenseJointAllocationSql(
-            {
-              select: sql`
-                SELECT adj."id"
-                FROM "Expense" adj
-                WHERE adj."purchaseId" = ANY(${uuidArrayParam(principalPurchaseIds)})
-                  AND adj."id" != ALL(${uuidArrayParam(expenseIds)})
-                  AND adj."economicRole" = ${vendorRole}
-                  AND ${actualExpense(sql`adj."future"`)}
-                  AND ${notDeleted("adj")}
-                  AND adj."lineKind" NOT IN (${principalKind}, ${unclassifiedKind})
-              `,
-            },
-            undefined,
-            {
-              categories: false,
-              productCategories: false,
-              trades: false,
-              projects: false,
-              actualVendorPrincipalsOnly: true,
-            },
-          )}) alloc
-          WHERE alloc."attributedCents" IS NOT NULL
-          GROUP BY alloc."expenseId", alloc."principalExpenseId"
-          ORDER BY alloc."expenseId", alloc."principalExpenseId" NULLS LAST
-        `);
-        allocatedAdjustments = result.rows.map((row) => ({
-          adjustmentExpenseId: row.adjustmentExpenseId,
-          principalExpenseId: row.principalExpenseId,
-          attributedCents: BigInt(row.attributedCents),
-        }));
+        // An adjustment in scope on its own is already one of the rows above.
+        adjustments = await loadPurchaseAdjustments(
+          queryDb,
+          principalPurchaseIds,
+          sql`adj."id" != ALL(${uuidArrayParam(expenseIds)})`,
+        );
       },
     ],
     concurrency,
   );
 
-  const linkedPrincipalIdSet = new Set(linkedPrincipalIds);
-  const adjustmentIds = [
-    ...new Set(allocatedAdjustments.map((row) => row.adjustmentExpenseId)),
-  ];
-  const explicitAdjustmentBeneficiaries =
-    adjustmentIds.length > 0
-      ? await queryDb
-          .select({
-            expenseId: expenseAttribution.expenseId,
-            ledgerPartyId: expenseAttribution.ledgerPartyId,
-            weight: expenseAttribution.weight,
-          })
-          .from(expenseAttribution)
-          .where(
-            and(
-              inArray(expenseAttribution.expenseId, adjustmentIds),
-              eq(expenseAttribution.role, "beneficiary"),
-              notDeleted(expenseAttribution),
-            ),
-          )
-      : [];
-
   const purchaseById = new Map(purchaseRows.map((p) => [p.id, p]));
   const spendingCategoryById = new Map(
     spendingCategoryRows.map((c) => [c.id, c]),
   );
-  const explicitByExpense = new Map<
-    ExpenseId,
-    { ledgerPartyId: LedgerPartyId | null; weight: number }[]
-  >();
-  for (const row of [
-    ...explicitBeneficiaries,
-    ...explicitAdjustmentBeneficiaries,
-  ]) {
-    const list = explicitByExpense.get(row.expenseId) ?? [];
-    list.push(row);
-    explicitByExpense.set(row.expenseId, list);
-  }
-  const unattributedAdjustmentByExpenseId = new Map<ExpenseId, bigint>();
-  const explicitAdjustmentSharesByAdjId = new Map<
-    ExpenseId,
-    { principalExpenseId: ExpenseId; attributedCents: bigint }[]
-  >();
-  for (const row of allocatedAdjustments) {
-    if ((explicitByExpense.get(row.adjustmentExpenseId)?.length ?? 0) > 0) {
-      const list =
-        explicitAdjustmentSharesByAdjId.get(row.adjustmentExpenseId) ?? [];
-      list.push({
-        principalExpenseId: row.principalExpenseId,
-        attributedCents: row.attributedCents,
-      });
-      explicitAdjustmentSharesByAdjId.set(row.adjustmentExpenseId, list);
-    } else if (linkedPrincipalIdSet.has(row.principalExpenseId)) {
-      unattributedAdjustmentByExpenseId.set(
-        row.principalExpenseId,
-        (unattributedAdjustmentByExpenseId.get(row.principalExpenseId) ?? 0n) +
-          row.attributedCents,
-      );
-    }
-  }
-
-  // Apportion each explicitly attributed adjustment across ALL its principal
-  // shares together before filtering to linked entertainment principals so
-  // per-principal fragments never round independently.
-  const explicitAdjHouseholdByPrincipal = new Map<
-    ExpenseId,
-    {
-      householdCents: bigint;
-      hasNonGuest: boolean;
-      shares: Map<LedgerPartyId, number>;
-    }
-  >();
-  for (const [adjId, shares] of explicitAdjustmentSharesByAdjId) {
-    const orderedParties = (explicitByExpense.get(adjId) ?? []).toSorted(
-      (a, b) => compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
-    );
-    if (orderedParties.length === 0) continue;
-    const matrix = apportionSharesAcrossParties(
-      shares.map((s) => s.attributedCents),
-      orderedParties.map((p) => BigInt(p.weight)),
-    );
-    shares.forEach((share, shareIdx) => {
-      if (!linkedPrincipalIdSet.has(share.principalExpenseId)) return;
-      const acc = explicitAdjHouseholdByPrincipal.get(
-        share.principalExpenseId,
-      ) ?? {
-        householdCents: 0n,
-        hasNonGuest: false,
-        shares: new Map<LedgerPartyId, number>(),
-      };
-      orderedParties.forEach((party, partyIdx) => {
-        const cents = matrix[shareIdx]?.[partyIdx] ?? 0n;
-        if (party.ledgerPartyId && guestPartyIds.has(party.ledgerPartyId)) {
-          return;
-        }
-        acc.hasNonGuest = true;
-        acc.householdCents += cents;
-        if (party.ledgerPartyId) {
-          acc.shares.set(
-            party.ledgerPartyId,
-            (acc.shares.get(party.ledgerPartyId) ?? 0) + Number(cents),
-          );
-        }
-      });
-      explicitAdjHouseholdByPrincipal.set(share.principalExpenseId, acc);
-    });
-  }
+  const explicitByExpense = groupBy(
+    explicitBeneficiaries,
+    (row) => row.expenseId,
+  );
+  const adjustmentsByPrincipal = splitAdjustmentsByPrincipal(
+    adjustments.allocatedAdjustments,
+    adjustments.adjustmentBeneficiaries,
+  );
   const contribsByExpense = new Map<
     ExpenseId,
     { ledgerPartyId: LedgerPartyId | null; weight: bigint }[]
@@ -588,68 +394,35 @@ async function loadEntertainmentSpendingData(args: {
       const isVendorPrincipal =
         row.economicRole !== expenseEconomicRoleSchema.enum.reimbursement &&
         row.lineKind === expenseLineKindSchema.enum.principal;
-      const unattributedAdjCents = isVendorPrincipal
-        ? (unattributedAdjustmentByExpenseId.get(row.id) ?? 0n)
-        : 0n;
-      const explicitAdjAcc = isVendorPrincipal
-        ? explicitAdjHouseholdByPrincipal.get(row.id)
+      const rowAdjustments = isVendorPrincipal
+        ? adjustmentsByPrincipal.get(row.id)
         : undefined;
-      const principalTotalCents = baseCents + unattributedAdjCents;
 
+      const principalCents = baseCents + (rowAdjustments?.sharedCents ?? 0n);
+      const beneficiaries =
+        explicitByExpense[row.id] ?? contribsByExpense.get(row.id);
+      const assigned = rowAdjustments?.assigned ?? [];
       const shareMap = new Map<LedgerPartyId, number>();
-      let hasNonGuestShare = false;
-      const allocateIntoShares = (
-        amountCents: bigint,
-        beneficiaries:
-          | readonly {
-              ledgerPartyId: LedgerPartyId | null;
-              weight: number | bigint;
-            }[]
-          | undefined,
-      ): bigint => {
-        if (!beneficiaries || beneficiaries.length === 0) {
-          hasNonGuestShare = true;
-          return amountCents;
-        }
-        const ordered = beneficiaries.toSorted((a, b) =>
-          compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
-        );
-        const splits = splitSignedMinor(
-          amountCents,
-          ordered.map((e) => BigInt(e.weight)),
-        );
-        let guestCents = 0n;
-        ordered.forEach((entry, idx) => {
-          const share = splits[idx] ?? 0n;
-          if (entry.ledgerPartyId && guestPartyIds.has(entry.ledgerPartyId)) {
-            guestCents += share;
-            return;
-          }
-          hasNonGuestShare = true;
-          if (!entry.ledgerPartyId) return;
-          shareMap.set(
-            entry.ledgerPartyId,
-            (shareMap.get(entry.ledgerPartyId) ?? 0) + Number(share),
-          );
-        });
-        return amountCents - guestCents;
-      };
-
-      const explicit = explicitByExpense.get(row.id);
-      const principalBeneficiaries =
-        explicit && explicit.length > 0
-          ? explicit
-          : contribsByExpense.get(row.id);
-      let householdCostCents = allocateIntoShares(
-        principalTotalCents,
-        principalBeneficiaries,
+      // A line nobody is recorded on is wholly the household's.
+      let hasNonGuestShare = !beneficiaries;
+      let householdCostCents = assigned.reduce(
+        (total, share) => total + share.cents,
+        principalCents,
       );
-      if (explicitAdjAcc) {
-        householdCostCents += explicitAdjAcc.householdCents;
-        if (explicitAdjAcc.hasNonGuest) hasNonGuestShare = true;
-        for (const [partyId, cents] of explicitAdjAcc.shares) {
-          shareMap.set(partyId, (shareMap.get(partyId) ?? 0) + cents);
+      for (const { ledgerPartyId, cents } of [
+        ...splitAcrossBeneficiaries(principalCents, beneficiaries ?? []),
+        ...assigned,
+      ]) {
+        if (ledgerPartyId && guestPartyIds.has(ledgerPartyId)) {
+          householdCostCents -= cents;
+          continue;
         }
+        hasNonGuestShare = true;
+        if (!ledgerPartyId) continue;
+        shareMap.set(
+          ledgerPartyId,
+          (shareMap.get(ledgerPartyId) ?? 0) + Number(cents),
+        );
       }
       if (!hasNonGuestShare) return [];
 
