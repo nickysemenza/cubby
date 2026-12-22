@@ -5137,7 +5137,7 @@ type PreboundStagedImage = {
   reused: boolean;
 };
 
-async function prebindValidatedStagedImages(
+export async function prebindValidatedStagedImages(
   db: Database,
   member: CaptureMember,
   stagedEvidence: ReadonlyMap<string, string>,
@@ -5222,7 +5222,7 @@ async function prebindValidatedStagedImages(
   return boundMap;
 }
 
-async function attachPreboundImageInTx(
+export async function attachPreboundImageInTx(
   db: Database,
   member: CaptureMember,
   preboundMap: Map<string, PreboundStagedImage>,
@@ -7500,6 +7500,37 @@ export async function undoLinkExpenseProductInTx(
   }
 }
 
+/** Take a cover off again, if nobody changed or moved it since. */
+export async function undoProductCoverInTx(
+  txDb: Database,
+  kernelCtx: UndoKernelCtx,
+  {
+    productShortcode,
+    attachedImageShortcode,
+    attachmentRevision,
+  }: BrowserRepairUndoRecord,
+) {
+  if (!productShortcode || !attachedImageShortcode) return;
+  const revision = await coverRevision(
+    txDb,
+    productShortcode,
+    attachedImageShortcode,
+  );
+  if (!attachmentRevision || revision !== attachmentRevision)
+    constraintViolation(
+      "The cover changed or its original attachment cannot be verified. Undo skipped.",
+    );
+  await executeEntity(
+    kernelCtx,
+    entityBrowserMutationCommandSchema.parse({
+      action: "update",
+      entity: "product",
+      id: productShortcode,
+      data: { removeImageIds: [attachedImageShortcode] },
+    }),
+  );
+}
+
 async function undoSingleActionInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
   txDb: Database,
@@ -7577,32 +7608,8 @@ async function undoSingleActionInTx(
     return;
   }
 
-  if (
-    undo.kind === "attach_product_cover" &&
-    undo.productShortcode &&
-    undo.attachedImageShortcode
-  ) {
-    if (
-      !undo.attachmentRevision ||
-      (await coverRevision(
-        txDb,
-        undo.productShortcode,
-        undo.attachedImageShortcode,
-      )) !== undo.attachmentRevision
-    ) {
-      throw new Error(
-        "The cover changed or its original attachment cannot be verified. Undo skipped.",
-      );
-    }
-    await executeEntity(
-      kernelCtx,
-      entityBrowserMutationCommandSchema.parse({
-        action: "update",
-        entity: "product",
-        id: undo.productShortcode,
-        data: { removeImageIds: [undo.attachedImageShortcode] },
-      }),
-    );
+  if (undo.kind === "attach_product_cover") {
+    await undoProductCoverInTx(txDb, kernelCtx, undo);
     return;
   }
 

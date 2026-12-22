@@ -34,7 +34,7 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 const SUBJECT = "repairWrite";
 const repairWrite = z.object({
   receiptRef: z.string(),
-  kind: z.enum(["save_order_page", "link_products"]),
+  kind: z.enum(["save_order_page", "link_products", "save_product_cover"]),
   runId: z.string(),
   requestKey: z.string(),
   requestDigest: z.string(),
@@ -105,7 +105,7 @@ export const findRepairWrites = (
     ...values
   }: { runId?: RunId } & Partial<
     Pick<RepairWrite, "kind" | "requestKey" | "purchaseId" | "receiptRef">
-  >,
+  > & { undo?: Partial<RepairWrite["undo"]> },
 ) =>
   findRepairWrite(
     tx,
@@ -144,6 +144,8 @@ export async function readRunRepairWrites(
         ),
         undone,
       };
+      if (kind === "save_product_cover")
+        return { kind, ...shared, productShortcode: productOf(receipt) };
       return kind === "link_products"
         ? { kind, ...shared, ...linkedLine(receipt) }
         : { kind, ...shared, orderId: undo.after?.orderId ?? "" };
@@ -151,9 +153,14 @@ export async function readRunRepairWrites(
   ];
 }
 
-export const linkedLine = ({ undo }: RepairWrite) => ({
-  expenseShortcode: parseShortcodeFor("expense", undo.expenseShortcode ?? ""),
-  productShortcode: parseShortcodeFor("product", undo.productShortcode ?? ""),
+export const productOf = ({ undo }: RepairWrite) =>
+  parseShortcodeFor("product", undo.productShortcode ?? "");
+export const linkedLine = (receipt: RepairWrite) => ({
+  expenseShortcode: parseShortcodeFor(
+    "expense",
+    receipt.undo.expenseShortcode ?? "",
+  ),
+  productShortcode: productOf(receipt),
 });
 
 async function fileReceipt(
@@ -162,13 +169,18 @@ async function fileReceipt(
   receipt: RepairWrite,
   kind: "set" | "none",
 ) {
+  // Two kinds of write on one purchase may use the same request key.
+  const record =
+    receipt.kind === "save_product_cover"
+      ? receipt.undo.productShortcode
+      : (receipt.line?.expenseId ?? receipt.purchaseId);
   await repositoryQueries(tx)
     .insert(decision)
     .values({
       channel: "assignment",
       kind,
       subject: `${SUBJECT}:${receipt.runId}`,
-      slot: `${receipt.requestKey}:${receipt.line?.expenseId ?? receipt.purchaseId}`,
+      slot: `${receipt.requestKey}:${record}`,
       field: SUBJECT,
       value: jsonSnapshot.parse(receipt),
       // Not when the transaction began: it may have waited for the money lock.

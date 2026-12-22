@@ -573,6 +573,18 @@ async function weighListing(
       SELECT "productId", sku, url, false, sku IS NOT NULL
       FROM "BrowserProductEvidence"
       WHERE "vendorId" = ${vendorId} AND "ledgerPartyId" = ${member.ledgerPartyId}
+      -- Saved under any other store, the same address is the same listing.
+      -- Its codes say nothing here.
+      UNION ALL
+      SELECT x."entityId", NULL, x.url, false, false
+      FROM "EntityExternalId" x
+      JOIN "ExternalSource" source ON source.slug = x.source
+      WHERE ${notDeleted("x")} AND x.url IS NOT NULL
+        AND source."vendorId" <> ${vendorId}
+      UNION ALL
+      SELECT "productId", NULL, url, false, false
+      FROM "BrowserProductEvidence"
+      WHERE "vendorId" <> ${vendorId} AND "ledgerPartyId" = ${member.ledgerPartyId}
     ), held AS (
       SELECT *, nullif(ltrim(code, '0'), '') AS digits, nullif(btrim(
         regexp_replace(lower(code), '[^[:alnum:]]+', ' ', 'g')), '') AS words
@@ -731,7 +743,7 @@ function offersSeveral(line: string, title: string) {
 }
 
 /** What two of these statements about one item differ in, if anything. */
-function differ(statements: readonly string[]) {
+export function differ(statements: readonly string[]) {
   const values = [...new Set(statements)].map((text) => ({
     size: extractNetQuantities([text]),
     variant: extractVariantQualifiers([text]),

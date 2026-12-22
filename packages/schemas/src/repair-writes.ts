@@ -8,6 +8,7 @@ import {
 } from "./browser-repair";
 import {
   expenseShortcode,
+  imageShortcode,
   productShortcode,
   purchaseShortcode,
   runShortcode,
@@ -53,6 +54,10 @@ const repairRefusal = z.enum([
   "held",
   "not_expected",
   "failed",
+  // A Product's cover.
+  "wrong_listing",
+  "has_cover",
+  "photo_unusable",
 ]);
 export type RepairRefusal = z.infer<typeof repairRefusal>;
 
@@ -140,6 +145,45 @@ export const linkProductsResult = z.object({
   ),
 });
 export type LinkProductsResult = z.infer<typeof linkProductsResult>;
+
+const saveProductCoverRequest = z.strictObject({
+  requestKey: repairRequestKey,
+  purchaseShortcode,
+  productShortcode: productShortcode.describe(
+    "A Product linked to an item of this purchase.",
+  ),
+  pageRef: browserPageRef.describe(
+    "The completed page this Run read that is the Product's own listing.",
+  ),
+  coverKey: imageShortcode.describe(
+    "The stagedMediaKey of one photo on that page.",
+  ),
+  orderPageRef: browserPageRef
+    .optional()
+    .describe(
+      "The purchase's complete order page. Required when the Product has no saved listing at this store.",
+    ),
+});
+export type SaveProductCoverRequest = z.output<typeof saveProductCoverRequest>;
+export const saveProductCoverInput = saveProductCoverRequest.extend({
+  runId: runShortcode.optional(),
+});
+export const saveProductCoverResult = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("applied"),
+    receiptRef: repairWriteRef,
+    productShortcode,
+    imageShortcode,
+    replayed: z.boolean(),
+    undone: z.boolean(),
+  }),
+  z.object({
+    status: z.literal("refused"),
+    reason: repairRefusal,
+    detail: z.string(),
+  }),
+]);
+export type SaveProductCoverResult = z.infer<typeof saveProductCoverResult>;
 
 const undoRequest = z.strictObject({
   purchaseShortcode,

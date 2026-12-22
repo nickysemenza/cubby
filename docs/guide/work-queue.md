@@ -397,6 +397,21 @@ left without a Product stays that way. Each item is written or refused by
 itself and has its own receipt. No amount or share changes. Pi cannot call it
 yet.
 
+A member can give a Product its first cover with `run.save_product_cover`:
+one photo from a page the Run read. The Product must be on an item of the
+Purchase and have no cover. The page must be the listing saved on this Product
+and on no other. For a Product without a listing at the store, the request
+names the Purchase's complete order page, which must link the item, and no
+other item, to exactly that page. The item, the Product and the page's title
+must not name different sizes or variants, because a saved listing can be
+another size's.
+
+A model must then recognize the Product in the photo. Cubby attaches only the
+bytes the model saw, and only after it has checked everything again under the
+lock. A refusal attaches nothing and keeps the photo for another try. It never
+asks the member. Undo removes the cover unless it changed since, and a cover
+that was undone is not added again. Pi cannot call it yet.
+
 A `needs_choice` result also asks the Purchase's owner, in Needs you on Work
 and Today. Only the owner sees the question and can answer it. A Purchase has
 one open question at most, with one part for each item and one for the order

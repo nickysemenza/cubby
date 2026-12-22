@@ -79,6 +79,7 @@ import { itemizePurchase } from "./itemize-purchase";
 import { readMemberPage } from "./member-browser";
 import type { EnterRepair } from "./repair-target";
 import { saveOrderPage } from "./save-order-page";
+import { saveProductCover } from "./save-product-cover";
 
 const HOST = "store.example";
 const ORIGIN = `https://${HOST}`;
@@ -1792,6 +1793,19 @@ Visa ending in 4242 $20.00`,
         ).items;
       // The page is proven, so there is nothing to ask and nothing is saved.
       await expect(save()).rejects.toThrow("can only itemize");
+      const cover = saveProductCover(
+        ctx.db,
+        { ...ctx.actor, writeSource: "pi_repair" },
+        enter,
+        {
+          requestKey: "cover",
+          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          productShortcode: parseShortcodeFor("product", "PRD-2345"),
+          pageRef,
+          coverKey: parseShortcodeFor("image", "IMG-2345"),
+        },
+      );
+      await expect(cover).rejects.toThrow("can only itemize");
       expect(await questions()).toEqual([]);
       expect(await q().$count(browserOrderLocator)).toBe(0);
 

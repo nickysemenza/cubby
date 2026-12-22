@@ -926,9 +926,13 @@ describe("non-agent host service authority", () => {
     expect(
       await call("itemize_purchase", { ...request, runId: owned.shortcode }),
     ).toMatchObject({ isError: true });
-    // Only a member may save an order page or link a Product so far.
+    // Only a member may save an order page or cover or link a Product so far.
     const { order: _, ...orderPage } = request;
-    for (const action of ["save_order_page", "link_products"])
+    for (const action of [
+      "save_order_page",
+      "link_products",
+      "save_product_cover",
+    ])
       await expect(call(action, orderPage)).rejects.toThrow(/tool/i);
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
