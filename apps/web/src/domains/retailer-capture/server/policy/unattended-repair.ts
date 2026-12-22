@@ -9,12 +9,13 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 
 import { documentOrder } from "./order-finding";
+import { foldTitle } from "./order-item-evidence";
 
 /**
- * A repair Run nobody asked for. It opens its one order page, may itemize its
- * own purchase and leaves everything else as findings, or as a question where
- * only its member can decide. The stored trigger is the only mark, so resuming
- * a Run cannot widen it. A member's restart makes a manual Run.
+ * A repair Run nobody asked for. It opens its one order page and the listings
+ * of that order's items whose Product has no cover, and changes nothing but its
+ * own purchase. The stored trigger is the only mark, so resuming a Run cannot
+ * widen it. A member's restart makes a manual Run.
  */
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;
@@ -104,31 +105,76 @@ function printsAnother(text: string, key: string) {
 
 /**
  * What Cubby keeps of a page an unattended Run read, or why it keeps nothing.
- * No member has approved unattended reads of an order list, so the page has to
- * be the one the Run was started for and show that order alone, also in the
- * parts that are not kept as text. Links and pictures are dropped: the Run
- * may open nothing else.
  */
-export function unattendedPage(
-  page: BrowserCommandObservation,
-  start: string,
-  orderNumber: string,
-):
+type KeptPage =
   | { page: BrowserCommandObservation }
-  | { page: null; errorCode: string; errorMessage: string } {
+  | { page: null; errorCode: string; errorMessage: string };
+
+const refuse = (errorCode: string, why: string) => ({
+  page: null,
+  errorCode,
+  errorMessage: `${why} Cubby did not keep the page.`,
+});
+
+/** Why neither kind of page is kept, or null. */
+function unusable(page: BrowserCommandObservation, address: string) {
   if (page.challenge.detected)
     return {
       page: null,
       errorCode: page.challenge.reason ?? "login_required",
       errorMessage: "The store asked for a sign-in or a check.",
     };
-  const refuse = (errorCode: string, why: string) => ({
-    page: null,
-    errorCode,
-    errorMessage: `${why} Cubby did not keep the page.`,
-  });
-  if (!sameAddress(page.finalUrl, start))
-    return refuse("other_page", "The store led to another address.");
+  return sameAddress(page.finalUrl, address)
+    ? null
+    : refuse("other_page", "The store led to another address.");
+}
+
+/** What a kept page says of itself. Everything else is added on purpose. */
+const bare = (page: BrowserCommandObservation, address: string) => ({
+  url: address,
+  finalUrl: address,
+  origin: new URL(address).origin,
+  title: page.title,
+  headings: [],
+  text: "",
+  tables: [],
+  identifiers: {},
+  links: [],
+  images: [],
+  challenge: { detected: false },
+  truncated: false,
+  observedAt: page.observedAt,
+});
+
+/**
+ * An item's own listing: its title and its photos, for a cover. The rest can
+ * name the member, or an order they placed before.
+ */
+export function unattendedListing(
+  page: BrowserCommandObservation,
+  address: string,
+): KeptPage {
+  const refusal = unusable(page, address);
+  if (refusal) return refusal;
+  if (page.incomplete || (page.kind !== "product" && page.kind !== "page"))
+    return refuse("other_page", "The page is not an item's listing.");
+  const { kind, images } = page;
+  return { page: { ...bare(page, address), kind, images } };
+}
+
+/**
+ * The order page has to be the one the Run was started for and show that order
+ * alone, also in the parts that are not kept as text. Of its links only those
+ * named as one of the purchase's `items` stay, and no pictures.
+ */
+export function unattendedPage(
+  page: BrowserCommandObservation,
+  start: string,
+  orderNumber: string,
+  items: ReadonlySet<string> = new Set(),
+): KeptPage {
+  const refusal = unusable(page, start);
+  if (refusal) return refusal;
   const key = normalizeOrderKey(orderNumber);
   if (
     page.kind !== "order" ||
@@ -156,22 +202,14 @@ export function unattendedPage(
     return refuse("order_list", "The page may show other orders.");
   return {
     page: {
-      url: start,
-      finalUrl: start,
-      origin: new URL(start).origin,
-      title,
+      ...bare(page, start),
       kind: page.kind,
       headings,
       text,
       tables,
       ...(jsonLdSummary && { jsonLdSummary }),
       ...(collapsedItems && { collapsedItems }),
-      identifiers: {},
-      links: [],
-      images: [],
-      challenge: { detected: false },
-      truncated: false,
-      observedAt: page.observedAt,
+      links: page.links.filter(({ label }) => items.has(foldTitle(label))),
     },
   };
 }

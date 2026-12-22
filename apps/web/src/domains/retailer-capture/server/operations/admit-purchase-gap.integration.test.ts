@@ -15,13 +15,24 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
+import {
+  productionImageStoragePorts,
+  stageBrowserUploads,
+} from "~/domains/image/server/repo/image-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   controlRun,
@@ -34,7 +45,9 @@ import {
 } from "~/domains/run/server/repo/run-control";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
 import { setCfEnv } from "~/server/cf-env";
+import * as mediaStore from "~/server/clients/s3";
 import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
@@ -52,6 +65,7 @@ import {
   run,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { captureWasm } from "~/server/wasm-capture";
 
@@ -76,9 +90,10 @@ import {
 } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { itemizePurchase } from "./itemize-purchase";
+import { linkProducts } from "./link-products";
 import { readMemberPage } from "./member-browser";
 import type { EnterRepair } from "./repair-target";
-import { saveOrderPage } from "./save-order-page";
+import { saveOrderPage, undoRepairWrite } from "./save-order-page";
 import { saveProductCover } from "./save-product-cover";
 
 const HOST = "store.example";
@@ -108,7 +123,10 @@ describe("a repair Run that Cubby starts by itself", () => {
       }),
     ),
   );
-  afterEach(() => setCfEnv(undefined));
+  afterEach(() => {
+    setCfEnv(undefined);
+    vi.restoreAllMocks();
+  });
 
   async function browser(userId: UserId): Promise<ActiveGrant> {
     const instance = await resolveBrowserInstance(
@@ -1697,8 +1715,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       const active = await load(code);
       await visit(code, pageOf("SYN-1001"));
       const command = await claimed(home.primary);
-      await report(home.primary, command, {
-        text: `Order SYN-1001
+      const text = `Order SYN-1001
 Order placed ${day}
 Pine mug
 Qty: 1
@@ -1708,8 +1725,8 @@ Qty: 1
 $8.00
 Grand total $20.00
 Payment method
-Visa ending in 4242 $20.00`,
-      });
+Visa ending in 4242 $20.00`;
+      await report(home.primary, command, { text });
       const claim = {
         orderId: "SYN-1001",
         orderedAt: day,
@@ -1770,7 +1787,7 @@ Visa ending in 4242 $20.00`,
             ),
           },
         );
-      return { home, target, code, itemize, enter, pageRef };
+      return { home, target, code, itemize, enter, pageRef, text };
     }
 
     it("asks only what its member has to decide", async () => {
@@ -1793,24 +1810,6 @@ Visa ending in 4242 $20.00`,
             memberPartyId: home.party.id,
           })
         ).items;
-      // The page is proven, so there is nothing to ask and nothing is saved.
-      await expect(save()).rejects.toThrow("can only itemize");
-      const cover = saveProductCover(
-        ctx.db,
-        { ...ctx.actor, writeSource: "pi_repair" },
-        enter,
-        {
-          requestKey: "cover",
-          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-          productShortcode: parseShortcodeFor("product", "PRD-2345"),
-          pageRef,
-          coverKey: parseShortcodeFor("image", "IMG-2345"),
-        },
-      );
-      await expect(cover).rejects.toThrow("can only itemize");
-      expect(await questions()).toEqual([]);
-      expect(await q().$count(browserOrderLocator)).toBe(0);
-
       const saved = {
         ledgerPartyId: home.party.id,
         vendorId: home.vendor.id,
@@ -1849,6 +1848,150 @@ Visa ending in 4242 $20.00`,
           detailUrl: pageOf("SYN-1001"),
         },
       ]);
+    });
+
+    it("links its items and covers their Products, from no other page", async () => {
+      const ready = await readyToItemize();
+      const { home, target, code, enter } = ready;
+      const actor = { ...ctx.actor, writeSource: "pi_repair" as const };
+      const purchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
+      const itemized = await ready.itemize();
+      if (itemized.status !== "applied") throw new Error("Not itemized");
+      const link = async (pageRef: string) => {
+        const { lines } = await linkProducts(ctx.db, actor, enter, {
+          requestKey: pageRef,
+          purchaseShortcode,
+          pageRef,
+          lines: itemized.expenseShortcodes.map((expenseShortcode) => ({
+            expenseShortcode,
+            choices: [{ create: {} }],
+          })),
+        });
+        return lines;
+      };
+      // That page came without links, which says nothing about its items.
+      expect(await link(ready.pageRef)).toMatchObject(
+        [1, 2].map(() => ({ status: "refused", reason: "page_unusable" })),
+      );
+      expect(await q().$count(needsYouQuestion)).toBe(0);
+
+      const listing = (name: string) =>
+        `${ORIGIN}/products/${name.replaceAll(" ", "-")}`;
+      const readAgain = async () => {
+        await visit(code, pageOf("SYN-1001"), "reread");
+        const command = await claimed(home.primary);
+        expect(command.skipImages).toBe(true);
+        await report(home.primary, command, {
+          text: ready.text,
+          links: ["Pine mug", "Oak tray", "Pine mug rack"].map((label, i) => ({
+            ref: `l${i}`,
+            label,
+            href: listing(label),
+            kind: "other",
+          })),
+        });
+        return command.id;
+      };
+      const stored = async (id: string) => {
+        const [row] = await q()
+          .select()
+          .from(browserAgentCommand)
+          .where(eq(browserAgentCommand.id, id));
+        return row!.observation!;
+      };
+      const again = await readAgain();
+      expect((await stored(again)).links.map(({ label }) => label)).toEqual([
+        "Pine mug",
+        "Oak tray",
+      ]);
+      const refused = { status: "refused" };
+      expect(await visit(code, listing("Pine mug"), "follow")).toMatchObject(
+        refused,
+      );
+      const linked = await link(await browserPageReference(again));
+      // Lines come back by id, in no set order.
+      const [named] = await q()
+        .select({ code: expense.shortcode })
+        .from(expense)
+        .where(eq(expense.name, "Pine mug"));
+      const mug = linked.find((line) => line.expenseShortcode === named?.code);
+      if (mug?.status !== "applied") throw new Error(JSON.stringify(linked));
+
+      expect(
+        await visit(code, listing("Pine mug rack"), "follow"),
+      ).toMatchObject(refused);
+      expect(await visit(code, listing("Pine mug"))).toMatchObject(refused);
+      expect(await visit(code, listing("Pine mug"), "follow")).toMatchObject({
+        status: "queued",
+      });
+      const command = await claimed(home.primary);
+      expect(command).toMatchObject({ kind: "follow" });
+      expect(command.skipImages).toBeUndefined();
+      const photo = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMIAAAAUgBR9yHZtwAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      const uploads = await stageBrowserUploads(ctx.db, [
+        { contentType: "image/png", byteLength: photo.length },
+      ]);
+      await reserveBrowserMedia(ctx.db, home.primary, uploads);
+      const coverKey = uploads[0]!.imageId;
+      await report(home.primary, command, {
+        kind: "product",
+        title: "Pine mug",
+        text: "Bought before in SYN-2002",
+        images: [
+          {
+            ref: "i1",
+            src: `${ORIGIN}/mug.png`,
+            alt: "Pine mug",
+            width: 90,
+            height: 90,
+            stagedMediaKey: coverKey,
+          },
+        ],
+      });
+      expect(await stored(command.id)).toMatchObject({
+        title: "Pine mug",
+        text: "",
+        images: [{ stagedMediaKey: coverKey }],
+      });
+
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      const storage = productionImageStoragePorts.objectStorage;
+      const get = async () => new Response(new Uint8Array(photo));
+      vi.spyOn(mediaStore, "getS3ObjectRange").mockImplementation(get);
+      vi.spyOn(storage, "getObject").mockImplementation(get);
+      vi.spyOn(storage, "upload").mockResolvedValue(undefined);
+      vi.spyOn(storage, "deleteObject").mockResolvedValue(undefined);
+      vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue({
+        verdict: "product_photo",
+      });
+      const cover = await saveProductCover(ctx.db, actor, enter, {
+        requestKey: "cover",
+        purchaseShortcode,
+        productShortcode: mug.productShortcode,
+        pageRef: await browserPageReference(command.id),
+        coverKey,
+      });
+      if (cover.status !== "applied") throw new Error(JSON.stringify(cover));
+      // It has one now, so its listing is not read again.
+      expect(await visit(code, listing("Pine mug"), "follow")).toMatchObject(
+        refused,
+      );
+
+      const undo = (receiptRef: string) =>
+        undoRepairWrite(ctx.db, ctx.actor, home.party.id, {
+          purchaseShortcode,
+          receiptRef,
+        });
+      await undo(cover.receiptRef);
+      await undo(mug.receiptRef);
+      const [line] = await q()
+        .select({ productId: expense.productId })
+        .from(expense)
+        .where(eq(expense.shortcode, mug.expenseShortcode));
+      expect(line).toEqual({ productId: null });
     });
 
     it("itemizes its own purchase unless stopped, and never after an undo", async () => {

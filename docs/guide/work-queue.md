@@ -495,13 +495,15 @@ vendor.
 The same setting has an `unattended` flag. It is off until a member
 turns it on. With it on, Cubby starts a repair by itself for a recent Purchase that lacks its
 items, but only in the browser whose own history check found that order. Such
-a Run opens the one order page, can only itemize that Purchase, and keeps
-anything else as findings. It may ask the owner where only they can decide. A
-page or Product it proved stays unsaved, without a question. The page must stay
+a Run makes the same four changes as any other, for that one Purchase alone,
+and asks its owner where only they can decide. The order page must stay
 at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
-its text and tables, no links or pictures, and drops any other page unread.
-Pictures never leave the browser. Capture neither reveals nor uploads them for
-such a Run, and a Capture build too old for that is never given its pages.
+its text and tables, and drops any other page unread. It keeps a link only
+when its label is the title of an item already saved on the Purchase, so the
+Run reads the page a second time after it itemized. From there it may open
+the listing of an item whose Product has no cover. Of a listing Cubby keeps
+the title and the photos. Pictures of an order page never leave the browser.
+Capture neither reveals nor uploads them, and a Capture build too old for that is never given any of its pages.
 The order number has to be a part of the address's path. If it is only in the
 query, the vendor's saved order list address must be the history page the
 browser checks, and the order page another one. Any other store waits for a

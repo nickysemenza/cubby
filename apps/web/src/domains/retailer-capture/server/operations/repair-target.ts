@@ -26,7 +26,6 @@ import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
-import { isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
@@ -235,15 +234,6 @@ export async function lockRepairTarget(
 }
 
 export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
-
-/** A Run nobody asked for may ask its member about a page or an item. What it
- * proved by itself it leaves as it is, without a question. */
-export function assertMayWrite({ loaded, confirmed }: RepairScope) {
-  if (isUnattended(loaded.run) && !confirmed)
-    throw repairUnauthorized(
-      "A Run Cubby started by itself can only itemize its purchase.",
-    );
-}
 
 /** The one completed page of this dispatch the reference names, and every
  * page the Run read, also before a restart, which may contradict it. */

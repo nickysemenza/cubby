@@ -60,6 +60,7 @@ import {
   type OrderItemEvidence,
 } from "../policy/order-item-evidence";
 import { sharesTitleWord } from "../policy/repair-title-proof";
+import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { recordProductEvidence } from "../repo/product-evidence";
@@ -75,7 +76,6 @@ import { resolveStoreVendor } from "../repo/store-resolver";
 import { undoLinkExpenseProductInTx } from "./browser-repair";
 import {
   askAfter,
-  assertMayWrite,
   assertSameRequest,
   enterToWrite,
   lockRepairTarget,
@@ -136,7 +136,6 @@ export async function linkLines(
     kind: "link_products",
     requestKey,
   });
-  if (prior.length) assertMayWrite(scope);
   for (const earlier of prior)
     assertSameRequest(earlier, identity.requestDigest);
   const isCheck = dispatch.confirmed === "check";
@@ -201,9 +200,25 @@ async function citedPage(
   pageRef: string,
 ): Promise<Cited> {
   const { orderId } = scope.target;
-  return orderId
-    ? readOrderPage(tx, scope, pageRef, orderId)
-    : refuse("number_missing", "This purchase has no order number yet.");
+  if (!orderId)
+    return refuse("number_missing", "This purchase has no order number yet.");
+  const cited = await readOrderPage(tx, scope, pageRef, orderId);
+  // Such a Run keeps an item's link only once the item is recorded. Without
+  // it every item would be a question about a listing the page does have.
+  const reads = cited.pages.filter(
+    ({ finalUrl }) => finalUrl === cited.page.finalUrl,
+  );
+  if (
+    isUnattended(scope.loaded.run) &&
+    !scope.confirmed &&
+    !cited.page.links.length &&
+    (reads.length < 2 || reads.some(({ links }) => links.length))
+  )
+    refuse(
+      "page_unusable",
+      "This page was read before its items were saved. Read it again with browser_reread and cite that page.",
+    );
+  return cited;
 }
 
 async function linkLine(
@@ -272,7 +287,6 @@ async function linkLine(
       { item: item.row, page: cited.url, products },
     );
   }
-  assertMayWrite(scope);
 
   const decisionsBefore = await lineDecisions(tx, item.id);
   const before = await booksWithout(tx, target.id, item.id);
