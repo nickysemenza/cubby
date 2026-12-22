@@ -72,7 +72,7 @@ struct DiagnosticsTests {
         #expect(model.activeError == nil)
     }
 
-    @Test @MainActor func inlineFailureOnlyPresentsWhenSignInIsRequired() throws {
+    @Test @MainActor func inlineFailureNeverPresentsOrEndsTheSession() throws {
         let model = AppModel.preview(signedIn: true)
         let timeout = try #require(model.handleInlineError(URLError(.timedOut), context: "test.inline"))
         #expect(timeout.context == "test.inline")
@@ -80,11 +80,10 @@ struct DiagnosticsTests {
         #expect(model.phase == .signedIn)
 
         let unauthorized = CubbyAPIError.decode(status: 401, operationID: "test.read", body: Data())
-        let diagnostic = try #require(model.handleInlineError(unauthorized, context: "test.session"))
-        #expect(model.phase == .signedOut)
-        #expect(model.credential == nil)
-        #expect(model.activeError?.diagnostic == diagnostic)
-        #expect(!model.canRetryLastError)
+        _ = try #require(model.handleInlineError(unauthorized, context: "test.session"))
+        #expect(model.phase == .signedIn)
+        #expect(model.credential != nil)
+        #expect(model.activeError == nil)
     }
 
     @Test @MainActor func idBoundDismissAndRetryIgnoreStaleErrors() async throws {

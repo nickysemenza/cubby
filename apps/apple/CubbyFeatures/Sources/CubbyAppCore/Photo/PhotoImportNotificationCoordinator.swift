@@ -83,6 +83,7 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
 
     private func reconcile() async {
         guard !stopping, let model, model.phase == .signedIn, let deviceToken else { return }
+        let generation = sessionGeneration
         do {
             let enabled = NotificationPreferences.shared.backgroundResultsEnabled
             let key = "\(deviceToken):\(enabled)"
@@ -95,6 +96,7 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
                     input.environment = .development
                 #endif
                 _ = try await model.client.registerDevicePush(input)
+                guard generation == sessionGeneration else { return }
                 backgroundRegistrationKey = key
                 registrationError = nil
             }
@@ -115,7 +117,7 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
                     input.apnsEnvironment = .development
                 #endif
                 _ = try await model.client.registerPhotoRunNotification(input)
-                registeredRuns[runID] = flow.liveActivityBatchID
+                if generation == sessionGeneration { registeredRuns[runID] = flow.liveActivityBatchID }
             } catch { Diagnostics.report(error, context: "photos.import.notification.register") }
             registeringRuns.remove(runID)
         }
@@ -141,24 +143,36 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
         }
     }
 
-    package func stop(client: CubbyClient) async {
+    /// Forgets what this session registered, without a server call: its credential is gone. The
+    /// device token and preference stay for the next sign-in, which registers again.
+    package func endSession() {
         stopping = true
         sessionGeneration += 1
         registrationError = nil
         pendingResult = nil
+        backgroundRegistrationKey = nil
+        registeredRuns.removeAll()
+    }
+
+    /// Sign-out and server change. Everything local is cleared before the first request, so a slow
+    /// answer never undoes the next session's registration.
+    package func stop(client: CubbyClient) async {
+        let runs = Array(registeredRuns.keys)
+        endSession()
+        deviceToken = nil
+        NotificationPreferences.shared.backgroundResultsEnabled = false
         NotificationSystemPermission.unregisterForRemoteNotifications()
         do { _ = try await client.endDevicePush() } catch {
             Diagnostics.report(error, context: "notifications.end")
         }
-        backgroundRegistrationKey = nil
-        deviceToken = nil
-        NotificationPreferences.shared.backgroundResultsEnabled = false
-        for runID in registeredRuns.keys {
+        let generation = sessionGeneration
+        for runID in runs {
+            // The session ended meanwhile, and this client would now speak for the next one.
+            guard generation == sessionGeneration else { return }
             do { _ = try await client.endPhotoRunNotification(.init(runId: runID)) } catch {
                 Diagnostics.report(error, context: "photos.import.notification.end")
             }
         }
-        registeredRuns.removeAll()
     }
 
     // UIKit's notification completions can trigger snapshot/state restoration and must run

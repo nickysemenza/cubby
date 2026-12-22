@@ -58,6 +58,28 @@ package final class AppModel {
 
     package private(set) var phase: Phase = .restoring
     package private(set) var credential: CubbyCredential?
+    /// The server's id for the signed-in account. Nil until a session read has named it, which on
+    /// an upgraded install can be after the session opened.
+    package private(set) var accountID: String?
+    /// Changes whenever a session opens, ends or moves to another server. Work that outlives a
+    /// suspension compares it before touching session state.
+    package private(set) var sessionGeneration = 0
+    /// The sign-in the open session belongs to, so reading the same one again changes nothing.
+    @ObservationIgnored private var openLogin: Int?
+    /// The latest refusal, so a session read before it never opens after it.
+    @ObservationIgnored private var expiredRevision: Int?
+    @ObservationIgnored private var expirationTask: Task<Void, Never>?
+    /// Device-only cleanup from the last session; the next one opens after it finishes.
+    @ObservationIgnored private var cleanup: Task<Void, Never>?
+    /// Discarding the last session's image results, which can wait on requests in flight. Only the
+    /// next session's image work waits for it.
+    @ObservationIgnored private var imageWorkCleanup: Task<Void, Never>?
+    @ObservationIgnored private var signingOut = false
+    /// The account the server named while this session's work was still under its credential.
+    @ObservationIgnored private var namedAccount: String?
+    @ObservationIgnored private var resolvingSession: Int?
+    /// A `preview` model's network, kept through a server change.
+    @ObservationIgnored private var stubSession: URLSession?
     package private(set) var client: CubbyClient
     package private(set) var auth: AuthFlow
     package private(set) var credentials: CredentialProvider
@@ -296,15 +318,25 @@ package final class AppModel {
         didSet {
             guard baseURL != oldValue else { return }
             let previousClient = client
+            sessionGeneration += 1
+            accountID = nil
+            openLogin = nil
+            expiredRevision = nil
+            namedAccount = nil
             nativeWorkspaces.reset()
             Self.persistBaseURL(baseURL)
             Diagnostics.setBaseURL(baseURL)
             rebindClients()
             ImageCaches.reset()
-            retirePhotoCommits()
-            Task {
+            let commits = retirePhotoCommits()
+            let provider = credentials
+            cleanUp { [spotlight] in
                 await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
+                for queue in commits { await queue.waitUntilStopped() }
                 await spotlight.wipe()
+            }
+            Task {
+                guard credentials === provider else { return }
                 await restoreSession()
             }
         }
@@ -332,6 +364,7 @@ package final class AppModel {
         self.client = CubbyClient(
             baseURL: url, credentials: credentials, identity: Self.identity, requestObserver: requestTrace)
         self.auth = AuthFlow(baseURL: url, credentials: credentials, identity: Self.identity)
+        observeExpirations()
         configureCompanionImageWorker()
         configureBackgroundActivitySources()
         applyParticipationToGates()
@@ -404,9 +437,8 @@ package final class AppModel {
         model.nativeWorkspaces.forgetBrowserIdentity = {}
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
-        model.client = CubbyClient(
-            baseURL: baseURL, credentials: model.credentials, identity: Self.identity,
-            session: URLSession(configuration: configuration), requestObserver: model.requestTrace)
+        model.stubSession = URLSession(configuration: configuration)
+        model.makeClients()
         model.referenceTitles.bind(model.client)
         model.configureCompanionImageWorker()
         model.credential = signedIn ? credential : nil
@@ -418,35 +450,120 @@ package final class AppModel {
 
     /// Re-reads the Keychain for the current host. Called at launch and after a base URL change.
     package func restoreSession() async {
+        await openSession()
+    }
+
+    /// Opens the stored login: names its account, takes over that account's unsent work and starts
+    /// background work. `naming` waits for the server to say whose login it is; a launch does not,
+    /// so Cubby still opens offline.
+    private func openSession(naming: Bool = false) async {
         let provider = credentials
-        let current = await provider.current()
-        guard credentials === provider, !Task.isCancelled else { return }
-        credential = current
-        phase = current == nil ? .signedOut : .signedIn
-        retirePhotoCommits()
-        if current != nil {
-            _ = photoCommits
-            warmBrowseCounts()
-            recoverPhotoImports()
-            await companionImageWorker?.start()
-            await syncDeviceParticipation()
-            await PhotoImportNotificationCoordinator.shared.resumeRegistration()
-            storedLibraryMetadataSync?.setSignedIn(true)
-            Task { await syncMessageIntake() }
-            if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey)
-            {
-                Task { await startAutomaticPhotoMatching() }
+        await finishCleanup()
+        if naming, credentials === provider { await identifyAccount() }
+        var opening: CredentialProvider.Login?
+        repeat {
+            await finishCleanup()
+            opening = await provider.currentLogin()
+            // Once signed in, the session opens even if the screen that asked has gone.
+            guard credentials === provider, naming || !Task.isCancelled else { return }
+            // A login read just before the server refused it must not open after the refusal.
+            if let login = opening, login.revision <= (expiredRevision ?? -1) { opening = nil }
+            if let openLogin {
+                if opening?.number == openLogin { return }
+                tearDownSession(.expired)
             }
+        } while cleanup != nil
+        if let opening { claimUnownedPhotoImports(from: naming ? nil : opening) }
+        retirePhotoCommits()
+        guard let login = opening else {
+            credential = nil
+            accountID = nil
+            phase = .signedOut
+            return
         }
+        sessionGeneration += 1
+        let session = sessionGeneration
+        openLogin = login.number
+        credential = login.credential
+        accountID = nil
+        if let account = login.accountID { adoptCredentialWork(into: account) }
+        phase = .signedIn
+        _ = photoCommits
+        warmBrowseCounts()
+        recoverPhotoImports()
+        if accountID == nil { Task { await resolveAccount() } }
+        await imageWorkCleanup?.value
+        guard session == sessionGeneration else { return }
+        await companionImageWorker?.start()
+        guard session == sessionGeneration else { return }
+        await syncDeviceParticipation()
+        guard session == sessionGeneration else { return }
+        await PhotoImportNotificationCoordinator.shared.resumeRegistration()
+        guard session == sessionGeneration else { return }
+        storedLibraryMetadataSync?.setSignedIn(true)
+        Task { await syncMessageIntake() }
+        if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
+            Task { await startAutomaticPhotoMatching() }
+        }
+    }
+
+    /// Waits for the last session's cleanup, including any that starts meanwhile.
+    private func finishCleanup() async {
+        while let running = cleanup {
+            await running.value
+            if cleanup == running { cleanup = nil }
+        }
+    }
+
+    private func identifyAccount() async {
+        do {
+            try await auth.identifyAccount()
+        } catch {
+            if !error.isCancellation { Diagnostics.report(error, context: "auth.identifyAccount") }
+        }
+    }
+
+    /// Names the account of a session that opened before the server could, then moves its unsent
+    /// work to the account's own key once running commits settle. Retried on foreground and
+    /// reconnect.
+    package func resolveAccount() async {
+        let session = sessionGeneration
+        guard phase == .signedIn, accountID == nil, resolvingSession != session else { return }
+        resolvingSession = session
+        defer { if resolvingSession == session { resolvingSession = nil } }
+        let provider = credentials
+        await identifyAccount()
+        let login = await provider.currentLogin()
+        guard let account = login?.accountID, login?.number == openLogin, session == sessionGeneration,
+            accountID == nil
+        else { return }
+        namedAccount = account
+        do {
+            let owner = accountWork(account)
+            guard try await photoCommits.queue.move(to: photoCommitStore(owner: owner)),
+                session == sessionGeneration, accountID == nil
+            else { return }
+            rekeyPhotoCommits(to: owner)
+        } catch {
+            // The jobs stay under the credential; the next foreground tries again.
+            Diagnostics.report(error, context: "photos.commitQueue.adopt")
+            return
+        }
+        adoptCredentialWork(into: account)
+    }
+
+    private func adoptCredentialWork(into account: String) {
+        adoptWork(from: workOwner, to: accountWork(account))
+        accountID = account
     }
 
     package func signIn(email: String, password: String) async {
         dismissLastError()
         let flow = auth
         do {
-            let credential = try await flow.signIn(email: email, password: password)
+            _ = try await flow.signIn(email: email, password: password)
             guard auth === flow else { return }
-            await finishSignIn(with: credential)
+            await finishSignIn()
         } catch {
             guard auth === flow, !error.isCancellation else { return }
             handle(error, context: "auth.signIn")
@@ -458,9 +575,9 @@ package final class AppModel {
             dismissLastError()
             let flow = auth
             do {
-                let credential = try await flow.signInForDevelopment()
+                _ = try await flow.signInForDevelopment()
                 guard auth === flow else { return }
-                await finishSignIn(with: credential)
+                await finishSignIn()
             } catch {
                 guard auth === flow, !error.isCancellation else { return }
                 handle(error, context: "auth.developmentSignIn")
@@ -474,9 +591,9 @@ package final class AppModel {
         dismissLastError()
         let flow = auth
         do {
-            let credential = try await flow.signInWithGoogle(authenticate: authenticate)
+            _ = try await flow.signInWithGoogle(authenticate: authenticate)
             guard auth === flow else { return }
-            await finishSignIn(with: credential)
+            await finishSignIn()
         } catch {
             guard auth === flow, !error.isCancellation else { return }
             handle(error, context: "auth.googleSignIn")
@@ -516,24 +633,11 @@ package final class AppModel {
         }
     }
 
-    private func finishSignIn(with credential: CubbyCredential) async {
+    private func finishSignIn() async {
         dismissLastError()
-        self.credential = credential
-        phase = .signedIn
-        // Recover this account's pending photo commits (a coordinator made while signed out
-        // belongs to no one).
-        retirePhotoCommits()
-        _ = photoCommits
-        warmBrowseCounts()
-        recoverPhotoImports()
-        await companionImageWorker?.start()
-        await syncDeviceParticipation()
-        await PhotoImportNotificationCoordinator.shared.resumeRegistration()
-        storedLibraryMetadataSync?.setSignedIn(true)
-        Task { await syncMessageIntake() }
-        if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
-            Task { await startAutomaticPhotoMatching() }
-        }
+        // A sign-in over a live session (another account, or the same one again) ends it first.
+        tearDownSession(.expired)
+        await openSession(naming: true)
     }
 
     /// Refreshes the cached message cues and sends texts the Send Message to Cubby automation
@@ -541,6 +645,7 @@ package final class AppModel {
     /// the network returns.
     package func syncMessageIntake() async {
         guard phase == .signedIn else { return }
+        Task { await resolveAccount() }
         let client = client
         do {
             try await MessageIntakeRulesStore.refresh(using: client)
@@ -558,72 +663,170 @@ package final class AppModel {
         }
     }
 
+    private enum SessionEnd { case explicit, expired }
+
+    /// The member's own sign-out: the only path that revokes the session on the server or deletes
+    /// unsent photos. It stays bound to the login, server and image worker it started with, so an
+    /// expiry, another sign-in or a server change meanwhile is never signed out in its place.
     package func signOut() async {
-        await AppHooks.stopHealth()
+        guard !signingOut else { return }
+        signingOut = true
+        defer { signingOut = false }
+        let session = sessionGeneration
+        let provider = credentials
+        let flow = auth
+        let client = client
+        let login = await provider.requestState()
+        guard session == sessionGeneration else { return }
         dismissLastError()
-        await PhotoImportNotificationCoordinator.shared.stop(client: client)
-        retirePhotoCommits(discardPersisted: true)
+        let commits = retirePhotoCommits(discardPersisted: true)
+        discardCountDrafts()
         for flow in photoImportFlows { flow.interrupt() }
+        stopAutomaticPhotoMatching()
+        let imageWork = discardImageWork()
+        await AppHooks.stopHealth()
+        guard session == sessionGeneration else { return }
+        await PhotoImportNotificationCoordinator.shared.stop(client: client)
+        await imageWork.value
+        var failure: (any Error)?
+        do {
+            try await flow.signOut(login)
+        } catch AuthError.superseded {
+        } catch {
+            // The credential is cleared locally regardless; a failed server call is not a
+            // reason to stay signed in on the device.
+            if !error.isCancellation { failure = error }
+        }
+        for queue in commits { await queue.waitUntilStopped() }
+        guard session == sessionGeneration else { return }
+        tearDownSession(.explicit)
+        if let failure { handle(failure, context: "auth.signOut") }
+        await finishCleanup()
+    }
+
+    /// Ends the session on this device. Idempotent, and never calls the server. Unsent photos stay
+    /// on disk for the same account unless the member signed out.
+    private func tearDownSession(_ reason: SessionEnd) {
+        guard phase == .signedIn || credential != nil else { return }
+        sessionGeneration += 1
+        openLogin = nil
+        dismissLastError()
+        let commits = retirePhotoCommits(discardPersisted: reason == .explicit)
+        if reason == .explicit { discardCountDrafts() }
+        let flows = photoImportFlows
+        for flow in flows { flow.interrupt() }
         photoImportFlows.removeAll()
         nativeWorkspaces.reset()
         stopAutomaticPhotoMatching()
         UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
         storedLibraryMetadataSync?.setSignedIn(false)
-        do {
-            try await companionImageWorker?.stopAndDiscardPendingResults()
-        } catch {
-            Diagnostics.report(error, context: "imageProcessing.outbox.signOut")
-        }
-        do {
-            try await auth.signOut()
-        } catch {
-            // The credential is cleared locally regardless; a failed server call is not a
-            // reason to stay signed in on the device.
-            if !error.isCancellation { handle(error, context: "auth.signOut") }
-        }
         photoMatches.reset()
         photoLibrary.reset()
+        PhotoImportNotificationCoordinator.shared.endSession()
+        // Named by the server but not yet applied: finish the hand-over once nothing can write.
+        let unapplied = accountID == nil && reason == .expired ? namedAccount : nil
+        let handOver = unapplied.map { (from: workOwner, to: accountWork($0)) }
         registeredDevice = nil
         credential = nil
+        accountID = nil
+        namedAccount = nil
         phase = .signedOut
-        await spotlight.wipe()
         ImageCaches.reset()
+
+        cleanUp { [self, spotlight] in
+            for queue in commits { await queue.waitUntilStopped() }
+            for flow in flows { await flow.session.waitUntilIdle() }
+            if let handOver { adoptWork(from: handOver.from, to: handOver.to) }
+            await AppHooks.stopHealth()
+            await spotlight.wipe()
+        }
+        discardImageWork()
     }
+
+    /// Queues device-only cleanup of the session that just ended, after any still running.
+    private func cleanUp(_ work: @escaping @MainActor () async -> Void) {
+        let earlier = cleanup
+        cleanup = Task {
+            await earlier?.value
+            await work()
+        }
+    }
+
+    /// Stops the current image worker and drops its unsent results. The next session's image work
+    /// starts after this.
+    @discardableResult
+    private func discardImageWork() -> Task<Void, Never> {
+        let earlier = imageWorkCleanup
+        let task = Task { [companionImageWorker] in
+            await earlier?.value
+            do {
+                try await companionImageWorker?.stopAndDiscardPendingResults()
+            } catch {
+                Diagnostics.report(error, context: "imageProcessing.outbox.signOut")
+            }
+        }
+        imageWorkCleanup = task
+        return task
+    }
+
+    /// Follows the current provider's refused credentials for as long as it is the current one.
+    private func observeExpirations() {
+        expirationTask?.cancel()
+        let provider = credentials
+        expirationTask = Task { [weak self, weak provider, expirations = provider.expirations] in
+            for await revision in expirations {
+                guard let self, let provider else { return }
+                await self.sessionExpired(provider, revision: revision)
+            }
+        }
+    }
+
+    private func sessionExpired(_ provider: CredentialProvider, revision: Int) async {
+        let current = await provider.authenticationRevision()
+        guard credentials === provider else { return }
+        expiredRevision = revision
+        // A newer sign-in already replaced the refused login; opening it ends the old session.
+        guard current == revision, phase == .signedIn else { return }
+        tearDownSession(.expired)
+        guard !signingOut else { return }
+        let refusal = CubbyAPIError(status: 401, operationID: Self.expiredContext, detail: nil)
+        if let diagnostic = Diagnostics.report(refusal, context: Self.expiredContext) {
+            presentDiagnostic(diagnostic)
+        }
+    }
+
+    package static let expiredContext = "auth.expired"
 
     package func presentDiagnostic(_ diagnostic: ErrorDiagnostic, retry: (@MainActor () async -> Void)? = nil)
     {
         activeError = PresentedError(diagnostic: diagnostic, retry: retry)
     }
 
+    /// A refusal that ended the session is announced once, by `sessionExpired`. Any other 401, such
+    /// as an upload link's, leaves the login alone and is shown like every failure.
     package func handle(
         _ error: any Error, context: String = "app.handle", retry: (@MainActor () async -> Void)? = nil
     ) {
-        guard let diagnostic = handleInlineError(error, context: context),
-            (error as? CubbyAPIError)?.isUnauthorized != true
-        else { return }
-        presentDiagnostic(diagnostic, retry: retry)
+        guard let diagnostic = handleInlineError(error, context: context) else { return }
+        guard (error as? CubbyAPIError)?.isUnauthorized == true else {
+            presentDiagnostic(diagnostic, retry: retry)
+            return
+        }
+        let session = sessionGeneration
+        let provider = credentials
+        Task {
+            guard await provider.current() != nil, session == sessionGeneration, phase == .signedIn else {
+                return
+            }
+            presentDiagnostic(diagnostic, retry: retry)
+        }
     }
 
+    /// Reports `error` for a caller that shows it in place. Never changes the session.
     @discardableResult
     package func handleInlineError(_ error: any Error, context: String) -> ErrorDiagnostic? {
-        guard !error.isCancellation, let diagnostic = Diagnostics.report(error, context: context) else {
-            return nil
-        }
-        if (error as? CubbyAPIError)?.isUnauthorized == true {
-            Task { await AppHooks.stopHealth() }
-            stopAutomaticPhotoMatching()
-            UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
-            storedLibraryMetadataSync?.setSignedIn(false)
-            photoMatches.reset()
-            photoLibrary.reset()
-            credential = nil
-            phase = .signedOut
-            Task { [companionImageWorker] in
-                try? await companionImageWorker?.stopAndDiscardPendingResults()
-            }
-            presentDiagnostic(diagnostic)
-        }
-        return diagnostic
+        guard !error.isCancellation else { return nil }
+        return Diagnostics.report(error, context: context)
     }
 
     /// Any screen that created, updated, or deleted an entity calls this with every entity kind
@@ -676,6 +879,7 @@ package final class AppModel {
     package func syncDeviceParticipation() async -> DeviceRegisterOutput? {
         guard phase == .signedIn else { return nil }
         let currentClient = client
+        let session = sessionGeneration
         do {
             let registered = try await DeviceRegistration.sync(
                 .init(
@@ -691,7 +895,7 @@ package final class AppModel {
                 ),
                 client: currentClient
             )
-            if client === currentClient && phase == .signedIn {
+            if session == sessionGeneration {
                 registeredDevice = registered
             }
             return registered
@@ -711,11 +915,9 @@ package final class AppModel {
         photoLibrary.matchHost = host
         let credentials = CredentialProvider(host: host, store: store)
         self.credentials = credentials
-        client = CubbyClient(
-            baseURL: baseURL, credentials: credentials, identity: Self.identity,
-            requestObserver: requestTrace)
+        observeExpirations()
+        makeClients()
         referenceTitles.bind(client)
-        auth = AuthFlow(baseURL: baseURL, credentials: credentials, identity: Self.identity)
         configureCompanionImageWorker()
         // A new host means a new `CubbyClient`/`host` pair — rebuild rather than reuse, same as
         // `configureCompanionImageWorker()` above. Only when the photo subsystem has already
@@ -728,6 +930,15 @@ package final class AppModel {
         if phase == .signedIn && participation.automaticWork {
             Task { await startAutomaticPhotoMatching() }
         }
+    }
+
+    private func makeClients() {
+        client = CubbyClient(
+            baseURL: baseURL, credentials: credentials, identity: Self.identity,
+            session: stubSession ?? .cubbyShared, requestObserver: requestTrace)
+        auth = AuthFlow(
+            baseURL: baseURL, credentials: credentials, identity: Self.identity,
+            session: stubSession ?? .cubbyShared)
     }
 
     package func setCompanionSceneActive(_ active: Bool) {

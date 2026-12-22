@@ -72,7 +72,8 @@ final class HealthSyncCoordinator {
                 else { return }
             }
             await start(scope, types, client)
-        } catch let error as CubbyAPIError where error.status == 401 || error.status == 403 {
+        } catch let error as CubbyAPIError where error.status == 403 {
+            // A refused login (401) ends the whole session, which stops Health with it.
             if token == attempt { await stop() }
         } catch {
             // Preserve consent and anchors through offline launches. Retry on foreground.
@@ -120,10 +121,10 @@ final class HealthSyncCoordinator {
                         historyImported: batch.historyImported, to: client)
                 } catch let error as CubbyAPIError {
                     switch error.status {
-                    case 401, 403:
+                    case 401: throw HealthSyncControlError.unauthorized
+                    case 403:
                         if await self.active == token { await self.stop() }
-                        throw error.status == 401
-                            ? HealthSyncControlError.unauthorized : HealthSyncControlError.consentRevoked
+                        throw HealthSyncControlError.consentRevoked
                     case 429, 503:
                         throw HealthSyncControlError.temporarilyUnavailable(retryAfterSeconds: nil)
                     default: throw error
@@ -192,7 +193,7 @@ final class HealthSyncCoordinator {
                 guard next.token == active else { continue }
                 do {
                     _ = try await next.client.reportHealthProgress(next.progress)
-                } catch let error as CubbyAPIError where error.status == 401 || error.status == 403 {
+                } catch let error as CubbyAPIError where error.status == 403 {
                     // The server ended this connection, so an idle phone must stop and offer Connect.
                     if next.token == active { await stop() }
                 } catch {

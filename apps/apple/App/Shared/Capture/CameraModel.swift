@@ -1,4 +1,3 @@
-import CryptoKit
 import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
@@ -84,16 +83,17 @@ final class CameraModel {
     private let preparation = CameraPhotoPreparation()
 
     private let client: CubbyClient
-    private let recountNamespace: String
+    private let recountNamespace: @MainActor () -> String?
 
-    init(client: CubbyClient, featurePrints: FeaturePrintIndex, host: String, credentialKey: String) {
+    init(
+        client: CubbyClient, featurePrints: FeaturePrintIndex,
+        recountNamespace: @escaping @MainActor () -> String?
+    ) {
         self.client = client
         mode = CameraMode.remembered()
         capture = CaptureModel(client: client)
         identify = IdentifyModel(client: client, index: featurePrints)
-        let digest = SHA256.hash(data: Data(credentialKey.utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        recountNamespace = "\(host).\(digest)"
+        self.recountNamespace = recountNamespace
         recount = RecountSession(service: client, persistenceNamespace: recountNamespace)
     }
 

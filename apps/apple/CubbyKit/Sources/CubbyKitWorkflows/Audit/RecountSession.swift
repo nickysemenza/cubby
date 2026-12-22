@@ -88,7 +88,8 @@ public final class RecountSession {
     }
 
     private let service: any RecountService
-    private let persistenceNamespace: String?
+    /// Read at each save, because the account a recount belongs to can be named after it starts.
+    private let persistenceNamespace: @MainActor () -> String?
     let drain: ScanDrain<Event>
     private var duplicates: Set<ProductCode> = []
     /// Why duplicate products could not be read; rows then carry no duplicate badge.
@@ -109,7 +110,10 @@ public final class RecountSession {
     /// Products the server just added to or confirmed in this bin, verified on the next apply.
     private var pendingVerify: Set<ProductCode> = []
 
-    public init(service: any RecountService, persistenceNamespace: String? = nil) {
+    public init(
+        service: any RecountService,
+        persistenceNamespace: @escaping @MainActor () -> String? = { nil }
+    ) {
         self.service = service
         self.persistenceNamespace = persistenceNamespace
         drain = ScanDrain(debounceInterval: ScanSession.debounceInterval) { read in
@@ -609,14 +613,29 @@ public final class RecountSession {
     }
 
     private var progressKey: String? {
-        persistenceNamespace.map { "cubby.recount.v1.\($0)" }
+        persistenceNamespace().map { Self.progressKeyPrefix + $0 }
+    }
+
+    public static let progressKeyPrefix = "cubby.recount.v1."
+
+    /// Moves saved walks to another key. A scope saved under both keeps the newer walk.
+    public static func moveProgress(from key: String, to target: String, in defaults: UserDefaults) {
+        guard key != target, defaults.object(forKey: key) != nil else { return }
+        let merged = records(target, in: defaults).merging(records(key, in: defaults)) {
+            $0.updatedAt >= $1.updatedAt ? $0 : $1
+        }
+        guard let data = try? JSONEncoder().encode(merged) else { return }
+        defaults.set(data, forKey: target)
+        defaults.removeObject(forKey: key)
+    }
+
+    private static func records(_ key: String, in defaults: UserDefaults) -> [String: SavedProgress] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: SavedProgress].self, from: data)) ?? [:]
     }
 
     private func progressRecords() -> [String: SavedProgress] {
-        guard let progressKey, let data = UserDefaults.standard.data(forKey: progressKey) else {
-            return [:]
-        }
-        return (try? JSONDecoder().decode([String: SavedProgress].self, from: data)) ?? [:]
+        progressKey.map { Self.records($0, in: .standard) } ?? [:]
     }
 
     private func saveProgress() {

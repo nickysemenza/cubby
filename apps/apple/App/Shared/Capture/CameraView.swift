@@ -13,13 +13,6 @@ struct CameraView: View {
     @State private var camera: CameraModel?
     @State private var loaded = false
 
-    private var credentialKey: String {
-        switch model.credential {
-        case .some(.bearer(let token)), .some(.apiKey(let token)): token
-        case nil: "signed-out"
-        }
-    }
-
     var body: some View {
         Group {
             if let camera {
@@ -32,11 +25,11 @@ struct CameraView: View {
         // Camera runs in a full-screen cover on iPhone: Undo for its photos shows here.
         .photoCommitToast()
         .navigationTitle(AppSection.capture.title)
-        .task(id: "\(model.host).\(credentialKey)") {
+        .task(id: model.sessionGeneration) {
             loaded = false
             let camera = CameraModel(
-                client: model.client, featurePrints: model.featurePrints, host: model.host,
-                credentialKey: credentialKey)
+                client: model.client, featurePrints: model.featurePrints,
+                recountNamespace: model.sessionDraftNamespace)
             self.camera = camera
             await camera.capture.loadLocations()
             loaded = true
