@@ -1,7 +1,6 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecordUI
 import SwiftUI
 
 /// Code mode: what one code resolves to, and where to take it next. Reading writes nothing; the
@@ -16,11 +15,11 @@ struct CodeModePanel: View {
                 CodeEntryField(
                     prompt: "Barcode, ISBN, or label", text: $camera.codeEntry, actionTitle: "Look up",
                     submit: camera.submitCodeEntry)
-                if camera.resolving {
+                if camera.codes.resolving {
                     LoadingIndicator(label: "Resolving code").frame(maxWidth: .infinity)
-                } else if let outcome = camera.outcome {
+                } else if let outcome = camera.codes.outcome {
                     result(outcome)
-                } else if let error = camera.codeError {
+                } else if let error = camera.codes.error {
                     DiagnosticMessage(message: error)
                         .font(.cubbyBody)
                         .foregroundStyle(CubbyTokens.destructive)
@@ -55,21 +54,7 @@ struct CodeModePanel: View {
             heading(
                 rows.count == 1 ? "1 product carries this code" : "\(rows.count) products carry this code",
                 detail: code, symbol: .product)
-            SheetCard(padding: 0, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 {
-                        SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
-                    }
-                    Button {
-                        open(.entity(.product, id: row.id))
-                    } label: {
-                        EntityRowView(key: .product, row: row)
-                            .padding(.horizontal, CubbyTokens.Space.md)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            ProductMatchRows(rows: rows) { open(.entity(.product, id: $0.id)) }
             actions {
                 Button("Stock here…") { camera.stockHere(code: code) }
                 Button("Count here") {
@@ -80,7 +65,7 @@ struct CodeModePanel: View {
                 "Stock here opens the sweep with this code ready to submit. Nothing is added until you submit it."
             )
         case .unknownCode(let code, let catalog):
-            UnknownCodePanel(code: code, catalog: catalog, creating: camera.creatingProduct) {
+            UnknownCodePanel(code: code, catalog: catalog, creating: camera.codes.creatingProduct) {
                 Task {
                     if let id = await camera.createProduct(code: code) { open(.entity(.product, id: id)) }
                 }
@@ -100,7 +85,7 @@ struct CodeModePanel: View {
 
     private func open(_ link: CubbyLink) {
         if case .entity(_, let id) = link { RecentEntities.record(id) }
-        camera.clearOutcome()
+        camera.codes.clear()
         model.navigator.openInPlace(link)
     }
 
@@ -122,7 +107,7 @@ struct CodeModePanel: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Clear", systemImage: CubbyIcon.clear.systemName, action: camera.clearOutcome)
+            Button("Clear", systemImage: CubbyIcon.clear.systemName, action: camera.codes.clear)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)

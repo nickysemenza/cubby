@@ -449,23 +449,13 @@ struct CodeEntryField: View {
             TextField(prompt, text: $text)
                 .keyboardDismissBar()
                 .font(.cubbyCode)
-                .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 #if os(iOS)
                     .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.characters)
                 #endif
                 .onSubmit { if !disabled { submit() } }
-                .padding(.horizontal, CubbyTokens.Space.md)
-                .frame(minHeight: CubbyTokens.touchTarget)
-                .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
-                        .fill(CubbyTokens.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
-                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                )
+                .cubbyField()
             Button(actionTitle, action: submit)
                 .font(.cubbyTitle)
                 .buttonStyle(.borderedProminent)
