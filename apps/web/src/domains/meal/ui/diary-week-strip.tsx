@@ -1,8 +1,8 @@
+import { REVIEW_CHOICE_LABELS } from "@cubby/schemas/coaching";
 import type { DiaryWeekDay, DiaryWeekOut } from "@cubby/schemas/diary";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
 
-import { REVIEW_CHOICE_LABELS } from "~/domains/coaching/ui/coaching-model";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";

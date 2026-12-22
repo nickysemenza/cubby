@@ -1,4 +1,15 @@
 import {
+  CHECK_IN_RECOMMENDATION_LABELS,
+  CHECK_IN_STATUS_LABELS,
+  COMPLETENESS_LABELS,
+  CONFIDENCE_DETAILS,
+  CONFIDENCE_LABELS,
+  DAY_REVIEW_REASON_LABELS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
+  REVIEW_CHOICE_HINTS,
+  REVIEW_CHOICE_LABELS,
+  SAFETY_ADJUSTMENT_LABELS,
   COACHING_MAX_CALORIE_CEILING_KCAL,
   COACHING_MIN_CALORIE_FLOOR_KCAL,
   type CheckInProposalSnapshot,
@@ -14,6 +25,11 @@ import { useId, useState } from "react";
 import { toast } from "sonner";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
+import {
+  formatKcal,
+  formatWeight,
+  weekdayLabelFromIndex,
+} from "~/lib/coaching-format";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
@@ -42,23 +58,9 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
-  CHECK_IN_RECOMMENDATION_LABELS,
-  CHECK_IN_STATUS_LABELS,
-  COMPLETENESS_LABELS,
-  CONFIDENCE_DETAILS,
-  CONFIDENCE_LABELS,
-  DAY_REVIEW_REASON_LABELS,
-  HOLD_REASON_LABELS,
-  INTAKE_SOURCE_LABELS,
-  REVIEW_CHOICE_HINTS,
-  REVIEW_CHOICE_LABELS,
-  SAFETY_ADJUSTMENT_LABELS,
   confidenceBadgeVariant,
   formatGrams,
-  formatKcal,
-  formatWeight,
   formatWeightVelocity,
-  weekdayLabelFromIndex,
 } from "./coaching-model";
 
 const EPHEMERAL_QUERY = {

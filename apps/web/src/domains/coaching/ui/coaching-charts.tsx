@@ -1,8 +1,15 @@
-import type {
-  CoachingDailyStateOut,
-  CoachingOverviewOut,
-  CoachingUpdateBreakdown,
-  CoachingProjectedPoint,
+import {
+  COMPLETENESS_LABELS,
+  CONFIDENCE_DETAILS,
+  CONFIDENCE_LABELS,
+  EXPENDITURE_STATUS_LABELS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
+  WEIGHT_SOURCE_LABELS,
+  type CoachingDailyStateOut,
+  type CoachingOverviewOut,
+  type CoachingUpdateBreakdown,
+  type CoachingProjectedPoint,
 } from "@cubby/schemas/coaching";
 import { Link } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
@@ -21,6 +28,11 @@ import {
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
+import {
+  formatKcal,
+  formatResumeCriterion,
+  formatWeight,
+} from "~/lib/coaching-format";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
@@ -38,18 +50,8 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
-  COMPLETENESS_LABELS,
-  CONFIDENCE_DETAILS,
-  CONFIDENCE_LABELS,
-  EXPENDITURE_STATUS_LABELS,
-  HOLD_REASON_LABELS,
-  INTAKE_SOURCE_LABELS,
-  WEIGHT_SOURCE_LABELS,
   confidenceBadgeVariant,
-  formatKcal,
-  formatResumeCriterion,
   formatSignedWeightDelta,
-  formatWeight,
   formatWeightVelocity,
 } from "./coaching-model";
 

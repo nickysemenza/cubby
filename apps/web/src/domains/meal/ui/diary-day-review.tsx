@@ -1,4 +1,7 @@
 import {
+  COMPLETENESS_LABELS,
+  DAY_REVIEW_REASON_LABELS,
+  REVIEW_CHOICE_LABELS,
   dayCompletenessReviewSchema,
   type DayCompletenessReview,
 } from "@cubby/schemas/coaching";
@@ -8,11 +11,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import {
-  COMPLETENESS_LABELS,
-  DAY_REVIEW_REASON_LABELS,
-  REVIEW_CHOICE_LABELS,
-} from "~/domains/coaching/ui/coaching-model";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
