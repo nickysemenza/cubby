@@ -284,6 +284,9 @@ export function callSocket(
     timeoutMs,
     DEFAULT_COMMAND_TIMEOUT_MS + 2_000,
   );
+  // A saved page carries its photos, so it is far larger than other answers.
+  const maxResponseBytes =
+    MAX_REQUEST_BYTES * (payload.action === "mhtml" ? 64 : 4);
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -298,7 +301,7 @@ export function callSocket(
         let bytes = 0;
         res.on("data", (chunk) => {
           bytes += chunk.length;
-          if (bytes > MAX_REQUEST_BYTES * 4) {
+          if (bytes > maxResponseBytes) {
             req.destroy(new Error("Bridge response exceeded size limit"));
             return;
           }
