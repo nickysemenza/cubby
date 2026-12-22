@@ -82,20 +82,16 @@ export function orderItemEvidence(
   const destination = ({ href }: { href: string }) =>
     verifiedPageUrl(href) ?? href;
   const destinations = new Set(
-    pages.flatMap(({ finalUrl, links }) =>
-      links
-        .filter(
-          ({ label, kind }) =>
-            foldTitle(label) === title &&
-            (kind === "product" || finalUrl === page.finalUrl),
-        )
-        .map(destination),
+    pages.flatMap(({ links }) =>
+      links.filter(({ label }) => foldTitle(label) === title).map(destination),
     ),
   );
   const link =
     tokenSetCorroboratesTitle(titleEvidenceTokenSet(name), name) &&
     page.links.find(
-      ({ label, kind }) => kind === "product" && foldTitle(label) === title,
+      ({ label, kind }) =>
+        // Order pages seldom mark an item's link as a product's.
+        (kind === "product" || kind === "other") && foldTitle(label) === title,
     );
 
   // The items a line names. "Pine mug" is not named by "Pine mug rack".

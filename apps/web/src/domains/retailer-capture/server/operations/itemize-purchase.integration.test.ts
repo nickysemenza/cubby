@@ -2721,7 +2721,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ref,
       href,
       label,
-      kind: "product" as const,
+      // What Chrome reports for an item on most order pages.
+      kind: "other" as const,
     });
     /** An order page with these item lines below its header. */
     const orderPage = (
@@ -4086,6 +4087,26 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(
         reasons(await link([{ expenseShortcode: code, choices: [newMug] }])),
       ).toEqual(["needs_choice"]);
+    });
+
+    it("takes a link Chrome marks as a product's, and not an order's", async () => {
+      const home = await household();
+      const as = async (kind: "product" | "order", orderId: string) => {
+        const { code, link } = await itemized(undefined, {
+          home,
+          orderId,
+          page: orderPage(
+            "Pine mug",
+            { links: [{ ...listed(), kind }] },
+            orderId,
+          ),
+        });
+        return reasons(
+          await link([{ expenseShortcode: code, choices: [newMug] }]),
+        );
+      };
+      expect(await as("order", "TEST-1002")).toEqual(["needs_choice"]);
+      expect(await as("product", "TEST-1003")).toEqual(["applied"]);
     });
 
     it("takes each item once per request", () => {
