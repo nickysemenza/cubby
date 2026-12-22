@@ -472,14 +472,38 @@ an empty Purchase, conserved cents and shares, refusals, a failure after
 settlement, replay, exact undo and undo refused after a later edit. A
 separate test sends the write through the coordinator's MCP service.
 
-**Proof gap.** No model has chosen this action yet. The tests supply the
-claim, so they measure safety and say nothing about how often Pi copies a
-page correctly, how many calls it needs, or what it costs. The added tool
-and instructions also make repair prompts longer by an unmeasured amount.
-Before claiming a win, replay varied order pages with a real model. Count
-applied, correctly refused and wrongly refused orders, calls and input
-tokens against the proposal-only version. Then verify one installed-browser
-Run and its undo with independent readback. G1, G2, G4 and G7 stay open.
+The proof is a second reading. The clip order extraction reads the stored
+page without Pi's values, and the two must agree field by field. In the tests
+a stub plays that reader. One table gives Pi's claim a single misreading at a
+time. Each is refused and the honest claim is then booked. Another table
+gives both readers the same mistake to show which later check still stops it.
+
+**Same mistake twice.** Nothing stops these when both readers make them and
+the printed total still adds up:
+
+- a wrong date that the page prints near the bank payment
+- another printed title in place of an item's name
+- amounts or counts swapped between two items
+- two items merged into one line at their combined price
+- a charge given the wrong kind
+
+A member's undo is the only remedy.
+
+On 22 December 2026 private stored orders ran once each through the reader's
+own prompt, schema and model (Luna, low effort) on the Codex subscription.
+The turn took 7.7 seconds at the median and 14.1 at most, including CLI
+startup. On orders this action supports, the only field error was a discount already included in the item
+price, reported again as a charge. The comparison refused that order. Results
+by store stay in the private replay report.
+
+**Proof gap.** No model has chosen this action yet. Claims in the replay came
+from hand-read facts, so agreement between Pi and the reader is unmeasured.
+So are Gateway latency, which has a 30-second limit per request, the cost of
+the extra call, and the longer repair prompt. Before claiming a win, replay
+varied order pages with a real model. Count applied, correctly refused and
+wrongly refused orders, calls and input tokens against the proposal-only
+version. Then verify one installed-browser Run and its undo with independent
+readback. G1, G2, G4 and G7 stay open.
 
 ### Worker memory checkpoints
 
