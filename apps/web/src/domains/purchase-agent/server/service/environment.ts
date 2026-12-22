@@ -13,15 +13,12 @@ import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import type {
   AgentProgressEvent,
   AgentUsageEvent,
-  applyBrowserRepairProposalInput,
-  applyBrowserRepairProposalResult,
   enqueueBrowserCommandInput,
   enqueueBrowserCommandResult,
   markRunFailedInput,
   purchaseAgentOperationRef,
   readBrowserCommandInput,
   readBrowserCommandResult,
-  readBrowserRepairProposalInput,
   reconcileSettledRunInput,
   saveBrowserRepairProposalInput,
   saveBrowserRepairProposalResult,
@@ -175,7 +172,7 @@ export interface RunServices {
   /** Repair callbacks already settled in Postgres. */
   settledRepairSignals(): Promise<
     Array<{
-      signalKind: "browser_command" | "member_approval";
+      signalKind: "browser_command";
       taskId: string;
       key: string;
       value: Record<string, unknown>;
@@ -192,12 +189,6 @@ export interface RunServices {
   saveBrowserRepairProposal(
     input: z.input<typeof saveBrowserRepairProposalInput>,
   ): Promise<z.infer<typeof saveBrowserRepairProposalResult>>;
-  readBrowserRepairProposal(
-    input: z.input<typeof readBrowserRepairProposalInput>,
-  ): Promise<z.infer<typeof saveBrowserRepairProposalResult>>;
-  applyBrowserRepairProposal(
-    input: z.input<typeof applyBrowserRepairProposalInput>,
-  ): Promise<z.infer<typeof applyBrowserRepairProposalResult>>;
 }
 
 /** Coordinated gateway transport for the Purchase agent. */

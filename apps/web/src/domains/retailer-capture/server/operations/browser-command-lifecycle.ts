@@ -556,7 +556,7 @@ async function collectAuthorizedStartUrls(
  */
 export async function deliverPurchaseRepairSignal(input: {
   runId: RunId;
-  signalKind: "browser_command" | "member_intervention" | "member_approval";
+  signalKind: "browser_command" | "member_intervention";
   taskId: string;
   key: string;
   value: Record<string, unknown>;

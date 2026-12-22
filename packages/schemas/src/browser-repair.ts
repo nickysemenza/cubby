@@ -477,11 +477,7 @@ const browserRepairAction = z.discriminatedUnion("kind", [
 ]);
 export type BrowserRepairAction = z.infer<typeof browserRepairAction>;
 
-/**
- * Non-financial repair actions that may be approved inline in the Chrome Side
- * Panel. Any financial/discrepancy action (`note_financial_discrepancy` or
- * future money writes) stays gated to the full Cubby web approval screen.
- */
+/** Read by the extension for reports that older Runs saved. */
 const NON_FINANCIAL_REPAIR_ACTION_KINDS = new Set<BrowserRepairAction["kind"]>([
   "link_expense_product",
   "attach_product_cover",
@@ -515,42 +511,34 @@ export type BrowserRepairProposalStatus = z.infer<
  * actions, so nothing in its report waits for a member. */
 export const piRepairReport = z.strictObject({
   summary: z.string().trim().min(1).max(2_000),
-  findings: z.array(browserRepairFinding).max(25),
+  findings: z
+    .array(browserRepairFinding)
+    .max(25)
+    .superRefine((findings, ctx) => {
+      const ids = new Set<string>();
+      for (const [idx, finding] of findings.entries()) {
+        if (ids.has(finding.id))
+          ctx.addIssue({
+            code: "custom",
+            path: [idx, "id"],
+            message: `Duplicate finding id "${finding.id}"`,
+          });
+        ids.add(finding.id);
+      }
+    }),
 });
 
-export const browserRepairProposalPayload = z
-  .object({
-    ...piRepairReport.shape,
-    actions: z.array(browserRepairAction).max(25),
-    /** Server-populated SHA-256 hex digests of staged media keys bound into proposalHash & approvalHash. */
-    stagedMediaDigests: z
-      .record(imageShortcode, z.string().regex(/^[a-f0-9]{64}$/u))
-      .optional(),
-  })
-  .superRefine((value, ctx) => {
-    const findingIds = new Set<string>();
-    for (const [idx, finding] of value.findings.entries()) {
-      if (findingIds.has(finding.id)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["findings", idx, "id"],
-          message: `Duplicate finding id "${finding.id}"`,
-        });
-      }
-      findingIds.add(finding.id);
-    }
-    const actionIds = new Set<string>();
-    for (const [idx, action] of value.actions.entries()) {
-      if (actionIds.has(action.id)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["actions", idx, "id"],
-          message: `Duplicate action id "${action.id}"`,
-        });
-      }
-      actionIds.add(action.id);
-    }
-  });
+/** A stored report. Only older ones hold actions, which were changes that a
+ * member approved or Cubby made on its own. They are read and undone, never
+ * written. */
+export const browserRepairProposalPayload = z.object({
+  ...piRepairReport.shape,
+  actions: z.array(browserRepairAction).max(25),
+  /** SHA-256 digests of the photos those actions used. */
+  stagedMediaDigests: z
+    .record(imageShortcode, z.string().regex(/^[a-f0-9]{64}$/u))
+    .optional(),
+});
 export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
 >;
@@ -940,44 +928,6 @@ export const browserInterventionDecisionInput = z.object({
 });
 export type BrowserInterventionDecisionInput = z.infer<
   typeof browserInterventionDecisionInput
->;
-
-export const browserApprovalDecisionInput = z
-  .object({
-    proposalId: z.uuid(),
-    decision: z.enum(["approved", "rejected"]),
-    approvedActionIds: z
-      .array(z.string().trim().min(1).max(64))
-      .max(25)
-      .optional(),
-    note: z.string().trim().max(1_000).optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.decision === "approved") {
-      if (!value.approvedActionIds || value.approvedActionIds.length === 0) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["approvedActionIds"],
-          message:
-            "Explicitly specify one or more approvedActionIds when approving.",
-        });
-        return;
-      }
-      const seen = new Set<string>();
-      for (const [idx, id] of value.approvedActionIds.entries()) {
-        if (seen.has(id)) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["approvedActionIds", idx],
-            message: `Duplicate approvedActionId "${id}"`,
-          });
-        }
-        seen.add(id);
-      }
-    }
-  });
-export type BrowserApprovalDecisionInput = z.infer<
-  typeof browserApprovalDecisionInput
 >;
 
 export const browserUndoDecisionInput = z.object({

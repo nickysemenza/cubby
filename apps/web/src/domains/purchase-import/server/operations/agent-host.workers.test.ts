@@ -901,7 +901,7 @@ describe("coordinator idle settlement", () => {
     {
       label: "saves missed signals when the resumed turn pauses",
       pauses: true,
-      expected: "1 park recover recover 2 3 park recover",
+      expected: "1 park recover 2 3 park recover",
     },
     {
       label: "recovers before parking after a refused Chrome result",
@@ -914,15 +914,16 @@ describe("coordinator idle settlement", () => {
       expected: "1 recover 3 park recover 2 park recover",
     },
     {
-      label: "recovers first for a stale Chrome result alongside an approval",
+      label:
+        "recovers first for a stale Chrome result alongside a member's answer",
       mixed: true,
       first: () => Response.json({ result: "duplicate" }),
       expected: "recover 1 3 4 park recover 2 park recover",
     },
     {
-      label: "recovers first when only a member approval is queued",
-      queued: "member_approval" as const,
-      expected: "recover 1 3 park recover 2 park recover",
+      label: "recovers first when only a member's answer is queued",
+      queued: "member_intervention" as const,
+      expected: "recover 3 1 park recover 2 park recover",
     },
   ])("warm repair wake $label", async (scenario) => {
     const runId = crypto.randomUUID();
@@ -932,7 +933,7 @@ describe("coordinator idle settlement", () => {
     await runInDurableObject(stub, async (instance, state) => {
       const events: string[] = [];
       const signal = (
-        signalKind: "browser_command" | "member_approval",
+        signalKind: "browser_command" | "member_intervention",
         taskId: string,
       ) => ({ signalKind, taskId, key: `synthetic-${taskId}`, value: {} });
       const buffer = (body: ReturnType<typeof signal>) =>
@@ -950,10 +951,15 @@ describe("coordinator idle settlement", () => {
           .fn()
           .mockResolvedValue({ reconciled: true, status: "completed" }),
         pending: () => false,
-        // The approval's own callback never reached the coordinator.
+        // The result's own callback never reached the coordinator.
         settledRepairSignals: async () => {
           events.push("recover");
-          return [signal("member_approval", "3")];
+          return [
+            {
+              ...signal("browser_command", "3"),
+              signalKind: "browser_command",
+            },
+          ];
         },
         onAgentFetch: async (request) => {
           const { taskId } = (await request.json()) as { taskId: string };
@@ -974,7 +980,7 @@ describe("coordinator idle settlement", () => {
         },
       });
       await buffer(signal(scenario.queued ?? "browser_command", "1"));
-      if (scenario.mixed) await buffer(signal("member_approval", "4"));
+      if (scenario.mixed) await buffer(signal("member_intervention", "4"));
 
       const pause = scenario.pauses
         ? [
@@ -1017,9 +1023,9 @@ describe("coordinator idle settlement", () => {
           onWaitUntilParked: async () => {
             parkCount += 1;
             await state.storage.put(
-              `cubby_pending_signal:member_approval:synthetic-${parkCount}:${parkCount}`,
+              `cubby_pending_signal:member_intervention:synthetic-${parkCount}:${parkCount}`,
               JSON.stringify({
-                signalKind: "member_approval",
+                signalKind: "member_intervention",
                 taskId: String(parkCount),
                 key: `synthetic-${parkCount}`,
                 value: { approved: true },
@@ -1344,7 +1350,7 @@ describe("coordinator idle settlement", () => {
       });
 
       const signalPayload = {
-        signalKind: "member_approval",
+        signalKind: "browser_command",
         taskId: "7",
         key: "synthetic-same-key",
         value: { approved: true },
@@ -1481,7 +1487,7 @@ describe("coordinator idle settlement", () => {
       ).toBe("Paused follow-up");
 
       const signalPayload = {
-        signalKind: "member_approval",
+        signalKind: "browser_command",
         taskId: "9",
         key: "synthetic-paused",
         value: { approved: true },
