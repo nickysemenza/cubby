@@ -116,7 +116,7 @@ export async function readCohorts(db: Database) {
    ) f
    GROUP BY q.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member
- FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} GROUP BY n."primaryEntity")
+ FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} AND NOT coalesce(n.metadata ? 'repairAsks', false) GROUP BY n."primaryEntity")
  SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
    coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
    coalesce(a.excepted, 0)::int AS excepted,

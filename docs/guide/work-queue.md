@@ -366,8 +366,8 @@ A member can also save an order page the Run already read as the page of its
 Purchase, with `run.save_order_page`. The link is the page's own address. A
 missing order number is added only when a link saved earlier for this
 Purchase already has that number, and only when no retained mail carries it.
-Without that link the result is `needs_choice` and nothing is saved. An
-existing number or link is never replaced. The page must be on the Purchase's
+Without that link the result is `needs_choice` and nothing is saved. No Run
+replaces an existing number or link by itself. The page must be on the Purchase's
 store and the member's one account there, as for itemizing. An account Run
 may do this for any Purchase of its account inside its dates. Pi cannot call
 it yet.
@@ -397,18 +397,50 @@ left without a Product stays that way. Each item is written or refused by
 itself and has its own receipt. No amount or share changes. Pi cannot call it
 yet.
 
+A `needs_choice` result also asks the Purchase's owner, in Needs you on Work
+and Today. Only the owner sees the question and can answer it. A Purchase has
+one open question at most, with one part for each item and one for the order
+page. A later Run updates the part it asks about again. The Run does not wait
+for the answer. A part closes by itself once the item has a Product, the page
+is saved, or the Purchase stops needing it.
+
+Each part gives the reason and its answers. For an item these are the likely
+Products, first the one that has the page's listing or else the item's store
+code, then a new Product, or none. For an order page the owner can save it,
+which replaces a page already saved for the order when the question says so,
+or leave the Purchase as it is.
+What speaks against another answer than the Run's own is part of that answer.
+Several parts share one save, which writes all of them or none. Parts without
+an answer stay open.
+
+Before anything is written, each answered part is looked at again: the
+Purchase with its date and total, the item, the offered Products with their
+codes and listings, the page's address and links, and every reason to ask. If any of it changed, also for "leave it", nothing is saved and the part
+shows what is true now. A part whose page or item is gone is dropped.
+
+An answer makes the write its Run could not make, with the same checks,
+receipt and undo. When the owner picks an existing Product and no Product has
+the page's listing, Cubby saves the listing on it, so the same item links by
+itself next time. An address the page links from two items of the Purchase
+proves neither, so it always asks and is never saved. Nor is one that two
+parts of the question link. Leaving an item as it is lasts until its title or
+its listing changes, and leaving a page until its address does. Leaving also
+works while a member has stopped these changes.
+
 Undoing a link clears the Product and restores the item's earlier Product
 and quantity decisions. It refuses if anyone decided the Product or
 quantity again since, even to the same value, or changed a code or listing
-saved with a new Product. A new Product is removed unless it was edited or
-something else uses it. The item is then held, so only a member can link it.
+saved with the link. That listing is removed. A new Product is too, unless it
+was edited or something else uses it. The item is then held, so only a member
+can link it.
 
 A member can reverse any of these changes with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`. Undoing an order page restores the
 prior number and link. No repair Run can then write that order's number or
 link to the Purchase again, under any address, by itemizing it or through an
-older proposal, until the member changes the order number to it by hand. An
+older proposal, until the member changes the order number to it by hand or
+answers yes when a Run asks about that page. An
 older proposal the member approves after the undo still applies, for that one
 change.
 
@@ -430,8 +462,9 @@ The same setting has an `unattended` flag. It is off, and turning it on is
 refused for now. With it on, Cubby starts a repair by itself for a recent Purchase that lacks its
 items, but only in the browser whose own history check found that order. Such
 a Run opens the one order page, can only itemize that Purchase, and keeps
-anything else as findings. The page must stay at the address the Run started
-at, be that order's own, and show no other number built like it. Cubby keeps
+anything else as findings. It may ask the owner where only they can decide. A
+page or Product it proved stays unsaved, without a question. The page must stay
+at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
 its text and tables, no links or pictures, and drops any other page unread.
 Pictures never leave the browser. Capture neither reveals nor uploads them for
 such a Run, and a Capture build too old for that is never given its pages.

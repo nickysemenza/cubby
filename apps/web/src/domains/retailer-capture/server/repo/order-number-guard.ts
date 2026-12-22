@@ -18,8 +18,9 @@ import { findRepairWrites } from "./repair-writes";
 /**
  * Whether a member undid saving this order for this Purchase, whatever
  * address its page has. Every repair that would write the order's number or
- * link asks this first. Only the member's own later change to this number, or
- * a later approval of the very change, answers it. What a Run, a settlement
+ * link asks this first. Only the member's own later change to this number, a
+ * later approval of the very change, or a page saved since, which took the
+ * member's own answer, settles it. What a Run, a settlement
  * or an undo writes does not.
  */
 export async function isOrderTakenBack(
@@ -30,12 +31,13 @@ export async function isOrderTakenBack(
 ) {
   const orderKey = orderId && orderMemoryKey(orderId);
   if (!orderKey) return false;
-  const undone = (
+  const writes = (
     await findRepairWrites(tx, {
       kind: "save_order_page",
       purchaseId: target.id,
     })
-  ).filter((entry) => entry.undone && entry.receipt.undo.orderKey === orderKey);
+  ).filter(({ receipt }) => receipt.undo.orderKey === orderKey);
+  const undone = writes.filter((entry) => entry.undone);
   if (!undone.length) return false;
   const [change] = await repositoryQueries(tx)
     .select({ at: sql`max(${auditLog.createdAt})`.mapWith(auditLog.createdAt) })
@@ -50,7 +52,11 @@ export async function isOrderTakenBack(
         sql`${auditLog.changes}->'orderId'->>'to' = ${target.orderId}`,
       ),
     );
-  const answers = [change?.at, approvedAt];
+  const answers = [
+    change?.at,
+    approvedAt,
+    ...writes.flatMap((entry) => (entry.undone ? [] : entry.at)),
+  ];
   return undone.some(
     ({ at }) => !answers.some((answer) => answer && answer > at),
   );

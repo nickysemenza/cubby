@@ -11,14 +11,14 @@ import { liveWaiver } from "~/server/generic/data-quality/repo/sql";
 
 /** A quality expectation alone cannot reopen a member's Product decision.
  * Use the same live check for Capture suggestions and automatic writes. */
-export function captureCatalogPolicySql() {
+export function captureCatalogPolicySql(held = memberHoldsProductLink) {
   return sql<boolean | null>`CASE
-    WHEN ${liveWaiver("expense", "expense_product_resolution", expense)} OR ${memberHoldsProductLink} THEN NULL
+    WHEN ${liveWaiver("expense", "expense_product_resolution", expense)} OR ${held} THEN NULL
     ELSE ${expenseCatalogPolicySql("Expense")} END`;
 }
 
-export function captureProductExpectedSql() {
-  return sql<boolean>`((${captureCatalogPolicySql()}) IS TRUE)`;
+export function captureProductExpectedSql(held = memberHoldsProductLink) {
+  return sql<boolean>`((${captureCatalogPolicySql(held)}) IS TRUE)`;
 }
 
 export function conflictingPackageSizes(line: string, catalog: string) {

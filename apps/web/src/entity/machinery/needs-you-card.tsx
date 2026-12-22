@@ -14,6 +14,7 @@ import {
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
+import { NeedsYouAnswers } from "~/entity/machinery/needs-you-answers";
 import {
   AiSuggestionNote,
   ComparedRefs,
@@ -21,6 +22,7 @@ import {
   isNeedsYouAlert,
   NeedsYouDetail,
   orderedActions,
+  questionParts,
   UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
 import { inlineActions } from "~/entity/machinery/needs-you-triage";
@@ -53,7 +55,7 @@ export function NeedsYouCard({
   primary?: boolean;
   pending?: boolean;
   showClusterReview?: boolean;
-  onAnswer: (action: NeedsYouActionWire) => void;
+  onAnswer: (action: { id: string }, actionIds?: string[]) => void;
 }) {
   const labelFor = useActionLabels(item);
   const suggestedId = item.aiSuggestion?.actionId;
@@ -161,6 +163,9 @@ export function NeedsYouCard({
           ) : null}
         </div>
       </div>
+      {questionParts(item).length ? (
+        <NeedsYouAnswers item={item} pending={pending} onAnswer={onAnswer} />
+      ) : null}
       {showInlineCompare ? (
         <DuplicateCompareTable
           item={item}

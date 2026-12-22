@@ -295,7 +295,7 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
                   item={item}
                   showClusterReview={false}
                   pending={decision.pendingKey === item.id}
-                  onAnswer={(answer) => decision.apply(item, answer)}
+                  onAnswer={(...answer) => decision.apply(item, ...answer)}
                 />
               </div>
             </li>

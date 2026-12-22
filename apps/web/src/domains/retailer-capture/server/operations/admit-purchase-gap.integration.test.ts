@@ -19,6 +19,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -60,6 +62,7 @@ import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { updateMemberSettings } from "../repo/settings";
 import { admitPurchaseGap } from "./admit-purchase-gap";
+import { answerRepairQuestion } from "./answer-repair-question";
 import {
   readBrowserCommand,
   claimNextBrowserCommand,
@@ -1077,24 +1080,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await q().$count(browserRepairProposal)).toBe(1);
     });
 
-    it("saves no order page", async () => {
-      const { code, target, pageRef, enter } = await readyToItemize();
-      expect((await load(code)).trigger).toBe("scheduled");
-      await expect(
-        saveOrderPage(
-          ctx.db,
-          { ...ctx.actor, writeSource: "pi_repair" },
-          enter,
-          {
-            requestKey: "page",
-            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-            pageRef,
-            orderId: "SYN-1001",
-          },
-        ),
-      ).rejects.toThrow(/can only itemize/);
-    });
-
     it("starts at a number in the query beside a known history page", async () => {
       const home = await household();
       await home.order("SYN-1001");
@@ -1784,6 +1769,71 @@ Visa ending in 4242 $20.00`,
         );
       return { home, target, code, itemize, enter, pageRef };
     }
+
+    it("asks only what its member has to decide", async () => {
+      const { home, target, pageRef, enter } = await readyToItemize();
+      const save = () =>
+        saveOrderPage(
+          ctx.db,
+          { ...ctx.actor, writeSource: "pi_repair" },
+          enter,
+          {
+            requestKey: "page",
+            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+            pageRef,
+            orderId: "SYN-1001",
+          },
+        );
+      const questions = async () =>
+        (
+          await readNeedsYouQuestions(ctx.db, {
+            memberPartyId: home.party.id,
+          })
+        ).items;
+      // The page is proven, so there is nothing to ask and nothing is saved.
+      await expect(save()).rejects.toThrow("can only itemize");
+      expect(await questions()).toEqual([]);
+      expect(await q().$count(browserOrderLocator)).toBe(0);
+
+      const saved = {
+        ledgerPartyId: home.party.id,
+        vendorId: home.vendor.id,
+        purchaseId: target.id,
+        orderKey: "order:SYN-1001",
+        verifiedAt: new Date(),
+        detailUrl: `${ORIGIN}/account/orders/SYN-1001`,
+      };
+      await q().insert(browserOrderLocator).values(saved);
+      expect(await save()).toMatchObject({ reason: "needs_choice" });
+      const [asked] = await questions();
+      const [part] = (asked && "parts" in asked && asked.parts) || [];
+      expect(part).toMatchObject({ title: "Order SYN-1001" });
+      expect(await q().select().from(browserOrderLocator)).toMatchObject([
+        saved,
+      ]);
+
+      // A stop also keeps it from asking, but not its member from answering.
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      await expect(save()).rejects.toThrow(/no longer active/);
+      const yes = part!.choices[0]!.id;
+      await answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        { questionId: asked!.id, actionId: yes },
+        {
+          memberPartyId: home.party.id,
+          answer: (tx, row) => answerRepairQuestion(tx, ctx.actor, row, [yes]),
+        },
+      );
+      expect(await questions()).toEqual([]);
+      expect(await q().select().from(browserOrderLocator)).toMatchObject([
+        {
+          ...saved,
+          verifiedAt: expect.any(Date),
+          detailUrl: pageOf("SYN-1001"),
+        },
+      ]);
+    });
 
     it("itemizes its own purchase unless stopped, and never after an undo", async () => {
       const { home, target, code, itemize } = await readyToItemize();

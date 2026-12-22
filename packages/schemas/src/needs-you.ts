@@ -31,6 +31,7 @@ const needsYouActionKindSchema = z.enum([
   "approve_rule",
   "acknowledge_alert",
   "upload_evidence",
+  "repair_choice",
   "dismiss",
 ]);
 
@@ -101,6 +102,24 @@ export const needsYouAnomalySchema = z.strictObject({
 });
 export type NeedsYouAnomaly = z.infer<typeof needsYouAnomalySchema>;
 
+/** One thing a repair Run could not decide, on a question that asks several. */
+const needsYouPartSchema = z
+  .strictObject({
+    title: z.string().min(1),
+    reason: z.string().min(1),
+    /** Each is also one of the question's `actions`. */
+    choices: z
+      .array(
+        z.strictObject({
+          id: z.string().min(1),
+          label: z.string().min(1),
+          product: needsYouEntityRefSchema.optional(),
+        }),
+      )
+      .min(1),
+  })
+  .meta({ id: "NeedsYouPart" });
+
 const questionBase = {
   id: z.uuid(),
   clusterKey: z.string().min(1),
@@ -148,6 +167,7 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
     ...questionBase,
     kind: z.literal("triage_decision"),
     secondaryRef: z.null(),
+    parts: z.array(needsYouPartSchema).min(1).optional(),
     actions: z.array(needsYouActionWireSchema).min(1),
   }),
   z.strictObject({

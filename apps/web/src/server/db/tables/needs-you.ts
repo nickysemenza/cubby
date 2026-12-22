@@ -180,4 +180,10 @@ export const needsYouQuestion = pgTable(
   ],
 );
 
+/**
+ * What a repair Run asks a purchase's member. It is that member's alone and
+ * closes by itself, so only the Needs you reads, which check both, show it.
+ */
+export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsks', false)`;
+
 export type NeedsYouQuestionRow = typeof needsYouQuestion.$inferSelect;

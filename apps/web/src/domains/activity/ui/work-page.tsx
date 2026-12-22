@@ -17,6 +17,7 @@ import { entityLabel } from "~/entity/entity-identity";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
+import { NeedsYouAnswers } from "~/entity/machinery/needs-you-answers";
 import {
   AiSuggestionNote,
   bandUrgency,
@@ -24,6 +25,7 @@ import {
   isNeedsYouAlert,
   NeedsYouBandFilter,
   NeedsYouDetail,
+  questionParts,
   UrgencyBadge,
   type NeedsYouBand,
 } from "~/entity/machinery/needs-you-parts";
@@ -759,6 +761,7 @@ function DecisionSheet({
   const repair = item.clusterKey.startsWith("nutrition-repair:");
   const comparisons = comparedRefs(item);
   const actions = inlineActions(item);
+  const parts = questionParts(item);
   const answered = decision.answered.has(item.id);
   const pending = decision.pendingKey === item.id;
   const others = item.clusterCount - 1;
@@ -786,7 +789,7 @@ function DecisionSheet({
           {pending && index === 0 ? "Applying…" : action.label}
         </Button>
       ))}
-      {actions.length === 0 || many ? (
+      {(actions.length === 0 && !parts.length) || many ? (
         <Button
           size="sm"
           variant={actions.length === 0 ? "default" : "outline"}
@@ -938,9 +941,19 @@ Recheck the question before reporting. Return a supported answer or the remainin
       ) : answered ? (
         <output className="text-sm text-positive">Answered.</output>
       ) : (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
-          {renderFooterButtons()}
-        </div>
+        <>
+          {parts.length ? (
+            <NeedsYouAnswers
+              key={item.id}
+              item={item}
+              pending={pending}
+              onAnswer={(...answer) => decision.apply(item, ...answer)}
+            />
+          ) : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+            {renderFooterButtons()}
+          </div>
+        </>
       )}
     </Panel>
   );

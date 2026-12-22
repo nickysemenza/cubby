@@ -101,10 +101,16 @@ export const machineryContract = defineContract(
     decide: mutation({
       native: true,
       description:
-        "Answer one open Needs you question with one of its offered action ids. Records the member decision and an AuditLog entry, then closes the question.",
+        "Answer one open Needs you question with one of its offered action ids. A question with parts takes one id for each part in actionIds, and saves all of them or none. Records the member decision and an AuditLog entry, then closes the question.",
       input: z.strictObject({
         questionId: z.uuid(),
         actionId: z.string().min(1),
+        actionIds: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("One action id for each answered part of the question."),
       }),
       output: z.object({
         questionId: z.uuid(),

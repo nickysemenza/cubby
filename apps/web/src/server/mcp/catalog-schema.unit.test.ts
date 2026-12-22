@@ -613,6 +613,7 @@ describe("MCP catalog schemas", () => {
       "machinery_read.needs_you.questionId",
       "machinery.decide.questionId",
       "machinery.decide.actionId",
+      "machinery.decide.actionIds",
       "machinery.decide_cluster.actionId",
       "machinery.decide_cluster.questionIds",
       // run_now takes the same Background Work md5 handle.

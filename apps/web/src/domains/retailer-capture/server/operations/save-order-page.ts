@@ -25,6 +25,7 @@ import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
   withTransaction,
+  withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -55,11 +56,15 @@ import {
 import { undoPurchaseMetadataInTx } from "./browser-repair";
 import { undoProductLink } from "./link-products";
 import {
+  askAfter,
+  assertMayWrite,
   assertSameRequest,
   enterToWrite,
   lockRepairTarget,
   readOrderPage,
   refuse,
+  mustAsk,
+  RepairDoubt,
   RepairRefused,
   repairUnauthorized,
   type EnterRepair,
@@ -79,17 +84,20 @@ export async function saveOrderPage(
   enter: EnterRepair,
   request: SaveOrderPageRequest,
 ): Promise<SaveOrderPageResult> {
-  try {
-    return await enterToWrite(db, enter, (tx, dispatch) =>
-      writeOrderPage(tx, actor, dispatch, request),
-    );
-  } catch (error) {
-    if (!(error instanceof RepairRefused)) throw error;
-    return { status: "refused", reason: error.reason, detail: error.detail };
-  }
+  return enterToWrite(db, enter, async (tx, dispatch) => {
+    try {
+      return await withTransactionDatabase(tx, (inner) =>
+        writeOrderPage(inner, actor, dispatch, request),
+      );
+    } catch (error) {
+      if (!(error instanceof RepairRefused)) throw error;
+      await askAfter(tx, error);
+      return { status: "refused", reason: error.reason, detail: error.detail };
+    }
+  });
 }
 
-async function writeOrderPage(
+export async function writeOrderPage(
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
@@ -118,10 +126,11 @@ async function writeOrderPage(
     requestKey,
   });
   if (prior) {
+    assertMayWrite(scope);
     assertSameRequest(prior, requestDigest);
     return applied(target.shortcode, prior.receipt, true, prior.undone);
   }
-  if (!(await repairWritesEnabled(tx)))
+  if (dispatch.confirmed !== "check" && !(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped changes from repair Runs.");
 
   if (
@@ -145,12 +154,6 @@ async function writeOrderPage(
     orderId,
   );
 
-  if (await isOrderTakenBack(tx, target, orderId))
-    refuse(
-      "needs_choice",
-      "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
-    );
-
   const fill = target.orderId === null;
   const touchesMail = () =>
     orderNumberTouchesMail(tx, member.ledgerPartyId, target.vendorId, [
@@ -165,17 +168,50 @@ async function writeOrderPage(
     purchaseId: target.id,
     orderId,
   };
-  const source = await automaticOrderSource(tx, member, {
+  const { source, row } = await automaticOrderSource(tx, member, {
     ...locator,
     destination: orderUrl,
     requireSavedNumber: fill,
     lock: true,
   });
-  if (!source)
-    refuse(
-      "needs_choice",
-      "Nothing saved ties this order to the purchase, or another link is saved for it. A member must confirm.",
+  const saved = row?.detailUrl ?? null;
+  const other = saved !== null && saved !== orderUrl;
+  const reason = [
+    (await isOrderTakenBack(tx, target, orderId)) &&
+      "Saving this order's page was undone or declined before.",
+    other && "Another page is already saved for this order.",
+    !source && !other && "Nothing saved ties this order to this purchase.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (mustAsk(scope, reason))
+    throw new RepairDoubt(
+      scope,
+      {
+        slot: "order",
+        pageRef: request.pageRef,
+        seen: digestValue({ orderKey, orderUrl, saved }),
+        title: `Order ${orderId}`,
+        reason,
+        choices: [
+          {
+            choice: "save",
+            label: [
+              fill ? "Yes, save this order's number and " : "Yes, ",
+              other
+                ? "replace the saved page"
+                : fill
+                  ? "page"
+                  : "save its page",
+            ].join(""),
+          },
+          { choice: "leave", label: "No, leave the purchase as it is" },
+        ],
+        order: { orderKey, orderId, url: orderUrl, saved, had: target.orderId },
+      },
+      row,
     );
+  assertMayWrite(scope);
 
   if (fill) {
     await fillOrderNumber(tx, actor, target, orderId);
@@ -190,7 +226,8 @@ async function writeOrderPage(
     ...locator,
     orderKey,
     detailUrl: orderUrl,
-    requireMatchingLocator: true,
+    // The member saw that another page was saved, and chose this one.
+    requireMatchingLocator: !scope.confirmed,
   });
   if (!link.written)
     return refuse("needs_choice", "Another link is saved for this order.");

@@ -76,6 +76,15 @@ export const saveOrderPageResult = z.discriminatedUnion("status", [
 ]);
 export type SaveOrderPageResult = z.infer<typeof saveOrderPageResult>;
 
+/** The Product an item should have: one there is, or a new one. */
+export const productChoice = z.union([
+  z.strictObject({ existing: productShortcode }),
+  z.strictObject({
+    create: z
+      .strictObject({ brand: z.string().trim().min(1).max(120).optional() })
+      .describe("A new Product, named by the item's title."),
+  }),
+]);
 const linkProductsRequest = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
@@ -87,18 +96,7 @@ const linkProductsRequest = z.strictObject({
       z.strictObject({
         expenseShortcode,
         choices: z
-          .array(
-            z.union([
-              z.strictObject({ existing: productShortcode }),
-              z.strictObject({
-                create: z
-                  .strictObject({
-                    brand: z.string().trim().min(1).max(120).optional(),
-                  })
-                  .describe("A new Product, named by the item's title."),
-              }),
-            ]),
-          )
+          .array(productChoice)
           .min(1)
           .max(4)
           .describe("One choice when it is clear. Several ask the member."),

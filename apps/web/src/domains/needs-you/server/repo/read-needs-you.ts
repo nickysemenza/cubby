@@ -9,26 +9,20 @@ import {
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  inArray,
-  isNull,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
-import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  countOpenNeedsYouQuestions,
+  isOpenNeedsYouQuestion,
+  needsYouQuestionNow,
+} from "~/domains/needs-you/server/repo/needs-you";
+import { repairQuestionView } from "~/domains/retailer-capture/server/repo/repair-ask";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   needsYouCandidates,
   needsYouQuestion,
-  needsYouQuestionStatus,
   needsYouQuestionUrgency,
   type NeedsYouQuestionRow,
   type NeedsYouQuestionUrgency,
@@ -53,12 +47,14 @@ function toWireQuestion(
   const primaryRef = parseEntityRef(row.primaryEntity, row.primaryShortcode);
   if (!primaryRef) return null;
 
-  const actions = row.actions.map((action) => ({
+  const repair = repairQuestionView(row.metadata);
+  const stored = row.actions.map((action) => ({
     id: action.id,
     kind: action.kind,
     label: action.label,
     standing: Boolean(action.payload.standing),
   }));
+  const actions = repair?.actions ?? stored;
 
   const suggestion = needsYouAiSuggestionSchema.safeParse(
     row.metadata?.aiSuggestion,
@@ -71,7 +67,7 @@ function toWireQuestion(
     id: row.id,
     clusterKey: row.clusterKey,
     clusterCount,
-    prompt: row.prompt,
+    prompt: repair?.prompt ?? row.prompt,
     createdAt: row.createdAt.toISOString(),
     primaryRef,
     actions,
@@ -120,6 +116,7 @@ function toWireQuestion(
     ...base,
     kind: row.kind,
     secondaryRef: null,
+    ...(repair && { parts: repair.parts }),
   });
   return parsed.success ? parsed.data : null;
 }
@@ -155,9 +152,7 @@ export async function readNeedsYouQuestions(
   },
 ): Promise<NeedsYouListResponse> {
   const q = repositoryQueries(db);
-  const conditions: SQL[] = [
-    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-  ];
+  const conditions = [isOpenNeedsYouQuestion(options?.memberPartyId)];
   const vis = visibilityFilter(options?.memberPartyId);
   if (vis) conditions.push(vis);
   if (options?.urgency)
@@ -208,7 +203,7 @@ export async function readNeedsYouQuestions(
 
   if (options?.clusterKey || options?.questionId) {
     const rows = await q
-      .select()
+      .select(needsYouQuestionNow())
       .from(needsYouQuestion)
       .where(
         and(
@@ -252,7 +247,7 @@ export async function readNeedsYouQuestions(
   // One representative per cluster: its oldest row in the cluster's band.
   const page = clusterRows.slice(offset, offset + limit);
   const pageRows = await q
-    .select()
+    .select(needsYouQuestionNow())
     .from(needsYouQuestion)
     .where(
       and(
@@ -317,19 +312,14 @@ export async function readNeedsYouForRecord(
       { entity: input.entity, id: input.entityId },
     ])}::jsonb`,
   );
-  const where = vis
-    ? and(
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        vis,
-        recordMatch,
-      )
-    : and(
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        recordMatch,
-      );
+  const where = and(
+    isOpenNeedsYouQuestion(input.memberPartyId),
+    vis,
+    recordMatch,
+  );
 
   const rows = await repositoryQueries(db)
-    .select()
+    .select(needsYouQuestionNow())
     .from(needsYouQuestion)
     .where(where)
     .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id))

@@ -53,8 +53,11 @@ const repairWrite = z.object({
     .object({
       expenseId: z.string(),
       decisionsAfter: z.array(z.string().nullable()),
-      /** The identifier rows of a Product it created, as it left them. */
-      createdRows: z.array(z.object({ id: z.string(), row: z.json() })),
+      /** A Product it created with its codes and listing, or the listing it
+       * saved on another, as it left them. */
+      createdRows: z.array(
+        z.object({ id: z.string(), row: z.record(z.string(), z.json()) }),
+      ),
       decisionsBefore: z.array(
         z.object({
           subject: z.string(),

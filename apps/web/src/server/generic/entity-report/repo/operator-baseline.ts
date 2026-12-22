@@ -521,7 +521,7 @@ export async function buildOperatorBaseline(
           CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryShortcode" ELSE q."primaryShortcode" END AS "otherCode",
           ${isoText(sql`q."createdAt"`)} AS at
         FROM "NeedsYouQuestion" q
-        WHERE q.status = ${needsYouQuestionStatus.enum.open} AND (q."primaryEntityId" = ${id}::uuid OR q."secondaryEntityId" = ${id}::uuid)
+        WHERE q.status = ${needsYouQuestionStatus.enum.open} AND NOT coalesce(q.metadata ? 'repairAsks', false) AND (q."primaryEntityId" = ${id}::uuid OR q."secondaryEntityId" = ${id}::uuid)
         ORDER BY q."createdAt" DESC LIMIT 10`,
     ),
     operatorRows(

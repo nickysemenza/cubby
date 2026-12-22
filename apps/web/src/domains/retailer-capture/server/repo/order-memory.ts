@@ -351,7 +351,7 @@ export async function automaticOrderSource(
   },
 ) {
   const key = orderMemoryKey(input.orderId);
-  if (!key) return null;
+  if (!key) return { source: null };
   const query = repositoryQueries(db)
     .select({
       purchaseId: browserOrderLocator.purchaseId,
@@ -369,8 +369,10 @@ export async function automaticOrderSource(
     )
     .limit(1);
   const [row] = await (input.lock ? query.for("no key update") : query);
-  if (row?.purchaseId && row.purchaseId !== input.purchaseId) return null;
-  if (row?.orderId && orderMemoryKey(row.orderId) !== key) return null;
+  if (row?.purchaseId && row.purchaseId !== input.purchaseId)
+    return { source: null, row };
+  if (row?.orderId && orderMemoryKey(row.orderId) !== key)
+    return { source: null, row };
   if (
     input.requireSavedNumber &&
     (!row?.verifiedAt ||
@@ -378,10 +380,11 @@ export async function automaticOrderSource(
       row.purchaseId !== input.purchaseId ||
       !row.detailUrl)
   )
-    return null;
+    return { source: null, row };
   const raw = input.destination ?? row?.detailUrl;
   const source = raw ? verifiedPageUrl(raw) : null;
-  return row?.detailUrl && row.detailUrl !== source ? null : source;
+  const isOther = row?.detailUrl && row.detailUrl !== source;
+  return { source: isOther ? null : source, row };
 }
 
 export type OrderLocatorUpsertResult =

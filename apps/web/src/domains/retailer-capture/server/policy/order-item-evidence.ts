@@ -78,7 +78,8 @@ export function orderItemEvidence(
   otherNames: readonly string[],
 ) {
   const title = foldTitle(name);
-  const titles = [...new Set([title, ...otherNames.map(foldTitle)])];
+  const others = new Set(otherNames.map(foldTitle));
+  const titles = [...new Set([title, ...others])];
   const destination = ({ href }: { href: string }) =>
     verifiedPageUrl(href) ?? href;
   const destinations = new Set(
@@ -93,6 +94,13 @@ export function orderItemEvidence(
         // Order pages seldom mark an item's link as a product's.
         (kind === "product" || kind === "other") && foldTitle(label) === title,
     );
+
+  const listing = link ? verifiedPageUrl(link.href) : null;
+  const alsoLinks = pages.some(({ links }) =>
+    links.some(
+      (one) => destination(one) === listing && others.has(foldTitle(one.label)),
+    ),
+  );
 
   // The items a line names. "Pine mug" is not named by "Pine mug rack".
   const named = (line: string) => {
@@ -151,7 +159,9 @@ export function orderItemEvidence(
   }
   return {
     destinations: destinations.size,
-    listing: link ? verifiedPageUrl(link.href) : null,
+    listing,
+    /** The pages link the same address from another item too. */
+    alsoLinks,
     own,
     lines,
     mine,
