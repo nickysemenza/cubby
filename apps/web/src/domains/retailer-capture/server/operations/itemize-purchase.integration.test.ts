@@ -5213,6 +5213,44 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await linkOf(tray)).toBeNull();
       });
 
+      it.each([
+        ["saved", "agent_transient", false, "completed", null],
+        ["saved", "agent_failed", false, "failed", "agent_failed"],
+        ["saved", "agent_transient", true, "paused_auth", "execution_limit"],
+        ["asked", "agent_transient", false, "failed", "agent_transient"],
+        ["idle", "agent_transient", false, "failed", "agent_transient"],
+      ] as const)(
+        "settles a Run that %s when its last model turn ends %s (unfunded: %s): %s",
+        async (left, failureCode, fundingUnavailable, status, code) => {
+          const item =
+            left === "asked" ? await unsure() : await itemized(["Pine mug"]);
+          const saved = left === "saved";
+          const linked = saved
+            ? await item.link([
+                { expenseShortcode: item.code, choices: [newMug] },
+              ])
+            : null;
+          expect(linked && reasons(linked)).toEqual(saved ? ["applied"] : null);
+          const detail = "Synthetic model overload";
+          await reconcileSettledRun(ctx.db, {
+            runId: item.run.id,
+            operationId: "settled",
+            generation: item.run.dispatchEventId,
+            failure: { failureCode, detail },
+            fundingUnavailable,
+          });
+          const [ended] = await q()
+            .select()
+            .from(run)
+            .where(eq(run.id, item.run.id));
+          expect(ended).toMatchObject({
+            status,
+            dispatchError: expect.stringContaining(detail),
+            failureCode: code,
+          });
+        },
+      );
+
       it("completes a Run that asked something but gave no summary", async () => {
         const settle = (active: Item["run"], detail?: string) =>
           reconcileSettledRun(ctx.db, {

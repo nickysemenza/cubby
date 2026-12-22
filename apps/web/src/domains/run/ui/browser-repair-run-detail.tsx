@@ -130,8 +130,11 @@ function derivedRunBadge(
     return { label: done ?? nothing, variant, working: false };
   }
   if (run.status === "completed") {
+    const missing = run.dispatch?.error
+      ? "Pi couldn't write its summary"
+      : "No summary";
     return done && !proposal
-      ? { label: `${done} \u00B7 No summary`, variant, working: false }
+      ? { label: `${done} \u00B7 ${missing}`, variant, working: false }
       : { label: "Completed", variant: "positive", working: false };
   }
   if (browserState.stage === "waiting_for_chrome") {

@@ -32,6 +32,7 @@ import {
 } from "~/domains/product/server/repo/public-product-research";
 import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { repairLeftWork } from "~/domains/retailer-capture/server/repo/repair-writes";
 import {
   loadRunScope,
   STALE_RUN_MS,
@@ -161,7 +162,15 @@ async function reconcileSettledRunOnce(
     return { reconciled: false as const, status: scope.public.status };
   if (input.receivedEventIds && unreceivedWake(scope, input.receivedEventIds))
     return { reconciled: false as const, status: "running" as const };
-  if (input.failure) {
+  // The model failed after the work was saved: only Pi's summary is missing.
+  const onlySummaryMissing =
+    scope.public.purpose === "purchase_repair" &&
+    input.failure?.failureCode === "agent_transient" &&
+    input.generation !== null &&
+    (await repairLeftWork(db, scope.public.runId, input.generation, {
+      asks: false,
+    }));
+  if (input.failure && (input.fundingUnavailable || !onlySummaryMissing)) {
     // ADR 0027: with no funding the Run waits for the next window and keeps its
     // Emails. Failing would release them to a discovery pass that fails the same way.
     if (input.fundingUnavailable) {
@@ -217,22 +226,23 @@ async function reconcileSettledRunOnce(
       const txDb = databaseForTransaction(tx);
       const publicResearch = publicResearchProductId(locked.input) !== null;
       const terminal =
-        input.staleBefore === undefined &&
-        input.generation !== null &&
-        (publicResearch
-          ? await hasPublicResearchResult(
-              tx,
-              scope.public.runId,
-              input.generation,
-            )
-          : await repairRunFinished(
-              txDb,
-              scope.public.runId,
-              input.generation,
-              {
-                stopped: input.detail !== undefined,
-              },
-            ));
+        onlySummaryMissing ||
+        (input.staleBefore === undefined &&
+          input.generation !== null &&
+          (publicResearch
+            ? await hasPublicResearchResult(
+                tx,
+                scope.public.runId,
+                input.generation,
+              )
+            : await repairRunFinished(
+                txDb,
+                scope.public.runId,
+                input.generation,
+                {
+                  stopped: input.detail !== undefined,
+                },
+              )));
       await closeOpenRepairWork(tx, scope.public.runId);
       if (terminal) {
         const now = new Date();
@@ -240,6 +250,8 @@ async function reconcileSettledRunOnce(
           .update(runTable)
           .set({
             status: "completed",
+            // The Run page says from this why there is no summary.
+            dispatchError: input.failure?.detail,
             endedAt: now,
             updatedAt: now,
           })
