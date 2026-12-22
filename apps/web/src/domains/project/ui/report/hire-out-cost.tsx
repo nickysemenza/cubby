@@ -3,7 +3,6 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import type { SunroomPattern } from "~/lib/chart-theme";
-import { formatCount } from "~/lib/number-format";
 import {
   ChartInlineLegend,
   LineSwatch,
@@ -12,12 +11,6 @@ import {
 
 import { hireOutRows } from "./report-figures";
 import { ESTIMATE_COLOR, money, moneyRange, PAID_COLOR } from "./report-parts";
-
-type Comparison = NonNullable<ProjectReportOut["comparison"]>;
-
-/** The chart's answer in words, so the bars only have to back it up. */
-export const hireOutLead = ({ paid, direct, savedAfterTools }: Comparison) =>
-  `You paid ${money(paid)}. Hiring someone for each trade may have cost about ${money(direct.likely)}, which is ${money(Math.abs(savedAfterTools.likely))} ${savedAfterTools.likely < 0 ? "less" : "more"}.`;
 
 interface Segment {
   value: number;
@@ -176,7 +169,7 @@ export function HireOutCost({ report }: { report: ProjectReportOut }) {
           ) : null}
         </div>
       ) : null}
-      <SavingNote report={report} />
+      <ScopeNote report={report} />
     </div>
   );
 }
@@ -260,16 +253,10 @@ function Figure({
   );
 }
 
-function SavingNote({ report }: { report: ProjectReportOut }) {
+function ScopeNote({ report }: { report: ProjectReportOut }) {
   const comparison = report.comparison!;
-  const saved = comparison.savedAfterTools;
-  const labor = report.outline?.content.labor;
   const unpriced = report.net - comparison.paid;
   const sentences = [
-    `The difference could be ${moneyRange(saved)}.`,
-    labor && labor.hoursLow > 0 && saved.likely > 0
-      ? `The likely figure works out to ${money(saved.likely / labor.hoursHigh)} to ${money(saved.likely / labor.hoursLow)} for each of your estimated ${formatCount(labor.hoursLow)} to ${formatCount(labor.hoursHigh)} hours.`
-      : null,
     comparison.tools > 0
       ? `What you paid includes ${money(comparison.tools)} of tools.`
       : null,
@@ -277,12 +264,13 @@ function SavingNote({ report }: { report: ProjectReportOut }) {
       ? `The estimate does not cover ${money(unpriced)} of what you paid, so this leaves it out.`
       : null,
     report.committed > 0
-      ? `This also leaves out ${money(report.committed)} of planned spend.`
+      ? `This leaves out ${money(report.committed)} of planned spend.`
       : null,
-  ];
+  ].filter((sentence) => sentence !== null);
+  if (sentences.length === 0) return null;
   return (
     <p className="max-w-[64ch] text-base text-pretty text-foreground-secondary">
-      {sentences.filter(Boolean).join(" ")}
+      {sentences.join(" ")}
     </p>
   );
 }

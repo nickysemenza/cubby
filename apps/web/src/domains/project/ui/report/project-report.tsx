@@ -23,12 +23,13 @@ import type { parseProjectNotes } from "../project-notes-parser";
 import { CostStatement } from "./cost-statement";
 import { ReportCover, type CoverFigure } from "./cover";
 import { EvidenceSection } from "./evidence";
-import { HireOutCost, hireOutLead } from "./hire-out-cost";
+import { HireOutCost } from "./hire-out-cost";
 import { MoneyMatrix } from "./money-matrix";
 import { PhaseEditor, PhaseGrid } from "./phases";
 import { reportBuckets } from "./report-figures";
 import { money, moneyRange, ReportSection } from "./report-parts";
 import { photosOf, type ReportPhoto } from "./report-photos";
+import { Takeaway } from "./takeaway";
 import { ReportTimeline, type TimelineRow } from "./timeline";
 
 /** Budget facts the project's own report blocks already state. */
@@ -175,13 +176,21 @@ export function ProjectReport(props: ProjectReportProps) {
     </>
   );
   const chapters: Chapter[] = [
+    ...(comparison
+      ? [
+          {
+            id: "takeaway",
+            title: "Takeaway",
+            body: <Takeaway report={report} />,
+          },
+        ]
+      : []),
     ...beforeAfterChapter(outline, photoById, photos, props.onOpenPhotos),
     ...(comparison
       ? [
           {
             id: "worth",
             title: "Cost of hiring it out",
-            lead: hireOutLead(comparison),
             body: <HireOutCost report={report} />,
           },
         ]
