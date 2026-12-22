@@ -847,16 +847,6 @@ test("Cubby-origin bridge survives reinjection and reports session changes", asy
       ok: false,
       error: "Not permitted from web pages.",
     });
-    for (const payload of [
-      { url: "https://shop.example/item" },
-      { url: "https://shop.example/item", corpus: true },
-    ]) {
-      const webInspect = await bridgeCall("inspectUrl", payload);
-      expect(webInspect).toMatchObject({
-        ok: false,
-        error: "Not permitted from web pages.",
-      });
-    }
   } finally {
     await harness.cleanup();
   }
@@ -931,7 +921,7 @@ test("webmail inbox with order id + unrelated price triggers zero passive upload
     const productTab = await visit(harness, productUrl);
     await popupFor(options, productTab);
     await expect(options.locator("#memory")).toContainText("PRD-SYN55");
-    await expect(options.locator("#memory")).toContainText("Same as last paid");
+    await expect(options.locator("#memory")).toContainText("$24.99 last paid");
     await expect(
       options.locator("#clip-image-slot img.clip-thumb"),
     ).toBeVisible();

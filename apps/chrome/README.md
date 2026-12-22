@@ -287,22 +287,6 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
-- On Chrome with the native host installed, use
-  `pnpm --dir apps/chrome native-host:call '{"command":"inspectActiveTab"}'`
-  or `{"command":"inspectUrl","payload":{"url":"https://shop.example/orders"}}`
-  for a permitted page.
-  They require no DevTools connection. For a slow `inspectUrl` read, compare
-  `loadMs` (opening and loading the tab) with `settleMs` (waiting for the DOM).
-  When available, `dom.ready` reports whether the primary content looked ready
-  and `dom.settled` reports whether the page went quiet before the deadline.
-  Corpus exports omit these diagnostics.
-  On order pages,
-  `accountProof` distinguishes a missing marker, an invalid or conflicting
-  marker, a change during inspection, and recognized profile sources.
-  When generic proof is missing or conflicting, `accountSignals` shows
-  which visible markers exist in the header or navigation. These flags
-  contain no identifiers and cannot authorize an account. Recognition
-  alone does not enroll an account.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
   use **Retry sync**. Check **Chrome access** if the extension reports missing
   site access. Use **Pause browser** to stop all browser reads temporarily. Use **Disable
@@ -368,7 +352,8 @@ installed release connected to production.
 Offline Cubby disables coordinator dispatch. Use the
 [subscription replay](../../docs/guide/pi-acceptance.md#real-inference-with-simulated-surroundings)
 for model checks with fictional pages. To inspect a real signed-in page
-without changing the installed connection, use the native bridge below.
+without changing the installed connection, start a repair Run for it, or use
+the DevTools bridge below.
 
 ### Private Capture corpus
 
@@ -377,14 +362,6 @@ signed-in account. Search by case ID, site, title, type, `reviewed` or
 `unreviewed`. A reviewed case has reference data. Unreviewed cases are useful
 for reproducing failures but have no answer key. Record the Git revision with
 the case ID when comparing results.
-
-The native host accepts
-`{"command":"inspectUrl","payload":{"url":"https://shop.example/orders","corpus":true}}`.
-It returns simplified rendered HTML in `data.snapshot.html` locally. The
-extension omits scripts, controls and hidden elements. Same-origin HTTPS
-links keep readable paths, including short counts between words. A link
-keeps its query only when it contains a single numeric `variant` value.
-Treat the remaining text as private. The command never publishes a case.
 
 The private development repository stores a JSON index and one file per
 case under the SHA-256 digest of the account's user ID. Each case has
@@ -407,21 +384,18 @@ open **From Chrome · saved report** to inspect the original photo references.
 A photo’s position alone cannot verify a Product
 match. If scope checks remove a link or order, Capture drops the sequence.
 
-For offline testing with loaded resources, run
-`node apps/chrome/native-host/archive.mjs https://shop.example/orders /private/path/example.mhtml`
-with a new path outside the checkout. Chrome saves the rendered page after
-a bounded wait for lazy images. In the temporary tab, Capture scrolls to
-offscreen rows with tiny placeholder images, then restores the scroll position.
-On a temporary archive or background investigation page, Capture can load
-a labelled placeholder's declared photo anonymously without a referrer.
-The URL must pass the browser deny policy and match a visible photo on the
-same CDN except for one path segment. Background investigations don't scroll.
-Check `images.placeholders` for large visible slots still showing tiny or missing
-images. The `loaded` count excludes spacers, including hidden tracking pixels.
-Content behind interactions or outside a virtualized list can still be absent.
-This local archive may contain private data, embedded frames and signed URLs.
-Keep it private and out of the corpus viewer. Use the simplified HTML and
-reviewed thumbnails for shared development cases. Safari lacks this export.
+For offline testing with loaded resources, open the page through the
+[DevTools bridge](../../.agents/skills/record-work/references/retailer-browser-evidence.md)
+and run `pnpm cubby cdp mhtml <targetId> /private/path/example.mhtml` with a
+new path outside the checkout. Scroll lazy photos into view first. Content
+behind interactions or outside a virtualized list can still be absent. This
+file may contain private data, embedded frames and signed URLs. Keep it
+private and out of the corpus viewer.
+
+On a background investigation page, Capture can load a labelled placeholder's
+declared photo anonymously without a referrer. The URL must pass the browser
+deny policy and match a visible photo on the same CDN except for one path
+segment. Capture doesn't scroll the page.
 
 To check one or more saved photo pages against the current source, pass
 their paths from the repo root. Generate the Capture WebAssembly bindings once
@@ -436,24 +410,20 @@ For quick edits to `src/compact-bundle.ts`, pass `--loop` before any scale or
 paths. Choose a few archives with HTTPS snapshot addresses. Press Enter after
 each edit to run the reader again on the same offline pages. `changed` compares
 the full investigation bundle with the first read. Press Ctrl-D to
-exit. Restart for other source or archive changes. Only the first pass checks
-the snapshot and placeholders. Test loading and staging in the extension.
+exit. Restart for other source or archive changes. Test loading and staging in
+the extension.
 
 Chromium opens the archive offline with page scripts disabled. The command
-prints counts for each archive. `snapshotLinks` counts links in the simplified
-HTML using the HTTPS address saved in the archive. Chrome may save only the photo selected
-for the original screen density. Local archive replies report that density
-as `archive.scale`. Pass `--scale=2` before the paths to
-replay a 2× capture (default 1, range 1–4). Compare `orderPhotos.candidates`
-to see how many distinct image URLs the reader kept.
+prints counts for each archive. Chrome may save only the photo selected for the
+original screen density. Pass `--scale=2` before the paths to replay a 2×
+capture (default 1, range 1–4). Compare `orderPhotos.candidates` to see how
+many distinct image URLs the reader kept.
 
-The check exits with a nonzero status if a file
-cannot be read, a visible photo slot still contains a placeholder or the
-snapshot kept no HTTPS image URLs. It cannot recover
-missing bytes or confirm that a photo depicts the ordered variant.
-Recapture the live page to test lazy loading.
+The check exits with a nonzero status if a file cannot be read or has no HTTPS
+address. It cannot recover missing bytes or confirm that a photo depicts the
+ordered variant. Recapture the live page to test lazy loading.
 
-For a Chrome archive with an HTTPS snapshot address, `orderPhotos` counts
+`orderPhotos` counts
 order rows and rendered photo occurrences, including repeats. The digest
 covers photo URLs and their text offsets. Score the model’s order and photo
 associations against reviewed answers separately.
@@ -464,7 +434,7 @@ so changes to destinations show up even when the photos match. Compare
 against the same archive because tracking parameters can change between
 visits. `renderedDigest` covers every field in the investigation bundle,
 including tables, row references and rendered positions. A missing row or
-photo changes it even when the order pairs agree. A missing address yields `null`.
+photo changes it even when the order pairs agree.
 This check stops before
 the browser sends evidence to Pi. Keep the output with the private archive.
 

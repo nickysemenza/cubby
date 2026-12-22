@@ -100,24 +100,13 @@ export type ExtensionState = {
   activity: ActivityRecord[];
 };
 
-const LOCAL_KEYS = [
-  "installationId",
-  "connection",
-  "config",
-  "paused",
-  "activity",
-] as const;
-/** Keys from earlier builds, removed on upgrade. */
-const LEGACY_KEYS = [
-  "approvals",
-  "captures",
-  "captureAttempts",
-  "pendingDownload",
-  "runnerClaims",
-];
+const LOCAL_KEYS = ["connection", "config", "paused", "activity"] as const;
 const MAX_ACTIVITY = 40;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+const finiteOrZero = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
 
 function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_RE.test(value);
@@ -140,35 +129,19 @@ async function ensureInstallationId(): Promise<string> {
 
 /**
  * Ensures the extension points at the default configured Cubby origin with a
- * persistent installation UUID — migrating any legacy token-bearing connection
- * cleanly on upgrade.
+ * persistent installation UUID.
  */
 export async function ensureDefaultConnection(): Promise<Connection | null> {
   const installationId = await ensureInstallationId();
   return writeInOrder(async () => {
     const stored = await chrome.storage.local.get(["connection"]);
-    const raw = stored["connection"] as
-      | (Partial<Connection> & { token?: unknown })
-      | undefined;
-    if (raw?.origin && isAllowedCaptureOrigin(raw.origin)) {
-      const needsMigration = !isUuid(raw.installationId) || "token" in raw;
-      if (!needsMigration) {
-        return raw as Connection;
-      }
-      const migrated: Connection = {
-        origin: raw.origin,
-        installationId: isUuid(raw.installationId)
-          ? raw.installationId
-          : installationId,
-        deviceLabel: raw.deviceLabel ?? null,
-        memberName: raw.memberName ?? null,
-        signedOut: false,
-        refusedAt: null,
-        refusal: null,
-      };
-      await chrome.storage.local.set({ connection: migrated });
-      return migrated;
-    }
+    const raw = stored["connection"] as Partial<Connection> | undefined;
+    if (
+      raw?.origin &&
+      isAllowedCaptureOrigin(raw.origin) &&
+      isUuid(raw.installationId)
+    )
+      return raw as Connection;
     const defaultOrigin = CAPTURE_ORIGINS[0] ?? null;
     if (!defaultOrigin || !isAllowedCaptureOrigin(defaultOrigin)) return null;
     const created: Connection = {
@@ -187,29 +160,21 @@ export async function ensureDefaultConnection(): Promise<Connection | null> {
 
 export async function readState(): Promise<ExtensionState> {
   const stored = await chrome.storage.local.get([...LOCAL_KEYS]);
-  const storedInstallationId = isUuid(stored["installationId"])
-    ? stored["installationId"]
-    : null;
-  const rawConn = stored["connection"] as
-    | (Partial<Connection> & { token?: unknown })
-    | undefined;
-  let connection: Connection | null = null;
-  if (rawConn?.origin && isAllowedCaptureOrigin(rawConn.origin)) {
-    const instId = isUuid(rawConn.installationId)
-      ? rawConn.installationId
-      : storedInstallationId;
-    if (instId) {
-      connection = {
-        origin: rawConn.origin,
-        installationId: instId,
-        deviceLabel: rawConn.deviceLabel ?? null,
-        memberName: rawConn.memberName ?? null,
-        signedOut: rawConn.signedOut === true,
-        refusedAt: rawConn.refusedAt ?? null,
-        refusal: rawConn.refusal ?? null,
-      };
-    }
-  }
+  const raw = stored["connection"] as Partial<Connection> | undefined;
+  const connection: Connection | null =
+    raw?.origin &&
+    isAllowedCaptureOrigin(raw.origin) &&
+    isUuid(raw.installationId)
+      ? {
+          origin: raw.origin,
+          installationId: raw.installationId,
+          deviceLabel: raw.deviceLabel ?? null,
+          memberName: raw.memberName ?? null,
+          signedOut: raw.signedOut === true,
+          refusedAt: raw.refusedAt ?? null,
+          refusal: raw.refusal ?? null,
+        }
+      : null;
   return {
     connection,
     config: connection ? currentCachedConfig(stored["config"]) : null,
@@ -240,7 +205,7 @@ function currentCachedConfig(value: unknown): CachedConfig | null {
   return cached && isCurrentConfig(cached.config) ? cached : null;
 }
 
-/** Restricts storage to trusted contexts, drops legacy keys, and ensures default connection. */
+/** Restricts storage to trusted contexts and ensures the default connection. */
 export async function prepareStorage() {
   await chrome.storage.local
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
@@ -248,25 +213,17 @@ export async function prepareStorage() {
   await chrome.storage.session
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
     .catch(() => {});
-  await chrome.storage.local.remove(LEGACY_KEYS);
   const { config } = await chrome.storage.local.get("config");
   if (config !== undefined && !currentCachedConfig(config))
     await chrome.storage.local.remove("config");
-  await chrome.storage.session.remove(["pendingCover"]);
   await ensureDefaultConnection();
 }
 
-const SESSION_RUN_KEYS = [
-  "activeRun",
-  "activeRuns",
-  "selectedRunShortcode",
-] as const;
+const SESSION_RUN_KEYS = ["activeRuns", "selectedRunShortcode"] as const;
 
 const SESSION_MEMBER_KEYS = [
   "evidenceHandoff",
   "runner",
-  "pendingCover",
-  "backfill",
   "passiveSent",
   ...SESSION_RUN_KEYS,
 ] as const;
@@ -297,6 +254,16 @@ export const sameConnection = (
 ) =>
   left?.installationId === right?.installationId &&
   left?.origin === right?.origin;
+
+/** The grant `connection` may act under now, or null when it may not act. */
+export function activeGrantId(
+  connection: Connection,
+  state: ExtensionState,
+): string | null {
+  return !state.paused && isActiveGrant(state, connection)
+    ? (state.config?.config.grant.id ?? null)
+    : null;
+}
 
 export async function writeConnection(
   connection: Connection | null,
@@ -340,21 +307,10 @@ export async function writeConnection(
       ]);
       const nextSeq =
         Math.max(
-          typeof storedSeq["configSyncSeq"] === "number" &&
-            Number.isFinite(storedSeq["configSyncSeq"])
-            ? storedSeq["configSyncSeq"]
-            : 0,
-          typeof storedSeq["configWrittenSeq"] === "number" &&
-            Number.isFinite(storedSeq["configWrittenSeq"])
-            ? storedSeq["configWrittenSeq"]
-            : 0,
+          finiteOrZero(storedSeq["configSyncSeq"]),
+          finiteOrZero(storedSeq["configWrittenSeq"]),
         ) + 1;
-      await chrome.storage.local.remove([
-        "activity",
-        "config",
-        "connection",
-        ...LEGACY_KEYS,
-      ]);
+      await chrome.storage.local.remove(["activity", "config", "connection"]);
       await chrome.storage.local.set({
         configSyncSeq: nextSeq,
         configWrittenSeq: nextSeq,
@@ -391,10 +347,7 @@ export async function rotateBrowserInstallation(
 export function nextConfigSyncSeq(): Promise<number> {
   return writeInOrder(async () => {
     const { configSyncSeq } = await chrome.storage.local.get("configSyncSeq");
-    const next =
-      (typeof configSyncSeq === "number" && Number.isFinite(configSyncSeq)
-        ? configSyncSeq
-        : 0) + 1;
+    const next = finiteOrZero(configSyncSeq) + 1;
     await chrome.storage.local.set({ configSyncSeq: next });
     return next;
   });
@@ -409,11 +362,7 @@ export function recordConfigSyncRevoked(
     if (!sameConnection(connection, source)) return;
     const { configWrittenSeq } =
       await chrome.storage.local.get("configWrittenSeq");
-    const written =
-      typeof configWrittenSeq === "number" && Number.isFinite(configWrittenSeq)
-        ? configWrittenSeq
-        : 0;
-    if (seq >= written)
+    if (seq >= finiteOrZero(configWrittenSeq))
       await chrome.storage.local.set({ configWrittenSeq: seq });
   });
 }
@@ -434,12 +383,7 @@ export function writeConfig(
     if (seq !== undefined) {
       const { configWrittenSeq } =
         await chrome.storage.local.get("configWrittenSeq");
-      const written =
-        typeof configWrittenSeq === "number" &&
-        Number.isFinite(configWrittenSeq)
-          ? configWrittenSeq
-          : 0;
-      if (seq < written) return false;
+      if (seq < finiteOrZero(configWrittenSeq)) return false;
     }
     const grantChanged = Boolean(
       previousConfig?.config.grant.id &&
@@ -539,32 +483,18 @@ export type SessionState = {
 export async function readSession(): Promise<SessionState> {
   const stored = await chrome.storage.session.get([
     "runner",
-    "activeRun",
-    "activeRuns",
-    "selectedRunShortcode",
+    ...SESSION_RUN_KEYS,
     "passiveSent",
   ]);
-  const legacySingle = (stored["activeRun"] as ActiveRun | undefined) ?? null;
-  const rawList = Array.isArray(stored["activeRuns"])
-    ? (stored["activeRuns"] as ActiveRun[])
-    : legacySingle
-      ? [legacySingle]
-      : [];
-  const selectedCode =
-    typeof stored["selectedRunShortcode"] === "string"
-      ? stored["selectedRunShortcode"]
-      : null;
+  const activeRuns = (stored["activeRuns"] as ActiveRun[] | undefined) ?? [];
   const activeRun =
-    (selectedCode
-      ? rawList.find((r) => r.runShortcode === selectedCode)
-      : null) ??
-    rawList[0] ??
-    legacySingle ??
+    activeRuns.find((r) => r.runShortcode === stored["selectedRunShortcode"]) ??
+    activeRuns[0] ??
     null;
   return {
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
     activeRun,
-    activeRuns: rawList,
+    activeRuns,
     selectedRunShortcode: activeRun?.runShortcode ?? null,
     passiveSent:
       (stored["passiveSent"] as Record<string, number> | undefined) ?? null,
@@ -627,7 +557,6 @@ export function upsertActiveRun(
     await chrome.storage.session.set({
       activeRuns: next,
       selectedRunShortcode: run.runShortcode,
-      activeRun: run,
     });
   });
 }
@@ -647,14 +576,7 @@ export function markActiveRunTerminal(
       return { ...r, terminal: true };
     });
     if (!changed) return;
-    const selected =
-      next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
-      next[0] ??
-      null;
-    await chrome.storage.session.set({
-      activeRuns: next,
-      ...(selected ? { activeRun: selected } : {}),
-    });
+    await chrome.storage.session.set({ activeRuns: next });
   });
 }
 
@@ -667,7 +589,6 @@ export function selectActiveRun(runShortcode: string): Promise<void> {
     if (!found) return;
     await chrome.storage.session.set({
       selectedRunShortcode: found.runShortcode,
-      activeRun: found,
     });
   });
 }
@@ -693,7 +614,6 @@ export function dismissActiveRun(runShortcode?: string): Promise<void> {
       await chrome.storage.session.set({
         activeRuns: next,
         selectedRunShortcode: selected.runShortcode,
-        activeRun: selected,
       });
     }
   });
@@ -766,91 +686,38 @@ function extractTrackingChoices(
   return choices;
 }
 
-async function migrateEmptyTrackingToPausedUnlocked(
+/**
+ * Choices a person made under earlier keys, in the keys this build reads: a
+ * paused grant, a carrier list they emptied, and carriers they unchecked.
+ */
+function carriedTrackingChoices(
+  all: Record<string, unknown>,
   grantId: string,
-): Promise<boolean> {
-  const key = trackingOriginsKey(grantId);
-  const pausedKey = parcelChecksPausedKey(grantId);
-  const all = await chrome.storage.local.get(null);
+  automaticOrigins: readonly string[] | undefined,
+): Record<string, unknown> {
+  const updates: Record<string, unknown> = {};
+  const list = all[trackingOriginsKey(grantId)];
   const choices = extractTrackingChoices(all);
-  const raw = all[key];
-  if (
-    !Array.isArray(raw) ||
-    raw.length > 0 ||
-    all[PACKAGES_PAUSED_KEY] !== undefined ||
-    Object.keys(choices).length > 0
-  ) {
-    return all[PACKAGES_PAUSED_KEY] === true;
-  }
-  if (!isActiveGrant(await readState(), null, grantId)) return false;
-  await chrome.storage.local.set({
-    [PACKAGES_PAUSED_KEY]: true,
-    [pausedKey]: true,
-    [trackingChoicesMigratedKey(grantId)]: true,
-  });
-  return true;
-}
-
-function migrateEmptyTrackingToPausedLocked(grantId: string): Promise<boolean> {
-  return writeInOrder(() => migrateEmptyTrackingToPausedUnlocked(grantId));
-}
-
-async function migrateLegacyGrantPauseUnlocked(
-  grantId: string,
-): Promise<boolean> {
   const pausedKey = parcelChecksPausedKey(grantId);
-  const stored = await chrome.storage.local.get([
-    pausedKey,
-    PACKAGES_PAUSED_KEY,
-  ]);
-  if (stored[pausedKey] !== true || stored[PACKAGES_PAUSED_KEY] !== undefined) {
-    return stored[PACKAGES_PAUSED_KEY] === true;
-  }
-  if (!isActiveGrant(await readState(), null, grantId)) return false;
-  await chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: true });
-  return true;
-}
-
-function migrateLegacyGrantPauseLocked(grantId: string): Promise<boolean> {
-  return writeInOrder(() => migrateLegacyGrantPauseUnlocked(grantId));
-}
-
-async function migrateLegacyTrackingChoicesUnlocked(
-  grantId: string,
-  automaticOrigins: readonly string[],
-): Promise<Record<string, "on" | "off">> {
-  const key = trackingOriginsKey(grantId);
   const migratedKey = trackingChoicesMigratedKey(grantId);
-  const all = await chrome.storage.local.get(null);
-  const choices = extractTrackingChoices(all);
-  const rawLegacy = all[key];
-  if (
-    all[migratedKey] === true ||
-    !Array.isArray(rawLegacy) ||
-    rawLegacy.length === 0
-  ) {
-    return choices;
+  const undecided = all[PACKAGES_PAUSED_KEY] === undefined;
+  if (undecided && all[pausedKey] === true) updates[PACKAGES_PAUSED_KEY] = true;
+  if (!automaticOrigins || !Array.isArray(list)) return updates;
+  if (list.length === 0) {
+    if (undecided && Object.keys(choices).length === 0)
+      Object.assign(updates, {
+        [PACKAGES_PAUSED_KEY]: true,
+        [pausedKey]: true,
+        [migratedKey]: true,
+      });
+  } else if (automaticOrigins.length > 0 && all[migratedKey] !== true) {
+    updates[migratedKey] = true;
+    const kept = new Set(parseTrackingOrigins(list));
+    for (const origin of parseValidTrackingOrigins(automaticOrigins))
+      if (!Object.hasOwn(choices, origin))
+        updates[trackingChoiceKey(origin)] = kept.has(origin) ? "on" : "off";
   }
-  if (!isActiveGrant(await readState(), null, grantId)) return choices;
-  const legacySet = new Set(parseTrackingOrigins(rawLegacy));
-  const updates: Record<string, unknown> = { [migratedKey]: true };
-  for (const origin of parseValidTrackingOrigins(automaticOrigins)) {
-    if (Object.hasOwn(choices, origin)) continue;
-    const value: "on" | "off" = legacySet.has(origin) ? "on" : "off";
-    updates[trackingChoiceKey(origin)] = value;
-    choices[origin] = value;
-  }
-  await chrome.storage.local.set(updates);
-  return choices;
-}
-
-function migrateLegacyTrackingChoicesLocked(
-  grantId: string,
-  automaticOrigins: readonly string[],
-): Promise<Record<string, "on" | "off">> {
-  return writeInOrder(() =>
-    migrateLegacyTrackingChoicesUnlocked(grantId, automaticOrigins),
-  );
+  return updates;
 }
 
 export type TrackingOriginsSnapshot = {
@@ -865,46 +732,26 @@ async function trackingOriginsSnapshotInner(
   automaticOrigins: readonly string[] | undefined,
   heldLock: boolean,
 ): Promise<TrackingOriginsSnapshot> {
-  const key = trackingOriginsKey(grantId);
-  const pausedKey = parcelChecksPausedKey(grantId);
-  const migratedKey = trackingChoicesMigratedKey(grantId);
-  const all = await chrome.storage.local.get(null);
+  const carry = async (all: Record<string, unknown>) => {
+    const updates = carriedTrackingChoices(all, grantId, automaticOrigins);
+    if (
+      Object.keys(updates).length === 0 ||
+      !isActiveGrant(await readState(), null, grantId)
+    )
+      return all;
+    await chrome.storage.local.set(updates);
+    return { ...all, ...updates };
+  };
+  const readAll = () => chrome.storage.local.get(null);
+  let all: Record<string, unknown> = await readAll();
+  if (heldLock) all = await carry(all);
+  else if (
+    Object.keys(carriedTrackingChoices(all, grantId, automaticOrigins)).length
+  )
+    all = await writeInOrder(async () => carry(await readAll()));
 
-  const legacyRaw: unknown = all[key];
-  let choices = extractTrackingChoices(all);
-  let globalPaused: unknown = all[PACKAGES_PAUSED_KEY];
-  let grantPaused = all[pausedKey] === true;
-  if (grantPaused && globalPaused === undefined) {
-    const migratedGrantPause = heldLock
-      ? await migrateLegacyGrantPauseUnlocked(grantId)
-      : await migrateLegacyGrantPauseLocked(grantId);
-    if (migratedGrantPause) globalPaused = true;
-  }
-  if (
-    automaticOrigins !== undefined &&
-    Array.isArray(legacyRaw) &&
-    legacyRaw.length === 0 &&
-    globalPaused === undefined &&
-    Object.keys(choices).length === 0
-  ) {
-    const migratedPaused = heldLock
-      ? await migrateEmptyTrackingToPausedUnlocked(grantId)
-      : await migrateEmptyTrackingToPausedLocked(grantId);
-    if (migratedPaused) {
-      globalPaused = true;
-      grantPaused = true;
-    }
-  } else if (
-    automaticOrigins &&
-    automaticOrigins.length > 0 &&
-    Array.isArray(legacyRaw) &&
-    legacyRaw.length > 0 &&
-    all[migratedKey] !== true
-  ) {
-    choices = heldLock
-      ? await migrateLegacyTrackingChoicesUnlocked(grantId, automaticOrigins)
-      : await migrateLegacyTrackingChoicesLocked(grantId, automaticOrigins);
-  }
+  const choices = extractTrackingChoices(all);
+  const legacyRaw = all[trackingOriginsKey(grantId)];
   const hasLegacyList = Array.isArray(legacyRaw);
   const legacyList = parseTrackingOrigins(legacyRaw);
   const legacySet = new Set(legacyList);
@@ -933,7 +780,9 @@ async function trackingOriginsSnapshotInner(
   }
   return {
     enabled,
-    paused: globalPaused === true || grantPaused,
+    paused:
+      all[PACKAGES_PAUSED_KEY] === true ||
+      all[parcelChecksPausedKey(grantId)] === true,
     choices,
     legacyList,
   };

@@ -10,65 +10,6 @@ const nav =
 const digest = (origin: string) =>
   sha256Hex(JSON.stringify([origin, "/members/customer-42"]));
 
-test("local inspection distinguishes missing and conflicting accounts without returning profile values", async ({
-  page,
-}) => {
-  const url = "https://studio.example/requests";
-  await page.route("**/*", (route) =>
-    route.fulfill({ contentType: "text/html", body: "<main>Orders</main>" }),
-  );
-  await page.goto(url);
-  const read = () =>
-    page.evaluate(
-      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},{kind:"inspect_order"})`,
-    );
-  expect(await read()).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "missing",
-    accountSignals: {
-      selfLink: false,
-      accountId: false,
-      person: false,
-      identifier: false,
-    },
-  });
-  await page.setContent(
-    '<header><a rel="me" href="/members/private">Profile</a><span hidden data-account-id="private">User</span></header><main>' +
-      nav +
-      "</main>",
-  );
-  expect(await read()).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "missing",
-    accountSignals: {
-      selfLink: true,
-      accountId: false,
-      person: false,
-      identifier: false,
-    },
-  });
-  await page.setContent(nav);
-  expect(await read()).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "origin",
-  });
-  await page.setContent(nav + nav.replaceAll("customer-42", "customer-43"));
-  expect(await read()).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "invalid_or_conflicting",
-    accountSignals: {
-      selfLink: true,
-      accountId: true,
-      person: false,
-      identifier: false,
-    },
-  });
-});
-
 for (const [scenario, markup, valid] of [
   ["signed account", nav, true],
   [
@@ -252,17 +193,6 @@ test("generic configured customerId proof binds to origin, skips content/JSON sc
     kind: "profile",
     identity: configDigest,
   });
-  expect(await read({ kind: "inspect_order" })).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "config",
-    accountSignals: {
-      selfLink: false,
-      accountId: false,
-      person: false,
-      identifier: false,
-    },
-  });
   // External scripts, JSON blocks, JSON-LD, and scripts inside main/content must be ignored.
   await page.setContent(
     `<script src="/app.js">var x = { customerId: "ACCT98765432" };</script>` +
@@ -292,10 +222,6 @@ test("generic configured customerId proof binds to origin, skips content/JSON sc
     kind: "refused",
     reason: "identity",
   });
-  expect(await read({ kind: "inspect_order" })).toMatchObject({
-    kind: "access",
-    accountProof: "invalid_or_conflicting",
-  });
   // Matching origin-bound profile prefers origin digest and accepts config digest on recheck.
   const matchedNav =
     '<nav data-account-id="ACCT98765432" aria-label="My account"><a rel="me" href="/members/ACCT98765432">Profile</a></nav>';
@@ -315,11 +241,6 @@ test("generic configured customerId proof binds to origin, skips content/JSON sc
   ).toEqual({
     kind: "profile",
     identity: configDigest,
-  });
-  expect(await read({ kind: "inspect_order" })).toEqual({
-    kind: "access",
-    badge: false,
-    accountProof: "both",
   });
   // An unrelated customerId script must never break a valid origin-bound enrollment,
   // while rejecting the mismatched config digest itself.

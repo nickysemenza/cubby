@@ -134,9 +134,6 @@ export type PageBundle = {
   }[];
   /** Product identifiers from JSON-LD, OpenGraph and the URL, by field name. */
   identifiers: Record<string, string>;
-  /** Single-unit offer price detected from Product JSON-LD or OpenGraph. */
-  pagePrice?: number;
-  pageCurrency?: string;
   /**
    * Short visible lines naming an order, confirmation, receipt or total, or a
    * refund, return, cancellation, adjustment or status.
@@ -1750,11 +1747,6 @@ export function compactPageBundle(
   const MONEY =
     /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/gu;
   const HAS_MONEY = new RegExp(MONEY.source, "u");
-  const parseMoney = (raw: string) => {
-    const negative = /-/u.test(raw);
-    const value = Number(raw.replace(/[^\d.]/gu, ""));
-    return Number.isFinite(value) ? (negative ? -value : value) : undefined;
-  };
   const elementText = (element: Element) =>
     clean((element as HTMLElement).innerText ?? element.textContent ?? "");
 
@@ -3559,123 +3551,6 @@ export function compactPageBundle(
   };
   const { evidence, ...items } = receiptItems();
 
-  // Extract structured offer price for shopping memory price-delta checks.
-  const extractPagePrice = (): { price?: number; currency?: string } => {
-    if (
-      (mode !== "context" && mode !== "evidence") ||
-      (pageKind !== "product" && !PRODUCT_ITEM_PATH.test(path))
-    )
-      return {};
-    const offerValue = (amount: unknown, code?: unknown) => {
-      if (typeof amount !== "number" && typeof amount !== "string") return null;
-      const raw = String(amount).trim();
-      if (!/^[$€£]?\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/u.test(raw))
-        return null;
-      const price = parseMoney(raw);
-      if (!price || price > 1_000_000) return null;
-      const currency =
-        typeof code === "string" ? code.trim().toUpperCase() : "";
-      if (/^[A-Z]{3}$/u.test(currency)) return { price, currency };
-      if (raw.startsWith("€")) return { price, currency: "EUR" };
-      if (raw.startsWith("£")) return { price, currency: "GBP" };
-      if (!raw.startsWith("$")) return { price };
-      const host = location.hostname;
-      return {
-        price,
-        currency: host.endsWith(".ca")
-          ? "CAD"
-          : host.endsWith(".com.au")
-            ? "AUD"
-            : "USD",
-      };
-    };
-    for (const rec of ldRecords(
-      jsonLd,
-      ["offers", "mainEntity", "@graph"],
-      5,
-    )) {
-      if (String(rec["@type"]).toLowerCase().includes("offer")) {
-        const hit = offerValue(
-          rec["price"] ?? rec["lowPrice"],
-          rec["priceCurrency"],
-        );
-        if (hit) return hit;
-      }
-    }
-    const structured = offerValue(
-      openGraph["product:price:amount"],
-      openGraph["product:price:currency"],
-    );
-    if (structured) return structured;
-    // A selected offer can include a per-unit comparison and a duplicate
-    // visual label. Read the accessible price once, never a range or a plan.
-    const selected = [
-      ...document.querySelectorAll(
-        '[role="button"][aria-expanded=true],[role="radio"][aria-checked=true],[role="tabpanel"]',
-      ),
-    ].filter(navigationVisible);
-    const label = /^(?:one[ -]time purchase|buy new)\b\s*:?\s*/iu;
-    const choices = innermost(selected).flatMap((el) => {
-      const panel = el.matches('[role="tabpanel"]');
-      if (
-        panel &&
-        (!(el instanceof HTMLElement) ||
-          !PRODUCT_ACTION_LABEL.test(el.innerText))
-      )
-        return [];
-      const text = clean(
-        walkText(
-          el,
-          false,
-          (node) =>
-            !node.closest(PRIVATE + ",del,s,[inert]") &&
-            (rendered(node) ||
-              (node.checkVisibility({ visibilityProperty: true }) &&
-                node.nextElementSibling?.matches("[aria-hidden=true]") ===
-                  true &&
-                rendered(node.nextElementSibling) &&
-                node.textContent.trim() ===
-                  node.nextElementSibling.textContent.trim())),
-        ),
-      );
-      if (panel) {
-        // An unlabelled purchase panel needs a leading total and unit comparison.
-        return (
-          /^([$€£][\d,.]+)\s*\(\s*[$€£][\d,.]+\s*\/\s*\p{L}+\s*\)/u.exec(
-            text,
-          )?.[1] ?? []
-        );
-      }
-      if (!label.test(text)) return [];
-      return text.replace(label, "").replace(/\s+[$€£][\d,.]+\s+per\b.*/iu, "");
-    });
-    if (choices.length > 1) return {};
-    if (choices[0]) return offerValue(choices[0]) ?? {};
-    let found;
-    for (const el of document.querySelectorAll(
-      '[itemprop="price"],[data-testid="product-price"]',
-    )) {
-      if (
-        el.closest(PRIVATE + ",del,s,[inert]") ||
-        (!(el instanceof HTMLMetaElement) && !rendered(el))
-      )
-        continue;
-      const value = offerValue(
-        el.getAttribute("content") ??
-          clean(walkText(el, false, navigationVisible)),
-      );
-      if (!value) continue;
-      if (
-        found &&
-        (value.price !== found.price || value.currency !== found.currency)
-      )
-        return {};
-      found = value;
-    }
-    return found ?? {};
-  };
-  const offer = extractPagePrice();
-
   // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
   const computePassiveContext = (): BundlePassiveContext => {
     const primaryRoot =
@@ -3852,8 +3727,6 @@ export function compactPageBundle(
     positions,
     candidateImageMetadata: imageResult.metadata,
     identifiers,
-    ...(offer.price !== undefined ? { pagePrice: offer.price } : {}),
-    ...(offer.currency ? { pageCurrency: offer.currency } : {}),
     lines,
     ...items,
     ...(evidence

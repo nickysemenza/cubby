@@ -2,9 +2,7 @@ import type {
   BrowserEvidenceResult,
   BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
-import type { DebugSnapshot } from "./messages.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
-import { isSharedCommercePage } from "./deny-list.ts";
 
 // Claims and reports require a Chrome extension Origin. Safari's native
 // bridge has no browser Origin and can still poll for regular Pi commands.
@@ -13,12 +11,6 @@ export const supportsBrowserEvidence = BROWSER_TARGET === "chrome";
 type AccountProofKind = "path" | "microdata" | "config";
 
 type DomRead =
-  | {
-      kind: "access";
-      badge: boolean;
-      accountSignals?: DebugSnapshot["accountSignals"];
-      accountProof?: DebugSnapshot["accountProof"];
-    }
   | {
       kind: "profile";
       identity: string;
@@ -46,9 +38,7 @@ export async function readEvidenceDocument(
   expectedUrl: string,
   target:
     | BrowserEvidenceTarget
-    | { kind: "enroll_order"; accountIdentityDigest?: string }
-    | { kind: "inspect_access" }
-    | { kind: "inspect_order" },
+    | { kind: "enroll_order"; accountIdentityDigest?: string },
   allowDisclosure = false,
   identifierSource?: string,
   sharedHistory?: string | null,
@@ -66,7 +56,6 @@ export async function readEvidenceDocument(
   const show = (element: Element) =>
     element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === "visible";
-  let badge = false;
   function accessIssue() {
     if (
       /\b(?:access denied|robot check|verify you are human|sign in)\b/iu.test(
@@ -95,10 +84,8 @@ export async function readEvidenceDocument(
         if (
           /\/recaptcha\/(?:api2|enterprise)\/anchor$/u.test(frame.pathname) &&
           frame.searchParams.get("size") === "invisible"
-        ) {
-          badge = true;
+        )
           continue;
-        }
       }
       return el instanceof HTMLIFrameElement
         ? "Verification frame visible"
@@ -138,12 +125,7 @@ export async function readEvidenceDocument(
   const refused = refusal();
   if (refused) return refused;
 
-  if (target.kind === "inspect_access") return { kind: "access", badge };
-  if (
-    target.kind === "missing_order" ||
-    target.kind === "enroll_order" ||
-    target.kind === "inspect_order"
-  ) {
+  if (target.kind === "missing_order" || target.kind === "enroll_order") {
     const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
     const printedTextVisible = (node: HTMLElement) => {
       const visible = (el: Element) =>
@@ -386,41 +368,8 @@ export async function readEvidenceDocument(
       if (id) proofs.push(JSON.stringify([expected.origin, "config", id]));
       return { proofs, originBound: false, originKind: "config" as const };
     };
-    // Local inspection only. Presence helps distinguish absent markup from
-    // conflicting evidence. These flags never establish account identity.
-    const inspectSignals = () => {
-      const present = (selector: string) =>
-        Array.from(document.querySelectorAll(selector)).some(
-          (el) =>
-            el.closest("nav,[role=navigation],header,[role=banner]") &&
-            !el.closest(
-              hidden + ",main,article,aside,footer,[role=main],[role=article]",
-            ) &&
-            el.checkVisibility({
-              opacityProperty: true,
-              visibilityProperty: true,
-            }),
-        );
-      return {
-        selfLink: present('a[rel~="me"][href]'),
-        accountId: present("[data-account-id]"),
-        person: present(
-          '[itemscope][itemtype~="https://schema.org/Person"],[itemscope][itemtype~="http://schema.org/Person"]',
-        ),
-        identifier: present('[itemprop~="identifier"]'),
-      };
-    };
     const markers = accountProofs();
-    if (!markers?.proofs.length) {
-      if (target.kind === "inspect_order")
-        return {
-          kind: "access",
-          badge,
-          accountSignals: inspectSignals(),
-          accountProof: markers ? "missing" : "invalid_or_conflicting",
-        };
-      return { kind: "refused", reason: "identity" };
-    }
+    if (!markers?.proofs.length) return { kind: "refused", reason: "identity" };
     const { proofs } = markers;
     const digests = await Promise.all(
       proofs.map(async (proof) => {
@@ -437,21 +386,6 @@ export async function readEvidenceDocument(
       return { kind: "refused", reason: "redirect" };
     if (accessIssue()) return { kind: "refused", reason: "challenge" };
     const stable = JSON.stringify(accountProofs()) === JSON.stringify(markers);
-    // Local inspection returns only the proof source, never a digest or path.
-    if (target.kind === "inspect_order") {
-      return {
-        kind: "access",
-        badge,
-        ...(!markers.originBound && { accountSignals: inspectSignals() }),
-        accountProof: !stable
-          ? "changed"
-          : proofs.length === 2
-            ? "both"
-            : markers.originBound
-              ? "origin"
-              : "config",
-      };
-    }
     // Prefer the origin-bound proof for new enrollments. The config digest
     // stays accepted only when re-checking an existing binding.
     const identity =
@@ -1395,56 +1329,4 @@ export async function readEvidenceDocument(
     return { kind: "parcel_page", trackingNumber: id, excerpt };
   };
   return readParcel();
-}
-
-/** Diagnostic for the page already authorized for inspection. Never report
- * frame URLs, account digests or form contents. */
-export async function inspectEvidenceAccess(
-  tabId: number,
-  url: string,
-  mode: DebugSnapshot["reviewKind"],
-) {
-  const store = mode === "order" || mode === "order_list";
-  const sharedHistory =
-    mode === "order_list" && isSharedCommercePage(url) ? url : null;
-  const args: Parameters<typeof readEvidenceDocument> = [
-    url,
-    store ? { kind: "inspect_order" } : { kind: "inspect_access" },
-    false,
-    "",
-    sharedHistory,
-  ];
-  const [read] = await chrome.scripting
-    .executeScript({
-      target: { tabId },
-      func: readEvidenceDocument,
-      args,
-    })
-    .catch(() => []);
-  const result = read?.result;
-  if (result?.kind === "access" && result.accountProof) {
-    const proof = result.accountProof;
-    const recognized =
-      proof === "origin" || proof === "both" || proof === "config";
-    return {
-      orderAccount: recognized
-        ? ("recognized" as const)
-        : ("identity" as const),
-      accountProof: proof,
-      ...(result.accountSignals && { accountSignals: result.accountSignals }),
-    };
-  }
-  if (result?.kind === "access")
-    return {
-      evidenceAccess: result.badge
-        ? "Passive verification badge"
-        : "No verification prompt detected",
-    };
-  const issue = result?.kind === "refused" ? result.accessIssue : undefined;
-  const orderAccount =
-    result?.kind === "refused" ? result.reason : ("unavailable" as const);
-  return {
-    ...(store ? { orderAccount } : {}),
-    ...(issue ? { evidenceAccess: issue } : {}),
-  };
 }

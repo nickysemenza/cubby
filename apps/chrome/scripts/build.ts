@@ -255,7 +255,7 @@ if (isSafari) {
   const permissions = manifestObj["permissions"];
   if (Array.isArray(permissions))
     manifestObj["permissions"] = permissions.filter(
-      (p) => p !== "pageCapture" && p !== "sidePanel" && p !== "tabGroups",
+      (p) => p !== "sidePanel" && p !== "tabGroups",
     );
   const options = manifestObj["options_ui"];
   if (options && typeof options === "object" && "open_in_tab" in options)

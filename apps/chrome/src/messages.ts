@@ -47,57 +47,6 @@ export type Detected = {
   multiRecord?: boolean;
 };
 
-/** Local snapshot returned for native-host page inspection. */
-export type DebugSnapshot = {
-  evidenceAccess?: string;
-  accountSignals?: {
-    selfLink: boolean;
-    accountId: boolean;
-    person: boolean;
-    identifier: boolean;
-  };
-  accountProof?:
-    | "missing"
-    | "invalid_or_conflicting"
-    | "changed"
-    | "origin"
-    | "config"
-    | "both";
-  orderAccount?:
-    | "recognized"
-    | "challenge"
-    | "unavailable"
-    | "identity"
-    | "redirect"
-    | "permission"
-    | "timeout";
-  title: string;
-  pageUrl: string;
-  canonicalUrl: string | null;
-  kind: PageKind;
-  orderId: string | null;
-  candidateOrderIds: string[];
-  orderLocatorUrl: string | null;
-  receiptSignals: boolean;
-  checkoutForm: boolean;
-  challenge: boolean;
-  conflictingOrderIds: boolean;
-  identifiers: ProductIdentifier[];
-  visibleOrderCount: number;
-  linkedOrderCount: number;
-  evidenceGroupCount: number;
-  compactTextChars: number;
-  evidenceBlockCount: number;
-  evidenceLinkCount: number;
-  reviewKind: PageKind;
-  navigationLinkCount: number;
-  anchoredLinkCount: number;
-  evidenceImageCount: number;
-  images: { url: string; width: number; height: number; source: string }[];
-  evidencePreview: string;
-  compactTextPreview: string;
-};
-
 export type WorkerRequest =
   | {
       type: "clip";

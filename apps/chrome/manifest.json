@@ -14,7 +14,6 @@
     "tabGroups",
     "contextMenus",
     "nativeMessaging",
-    "pageCapture",
     "sidePanel"
   ],
   "host_permissions": ["https://*/*"],

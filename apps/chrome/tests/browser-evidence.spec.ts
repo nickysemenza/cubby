@@ -72,8 +72,6 @@ async function setup(
   target: BrowserEvidenceTarget,
   html: string,
   options: {
-    parcelReview?: boolean;
-    legacy?: boolean;
     loseReport?: boolean;
     automatic?: boolean;
     revokedBeforeNavigation?: boolean;
@@ -150,32 +148,28 @@ async function setup(
   const requests: BrowserEvidenceRequest[] = [];
   const results: BrowserEvidenceResult[] = [];
   let given = false;
-  harness.mock.setEvidence(
-    (request) => {
-      requests.push(request);
-      switch (request.action) {
-        case "claim": {
-          const next = given ? null : claim;
-          given = true;
-          return { action: "claim", version: 1, claim: next };
-        }
-        case "check":
-          return {
-            action: "check",
-            version: 1,
-            accepted: !options.revokedBeforeNavigation,
-          };
-        case "report":
-          results.push(request.result);
-          if (options.loseReport) return null;
-          return { action: "report", version: 1, accepted: true };
-        default:
-          throw new Error(`Unexpected evidence action: ${String(request)}`);
+  harness.mock.setEvidence((request) => {
+    requests.push(request);
+    switch (request.action) {
+      case "claim": {
+        const next = given ? null : claim;
+        given = true;
+        return { action: "claim", version: 1, claim: next };
       }
-    },
-    options.parcelReview,
-    options.legacy,
-  );
+      case "check":
+        return {
+          action: "check",
+          version: 1,
+          accepted: !options.revokedBeforeNavigation,
+        };
+      case "report":
+        results.push(request.result);
+        if (options.loseReport) return null;
+        return { action: "report", version: 1, accepted: true };
+      default:
+        throw new Error(`Unexpected evidence action: ${String(request)}`);
+    }
+  });
   return {
     harness,
     visited,
@@ -1061,23 +1055,6 @@ test("a separate progress list cannot resolve an unknown parcel status", async (
   }
 });
 
-test("a server without parcel review cannot trigger a tracking visit", async () => {
-  const fixture = await setup(
-    trackingDestination("https://tools.usps.com", "9400000000000000000000"),
-    "<main>Delivered</main>",
-    { parcelReview: false },
-  );
-  try {
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([{ kind: "refused", reason: "unavailable" }]);
-    expect(fixture.visits()).toBe(0);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
 test("revocation after claim blocks the first external request", async () => {
   const fixture = await setup(
     trackingDestination("https://www.ups.com", "1Z0000000000000000"),
@@ -1196,15 +1173,11 @@ test("checks a single store order with an exact signed-in config ID", async () =
   }
 });
 
-test("a pending-only poll still reaches Pi on Worker rollback", async () => {
+test("a pending-only poll still reaches Pi", async () => {
   const harness = await launch("consented");
   try {
     const { mock } = harness;
-    mock.setEvidence(
-      () => ({ action: "claim", version: 1, claim: null }),
-      false,
-      true,
-    );
+    mock.setEvidence(() => ({ action: "claim", version: 1, claim: null }));
     mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
       config.trackingSites = DEFAULT_TRACKING_SITES;
@@ -1240,9 +1213,8 @@ test("a pending-only poll still reaches Pi on Worker rollback", async () => {
     const poll = mock.callsTo("commands/next")[polls]?.body;
     expect(poll).toMatchObject({
       trackingOrigins: ["https://tools.usps.com"],
-      pendingEvidence: { action: "claim", version: 1 },
+      evidence: { action: "claim", version: 1, pendingOnly: true },
     });
-    expect(poll).not.toHaveProperty("evidence");
   } finally {
     await harness.cleanup();
   }
@@ -1305,7 +1277,7 @@ for (const accepted of [false, true]) {
               verifiedStatus: null,
             }
           : null;
-      }, true);
+      });
       const page = await connect(harness);
       await page.locator("#tracking-sites summary").click();
       await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
@@ -1517,7 +1489,6 @@ for (const [label, markup] of [
     const fixture = await setup(
       trackingDestination("https://www.ups.com", trackingNumber),
       `<main><p>Tracking number: ${trackingNumber}</p><p>Delivered</p>${markup}</main>`,
-      { parcelReview: true },
     );
     try {
       await fixture.start();
@@ -1542,7 +1513,7 @@ for (const interactive of [false, true]) {
         `<title>Tracking</title><main><div>Tracking number: ${trackingNumber}</div><div>Delivered</div></main>
        <div class="grecaptcha-badge"><iframe src="/recaptcha/api2/anchor?size=invisible"></iframe></div>
        ${interactive ? '<dialog open style="opacity:0"><iframe src="/recaptcha/api2/bframe"></iframe></dialog>' : ""}`,
-        { parcelReview: true, automatic: true },
+        { automatic: true },
       );
       try {
         const page = await fixture.harness.context.newPage();
@@ -1695,7 +1666,6 @@ test("Pi receives the visible parcel result without a carrier layout or surround
   const fixture = await setup(
     trackingDestination("https://tools.usps.com", trackingNumber),
     `<iframe hidden src="/captcha"></iframe><nav>Another shipment</nav><main><section><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><aside><a href="#events">Moving through the network</a></aside></section><footer>Account settings</footer></main>`,
-    { parcelReview: true },
   );
   try {
     await fixture.start();
@@ -1722,7 +1692,6 @@ test("a second formatted parcel number stops the excerpt before transmission", a
   const fixture = await setup(
     trackingDestination("https://tools.usps.com", trackingNumber),
     `<main><p>${trackingNumber}</p><section>1234 5678 9012 Delivered</section></main>`,
-    { parcelReview: true },
   );
   try {
     await fixture.start();
@@ -1740,7 +1709,6 @@ test("a committed parcel remains readable while an image is pending", async () =
   const fixture = await setup(
     trackingDestination("https://tools.usps.com", trackingNumber),
     `<article><p>${trackingNumber}</p><p>Moving through the network</p><img src="/pending.png"></article>`,
-    { parcelReview: true },
   );
   try {
     let requested = false;
@@ -1767,7 +1735,6 @@ test("tracking controls cannot pull in a private footer", async () => {
   const fixture = await setup(
     trackingDestination("https://tools.usps.com", trackingNumber),
     `<main><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><footer>Private account details</footer></main>`,
-    { parcelReview: true },
   );
   try {
     await fixture.start();
@@ -1825,48 +1792,46 @@ test("uses the signed-in order history without another visit or closing the memb
   }
 });
 
-for (const legacy of [false, true]) {
-  test(`an order account mismatch stays paused after report loss · legacy ${legacy}`, async () => {
-    const profile = await storeProfile();
-    const digest = profile.accountIdentityDigest;
-    const fixture = await setup(
-      await storeOrderTarget({ identity: digest }),
-      `${storeNav("another-buyer")}<main><h1>Purchase history</h1></main>`,
-      { automatic: true, legacy, loseReport: true, enroll: false },
+test("an order account mismatch stays paused after report loss", async () => {
+  const profile = await storeProfile();
+  const digest = profile.accountIdentityDigest;
+  const fixture = await setup(
+    await storeOrderTarget({ identity: digest }),
+    `${storeNav("another-buyer")}<main><h1>Purchase history</h1></main>`,
+    { automatic: true, loseReport: true, enroll: false },
+  );
+  try {
+    const grant = fixture.harness.mock.config.grant.id;
+    const key = "orderHistoryProfiles:" + grant;
+    const pause = "evidencePause:" + grant + ":" + digest;
+    await fixture.harness.worker.evaluate(
+      async (values) => chrome.storage.local.set(values),
+      { [key]: [profile] },
     );
-    try {
-      const grant = fixture.harness.mock.config.grant.id;
-      const key = "orderHistoryProfiles:" + grant;
-      const pause = "evidencePause:" + grant + ":" + digest;
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results, { timeout: 15000 })
+      .toEqual([{ kind: "refused", reason: "identity" }]);
+    const report = fixture.requests.find((r) => r.action === "report");
+    expect(report?.profilePaused).toBe(true);
+    await expect
+      .poll(() =>
+        fixture.harness.worker.evaluate(async () => {
+          const { activity } = await chrome.storage.local.get("activity");
+          return Array.isArray(activity) ? activity[0]?.detail : undefined;
+        }),
+      )
+      .toContain("could not confirm this report");
+    expect(
       await fixture.harness.worker.evaluate(
-        async (values) => chrome.storage.local.set(values),
-        { [key]: [profile] },
-      );
-      await fixture.start();
-      await expect
-        .poll(() => fixture.results, { timeout: 15000 })
-        .toEqual([{ kind: "refused", reason: "identity" }]);
-      const report = fixture.requests.find((r) => r.action === "report");
-      expect(report?.profilePaused).toBe(legacy ? undefined : true);
-      await expect
-        .poll(() =>
-          fixture.harness.worker.evaluate(async () => {
-            const { activity } = await chrome.storage.local.get("activity");
-            return Array.isArray(activity) ? activity[0]?.detail : undefined;
-          }),
-        )
-        .toContain("could not confirm this report");
-      expect(
-        await fixture.harness.worker.evaluate(
-          async (keys) => chrome.storage.local.get(keys),
-          [key, pause],
-        ),
-      ).toEqual({ [key]: [profile], [pause]: true });
-    } finally {
-      await fixture.harness.cleanup();
-    }
-  });
-}
+        async (keys) => chrome.storage.local.get(keys),
+        [key, pause],
+      ),
+    ).toEqual({ [key]: [profile], [pause]: true });
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
 
 test("an automatic history challenge stops further checks on that profile", async () => {
   const customerId = "A1SYNTHETIC1234";
@@ -1959,7 +1924,6 @@ for (const ambiguous of [
     ${ambiguous === "account" ? "</aside>" : ambiguous === "multiple" ? "<button>Show details</button>" : ""}</main>
     <template><article><div>Tracking ID: <b>${trackingNumber}</b><button>Copy</button><button>Share</button></div>
     <section>Travel history <p>On the way</p></section><section>Shipment facts <p>${trackingNumber}</p></section></article></template>`,
-      { parcelReview: true },
     );
     try {
       await fixture.start();
@@ -1987,7 +1951,6 @@ test("a repeated tracking number cannot widen a parcel result", async () => {
   const fixture = await setup(
     trackingDestination("https://www.fedex.com", trackingNumber),
     `<main><div><b>${trackingNumber}</b><p>On the way</p></div><section>Other shipment delivered to private address</section><p>${trackingNumber}</p></main>`,
-    { parcelReview: true },
   );
   try {
     await fixture.start();
@@ -2016,7 +1979,6 @@ for (const layout of [desktopParcelDetails, dividedParcelDetails])
           "<template>" +
           layout(trackingNumber) +
           "</template>",
-        { parcelReview: true },
       );
       try {
         await fixture.start();
@@ -2224,22 +2186,13 @@ test("local activateUpdate rejects web bridge callers and defers reload on disk 
     const outcome = await harness.worker.evaluate(async () => {
       const scope = globalThis as ReloadProbe;
       const reply = await scope.nativeCommand("activateUpdate");
-      const duringReload = await scope.nativeCommand("inspectUrl", {
-        url: "https://store.example/orders",
-      });
       return {
         reply,
-        duringReload,
         reloadCountAtReply: scope.__reloadCount ?? 0,
       };
     });
     expect(outcome).toEqual({
       reply: { id: "local", ok: true, data: { reloading: true } },
-      duringReload: {
-        id: "local",
-        ok: false,
-        error: "Cubby Capture is reloading an update.",
-      },
       reloadCountAtReply: 0,
     });
     await expect

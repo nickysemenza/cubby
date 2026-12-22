@@ -19,7 +19,7 @@ const sharedPlatformHosts = [
 
 // The worker and offline replay must apply the same page and storefront limits.
 export function bundleLimits(
-  mode: BundleReadMode | "diagnostics",
+  mode: BundleReadMode,
   jsonLdSchema: Limits["jsonLdSchema"],
   requestedPage?: string,
   sectionHint?: string | null,
@@ -33,10 +33,10 @@ export function bundleLimits(
       recipeHtml: 0,
     };
   const domain = requestedPage && orderLinkDomain(requestedPage);
-  const extended = mode === "investigation" || mode === "diagnostics";
+  const extended = mode === "investigation";
   return {
     ...base,
-    mode: mode === "diagnostics" ? "evidence" : mode,
+    mode,
     text: extended ? BROWSER_COMMAND_MAX_TEXT_CHARS : 12_000,
     ...(extended && { imageLimit: BROWSER_COMMAND_MAX_IMAGES }),
     recipeHtml: RECIPE_HTML_LIMIT,

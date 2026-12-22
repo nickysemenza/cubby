@@ -13,7 +13,6 @@ import {
   type PageProbe,
   waitForStableDom,
 } from "../src/compact-bundle.ts";
-import type { DebugSnapshot } from "../src/messages.ts";
 
 function queueRead(
   mock: MockCubby,
@@ -2114,121 +2113,6 @@ test("shared account entry and numeric pagination survive crowded histories", as
   }
 });
 
-test("local inspection matches the shared history boundary without hiding challenges or detail pages", async () => {
-  const harness = await launch("consented", { nativeProbe: true });
-  const accountNav =
-    '<nav data-account-id="customer-42" aria-label="My account"><a rel="me" href="/members/customer-42">My profile</a></nav>';
-  const listPage = (prefix: string, extra = "") =>
-    `<title>Orders</title>${accountNav}${extra}<main><h1>Order History</h1>
-    <article>Order #SYN-1001 <a href="${prefix}/SYN-1001">View order details</a></article>
-    <article>Order #SYN-1002 <a href="${prefix}/SYN-1002">View order details</a></article></main>`;
-  try {
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(
-          () =>
-            typeof (globalThis as { nativeCommand?: unknown }).nativeCommand,
-        ),
-      )
-      .toBe("function");
-    const inspect = async (url: string, body: string) => {
-      await harness.serve(url, body);
-      const tab = await visit(harness, url);
-      try {
-        await tab.bringToFront();
-        const reply = await harness.worker.evaluate(() =>
-          (
-            globalThis as unknown as {
-              nativeCommand: (
-                cmd: string,
-                payload?: unknown,
-              ) => Promise<{ ok: boolean; data?: DebugSnapshot }>;
-            }
-          ).nativeCommand("inspectActiveTab", {}),
-        );
-        return reply.ok ? (reply.data ?? null) : null;
-      } finally {
-        await tab.close();
-      }
-    };
-
-    const unscoped = await inspect(
-      "https://shopify.com/account/orders",
-      listPage("/account/orders"),
-    );
-    expect(unscoped).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "unavailable",
-    });
-    expect(unscoped?.accountProof).toBeUndefined();
-    expect(unscoped?.evidenceAccess).toBeUndefined();
-
-    const conflicting = await inspect(
-      "https://shopify.com/orders",
-      `<title>Orders</title>${accountNav}<main><h1>Order History</h1>
-      <p>Order #SYN-1001 · Total $12.00</p>
-      <p>Order #SYN-1002 · Total $15.00</p></main>`,
-    );
-    expect(conflicting).toMatchObject({
-      kind: "order",
-      reviewKind: "order_list",
-      orderAccount: "unavailable",
-    });
-    expect(conflicting?.accountProof).toBeUndefined();
-
-    const challenged = await inspect(
-      "https://shop.app/account/orders",
-      listPage(
-        "/account/orders",
-        '<form action="/checkpoint/verify"><button type="submit">Continue</button></form>',
-      ),
-    );
-    expect(challenged).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "challenge",
-      evidenceAccess: "Account checkpoint",
-    });
-    expect(challenged?.accountProof).toBeUndefined();
-
-    const scoped = await inspect(
-      "https://shopify.com/123456/account/orders",
-      listPage("/123456/account/orders"),
-    );
-    expect(scoped).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "recognized",
-      accountProof: "origin",
-    });
-
-    const detail = await inspect(
-      "https://shopify.com/123456/account/orders/SYN-1001",
-      `<title>Order #SYN-1001</title>${accountNav}<main><h1>Order #SYN-1001</h1><p>Confirmed January 15, 2026</p><p>Total $40.10 USD</p></main>`,
-    );
-    expect(detail).toMatchObject({
-      kind: "order",
-      reviewKind: "order",
-      orderAccount: "recognized",
-      accountProof: "origin",
-    });
-
-    const firstParty = await inspect(
-      "https://studio.example/account/orders",
-      listPage("/account/orders"),
-    );
-    expect(firstParty).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "recognized",
-      accountProof: "origin",
-    });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("Pi reads printed rows without building a second receipt", async ({
   page,
 }) => {
@@ -2273,8 +2157,6 @@ test("Pi reads printed rows without building a second receipt", async ({
     );
     document.querySelector("p")?.remove();
   });
-  expect((await read("probe")).pagePrice).toBeUndefined();
-  expect((await read("context")).pagePrice).toBe(5);
   const receipt = await read("investigation");
   expect(receipt.kind).toBe("product");
   expect(receipt.hasItemRow).toBe(true);
@@ -2952,93 +2834,9 @@ test("product fields survive unrelated metadata without forwarding the tag colle
     kind: "product",
     identifiers: { sku: "MUG-1" },
     candidateImageUrls: ["https://fixture.test/mug.jpg?v=3"],
-    pagePrice: 12.5,
-    pageCurrency: "CAD",
   });
   expect(result).not.toHaveProperty("openGraph");
   expect(JSON.stringify(result)).not.toContain("SYNTHETIC-SECRET");
-});
-
-test("shopping memory reads only a unique selected one-time offer", async ({
-  page,
-}) => {
-  await page.route("https://fixture.test/**", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: "<main><h1>Sample item</h1></main>",
-    }),
-  );
-  await page.goto("https://fixture.test/products/sample");
-  const read = async (html: string) => {
-    await page.setContent(`<main><h1>Sample item</h1>${html}</main>`);
-    return (
-      await page.evaluate(compactPageBundle, {
-        text: 24000,
-        recipeHtml: 0,
-        mode: "evidence" as const,
-        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-      })
-    ).pagePrice;
-  };
-  const choice = (text: string) =>
-    `<div role="button" aria-expanded="true"><h3>One-time purchase <span>${text}</span></h3></div>`;
-  expect(
-    await read(
-      `<div role="radio" aria-checked="true">Subscribe $14.00</div>${choice('<span style="opacity:0">$15.50</span><span aria-hidden="true">$15.50</span> $1.55 per ounce')}`,
-    ),
-  ).toBe(15.5);
-  expect(
-    await read(
-      choice(
-        '<span style="opacity:0"> $15.50 </span><span aria-hidden="true">$15.50</span>',
-      ),
-    ),
-  ).toBe(15.5);
-  expect(
-    await read(choice('<span style="opacity:0">$13</span>')),
-  ).toBeUndefined();
-  expect(
-    await read(
-      choice(
-        '<span style="opacity:0">$13</span><span aria-hidden="true">$16</span>',
-      ),
-    ),
-  ).toBeUndefined();
-  const panel = (text: string, button = "Add to cart") =>
-    `<div role="tabpanel">${text}<button>${button}</button></div>`;
-  const unit = '$18.00<span aria-hidden="true">$18.00</span> ($9.00 / kg)';
-  expect(await read(panel(unit))).toBe(18);
-  expect(await read(panel(unit, "More"))).toBeUndefined();
-  expect(await read(panel(unit) + panel(unit))).toBeUndefined();
-  expect(await read(panel("$18.00 – $20.00 ($9.00 / kg)"))).toBeUndefined();
-  expect(
-    await read(choice("$17.50").replace("One-time purchase", "Buy New")),
-  ).toBe(17.5);
-  expect(await read(choice("$12.00") + choice("$15.50"))).toBeUndefined();
-  expect(await read(choice("$10.00 – $25.00"))).toBeUndefined();
-  expect(await read(choice("<s>$25.00</s> $19.00"))).toBe(19);
-  expect(
-    await read(`<div data-private>${choice("$13.00")}</div>`),
-  ).toBeUndefined();
-  expect(
-    await read('<div itemprop="price">$12.00 or $8.00</div>'),
-  ).toBeUndefined();
-  const price = '<span data-testid="product-price">$16.00</span>';
-  for (const style of ["opacity:0", "visibility:hidden", "display:none"]) {
-    expect(
-      await read(
-        `<div style="${style}"><span itemprop="price" content="99">$99</span></div>${price}`,
-      ),
-    ).toBe(16);
-  }
-  expect(
-    await read(choice('<span style="visibility:hidden">$99</span>')),
-  ).toBeUndefined();
-  expect(
-    await read('<span itemprop="price">$19</span>' + price),
-  ).toBeUndefined();
-  expect(await read(choice("") + price)).toBe(16);
-  expect(await read('<meta itemprop="price" content="28.25">')).toBe(28.25);
 });
 
 test("investigation keeps repeated photo positions without recognized order cards", async () => {

@@ -8,12 +8,6 @@ import { initSync, json_ld_schema } from "@cubby/recipebridge/capture-web";
 import { bundleLimits } from "../src/bundle-limits.ts";
 import { chromium, type Page } from "@playwright/test";
 import { compactPageBundle, type PageBundle } from "../src/compact-bundle.ts";
-import {
-  CORPUS_HTML_BUDGET,
-  CORPUS_PATH_PATTERN,
-  readCorpusHtml,
-} from "../src/corpus-snapshot.ts";
-import { settleImages } from "../src/page-archive.ts";
 
 const files = process.argv.slice(2);
 const loop = files[0] === "--loop";
@@ -56,8 +50,7 @@ async function archiveAddress(file: string) {
   return address ? new URL(address).href : null;
 }
 
-async function orderEvidence(page: Page, href: string | null, reader: string) {
-  if (!href) return null;
+async function orderEvidence(page: Page, href: string, reader: string) {
   const limits = bundleLimits("investigation", json_ld_schema(), href);
   const bundle = await page.evaluate<PageBundle>(
     `((location) => { ${reader}; return compactPageBundle(${JSON.stringify(limits)}) })(new URL(${JSON.stringify(href)}))`,
@@ -126,39 +119,23 @@ try {
         );
       await page.goto(url);
       if (page.url() !== url) throw new Error("Unexpected navigation");
-      const images = await page.evaluate<
-        Awaited<ReturnType<typeof settleImages>>
-      >(`(${settleImages.toString()})(${JSON.stringify(url)},"inspect")`);
       const href = await archiveAddress(file);
-      const snapshot = await page.evaluate<ReturnType<typeof readCorpusHtml>>(
-        `((location) => (${readCorpusHtml.toString()})(location.href,${JSON.stringify(CORPUS_PATH_PATTERN)},${CORPUS_HTML_BUDGET}))(new URL(${JSON.stringify(href ?? url)}))`,
-      );
-      if (!images || !("html" in snapshot))
-        throw new Error("Unreadable archive");
-      const tags = snapshot.html.match(/<img [^>]*>/gu) ?? [];
-      const urls = tags.filter((tag) => tag.includes(' src="https:')).length;
-      if (loop && !href) {
+      if (!href) {
         console.error("Missing HTTPS snapshot address for archive", index + 1);
         process.exitCode = 1;
         continue;
       }
       const orders = await orderEvidence(page, href, initial);
-      if (loop && href)
-        retained.push({ page, href, baseline: JSON.stringify(orders) });
+      if (loop) retained.push({ page, href, baseline: JSON.stringify(orders) });
       console.log(
         JSON.stringify({
           archive: index + 1,
           scale,
-          images,
-          renderedDigest: orders?.renderedDigest ?? null,
-          orderPhotos: orders?.orderPhotos ?? null,
-          orderLinks: orders?.orderLinks ?? null,
-          snapshotLinks: snapshot.html.match(/<a href="/gu)?.length ?? 0,
-          snapshotImages: tags.length,
-          urls,
+          renderedDigest: orders.renderedDigest,
+          orderPhotos: orders.orderPhotos,
+          orderLinks: orders.orderLinks,
         }),
       );
-      if (!urls || images.placeholders) process.exitCode = 1;
     } catch {
       console.error("Cannot inspect archive", index + 1);
       process.exitCode = 1;

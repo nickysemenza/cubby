@@ -5,12 +5,6 @@
  * access).
  */
 declare namespace chrome {
-  namespace pageCapture {
-    function saveAsMHTML(
-      details: { tabId: number },
-      callback: (blob?: Blob) => void,
-    ): void;
-  }
   namespace runtime {
     const id: string;
     function getManifest(): { version: string };

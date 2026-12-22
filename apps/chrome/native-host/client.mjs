@@ -4,7 +4,7 @@
  *
  * Usage:
  *   pnpm --dir apps/chrome native-host:call '{"command":"ping"}'
- *   pnpm --dir apps/chrome native-host:call '{"command":"inspectActiveTab"}'
+ *   pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'
  */
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
