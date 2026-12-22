@@ -18,7 +18,6 @@ import {
 import type {
   IngestRetailerCaptureInput,
   IngestRetailerCaptureItemOut,
-  IngestRetailerCaptureOut,
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -86,7 +85,13 @@ function buildExtractionOutcome(
   reviewHold?: CaptureReviewHold,
 ): ImportExtractionOutcome {
   const outcome = conservedExtractionOutcome(order, vendorName);
-  if (!reviewHold) return outcome;
+  return reviewHold ? heldOutcome(outcome, reviewHold) : outcome;
+}
+
+function heldOutcome(
+  outcome: ImportExtractionOutcome,
+  reviewHold: CaptureReviewHold,
+): ImportExtractionOutcome {
   // A held capture keeps its candidate for review and never books money,
   // whatever its arithmetic says: the hold is recorded on every status, so an
   // unpriced or foreign order that would otherwise book alone waits too. Its
@@ -219,10 +224,24 @@ type PreparedCaptureOrder = {
   extraction: ImportExtractionOutcome;
 };
 
+/** One recorded capture, before anything settles it. */
+export type RetailerCaptureIntakeItem = Omit<
+  IngestRetailerCaptureItemOut,
+  "settlementStatus" | "settlementReason" | "purchaseId"
+> & { observationId: string };
+
+type RetailerCaptureIntake = {
+  ingestedCount: number;
+  replayedCount: number;
+  recordedDecisionCount: number;
+  items: RetailerCaptureIntakeItem[];
+};
+
 /**
  * Durably record normalized retailer order captures as immutable kernel
- * evidence (`SourceOrderObservation` + `PurchasePaymentEvidence`) and wake the
- * background kernel runner for asynchronous convergence.
+ * evidence (`SourceOrderObservation` + `PurchasePaymentEvidence`). Nothing
+ * settles later on its own: each caller settles what this records, as
+ * `ingestAndSettleRetailerCaptures` does for a batch.
  */
 export async function ingestRetailerCapture(
   db: Database,
@@ -236,7 +255,6 @@ export async function ingestRetailerCapture(
       actor: ActorContext,
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
-    wakeAfterCommit?: (tx: Database) => Promise<void>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
     /**
      * Hold every order for review with this detail instead of letting it
@@ -244,8 +262,22 @@ export async function ingestRetailerCapture(
      * durable: no later reconcile books it until a member releases it.
      */
     reviewHold?: CaptureReviewHold;
+    /**
+     * The hold a receipt already waits under. A changed copy of it then waits
+     * too, and files nothing for the order. Evidence already on a Purchase
+     * keeps its state, but its new assignments wait like any held copy's.
+     */
+    findHold?: (
+      tx: Database,
+      receipt: {
+        vendorId: VendorId;
+        externalKey: string;
+        orderId: string | null;
+        orderedAt: string | null;
+      },
+    ) => Promise<CaptureReviewHold | null>;
   },
-): Promise<IngestRetailerCaptureOut> {
+): Promise<RetailerCaptureIntake> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
   // across the entire batch (O(1) SQL queries regardless of order/line count).
   const vendorCodes = uniq(input.orders.map((order) => order.vendorId));
@@ -454,6 +486,7 @@ export async function ingestRetailerCapture(
         sourceKind: sourceOrderObservation.sourceKind,
         sourceExternalKey: sourceOrderObservation.sourceExternalKey,
         checksum: sourceOrderObservation.checksum,
+        purchaseId: sourceOrderObservation.purchaseId,
       })
       .from(sourceOrderObservation)
       .where(
@@ -466,6 +499,17 @@ export async function ingestRetailerCapture(
         ),
       );
     const existingIds = new Set(existingRows.map((row) => row.id));
+    const waiting = new Map<PreparedCaptureOrder, ImportExtractionOutcome>();
+    for (const item of deps?.findHold ? prepared : []) {
+      const { externalKey } = item.raw.source;
+      const hold = await deps!.findHold!(tx, {
+        vendorId: item.vendorId,
+        externalKey,
+        orderId: item.raw.orderId,
+        orderedAt: item.raw.orderedAt ?? null,
+      });
+      if (hold) waiting.set(item, heldOutcome(item.extraction, hold));
+    }
 
     const observations = await (
       deps?.appendOrderEvidence ?? appendOrderEvidence
@@ -473,6 +517,7 @@ export async function ingestRetailerCapture(
       tx,
       prepared.map((item) => ({
         orderKey: item.orderKey,
+        heldExtraction: waiting.get(item),
         input: {
           orderLocator: item.raw.orderLocator ?? item.raw.source.externalKey,
           targetPurchaseId: item.targetPurchaseId,
@@ -557,8 +602,7 @@ export async function ingestRetailerCapture(
     };
 
     const decisions: CaptureDecisionInput[] = [];
-    const allQueuedScopes = new Set<string>();
-    const items: IngestRetailerCaptureItemOut[] = [];
+    const items: RetailerCaptureIntakeItem[] = [];
     let ingestedCount = 0;
     let replayedCount = 0;
 
@@ -587,9 +631,10 @@ export async function ingestRetailerCapture(
 
       // A held capture decides nothing for the order until its member
       // releases it: every assignment parks under the observation alone.
-      const parkedSubject = isBrowserReviewHeld(observation.extraction)
-        ? heldDecisionSubject(observation.id)
-        : null;
+      const parkedSubject =
+        waiting.has(item) || isBrowserReviewHeld(observation.extraction)
+          ? heldDecisionSubject(observation.id)
+          : null;
       const itemDecisions: CaptureDecisionInput[] = [];
       const maybeAssign = (
         orderSubject: string,
@@ -650,11 +695,9 @@ export async function ingestRetailerCapture(
       }
 
       decisions.push(...itemDecisions);
-      const queuedForItem =
-        !replayed || itemDecisions.length > 0 ? scopeKeys : [];
-      for (const key of queuedForItem) allQueuedScopes.add(key);
 
       items.push({
+        observationId: observation.id,
         externalKey: item.raw.source.externalKey,
         orderId: item.raw.orderId,
         checksum: item.checksum,
@@ -670,16 +713,11 @@ export async function ingestRetailerCapture(
               ? "unreadable"
               : null,
         recordedDecisionCount: itemDecisions.length,
-        queuedScopeCount: queuedForItem.length,
       });
     }
 
     if (decisions.length) {
       await (deps?.decide ?? insertCaptureDecisions)(tx, actor, decisions);
-    }
-
-    if ((ingestedCount > 0 || decisions.length > 0) && deps?.wakeAfterCommit) {
-      await deps.wakeAfterCommit(tx);
     }
 
     // A capture that already reached a Purchase (a replay of one the kernel
@@ -705,9 +743,6 @@ export async function ingestRetailerCapture(
       ingestedCount,
       replayedCount,
       recordedDecisionCount: decisions.length,
-      queuedScopes: allQueuedScopes.size,
-      reconciledScopes: 0,
-      ledgerChangesApplied: false,
       items,
     };
   });

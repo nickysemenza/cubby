@@ -39,6 +39,7 @@ const SELF_GOVERNED_ACTIONS = new Set<string>([
   "product_enrichment.verify_images",
   "run.propose_groups",
   "run.commit_group",
+  "run.itemize_purchase",
 ] satisfies CubbyMcpMutationAction[]);
 
 export const purchaseAgentSelfGoverned = (action: string) =>

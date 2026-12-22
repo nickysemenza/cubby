@@ -1,5 +1,6 @@
 import {
   browserEvidenceRef,
+  browserPageReference,
   BROWSER_COMMAND_LEASE_MS,
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
@@ -1066,6 +1067,7 @@ export async function readInitialBrowserPage(
   if (!observation) return;
   return {
     evidenceRef: await browserEvidenceRef(cached.commandId),
+    pageRef: await browserPageReference(cached.commandId),
     observation,
   };
 }

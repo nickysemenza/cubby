@@ -1,4 +1,5 @@
 import {
+  browserPageReference as reference,
   memberBrowserReceipt,
   type memberBrowserCommand,
 } from "@cubby/schemas/browser-repair";
@@ -17,7 +18,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
-import { browserPageReference as reference } from "../policy/browser-page-reference";
 import { browserDisplayLabel } from "../policy/browser-policy";
 import {
   enqueueBrowserCommand,

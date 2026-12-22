@@ -8,7 +8,7 @@ import {
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { loadMailAttachmentPdfMarkdown } from "~/domains/purchase-import/server/operations/mail-tool";
@@ -16,6 +16,10 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
+import {
+  readRunItemization,
+  undoPurchaseItemization,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
 import {
   loadActivePurchaseRepairRun,
@@ -30,11 +34,14 @@ import {
   loadSavedOrderContext,
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
+import { itemizePurchase } from "~/domains/retailer-capture/server/operations/itemize-purchase";
 import {
   requestMemberPage,
   readMemberPage,
 } from "~/domains/retailer-capture/server/operations/member-browser";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
+import { setItemizationSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -95,10 +102,18 @@ import {
   withTransaction,
   databaseForTransaction,
 } from "~/server/db/helpers/core";
-import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
+import {
+  oauthRefreshToken,
+  purchase,
+  run as runTable,
+} from "~/server/db/schema";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import {
+  bindWriteContext,
+  type AuthenticatedRequestContext,
+} from "~/server/http/request-context";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { readExternalGateForRun } from "~/server/machinery/cron-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -360,6 +375,54 @@ export const runHandlers = implementOperationDomain(runContract, {
       readMemberPage(tx, id, dispatch, input.pageRef),
     );
   },
+  // It opens its own transactions: a model reads the page between them, and
+  // the money lock comes before the Run row, as in every delegated write.
+  itemizePurchase: async (context, { runId, ...request }) =>
+    itemizePurchase(
+      context.db,
+      { ...context.actorContext, writeSource: "pi_repair" },
+      (db, work) =>
+        withPrivateRepair(
+          bindWriteContext(context, db),
+          runId,
+          async (tx, id, generation) => {
+            await checkPiWriteScope(tx);
+            return work(tx, { runId: id, generation });
+          },
+          "no key update",
+        ),
+      request,
+    ),
+  undoItemizePurchase: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    const party = await memberParty(context);
+    const [target] = await getDb(context.db)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.shortcode, input.purchaseShortcode),
+          isNull(purchase.deletedAt),
+          memberOwnsPurchase({ ledgerPartyId: sql`${party.id}` }),
+        ),
+      );
+    if (!target)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Only the member who owns this purchase can undo its itemization.",
+      );
+    const { replayed } = await undoPurchaseItemization(
+      context.db,
+      { ...context.actorContext, writeSource: "repair_undo" },
+      { purchaseId: target.id, receiptRef: input.receiptRef },
+    );
+    return { ...input, replayed };
+  },
+  setItemization: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    await memberParty(context);
+    return setItemizationSwitch(context.db, input);
+  },
   repairImage: async (context, { runId, stagedMediaKeys }) =>
     readRepairImages(() =>
       withPrivateRepair(context, runId, (tx, id, dispatch) =>
@@ -600,6 +663,10 @@ export const runHandlers = implementOperationDomain(runContract, {
               userId: context.auth.userId,
               ledgerPartyId: party.id,
             })
+          : undefined,
+      itemization:
+        party && run.purpose === "purchase_repair"
+          ? await readRunItemization(context.db, runId, context.auth.userId)
           : undefined,
       publicManual:
         party && run.purpose === "background"

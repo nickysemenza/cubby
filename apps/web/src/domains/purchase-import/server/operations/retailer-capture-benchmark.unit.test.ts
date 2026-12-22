@@ -545,7 +545,6 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
             >(obs);
           }),
         decide: async () => fromAny(undefined),
-        wakeAfterCommit: async () => undefined,
       };
 
       for (const [chunkIndex, chunk] of chunks.entries()) {

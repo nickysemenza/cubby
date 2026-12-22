@@ -5,8 +5,10 @@ import {
 import {
   type AgentImportRunPurpose,
   PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
+  PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
@@ -237,13 +239,28 @@ citations. Cubby applies the member’s policy.
    - Before proposing \`createProduct\` on any \`link_expense_product\` action,
      call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` directly or in Code Mode with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`.
      Batch up to 20 receipt titles with optional brand. Supply the seller's printed SKU or item number in \`sku\`. Review all external_id candidates before creating a Product. A null skuCollision can mean several Products share the code.
-6. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
+6. Itemize before proposing. When \`mode\` is \`repair\`, \`targetKind\` is \`purchase\`
+   and the target's gaps include \`missing_items\`, first find the page that prints
+   the whole order: number, date, every item and the grand total.
+   - Call \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\` with action \`${PURCHASE_REPAIR_ITEMIZE_ACTION}\`. Use that page's
+     \`savedPageRef\` as \`pageRef\` and copy every value exactly as printed. Include
+     every item, charge, payment and refund. Never compute or guess a value. Use
+     null when the page prints none.
+   - \`status: "applied"\` means Cubby booked the items. Call \`inspect_target_purchase\`
+     again, then propose Product links and photos for the new Expense shortcodes.
+   - \`status: "refused"\` changed nothing. For \`readings_disagree\` or \`not_printed\`,
+     check the named \`field\` against the page and correct a value you misread once
+     under a new \`requestKey\`. For \`reader_unavailable\`, send the same request once
+     more. Otherwise cite the reason in a finding and leave the gap open.
+   - In investigate mode report the printed items as a finding instead.
+7. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.
    - Copy each \`evidenceQuote\` exactly from one continuous passage on its
      \`sourceUrl\`. Put comparisons and summaries of separate rows in \`detail\`.
      Use \`collapsedItems\` to account for folded rows. Only cite visible text.
    - Summarize verified facts and remaining gaps. Describe actions as proposals.
-     Never claim a proposed change was saved or applied. In investigate mode
+     Never claim a proposed change was saved or applied. Items Cubby confirmed
+     as applied are done, so say so in the summary. In investigate mode
      all actions are suggestions. In repair mode Cubby checks each action
      before applying it or requesting review.
 `;

@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import {
   BROWSER_READ_BATCH_SIZE,
+  browserPageReference,
   type PurchaseRepairRunInput,
   startPurchaseRepairInput,
 } from "@cubby/schemas/browser-repair";
@@ -51,7 +52,10 @@ import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecords,
+  insertPurchaseEventRows,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPendingImageRecord } from "~/domains/image/server/repo/image";
 import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
@@ -127,6 +131,7 @@ import {
   orderMailEvent,
   aiUsage,
   browserAgentCommand,
+  browserCompanionGrant,
   browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
@@ -136,6 +141,7 @@ import {
   entityExternalId,
   dataExceptionRecord,
   externalSource,
+  financialTransactionAllocation,
   product,
   purchase,
   run,
@@ -642,6 +648,310 @@ describe("non-agent host service authority", () => {
     expect(completedProduct?.savedOrders).toBeUndefined();
     expect(completedProduct?.pendingIntervention).toBeNull();
     expect(readProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a private repair Run make its one write, and only the member undo it", async () => {
+    const { party, owned, host } = await services();
+    const db = getDb(ctx.db);
+    const day = "2026-02-03";
+    const url = "https://store.example/orders/1001";
+    const store = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic ceramics",
+      website: "https://store.example",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: store.id,
+      ledgerPartyId: party.id,
+    });
+    const [target] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: store.id,
+          vendorAccountId: account.id,
+          date: day,
+          orderId: "TEST-1001",
+          statedTotal: 2000n,
+        },
+      ],
+      ctx.actor,
+    );
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "cash" },
+      ledgerPartyId: party.id,
+    });
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 2000n,
+      transactionDate: day,
+      postedDate: day,
+      merchant: store.name,
+    });
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: charge.id,
+      purchaseId: target!.id,
+      amountMinor: 2000n,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: target!.id,
+          name: store.name,
+          cost: 2000n,
+          date: day,
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "materials",
+          trade: "other",
+          economicRole: "vendor",
+          bookingTransactionCode: charge.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    const [grant] = await db
+      .select({ id: browserCompanionGrant.id })
+      .from(browserCompanionGrant);
+    const generation = crypto.randomUUID();
+    const setMode = (mode: "repair" | "investigate") =>
+      db
+        .update(run)
+        .set({
+          purpose: "purchase_repair",
+          dispatchEventId: generation,
+          input: {
+            kind: "purchase_repair",
+            mode,
+            purchaseId: target!.id,
+            purchaseShortcode: parseShortcodeFor("purchase", target!.shortcode),
+            initialUrl: url,
+            allowedOrigins: ["store.example"],
+          },
+        })
+        .where(eq(run.id, owned.id));
+    await setMode("investigate");
+    const [visit] = await db
+      .insert(browserAgentCommand)
+      .values({
+        runId: owned.id,
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        targetGrantId: grant!.id,
+        generation,
+        piTaskId: "read",
+        kind: "read",
+        url,
+        expectedHost: "store.example",
+        status: "completed",
+        expiresAt: new Date(Date.now() + 60_000),
+        completedAt: new Date(),
+        observation: {
+          url,
+          finalUrl: url,
+          origin: "https://store.example",
+          title: "Order details",
+          kind: "order",
+          headings: [],
+          text: "Order # TEST-1001\nOrder placed February 3, 2026\nPine mug\nQty: 2\n$12.00\nOak tray\nQty: 1\n$8.00\nGrand total $20.00\nVisa ending in 4242 $20.00",
+          tables: [],
+          identifiers: {},
+          links: [],
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      })
+      .returning({ id: browserAgentCommand.id });
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+      "purchase_repair",
+    );
+    const context = () =>
+      loadPurchaseRepairMcpContext(invoke, owned.id, async () => generation);
+    expect((await context()).purchase?.gaps).toContain("missing_items");
+    const request = {
+      requestKey: "first",
+      purchaseShortcode: target!.shortcode,
+      pageRef: await browserPageReference(visit!.id),
+      order: {
+        orderId: "TEST-1001",
+        orderedAt: day,
+        currency: "USD",
+        total: 20,
+        lines: [
+          { title: "Pine mug", quantity: 2, amount: 12 },
+          { title: "Oak tray", quantity: 1, amount: 8 },
+        ],
+        payments: [
+          {
+            tender: "card",
+            label: "Visa ending in 4242",
+            amount: 20,
+            cardLastFour: "4242",
+          },
+        ],
+        tender: "single_payment",
+        confidence: "high",
+      },
+    };
+    let attempt = 0;
+    const call = (
+      action: string,
+      input: object,
+      operationId = `itemize:${++attempt}`,
+    ) =>
+      invoke("run", {
+        action,
+        input: z.record(z.string(), z.json()).parse(input),
+        _runExecution: { runId: owned.id, generation, operationId },
+      });
+
+    // The second reader answers from the page. No refusal below may ask it.
+    using reader = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({
+        orderId: "TEST-1001",
+        orderedAt: day,
+        currency: "USD",
+        merchantName: null,
+        total: 20,
+        subtotal: null,
+        lines: request.order.lines.map((line) => ({
+          ...line,
+          unit: null,
+          unitPrice: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        })),
+        charges: [],
+        payments: request.order.payments,
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment",
+        confidence: "high",
+        warnings: [],
+      });
+    // The server refuses investigate mode whatever the prompt said.
+    expect(await call("itemize_purchase", request)).toMatchObject({
+      isError: true,
+    });
+    await setMode("repair");
+    // A script never writes, and the Run cannot name another Run.
+    expect(
+      await call("itemize_purchase", request, "script:synthetic"),
+    ).toMatchObject({ isError: true });
+    expect(
+      await call("itemize_purchase", { ...request, runId: owned.shortcode }),
+    ).toMatchObject({ isError: true });
+    const http = await host.mcpFetch(
+      new Request("https://cubby.internal/api/mcp", {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "run",
+            arguments: { action: "itemize_purchase", input: request },
+          },
+        }),
+      }),
+      "synthetic-model",
+    );
+    expect(http.status).toBe(401);
+    expect((await context()).purchase?.gaps).toContain("missing_items");
+    expect(reader).not.toHaveBeenCalled();
+
+    const written = await call("itemize_purchase", request, "itemize:kept");
+    expect(written.structuredContent).toMatchObject({
+      status: "applied",
+      purchaseShortcode: target!.shortcode,
+      replayed: false,
+    });
+    const { receiptRef } = z
+      .object({ receiptRef: z.string() })
+      .parse(written.structuredContent);
+    expect(
+      (await call("itemize_purchase", request, "itemize:kept"))
+        .structuredContent,
+    ).toEqual({
+      ...z.record(z.string(), z.json()).parse(written.structuredContent),
+      replayed: true,
+    });
+    expect(reader).toHaveBeenCalledTimes(1);
+    expect((await context()).purchase?.gaps).not.toContain("missing_items");
+
+    // A Run that ends with findings alone still reads as applied work.
+    const state = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+      stage: "completed",
+      stageLabel: "Investigation complete",
+      observationsUsed: 1,
+      maxObservations: 8,
+      visitedPages: [],
+      pendingIntervention: null,
+      latestProposal: {
+        proposalId: crypto.randomUUID(),
+        taskId: "1",
+        status: "findings_only",
+        proposal: { summary: "Synthetic", findings: [], actions: [] },
+      },
+    });
+    expect(state).toMatchObject({
+      stageLabel: "Added 2 items",
+      itemization: { receiptRef, itemCount: 2, undone: false },
+    });
+
+    const undo = { purchaseShortcode: target!.shortcode, receiptRef };
+    await expect(call("undo_itemize_purchase", undo)).rejects.toThrow(/tool/i);
+    const member = memberClient();
+    expect(
+      (
+        await member("run_read", {
+          action: "work_snapshot",
+          input: { runId: owned.shortcode },
+        })
+      ).structuredContent,
+    ).toMatchObject({ itemization: { receiptRef, undone: false } });
+    expect(
+      (await member("run", { action: "undo_itemize_purchase", input: undo }))
+        .structuredContent,
+    ).toMatchObject({ receiptRef, replayed: false });
+    expect((await context()).purchase?.gaps).toContain("missing_items");
+
+    await member("run", {
+      action: "set_itemization",
+      input: { enabled: false },
+    });
+    const again = { ...request, requestKey: "second", runId: owned.shortcode };
+    expect(
+      (await member("run", { action: "itemize_purchase", input: again }))
+        .structuredContent,
+    ).toMatchObject({ status: "refused", reason: "stopped" });
+    await member("run", {
+      action: "set_itemization",
+      input: { enabled: true },
+    });
+    expect(
+      (await member("run", { action: "itemize_purchase", input: again }))
+        .structuredContent,
+    ).toMatchObject({ status: "applied", replayed: false });
   });
 
   it("admits only current private repair reads without HTTP transport", async () => {

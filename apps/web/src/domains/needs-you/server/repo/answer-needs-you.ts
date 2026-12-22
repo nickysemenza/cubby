@@ -34,6 +34,7 @@ import {
   reconcilePurchaseOrder,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
+import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
   approveStandingRule,
@@ -52,6 +53,7 @@ import {
   financialAccount,
   financialTransaction,
   purchase,
+  sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -676,6 +678,27 @@ async function maybeApplyGroupedDuplicateSettlementAction(
   return `Reconciled ${reconciled.reconciledBankPurchaseIds.join(" + ")} into ${reconciled.orderShortcode}.`;
 }
 
+/** An answer books the order, so it waits like the order's receipt does. */
+async function refuseHeldOrder(tx: Database, observationId: string) {
+  const [capture] = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, observationId));
+  if (!capture?.ledgerPartyId || capture.sourceKind !== "vendor_export") return;
+  const { candidate } = capture.extraction;
+  const isHeld = await waitsUnderHold(tx, capture.ledgerPartyId, {
+    vendorId: capture.vendorId,
+    externalKey: capture.sourceExternalKey,
+    orderId: candidate?.orderId ?? null,
+    orderedAt: candidate?.orderedAt ?? null,
+  });
+  if (isHeld)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A copy of this receipt waits for review. Release it first, then answer.",
+    );
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -694,6 +717,7 @@ async function applyPairAction(
       kind: "order",
       observationId: parsed.observationId,
     } as const;
+    await refuseHeldOrder(tx, parsed.observationId);
     const current = await reconcilePurchaseOrder(tx, order, { actor });
     if (
       current.kind !== "ambiguous" ||

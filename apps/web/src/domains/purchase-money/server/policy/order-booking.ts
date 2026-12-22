@@ -28,6 +28,12 @@ export function orderDateFallsBackToReceipt(extraction: OrderExtraction) {
   );
 }
 
+/** The household's day of a printed order date or instant. */
+export const printedOrderDate = (ordered: string) =>
+  plainDate.safeParse(ordered).success
+    ? ordered
+    : householdLocalDate(new Date(ordered));
+
 /** Decode source wire amounts once, before the money reconciler runs. */
 export function orderBookingInput(
   observation: typeof sourceOrderObservation.$inferSelect & {
@@ -52,11 +58,7 @@ export function orderBookingInput(
     context.purchaseDate !== null &&
     ordered === context.receivedAt?.toISOString();
   const printedDate =
-    ordered && !repeatsReceiptTime
-      ? plainDate.safeParse(ordered).success
-        ? ordered
-        : householdLocalDate(new Date(ordered))
-      : null;
+    ordered && !repeatsReceiptTime ? printedOrderDate(ordered) : null;
   const receivedDate =
     datable && context.receivedAt
       ? householdLocalDate(context.receivedAt)

@@ -200,7 +200,23 @@ const ingestRetailerCaptureItemOut = z.object({
   /** The extraction's review reason, such as `sum_mismatch`; null when ok. */
   extractionReason: z.string().nullable(),
   recordedDecisionCount: z.number().int().nonnegative(),
-  queuedScopeCount: z.number().int().nonnegative(),
+  settlementStatus: z
+    .enum([
+      "settled",
+      "already_settled",
+      "waiting",
+      "conflict",
+      "failed",
+      "needs_review",
+      "held",
+    ])
+    .describe(
+      "settled: this call booked the order. already_settled: an earlier one did. waiting or conflict: the order needs other evidence or a member. failed: booking rolled back and the evidence stayed; send the same capture again. needs_review: see extractionReason. held: a member must release it.",
+    ),
+  /** Why the order is not settled; null once it is. */
+  settlementReason: z.string().nullable(),
+  /** The Purchase this capture is booked on. */
+  purchaseId: purchaseShortcode.nullable(),
 });
 export type IngestRetailerCaptureItemOut = z.infer<
   typeof ingestRetailerCaptureItemOut
@@ -210,9 +226,6 @@ export const ingestRetailerCaptureOut = z.object({
   ingestedCount: z.number().int().nonnegative(),
   replayedCount: z.number().int().nonnegative(),
   recordedDecisionCount: z.number().int().nonnegative(),
-  queuedScopes: z.number().int().nonnegative(),
-  reconciledScopes: z.number().int().nonnegative(),
-  ledgerChangesApplied: z.boolean(),
   items: z.array(ingestRetailerCaptureItemOut),
 });
 export type IngestRetailerCaptureOut = z.infer<typeof ingestRetailerCaptureOut>;

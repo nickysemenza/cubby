@@ -146,6 +146,12 @@ export interface RunServices {
     model: string,
     signal: AbortSignal,
   ): Promise<unknown>;
+  /** The private repair Run's one write. Every other write goes to a proposal. */
+  writeRepair(
+    args: unknown,
+    model: string,
+    signal: AbortSignal,
+  ): Promise<unknown>;
   /**
    * One request to Cubby's MCP server, in process. The host mints a fresh
    * run-bound delegation bearer for it; the agent never holds the token.

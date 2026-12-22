@@ -340,6 +340,37 @@ Read back the order and Work findings. To undo, repeat the request with the
 the prior effective choices and reopens the findings. A later choice or a
 change to the underlying evidence blocks undo.
 
+When a Purchase holds only a bank placeholder, its private repair Run can
+replace that line with the items printed on an order page it already read.
+Pi cites the saved page and calls `run.itemize_purchase`, the only write a
+repair Run holds. Cubby refuses at once when its own copy of the page is
+incomplete, shows a refund or a second order, or lacks a stated value. A
+second reader then extracts the order from that copy without seeing Pi's
+values. Both must agree on the order number, date, currency, total, items,
+charges and payment. Cubby books Pi's values or nothing, never a mix.
+
+The order then goes through ordinary settlement. It must match the Run's
+Purchase, and its total and each person's share must stay the same. Every
+card the page or either reading names must belong to the paying account. If
+the page prints no year or no paid amount, the recorded bank payment must
+supply it. A refusal saves nothing and returns the reason, with the field
+when the readings disagree.
+
+Each page is read a second time once per Run, before any lock is taken. A
+corrected request is compared with that same reading. If the reader is
+unavailable or over budget, retry the same request later. Two readers can
+still make the same mistake, so undo remains the last safeguard.
+Investigations and scripts cannot itemize.
+
+A member can reverse the change with `run.undo_itemize_purchase` and the
+`receiptRef` from the result. Undo restores the placeholder and its links
+exactly, and refuses if anything on the Purchase or its items changed
+afterwards. It also marks that member's order at that store as undone. A
+released receipt or a new email or import of the same order then waits
+instead of booking it. Only a new itemize request lifts the mark. A member
+can stop new itemizing for the whole household with `run.set_itemization`.
+Replays and undo keep working while it is off.
+
 In **Reconcile now**, **Use included credits and plan only** limits a single
 Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a
 Purchase or Vendor Account. The restriction follows the Run through retries

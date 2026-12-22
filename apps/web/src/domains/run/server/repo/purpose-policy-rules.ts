@@ -1,7 +1,11 @@
 import type { RunPurpose } from "@cubby/schemas/run-fields";
 
 /** Domain writer contracts, independent of the caller's tool catalog. */
-type RunCapability = "prepare" | "commit_purchase_import" | "photo_commit";
+type RunCapability =
+  | "prepare"
+  | "commit_purchase_import"
+  | "photo_commit"
+  | "itemize_purchase";
 
 /**
  * Everything generic Run code needs to know about one purpose. Code outside
@@ -44,8 +48,9 @@ const RUN_PURPOSE_POLICY = {
     mailSources: null,
     successorKeepsParent: false,
   },
+  // Its one write. Everything else a repair changes goes through a proposal.
   purchase_repair: {
-    capabilities: new Set(),
+    capabilities: new Set(["itemize_purchase"]),
     control: "owner",
     mailSources: null,
     successorKeepsParent: false,

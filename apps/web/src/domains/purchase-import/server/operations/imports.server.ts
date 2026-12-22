@@ -3,13 +3,13 @@ import { retryMessageIntake } from "~/domains/message-intake/server/operations/p
 import { parseSettlementNotice } from "~/domains/message-intake/server/policy/settlement-notice";
 import { messageIntakeRules } from "~/domains/message-intake/server/repo/safety-filter";
 import { importsContract } from "~/domains/purchase-import/imports.contract";
-import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { readMailFinancialSource } from "~/domains/purchase-money/server/repo/mail-financial-event";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
+import { ingestAndSettleRetailerCaptures } from "./ingest-and-settle-captures";
 import { commitOrderExport, previewOrderExport } from "./order-export-import";
 
 function assertDirectMember(actor: {
@@ -82,7 +82,7 @@ export const importsHandlers = implementOperationDomain(importsContract, {
         "Ingesting a retailer capture requires a household member.",
       );
     }
-    return ingestRetailerCapture(
+    return ingestAndSettleRetailerCaptures(
       context.db,
       context.actorContext,
       member.id,

@@ -53,10 +53,10 @@ export const importsContract = defineContract(
     ingestRetailerCapture: mutation({
       exposure: "capability",
       description:
-        "Durably ingest one or more normalized retailer order captures (`vendor_export`) as immutable SourceOrderObservation and PurchasePaymentEvidence facts, and enqueue their purchaseEvent scopes for asynchronous kernel convergence. Replay-safe on identical source/payload; does not block on inline settlement.",
+        "Durably ingest one or more normalized retailer order captures (`vendor_export`) as immutable SourceOrderObservation and PurchasePaymentEvidence facts, then settle each ready order. Each item returns its settlementStatus and Purchase. One order that cannot settle keeps the others and all evidence. Replay-safe on identical source/payload; a replay tries again to settle an order that is not on a Purchase yet.",
       input: ingestRetailerCaptureInput,
       output: ingestRetailerCaptureOut,
-      invalidates: ["purchase", "runOnly"],
+      invalidates: ["purchase", "runOnly", "expense", "product"],
     }),
     ingestMessage: mutation({
       native: {

@@ -201,8 +201,16 @@ import {
   type PaymentMatchRead,
 } from "~/domains/purchase-money/server/policy/payment-match";
 import { isMoreSpecificSiblingVendor } from "~/domains/purchase-money/server/policy/sibling-retailers";
-import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import {
+  acceptedOrderLinesBoundToSql,
+  acceptedOrdersBoundToSql,
+} from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
+import {
+  ITEMIZATION_UNDONE,
+  matchUndoneOrder,
+} from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadMerchantConfirmationContext,
   resolveAllocationConfirmsMerchant,
@@ -867,6 +875,9 @@ export async function loadProtectedExpenseIds(
           inArray(auditLog.entityId, [...expenseIds]),
           eq(auditLog.action, "update"),
           ne(auditLog.channel, "system"),
+          // The kernel's own replacement of a bank lump, undone since, is not
+          // a member edit. The undo leaves its own decision on the Expense.
+          sql`NOT coalesce(jsonb_exists(${auditLog.changes}, 'replacedByItemization'), false)`,
         ),
       ),
     q
@@ -1230,27 +1241,6 @@ async function buildPurchaseCapacities(
     });
   }
   return result;
-}
-
-async function resolveCanonicalEntityId(
-  tx: Database,
-  id: string,
-): Promise<string> {
-  const q = repositoryQueries(tx);
-  let current = id;
-  const seen = new Set<string>([current]);
-  for (let hop = 0; hop < 10; hop++) {
-    const [row] = await q
-      .select({ mergedIntoId: entityIdentity.mergedIntoId })
-      .from(entityIdentity)
-      .where(eq(entityIdentity.id, current))
-      .limit(1);
-    const next = row?.mergedIntoId ?? null;
-    if (!next || seen.has(next)) break;
-    seen.add(next);
-    current = next;
-  }
-  return current;
 }
 
 function merchantNameTokens(value: string): string {
@@ -3962,6 +3952,9 @@ async function tryConvergeUnallocatedBankTxForMultiLegOrder(
   const { purchaseRow, observation } = matchedEntry;
   const ctx = await loadObservationReconcileContext(tx, observation);
   if (ctx.kind !== "ready") {
+    // An undone order explains nothing, so the charge books by its own rules.
+    if (ctx.kind === "conflict" || ctx.reason === ITEMIZATION_UNDONE)
+      return null;
     return { kind: "noop", reason: "awaiting_complete_payment_proof" };
   }
   const [survivorExpenses, survivorAllocs] = await Promise.all([
@@ -7013,7 +7006,7 @@ async function reconcileBankTransactionTarget(
   });
 }
 
-async function softDeleteEntityRows(
+export async function softDeleteEntityRows(
   tx: Database,
   entityKind: "purchase" | "expense",
   ids: readonly string[],
@@ -7152,7 +7145,7 @@ function buildObservationFactKeys(
   return [...keys];
 }
 
-async function syncObservationFactKeys(
+export async function syncObservationFactKeys(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
   options: {
@@ -11732,18 +11725,7 @@ async function resolveOrCreateSettlementSetSurvivor(
     if (existingOwner.kind !== "none") {
       return {
         ok: false,
-        refusal: {
-          kind: "conflict",
-          reason: "order_id_reused_outside_window",
-          observationId: observation.id,
-          gaps: [
-            makeGap(
-              "decision",
-              "This Vendor and printed order ID already have a Purchase outside the reuse window. Confirm whether the two orders are distinct before booking.",
-              "purchaseEvent.order.order-id-reuse-conflict",
-            ),
-          ],
-        },
+        refusal: orderNumberReused(observation.id),
       };
     }
   }
@@ -16564,6 +16546,14 @@ async function handleExistingOrderPurchase(
 
   // Case B: Existing Purchase has ZERO live expenses (e.g. incomplete-then-complete upgrade).
   if (existingExpenses.length === 0) {
+    // Lines this order already booked were moved or deleted since, so booking
+    // it again would count its spending twice or undo that change.
+    const { rows } = await repositoryQueries(tx).execute<{
+      expenseId: string;
+    }>(sql`
+      SELECT line."expenseId" FROM ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${existingRow.id}`)} line
+      WHERE line."expenseId" IS NOT NULL LIMIT 1`);
+    if (rows.length) return linkConflictingOrderSource(tx, input);
     return handleZeroExpenseExistingOrderPurchase(tx, input, provenance);
   }
 
@@ -17219,6 +17209,20 @@ async function resolveLinkedPurchaseForObservation(
   return { kind: "resolved", linkedPurchaseId, isImplicit };
 }
 
+/** The store printed this order number before, on a clearly other day. */
+const orderNumberReused = (observationId: string) => ({
+  kind: "conflict" as const,
+  reason: "order_id_reused_outside_window",
+  observationId,
+  gaps: [
+    makeGap(
+      "decision",
+      "This Vendor and printed order ID already have a Purchase outside the reuse window. Confirm whether the two orders are distinct before booking.",
+      "purchaseEvent.order.order-id-reuse-conflict",
+    ),
+  ],
+});
+
 async function loadObservationReconcileContext(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -17357,6 +17361,31 @@ async function loadObservationReconcileContext(
         .for("share")
         .then((rows) => rows[0] ?? null)
     : null;
+
+  // A cancellation books nothing, so it may still reach an undone order.
+  const undone =
+    candidate.sourceEvent === mailEvent.enum.cancelled
+      ? null
+      : await matchUndoneOrder(tx, {
+          vendorIds: [
+            effectiveVendorId,
+            observation.vendorId,
+            ...siblingVendorIds,
+          ],
+          ledgerPartyId: observation.ledgerPartyId,
+          candidate,
+          booking: orderBookingInput(effectiveObs, {
+            purchaseDate: null,
+            receivedAt: linkedEmail?.receivedAt ?? null,
+          }),
+          hasMemberTarget:
+            scopeDecisions.explicitPurchaseId !== null ||
+            scopeDecisions.explicitPurchaseNone,
+          linkedPurchaseId: observation.purchaseId,
+        });
+  if (undone === "reused") return orderNumberReused(observation.id);
+  if (undone === "undone")
+    return { kind: "noop" as const, reason: ITEMIZATION_UNDONE };
 
   return {
     kind: "ready" as const,
@@ -17625,7 +17654,7 @@ async function reconcileOrderObservationTarget(
   const { observation } = loaded;
 
   const ctx = await loadObservationReconcileContext(tx, observation);
-  if (ctx.kind === "noop") return ctx;
+  if (ctx.kind !== "ready") return ctx;
   const invoice =
     observation.extraction.status === "ready"
       ? shipmentCharge(ctx.candidate)
@@ -18571,8 +18600,14 @@ async function reconcileRegularOrderObservationTarget(
     booking: initialBooking,
     purchaserId,
   });
-  if (match.kind === "ambiguous")
+  if (match.kind === "ambiguous") {
+    if (match.reason === "unowned_sibling_order")
+      return receiptTargetConflict(
+        observation.id,
+        "Another store's Purchase has this order number and no owner. Set who bought it, then settle this order again.",
+      );
     return reviewOrderMatch(tx, observation, ctx, purchaserId, match);
+  }
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.

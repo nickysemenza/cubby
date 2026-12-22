@@ -447,6 +447,7 @@ export type OrderMatchDecision =
 
 type OrderMatchTieReason =
   | "multiple_order_id_matches"
+  | "unowned_sibling_order"
   | "multiple_itemized_matches"
   | "bank_duplicate_requires_review"
   | "multiple_bank_duplicates"
@@ -716,12 +717,12 @@ export function matchOrderToExistingPurchases(
   // id with explicit matching member ownership; never via null wildcard,
   // date/amount bank lumps, or orderless itemizations.
   const siblingVendorIds = new Set(orderInput.siblingVendorIds ?? []);
-  const siblingOrders = candidates.filter(
+  const siblings = candidates.filter(
     (c) =>
       siblingVendorIds.has(c.vendorId) &&
-      !orderInput.distinctPurchaseIds.has(c.id) &&
-      exactOrder(c, true),
+      !orderInput.distinctPurchaseIds.has(c.id),
   );
+  const siblingOrders = siblings.filter((c) => exactOrder(c, true));
 
   const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
   const linkedCandidate = orderInput.linkedPurchaseId
@@ -753,6 +754,19 @@ export function matchOrderToExistingPurchases(
       reason: "multiple_order_id_matches",
     };
   }
+
+  // The same order number at a sibling, with an owner missing on either side,
+  // may be this order. Creating another Purchase would count it twice.
+  const unownedSiblings =
+    linked || orderIdMatches.length
+      ? []
+      : siblings.filter((c) => exactOrder(c, false));
+  if (unownedSiblings.length)
+    return {
+      kind: "ambiguous",
+      candidates: unownedSiblings,
+      reason: "unowned_sibling_order",
+    };
 
   const anchoredOrder =
     linked ??

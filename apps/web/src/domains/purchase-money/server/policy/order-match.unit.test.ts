@@ -943,6 +943,19 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and item
       ).toEqual({ kind: "create_new" });
     });
 
+    it("asks about a sibling's Purchase of this order without an owner", () => {
+      const unowned = siblingPurchase({ purchaserId: null });
+      expect(
+        matchOrderToExistingPurchases(siblingOrder, [unowned]),
+      ).toMatchObject({ kind: "ambiguous", candidates: [unowned] });
+      expect(
+        matchOrderToExistingPurchases(
+          { ...siblingOrder, distinctPurchaseIds: new Set([unowned.id]) },
+          [unowned],
+        ),
+      ).toEqual({ kind: "create_new" });
+    });
+
     it("never folds a sibling's bank lump by date and amount", () => {
       const lump = bankLumpCandidate(
         "00000000-0000-4000-8000-000000006103",

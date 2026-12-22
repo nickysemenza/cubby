@@ -28,6 +28,10 @@ import {
 export const browserEvidenceRef = (commandId: string) =>
   sha256Hex(JSON.stringify(["browserAgentCommand", commandId]));
 
+/** The public name of one stored page. It never reveals the command id. */
+export const browserPageReference = async (commandId: string) =>
+  "page_" + (await sha256Hex("browser-page:" + commandId)).slice(0, 32);
+
 // A single response must fit the compact preview budget. Reconciling an
 // account may take several batches of history, order details and listings.
 export const BROWSER_READ_BATCH_SIZE = 8;
@@ -168,7 +172,18 @@ export type BrowserCommandObservation = z.infer<
   typeof browserCommandObservation
 >;
 
-const browserPageRef = z.string().regex(/^page_[a-f0-9]{32}$/u);
+/** Names one itemization, for its undo. */
+export const itemizationRef = z.string().regex(/^itemization_[a-f0-9]{32}$/u);
+
+/** One Run's booked items. `undone` once the member took them back. */
+export const runItemization = z.object({
+  receiptRef: itemizationRef,
+  purchaseShortcode,
+  itemCount: z.number().int().nonnegative(),
+  undone: z.boolean(),
+});
+
+export const browserPageRef = z.string().regex(/^page_[a-f0-9]{32}$/u);
 const browserRequest = {
   runId: runShortcode,
   requestKey: z.string().trim().min(1).max(96),
@@ -774,6 +789,8 @@ export const browserLiveStateSchema = z.object({
       openUrl: z.string().optional(),
     })
     .nullable(),
+  /** The items this Run booked on its target, read live from the receipt. */
+  itemization: runItemization.optional(),
   latestProposal: z
     .object({
       proposalId: z.uuid(),

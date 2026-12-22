@@ -261,7 +261,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   imports: {
     description:
-      "Confirm Vendor import identity, fetch a representative logo from a Vendor's public website after reviewing the resolved site, or durably ingest retailer order captures for asynchronous convergence.",
+      "Confirm Vendor import identity, fetch a representative logo from a Vendor's public website after reviewing the resolved site, or durably ingest retailer order captures and settle each ready order.",
   },
   work: {
     description:

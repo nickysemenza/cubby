@@ -3,11 +3,13 @@ import type {
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import type { OutingKind } from "@cubby/schemas/outing-fields";
+import type { ItemizedOrderClaim } from "@cubby/schemas/purchase-itemization";
 import {
   ingestRetailerCaptureInput,
   type IngestRetailerCaptureInput,
 } from "@cubby/schemas/retailer-capture";
 
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import type {
   BrowserExtractedOrder,
   BrowserExtractedProduct,
@@ -303,6 +305,37 @@ export function orderFromJsonLd(
     confidence: complete && !warnings.length ? "high" : "medium",
     warnings,
   };
+}
+
+/** Where a page's complete order markup contradicts a reading of its text. */
+export function jsonLdConflicts(
+  markup: BrowserExtractedOrder,
+  read: BrowserExtractedOrder,
+): string[] {
+  if (markup.confidence !== "high") return [];
+  const differ = <T>(
+    left: T | null,
+    right: T | null,
+    key: (value: T) => unknown,
+  ) => left !== null && right !== null && key(left) !== key(right);
+  return [
+    ...(differ(markup.currency || null, read.currency || null, (code) =>
+      code.toUpperCase(),
+    )
+      ? ["jsonld_currency_conflict"]
+      : []),
+    ...(differ(markup.total, read.total, cents)
+      ? ["jsonld_total_conflict"]
+      : []),
+    ...(differ(markup.orderId || null, read.orderId || null, normalizeOrderKey)
+      ? ["jsonld_order_id_conflict"]
+      : []),
+    ...(markup.lines.length > 0 &&
+    read.lines.length > 0 &&
+    markup.lines.length !== read.lines.length
+      ? ["jsonld_line_count_conflict"]
+      : []),
+  ];
 }
 
 /** How many distinct orders these printed ids name, compared normalized. */
@@ -1052,3 +1085,46 @@ export function captureInputFromExtraction(
     ],
   });
 }
+
+/** A sole payment printed without an amount paid the whole printed total. */
+export const withWholePayment = (
+  order: BrowserExtractedOrder,
+): BrowserExtractedOrder =>
+  normalizeCountedLineAmounts({
+    ...order,
+    payments:
+      order.payments.length === 1
+        ? order.payments.map((payment) => ({
+            ...payment,
+            amount: payment.amount ?? order.total,
+          }))
+        : order.payments,
+  });
+
+/**
+ * The claim in the clip extraction's shape, for the shared receipt gates and
+ * intake. Merchant, SKU and link fields stay empty: nothing proved them.
+ */
+export const claimAsExtraction = (
+  order: ItemizedOrderClaim,
+): BrowserExtractedOrder =>
+  withWholePayment({
+    ...order,
+    currency: order.currency.toUpperCase(),
+    merchantName: null,
+    lines: order.lines.map((line) => ({
+      ...line,
+      sku: null,
+      sourceBlockIds: [],
+      productLinkId: null,
+      imageId: null,
+    })),
+    // A charge of nothing books nothing, and no reading confirms its label.
+    charges: order.charges.filter((charge) => charge.amount !== 0),
+    refunds: order.refunds.map((refund) => ({
+      ...refund,
+      toStoredValue: false,
+      reference: null,
+      creditedAt: null,
+    })),
+  });

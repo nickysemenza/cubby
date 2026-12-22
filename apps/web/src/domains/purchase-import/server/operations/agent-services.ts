@@ -694,6 +694,20 @@ export function runServicesFor(
           return readRepair(principal, args, signal);
         },
       ),
+    writeRepair: (args, model, signal) =>
+      delegate(
+        model,
+        { kind: "repair", args },
+        async () => {
+          throw new Error("Unauthorized repair write");
+        },
+        async (principal) => {
+          const { writeRepair } =
+            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- only private repair Runs need the scoped MCP binding.
+            await import("~/server/mcp/private-repair-read");
+          return writeRepair(principal, args, signal);
+        },
+      ),
     mcpFetch: async (request, model) => {
       // Read the agent's request before entering the database scope, so no
       // agent-supplied code runs inside it.

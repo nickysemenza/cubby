@@ -1,5 +1,6 @@
 import {
   browserCaptureMs,
+  browserPageReference,
   purchaseRepairRunInput,
   type BrowserLiveState,
   type BrowserRepairProposalPayload,
@@ -7,6 +8,7 @@ import {
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { readRunItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
@@ -19,7 +21,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable, run } from "~/server/db/schema";
 
-import { browserPageReference } from "../policy/browser-page-reference";
 import { browserDisplayLabel } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
@@ -40,8 +41,9 @@ export async function overlayLiveBrowserRepairState(
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
-  const [commands, pgProposal, pgScreenshots, liveImageRows] =
+  const [itemization, commands, pgProposal, pgScreenshots, liveImageRows] =
     await Promise.all([
+      readRunItemization(db, runId),
       q
         .select({
           browser: {
@@ -193,8 +195,16 @@ export async function overlayLiveBrowserRepairState(
   }
 
   const { stagedImages: _staleStagedImages, ...restState } = browserState;
+  const booked = itemization && !itemization.undone;
   return {
     ...restState,
+    ...(itemization && { itemization }),
+    // The proposal that ends the Run holds what is left, not what was done.
+    ...(booked &&
+      restState.stage === "completed" &&
+      latestProposal?.status === "findings_only" && {
+        stageLabel: `Added ${itemization.itemCount} item${itemization.itemCount === 1 ? "" : "s"}`,
+      }),
     browserCommands: await Promise.all(
       commands.map(
         async ({
