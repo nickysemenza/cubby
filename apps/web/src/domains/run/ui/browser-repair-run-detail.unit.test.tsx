@@ -79,34 +79,79 @@ it.each([
   },
 );
 
+const at = { purchaseShortcode: "PUR-44444", undone: false };
+const LINK = {
+  ...at,
+  kind: "link_products" as const,
+  receiptRef: "link",
+  expenseShortcode: "EXP-44444",
+  productShortcode: "PRD-44444",
+};
+const PAGE = { ...at, kind: "save_order_page" as const, receiptRef: "page" };
+const COVER = {
+  ...at,
+  kind: "save_product_cover" as const,
+  receiptRef: "cover",
+  productShortcode: "PRD-44444",
+};
 it.each([
-  [1, true, "Linked 1 item \u00B7 Asked you about 1 thing"],
-  [2, false, "Linked 1 item \u00B7 Asked you about 2 things \u00B7 No summary"],
-])("says what a Run saved and asked (%s asked)", (asked, summed, badge) => {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "completed",
-          startedAt: "2026-11-01T00:00:00Z",
-          endedAt: "2026-11-01T00:00:03Z",
-        })}
-        browserState={fromPartial({
-          visitedPages: [],
-          repairWrites: [{ kind: "link_products", undone: false }],
-          repairAsked: asked,
-          ...(summed && {
-            latestProposal: {
-              status: "findings_only",
-              proposal: { summary: "Synthetic", findings: [], actions: [] },
-            },
-          }),
-        })}
-      />
-    </QueryClientProvider>,
-  );
-  expect(screen.getByText(badge)).toBeTruthy();
-});
+  [
+    "completed",
+    true,
+    1,
+    [LINK],
+    "Linked 1 item \u00B7 Asked you about 1 thing",
+  ],
+  [
+    "completed",
+    false,
+    2,
+    [LINK, PAGE, COVER],
+    "Linked 1 item \u00B7 Saved 1 order page \u00B7 Added 1 cover photo \u00B7 Asked you about 2 things \u00B7 No summary",
+  ],
+  [
+    "completed",
+    false,
+    0,
+    [{ ...LINK, undone: true }],
+    "Changes undone \u00B7 No summary",
+  ],
+  ["failed", true, 1, [LINK], "Failed"],
+  ["cancelled", true, 1, [LINK, PAGE], "Cancelled"],
+])(
+  "lists what a %s Run saved and asked",
+  (status, summed, asked, writes, badge) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BrowserRepairRunView
+          run={fromPartial({
+            status,
+            startedAt: "2026-11-01T00:00:00Z",
+            endedAt: "2026-11-01T00:00:03Z",
+          })}
+          browserState={fromPartial({
+            visitedPages: [],
+            repairWrites: writes,
+            repairAsked: Array.from({ length: asked }, (_, item) => ({
+              slot: String(item),
+              purchaseShortcode: "PUR-44444",
+              title: `Synthetic item ${item}`,
+            })),
+            ...(summed && {
+              latestProposal: {
+                status: "findings_only",
+                proposal: { summary: "Synthetic", findings: [], actions: [] },
+              },
+            }),
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText(badge)).toBeTruthy();
+    const listed = screen.getByRole("list", { name: "Saved and asked" });
+    expect(listed.children).toHaveLength(writes.length + asked);
+  },
+);
 
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- EntityRefLink resolves titles through queries; the stub renders the entity alone.
 vi.mock("~/entity/components/entity-ref-link", () => ({

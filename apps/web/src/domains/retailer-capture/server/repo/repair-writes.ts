@@ -26,7 +26,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { countRepairAsks } from "./repair-ask";
+import { readRunAsks } from "./repair-ask";
 
 /**
  * The receipts of a repair Run's direct writes, except itemizations, which
@@ -168,9 +168,9 @@ export async function repairLeftWork(
   const [items, writes, asked] = await Promise.all([
     readRunItemizations(tx, runId, generation),
     findRepairWrites(tx, { runId, generation }),
-    countRepairAsks(tx, runId, generation),
+    readRunAsks(tx, runId, generation),
   ]);
-  return items.length + writes.length + asked > 0;
+  return items.length + writes.length + asked.length > 0;
 }
 
 export const productOf = ({ undo }: RepairWrite) =>

@@ -69,7 +69,7 @@ function derivedRunBadge(
     return { label: "Needs you", variant: "warning", working: false };
   }
   const writes = browserState.repairWrites ?? [];
-  const left = repairWritesLabel(writes, browserState.repairAsked);
+  const left = repairWritesLabel(writes, browserState.repairAsked?.length);
   const proposal = browserState.latestProposal;
   if (proposal) {
     const pendingIds =
@@ -115,22 +115,6 @@ function derivedRunBadge(
     if (proposal.status === "reverted") {
       return { label: "Reverted", variant: "secondary", working: false };
     }
-    if (proposal.status === "findings_only") {
-      if (left) return { label: left, variant: "positive", working: false };
-      if (writes.length)
-        return {
-          label: "Changes undone",
-          variant: "secondary",
-          working: false,
-        };
-      return {
-        label: proposal.proposal.actions.length
-          ? "Suggestions only"
-          : "No changes made",
-        variant: "secondary",
-        working: false,
-      };
-    }
     if (proposal.status === "failed") {
       return { label: "Failed", variant: "warning", working: false };
     }
@@ -147,12 +131,18 @@ function derivedRunBadge(
   if (run.status === "cancelled") {
     return { label: "Cancelled", variant: "secondary", working: false };
   }
+  const done = left ?? (writes.length ? "Changes undone" : null);
+  const variant = left ? "positive" : "secondary";
+  if (proposal?.status === "findings_only") {
+    const nothing = proposal.proposal.actions.length
+      ? "Suggestions only"
+      : "No changes made";
+    return { label: done ?? nothing, variant, working: false };
+  }
   if (run.status === "completed") {
-    return {
-      label: left && !proposal ? `${left} \u00B7 No summary` : "Completed",
-      variant: "positive",
-      working: false,
-    };
+    return done && !proposal
+      ? { label: `${done} \u00B7 No summary`, variant, working: false }
+      : { label: "Completed", variant: "positive", working: false };
   }
   if (browserState.stage === "waiting_for_chrome") {
     return { label: "Reading page", variant: "info", working: true };
@@ -688,6 +678,53 @@ function EvidenceDrawer({
         </Stack>
       </Disclosure>
     </Panel>
+  );
+}
+
+/** Each change the Run saved itself and each thing it asked, however the Run
+ * ended and whatever became of them. */
+function SavedAndAsked({ state }: { state: BrowserLiveState }) {
+  const { repairWrites = [], repairAsked = [] } = state;
+  if (repairWrites.length + repairAsked.length === 0) return null;
+  return (
+    <ul
+      aria-label="Saved and asked"
+      className="space-y-1 border-b border-border px-3 py-2 text-sm"
+    >
+      {repairWrites.map((write) => (
+        <li key={`${write.receiptRef}:${write.kind}`}>
+          <Row gap="xs" align="center" wrap>
+            {write.kind === "link_products" ? (
+              <>
+                Linked
+                <EntityRefLink entity="expense" id={write.expenseShortcode} />
+                to
+              </>
+            ) : write.kind === "save_product_cover" ? (
+              "Added a cover photo to"
+            ) : write.kind === "save_order_page" ? (
+              "Saved the order page of"
+            ) : (
+              `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`
+            )}
+            {"productShortcode" in write ? (
+              <EntityRefLink entity="product" id={write.productShortcode} />
+            ) : (
+              <EntityRefLink entity="purchase" id={write.purchaseShortcode} />
+            )}
+            {write.undone ? <Badge variant="secondary">Undone</Badge> : null}
+          </Row>
+        </li>
+      ))}
+      {repairAsked.map(({ slot, purchaseShortcode, title }) => (
+        <li key={`${purchaseShortcode}:${slot}`}>
+          <Row gap="xs" align="center" wrap>
+            Asked about “{title}” on
+            <EntityRefLink entity="purchase" id={purchaseShortcode} />
+          </Row>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -1395,6 +1432,8 @@ export function BrowserRepairRunView({
           readbackVerified={model.readbackVerified}
           onUndoAll={() => void handleUndo()}
         />
+
+        <SavedAndAsked state={browserState} />
 
         {intervention ? (
           <InterventionBanner

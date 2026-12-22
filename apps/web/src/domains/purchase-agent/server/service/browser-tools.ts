@@ -854,7 +854,7 @@ const rereadInput = z.object({
 
 const askMemberInput = z.strictObject({
   kind: browserInterventionKind.describe(
-    "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+    "Why you need the member: sign_in or captcha. Report anything else as a finding.",
   ),
   prompt: z
     .string()
@@ -1331,7 +1331,7 @@ export function browserRepairExtension(input: {
               ok: false,
               errorCode: "missing_url",
               errorMessage:
-                "Check remaining context pages for saved listing URLs before asking the member for a missing URL.",
+                "No URL is saved for this. Check the remaining context pages for one. If none has it, report that as a finding. Do not ask the member.",
             });
           }
           return executeParkedBrowserCommand({
@@ -1438,7 +1438,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "ask_member",
         description:
-          "Pause for a confirmed sign-in or CAPTCHA challenge, or clarify the target if you cannot proceed. Use missing_url only for an established online source needed to resolve a material question. Never use it for dated account scans or just to confirm a receipt-backed purchase.",
+          "Pause for the member only when a confirmed sign-in or CAPTCHA blocks a page you need. Report a missing URL or anything unclear as a finding instead.",
         parameters: askMemberSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {

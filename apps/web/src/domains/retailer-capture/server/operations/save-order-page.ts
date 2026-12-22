@@ -94,8 +94,7 @@ export async function saveOrderPage(
       );
     } catch (error) {
       if (!(error instanceof RepairRefused)) throw error;
-      await askAfter(tx, error);
-      return { status: "refused", reason: error.reason, detail: error.detail };
+      return await askAfter(tx, error);
     }
   });
 }

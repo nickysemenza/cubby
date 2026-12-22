@@ -145,7 +145,7 @@ save what they prove and report the rest with citations.
      online history unknown. For an online_account Purchase missing its order
      page, use initialUrl first. If there is no approved detail link, open
      purchase.vendorWebsite and follow observed order history and pagination
-     links to the exact order before asking. Raw email links are not approved starts.
+     links to the exact order before reporting it missing. Raw email links are not approved starts.
    - For dated accounts use saved pages and verified links within the window.
      Reread visited pages by reference. Report missing sources without asking for URLs.
    - If an invoice or receipt confirms a purchase, cite it and report any
@@ -163,8 +163,8 @@ save what they prove and report the rest with citations.
      size or SKU from appearance or treat a photo as cover approval.
 4. Work from the order page: the page that prints the whole order, its number,
    date, every item and the grand total. Read it once, or reuse
-   savedEvidence.initialPage. Its \`savedPageRef\` is the \`pageRef\` of every
-   change below.
+   savedEvidence.initialPage. Its \`savedPageRef\` is the \`pageRef\` of steps
+   5a to 5c.
    - Do not open a listing to link an item, check its variant or find its code.
      Cubby compares the order page with its own records.
    - Open listings only for a missing cover (step 5d), for a \`product\` target,
@@ -182,26 +182,28 @@ save what they prove and report the rest with citations.
       purchase without a number cannot be linked. If
       the page prints another date than the purchase has, report that as a
       finding and carry on.
-   c. Links. Take every unlinked item with \`productExpected\` true. Look them all
-      up in one \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` call with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`,
-      giving printed titles, brands and codes. Then send them all in one
-      \`link_products\` call. Only when there are more than 20, send the rest in
-      another.
+   c. Links. Take every unlinked item with \`productExpected\` true. Look up to 20
+      of them up in one \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` call with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`,
+      giving printed titles, brands and codes. Then send them in one
+      \`link_products\` call. Do the rest in further batches of 20.
       - Give one choice when it is clear: the matching Product, or \`create\` when
         none matches. Give up to four when several could be right. Include
         unclear items too. Cubby asks the member about those.
       - A Product of another size, count or version is not a match, however close
         its name. Offer \`create\` and leave that Product out.
    d. Covers. Only for a Product on this purchase that has no cover, also one you
-      just created. Open all their listings together in one \`browser_follow\`.
-      Then call \`save_product_cover\` once per Product, with that listing's
+      just created. Open their listings together, up to ${BROWSER_READ_BATCH_SIZE} in one
+      \`browser_follow\` and more in further batches. Then call \`save_product_cover\` once per Product, with that listing's
       \`savedPageRef\` as \`pageRef\`, one photo's \`stagedMediaKey\` as \`coverKey\` and
       the order page as \`orderPageRef\`. Skip a listing that shows another size or
       version.
    For a \`vendor_account\` target do b to d for each purchase with gaps, from that
    purchase's own order page. Report its missing items as a finding.
-6. Every answer is final. \`applied\` is saved. \`refused\` changed nothing.
+6. Every answer is final. \`applied\` is saved, unless it says \`undone: true\`:
+   someone has taken that change back since. Report it so and do not save it
+   again. \`refused\` changed nothing.
    - \`needs_choice\` means Cubby has already asked the member. That item is done.
+     \`held\` means a member decided it before, and nobody was asked now.
    - Never retry a refusal with another page, Product, photo, tool or wording, and
      never open a listing to argue with one.
    - After \`photo_unusable\`, that Product gets no cover in this Run. Send neither

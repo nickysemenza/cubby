@@ -112,7 +112,7 @@ import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
-import { countRepairAsks } from "../repo/repair-ask";
+import { readRunAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
 import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
@@ -3039,7 +3039,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           }),
         },
       );
-      const existing = await stocked(home, "Stoneware cup", ids);
+      const existing = await stocked(home, "Stoneware mug", ids);
       const guest = await insert(ctx.db, "ledgerParty", {
         kind: "guest",
         name: "Synthetic guest",
@@ -4055,7 +4055,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         if (change === "name")
           await q()
             .update(product)
-            .set({ name: "Blue cup" })
+            .set({ name: "Blue mug" })
             .where(eq(product.id, item!.id));
         else if (change === "listing")
           await q()
@@ -4127,7 +4127,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           tables: goods.tables,
         }),
       });
-      const mug = await stocked(home, "Blue cup", {
+      const mug = await stocked(home, "Blue mug", {
         sku: "MUG-1",
         seen: LISTING,
       });
@@ -4185,7 +4185,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         }),
       });
       const mug = { sku: "MUG-RED", seen: LISTING };
-      const choices = [{ existing: await stocked(home, "Red cup", mug) }];
+      const choices = [{ existing: await stocked(home, "Red mug", mug) }];
       expect(
         reasons(await link([{ expenseShortcode: code, choices }])),
       ).toEqual(["applied"]);
@@ -4352,7 +4352,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             links: goods.links,
           }),
         });
-        const listedMug = await stocked(item.home, "Blue cup", {
+        const listedMug = await stocked(item.home, "Blue mug", {
           seen: LISTING,
         });
         const namesake = await stocked(item.home, "Oak tray");
@@ -4394,9 +4394,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             {
               title: "Pine mug",
               reason:
-                "Blue cup already has this item's listing. The page shows two sizes near this item.",
+                "Blue mug already has this item's listing. The page shows two sizes near this item.",
               choices: [
-                { label: "Use Blue cup", product: { id: listedMug } },
+                { label: "Use Blue mug", product: { id: listedMug } },
                 { label: "Add it as a new Product" },
                 { label: "Leave it without a Product" },
               ],
@@ -4421,7 +4421,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         // The Run does not wait for the answers.
         await over(item);
         const result = await answer(home, question!.id, [
-          choiceOf(question, "Pine mug", "Use Blue cup"),
+          choiceOf(question, "Pine mug", "Use Blue mug"),
           choiceOf(question, "Oak tray", "Use Oak tray"),
         ]);
         expect(result.notice).toBe("Saved 2 answers.");
@@ -4462,7 +4462,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ...(detail && { detail }),
           });
         const asked = await unsure();
-        expect(await countRepairAsks(ctx.db, asked.run.id)).toBe(2);
+        // Neither an answer nor another Run changes what this one asked.
+        const [question] = await questions(asked.home);
+        await answer(asked.home, question!.id, [
+          choiceOf(question, "Pine mug", "Leave it without a Product"),
+        ]);
+        const again = await repairRun(asked.home, asked.target, {
+          page: orderPage("Pine mug 8 oz\nPine mug 16 oz\nOak tray", {
+            links: goods.links,
+          }),
+        });
+        expect(reasons(await again.link(asked.asked))).toEqual([
+          "held",
+          "needs_choice",
+        ]);
+        const titles = async ({ id }: { id: RunId }) =>
+          (await readRunAsks(ctx.db, id)).map(({ title }) => title).sort();
+        expect(await titles(asked.run)).toEqual(["Oak tray", "Pine mug"]);
+        expect(await titles(again.run)).toEqual(["Oak tray"]);
         expect(await settle(asked.run)).toMatchObject({ status: "completed" });
 
         const { home } = asked;
@@ -4489,13 +4506,43 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await settle(idle.run)).toMatchObject({ status: "failed" });
       });
 
+      it.each([
+        ["Pine mug", "Desk lamp", false],
+        ["Pine mug 12 oz", "Desk lamp 12 oz", false],
+        [
+          "Fernhollow Naturals Chicken & Maple Breakfast Sausage Patties, 16 OZ",
+          "Fernhollow Farms Maple Chicken Breakfast Sausage Patties, 16 oz",
+          true,
+        ],
+        [
+          "Almond Gale Dairy Free Almondmilk, Unsweetened Original, 32 FL OZ",
+          "Teal Lantern Almond Milk, Original Unsweetened, 32 fl oz",
+          true,
+        ],
+      ])("weighs the listing of %s on %s", async (title, name, links) => {
+        const { home, code, link } = await itemized([title], {
+          page: orderPage(title, { links: [listed(LISTING, title)] }),
+        });
+        const existing = await stocked(home, name, { seen: LISTING });
+        const asked = [{ expenseShortcode: code, choices: [{ existing }] }];
+        expect(reasons(await link(asked))).toEqual([
+          links ? "applied" : "needs_choice",
+        ]);
+        const [question] = await questions(home);
+        expect(question?.parts?.[0]?.reason).toBe(
+          links
+            ? undefined
+            : `${name} has this item's listing, but their names share no word.`,
+        );
+      });
+
       it("says why when the page shows two sizes", async () => {
         const { home, code, link } = await itemized(["Pine mug"], {
           page: orderPage("Pine mug 8 oz\nPine mug 16 oz", {
             links: [listed()],
           }),
         });
-        const known = await stocked(home, "Blue cup", { seen: LISTING });
+        const known = await stocked(home, "Blue mug", { seen: LISTING });
         const choices = [{ existing: known }];
         await link([{ expenseShortcode: code, choices }]);
         const [question] = await questions(home);
@@ -4504,7 +4551,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           parts: [
             {
               reason: "The page shows two sizes near this item.",
-              choices: [{ label: "Use Blue cup" }, {}, {}],
+              choices: [{ label: "Use Blue mug" }, {}, {}],
             },
           ],
         });
@@ -4516,7 +4563,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it("saves nothing when one item changed, and names it", async () => {
         const { home, mug, tray, listedMug, namesake } = await unsure();
         const [question] = await questions(home);
-        const mugAnswer = choiceOf(question, "Pine mug", "Use Blue cup");
+        const mugAnswer = choiceOf(question, "Pine mug", "Use Blue mug");
         const trayAnswer = choiceOf(question, "Oak tray", "Use Oak tray");
         await updateExpense(ctx.db, mug, { productId: namesake }, ctx.actor);
         const both = [mugAnswer, trayAnswer];
@@ -4548,7 +4595,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             parts!.map(({ title }) => [id, title]),
           );
         expect(await titles()).toEqual([[question!.id, "Oak tray"]]);
-        await link(asked, "again");
+        expect(reasons(await link(asked, "again"))).toEqual([
+          "held",
+          "needs_choice",
+        ]);
         expect(await titles()).toEqual([[question!.id, "Oak tray"]]);
         await answer(home, question!.id, [leave("Oak tray")]);
         await link(asked, "third");
@@ -4848,7 +4898,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(saved!.detailUrl).not.toContain("/old/");
       });
 
-      it.each(["Use Blue cup", "Add it as a new Product"])(
+      it.each(["Use Blue mug", "Add it as a new Product"])(
         "learns nothing from \u201C%s\u201D when two items share an address",
         async (label) => {
           const { home, codes, link } = await itemized(
@@ -4859,7 +4909,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               }),
             },
           );
-          const cup = await stocked(home, "Blue cup");
+          const cup = await stocked(home, "Blue mug");
           await link([
             { expenseShortcode: codes[0]!, choices: [{ existing: cup }] },
           ]);
@@ -4877,7 +4927,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       it("teaches no listing to one of two items with one title", async () => {
         const { home, codes, link } = await itemized(["Pine mug", "Pine mug"]);
-        const cup = await stocked(home, "Blue cup");
+        const cup = await stocked(home, "Blue mug");
         await link(
           codes.map((expenseShortcode) => ({
             expenseShortcode,
@@ -4896,7 +4946,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           undefined,
           mugRow("SKU MUG-RED"),
         );
-        const holder = await stocked(home, "Blue cup", { seen: LISTING });
+        const holder = await stocked(home, "Blue mug", { seen: LISTING });
         const coded = await stocked(home, "Red cup", { sku: "MUG-RED" });
         const choices = [{ existing: holder }, { existing: coded }];
         await link([{ expenseShortcode: code, choices }]);
@@ -4906,9 +4956,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             reason:
               "Several Products could be this item. The page prints another Product's code near this item.",
             choices: [
-              { label: "Use Blue cup" },
+              { label: "Use Blue mug" },
               {
-                label: "Use Red cup. Blue cup already has this item's listing.",
+                label: "Use Red cup. Blue mug already has this item's listing.",
               },
               {},
               {},
@@ -4918,8 +4968,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
 
       it.each([
-        ["Use Blue cup", "together"],
-        ["Use Blue cup", "in turn"],
+        ["Use Blue mug", "together"],
+        ["Use Blue mug", "in turn"],
         ["Add it as a new Product", "in turn"],
       ])(
         "teaches no listing two Runs saw on two items (%s, %s)",
@@ -4929,7 +4979,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           });
           const { home, target } = item;
           const [mug, tray] = item.codes;
-          const cup = await stocked(home, "Blue cup");
+          const cup = await stocked(home, "Blue mug");
           const board = await stocked(home, "Red cup");
           await item.link([
             { expenseShortcode: mug!, choices: [{ existing: cup }] },
@@ -5157,7 +5207,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await answer(home, question!.id, [create]);
         const made = await linkOf(mug);
         expect(made).not.toBeNull();
-        // Blue cup keeps the listing to itself.
+        // Blue mug keeps the listing to itself.
         expect(await q().$count(browserProductEvidence)).toBe(2);
         const [write] = await readRunRepairWrites(ctx.db, active.id);
         await undoWrite(home, target.id, write!.receiptRef);
@@ -5320,7 +5370,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(again!.parts![0]!.reason).toContain("undone or declined");
         const no = again!.parts![0]!.choices[1]!.id;
         await answer(home, again!.id, [no]);
-        await save("after no");
+        expect(await save("after no")).toMatchObject({ reason: "held" });
         expect(await questions(home)).toEqual([]);
       });
     });
