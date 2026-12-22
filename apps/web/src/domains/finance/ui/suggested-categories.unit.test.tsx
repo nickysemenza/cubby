@@ -92,7 +92,7 @@ const page = (secondCategory: typeof coffee): Page => {
     name: spendingCategoryId === coffee ? "Coffee" : "Tools",
     emoji: null,
     source: "history" as const,
-    probability: 0.6,
+    probability: agree ? 0.6 : 0.8,
     runnerUp: null,
   });
   const line = {
@@ -115,6 +115,7 @@ const page = (secondCategory: typeof coffee): Page => {
       spent: 20,
       back: 0,
       unsuggestedCount: 0,
+      sureCount: agree ? 0 : 2,
       suggestions: agree
         ? [
             {
@@ -192,12 +193,9 @@ it("sends only accepted lines, each marked as the suggestion shown", async () =>
       return reviewed(request);
     },
   );
-  // Each suggested category is counted, and no button covers them all.
-  expect(await screen.findByText("Coffee", { selector: "li *" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: /Accept all/u })).toBeNull();
-  // The guesses differ, so each row is accepted by itself.
-  expect(screen.queryByRole("checkbox", { name: "Select all" })).toBeNull();
-  const select = screen.getByRole("checkbox", { name: "Select row 2, Filter" });
+  const select = await screen.findByRole("button", {
+    name: "Yes, Filter is Tools",
+  });
   fireEvent.click(select);
   fireEvent.click(select);
   expect(screen.queryByRole("button", { name: /Review/u })).toBeNull();
@@ -230,15 +228,18 @@ it("drops an accept and Accept all when the suggestions change", async () => {
   expect(
     await screen.findByRole("button", { name: "Accept all 2 as Coffee" }),
   ).toBeVisible();
-  fireEvent.click(screen.getAllByRole("button", { name: /^Coffee/u }).at(-1)!);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Yes, Filter is Coffee" }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
   expect(await screen.findByText(/changed since you saw it/u)).toBeVisible();
   await waitFor(() =>
-    expect(screen.queryByRole("button", { name: /Accept all/u })).toBeNull(),
+    expect(
+      screen.queryByRole("button", { name: /Accept all .* as/u }),
+    ).toBeNull(),
   );
   // The row now suggests something nobody accepted.
   expect(screen.queryByRole("button", { pressed: true })).toBeNull();
-  expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -269,9 +270,7 @@ it("leaves individually decided lines out of Accept all", async () => {
     },
   );
   await screen.findByRole("button", { name: "Accept all 3 as Coffee" });
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: "Select row 1, Beans" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Yes, Beans is Coffee" }));
   const picker = screen.getByRole("combobox", {
     name: "Choose another category for Mug",
   });
@@ -308,9 +307,9 @@ it("leaves individually decided lines out of Accept all", async () => {
   ]);
 });
 
-it("saves a runner-up as a choice made against the suggestion shown", async () => {
+it("asks about sure guesses first and saves a runner-up from the rest", async () => {
   const requests: unknown[] = [];
-  const full = page(coffee);
+  const full = page(tools);
   const runnerUp = {
     spendingCategoryId: tools,
     name: "Tools",
@@ -319,10 +318,9 @@ it("saves a runner-up as a choice made against the suggestion shown", async () =
   };
   open(
     () => ({
-      ...full,
+      seller: { ...full.seller!, sureCount: 1 },
       expenses: full.expenses.map((row, index) => ({
         ...row,
-        // Only the uncertain guess offers its second choice.
         suggestion: {
           ...row.suggestion!,
           probability: index ? 0.9 : 0.6,
@@ -335,13 +333,24 @@ it("saves a runner-up as a choice made against the suggestion shown", async () =
       return reviewed(request);
     },
   );
+  // Accept all covers only the sure guess, and the rest stay folded away.
+  fireEvent.click(await screen.findByRole("button", { name: "Accept all 1" }));
+  expect(await screen.findByRole("dialog")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("link", { name: /^Beans/u })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Not sure" }));
   fireEvent.click(await screen.findByRole("button", { name: /^Tools/u }));
-  expect(
-    screen.getByRole("checkbox", { name: "Select row 1, Beans" }),
-  ).not.toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
-  await waitFor(() => expect(requests).toHaveLength(1));
+  await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests).toEqual([
+    {
+      request: {
+        action: "expenseAssignments",
+        assignments: [
+          { expenseId: second, spendingCategoryId: tools, suggested: tools },
+        ],
+      },
+    },
     {
       request: {
         action: "expenseAssignments",
@@ -432,9 +441,7 @@ it("gives a fact a column where rows differ, and says a shared one once", async 
   expect(screen.getByText("The buyer")).toBeVisible();
   expect(screen.getByText("Household")).toBeVisible();
   expect(screen.queryByText("Synthetic household")).toBeNull();
-  expect(screen.queryByRole("checkbox", { name: /Mug/u })).toBeNull();
-  fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
-  expect(screen.getByText("2 expenses ready to review")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Yes, Mug/u })).toBeNull();
 });
 
 it("collects sellers into one review and says when the next will not fit", async () => {
@@ -458,6 +465,7 @@ it("collects sellers into one review and says when the next will not fit", async
     spent: 10,
     back: 0,
     unsuggestedCount: 0,
+    sureCount: 0,
     suggestions: [
       { spendingCategoryId: coffee, name: "Coffee", emoji: "☕", expenseCount },
     ],

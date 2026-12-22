@@ -1,3 +1,4 @@
+import { BASELINE_GUESS_PROBABILITY } from "@cubby/schemas/ai-evaluation";
 import type {
   ExpenseShortcode,
   SpendingCategoryShortcode,
@@ -5,6 +6,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import {
   SUGGESTED_REVIEW_LIMIT,
+  SURE_SUGGESTION_PROBABILITY,
   UNCONFIRMED_PAGE_SIZE,
   type SpendingClassificationReviewApplyInput,
   type SpendingClassificationReviewInput,
@@ -15,7 +17,6 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import type { RowSelectionState, Updater } from "@tanstack/react-table";
 import { cn } from "cn";
 import {
   createContext,
@@ -49,7 +50,6 @@ import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -65,6 +65,7 @@ import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { PageHeader } from "~/ui/surfaces/page-header";
+import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { CategoryDeltas } from "./spending-classification-review";
@@ -109,6 +110,8 @@ type Saved = {
 type SavedNoticeRef = Ref<HTMLDivElement> & { current: HTMLDivElement | null };
 
 const SOURCE_LABELS = { history: "Past orders", model: "AI" } as const;
+/** Why leaving a guess alone is safe. */
+const SKIPPABLE = `Guesses of ${formatPercent(BASELINE_GUESS_PROBABILITY)} or more already count in your spending, so you can skip any you don't know.`;
 const suggestedCount = (seller: UnconfirmedSeller) =>
   seller.expenseCount - seller.unsuggestedCount;
 
@@ -145,8 +148,7 @@ function ShowMore({
   ) : null;
 }
 
-/** A category's emoji and name, for buttons that name one. */
-/** The read carries each emoji: looking it up would arrive late, and shift the
+/** A category's emoji and name, for buttons that name one. The read carries each emoji: looking it up would arrive late, and shift the
  * rows under a click. */
 function CategoryName({ name, emoji }: { name: string; emoji: string | null }) {
   return (
@@ -197,6 +199,9 @@ function SellerSuggestions({ seller }: { seller: UnconfirmedSeller }) {
         </li>
       ))}
       {hidden > 0 && <li>{hidden} more</li>}
+      {!seller.acceptAll && seller.sureCount > 0 && (
+        <li>{seller.sureCount} probably right</li>
+      )}
       {seller.unsuggestedCount > 0 && (
         <li>{seller.unsuggestedCount} without a suggestion</li>
       )}
@@ -380,10 +385,10 @@ export function SellerList({
   return (
     <Stack gap="md">
       <p className="text-sm text-muted-foreground">
-        {expenses(first.expenseCount)} from{" "}
-        {countLabel(first.sellerCount, "seller", { formatted: true })} have no
-        confirmed category. Accept covers only a seller&apos;s suggested
-        expenses.
+        Cubby guessed categories for {expenses(first.expenseCount)} from{" "}
+        {countLabel(first.sellerCount, "seller", { formatted: true })}. Accept a
+        seller whose guess is right, or review its expenses one by one.{" "}
+        {SKIPPABLE}
       </p>
       {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
       <ul
@@ -434,8 +439,6 @@ export function SellerList({
   );
 }
 
-/** Below this the guess is a real question, so its runner-up is offered too. */
-const SURE = 0.7;
 /** Too narrow, or touched rather than clicked: choices move under the row. */
 const COMPACT = "(width < 72rem), (pointer: coarse)";
 
@@ -636,12 +639,16 @@ function LabelledFact({ fact, row }: { fact: Fact; row: UnconfirmedExpense }) {
   );
 }
 
+/** `confirm` asks whether one guess is right; `pick` offers the likely ones. */
+type Ask = "confirm" | "pick";
+
 /** Read through context, so a decision never remounts the cell it is made in. */
 const ReviewContext = createContext<{
   decisionOn: (row: UnconfirmedExpense) => Decision | undefined;
   decide: (row: UnconfirmedExpense, decision: Decision | undefined) => void;
   disabled: boolean;
   compact: boolean;
+  ask: Ask;
 } | null>(null);
 
 function useReview() {
@@ -649,6 +656,11 @@ function useReview() {
   if (!review) throw new Error("A review row needs its ReviewContext.");
   return review;
 }
+
+const percentOf = (probability: number | null) =>
+  probability === null
+    ? null
+    : formatPercent(probability, { maximumFractionDigits: 0 });
 
 function GuessButton({
   name,
@@ -667,10 +679,7 @@ function GuessButton({
   onClick: () => void;
 }) {
   const { compact, disabled } = useReview();
-  const percent =
-    probability === null
-      ? null
-      : formatPercent(probability, { maximumFractionDigits: 0 });
+  const percent = percentOf(probability);
   return (
     <Button
       size={compact ? "sm" : "xs"}
@@ -689,26 +698,39 @@ function GuessButton({
   );
 }
 
+const isSure = ({ suggestion }: UnconfirmedExpense) =>
+  (suggestion?.probability ?? 0) >= SURE_SUGGESTION_PROBABILITY;
+
+/** A second choice worth offering: not one Cubby all but rules out. */
 const runnerUpOf = ({ suggestion }: UnconfirmedExpense) =>
-  suggestion?.probability != null && suggestion.probability < SURE
-    ? suggestion.runnerUp
+  (suggestion?.runnerUp?.probability ?? 0) >= BASELINE_GUESS_PROBABILITY
+    ? (suggestion?.runnerUp ?? null)
     : null;
 
 /** The width one row's choices need. The table cannot measure a live picker. */
-const choiceWidth = (row: UnconfirmedExpense) =>
-  [row.suggestion, runnerUpOf(row)].reduce(
+const choiceWidth = (row: UnconfirmedExpense, ask: Ask) =>
+  [row.suggestion, ask === "pick" ? runnerUpOf(row) : null].reduce(
     (width, guess) =>
       guess ? width + 72 + Math.min(guess.name.length, 24) * 6.5 : width,
-    128,
+    ask === "confirm" ? 180 : 128,
   );
 
 function CategoryChoice({ row }: { row: UnconfirmedExpense }) {
-  const { decisionOn, decide, disabled, compact } = useReview();
+  const { decisionOn, decide, disabled, compact, ask } = useReview();
   const { suggestion } = row;
   const decision = decisionOn(row);
   const shown = suggestion?.spendingCategoryId ?? null;
   const chosen = decision?.kind === "choose" ? decision.category : null;
-  const second = runnerUpOf(row);
+  const second = ask === "pick" ? runnerUpOf(row) : null;
+  const accepted = decision?.kind === "accept";
+  const toggleAccept = () =>
+    suggestion &&
+    decide(
+      row,
+      accepted
+        ? undefined
+        : { kind: "accept", shown: suggestion.spendingCategoryId },
+    );
   const secondChosen =
     second !== null && chosen?.id === second?.spendingCategoryId;
   return (
@@ -719,21 +741,38 @@ function CategoryChoice({ row }: { row: UnconfirmedExpense }) {
         compact && "flex-wrap",
       )}
     >
-      {suggestion && (
+      {suggestion && ask === "confirm" && (
+        <>
+          <span
+            className="flex min-w-0 items-center gap-1 text-xs text-foreground"
+            title={`${suggestion.name}, from ${SOURCE_LABELS[suggestion.source]}`}
+          >
+            <CategoryName name={suggestion.name} emoji={suggestion.emoji} />
+            <span className="text-muted-foreground tabular-nums">
+              {percentOf(suggestion.probability)}
+            </span>
+          </span>
+          <Button
+            size={compact ? "sm" : "xs"}
+            className={cn("shrink-0 text-xs", compact && "h-11 min-w-16")}
+            variant={accepted ? "default" : "outline"}
+            aria-label={`Yes, ${row.name} is ${suggestion.name}`}
+            aria-pressed={accepted}
+            disabled={disabled}
+            onClick={toggleAccept}
+          >
+            Yes
+          </Button>
+        </>
+      )}
+      {suggestion && ask === "pick" && (
         <GuessButton
           name={suggestion.name}
           emoji={suggestion.emoji}
           source={SOURCE_LABELS[suggestion.source]}
           probability={suggestion.probability}
-          pressed={decision?.kind === "accept"}
-          onClick={() =>
-            decide(
-              row,
-              decision?.kind === "accept"
-                ? undefined
-                : { kind: "accept", shown: suggestion.spendingCategoryId },
-            )
-          }
+          pressed={accepted}
+          onClick={toggleAccept}
         />
       )}
       {second && (
@@ -763,7 +802,9 @@ function CategoryChoice({ row }: { row: UnconfirmedExpense }) {
         <EntityReferencePicker
           entity="spendingCategory"
           label={`Choose another category for ${row.name}`}
-          placeholder={suggestion ? "Other" : "Choose"}
+          placeholder={
+            !suggestion ? "Choose" : ask === "confirm" ? "Change" : "Other"
+          }
           value={secondChosen ? null : chosen}
           disabled={disabled}
           compact={!compact}
@@ -812,17 +853,9 @@ function CompactRow({
 }
 
 const helper = createCubbyColumnHelper<UnconfirmedExpense>();
-const selectColumn = buildSelectColumn<UnconfirmedExpense>();
-const NoSelectAll = () => <span className="sr-only">Accept</span>;
 
-/** `selectAll` only where every guess agrees, so no one accepts a mixture. */
-const reviewColumns = (selectAll: boolean, categoryWidth: number) =>
+const reviewColumns = (categoryWidth: number) =>
   createCubbyColumnCollection<UnconfirmedExpense>((add) => {
-    add(
-      selectAll
-        ? selectColumn
-        : { ...selectColumn, id: "select", header: NoSelectAll },
-    );
     add(
       createImageColumn(helper, {
         imageRef: (row) => ({ entityKind: "expense", entityId: row.id }),
@@ -858,7 +891,7 @@ const reviewColumns = (selectAll: boolean, categoryWidth: number) =>
     add(
       helper.accessor((row) => row.suggestion?.name, {
         id: "category",
-        header: "Category",
+        header: "Cubby's guess",
         sortUndefined: "last",
         size: categoryWidth,
         minSize: categoryWidth,
@@ -899,48 +932,32 @@ const SORTS = [
   { value: "category", label: "Category A to Z" },
 ];
 
-function resolve<T>(updater: Updater<T>, previous: T): T {
-  // SAFETY: TanStack passes either the next state or a function of the last
-  // one, and none of the states used here is itself a function.
-  return typeof updater === "function"
-    ? (updater as (value: T) => T)(previous)
-    : updater;
-}
-
 function ExpenseTable({
   rows,
-  seller,
+  ask,
+  label,
   total,
   disabled,
   decisionOn,
   onDecide,
 }: {
   rows: readonly UnconfirmedExpense[];
-  seller: UnconfirmedSeller;
+  ask: Ask;
+  label: string;
+  /** How many of these there are, loaded or not. */
   total: number;
   disabled: boolean;
   decisionOn: (row: UnconfirmedExpense) => Decision | undefined;
-  onDecide: (
-    decisions: readonly (readonly [ExpenseShortcode, Decision | undefined])[],
-  ) => void;
+  onDecide: (row: UnconfirmedExpense, decision: Decision | undefined) => void;
 }) {
   const compact = useMediaQuery(COMPACT);
   const tableState = useTableState(TABLE_STATE);
   const { sorting, setSorting } = tableState;
-  const guesses = new Set(
-    rows.flatMap((row) => row.suggestion?.spendingCategoryId ?? []),
-  );
-  const agrees = seller.vendor !== null && guesses.size === 1;
-  const mixed = !seller.acceptAll && seller.suggestions.length > 0;
-  const categoryWidth = Math.max(...rows.map(choiceWidth));
-  const columns = useMemo(
-    () => reviewColumns(agrees, categoryWidth),
-    [agrees, categoryWidth],
-  );
+  const categoryWidth = Math.max(...rows.map((row) => choiceWidth(row, ask)));
+  const columns = useMemo(() => reviewColumns(categoryWidth), [categoryWidth]);
   const { varying, shared } = useMemo(() => factsOf(rows), [rows]);
   const columnVisibility = useMemo(
     () => ({
-      select: !compact,
       date: !compact,
       category: !compact,
       ...Object.fromEntries(
@@ -952,17 +969,12 @@ function ExpenseTable({
   const review = useMemo(
     () => ({
       decisionOn,
-      decide: (row: UnconfirmedExpense, decision: Decision | undefined) =>
-        onDecide([[row.id, decision]]),
+      decide: onDecide,
       disabled,
       compact,
+      ask,
     }),
-    [decisionOn, onDecide, disabled, compact],
-  );
-  const rowSelection: RowSelectionState = Object.fromEntries(
-    rows.flatMap((row) =>
-      decisionOn(row)?.kind === "accept" ? [[row.id, true]] : [],
-    ),
+    [decisionOn, onDecide, disabled, compact, ask],
   );
   const data = useMemo(() => [...rows], [rows]);
   const table = useTableConfig({
@@ -976,23 +988,6 @@ function ExpenseTable({
     columnVisibility,
     adaptiveColumns: compact ? COMPACT_COLUMNS : WIDE_COLUMNS,
     getRowId: (row) => row.id,
-    enableRowSelection: (row) => !disabled && row.original.suggestion !== null,
-    rowSelection,
-    // Selecting a row is accepting its suggestion.
-    onRowSelectionChange: (updater) => {
-      const next = resolve(updater, rowSelection);
-      onDecide(
-        rows.flatMap((row) => {
-          const selected = next[row.id] === true;
-          if (!row.suggestion || selected === (rowSelection[row.id] === true))
-            return [];
-          const shown = row.suggestion.spendingCategoryId;
-          return [
-            [row.id, selected ? { kind: "accept", shown } : undefined] as const,
-          ];
-        }),
-      );
-    },
   });
   const openIds = new Set<string>(compact ? rows.map((row) => row.id) : []);
   const [sort] = sorting;
@@ -1016,32 +1011,29 @@ function ExpenseTable({
           )}
           {partial && (
             <output>
-              Sorts only the {rows.length} expenses loaded, of {total}.
+              Showing {rows.length} of {total}. Sorting covers only these.
             </output>
           )}
         </div>
       )}
-      {mixed && <SellerSuggestions seller={seller} />}
       <div className="border-y border-border [&_button]:scroll-mb-32 [&_input]:scroll-mb-32">
         <ListWorkbench
           model={{ subjectEntity: "expense", table }}
           mode="embedded"
-          ariaLabel="Expenses"
+          ariaLabel={label}
           showColumnMenu={!compact}
           contextualStatus={
-            <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
-              {shared.length > 0 && (
-                <p className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
-                  <span>
-                    All {rows.length}
-                    {rows.length < total && " loaded"}:
-                  </span>
-                  {shared.map((fact) => (
-                    <LabelledFact key={fact.id} fact={fact} row={rows[0]!} />
-                  ))}
-                </p>
-              )}
-            </div>
+            shared.length > 0 && (
+              <p className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+                <span>
+                  All {rows.length}
+                  {rows.length < total && " loaded"}:
+                </span>
+                {shared.map((fact) => (
+                  <LabelledFact key={fact.id} fact={fact} row={rows[0]!} />
+                ))}
+              </p>
+            )
           }
           rowDetail={{
             openIds,
@@ -1155,7 +1147,7 @@ function SellerHeader({
                 </span>,
               ]
             : []),
-          ...(seller.acceptAll && seller.unsuggestedCount > 0
+          ...(seller.unsuggestedCount > 0
             ? [`${seller.unsuggestedCount} without a suggestion`]
             : []),
         ]
@@ -1305,12 +1297,11 @@ export function SellerReview({
     [decisions],
   );
   const decide = useCallback(
-    (changes: readonly (readonly [ExpenseShortcode, Decision | undefined])[]) =>
+    ({ id }: UnconfirmedExpense, decision: Decision | undefined) =>
       setDecisions((current) => {
         const next = new Map(current);
-        for (const [id, decision] of changes)
-          if (decision) next.set(id, decision);
-          else next.delete(id);
+        if (decision) next.set(id, decision);
+        else next.delete(id);
         return next;
       }),
     [],
@@ -1353,6 +1344,16 @@ export function SellerReview({
   const undecided =
     acceptAll?.expenseIds.filter((id) => !decided.has(id)) ?? [];
   const suggested = suggestedCount(seller);
+  const [guess] = seller.suggestions;
+  // One category for all is one question. Otherwise the guesses worth a glance
+  // are asked about first, and the weak ones wait until someone wants them.
+  const sure = acceptAll ? [] : rows.filter(isSure);
+  const unsure = acceptAll ? [] : rows.filter((row) => !isSure(row));
+  const unsureCount = seller.expenseCount - seller.sureCount;
+  const sureLeft = sure.filter((row) => !decided.has(row.id));
+  const sureBatch = sureLeft.slice(0, SUGGESTED_REVIEW_LIMIT);
+  const table = { disabled: flow.busy, decisionOn, onDecide: decide };
+  const showMore = <ShowMore query={query}>Show more expenses</ShowMore>;
   return (
     <Stack gap="md">
       <SellerHeader
@@ -1392,15 +1393,90 @@ export function SellerReview({
         }
       />
       {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
-      <ExpenseTable
-        rows={rows}
-        seller={seller}
-        total={seller.expenseCount}
-        disabled={flow.busy}
-        decisionOn={decisionOn}
-        onDecide={decide}
-      />
-      <ShowMore query={query}>Show more expenses</ShowMore>
+      <p className="max-w-4xl text-sm text-muted-foreground">
+        {acceptAll && guess
+          ? `Cubby's best guess is ${guess.name} for ${suggested === 1 ? "this expense" : `${suggested === seller.expenseCount ? "all " : ""}${suggested} of these`}. Accept if that's right, or change any that aren't.`
+          : "Cubby guessed categories for these expenses. Accept the ones that are right and change the ones that aren't."}{" "}
+        {SKIPPABLE}
+      </p>
+      {acceptAll ? (
+        <>
+          <ExpenseTable
+            {...table}
+            rows={rows}
+            ask="confirm"
+            label="Expenses"
+            total={seller.expenseCount}
+          />
+          {showMore}
+        </>
+      ) : (
+        <>
+          {sure.length > 0 && (
+            <Section
+              title="Probably right"
+              headingAs="h3"
+              count={seller.sureCount}
+              actions={
+                sureBatch.length > 0 && (
+                  <Button
+                    size="sm"
+                    className="max-md:h-11"
+                    variant={staged.length ? "outline" : "default"}
+                    disabled={flow.busy}
+                    onClick={() =>
+                      flow.check({
+                        action: "expenseAssignments",
+                        assignments: sureBatch.flatMap((row) =>
+                          row.suggestion
+                            ? stagedAssignment(row, {
+                                kind: "accept",
+                                shown: row.suggestion.spendingCategoryId,
+                              })
+                            : [],
+                        ),
+                      })
+                    }
+                  >
+                    {sureBatch.length < seller.sureCount
+                      ? `Accept ${sureBatch.length} of ${seller.sureCount}`
+                      : `Accept all ${seller.sureCount}`}
+                  </Button>
+                )
+              }
+            >
+              <ExpenseTable
+                {...table}
+                rows={sure}
+                ask="confirm"
+                label="Probably right"
+                total={seller.sureCount}
+              />
+              {sure.length < seller.sureCount && showMore}
+            </Section>
+          )}
+          {unsureCount > 0 && (
+            <Section
+              title="Not sure"
+              headingAs="h3"
+              count={unsureCount}
+              caption="There wasn't enough to go on. Pick a category for any you remember, and leave the rest."
+              disclosure={{ defaultOpen: seller.sureCount === 0 }}
+            >
+              {unsure.length > 0 && (
+                <ExpenseTable
+                  {...table}
+                  rows={unsure}
+                  ask="pick"
+                  label="Not sure"
+                  total={unsureCount}
+                />
+              )}
+              {showMore}
+            </Section>
+          )}
+        </>
+      )}
       {staged.length > 0 && (
         <ReviewBar
           flow={flow}

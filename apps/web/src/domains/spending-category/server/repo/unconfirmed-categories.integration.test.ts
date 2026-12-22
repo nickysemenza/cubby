@@ -187,6 +187,7 @@ describe("unconfirmed categories by seller", () => {
           spent: 90,
           back: 90,
           unsuggestedCount: 0,
+          sureCount: 0,
           acceptAll: null,
           suggestions: expect.arrayContaining([
             {
@@ -209,6 +210,7 @@ describe("unconfirmed categories by seller", () => {
           spent: 25,
           back: 0,
           unsuggestedCount: 1,
+          sureCount: 0,
           acceptAll: {
             spendingCategoryId: coffee.code,
             expenseIds: [first.code],
