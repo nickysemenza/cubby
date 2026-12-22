@@ -7,7 +7,9 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { appSettings } from "~/server/db/retained-tables";
 
-const SETTINGS_ID = "00000000-0000-4000-8000-000000000079";
+// Random on purpose. The hand-numbered 0000…00NN ids of retired settings still
+// have rows, so the next free number in code can be taken in the database.
+const SETTINGS_ID = "21cfde4f-c435-4b3e-b167-8caccfa22683";
 type Switch = z.output<typeof itemizationSwitch>;
 
 /**
