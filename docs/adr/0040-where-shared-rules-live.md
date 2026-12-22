@@ -8,8 +8,8 @@ A rule that more than one client needs has one owner, chosen by its inputs:
 
 1. **The server (TypeScript)** when the inputs are stored records. Reads return
    the finished answer, including its wording; clients display it. Coaching
-   readiness, calendar card text and status, recent foods, reported Health sync
-   and list batch summaries live here.
+   readiness, calendar card text and status, food history and list batch
+   summaries live here.
 2. **Generated Swift** when the rule is a table, label or limit. It is declared
    in `packages/schemas` and rendered by
    `apps/web/generator/entities/render/swift-shared-constants.ts`. Meal slot
@@ -19,11 +19,14 @@ A rule that more than one client needs has one owner, chosen by its inputs:
    while typing, offline or on a photo, and more than one platform needs it.
    Recipe maths, units, parsing, display formats and photo hashing live here.
 
-Swift keeps rules about live device state, such as a running Health sync.
+Swift keeps rules that mix in live device state. The Health sync story is one:
+iPhone merges its running session with the reported run, and the wording depends
+on the current time.
 
 A rule written twice on purpose needs a file in
 `packages/schemas/golden-vectors` that both sides test. This covers calendar
-layout, record state badges and the plain TypeScript number formatters.
+layout, record state badges, the Health sync story and the plain TypeScript
+number formatters.
 
 ## Considered Options
 
