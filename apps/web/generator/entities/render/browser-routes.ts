@@ -72,10 +72,12 @@ const renderIndexPageImpl = (entity: RoutedEntity): string => {
 /**
  * Lists the browser renders. Rendering one on the server fills the isolate's
  * 128 MB, and production then spends most of the request collecting garbage.
- * The server still gates sign-in and sends the shell and title. A list added
- * here also needs its opening read in `early-list-read.ts`.
+ * The server still gates sign-in and sends the shell and title.
  */
-const BROWSER_RENDERED_LISTS: ReadonlySet<string> = new Set(["product"]);
+const BROWSER_RENDERED_LISTS: ReadonlySet<string> = new Set([
+  "product",
+  "purchase",
+]);
 
 const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
   const { stem, basePath } = browserRoutes(entity);
