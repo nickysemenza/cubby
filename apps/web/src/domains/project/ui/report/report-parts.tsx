@@ -1,16 +1,26 @@
 import type { WorkedBy } from "@cubby/schemas/project-report";
 import { WORKED_BY_LABELS } from "@cubby/schemas/project-report";
+import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import type { SunroomPattern } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartSwatch, patternFill } from "~/ui/data-ink/chart-card";
+import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 
 export const money = (value: number) => formatCurrency(value, 0);
 export const moneyRange = (range: { low: number; high: number }) =>
   range.low === range.high
     ? money(range.low)
     : `${money(range.low)} to ${money(range.high)}`;
+
+/** A money cell shaded by size. A net refund is outlined, never a paler shade. */
+export const heatCellClass = (value: number, max: number) =>
+  cn(
+    "rounded-chip [print-color-adjust:exact]",
+    HEAT_CLASSES[heatBucket(value, max)],
+    value < 0 && "ring-1 ring-border ring-inset",
+  );
 
 /** Paid is solid; anything estimated is dotted, everywhere in the report. */
 export const PAID_COLOR = "var(--series-2)";
