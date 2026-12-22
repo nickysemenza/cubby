@@ -3647,6 +3647,35 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           return [newMug];
         },
       ],
+      ...(["seen", "sold"] as const).flatMap(
+        (how): [string, string, string, (item: Item) => Promise<Choices>][] => {
+          const claimed = async ({ home }: Item) => {
+            const { id } = await storeBeside(home, how === "seen");
+            const cup = await stocked(home, "Red cup");
+            await keepAddress(home, cup, LISTING, { [how]: id });
+          };
+          return [
+            [
+              `a new Product whose listing another one has as ${how} elsewhere`,
+              "needs_choice",
+              "Red cup already has this item's listing",
+              async (item) => {
+                await claimed(item);
+                return [newMug];
+              },
+            ],
+            [
+              `a listing another Product also has as ${how} elsewhere`,
+              "needs_choice",
+              "More than one Product",
+              async (item) => {
+                await claimed(item);
+                return existing("Pine mug", { seen: LISTING })(item);
+              },
+            ],
+          ];
+        },
+      ),
       [
         "a new Product with the name of another",
         "needs_choice",
