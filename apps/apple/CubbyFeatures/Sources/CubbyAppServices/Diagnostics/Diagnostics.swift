@@ -113,6 +113,11 @@ package nonisolated enum Diagnostics {
         }
     }
 
+    /// A developer-readable duration in the unified log (category `Diagnostics`).
+    package static func timing(_ name: String, ms: Double) {
+        logger.notice("[timing] \(name, privacy: .public) \(ms, format: .fixed(precision: 0)) ms")
+    }
+
     /// Capture unexpected failures and keep the same diagnostic snapshot for every presentation.
     @discardableResult
     package static func report(_ error: any Error, context: String) -> ErrorDiagnostic? {

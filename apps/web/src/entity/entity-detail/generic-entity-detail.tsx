@@ -23,7 +23,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useLocation, useSearch } from "@tanstack/react-router";
-import { type ReactNode, Suspense, useMemo, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 
 import { EntityCover } from "~/entity/components/entity-cover";
@@ -42,6 +42,7 @@ import {
   EntityEditDialog,
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
+import { hostedDraftKey, readHostedDraft } from "~/entity/editing/hosted-draft";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import {
@@ -81,6 +82,7 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { isHostedRecords } from "~/lib/native-workspace/records";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsAddProvider } from "~/ui/domain/facts";
@@ -1151,10 +1153,12 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   // A hosted native workspace confines navigation to this record; list links
   // in the trail would be dead there, and native evidence hosts expect the
   // declared RecordDetailBody bands directly rather than web lenses.
-  const hosted = useSearch({
+  // A hosted record keeps the web lenses, but native owns the way back.
+  const nativeWorkspace = useSearch({
     from: "__root__",
-    select: (search) => search.nativeWorkspace !== undefined,
+    select: (search) => search.nativeWorkspace,
   });
+  const hosted = nativeWorkspace !== undefined && nativeWorkspace !== "records";
   const effectiveLens = hosted ? "record" : lens;
   // An absorbed code opens its survivor (ADR 0029 section 9); say so.
   const requested = useLocation({
@@ -1171,6 +1175,13 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const editable =
     heroActions.includes("edit") &&
     (EditOverride !== undefined || isGeneratedBrowserCrudEntity(entity));
+  // A draft outlives a killed web process; its record reopens the editor.
+  useEffect(() => {
+    if (!isHostedRecords() || !editable || EditOverride) return;
+    const request = editRequestFor<E>(queryClient, entity, record);
+    if (readHostedDraft(hostedDraftKey(request))) setEditing(true);
+    // oxlint-disable-next-line react/exhaustive-deps -- only a newly opened record restores; the page is keyed by record.
+  }, []);
 
   const { images } = detailFiles(entity, record);
   const heroImages = detail.hero.images ? images : undefined;
@@ -1270,7 +1281,9 @@ function FullEntityDetail<E extends GenericDetailEntity>({
           variant="detail"
           workspace
           entity={entity}
-          wayfinding={hosted ? false : detailWayfinding(entity, record)}
+          wayfinding={
+            nativeWorkspace ? false : detailWayfinding(entity, record)
+          }
           title={
             <span className="flex min-w-0 items-center gap-2">
               {((!heroImages?.length && !heroDisplayImage) || emoji) && (

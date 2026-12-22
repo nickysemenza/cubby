@@ -1,14 +1,28 @@
+import { entityKeys } from "@cubby/schemas/entity-roster";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useRouter, useRouterState } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { z } from "zod";
 
 import { postNativeWorkspaceMessage } from "./native-workspace/bridge";
+import { isHostedRecords } from "./native-workspace/records";
 export type { NativeWorkspaceMessage } from "./native-workspace/contract";
 
+import { clearDeletedDrafts } from "~/entity/editing/hosted-draft";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
-import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import {
+  invalidateDatabaseChanges,
+  invalidateOperationTags,
+} from "~/integrations/tanstack-query/operation-cache";
+import type {
+  CubbyOperationMeta,
+  OperationCacheTag,
+} from "~/integrations/tanstack-query/operation-meta";
+import { registeredInvalidations } from "~/integrations/tanstack-query/query-context";
+import { pageTitle, TITLE_SEPARATOR } from "~/lib/page-title";
 
 /** A record page: the bare `/$shortcode` or the code under its entity's full
  * declared base path (`/garden/plantings/PLT-…`). */
@@ -23,22 +37,37 @@ function recordShortcode(pathname: string) {
     : null;
 }
 
-export function isNativeRunEvidence(
-  pathname: string,
-  mode: "run-evidence" | "connections" | "work" | undefined,
-) {
-  return mode === "run-evidence" && recordShortcode(pathname)?.type === "run";
+/** Entities whose list and records native hosts. Mirrored by the Apple app. */
+const hostedRecordEntities = ["product"] as const;
+
+function isHostedRecordsPath(pathname: string) {
+  return hostedRecordEntities.some((entity) => {
+    const { list } = generatedBrowserRoutes[entity].routes;
+    return (
+      pathname === list ||
+      (pathname.startsWith(`${list}/`) &&
+        recordShortcode(pathname)?.type === entity)
+    );
+  });
 }
 
-export function isNativeConnections(
+/** Whether `mode` hosts this path; any other path drops the flag. */
+export function isNativeWorkspacePage(
   pathname: string,
-  mode: "run-evidence" | "connections" | "work" | undefined,
+  mode: string | null | undefined,
 ) {
-  return mode === "connections" && pathname === "/graph";
-}
-
-export function isNativeWork(pathname: string, mode: string | undefined) {
-  return mode === "work" && pathname === "/work";
+  switch (mode) {
+    case "run-evidence":
+      return recordShortcode(pathname)?.type === "run";
+    case "connections":
+      return pathname === "/graph";
+    case "work":
+      return pathname === "/work";
+    case "records":
+      return isHostedRecordsPath(pathname);
+    default:
+      return false;
+  }
 }
 
 function recordDestination(url: URL) {
@@ -54,12 +83,148 @@ function recordDestination(url: URL) {
   return parsed ? { entity: parsed.type, id: parsed.shortcode } : null;
 }
 
+/** Names the entities a hosted write's cache tags reach. Without any, native
+ * refreshes everything. */
+async function postHostedChange(
+  meta: CubbyOperationMeta | undefined,
+  variables: unknown,
+) {
+  let tags: readonly OperationCacheTag[] = meta?.invalidates ?? [];
+  if (tags.length === 0) {
+    try {
+      tags = await registeredInvalidations(meta?.operation, variables);
+    } catch {
+      // SILENT: an unresolved policy falls back to refreshing everything.
+    }
+  }
+  const roots = new Set<string>(tags.map(([root]) => root));
+  const entities = entityKeys.filter((entity) => roots.has(entity));
+  postNativeWorkspaceMessage({
+    type: "changed",
+    ...(entities.length > 0 && { entities }),
+  });
+}
+
+const refreshDetail = z.object({ entities: z.array(z.string()) });
+const openDetail = z.object({ path: z.string() });
+
+/** A page-level skeleton. A record's own sections load after it is readable. */
+const PAGE_LOADING =
+  '[data-list-loading], [role="status"][aria-busy="true"]:not([data-detail-section] *)';
+/** A read this slow is worth showing as it stands, before native gives up. */
+const REPORT_BY_MS = 8000;
+
+/** The tab title without the brand suffix and record code native shows itself. */
+function hostedTitle(id: string | undefined) {
+  const suffix = ` | ${pageTitle()}`;
+  const title = document.title.endsWith(suffix)
+    ? document.title.slice(0, -suffix.length)
+    : document.title;
+  const code = `${id}${TITLE_SEPARATOR}`;
+  return title.startsWith(code) ? title.slice(code.length) : title;
+}
+
+/** Hosted records only: opens the page native asks for in place, and reports
+ * each page once its content has replaced the pending skeleton. */
+export function useHostedRecordsPage() {
+  const router = useRouter();
+  const [opened, setOpened] = useState(0);
+  const settledPath = useRouterState({
+    select: ({ status, location, resolvedLocation }) =>
+      status === "idle" && resolvedLocation?.pathname === location.pathname
+        ? location.pathname
+        : null,
+  });
+  useEffect(() => {
+    const open = (event: Event) => {
+      const detail = openDetail.safeParse(
+        event instanceof CustomEvent ? event.detail : null,
+      );
+      if (!detail.success) return;
+      const next = new URL(detail.data.path, window.location.origin);
+      if (
+        next.origin !== window.location.origin ||
+        !isHostedRecordsPath(next.pathname)
+      )
+        return;
+      next.searchParams.set("nativeWorkspace", "records");
+      // Native asked for this page, so neither the bridge nor an editor's
+      // guard may hold it.
+      void router.navigate({
+        href: `${next.pathname}${next.search}${next.hash}`,
+        replace: true,
+        ignoreBlocker: true,
+      });
+      // Reopening the current page must report it again.
+      setOpened((count) => count + 1);
+    };
+    window.addEventListener("cubby-workspace-open", open);
+    return () => window.removeEventListener("cubby-workspace-open", open);
+  }, [router]);
+  useEffect(() => {
+    const main = document.querySelector("[data-native-workspace]");
+    if (settledPath === null || !main) return;
+    const record = recordDestination(
+      new URL(settledPath, window.location.origin),
+    );
+    let reported: string | null = null;
+    let overdue = false;
+    const report = () => {
+      if (reported === null && !overdue && main.querySelector(PAGE_LOADING))
+        return;
+      content.disconnect();
+      const title = hostedTitle(record?.id);
+      if (title === reported) return;
+      reported = title;
+      postNativeWorkspaceMessage({
+        type: "page",
+        path: settledPath,
+        title,
+        ...record,
+      });
+    };
+    const content = new MutationObserver(report);
+    content.observe(main, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-list-loading", "aria-busy"],
+    });
+    const deadline = setTimeout(() => {
+      overdue = true;
+      report();
+    }, REPORT_BY_MS);
+    const head = new MutationObserver(report);
+    head.observe(document.head, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    report();
+    return () => {
+      clearTimeout(deadline);
+      content.disconnect();
+      head.disconnect();
+    };
+  }, [settledPath, opened]);
+}
+
+/** A hosted record leaving for its own list: native owns that way back. */
+function returnsToList(current: URL, next: URL) {
+  const record = isHostedRecords() ? recordShortcode(current.pathname) : null;
+  return (
+    record !== null &&
+    next.origin === current.origin &&
+    next.pathname === generatedBrowserRoutes[record.type]?.routes.list
+  );
+}
+
 /** One adapter owns both record links and imperative SPA transitions. Native
  * retains record history; hashes/search inside one record remain web-owned. */
 export function NativeWorkspaceBridge() {
   const router = useRouter();
   const queryClient = useQueryClient();
   useEffect(() => {
+    let lastHandoff = { href: "", at: 0 };
     const handoff = (next: URL, replace = false) => {
       if (next.origin !== window.location.origin) return false;
       const destination = recordDestination(next);
@@ -70,6 +235,13 @@ export function NativeWorkspaceBridge() {
           current.id === destination.id)
       )
         return false;
+      // A double-click on a hosted row must not push the record twice.
+      const repeated =
+        isHostedRecords() &&
+        lastHandoff.href === next.href &&
+        Date.now() - lastHandoff.at < 500;
+      if (repeated) return true;
+      lastHandoff = { href: next.href, at: Date.now() };
       postNativeWorkspaceMessage({ type: "navigate", ...destination, replace });
       return true;
     };
@@ -81,13 +253,14 @@ export function NativeWorkspaceBridge() {
         return true;
       }
       const current = new URL(window.location.href);
+      if (returnsToList(current, next)) {
+        postNativeWorkspaceMessage({ type: "close" });
+        return true;
+      }
       const surface = current.searchParams.get("nativeWorkspace");
       if (
-        (isNativeWork(current.pathname, surface ?? undefined) ||
-          isNativeConnections(
-            current.pathname,
-            surface === "connections" ? surface : undefined,
-          )) &&
+        surface !== "run-evidence" &&
+        isNativeWorkspacePage(current.pathname, surface) &&
         next.pathname === current.pathname &&
         next.searchParams.getAll("nativeWorkspace").length === 1 &&
         next.searchParams.get("nativeWorkspace") === surface
@@ -112,7 +285,15 @@ export function NativeWorkspaceBridge() {
         event.button !== 0
       )
         return;
-      if (blockNavigation(new URL(target.href))) {
+      const next = new URL(target.href);
+      if (blockNavigation(next)) {
+        // Native has no hosted page for another list or a tool yet; say so.
+        if (
+          isHostedRecords() &&
+          !recordDestination(next) &&
+          !returnsToList(new URL(window.location.href), next)
+        )
+          toast.info("Open this page from Cubby's navigation.");
         event.preventDefault();
         event.stopPropagation();
       }
@@ -128,10 +309,26 @@ export function NativeWorkspaceBridge() {
     });
     const unsubscribe = queryClient.getMutationCache().subscribe((event) => {
       if (event.type === "updated" && event.action.type === "success") {
-        postNativeWorkspaceMessage({ type: "changed" });
+        if (isHostedRecords()) {
+          const { data, variables } = event.mutation.state;
+          clearDeletedDrafts(data);
+          void postHostedChange(event.mutation.meta, variables);
+        } else postNativeWorkspaceMessage({ type: "changed" });
       }
     });
-    const refresh = () => {
+    const refresh = (event: Event) => {
+      const detail = refreshDetail.safeParse(
+        event instanceof CustomEvent ? event.detail : null,
+      );
+      if (detail.success) {
+        void invalidateDatabaseChanges(
+          queryClient,
+          Object.fromEntries(
+            detail.data.entities.map((entity) => [entity, null]),
+          ),
+        );
+        return;
+      }
       void invalidateOperationTags(
         queryClient,
         exactRippleTags(

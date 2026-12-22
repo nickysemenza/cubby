@@ -1,5 +1,6 @@
 import { entityApi } from "./support/entity-api";
 import { eq } from "drizzle-orm";
+import type { Page } from "@playwright/test";
 
 import { auditLog, product as productTable } from "~/server/db/schema";
 import type { NativeWorkspaceMessage } from "~/lib/native-workspace";
@@ -18,7 +19,42 @@ const catalogFixtures = await deferredImport(
 // init script below installs it.
 type WorkspaceTestWindow = Window & {
   workspaceTestMessages?: NativeWorkspaceMessage[];
+  /** What the page showed when it reported itself ready. */
+  workspacePageText?: string[];
 };
+
+async function installWorkspaceBridge(page: Page) {
+  await page.addInitScript(() => {
+    const messages: NativeWorkspaceMessage[] = [];
+    Object.defineProperty(window, "workspaceTestMessages", { value: messages });
+    const pageText: string[] = [];
+    Object.defineProperty(window, "workspacePageText", { value: pageText });
+    Object.defineProperty(window, "webkit", {
+      value: {
+        messageHandlers: {
+          cubbyWorkspace: {
+            postMessage: (message: NativeWorkspaceMessage) => {
+              messages.push(message);
+              if (message.type === "page")
+                pageText.push(document.querySelector("main")?.innerText ?? "");
+            },
+          },
+        },
+      },
+    });
+  });
+}
+
+/** The fields one `entity.mutate` update carries. */
+function sentUpdate(body: string): unknown {
+  const sent: { input?: { data?: unknown } } = JSON.parse(body);
+  return sent.input?.data;
+}
+
+const workspaceMessages = (page: Page) =>
+  page.evaluate(
+    () => (window as WorkspaceTestWindow).workspaceTestMessages ?? [],
+  );
 
 // Regression boundaries: ambient browser cookies must not choose bootstrap
 // identity; missing/invalid native credentials must fail; installing the
@@ -115,20 +151,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   expect((await context.cookies()).map((entry) => entry.name)).toEqual([
     cookie!.name,
   ]);
-  await page.addInitScript(() => {
-    const messages: NativeWorkspaceMessage[] = [];
-    Object.defineProperty(window, "workspaceTestMessages", { value: messages });
-    Object.defineProperty(window, "webkit", {
-      value: {
-        messageHandlers: {
-          cubbyWorkspace: {
-            postMessage: (message: NativeWorkspaceMessage) =>
-              messages.push(message),
-          },
-        },
-      },
-    });
-  });
+  await installWorkspaceBridge(page);
   await page.goto(`/${run.shortcode}?nativeWorkspace=run-evidence#evidence`);
   await expect(page.locator("[data-native-workspace]")).toBeVisible();
   // The pilot opens the Run's own detail at its first evidence band.
@@ -232,4 +255,331 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   await expect(page.locator('[data-app-shell="authenticated"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { name: /sign in/i })).toHaveCount(0);
   await context.close();
+});
+
+// Regression boundaries: hosted records must hand every record open to native
+// instead of navigating or previewing, reuse one document for opens native asks
+// for without carrying a page's state over, and keep unsaved edits through a
+// killed web process.
+test("Hosted records open, edit and restore Products without leaving the page", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const { seedProductPrerequisite } = await catalogFixtures();
+  const kettle = await seedProductPrerequisite(page, {
+    name: "Copper kettle",
+    notes: "Original kettle note",
+  });
+  const lantern = await seedProductPrerequisite(page, {
+    name: "Woven lantern",
+  });
+  const kettlePath = `/products/${kettle.id}`;
+  const lanternPath = `/products/${lantern.id}`;
+  await installWorkspaceBridge(page);
+  const open = (path: string) =>
+    page.evaluate((path) => {
+      window.dispatchEvent(
+        new CustomEvent("cubby-workspace-open", { detail: { path } }),
+      );
+    }, path);
+  const expectNoOverflow = () =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      )
+      .toBe(true);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/products?nativeWorkspace=records");
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toEqual(
+      expect.arrayContaining([
+        { version: 1, type: "ready" },
+        { version: 1, type: "page", path: "/products", title: "Products" },
+      ]),
+    );
+  const firstPageText = () =>
+    page.evaluate(
+      () => (window as WorkspaceTestWindow).workspacePageText?.[0] ?? "",
+    );
+  expect(await firstPageText()).toContain("Copper kettle");
+  await expect(page.locator("html")).toHaveAttribute("data-hosted-records", "");
+  await expect(page.locator("html[data-hosted-workspace]")).toHaveCount(0);
+  await expect(page.locator('[data-app-shell="authenticated"]')).toHaveCount(0);
+  await page.evaluate(() => Object.assign(window, { sameDocument: true }));
+
+  const search = page
+    .getByRole("searchbox")
+    .or(page.getByPlaceholder(/search/i))
+    .first();
+  await search.fill("Copper kettle");
+  const kettleLink = page.getByRole("link", { name: "Copper kettle" }).first();
+  await expect(kettleLink).toBeVisible();
+  await expect(page.getByText("Woven lantern")).toHaveCount(0);
+  await expectNoOverflow();
+  await expect(page).toHaveURL(/searchQuery=/u);
+  const searched = page.url();
+  const navigated = {
+    version: 1,
+    type: "navigate",
+    entity: "product",
+    id: kettle.id,
+    replace: false,
+  };
+  await kettleLink.click();
+  await expect.poll(() => workspaceMessages(page)).toContainEqual(navigated);
+  await expect(page).toHaveURL(searched);
+
+  await search.fill("Woven lantern");
+  const lanternLink = page.getByRole("link", { name: "Woven lantern" }).first();
+  await lanternLink.press("Enter");
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({ ...navigated, id: lantern.id });
+  expect(new URL(page.url()).pathname).toBe("/products");
+
+  await open("/expenses");
+  await open(lanternPath);
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({
+      version: 1,
+      type: "page",
+      path: lanternPath,
+      title: "Woven lantern",
+      entity: "product",
+      id: lantern.id,
+    });
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Edit Product" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Edit Product" }),
+  ).toBeVisible();
+
+  await open(kettlePath);
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({
+      version: 1,
+      type: "page",
+      path: kettlePath,
+      title: "Copper kettle",
+      entity: "product",
+      id: kettle.id,
+    });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  expect(new URL(page.url()).pathname).toBe(kettlePath);
+  expect(await page.evaluate(() => "sameDocument" in window)).toBe(true);
+  await expectNoOverflow();
+
+  // A record gives way to the list, whose desktop table previews a clicked
+  // name in the ordinary app.
+  await open("/products");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const name = page
+    .locator('td[data-entity-column-role="identity"]')
+    .filter({ hasText: "Copper kettle" });
+  await expect(name).toBeVisible();
+  const before = (await workspaceMessages(page)).length;
+  await name.getByRole("link").dblclick();
+  await expect
+    .poll(async () => (await workspaceMessages(page)).slice(before))
+    .toEqual([navigated]);
+  expect(new URL(page.url()).pathname).toBe("/products");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.locator("[data-floating-inspector], [data-peek-popover]"),
+  ).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(`${kettlePath}#images`);
+
+  await page.getByRole("button", { name: "Add photos" }).click();
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({
+      version: 1,
+      type: "pickPhotos",
+      entity: "product",
+      id: kettle.id,
+    });
+
+  await page.getByRole("button", { name: "Edit Product" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit Product" });
+  const notes = editor.getByRole("textbox", { name: "Notes" });
+  await notes.fill("Draft kettle note");
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({ version: 1, type: "draft", dirty: true });
+  const unsaved = editor.getByText(/^Unsaved/u);
+  await expect(unsaved).toHaveText("Unsaved · Notes");
+  // Another client changes a different field while the web process is gone.
+  const renamed = await entityApi(page.request).update("product", kettle.id, {
+    name: "Copper kettle renamed",
+  });
+  expect(renamed.ok(), await renamed.text()).toBeTruthy();
+  await page.reload();
+  await expect(notes).toHaveValue("Draft kettle note");
+  await expect(unsaved).toHaveText("Unsaved · Notes");
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({ version: 1, type: "draft", dirty: true });
+
+  const writes: unknown[] = [];
+  page.on("request", (request) => {
+    const body = request.postData() ?? "";
+    if (body.includes("entity.mutate")) writes.push(sentUpdate(body));
+  });
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([{ notes: "Draft kettle note" }]);
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toEqual(
+      expect.arrayContaining([
+        {
+          version: 1,
+          type: "changed",
+          entities: expect.arrayContaining(["product"]),
+        },
+        { version: 1, type: "draft", dirty: false },
+      ]),
+    );
+  // Without the photos hash, which would open that section instead.
+  await page.goto(`${kettlePath}?nativeWorkspace=records`);
+  await expect(page.getByText("Draft kettle note").first()).toBeVisible();
+  await expect(editor).toHaveCount(0);
+
+  // The next edit, straight after the first, sends only its own field.
+  await page.getByRole("button", { name: "Edit Product" }).click();
+  await editor.getByRole("textbox", { name: "Name" }).fill("Copper kettle two");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor).toHaveCount(0);
+  await page.getByRole("button", { name: "Edit Product" }).click();
+  await notes.fill("Second kettle note");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes.slice(1)).toEqual([
+    { name: "Copper kettle two" },
+    { notes: "Second kettle note" },
+  ]);
+
+  const elsewhere = await entityApi(page.request).update("product", kettle.id, {
+    name: "Copper kettle three",
+  });
+  expect(elsewhere.ok(), await elsewhere.text()).toBeTruthy();
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent("cubby-workspace-refresh", {
+        detail: { entities: ["product"] },
+      }),
+    ),
+  );
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Copper kettle three" }),
+  ).toBeVisible();
+
+  // Listed neighbours give the ordinary record page its steppers.
+  await open("/products");
+  await expect(
+    page.getByRole("link", { name: "Copper kettle three" }).first(),
+  ).toBeVisible();
+  await open(kettlePath);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Copper kettle three" }),
+  ).toBeVisible();
+  await expect(page.locator("[data-record-stepper]")).toHaveCount(0);
+
+  const draftKeys = () =>
+    page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => key.includes("hosted-draft")),
+    );
+  await page.getByRole("button", { name: "Edit Product" }).click();
+  await notes.fill("Draft of a deleted kettle");
+  await expect.poll(async () => (await draftKeys()).length).toBe(1);
+  // Reusing the view keeps the draft; deleting its record drops it.
+  await open(lanternPath);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Woven lantern" }),
+  ).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  const [savedKey] = await draftKeys();
+  const savedDraft = await page.evaluate(
+    (key) => localStorage.getItem(key!),
+    savedKey,
+  );
+  await page.evaluate((key) => localStorage.removeItem(key!), savedKey);
+  await open(kettlePath);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Copper kettle three" }),
+  ).toBeVisible();
+  await page.evaluate(([key, draft]) => localStorage.setItem(key!, draft!), [
+    savedKey,
+    savedDraft,
+  ] as const);
+  const recordURL = page.url();
+  await page.getByRole("button", { name: "More actions" }).first().click();
+  await page
+    .getByRole("dialog", { name: "More actions" })
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /^Delete/u })
+    .or(page.getByRole("alertdialog"))
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual({ version: 1, type: "close" });
+  expect(page.url()).toBe(recordURL);
+  expect(await draftKeys()).toEqual([]);
+
+  // An empty list and a failed read both still report.
+  await page.goto("/products?nativeWorkspace=records&searchQuery=zzqxnomatch");
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual(expect.objectContaining({ type: "page" }));
+  expect(await firstPageText()).toMatch(/no .*products|no matching|nothing/iu);
+  await open(lanternPath);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Woven lantern" }),
+  ).toBeVisible();
+  const listPages = async () =>
+    (await workspaceMessages(page)).filter(
+      (message) => message.type === "page" && message.path === "/products",
+    ).length;
+  expect(await listPages()).toBe(1);
+  await page.route(/\/api\//u, (route) => route.abort());
+  await open("/products?searchQuery=unreachable");
+  await expect.poll(listPages, { timeout: 15_000 }).toBe(2);
+  await page.unroute(/\/api\//u);
+
+  await page.goto("/expenses?nativeWorkspace=records");
+  await expect(page.locator("html[data-hosted-records]")).toHaveCount(0);
+});
+
+test("Other hosted workspaces still report ready", async ({ page }) => {
+  await installWorkspaceBridge(page);
+  for (const [path, surface] of [
+    ["/graph", "connections"],
+    ["/work", "work"],
+  ] as const) {
+    await page.goto(`${path}?nativeWorkspace=${surface}`);
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-hosted-workspace",
+      surface,
+    );
+    await expect
+      .poll(() => workspaceMessages(page))
+      .toContainEqual({ version: 1, type: "ready" });
+    expect(
+      (await workspaceMessages(page)).filter(({ type }) => type === "page"),
+    ).toEqual([]);
+  }
 });

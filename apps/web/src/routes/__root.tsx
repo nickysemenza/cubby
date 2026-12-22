@@ -18,11 +18,7 @@ import {
 } from "~/lib/build-metadata";
 import { appearanceScript } from "~/lib/hooks/use-appearance";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import {
-  isNativeConnections,
-  isNativeRunEvidence,
-  isNativeWork,
-} from "~/lib/native-workspace";
+import { isNativeWorkspacePage } from "~/lib/native-workspace";
 
 import appCss from "../styles.css?url";
 
@@ -32,7 +28,7 @@ interface MyRouterContext {
 
 const workspaceSearch = z.object({
   nativeWorkspace: z
-    .enum(["run-evidence", "connections", "work"])
+    .enum(["run-evidence", "connections", "work", "records"])
     .optional()
     .catch(undefined),
 });
@@ -51,9 +47,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
   beforeLoad: async ({ location, search }) => {
     if (
       search.nativeWorkspace &&
-      !isNativeRunEvidence(location.pathname, search.nativeWorkspace) &&
-      !isNativeConnections(location.pathname, search.nativeWorkspace) &&
-      !isNativeWork(location.pathname, search.nativeWorkspace) &&
+      !isNativeWorkspacePage(location.pathname, search.nativeWorkspace) &&
       !location.pathname.startsWith("/auth/")
     ) {
       const params = new URLSearchParams(location.searchStr);
@@ -135,7 +129,12 @@ function RootDocument({ children }: { children: React.ReactNode }) {
     // before hydration.
     <html
       lang="en"
-      data-hosted-workspace={nativeWorkspace}
+      // Hosted records keep the ordinary web layout, so they are not a
+      // `data-hosted-workspace`.
+      data-hosted-workspace={
+        nativeWorkspace === "records" ? undefined : nativeWorkspace
+      }
+      data-hosted-records={nativeWorkspace === "records" ? "" : undefined}
       suppressHydrationWarning
     >
       <head>

@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecords
 import SwiftUI
 
 struct RootView: View {
@@ -96,6 +97,7 @@ struct RootView: View {
                     .nativeSheet(.editor)
                 }
             #endif
+            .hostedRecordWarmup()
             .id(ObjectIdentifier(model.client))
             .task(id: model.host) {
                 await model.spotlight.refreshIfNeeded(client: model.client, host: model.host)

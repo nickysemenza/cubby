@@ -40,7 +40,7 @@ struct SectionView: View {
             .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationDestination(for: Route.self) { route in
-            RouteDestinationView(route: route)
+            RouteDestinationView(route: route, stack: .navigator)
         }
     }
 }
@@ -64,7 +64,7 @@ struct SectionView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+            .navigationDestination(for: Route.self) { RouteDestinationView(route: $0, stack: .navigator) }
         }
     }
 #endif
@@ -73,8 +73,18 @@ struct SectionView: View {
 /// push screens they cannot import through `RouteDestinationView`.
 struct AppRouteDestinationView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(HostedRecords.enabledKey) private var hostsRecords = false
     let route: Route
+
     var body: some View {
+        if hostsRecords, let path = HostedRecords.path(for: route) {
+            HostedRecordView(path: path).id(path)
+        } else {
+            native
+        }
+    }
+
+    @ViewBuilder private var native: some View {
         switch route {
         case .activityList: ActivityView()
         case .auditHistory: AuditHistoryView()
