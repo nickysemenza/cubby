@@ -51,24 +51,27 @@ struct EntityBatchRow: View {
     let toggle: () -> Void
 
     var body: some View {
-        let summary = ListBatchSummary(batch: batch, descriptor: descriptor)
+        let title = batch.summary?.title ?? ""
+        let progress = descriptor.progress(of: batch)
         let kind = descriptor.presentation.listTree?.batchBy.flatMap(descriptor.field)?.optionRoster?
             .first { $0.value == batch.value }
         HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
             TreeDisclosure(
-                depth: depth, expandable: true, expanded: expanded, title: summary.title, toggle: toggle)
+                depth: depth, expandable: true, expanded: expanded, title: title, toggle: toggle)
             Button(action: toggle) {
                 CompactEntityRow(
-                    title: summary.title, symbol: kind?.glyph ?? .stack,
+                    title: title, symbol: kind?.glyph ?? .stack,
                     showsFallbackImage: true
                 ) {
-                    Text(summary.rollup)
+                    if let states = batch.summary?.states { Text(states) }
                 } rail: {
                     if let latest = batch.latestActivity { DateDisplay(date: latest) }
                 } supplement: {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                        if let lead = summary.lead { StatusPill(state: lead, trailing: .some(nil)) }
-                        ProgressMeter(value: summary.progress, variant: .row)
+                        if let lead = descriptor.leadState(of: batch) {
+                            StatusPill(state: lead, trailing: .some(nil))
+                        }
+                        ProgressMeter(value: progress, variant: .row)
                     }
                 }
                 .contentShape(Rectangle())
@@ -76,7 +79,11 @@ struct EntityBatchRow: View {
             .buttonStyle(.plain)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([summary.title, summary.rollup, summary.progress.label].joined(separator: ", "))
+        .accessibilityLabel(
+            [batch.summary?.title, batch.summary?.states, progress.label]
+                .compactMap { $0 }
+                .joined(separator: ", ")
+        )
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(expanded ? "Collapses the batch" : "Lists its members")
     }

@@ -174,6 +174,7 @@ import {
   type RowsSqlArg,
 } from "./field-compiler";
 import { groupOrderBy, readGroupedQuery } from "./grouped-query";
+import { listBatchSummary } from "./list-batch-summary";
 import {
   listReadPlan,
   selectedListProjection,
@@ -1139,6 +1140,9 @@ export function listScaffold<
     nesting: Extract<ListNesting, { scope: "roots" | "children" }>,
     context: ListContext,
   ): Promise<ListBatch[]> => {
+    const declared = treeBatch();
+    if (declared === null)
+      throw new Error(`${entity} declares no list.tree.batch`);
     const { rule, parentId, batchable } = batchedSiblings(
       parent,
       filtered,
@@ -1188,6 +1192,10 @@ export function listScaffold<
     }
     return [...batches.values()]
       .filter((batch) => batch.count >= 2)
+      .map((batch) => ({
+        ...batch,
+        summary: listBatchSummary(entity, declared.by, batch),
+      }))
       .sort(
         (left, right) =>
           (right.latestActivity ?? "").localeCompare(

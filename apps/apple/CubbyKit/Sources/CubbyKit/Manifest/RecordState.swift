@@ -3,13 +3,50 @@ import Foundation
 
 /// A record's `presentation.state` read off one row: the declared state option, its phase, the
 /// role that picks the badge treatment, and the muted text after the label (the declared
-/// reason, else the wait). Mirrors web `readRecordState` and `StateBadge`'s role rule.
+/// reason, else the wait). Mirrors web `readRecordState`.
 public struct RecordState: Sendable, Hashable {
     /// The badge treatment. Needs-you, stalled and failed are filled; the rest are a mark and a
-    /// label. A wait refines an active state into queued or paused; a finished option is done only
-    /// when its declared stage is done.
+    /// label. The declared stage decides, else the phase; a wait refines working or waiting into
+    /// queued or paused. Pinned with web `stateRole` by `golden-vectors/record-state-role.json`.
     public enum Role: String, Sendable, Hashable {
-        case needs, stalled, failed, running, queued, paused, done, ended
+        case needs = "needs_you"
+        case stalled
+        case failed = "stuck"
+        case running = "working"
+        case queued = "waiting"
+        case paused, done, ended
+
+        init(stage: KernelStage?, phase: EntityPhase, stalled: Bool, waitReason: String?) {
+            if stalled {
+                self = .stalled
+                return
+            }
+            let declared: Role =
+                switch stage {
+                case .needsYou: .needs
+                case .stuck: .failed
+                case .working: .running
+                case .waiting: .queued
+                case .done: .done
+                case .ended: .ended
+                case nil:
+                    switch phase {
+                    case .needs: .needs
+                    case .active: .running
+                    case .finished: .ended
+                    }
+                }
+            guard declared == .running || declared == .queued else {
+                self = declared
+                return
+            }
+            self =
+                switch waitReason {
+                case "paused": .paused
+                case nil, "in_progress": declared
+                default: .queued
+                }
+        }
     }
 
     public let option: LabeledOption
@@ -22,32 +59,14 @@ public struct RecordState: Sendable, Hashable {
     /// The wait's live Job breakdown ("36 backing off · 1 in progress"), for the detail header.
     public let jobs: String?
 
+    /// `phase` is the option's own unless the caller knows better (a batch's undeclared state).
     public init(
-        option: LabeledOption, reason: String?, waitReason: String?, waitLabel: String?, jobs: String?,
-        stalled: Bool
+        option: LabeledOption, phase: EntityPhase? = nil, reason: String?, waitReason: String?,
+        waitLabel: String?, jobs: String?, stalled: Bool
     ) {
         self.option = option
-        phase = option.statePhase
-        let declared = option.stage
-        if stalled {
-            role = .stalled
-        } else if declared == .working || declared == .waiting {
-            if waitReason == "paused" {
-                role = .paused
-            } else if let waitReason, waitReason != "in_progress" {
-                role = .queued
-            } else {
-                role = declared == .working ? .running : .queued
-            }
-        } else {
-            role =
-                switch declared {
-                case .needsYou: .needs
-                case .stuck: .stalled
-                case .done: .done
-                default: .ended
-                }
-        }
+        self.phase = phase ?? option.statePhase
+        role = Role(stage: option.stage, phase: self.phase, stalled: stalled, waitReason: waitReason)
         label = stalled ? FieldEnvelopePresentation.stageLabel("stuck") : option.label
         trailing = reason ?? waitLabel.map { Self.withoutLabel($0, label: option.label) }
         self.jobs = jobs
@@ -231,42 +250,23 @@ public struct ProgressValue: Sendable, Hashable {
     }
 }
 
-/// A `list.tree.batch` row's words: "16 Email imports", its members by state with the most urgent
-/// phase first, and the lead state the row's badge draws. Mirrors web `batchSummary`.
-public struct ListBatchSummary: Sendable, Hashable {
-    public let title: String
-    public let rollup: String
-    public let lead: RecordState?
-    public let progress: ProgressValue
+/// What a `list.tree.batch` row draws beside the server's words (`ListBatch.summary`).
+extension EntityDescriptor {
+    /// The badge of the batch's lead state; nil when the server names none. An option that declares
+    /// no phase reads as finished.
+    public func leadState(of batch: ListBatch) -> RecordState? {
+        guard let value = batch.summary?.leadState, let spec = presentation.recordState else { return nil }
+        let option =
+            field(spec.field)?.optionRoster?.first { $0.value == value }
+            ?? LabeledOption(value: value, label: value)
+        return RecordState(
+            option: option, phase: option.phase ?? .finished, reason: nil, waitReason: nil,
+            waitLabel: nil, jobs: nil, stalled: false)
+    }
 
-    public init(batch: ListBatch, descriptor: EntityDescriptor) {
-        let kind = descriptor.presentation.listTree?.batchBy.flatMap(descriptor.field)?.optionRoster?
-            .first { $0.value == batch.value }
-        let noun = kind?.label ?? descriptor.singular
-        title = String(AttributedString(localized: "^[\(batch.count) \(noun)](inflect: true)").characters)
-        let options =
-            descriptor.presentation.recordState.flatMap { descriptor.field($0.field) }?.optionRoster ?? []
-        let order: [EntityPhase] = [.needs, .active, .finished]
-        let counted = batch.states.filter { $0.value > 0 }
-            .map { value, count in
-                (
-                    option: options.first { $0.value == value } ?? LabeledOption(value: value, label: value),
-                    count: count
-                )
-            }
-            .sorted {
-                (order.firstIndex(of: $0.option.statePhase) ?? 0, $0.option.value)
-                    < (order.firstIndex(of: $1.option.statePhase) ?? 0, $1.option.value)
-            }
-        rollup = counted.map { "\($0.count) \($0.option.label.lowercased())" }.joined(separator: ", ")
-        lead = counted.first.map {
-            RecordState(
-                option: $0.option, reason: nil, waitReason: nil, waitLabel: nil, jobs: nil, stalled: false)
-        }
-        progress = ProgressValue(
-            done: batch.phases["finished"] ?? 0,
-            failed: counted.filter { $0.option.stage == .stuck }.reduce(0) { $0 + $1.count },
-            active: batch.phases["active"] ?? 0, total: batch.count,
-            unit: descriptor.plural.lowercased())
+    public func progress(of batch: ListBatch) -> ProgressValue {
+        ProgressValue(
+            done: batch.phases["finished"] ?? 0, failed: batch.summary?.failedCount ?? 0,
+            active: batch.phases["active"] ?? 0, total: batch.count, unit: plural.lowercased())
     }
 }

@@ -166,7 +166,7 @@ private struct StatusPillSpecimen: View {
                 option: LabeledOption(value: "stalled", label: "Stalled", stage: .stuck),
                 reason: trailing, waitReason: nil, waitLabel: nil, jobs: "2 backing off", stalled: true),
             RecordState(
-                option: LabeledOption(value: "failed", label: "Failed", stage: .ended),
+                option: LabeledOption(value: "failed", label: "Failed", stage: .stuck),
                 reason: "HTTP 502 from upstream", waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
             RecordState(
                 option: LabeledOption(value: "running", label: "Running", stage: .working),

@@ -1,7 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
-import type { ListBatch } from "@cubby/schemas/pagination";
-import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { useState } from "react";
@@ -29,58 +27,6 @@ import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 
 import type { BatchCommand } from "./batch-command";
 
-/** The batch's members by state, most urgent phase first. */
-function batchRollup(
-  queryClient: QueryClient,
-  entity: Entity,
-  batch: ListBatch,
-) {
-  const state = entityMetadata(queryClient, entity).summary.state;
-  const options = state ? fieldOptions(queryClient, entity, state.field) : [];
-  const counted = Object.entries(batch.states)
-    .filter(([, count]) => count > 0)
-    .map(([value, count]) => {
-      const option = options.find((candidate) => candidate.value === value) ?? {
-        value,
-        label: value,
-      };
-      return { option, count };
-    });
-  const order = ["needs", "active", "finished"] as const;
-  counted.sort(
-    (left, right) =>
-      order.indexOf(left.option.phase ?? "finished") -
-      order.indexOf(right.option.phase ?? "finished"),
-  );
-  const failed = counted
-    .filter(({ option }) => option.stage === "stuck")
-    .reduce((sum, { count }) => sum + count, 0);
-  return { counted, failed, lead: counted[0] };
-}
-
-/** A batch's title ("16 Email imports") and its rollup words. */
-function batchSummary(
-  queryClient: QueryClient,
-  entity: Entity,
-  batch: ListBatch,
-) {
-  const by = entityMetadata(queryClient, entity).summary.list.tree?.batch?.by;
-  const kind = by
-    ? fieldOptions(queryClient, entity, by).find(
-        (option) => option.value === batch.value,
-      )
-    : undefined;
-  const noun = kind?.label ?? entities[entity].label;
-  const rollup = batchRollup(queryClient, entity, batch);
-  return {
-    title: countLabel(batch.count, noun),
-    words: rollup.counted
-      .map(({ option, count }) => `${count} ${option.label.toLowerCase()}`)
-      .join(", "),
-    ...rollup,
-  };
-}
-
 /**
  * A batch of automatic siblings folded into one row: "16 Email imports" with
  * its state rollup, member progress, the most urgent member state and the
@@ -107,13 +53,19 @@ export function BatchRow<TItem extends RowData>({
 }) {
   const queryClient = useQueryClient();
   const [running, setRunning] = useState<string | null>(null);
-  const {
-    title,
-    words: rollup,
-    counted,
-    failed,
-    lead,
-  } = batchSummary(queryClient, entity, batch);
+  const { title, states, leadState, failedCount } = batch.summary ?? {
+    title: "",
+    states: "",
+    leadState: null,
+    failedCount: 0,
+  };
+  const stateField = entityMetadata(queryClient, entity).summary.state?.field;
+  const lead =
+    leadState !== null && stateField
+      ? (fieldOptions(queryClient, entity, stateField).find(
+          (option) => option.value === leadState,
+        ) ?? { value: leadState, label: leadState })
+      : null;
   const finished = batch.phases.finished ?? 0;
   const active = batch.phases.active ?? 0;
   const expanded = row.getIsExpanded();
@@ -176,8 +128,8 @@ export function BatchRow<TItem extends RowData>({
           />
           <span className="min-w-0 truncate">
             <span className="font-medium">{title}</span>
-            {rollup ? (
-              <span className="text-muted-foreground"> · {rollup}</span>
+            {states ? (
+              <span className="text-muted-foreground"> · {states}</span>
             ) : null}
           </span>
         </span>
@@ -188,7 +140,7 @@ export function BatchRow<TItem extends RowData>({
           variant="row"
           value={{
             done: finished,
-            failed,
+            failed: failedCount,
             active,
             stalled: 0,
             queued: 0,
@@ -200,9 +152,9 @@ export function BatchRow<TItem extends RowData>({
     if (meta?.widthKind === "state" && lead)
       return (
         <StateBadge
-          option={lead.option}
-          phase={lead.option.phase ?? "finished"}
-          reason={counted.length > 1 ? rollup : null}
+          option={lead}
+          phase={lead.phase ?? "finished"}
+          reason={Object.keys(batch.states).length > 1 ? states : null}
         />
       );
     if (columnId === activityColumn && batch.latestActivity)
