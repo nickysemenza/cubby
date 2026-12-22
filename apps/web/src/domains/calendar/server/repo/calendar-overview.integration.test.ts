@@ -276,7 +276,8 @@ describe("calendar overview, detail and timeline reads", () => {
             want.itemIds,
           );
           for (const field of TOTALS) expect(got[field]).toBe(want[field]);
-          for (const key of got.itemIds) expect(byKey.has(key)).toBe(true);
+          for (const key of got.itemIds)
+            expect(byKey.get(key)?.card).toBeDefined();
         }
         const holdsToday = startDate <= TODAY && TODAY < endDateExclusive;
         expect(detail.rollForward).toEqual(

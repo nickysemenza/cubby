@@ -1,4 +1,5 @@
 import {
+  type CalendarCardTone,
   type EntityCalendarItem,
   type CalendarItem,
   calendarItemLateDays,
@@ -23,7 +24,6 @@ import {
 } from "./calendar-event-style";
 import {
   CalendarKindGlyph,
-  type CalendarMoneyTone,
   calendarItemPresentation,
 } from "./calendar-kind-registry";
 
@@ -36,7 +36,7 @@ const MONEY_TONE = {
   warning: "text-warning-ink",
   destructive: "text-destructive",
   positive: "text-positive",
-} satisfies Record<CalendarMoneyTone, string>;
+} satisfies Record<CalendarCardTone, string>;
 
 type CardPersonMark = {
   id: string;
@@ -422,7 +422,7 @@ function CalendarItemCard({
               "inline-flex min-w-0 shrink-[8] items-center gap-1 truncate text-muted-foreground @max-[10rem]:hidden",
               card.contextMono && "font-mono tabular-nums",
             )}
-            title={card.contextTitle ?? card.context ?? undefined}
+            title={card.contextFull ?? card.context ?? undefined}
           >
             {contextLead}
             {card.context && <span className="truncate">{card.context}</span>}
@@ -457,7 +457,7 @@ function CalendarItemCard({
   return (
     <span
       data-slot="calendar-item-card"
-      data-tentative={card.tentative}
+      data-tentative={card.tentative ?? undefined}
       className={cn(
         "@container flex min-w-0 flex-1 flex-col gap-px py-1 pe-0.5",
         tentativeClass,
@@ -486,7 +486,7 @@ function CalendarItemCard({
         <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
           <span
             className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
-            title={card.contextTitle ?? card.context ?? undefined}
+            title={card.contextFull ?? card.context ?? undefined}
           >
             {contextLead}
             {card.context && (

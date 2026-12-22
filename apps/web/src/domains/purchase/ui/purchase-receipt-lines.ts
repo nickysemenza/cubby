@@ -20,12 +20,3 @@ export function partitionReceiptLines<T extends { lineKind: ExpenseLineKind }>(
   }
   return { principal, adjustments };
 }
-
-/** True when a single-line title simply repeats the vendor or purchase title. */
-export function matchesPurchaseTitle(
-  purchaseTitle: string,
-  lineLabel: string | null | undefined,
-): boolean {
-  if (!lineLabel) return false;
-  return lineLabel.trim().toLowerCase() === purchaseTitle.trim().toLowerCase();
-}

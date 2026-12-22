@@ -107,16 +107,18 @@ export function StageGlyph({
 /**
  * A state's treatment is its stage: needs you and stuck are filled pills;
  * working, waiting, done and ended are a glyph and a label. `paused` is a
- * waiting state drawn with the pause glyph.
+ * waiting state drawn with the pause glyph, and `stalled` a stuck one with its
+ * own fill.
  */
-type StateRole = RecordStage | "paused";
+type StateRole = RecordStage | "paused" | "stalled";
 
 /**
  * The declared stage, else the phase's (needs is Needs you, finished is
- * Ended, active is Working). Stalled work is Stuck; a wait refines Working
- * into Waiting or paused. Colour never decides the role.
+ * Ended, active is Working). Stalled work is stalled whatever it declares; a
+ * wait refines Working into Waiting or paused. Colour never decides the role.
+ * Pinned with Apple's `RecordState` by `golden-vectors/record-state-role.json`.
  */
-function stateRole({
+export function stateRole({
   phase,
   stage,
   stalled,
@@ -125,9 +127,9 @@ function stateRole({
   phase: EntityPhase;
   stage?: RecordStage;
   stalled?: boolean;
-  wait?: RunWaitingOn;
+  wait?: Pick<RunWaitingOn, "reason">;
 }): StateRole {
-  if (stalled) return "stuck";
+  if (stalled) return "stalled";
   const declared =
     stage ??
     (phase === "needs"
@@ -237,10 +239,11 @@ export function StateBadge({
   const pace = header && wait ? paceText(wait) : null;
   const jobs = header && wait?.jobs ? `Live jobs: ${wait.jobs}` : null;
 
-  const stage = role === "paused" ? "waiting" : role;
+  const stage =
+    role === "paused" ? "waiting" : role === "stalled" ? "stuck" : role;
   const presentation = STAGE_PRESENTATION[stage];
   const main =
-    role === "stuck" && stalled ? (
+    role === "stalled" ? (
       <Pill className={cn(pill, "bg-stalled-surface text-stalled")}>
         <WarningIcon aria-hidden weight="bold" className="size-3" />
         {label}

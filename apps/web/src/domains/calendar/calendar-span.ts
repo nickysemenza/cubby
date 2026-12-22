@@ -1,8 +1,7 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
-import { addDays } from "date-fns";
 
 import { formatDateSpan } from "~/lib/date-span";
-import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
+import { shiftPlainDate } from "~/lib/household-date";
 
 /**
  * The inclusive date range of a MULTI-day calendar item, or null for a
@@ -24,10 +23,10 @@ export function itemSpanLabel(
   item: CalendarItem,
   today?: string,
 ): string | null {
-  const start = parsePlainDate(item.startDate);
-  // `endDateExclusive` is exclusive, so the inclusive end is one day back —
+  // `endDateExclusive` is exclusive, so the inclusive end is one day back,
   // the same shift `persistMove` applies when it writes a task's `dueEndDate`.
-  const endInclusive = addDays(parsePlainDate(item.endDateExclusive), -1);
-  if (endInclusive.getTime() <= start.getTime()) return null;
-  return formatDateSpan(item.startDate, formatPlainDate(endInclusive), today);
+  const last = shiftPlainDate(item.endDateExclusive, -1);
+  return last > item.startDate
+    ? formatDateSpan(item.startDate, last, today)
+    : null;
 }

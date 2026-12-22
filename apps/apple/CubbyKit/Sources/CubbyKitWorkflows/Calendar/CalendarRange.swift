@@ -158,8 +158,8 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
     public let kind: CalendarEntryKind
     public let recordID: String?
     public let title: String
-    /// One meta line: meal type, project, vendor, bed, carrier.
-    public let detail: String?
+    /// A synthetic entry's one meta line; a wire item's words are on its `card`.
+    private let detail: String?
     public let start: EpochDay
     public let end: EpochDay
     /// Signed money for expenses and purchases; refunds are negative.
@@ -207,10 +207,10 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
         kind.spec?.event(facts(today: today))
     }
 
-    /// The record as web's three-line card on `today`. A synthetic entry reads its own detail and
-    /// amount.
-    public func card(today: EpochDay) -> CalendarCard {
-        if let source { return CalendarCard.make(source, today: today) }
+    /// The record as a three-line card in the server's words. A synthetic entry reads its own
+    /// detail and amount.
+    public var card: CalendarCard {
+        if let source { return CalendarCard.make(source) }
         if kind == .event {
             return CalendarCard.event(
                 allDay: isAllDay, recurring: isRecurring, startAt: startAt, endAt: endAt,
@@ -239,20 +239,20 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
                 }
             self.init(
                 source: item, key: "meal:\(meal.id)", kind: .meal, recordID: meal.id, title: meal.title,
-                detail: type?.capitalized, start: day(meal.startDate), end: day(meal.endDateExclusive),
+                start: day(meal.startDate), end: day(meal.endDateExclusive),
                 mealSlot: slot)
         case .task(let task):
             let done = task.status == .done
             let end = day(task.endDateExclusive)
             self.init(
                 source: item, key: "task:\(task.id)", kind: .task, recordID: task.id, title: task.title,
-                detail: task.projectName ?? task.subjectProductName, start: day(task.startDate), end: end,
+                start: day(task.startDate), end: end,
                 isDone: done, dueDay: done ? nil : end - 1)
         case .expense(let expense):
             let start = day(expense.startDate)
             self.init(
                 source: item, key: "expense:\(expense.id)", kind: .expense, recordID: expense.id,
-                title: expense.title, detail: expense.projectName ?? expense.productName, start: start,
+                title: expense.title, start: start,
                 end: day(expense.endDateExclusive), amount: expense.cost, isPlanned: expense.future,
                 dueDay: expense.future ? start : nil)
         case .purchase(let purchase):
@@ -260,31 +260,29 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
                 source: item,
                 key: "purchase:\(purchase.id):\(purchase.occurrence.rawValue):\(purchase.startDate.rawValue)",
                 kind: .purchase, recordID: purchase.id, title: purchase.title,
-                detail: purchase.vendor, start: day(purchase.startDate), end: day(purchase.endDateExclusive),
+                start: day(purchase.startDate), end: day(purchase.endDateExclusive),
                 amount: purchase.ledgerAmount)
         case .project(let project):
             self.init(
                 source: item, key: "project:\(project.id)", kind: .project, recordID: project.id,
-                title: project.title, detail: nil, start: day(project.startDate),
+                title: project.title, start: day(project.startDate),
                 end: day(project.endDateExclusive), isDone: project.status == .done)
         case .planting(let planting):
             self.init(
                 source: item, key: "planting:\(planting.id):\(planting.milestone.rawValue)", kind: .planting,
                 recordID: planting.id, title: planting.title,
-                detail: [planting.milestone.rawValue.capitalized, planting.locationName]
-                    .compactMap { $0 }.joined(separator: " · "),
                 start: day(planting.startDate), end: day(planting.endDateExclusive),
                 isDone: planting.milestone == .finished)
         case .shipment(let shipment):
             self.init(
                 source: item, key: "shipment:\(shipment.id)", kind: .shipment, recordID: shipment.id,
-                title: shipment.title, detail: shipment.statusLabel ?? shipment.carrierName,
+                title: shipment.title,
                 start: day(shipment.startDate), end: day(shipment.endDateExclusive),
                 isETA: shipment.stage == .eta)
         case .outing(let outing):
             self.init(
                 source: item, key: "outing:\(outing.id)", kind: .outing, recordID: outing.id,
-                title: outing.title, detail: outing.placeName,
+                title: outing.title,
                 start: day(outing.startDate), end: day(outing.endDateExclusive))
         case .event(let event):
             self.init(

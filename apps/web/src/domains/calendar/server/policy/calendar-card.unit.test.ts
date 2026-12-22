@@ -1,4 +1,6 @@
 import {
+  calendarEventItem,
+  calendarExpenseItem,
   calendarMealItem,
   calendarPurchaseItem,
   calendarShipmentItem,
@@ -7,14 +9,14 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import { mock } from "~/lib/test/mock-schema";
-
-import { calendarItemPresentation } from "./calendar-kind-registry";
 import {
   mealCalendarSourceFixture,
   purchaseCalendarSourceFixture,
-} from "./calendar-source.fixtures";
+} from "~/domains/calendar/ui/calendar-source.fixtures";
+import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
+import { mock } from "~/lib/test/mock-schema";
+
+import { calendarCardFor } from "./calendar-card";
 
 describe("Calendar Meal card presentation", () => {
   it("formats partial meal cost compactly so the title is never crushed", () => {
@@ -49,8 +51,8 @@ describe("Calendar Meal card presentation", () => {
         },
       },
     });
-    const { card } = calendarItemPresentation(item, "2026-10-10");
-    expect(card.money).toEqual({ text: "$9.74+", tone: "muted" });
+    const card = calendarCardFor(item, "2026-10-10");
+    expect(card.money).toEqual({ text: "$9.74+", tone: "muted", icon: null });
     expect(card.context).toBe("Dinner · 929+ kcal");
   });
 
@@ -76,7 +78,7 @@ describe("Calendar Meal card presentation", () => {
         },
       },
     });
-    const { card } = calendarItemPresentation(item, "2026-10-10");
+    const card = calendarCardFor(item, "2026-10-10");
     expect(card.money).toBeNull();
     expect(card.context).toBe("Dinner");
   });
@@ -99,6 +101,7 @@ describe("Calendar Shipment card presentation", () => {
         id,
         title: "Acme · 2 items",
         stage: "delivered",
+        status: "delivered",
         carrierName: "UPS",
         vendorName: "Acme",
         trackingNumber: "1Z999",
@@ -111,42 +114,43 @@ describe("Calendar Shipment card presentation", () => {
         source,
       },
     });
-    const deliveredPres = calendarItemPresentation(delivered, "2026-10-10");
-    expect(deliveredPres.card.money).toMatchObject({
+    const deliveredCard = calendarCardFor(delivered, "2026-10-10");
+    expect(deliveredCard.money).toEqual({
       text: "Delivered",
       tone: "positive",
+      icon: "delivered",
     });
-    expect(deliveredPres.card.money?.icon).toBeDefined();
-    expect(deliveredPres.card.context).toBe("1Z999");
-    expect(deliveredPres.card.contextMono).toBe(true);
-    expect(deliveredPres.card.detail).toBeNull();
-    expect(deliveredPres.card.tentative).toBeUndefined();
-    expect(deliveredPres.event.dashed).toBe(false);
+    expect(deliveredCard.context).toBe("1Z999");
+    expect(deliveredCard.detail).toBeNull();
+    expect(deliveredCard.tentative).toBeNull();
 
     const futureEta = {
       ...delivered,
       stage: "eta" as const,
-      statusLabel: "In transit",
+      status: "pending" as const,
+      statusLabel: "Label created",
       etaWindow: "10:45 AM – 2:45 PM",
       startDate: "2026-10-14",
       endDateExclusive: "2026-10-15",
     };
-    const futurePres = calendarItemPresentation(futureEta, "2026-10-10");
-    expect(futurePres.card.money).toEqual({ text: "Expected", tone: "muted" });
-    expect(futurePres.card.detail).toBe("10:45 AM – 2:45 PM");
-    expect(futurePres.card.tentative).toBe("future");
-    expect(futurePres.event.dashed).toBe(true);
+    const futureCard = calendarCardFor(futureEta, "2026-10-10");
+    expect(futureCard.money).toEqual({
+      text: "Expected",
+      tone: "muted",
+      icon: null,
+    });
+    expect(futureCard.detail).toBe("10:45 AM – 2:45 PM");
+    expect(futureCard.tentative).toBe("future");
 
     const outForDelivery = {
       ...futureEta,
       status: "out_for_delivery" as const,
-      statusLabel: "In transit",
+      statusLabel: "Out for delivery",
     };
-    expect(
-      calendarItemPresentation(outForDelivery, "2026-10-10").card.money,
-    ).toEqual({
+    expect(calendarCardFor(outForDelivery, "2026-10-10").money).toEqual({
       text: "Out for delivery",
       tone: "accent",
+      icon: null,
     });
 
     const range = {
@@ -154,56 +158,52 @@ describe("Calendar Shipment card presentation", () => {
       etaBounds: { from: "2026-10-14", until: "2026-10-17" },
       endDateExclusive: "2026-10-18",
     };
-    expect(calendarItemPresentation(range, "2026-10-17").card.tentative).toBe(
-      "today",
-    );
-    expect(calendarItemPresentation(range, "2026-10-18").card.tentative).toBe(
-      "late",
-    );
+    expect(calendarCardFor(range, "2026-10-17").tentative).toBe("today");
+    expect(calendarCardFor(range, "2026-10-18").tentative).toBe("late");
     const earliest = {
       ...futureEta,
       etaBounds: { from: "2026-10-14", until: null },
     };
-    expect(
-      calendarItemPresentation(earliest, "2026-10-18").card.tentative,
-    ).not.toBe("late");
+    expect(calendarCardFor(earliest, "2026-10-18").tentative).not.toBe("late");
 
     const todayEta = {
       ...delivered,
       stage: "eta" as const,
+      status: "out_for_delivery" as const,
       statusLabel: "Out for delivery",
       trackingNumber: "1Z999AA10123452599",
     };
-    const todayPres = calendarItemPresentation(todayEta, "2026-10-10");
-    expect(todayPres.card.money).toEqual({
+    const todayCard = calendarCardFor(todayEta, "2026-10-10");
+    expect(todayCard.money).toEqual({
       text: "Out for delivery",
       tone: "accent",
+      icon: null,
     });
-    expect(todayPres.card.context).toBe("…2599");
-    expect(todayPres.card.tentative).toBe("today");
+    expect(todayCard.context).toBe("…2599");
+    expect(todayCard.tentative).toBe("today");
 
-    const pastReport = calendarItemPresentation(
+    const pastReport = calendarCardFor(
       { ...todayEta, reportOnly: true, etaBounds: null, etaWindow: null },
       "2026-10-11",
     );
-    expect(pastReport.card.money?.text).toBe("Out for delivery");
-    expect(pastReport.card.tentative).toBeUndefined();
+    expect(pastReport.money?.text).toBe("Out for delivery");
+    expect(pastReport.tentative).toBeNull();
 
     const lateEta = {
       ...delivered,
       stage: "eta" as const,
+      status: "in_transit" as const,
       statusLabel: "In transit",
       startDate: "2026-10-07",
       endDateExclusive: "2026-10-08",
     };
-    const latePres = calendarItemPresentation(lateEta, "2026-10-10");
-    expect(latePres.card.money).toMatchObject({
+    const lateCard = calendarCardFor(lateEta, "2026-10-10");
+    expect(lateCard.money).toEqual({
       text: "Late",
       tone: "warning",
+      icon: "warning",
     });
-    expect(latePres.card.money?.icon).toBeDefined();
-    expect(latePres.card.tentative).toBe("late");
-    expect(latePres.event.dashed).toBe(true);
+    expect(lateCard.tentative).toBe("late");
   });
 });
 
@@ -234,7 +234,7 @@ describe("Calendar Purchase card presentation", () => {
       suggested,
     });
     const context = (first: ReturnType<typeof category>) =>
-      calendarItemPresentation(
+      calendarCardFor(
         {
           ...purchaseBase(),
           spendingContext: {
@@ -246,7 +246,7 @@ describe("Calendar Purchase card presentation", () => {
           },
         },
         "2026-10-10",
-      ).card.context;
+      ).context;
     expect(context(category("SPC-4K7M", "Supplies", true))).toBe(
       "Supplies (Suggested) +1 · Synthetic shed",
     );
@@ -271,7 +271,7 @@ describe("Calendar Purchase card presentation", () => {
         },
       ],
     };
-    expect(calendarItemPresentation(item).card.detail).toBeNull();
+    expect(calendarCardFor(item, "2026-10-10").detail).toBeNull();
   });
 
   it("tags card-only settlement purchases and counts principal items excluding tax", () => {
@@ -291,7 +291,7 @@ describe("Calendar Purchase card presentation", () => {
         },
       ],
     };
-    expect(calendarItemPresentation(settlement).card.detail).toBe("Card only");
+    expect(calendarCardFor(settlement, "2026-10-10").detail).toBe("Card only");
 
     const multi = {
       ...purchaseBase(),
@@ -328,8 +328,67 @@ describe("Calendar Purchase card presentation", () => {
         },
       ],
     };
-    expect(calendarItemPresentation(multi).card.detail).toBe(
+    expect(calendarCardFor(multi, "2026-10-10").detail).toBe(
       "2 items · Storage tote, Moving box",
     );
+  });
+});
+
+describe("Calendar cards on the household day", () => {
+  it("rewords a dated commitment as its day passes", () => {
+    const id = testShortcode("expense", "EXP-7A21");
+    const planned = mock(calendarExpenseItem, {
+      overrides: {
+        id,
+        title: "Synthetic insurance",
+        future: true,
+        cost: 120,
+        startDate: "2026-10-10",
+        endDateExclusive: "2026-10-11",
+        spendingContext: undefined,
+      },
+    });
+    const card = (today: string) => {
+      const { money, context, detail } = calendarCardFor(planned, today);
+      return [money?.text, money?.tone, context, detail];
+    };
+    expect(card("2026-10-09")).toEqual([
+      "$120",
+      "warning",
+      "Planned",
+      "Due tomorrow",
+    ]);
+    expect(card("2026-10-10")).toEqual([
+      "$120",
+      "warning",
+      "Planned",
+      "Due today",
+    ]);
+    expect(card("2026-10-12")).toEqual([
+      "$120",
+      "destructive",
+      "Planned",
+      "Overdue 2 days",
+    ]);
+  });
+
+  it("words a Google event in the household's time", () => {
+    const event = mock(calendarEventItem, {
+      overrides: {
+        allDay: false,
+        recurring: true,
+        startAt: "2026-10-10T17:00:00.000Z",
+        endAt: "2026-10-10T18:30:00.000Z",
+        location: "Town library",
+        calendars: [
+          { id: "c1", name: "Community", color: "#336699", memberId: null },
+        ],
+      },
+    });
+    expect(calendarCardFor(event, "2026-10-10")).toMatchObject({
+      statusLabel: "Recurring",
+      context: "10:00 AM – 11:30 AM · Town library",
+      detail: "Community · Recurring",
+    });
   });
 });

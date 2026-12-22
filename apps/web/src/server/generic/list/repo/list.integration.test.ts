@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { emailScaffold } from "~/domains/email/server/repo/email";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -467,5 +468,42 @@ describe("declared rollups", () => {
     const byIds = await taskScaffold.getByIds(ctx.db, reversedIds, ["id"]);
     expect(byIds.fieldReads).toBeUndefined();
     expect(byIds.data.map((row) => row.id)).toEqual([...shortcodes].reverse());
+  });
+});
+
+// Failure mode: a batch row whose words, lead state and counts disagree with the
+// members it folds, on either client.
+describe("tree batches", () => {
+  const ctx = withTestDb();
+
+  it("words a folded batch of automatic siblings", async () => {
+    for (const status of ["completed", "running", "completed"] as const)
+      await ensureRun(ctx.db, ctx.actor, {
+        purpose: "maintenance",
+        trigger: "scheduled",
+        status,
+      });
+    const result = await executeEntity(
+      entityKernelContextSchema.parse(createTestRequestContext(ctx.db)),
+      {
+        action: "list",
+        entity: "run",
+        filters: {},
+        nesting: { scope: "roots", batches: true },
+      },
+    );
+    if (result.action !== "list") throw new Error("expected list");
+    expect(result.meta.batches).toMatchObject([
+      {
+        value: "maintenance",
+        count: 3,
+        summary: {
+          title: "3 Maintenances",
+          states: "1 running, 2 completed",
+          leadState: "running",
+          failedCount: 0,
+        },
+      },
+    ]);
   });
 });

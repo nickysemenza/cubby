@@ -1503,14 +1503,16 @@ package struct EntityListView: View {
         let toggle = { if let node { Task { await model.toggle(node: node.id) } } }
         switch node?.content {
         case .batch(let batch)?:
-            let summary = ListBatchSummary(batch: batch, descriptor: descriptor)
+            let title = batch.summary?.title ?? ""
             HStack(spacing: CubbyTokens.Space.xs) {
                 TreeDisclosure(
                     depth: node?.depth ?? 0, expandable: true, expanded: node?.expanded ?? false,
-                    title: summary.title, toggle: toggle)
+                    title: title, toggle: toggle)
                 Image(.stack).foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(summary.title).fontWeight(.medium)
-                Text(summary.rollup).foregroundStyle(.secondary).lineLimit(1)
+                Text(title).fontWeight(.medium)
+                if let states = batch.summary?.states {
+                    Text(states).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             .entityTableCell()
         case .more?, .loading?, .failed?:
@@ -1929,12 +1931,13 @@ package struct EntityListView: View {
         private func treeCell(_ field: FieldDescriptor, row: EntityRow, node: EntityTreeNode?) -> some View {
             switch node?.content {
             case .batch(let batch)?:
-                let summary = ListBatchSummary(batch: batch, descriptor: descriptor)
                 Group {
-                    if field.key == descriptor.presentation.recordState?.field, let lead = summary.lead {
+                    if field.key == descriptor.presentation.recordState?.field,
+                        let lead = descriptor.leadState(of: batch)
+                    {
                         StatusPill(state: lead, trailing: .some(nil))
                     } else if field.key == descriptor.presentation.recordProgress?.field {
-                        ProgressMeter(value: summary.progress, variant: .row)
+                        ProgressMeter(value: descriptor.progress(of: batch), variant: .row)
                     }
                 }
                 .entityTableCell()
