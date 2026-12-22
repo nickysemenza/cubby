@@ -18,6 +18,7 @@ import {
   computeDualCost,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { ActivityCalendarCard } from "~/ui/data-ink/activity-calendar-card";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { Calendar } from "~/ui/data-ink/calendar";
@@ -1251,14 +1252,7 @@ function TreeOutlineSpecimen() {
         },
       ]}
       expandedIds={expanded}
-      onToggle={(id) =>
-        setExpanded((current) => {
-          const next = new Set(current);
-          if (next.has(id)) next.delete(id);
-          else next.add(id);
-          return next;
-        })
-      }
+      onToggle={(id) => setExpanded((current) => toggleInSet(current, id))}
       selectedId={selected}
       onSelect={setSelected}
     />
@@ -1671,12 +1665,7 @@ function HierarchicalSheetSpecimen() {
       treeColumnHeader="Hierarchy"
       renderTreeCell={(row) => row.data.name}
       onToggleExpand={(id) =>
-        setExpanded((current) => {
-          const next = new Set(current);
-          if (next.has(id)) next.delete(id);
-          else next.add(id);
-          return next;
-        })
+        setExpanded((current) => toggleInSet(current, id))
       }
       selectedRowId={detailRowId}
       expandedDetailRowId={detailRowId}
@@ -1805,12 +1794,7 @@ function RelationalMatrixSpecimen() {
         ]}
         renderRowHeader={(row) => row.data.name}
         onToggleRowExpand={(id) =>
-          setExpanded((current) => {
-            const next = new Set(current);
-            if (next.has(id)) next.delete(id);
-            else next.add(id);
-            return next;
-          })
+          setExpanded((current) => toggleInSet(current, id))
         }
         renderGroupHeader={(groupKey) => groupNames[groupKey] ?? groupKey}
         renderColumnHeader={(col) => (

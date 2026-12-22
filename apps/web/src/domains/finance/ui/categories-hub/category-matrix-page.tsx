@@ -11,7 +11,6 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
-  collectBranchIds,
   flattenMatrixTree,
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
@@ -21,6 +20,7 @@ import {
   type RelationalMatrixColumn,
   type RelationalMatrixSelection,
 } from "~/ui/data-ink/matrix/relational-matrix";
+import { useMatrixTreeState } from "~/ui/data-ink/matrix/use-matrix-tree-state";
 import { TreeExpandAllButton } from "~/ui/data-ink/table/tree-node-cell";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
@@ -219,7 +219,6 @@ function CategoryMatrixWorkspace() {
   const [granularity, setGranularity] = useState<ColumnGranularity>("roots");
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [search, setSearch] = useState("");
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<RelationalMatrixSelection | null>(
     null,
   );
@@ -234,12 +233,7 @@ function CategoryMatrixWorkspace() {
     [workspace.productRows],
   );
 
-  const branchIds = useMemo(
-    () => collectBranchIds(productNodes),
-    [productNodes],
-  );
-  const allExpanded =
-    branchIds.length > 0 && branchIds.every((id) => expandedIds.has(id));
+  const tree = useMatrixTreeState(productNodes);
 
   const queryTerm = search.trim().toLowerCase();
   const hasFilter = queryTerm.length > 0 || onlyIssues;
@@ -247,7 +241,7 @@ function CategoryMatrixWorkspace() {
   const rows = useMemo(
     () =>
       flattenMatrixTree(productNodes, {
-        expandedIds,
+        expandedIds: tree.expandedIds,
         expandMatchingAncestors: queryTerm.length > 0,
         predicate: hasFilter
           ? (node) => {
@@ -272,7 +266,14 @@ function CategoryMatrixWorkspace() {
           : undefined,
         compare: (a, b) => a.data.name.localeCompare(b.data.name),
       }),
-    [productNodes, expandedIds, hasFilter, queryTerm, onlyIssues, workspace],
+    [
+      productNodes,
+      tree.expandedIds,
+      hasFilter,
+      queryTerm,
+      onlyIssues,
+      workspace,
+    ],
   );
 
   const columns = useMemo((): RelationalMatrixColumn<SpendingColumnData>[] => {
@@ -446,13 +447,7 @@ function CategoryMatrixWorkspace() {
           </Badge>
         </div>
 
-        <TreeExpandAllButton
-          allExpanded={allExpanded}
-          hasExpandable={branchIds.length > 0}
-          onToggleAll={() =>
-            setExpandedIds(allExpanded ? new Set() : new Set(branchIds))
-          }
-        />
+        <TreeExpandAllButton {...tree.expandAllProps} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -471,7 +466,7 @@ function CategoryMatrixWorkspace() {
           onClick={() => {
             const next = !onlyIssues;
             setOnlyIssues(next);
-            if (next) setExpandedIds(new Set(branchIds));
+            if (next) tree.expandAll();
           }}
         >
           Only splits &amp; gaps
@@ -542,14 +537,7 @@ function CategoryMatrixWorkspace() {
               </span>
             );
           }}
-          onToggleRowExpand={(id) =>
-            setExpandedIds((current) => {
-              const next = new Set(current);
-              if (next.has(id)) next.delete(id);
-              else next.add(id);
-              return next;
-            })
-          }
+          onToggleRowExpand={tree.toggle}
           renderGroupHeader={
             granularity === "all"
               ? (groupKey) =>
