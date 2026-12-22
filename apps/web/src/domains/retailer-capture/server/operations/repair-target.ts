@@ -1,19 +1,26 @@
-import { browserPageReference } from "@cubby/schemas/browser-repair";
+import {
+  browserPageReference,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { RepairRefusal } from "@cubby/schemas/repair-writes";
-import { and, eq, type SQL } from "drizzle-orm";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { and, eq, ne, or, type SQL } from "drizzle-orm";
 
 import {
   assertRunCapability,
   type RunCapability,
 } from "~/domains/run/server/repo/purpose-policy-rules";
 import type { Database } from "~/server/db";
+import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
+import { supportsOrderFinding } from "../policy/order-finding";
+import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { completedRunPages } from "../repo/repair-receipt";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -204,4 +211,52 @@ export async function purchaseStore(
       "The purchase is not on the member's one account at this store.",
     );
   return { account, vendor };
+}
+
+/**
+ * The stored page a write cites, once it is on the purchase's store, proves
+ * this whole order by itself, no other page of the Run contradicts it, and
+ * neither the order nor the page is saved for another purchase.
+ */
+export async function readOrderPage(
+  tx: Database,
+  scope: RepairScope,
+  pageRef: string,
+  orderId: string,
+) {
+  const { loaded, target } = scope;
+  const read = await readRunPage(tx, scope, pageRef);
+  const { vendor } = await purchaseStore(tx, scope, read.page.finalUrl, refuse);
+  const url = verifiedPageUrl(read.page.finalUrl);
+  const proves = (pages: BrowserCommandObservation[]) =>
+    url !== null &&
+    supportsOrderFinding(pages, url, { orderId }, "complete_detail");
+  if (!url || !proves([read.page]) || !proves(read.pages))
+    return refuse(
+      "page_unusable",
+      "The page is not one complete order with this purchase's order number.",
+    );
+  const [other] = await repositoryQueries(tx)
+    .select({ id: purchase.id })
+    .from(browserOrderLocator)
+    .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
+        eq(browserOrderLocator.vendorId, target.vendorId),
+        or(
+          eq(browserOrderLocator.orderKey, orderMemoryKey(orderId) ?? ""),
+          eq(browserOrderLocator.detailUrl, url),
+        ),
+        ne(purchase.id, target.id),
+        notDeleted(purchase),
+      ),
+    )
+    .limit(1);
+  if (other)
+    refuse(
+      "different_purchase",
+      "This order page belongs to another purchase.",
+    );
+  return { ...read, url, vendor };
 }

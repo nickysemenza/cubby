@@ -8,8 +8,7 @@ import type {
   SaveOrderPageRequest,
   SaveOrderPageResult,
 } from "@cubby/schemas/repair-writes";
-import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, eq, ne, or, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -23,7 +22,6 @@ import {
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
-import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
   withTransaction,
@@ -31,14 +29,12 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase } from "~/server/db/schema";
+import { auditLog, purchase } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
 import { buildCrudServices } from "~/server/http/request-context";
 
-import { supportsOrderFinding } from "../policy/order-finding";
-import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import {
   automaticOrderSource,
@@ -56,8 +52,7 @@ import { undoPurchaseMetadataInTx } from "./browser-repair";
 import {
   assertSameRequest,
   lockRepairTarget,
-  purchaseStore,
-  readRunPage,
+  readOrderPage,
   refuse,
   RepairRefused,
   repairUnauthorized,
@@ -128,12 +123,6 @@ async function writeOrderPage(
   if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped changes from repair Runs.");
 
-  const { page, commandId, pages } = await readRunPage(
-    tx,
-    scope,
-    request.pageRef,
-  );
-  await purchaseStore(tx, scope, page.finalUrl, refuse);
   if (
     target.orderId !== null &&
     request.orderId !== undefined &&
@@ -148,41 +137,17 @@ async function writeOrderPage(
       "This purchase has no order number yet. Give the one the page prints.",
     );
 
-  // The cited page must prove the order by itself, and no other page of this
-  // Run may contradict it.
-  const orderUrl = verifiedPageUrl(page.finalUrl);
-  const proves = (pages: Parameters<typeof supportsOrderFinding>[0]) =>
-    orderUrl !== null &&
-    supportsOrderFinding(pages, orderUrl, { orderId }, "complete_detail");
-  if (!orderUrl || !proves([page]) || !proves(pages))
-    return refuse(
-      "page_unusable",
-      "The page is not one complete order with this purchase's order number.",
-    );
-  if (await isAnotherPurchasesPage(tx, member, target, { orderKey, orderUrl }))
-    refuse(
-      "different_purchase",
-      "This order page belongs to another purchase.",
-    );
+  const { url: orderUrl, commandId } = await readOrderPage(
+    tx,
+    scope,
+    request.pageRef,
+    orderId,
+  );
 
-  // A member who undid this very page decided about it. Setting the number
-  // by hand answers that undo, so then only the link is new.
-  if (
-    (
-      await findRepairWrites(tx, {
-        kind: "save_order_page",
-        purchaseId: target.id,
-      })
-    ).some(
-      ({ undone, receipt: { undo } }) =>
-        undone &&
-        undo.after?.locatorDetailUrl === orderUrl &&
-        (undo.before?.orderId ?? null) === target.orderId,
-    )
-  )
+  if (await isTakenBack(tx, target, orderKey))
     refuse(
       "needs_choice",
-      "A member undid saving this page. Only a member can save it again.",
+      "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
     );
 
   const fill = target.orderId === null;
@@ -255,6 +220,35 @@ async function writeOrderPage(
   return applied(target.shortcode, receipt, false, false);
 }
 
+/**
+ * Whether a member undid saving this order for this Purchase, whatever
+ * address its page has. Only the member's own later change to this number
+ * answers that. What a Run, a settlement or an undo writes does not.
+ */
+async function isTakenBack(tx: Database, target: Target, orderKey: string) {
+  const undone = (
+    await findRepairWrites(tx, {
+      kind: "save_order_page",
+      purchaseId: target.id,
+    })
+  ).filter((entry) => entry.undone && entry.receipt.undo.orderKey === orderKey);
+  if (!undone.length) return false;
+  const [answer] = await repositoryQueries(tx)
+    .select({ at: sql`max(${auditLog.createdAt})`.mapWith(auditLog.createdAt) })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "purchase"),
+        eq(auditLog.entityId, target.id),
+        ne(auditLog.channel, "system"),
+        isNull(auditLog.writeSource),
+        isNull(auditLog.runId),
+        sql`${auditLog.changes}->'orderId'->>'to' = ${target.orderId}`,
+      ),
+    );
+  return undone.some(({ at }) => !answer?.at || answer.at <= at);
+}
+
 const locatorFields = (locator: {
   detailUrl: string | null;
   verifiedAt: string | null;
@@ -266,33 +260,6 @@ const locatorFields = (locator: {
   locatorPurchaseId: locator.purchaseId,
   locatorOrderId: locator.orderId,
 });
-
-/** Whether the order or its page is saved for another live Purchase. */
-async function isAnotherPurchasesPage(
-  tx: Database,
-  member: CaptureMember,
-  target: Target,
-  { orderKey, orderUrl }: { orderKey: string; orderUrl: string },
-) {
-  const [other] = await repositoryQueries(tx)
-    .select({ id: purchase.id })
-    .from(browserOrderLocator)
-    .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-    .where(
-      and(
-        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-        eq(browserOrderLocator.vendorId, target.vendorId),
-        or(
-          eq(browserOrderLocator.orderKey, orderKey),
-          eq(browserOrderLocator.detailUrl, orderUrl),
-        ),
-        ne(purchase.id, target.id),
-        notDeleted(purchase),
-      ),
-    )
-    .limit(1);
-  return other !== undefined;
-}
 
 /** Fill the number, and prove that nothing else about any money moved. */
 async function fillOrderNumber(
@@ -364,8 +331,10 @@ export async function undoRepairWrite(
         "Only the member who owns this purchase can undo its repairs.",
       );
     const purchaseId = target.id;
-    if (itemizationRef.safeParse(receiptRef).success)
+    if (itemizationRef.safeParse(receiptRef).success) {
+      await refuseUnderSavedPage(locked, target, receiptRef);
       return undoPurchaseItemization(locked, actor, { purchaseId, receiptRef });
+    }
     const [found] = await findRepairWrites(locked, { purchaseId, receiptRef });
     if (!found)
       return constraintViolation("This purchase has no such repair change.");
@@ -399,6 +368,29 @@ export async function undoRepairWrite(
     });
     return { replayed: false };
   });
+}
+
+/** A page saved with the number an itemization added needs that number, so it
+ * has to be undone first. */
+async function refuseUnderSavedPage(
+  tx: Database,
+  { id: purchaseId, orderId }: Pick<Target, "id" | "orderId">,
+  receiptRef: string,
+) {
+  const itemization = (await readItemizations(tx, purchaseId)).find(
+    ({ undone, receipt }) => !undone && receipt.receiptRef === receiptRef,
+  );
+  if (!itemization || itemization.receipt.purchaseBefore.orderId === orderId)
+    return;
+  const page = (
+    await findRepairWrites(tx, { kind: "save_order_page", purchaseId })
+  ).find(
+    ({ undone, receipt }) => !undone && receipt.undo.after?.orderId === orderId,
+  );
+  if (page)
+    constraintViolation(
+      `An order page was saved with the number this itemization added. Undo ${page.receipt.receiptRef} first.`,
+    );
 }
 
 const applied = (

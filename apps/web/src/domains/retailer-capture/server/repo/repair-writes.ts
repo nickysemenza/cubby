@@ -51,6 +51,7 @@ async function findRepairWrite(tx: Database, where: SQL | undefined) {
     .select({
       kind: decisionCurrentState.kind,
       value: decisionCurrentState.value,
+      at: decisionCurrentState.at,
     })
     .from(decisionCurrentState)
     .where(
@@ -61,9 +62,11 @@ async function findRepairWrite(tx: Database, where: SQL | undefined) {
       ),
     )
     .orderBy(desc(decisionCurrentState.at), desc(decisionCurrentState.slot));
-  return rows.map(({ kind, value }) => ({
+  return rows.map(({ kind, value, at }) => ({
     receipt: repairWrite.parse(value),
     undone: kind === "none",
+    /** When it was written or, once undone, undone. */
+    at,
   }));
 }
 

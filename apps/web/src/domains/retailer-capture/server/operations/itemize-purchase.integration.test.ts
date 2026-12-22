@@ -35,6 +35,7 @@ import {
   undoPurchaseItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   browserAgentCommand,
@@ -237,6 +238,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     { party }: Household,
     target: { id: PurchaseId; shortcode: string },
     options: {
+      /** Added to the page's address. */
+      query?: string;
       mode?: PurchaseRepairMode;
       page?: Partial<BrowserCommandObservation>;
       host?: string;
@@ -246,7 +249,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   ) {
     const reads: Parameters<OrderReader>[0][] = [];
     const generation = crypto.randomUUID();
-    const url = `https://${options.host ?? HOST}/orders/1001`;
+    const url = `https://${options.host ?? HOST}/orders/1001${options.query ?? ""}`;
     const active = await insert(ctx.db, "run", {
       purpose: "purchase_repair",
       status: "running",
@@ -2098,27 +2101,67 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await everything()).toEqual(before);
     });
 
-    it("saves an undone page again only once the member set the number", async () => {
+    it.each([undefined, ORDER])(
+      "saves an undone order again only once the member set its number (before: %s)",
+      async (orderId) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        if (!orderId) await saveLink(home, target.id);
+        const { itemize, savePage } = await repairRun(home, target);
+        const receipt = saved(await savePage());
+        await undoWrite(home, target.id, receipt.receiptRef);
+        const setNumber = (number: string | null) =>
+          updatePurchase(
+            ctx.db,
+            parseShortcodeFor("purchase", target.shortcode),
+            { orderId: number },
+            ctx.actor,
+          );
+        const refused = async (again: typeof savePage) => {
+          const before = await everything();
+          expect(await again({ requestKey: "fresh" })).toMatchObject({
+            status: "refused",
+            reason: "needs_choice",
+          });
+          expect(await everything()).toEqual(before);
+        };
+        // Another Run, or another address of the page, is the same order.
+        await refused(savePage);
+        await refused((await repairRun(home, target)).savePage);
+        await refused(
+          (await repairRun(home, target, { query: "?page=2" })).savePage,
+        );
+        // A number an itemization fills is not the member's answer.
+        const items = applied(await itemize());
+        await refused(savePage);
+        await undoWrite(home, target.id, items.receiptRef);
+        await setNumber(null);
+        await refused(savePage);
+        await setNumber(ORDER);
+        saved(await savePage({ requestKey: "asked" }));
+      },
+    );
+
+    it("undoes an itemization only after the page that needs its number", async () => {
       const home = await household();
       const target = await bankPurchase(home);
-      await saveLink(home, target.id);
-      const { savePage } = await repairRun(home, target);
-      const receipt = saved(await savePage());
-      await undoWrite(home, target.id, receipt.receiptRef);
-      const undone = await everything();
-      // Another Run reading the same page is the same evidence.
-      const later = await repairRun(home, target);
-      for (const again of [savePage, later.savePage])
-        expect(await again({ requestKey: "fresh" })).toMatchObject({
-          status: "refused",
-          reason: "needs_choice",
-        });
-      expect(await everything()).toEqual(undone);
-      await q()
-        .update(purchase)
-        .set({ orderId: ORDER })
-        .where(eq(purchase.id, target.id));
-      saved(await savePage({ requestKey: "asked" }));
+      const { itemize, savePage } = await repairRun(home, target);
+      const before = await records();
+      const items = applied(await itemize());
+      const page = saved(await savePage());
+      const back = ({ receiptRef }: { receiptRef: string }) =>
+        undoWrite(home, target.id, receiptRef);
+      const booked = await everything();
+      await expect(back(items)).rejects.toThrow(page.receiptRef);
+      expect(await everything()).toEqual(booked);
+      await back(page);
+      await back(items);
+      const { purchases, allocations, links: restored } = await records();
+      expect({ purchases, allocations, restored }).toEqual({
+        purchases: before.purchases,
+        allocations: before.allocations,
+        restored: before.links,
+      });
     });
 
     it("refuses to undo a saved link once the order number changed", async () => {

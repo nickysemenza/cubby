@@ -375,12 +375,14 @@ A member can reverse either change with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`. Undoing an order page restores the
 prior number and link, and refuses if either changed since or the Purchase
-was itemized after the number was added. A repair Run cannot save that page
-again until a member sets the number.
+was itemized after the number was added. No repair Run can then save that
+order for the Purchase, under any address, until the member changes the order
+number to it by hand. A number an itemization fills does not count.
 
 Undoing an itemization restores the placeholder and its links
 exactly, and refuses if anything on the Purchase or its items changed
-afterwards. It also marks that member's order at that store as undone. A
+afterwards. If an order page was saved with the number it added, the refusal
+names that page's receipt, which has to be undone first. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
 instead of booking it. Only a new itemize request lifts the mark. A member
 can stop both changes for the whole household with `run.set_repair_writes`.
