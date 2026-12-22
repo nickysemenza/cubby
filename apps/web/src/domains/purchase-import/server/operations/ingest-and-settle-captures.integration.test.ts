@@ -1,5 +1,6 @@
 import { systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
+import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { and, asc, eq, like, sql } from "drizzle-orm";
 import { omit } from "es-toolkit";
@@ -449,6 +450,42 @@ describe("settling receipts ingested over MCP", () => {
       return { parent: at(parent), child: at(child) };
     }
 
+    it("links a sibling's held copy once the other one is released", async () => {
+      const { parent, child } = await siblings();
+      // The booked order needs an owner before a sibling's copy may join it.
+      const account = await insert(ctx.db, "vendorAccount", {
+        vendorId: parent.vendor.id,
+        ledgerPartyId: parent.party.id,
+      });
+      const held = { reviewHold: { detail: "Synthetic hold" } };
+      for (const copy of [
+        { ...order(parent, "TEST-1"), vendorAccountId: account.shortcode },
+        order(child, "TEST-1"),
+      ])
+        await ingestRetailerCapture(
+          ctx.db,
+          ctx.actor,
+          parent.party.id,
+          input(copy),
+          held,
+        );
+      const [first] = await observations();
+      await releaseHeldReceipt(
+        ctx.db,
+        ctx.actor,
+        {
+          ledgerPartyId: parent.party.id,
+          userId: userId.parse(ctx.actor.userId),
+        },
+        first!.id,
+      );
+      const [booked, ...rest] = await purchases();
+      expect(rest).toEqual([]);
+      for (const row of await observations())
+        expect(row.purchaseId).toBe(booked!.id);
+      expect(await costs()).toHaveLength(2);
+    });
+
     it("books nothing again once the order's items were moved", async () => {
       const { parent, child } = await siblings();
       await ingest(order(parent, "TEST-1"));
@@ -557,6 +594,132 @@ describe("settling receipts ingested over MCP", () => {
       [1200n, "item_line"],
       [2000n, "allocation"],
     ]);
+  });
+
+  describe("releasing one of several held copies", () => {
+    const holdCopy = (home: Household, change: Partial<Order> = {}) =>
+      ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        home.party.id,
+        input({
+          ...order(home, "TEST-1"),
+          orderId: "#test-1",
+          source: { externalKey: crypto.randomUUID() },
+          ...change,
+        }),
+        { reviewHold: { detail: "Synthetic hold" } },
+      );
+    async function copies(home: Household, change?: Partial<Order>) {
+      await hold(home, "TEST-1");
+      const { items } = await holdCopy(home, change);
+      const other = items[0]!.observationId;
+      const first = (await observations()).find(({ id }) => id !== other)!.id;
+      return { first, other };
+    }
+    const release = (home: Household, id: string) =>
+      releaseHeldReceipt(
+        ctx.db,
+        ctx.actor,
+        {
+          ledgerPartyId: home.party.id,
+          userId: userId.parse(ctx.actor.userId),
+        },
+        id,
+      );
+    const isHeld = async (id: string) =>
+      isBrowserReviewHeld(
+        (await observations()).find((row) => row.id === id)!.extraction,
+      );
+    const openQuestions = () =>
+      q().$count(needsYouQuestion, eq(needsYouQuestion.status, "open"));
+
+    it("books the order once and links the copies that agree", async () => {
+      const home = await household();
+      const { first, other } = await copies(home);
+      const out = await release(home, first);
+      const [booked, ...rest] = await purchases();
+      expect(rest).toEqual([]);
+      expect(out).toEqual({ released: true, purchaseId: booked!.id });
+      expect((await observations()).map((row) => row.purchaseId)).toEqual([
+        booked!.id,
+        booked!.id,
+      ]);
+      expect(await costs()).toHaveLength(2);
+      expect(await openQuestions()).toBe(0);
+      for (const id of [first, other])
+        expect(await release(home, id)).toEqual({ released: false });
+      expect(await purchases()).toHaveLength(1);
+    });
+
+    it("books once when both copies are released at the same time", async () => {
+      const home = await household();
+      const { first, other } = await copies(home);
+      await Promise.all([release(home, first), release(home, other)]);
+      const [booked, ...rest] = await purchases();
+      expect(rest).toEqual([]);
+      expect(await costs()).toHaveLength(2);
+      for (const row of await observations())
+        expect(row.purchaseId).toBe(booked!.id);
+    });
+
+    it.each<[string, Partial<Order>]>([
+      [
+        "total",
+        {
+          printedGrandTotal: 25,
+          lines: [{ title: "Pine bowl", amount: 25, lineKind: "principal" }],
+          payments: [{ amount: 25, tender: "card", cardLastFour: "4242" }],
+        },
+      ],
+      ["day", { orderedAt: "2026-02-05" }],
+    ])(
+      "keeps a copy with another %s held, and never books it apart",
+      async (_what, change) => {
+        const home = await household();
+        const { first, other } = await copies(home, change);
+        await release(home, first);
+        const [booked] = await purchases();
+        const lines = await costs();
+        expect(await isHeld(other)).toBe(true);
+        await release(home, other);
+        expect((await purchases()).map(({ id }) => id)).toEqual([booked!.id]);
+        expect(await costs()).toEqual(lines);
+      },
+    );
+
+    it("leaves the other copies alone when the released one does not book", async () => {
+      const home = await household();
+      const { first, other } = await copies(home, { printedGrandTotal: 21 });
+      expect(await release(home, other)).toMatchObject({ purchaseId: null });
+      expect(await purchases()).toEqual([]);
+      expect(await isHeld(first)).toBe(true);
+      await release(home, first);
+      expect(await purchases()).toHaveLength(1);
+    });
+
+    it("books nothing for an order that was undone", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { first, other } = await copies(home);
+      await recordUndoneOrder(
+        ctx.db,
+        ctx.actor,
+        { orderId: "TEST-1" },
+        {
+          purchaseId: target.id,
+          receiptRef: "synthetic",
+          vendorId: home.vendor.id,
+          ledgerPartyId: home.party.id,
+          totalMinor: 2000,
+          date: DAY,
+        },
+      );
+      expect(await release(home, first)).toMatchObject({ purchaseId: null });
+      expect(await isHeld(other)).toBe(true);
+      expect(await purchases()).toHaveLength(1);
+      expect(await costs()).toHaveLength(1);
+    });
   });
 
   it("finds the replacement of a deleted purchase that was reimported", async () => {

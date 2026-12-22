@@ -8,18 +8,24 @@ import {
 import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 
 import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
+import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
 
 import type { CaptureMember } from "./grants";
 import { browserHoldSql } from "./purchase-state";
+
+const log = createLogger("held-receipts");
 
 /**
  * The member's unreleased held observation of this receipt, or null: one held
@@ -167,12 +173,9 @@ export async function mergeHeldReceiptAliases(
     .where(and(eq(sourceOrderObservation.id, row.id), browserHoldSql()));
 }
 
-/** Drop a locked observation's hold and file its parked decisions. */
-export async function releaseHold(
-  tx: Database,
-  actor: ActorContext,
-  observation: typeof sourceOrderObservation.$inferSelect,
-) {
+type Observation = typeof sourceOrderObservation.$inferSelect;
+
+async function dropHold(tx: Database, observation: Observation) {
   const extraction = importExtractionOutcome.parse(
     withoutBrowserReviewHold(observation.extraction),
   );
@@ -181,9 +184,25 @@ export async function releaseHold(
     .set({ extraction })
     .where(eq(sourceOrderObservation.id, observation.id))
     .returning();
-  await releaseHeldCaptureDecisions(tx, actor, updated!);
   return updated!;
 }
+
+/** Drop a locked observation's hold and file its parked decisions. */
+export async function releaseHold(
+  tx: Database,
+  actor: ActorContext,
+  observation: Observation,
+) {
+  const updated = await dropHold(tx, observation);
+  await releaseHeldCaptureDecisions(tx, actor, updated);
+  return updated;
+}
+
+/** The order, total and day a copy prints, or null when it lacks one. */
+const printedOrder = ({ extraction: { candidate } }: Observation) =>
+  candidate?.orderId && candidate.orderedAt && candidate.printedGrandTotal
+    ? `${normalizeOrderKey(candidate.orderId)} ${candidate.printedGrandTotal} ${candidate.currency} ${printedOrderDate(candidate.orderedAt)}`
+    : null;
 
 /**
  * Release one of the member's held Browser Companion receipts, then settle it
@@ -191,8 +210,10 @@ export async function releaseHold(
  * reconcile, bank convergence and enrichment all skip it until then. The
  * release drops the hold (an order held only by it reads as ready again; any
  * arithmetic reason stays) and records the decisions, its VendorAccount
- * among them, the capture parked while held. False when the observation is
- * not the member's or is not held.
+ * among them, the capture parked while held. The release speaks for the
+ * order: once it books, the member's other held copies that print the same
+ * total and day are linked to it. False when the observation is not the
+ * member's or is not held.
  */
 export async function releaseHeldReceipt(
   db: Database,
@@ -219,5 +240,34 @@ export async function releaseHeldReceipt(
   });
   if (!released) return { released: false };
   const [outcome] = await settleOrderEvidence(db, [released], { actor });
-  return { released: true, purchaseId: outcome?.purchaseId ?? null };
+  const purchaseId = outcome?.purchaseId ?? null;
+  const printed = printedOrder(released);
+  if (outcome?.status === "settled" && purchaseId && printed)
+    await withMoneyLock(db, async (tx) => {
+      const { vendorId } = released;
+      const stores = [vendorId, ...(await loadSiblingVendorIds(tx, vendorId))];
+      const held = await repositoryQueries(tx)
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          and(
+            eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+            inArray(sourceOrderObservation.vendorId, stores),
+            browserHoldSql(),
+          ),
+        );
+      for (const copy of held.filter((row) => printedOrder(row) === printed))
+        await withTransactionDatabase(tx, async (savepoint) => {
+          // Only evidence: what the copy itself was filed under decides nothing.
+          const freed = await dropHold(savepoint, copy);
+          const [linked] = await settleOrderEvidence(savepoint, [freed], {
+            actor,
+          });
+          if (linked?.purchaseId !== purchaseId)
+            throw new Error(linked?.error ?? "This copy settles elsewhere.");
+        }).catch((error: unknown) =>
+          log.warn("copy stays held", { observationId: copy.id, error }),
+        );
+    });
+  return { released: true, purchaseId };
 }
