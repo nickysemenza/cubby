@@ -703,6 +703,67 @@ describe("the extension's own key", () => {
 });
 
 describe("capture browser evidence protocol", () => {
+  it("looks for a purchase to repair only after a full, idle discovery", async () => {
+    const { deps } = harness();
+    let unattended = true;
+    const idle = { action: "claim", version: 1, claim: null } as const;
+    const browserEvidence = vi.fn<
+      NonNullable<CaptureEndpointDeps["browserEvidence"]>
+    >(async () => idle);
+    const admitPurchaseGap = vi.fn(async () => undefined);
+    const { commandsNext } = createCaptureHandlers({
+      ...deps,
+      resolveInstance: async (userId, installationId) => ({
+        ...(await deps.resolveInstance(userId, installationId)),
+        unattended,
+      }),
+      claimAgentCommand: async () => ({ command: null, pendingCount: 0 }),
+      browserEvidence,
+      admitPurchaseGap,
+    });
+    const profile = {
+      vendorAccount: parseShortcodeFor("vendorAccount", "VACCT-SHP22"),
+      accountIdentityDigest: "1".repeat(64),
+      history: { origin: "https://studio.example", key: "3".repeat(64) },
+    };
+    const poll = async (evidence: object, body: object = {}) =>
+      read(
+        await commandsNext.POST({
+          request: new Request(`${ORIGIN}/api/capture/commands/next`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              "content-type": "application/json",
+              [BROWSER_GRANT_HEADER]: GRANT_ID,
+            },
+            body: JSON.stringify({
+              evidence: { action: "claim", version: 1, ...evidence },
+              ...body,
+            }),
+          }),
+          params: {},
+        }),
+      );
+    const histories = [profile];
+
+    await poll({});
+    await poll({ histories, pendingOnly: true });
+    await poll({ checkHistory: profile });
+    browserEvidence.mockResolvedValueOnce({ ...idle, busy: true });
+    await poll({ histories });
+    unattended = false;
+    await poll({ histories });
+    unattended = true;
+    expect(browserEvidence).toHaveBeenCalledTimes(5);
+    expect(admitPurchaseGap).not.toHaveBeenCalled();
+
+    expect((await poll({ histories })).status).toBe(200);
+    expect(admitPurchaseGap).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ grantId: GRANT_ID, member }),
+      histories,
+    );
+  });
+
   it("advertises evidence only to an explicit capability with the current grant", async () => {
     const { deps } = harness();
     const browserEvidence = vi.fn<

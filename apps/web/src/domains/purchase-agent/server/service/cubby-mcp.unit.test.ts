@@ -1260,6 +1260,23 @@ it("keeps the current Run and generation when inspecting the next evidence page"
   ]);
 });
 
+it("gives a Run nobody started no tool to ask a member or follow a link", () => {
+  const names = (unattended: boolean) =>
+    browserRepairExtension({
+      unattended,
+      services: () => {
+        throw Error("No browser needed");
+      },
+      generationFor: async () => "synthetic-generation",
+      loadContext: vi.fn(),
+    }).tools?.map((tool) => tool.name) ?? [];
+  const withheld = ["ask_member", "browser_follow"];
+  expect(names(false)).toEqual(expect.arrayContaining(withheld));
+  expect(names(true)).toEqual(
+    names(false).filter((name) => !withheld.includes(name)),
+  );
+});
+
 it("avoids a missing URL wait when either account date bounds new starts", async () => {
   const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));
   const api = fromPartial<ToolExecutionApi>({ memo });

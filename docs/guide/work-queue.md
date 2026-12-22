@@ -394,6 +394,21 @@ itemization was saved on it, and names the receipt to undo first. For a link
 an older proposal saved, it names the Run to undo it in. It also refuses once the number or link changed or the Purchase moved to another
 vendor.
 
+The same setting has an `unattended` flag, off until someone sets it. With it
+on, Cubby starts a repair by itself for a recent Purchase that lacks its
+items, but only in the browser whose own history check found that order. Such
+a Run opens the one order page, can only itemize that Purchase, and keeps
+anything else as findings. The page must stay at the address the Run started
+at, be that order's own, and show no other number built like it. Cubby drops
+any other page unread, and a store whose addresses do not carry the number
+waits for a member. The Run's reads and writes end when a member turns the
+flag off, or when the Purchase, its number or its account changes. A sign-in
+or a check ends them for that account until a later history check finds an
+order there.
+Cubby starts at most three a day and ten in total, never close to or in quiet
+hours, and tries a Purchase again only when its evidence changes. A Purchase
+whose items a member took back is never tried again.
+
 In **Reconcile now**, **Use included credits and plan only** limits a single
 Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a
 Purchase or Vendor Account. The restriction follows the Run through retries

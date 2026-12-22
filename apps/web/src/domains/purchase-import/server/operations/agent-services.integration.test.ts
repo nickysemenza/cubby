@@ -2474,6 +2474,42 @@ describe("non-agent host service authority", () => {
     },
   );
 
+  it("keeps a proposal as findings when nobody started the Run", async () => {
+    const { owned, db, green, generation } = await parcelFixture(
+      "https://store.example/orders/TEST-495",
+      "repair",
+    );
+    await db
+      .update(run)
+      .set({ trigger: "scheduled" })
+      .where(eq(run.id, owned.id));
+    const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+      generation,
+      proposalId: crypto.randomUUID(),
+      piTaskId: "metadata",
+      proposal: {
+        summary: "Check catalog metadata",
+        findings: [],
+        actions: [
+          {
+            kind: "update_product_metadata",
+            id: green.productId,
+            label: "Save notes",
+            rationale: "Listing checked",
+            productShortcode: green.productId,
+            notes: "Listing checked",
+          },
+        ],
+      },
+    });
+    expect(result.applyResult?.appliedCount ?? 0).toBe(0);
+    const [untouched] = await db
+      .select({ notes: product.notes })
+      .from(product)
+      .where(eq(product.shortcode, green.productId));
+    expect(untouched?.notes).toBeNull();
+  });
+
   it("holds package conflicts for review without blocking independent metadata", async () => {
     const { owned, db, blue, green, generation } = await parcelFixture(
       "https://store.example/orders/TEST-495",
@@ -7186,6 +7222,17 @@ describe("non-agent host service authority", () => {
     expect(readLinked).toHaveBeenCalledTimes(2);
     expect(refused.isError).toBe(true);
     expect(refused.structuredContent).toBeUndefined();
+
+    // A Run nobody asked for reads nothing while a member has these off.
+    const setTrigger = (trigger: "scheduled" | "manual") =>
+      db.update(run).set({ trigger }).where(eq(run.id, owned.id));
+    await setTrigger("scheduled");
+    const unattended = await readShop("read:shop-unattended");
+    expect(unattended.structuredContent).toEqual({
+      status: "no_scope",
+      orders: [],
+    });
+    await setTrigger("manual");
 
     await db
       .update(shopOrderTable)

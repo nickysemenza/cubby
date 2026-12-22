@@ -22,7 +22,7 @@ import {
   enqueueBrowserCommandInput,
   readBrowserCommandInput,
 } from "@cubby/schemas/purchase-agent-services";
-import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
+import { runPurpose } from "@cubby/schemas/run-fields";
 import {
   browserHostMatchesDomain,
   isDeniedBrowserHost,
@@ -69,12 +69,17 @@ import {
   runOperation,
   vendor,
 } from "~/server/db/schema";
+import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
+import {
+  isUnattended,
+  unattendedPageRefusal,
+} from "../policy/unattended-repair";
 import {
   type CaptureMember,
   lockLiveGrant,
@@ -87,6 +92,7 @@ import {
   memberOwnsPurchase,
   purchaseWindow,
 } from "../repo/purchase-scope";
+import { repairStop } from "../repo/repair-admission";
 import { currentReceiptStart } from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -332,12 +338,13 @@ export async function accountStartPage(
 // transferring earlier page text, tables or images to the Worker.
 export async function commandStillAllowed(
   db: Database,
-  target: BrowserTarget,
+  target: VisitTarget,
   command: BrowserVisit,
 ): Promise<boolean> {
   return (await authorizedVisitKind(db, target, command)) !== null;
 }
 
+type VisitTarget = BrowserTarget & { run: { trigger: string | null } };
 type BrowserVisit = Pick<
   typeof browserAgentCommand.$inferSelect,
   "runId" | "generation" | "kind" | "url"
@@ -348,11 +355,12 @@ type BrowserVisit = Pick<
 // and delivery still checks the current binding independently.
 async function authorizedVisitKind(
   db: Database,
-  target: BrowserTarget,
+  target: VisitTarget,
   command: BrowserVisit & { preferStart?: boolean },
   visited = new Set<string>(),
   parentBinding?: boolean | null,
 ): Promise<BrowserVisit["kind"] | null> {
+  if (isUnattended(target.run)) return unattendedVisitKind(db, target, command);
   const { runId, generation, kind, url } = command;
   const preferStart = kind === "follow" && command.preferStart;
   // Completed rereads can cite themselves and pages can link to each other.
@@ -436,6 +444,25 @@ async function authorizedVisitKind(
   }
   return null;
 }
+
+/** The Run's own order page. Never the store's home page, its order history
+ * or a link seen on a page. */
+async function unattendedVisitKind(
+  db: Database,
+  target: VisitTarget,
+  { kind, preferStart, url }: Parameters<typeof authorizedVisitKind>[2],
+): Promise<BrowserVisit["kind"] | null> {
+  if (
+    target.input.initialUrl !== url ||
+    (kind === "follow" && !preferStart) ||
+    (await orderBinding(db, target, url)) === false
+  )
+    return null;
+  return kind === "follow" ? "read" : kind;
+}
+
+const inQuietHours = (run: VisitTarget["run"], now: Date) =>
+  isUnattended(run) && quietHoursEndAt(now.getTime()) !== null;
 
 async function collectAuthorizedStartUrls(
   db: Database,
@@ -784,6 +811,13 @@ export async function enqueueBrowserCommand(
       databaseForTransaction(tx),
       loaded.member.ledgerPartyId,
     );
+    const refused = {
+      status: "refused" as const,
+      reason:
+        "Runs that Cubby starts by itself are stopped, outside their hours or no longer fit this purchase.",
+    };
+    // Before any replay: a stop also withholds what was already read.
+    if (await repairStop(databaseForTransaction(tx), loaded)) return refused;
     const [receipt] = memberRequest
       ? []
       : await tx
@@ -948,6 +982,7 @@ export async function enqueueBrowserCommand(
     }
 
     const now = new Date();
+    if (inQuietHours(loaded.run, now)) return refused;
     const expiresAt = new Date(now.getTime() + BROWSER_COMMAND_TTL_MS);
     await tx.insert(browserAgentCommand).values({
       id: input.commandId,
@@ -1032,7 +1067,11 @@ export async function deliverableObservation(
     )
       return null;
   }
-  if (!row.observation || !(await commandStillAllowed(db, loaded, row)))
+  if (
+    !row.observation ||
+    (await repairStop(db, loaded)) ||
+    !(await commandStillAllowed(db, loaded, row))
+  )
     return null;
   return scopeObservationLinks(
     row.observation,
@@ -1232,6 +1271,7 @@ export async function claimNextBrowserCommand(
         runStatus: runTable.status,
         runGeneration: runTable.dispatchEventId,
         runInput: runTable.input,
+        runTrigger: runTable.trigger,
         currentTarget: currentRepairTarget(),
       })
       .from(browserAgentCommand)
@@ -1259,6 +1299,8 @@ export async function claimNextBrowserCommand(
     const valid: typeof candidates = [];
     const staleIds: string[] = [];
     for (const item of candidates) {
+      const run = { trigger: item.runTrigger };
+      if (inQuietHours(run, now)) continue;
       const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
       const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
       const ok =
@@ -1272,13 +1314,13 @@ export async function claimNextBrowserCommand(
           parsedRunInput.data.allowedOrigins,
           settings,
         );
+      const target = ok
+        ? { input: parsedRunInput.data, member: grant.member, run }
+        : null;
       if (
-        ok &&
-        (await commandStillAllowed(
-          tx,
-          { input: parsedRunInput.data, member: grant.member },
-          item.command,
-        ))
+        target &&
+        !(await repairStop(tx, target)) &&
+        (await commandStillAllowed(tx, target, item.command))
       )
         valid.push(item);
       else staleIds.push(item.command.id);
@@ -1426,6 +1468,7 @@ export async function reportBrowserCommandResult(
       !loaded ||
       loaded.run.status !== "running" ||
       loaded.run.dispatchEventId !== row.generation ||
+      (await repairStop(tx, loaded)) ||
       !(await commandStillAllowed(tx, loaded, row))
     ) {
       await q
@@ -1444,16 +1487,34 @@ export async function reportBrowserCommandResult(
 
     if (input.outcome === "completed") {
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
-      if (
-        !finalParsed ||
-        (finalParsed.href !== row.url &&
-          (await orderBinding(tx, loaded, finalParsed.href)) === false) ||
-        !isOriginAllowedForRun(
+      const landed =
+        finalParsed &&
+        (finalParsed.href === row.url ||
+          (await orderBinding(tx, loaded, finalParsed.href)) !== false) &&
+        isOriginAllowedForRun(
           finalParsed.hostname,
           loaded.input.allowedOrigins,
           settings,
-        )
-      ) {
+        );
+      const admission =
+        isUnattended(loaded.run) &&
+        "admission" in loaded.input &&
+        loaded.input.admission;
+      const refusal =
+        (admission &&
+          unattendedPageRefusal(
+            input.observation,
+            loaded.input.initialUrl,
+            admission.orderNumber,
+          )) ||
+        (landed
+          ? null
+          : {
+              errorCode: "host_changed",
+              errorMessage:
+                "Landed page host is not approved or is denied for this member.",
+            });
+      if (!landed || refusal) {
         const updated = await q
           .update(browserAgentCommand)
           .set({
@@ -1461,9 +1522,7 @@ export async function reportBrowserCommandResult(
             claimedByGrantId: null,
             claimToken: null,
             claimExpiresAt: null,
-            errorCode: "host_changed",
-            errorMessage:
-              "Landed page host is not approved or is denied for this member.",
+            ...refusal,
             updatedAt: now,
             completedAt: now,
           })
@@ -1482,7 +1541,7 @@ export async function reportBrowserCommandResult(
             value: {
               commandId: row.id,
               status: "failed",
-              errorCode: "host_changed",
+              errorCode: refusal?.errorCode,
             },
           },
         };
@@ -1597,8 +1656,7 @@ export async function reportBrowserCommandResult(
           runId: settled.signal.runId,
           purpose: runPurpose.enum.purchase_repair,
           eventId: loadedRun.run.dispatchEventId,
-          trigger: runTrigger.enum.manual,
-          memberRequested: true,
+          trigger: loadedRun.run.trigger,
         });
       }
     }

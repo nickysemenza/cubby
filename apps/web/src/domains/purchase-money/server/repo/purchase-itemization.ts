@@ -20,6 +20,7 @@ import {
   getTableColumns,
   inArray,
   sql,
+  type AnyColumn,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -282,6 +283,12 @@ const undoneValue = z.object({
   /** The hold this undo put on the order's evidence, null when it put none. */
   holdDigest: z.string().nullable(),
 });
+
+/** No member ever took this Purchase's items back. */
+export const itemizationNeverUndone = (purchaseId: AnyColumn) =>
+  sql`NOT EXISTS (SELECT 1 FROM ${decision}
+    WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
+      AND ${decision.kind} = ${decisionKind.enum.none} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text)`;
 
 /** Every receipt this Purchase ever had, newest first, and its undo if any. */
 export async function readItemizations(tx: Database, purchaseId: PurchaseId) {

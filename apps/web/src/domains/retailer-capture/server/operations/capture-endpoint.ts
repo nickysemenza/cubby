@@ -105,6 +105,8 @@ export type ActiveGrant = {
   deviceLabel: string;
   member: CaptureMember;
   memberName: string;
+  /** Whether Cubby may start repairs by itself, as last read. */
+  unattended?: boolean;
 };
 
 type CaptureSessionAuth = {
@@ -188,6 +190,8 @@ export type CaptureEndpointDeps = {
     input: BrowserStatementDiffInput,
   ): Promise<BrowserStatementDiffOut>;
   claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
+  /** Start one purchase's own repair Run when this browser has nothing else. */
+  admitPurchaseGap?(grant: ActiveGrant, histories: GapHistories): Promise<void>;
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
@@ -199,6 +203,11 @@ export type CaptureEndpointDeps = {
     input: BrowserAgentCommandResultInput,
   ): Promise<BrowserAgentCommandResultOut>;
 };
+
+/** The order histories a browser says it is signed in to. */
+export type GapHistories = NonNullable<
+  Extract<BrowserEvidenceRequest, { action: "claim" }>["histories"]
+>;
 
 const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
   unauthorized: 401,
@@ -576,6 +585,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
             deviceLabel: await browserDisplayLabel(lookup.grant),
             member: lookup.member,
             memberName: lookup.memberName,
+            ...(lookup.unattended && { unattended: true }),
           },
         };
       }
@@ -854,11 +864,12 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           "Only Chrome can claim browser evidence.",
           headers,
         );
+      const histories = input?.histories ?? evidence.histories;
       const response = await deps.browserEvidence(
         grant,
         {
           ...evidence,
-          ...(input?.histories && { histories: input.histories }),
+          ...(histories && { histories }),
           ...(input?.trackingOrigins && {
             trackingOrigins: input.trackingOrigins,
           }),
@@ -870,6 +881,19 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         },
         input?.parcelReview,
       );
+      // Only a full discovery that found this browser idle may start a Run.
+      // The doorbell then delivers its first page.
+      if (
+        grant.unattended &&
+        histories?.length &&
+        !evidence.pendingOnly &&
+        !evidence.checkHistory &&
+        !evidence.resumeParcel &&
+        response.action === "claim" &&
+        !response.claim &&
+        !response.busy
+      )
+        await deps.admitPurchaseGap?.(grant, histories);
       return {
         ...pending,
         evidence: response,

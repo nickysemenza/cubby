@@ -16,6 +16,17 @@ import {
   workAcceptedOrderOwnersFor,
 } from "./work-owners";
 
+/** A live Purchase that needs its items listed and lists none. Work and
+ * repair admission read the same rule. */
+export const purchaseMissesItems = () =>
+  and(
+    notDeleted(purchase),
+    sql`NOT ${liveWaiver("purchase", "purchase_itemization", purchase)}`,
+    sql`${purchase.lifecycleDisposition} IS DISTINCT FROM ${"cancelled"}`,
+    sql`${purchaseItemizationExpectationSql("Purchase")} = ${itemizationExpectation.enum.required}`,
+    sql`NOT ${purchaseListsItemsSql("Purchase")}`,
+  );
+
 export const purchaseMissingItemsWorkSource = recordWorkSource({
   id: "purchase-missing-items",
   entity: "purchase",
@@ -25,12 +36,8 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
   reason: "Review the retained order or add an itemized receipt.",
   read: (scope) => {
     const eligible = and(
-      notDeleted(purchase),
-      sql`NOT ${liveWaiver("purchase", "purchase_itemization", purchase)}`,
+      purchaseMissesItems(),
       recordScope(scope, sql`${purchase.shortcode}`),
-      sql`${purchase.lifecycleDisposition} IS DISTINCT FROM ${"cancelled"}`,
-      sql`${purchaseItemizationExpectationSql("Purchase")} = ${itemizationExpectation.enum.required}`,
-      sql`NOT ${purchaseListsItemsSql("Purchase")}`,
     );
     const targets = {
       name: "work_missing_items_purchases",

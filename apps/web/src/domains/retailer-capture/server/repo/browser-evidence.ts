@@ -24,7 +24,7 @@ import {
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
@@ -51,6 +51,7 @@ import {
   type AccountRow,
   type CaptureMember,
 } from "./grants";
+import { unattendedSwitchHint } from "./itemization-switch";
 import { findMemberPurchasesByOrder, observedOrderKeys } from "./order-memory";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { orderStatusOf, readPurchaseStates } from "./purchase-state";
@@ -64,12 +65,49 @@ const isoAfter = (now: Date, ms: number) =>
   new Date(now.getTime() + ms).toISOString();
 const elapsed = (time: string | null, now: Date) =>
   !time || Date.parse(time) <= now.getTime();
-const evidenceRuns = and(
+export const evidenceRuns = and(
   eq(run.purpose, "background"),
   sql`${run.input}->>'kind' = ${KIND}`,
   notDeleted(run),
   isNull(run.retiredAt),
 );
+
+/** The account's purchases. While unattended Runs are allowed, also those at
+ * its store that name no account. Ownership is checked beside this. An empty
+ * account then needs the member's own pin, and only a check that finds the
+ * order shows whose login it is. */
+export const atAccountStore = (account: AccountRow) =>
+  or(
+    eq(
+      purchase.vendorAccountId,
+      parseEntityId("vendorAccount", account.vendorAccountId),
+    ),
+    and(
+      unattendedSwitchHint,
+      isNull(purchase.vendorAccountId),
+      eq(purchase.vendorId, parseEntityId("vendor", account.vendorId)),
+    ),
+  );
+
+/** Ties a history check to its account, login, history and source record. */
+export const orderCheckBinding = (
+  account: AccountRow,
+  {
+    accountIdentityDigest,
+    history,
+  }: { accountIdentityDigest: string; history: HistoryBinding },
+  source: string[],
+) =>
+  sha256Hex(
+    JSON.stringify([
+      account.vendorAccountId,
+      account.vendorId,
+      accountIdentityDigest,
+      history.origin,
+      history.key,
+      ...source,
+    ]),
+  );
 
 async function accountCoversHistory(
   account: AccountRow,
@@ -153,10 +191,7 @@ async function resolveTarget(
           .where(
             and(
               eq(purchase.id, parseEntityId("purchase", match.id)),
-              eq(
-                purchase.vendorAccountId,
-                parseEntityId("vendorAccount", account.vendorAccountId),
-              ),
+              atAccountStore(account),
               sql`${purchase.date} >= current_date - 30`,
             ),
           )
@@ -190,15 +225,10 @@ async function resolveTarget(
       history: approval.history,
       vendorAccount: approval.vendorAccount,
     },
-    binding: await sha256Hex(
-      JSON.stringify([
-        account.vendorAccountId,
-        account.vendorId,
-        approval.accountIdentityDigest,
-        approval.history.origin,
-        approval.history.key,
-        ...source,
-      ]),
+    binding: await orderCheckBinding(
+      account,
+      { ...approval, history: approval.history },
+      source,
     ),
     covered,
   };
@@ -621,7 +651,11 @@ const activeLease = (grant: ActiveGrant, now: Date) =>
     sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
   );
 
-async function busyEvidenceScopes(tx: Database, grant: ActiveGrant, now: Date) {
+export async function busyEvidenceScopes(
+  tx: Database,
+  grant: ActiveGrant,
+  now: Date,
+) {
   const rows = await repositoryQueries(tx)
     .select({
       digest: sql<string | null>`${activeApproval}->>'accountIdentityDigest'`,
@@ -736,10 +770,10 @@ type OrderDiscovery = {
   history: HistoryBinding;
 };
 
-async function orderDiscoveries(
+export async function orderDiscoveries(
   tx: Database,
   member: CaptureMember,
-  request: Extract<BrowserEvidenceRequest, { action: "claim" }>,
+  request: Pick<ClaimRequest, "histories">,
 ): Promise<OrderDiscovery[]> {
   const histories = request.histories ?? [];
   if (!histories.length) return [];
@@ -781,10 +815,7 @@ async function discoverOrders(
       and(
         memberOwnsPurchase(grant.member),
         notDeleted(purchase),
-        eq(
-          purchase.vendorAccountId,
-          parseEntityId("vendorAccount", account.vendorAccountId),
-        ),
+        atAccountStore(account),
         sql`${purchase.date} >= current_date - 30`,
         sql`${purchase.orderId} is not null`,
         sql`not exists (select 1 from ${run} where ${run.actorUserId}=${grant.member.userId}
@@ -967,8 +998,6 @@ async function discoverEvidence(
     )
       return none;
     const [selected] = await orderDiscoveries(tx, grant.member, {
-      action: request.action,
-      version: request.version,
       histories: [profile],
     });
     return selected && (await discoverOrders(selected, tx, grant, now))

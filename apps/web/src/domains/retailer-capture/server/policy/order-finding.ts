@@ -52,7 +52,7 @@ function printedOrderDate(line: string, next?: string) {
   ].join("-");
 }
 
-function documentOrder(page: BrowserCommandObservation) {
+export function documentOrder(page: BrowserCommandObservation) {
   const summary = page.jsonLdSummary;
   let jsonLd: unknown[] = [];
   if (summary) {
