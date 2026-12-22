@@ -45,6 +45,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { appSettings } from "~/server/db/retained-tables";
 import {
   auditLog,
   entityExternalId,
@@ -1669,6 +1670,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await refusal(() => itemize({ requestKey: "second" }))).toBe(
       "stopped",
     );
+  });
+
+  it("obeys a stop stored before the switch covered every repair write", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize, savePage } = await repairRun(home, target);
+    // The row `run.set_itemization` writes, spelled out: a member may store it
+    // before this rename ships, so neither the id nor the shape may change.
+    await q()
+      .insert(appSettings)
+      .values({
+        id: "21cfde4f-c435-4b3e-b167-8caccfa22683",
+        metadata: { enabled: false },
+      });
+    const before = await stateOf();
+    expect(await refusal(() => itemize())).toBe("stopped");
+    expect(await savePage()).toMatchObject({
+      status: "refused",
+      reason: "stopped",
+    });
+    expect(await stateOf()).toEqual(before);
+    // Turning the new switch on lifts that same stop.
+    await setRepairWritesSwitch(ctx.db, { enabled: true });
+    applied(await itemize());
   });
 
   it("leaves nothing behind when it fails after settlement", async () => {
