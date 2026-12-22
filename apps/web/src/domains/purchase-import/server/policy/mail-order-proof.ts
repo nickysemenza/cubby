@@ -9,8 +9,9 @@ import {
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
-/** What a button says, as in `T12-ADD-TO-CALENDAR`. */
-const BUTTON = /[-_/](?:add[-_/]to|view|track[-_/]your)[-_/][a-z]+$/iu;
+/** A whole button phrase, as in `T12-ADD-TO-CALENDAR`; `T12-VIEW-WEST` has none. */
+const BUTTON =
+  /[-_/](?:(?:add[-_/]to|track[-_/]your)[-_/][a-z]+|view[-_/](?:your[-_/])?(?:order|receipt|invoice|details|booking|reservation))$/iu;
 export const isMailIdentifier = (value: string) =>
   IDENTIFIER.test(value) && /\d/u.test(value) && !BUTTON.test(value);
 

@@ -149,6 +149,9 @@ describe("mail import rule", () => {
   it.each([
     ["Reservation SYN-T12-ADD-TO-CALENDAR", []],
     ["Reservation SYN-T12-VIEW-RECEIPT", []],
+    ["Reservation SYN-T12-VIEW-YOUR-ORDER", []],
+    ["Reservation SYN-T12-TRACK-YOUR-PACKAGE", []],
+    ["Order 40217-VIEW-WEST", ["40217-VIEW-WEST"]],
     ["Order 40217-US-WEST", ["40217-US-WEST"]],
     ["Order GIFT-SHOP-40217", ["GIFT-SHOP-40217"]],
     ["Order 40217-RETURN", ["40217-RETURN"]],
