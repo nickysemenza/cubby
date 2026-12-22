@@ -498,6 +498,8 @@ final class VoiceDictationController {
         format: AVAudioFormat,
         request: SFSpeechAudioBufferRecognitionRequest
     ) throws {
+        // Speech has no Sendable annotation here; after this capture the tap only appends to it.
+        nonisolated(unsafe) let request = request
         try node.installAudioTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(AVAudioPCMBuffer(copying: buffer))
         }
