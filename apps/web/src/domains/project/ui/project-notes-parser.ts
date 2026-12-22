@@ -8,7 +8,7 @@
  * colon; the cost delta is the first signed dollar amount in the text. Every
  * other blockquote stays ordinary prose.
  */
-export interface ProjectDecision {
+interface ProjectDecision {
   id: string;
   text: string;
   label: string | null;

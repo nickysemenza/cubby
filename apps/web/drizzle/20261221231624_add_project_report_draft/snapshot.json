@@ -1,0 +1,294 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "28e42808-1009-42f2-bb86-e461550feeef",
+  "prevIds": [
+    "c0c95afc-a7a0-4b59-8abb-1fd9fccd0185"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProjectReportDraft"
+      ],
+      "writes": [
+        "s|tbl|public.ProjectReportDraft",
+        "n|tbl|public.ProjectReportDraft",
+        "e|tbl|public.ProjectReportDraft",
+        "n|rel|public.ProjectReportDraft",
+        "n|type|public.ProjectReportDraft",
+        "n|rel|public.ProjectReportDraft_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ProjectReportDraft",
+        "ProjectReportDraft_project_kind_revision_uidx"
+      ],
+      "writes": [
+        "s|idx|public.ProjectReportDraft_project_kind_revision_uidx",
+        "n|idx|public.ProjectReportDraft_project_kind_revision_uidx",
+        "e|idx|public.ProjectReportDraft_project_kind_revision_uidx",
+        "n|rel|public.ProjectReportDraft_project_kind_revision_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.ProjectReportDraft",
+        "n|sch|public",
+        "n|col|public.ProjectReportDraft.projectId",
+        "n|col|public.ProjectReportDraft.kind",
+        "n|col|public.ProjectReportDraft.revision"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProjectReportDraft"
+      ],
+      "writes": [
+        "s|fk|public.ProjectReportDraft.ProjectReportDraft_project_fk",
+        "n|fk|public.ProjectReportDraft.ProjectReportDraft_project_fk",
+        "e|fk|public.ProjectReportDraft.ProjectReportDraft_project_fk",
+        "n|con|public.ProjectReportDraft.ProjectReportDraft_project_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ProjectReportDraft",
+        "n|sch|public",
+        "n|tbl|public.Project",
+        "n|sch|public",
+        "n|col|public.ProjectReportDraft.projectId",
+        "n|col|public.Project.id",
+        "e|uniqueness|public.Project.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ProjectReportDraft",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "projectId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "content",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "ProjectReportDraft_project_kind_revision_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "projectId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "ProjectReportDraft_project_fk",
+        "nameExplicit": true,
+        "columns": [
+          "projectId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Project",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "ProjectReportDraft_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProjectReportDraft",
+        "name": "ProjectReportDraft_kind_check",
+        "value": "\"kind\" IN ('outline', 'estimate')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

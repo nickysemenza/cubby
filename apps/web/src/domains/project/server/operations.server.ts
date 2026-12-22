@@ -19,6 +19,12 @@ import { projectDashboardSummary } from "~/domains/project/server/repo/dashboard
 import { getProjectDependencyGraph } from "~/domains/project/server/repo/dependency-graph";
 import { projectPortfolioAnalytics } from "~/domains/project/server/repo/portfolio-analytics";
 import {
+  readProjectReport,
+  saveProjectReportDraft,
+  undoProjectReportDraft,
+} from "~/domains/project/server/repo/report-draft";
+import { projectReportPacket } from "~/domains/project/server/repo/report-packet";
+import {
   repointProjectUses,
   suggestProjectTools,
 } from "~/domains/project/server/repo/tools";
@@ -158,6 +164,14 @@ export const projectHandlers = implementOperationDomain(projectContract, {
     }),
   budget: async (context, input) =>
     projectBudget(await projectPortfolioAnalytics(context.db, input)),
+  projectReport: (context, input) =>
+    readProjectReport(context.db, input.projectId),
+  projectReportPacket: (context, input) =>
+    projectReportPacket(context.db, input.projectId),
+  saveProjectReportDraft: (context, input) =>
+    saveProjectReportDraft(context.db, input, context.actorContext),
+  undoProjectReportDraft: (context, input) =>
+    undoProjectReportDraft(context.db, input, context.actorContext),
   repointUses: (context, input) =>
     projectRepointUsesWorkflow(context.db, input, context.actorContext),
 });

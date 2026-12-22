@@ -132,6 +132,10 @@ const NON_ENTITY_FK_TARGETS = {
  * once its edge becomes graph-visible.
  */
 const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
+  "ProjectReportDraft.projectId": {
+    classification: "metadata",
+    reason: "saved report outline and estimate revisions owned by one project",
+  },
   "HealthConnection.installId": {
     classification: "metadata",
     reason: "binds health consent to the originating installation",

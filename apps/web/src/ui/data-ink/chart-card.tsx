@@ -25,7 +25,10 @@ export type ChartRowsDatum = {
 };
 
 /** A swatch or bar fill: solid, or the hatch/dot texture the chart draws. */
-function patternFill(color: string, pattern?: SunroomPattern): CSSProperties {
+export function patternFill(
+  color: string,
+  pattern?: SunroomPattern,
+): CSSProperties {
   if (pattern === "hatch") {
     return {
       backgroundColor: "var(--card)",

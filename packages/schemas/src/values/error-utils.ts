@@ -75,6 +75,7 @@ export const AppErrors = {
   GOOGLE_CALENDAR_DISCOVERY_FAILED: "SERVICE_UNAVAILABLE",
   // Research for a field Cubby does not fill, from outside a member session, or with an invalid value.
   FIELD_DECISION_STALE: "CONFLICT",
+  PROJECT_REPORT_DRAFT_STALE: "CONFLICT",
   FIELD_RESEARCH_REFUSED: "BAD_REQUEST",
   // A web-fetch probe or replay whose URL the SSRF guard refuses, or whose replay target is gone.
   WEB_FETCH_REFUSED: "BAD_REQUEST",

@@ -144,7 +144,10 @@ import type {
   EntitySummaryComponent,
   FullRecordBridgeItem,
 } from "./summary-contract";
-import { resolveEntitySummaryComponent } from "./summary-registry";
+import {
+  entitySummaryHasCover,
+  resolveEntitySummaryComponent,
+} from "./summary-registry";
 
 /** What every detail read carries that the generic page reads by name. */
 const detailRecordSchema = z.looseObject({
@@ -1014,7 +1017,10 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
     <div className="record-workspace" data-detail-lens="summary">
       {identity != null ? <div className="record-title">{identity}</div> : null}
       <div className="record-sheet">
-        <GenericEntitySummary {...props}>
+        <GenericEntitySummary
+          {...props}
+          ownCover={entitySummaryHasCover(entity)}
+        >
           {Specialized ? (
             <Suspense fallback={<BandPending />}>
               {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}

@@ -913,7 +913,12 @@ export function FullRecordBridgeFooter({
 }) {
   if (items.length === 0) return null;
   return (
-    <footer className={cn("border-t border-border pt-2 text-sm", className)}>
+    <footer
+      className={cn(
+        "border-t border-border pt-2 text-sm print:hidden",
+        className,
+      )}
+    >
       <Disclosure keepFolded summary="Jump to section">
         <div className="flex flex-wrap gap-x-3">
           {items.map((item) => (

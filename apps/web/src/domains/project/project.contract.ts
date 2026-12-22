@@ -4,6 +4,7 @@ import { projectShortcode } from "@cubby/schemas/identifiers";
 import { createPaginatedResponseSchemaWithContext } from "@cubby/schemas/pagination";
 import { projectResourceFeatureLabels } from "@cubby/schemas/product-category-relations";
 import * as schemas from "@cubby/schemas/project";
+import * as projectReport from "@cubby/schemas/project-report";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -189,6 +190,40 @@ export const projectContract = defineContract(
         "Which projects are over budget: per project, the subtree budget estimate vs net projected spend, with remaining, percentUsed and an overBudget flag, worst overrun first (unbudgeted projects last), plus portfolio totals and planned-vs-actual spend by month. Same optional scope filters as house_status, but statusScope defaults to no condition (all four statuses, including done) — a budget read silently omitting completed spend would be a bug. dateFrom/dateTo scope the whole query, not just the monthly series: while a window is set a project is kept when its startDate/endDate override overlaps it OR it owns a task or expense inside it.",
       input: schemas.projectDashboardFiltersSchema,
       output: projectBudgetOut,
+    }),
+    /** The report's ledger folds plus the saved outline and estimate. */
+    projectReport: query({
+      exposure: "capability",
+      description:
+        "One project's report over its whole subtree: net spend by month, by trade (with materials, services, tools, month and top vendor), the saved phase outline and hands-off estimate with their revisions, spend allocated to each phase by trade and date, and what hiring the work out would have cost against what was paid on the same trades. Planned spend is only in committed. Trades sum to net spend; phase figures are an allocation. Without saved drafts, outline, estimate and comparison are null.",
+      input: projectReport.projectReportInput,
+      output: projectReport.projectReportOut,
+      cache: { tags: [["project"], ["expense"]] },
+    }),
+    projectReportPacket: query({
+      exposure: "capability",
+      description:
+        "Everything needed to draft a project's phase outline or research its hands-off price, as one markdown document: instructions, the answer format, spend by trade and month, itemized expenses, tasks, notes and links. Read it before saveProjectReportDraft.",
+      input: projectReport.projectReportInput,
+      output: projectReport.projectReportPacketOut,
+      cache: { tags: [["project"], ["expense"], ["task"]] },
+    }),
+    saveProjectReportDraft: mutation({
+      exposure: "capability",
+      description:
+        "Save a project's phase outline or hands-off estimate as a new revision. Pass the current revision from projectReport as replacesRevision (null for the first); a stale one is refused. Send estimate lines at contractor prices without appliances or any total: Cubby computes totals and adds appliances from the ledger. undoProjectReportDraft restores the previous revision.",
+      input: projectReport.saveProjectReportDraftInput,
+      output: projectReport.projectReportDraftOut,
+      invalidates: ["projectOnly"],
+    }),
+    undoProjectReportDraft: mutation({
+      exposure: "capability",
+      destructive: true,
+      description:
+        "Remove the current revision of a project's saved outline or estimate, restoring the one before it.",
+      input: projectReport.undoProjectReportDraftInput,
+      output: projectReport.projectReportDraftOut,
+      invalidates: ["projectOnly"],
     }),
     /** Move a Product's recorded project uses onto another Product. */
     repointUses: mutation({

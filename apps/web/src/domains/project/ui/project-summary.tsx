@@ -6,36 +6,37 @@ import type {
 import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProjectContributionOut } from "@cubby/schemas/household-contribution";
-import type { projectImageSummarySchema } from "@cubby/schemas/image";
-import { publicImageUrl } from "@cubby/schemas/image-summary";
+import { projectShortcode } from "@cubby/schemas/identifiers";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
-import type { z } from "zod";
 
 import { ContributionGapsTable } from "~/domains/finance/ui/household-contribution-format";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { RecordStatus } from "~/entity/entity-detail/generic-entity-summary";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
 import {
   EntityDisplayImagesProvider,
   useEntityDisplayImage,
 } from "~/entity/entity-media/entity-display-images";
-import { MarkdownText } from "~/entity/prose/markdown";
 import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
-import { formatPlainDate } from "~/lib/date-format";
+import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { householdLocalDate } from "~/lib/household-date";
-import { formatCurrency, formatPercent } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatPercent,
+} from "~/lib/number-format";
 import { ChartRows, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
@@ -44,10 +45,10 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
-import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { ProjectIcon } from "~/ui/icons/project.gen";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -57,10 +58,9 @@ import {
 } from "~/ui/surfaces/disclosure";
 
 import { ProjectFinance } from "./project-finance";
-import {
-  parseProjectNotes,
-  type ProjectDecision,
-} from "./project-notes-parser";
+import { parseProjectNotes } from "./project-notes-parser";
+import { ProjectReport } from "./report/project-report";
+import type { TimelineRow } from "./report/timeline";
 
 type SummaryMode = "report" | "financials";
 type BreakdownAxis = "phase" | "costType";
@@ -68,10 +68,8 @@ type SpendBasis = "actual" | "committed";
 
 type StatsBlock = Extract<ReportBlock, { kind: "stats" }>;
 type TableBlock = Extract<ReportBlock, { kind: "table" }>;
-type ProjectImage = z.output<typeof projectImageSummarySchema>;
 
 const BUDGET_SLOTS = ["project.budget", "project.schedule"] as const;
-const PHOTO_LIMIT = 4;
 const VENDOR_LIMIT = 5;
 const SERIES_COLORS = 8;
 /** Root-level spend (not under any sub-project) in the phase breakdown. */
@@ -177,6 +175,8 @@ interface ScheduleModel {
   tasksDone: number;
   tasksTotal: number;
   names: ReadonlyMap<string, string>;
+  /** Dated tasks in date order, for a project with no dated sub-projects. */
+  datedTasks: { id: string; name: string; start: string; end: string }[];
   start: string | null;
   end: string | null;
 }
@@ -257,6 +257,12 @@ function scheduleModel(
     tasksDone: tasks.filter((row) => row.metaShort === "done").length,
     tasksTotal: tasks.length,
     names,
+    datedTasks: tasks
+      .flatMap((row) => {
+        const { start, end } = segmentWindow(row);
+        return start && end ? [{ id: row.id, name: row.name, start, end }] : [];
+      })
+      .sort((a, b) => a.start.localeCompare(b.start)),
     ...(root ? segmentWindow(root) : { start: null, end: null }),
   };
 }
@@ -361,19 +367,6 @@ function contributionRows(data: ProjectContributionOut): ContributionRow[] {
   return [...rows.values()].sort((a, b) => b.funded - a.funded);
 }
 
-/** Day number for a plain `YYYY-MM-DD`, for proportional placement only. */
-function dayNumber(value: string): number | null {
-  const [year, month, day] = value.split("-").map(Number);
-  if (!year || !month || !day) return null;
-  return Date.UTC(year, month - 1, day) / 86_400_000;
-}
-
-function placement(value: string, start: number, span: number): number {
-  const day = dayNumber(value);
-  if (day == null || span <= 0) return 0;
-  return Math.min(100, Math.max(0, ((day - start) / span) * 100));
-}
-
 // ---------------------------------------------------------------------------
 // Shared pieces
 // ---------------------------------------------------------------------------
@@ -424,7 +417,6 @@ function Figure({
   value,
   hint,
   tone,
-  size = "hero",
 }: {
   label: string;
   /** The figure's muted attribute icon beside its label. */
@@ -432,7 +424,6 @@ function Figure({
   value: string;
   hint?: ReactNode;
   tone?: "destructive" | "muted";
-  size?: "hero" | "compact";
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 px-4 first:pl-0">
@@ -442,8 +433,7 @@ function Figure({
       </span>
       <span
         className={cn(
-          "font-mono font-normal tabular-nums",
-          size === "hero" ? "text-hero" : "text-xl",
+          "font-mono text-xl font-normal tabular-nums",
           tone === "destructive" && "text-destructive",
           tone === "muted" && "text-muted-foreground",
         )}
@@ -542,57 +532,6 @@ function StackedBar({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Report mode: the architectural monograph
-// ---------------------------------------------------------------------------
-
-function PhotoGridInline({
-  photos,
-  onMore,
-}: {
-  photos: readonly ProjectImage[];
-  onMore: () => void;
-}) {
-  if (photos.length === 0) return null;
-  const shown = photos.slice(0, PHOTO_LIMIT);
-  const hidden = photos.length - shown.length;
-  return (
-    <div
-      className={cn(
-        "grid gap-1.5",
-        shown.length === 1
-          ? "grid-cols-1"
-          : shown.length === 3
-            ? "grid-cols-3"
-            : "grid-cols-2",
-      )}
-    >
-      {shown.map((photo, index) => (
-        <div
-          key={photo.id}
-          className="relative aspect-square overflow-hidden rounded-well bg-well"
-        >
-          <Image
-            src={publicImageUrl(photo)}
-            alt={photo.filename}
-            displayWidth={320}
-            className="h-full w-full object-cover"
-          />
-          {hidden > 0 && index === shown.length - 1 && (
-            <button
-              type="button"
-              onClick={onMore}
-              className="absolute inset-0 flex items-center justify-center bg-background/70 font-mono text-sm text-foreground tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              +{hidden} more
-            </button>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function FundedSplit({ data }: { data: ProjectContributionOut }) {
   const funders = [...data.funders].sort(
     (a, b) => b.initiallyFunded - a.initiallyFunded,
@@ -650,22 +589,6 @@ function FundedSplit({ data }: { data: ProjectContributionOut }) {
   );
 }
 
-function DecisionPull({ decision }: { decision: ProjectDecision }) {
-  return (
-    <blockquote className="border-l-2 border-primary py-1 pl-4 font-editorial text-lg leading-snug text-foreground">
-      {decision.text}
-      {(decision.label || decision.costDelta != null) && (
-        <footer className="mt-1 flex gap-2 font-sans text-xs text-muted-foreground">
-          {decision.label && <span>{decision.label}</span>}
-          {decision.costDelta != null && (
-            <DecisionDelta value={decision.costDelta} />
-          )}
-        </footer>
-      )}
-    </blockquote>
-  );
-}
-
 function DecisionDelta({ value }: { value: number }) {
   return (
     <span
@@ -680,93 +603,7 @@ function DecisionDelta({ value }: { value: number }) {
   );
 }
 
-function ScheduleRibbon({ model }: { model: ScheduleModel }) {
-  const today = householdLocalDate();
-  const dated = model.subProjects.filter((sub) => sub.start !== null);
-  const startDay = model.start ? dayNumber(model.start) : null;
-  const endDay = model.end ? dayNumber(model.end) : null;
-  if (startDay == null || endDay == null || endDay <= startDay) return null;
-  const span = endDay - startDay;
-  const todayAt =
-    model.start && model.end && today >= model.start && today <= model.end
-      ? placement(today, startDay, span)
-      : null;
-  const rows =
-    dated.length > 0
-      ? dated
-      : [
-          {
-            id: "project",
-            name: "Project",
-            start: model.start,
-            end: model.end,
-            status: "",
-          },
-        ];
-  return (
-    <section className="flex flex-col gap-3" aria-label="Schedule">
-      <SectionHeading
-        aside={
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {formatDateSpan(model.start, model.end, today)}
-          </span>
-        }
-      >
-        Schedule
-      </SectionHeading>
-      <div className="relative flex flex-col gap-1.5">
-        {rows.map((row, index) => {
-          const left = row.start ? placement(row.start, startDay, span) : 0;
-          const right = placement(row.end ?? row.start ?? "", startDay, span);
-          return (
-            <div
-              key={row.id}
-              className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] items-center gap-3"
-            >
-              <span className="truncate text-xs text-muted-foreground">
-                {row.name}
-              </span>
-              <span className="relative h-2.5 rounded-chip bg-well">
-                <span
-                  className={cn(
-                    "absolute inset-y-0 rounded-chip",
-                    row.status === "done" && "opacity-60",
-                  )}
-                  style={{
-                    left: `${left}%`,
-                    width: `${Math.max(1.5, right - left)}%`,
-                    backgroundColor: seriesColor(index),
-                  }}
-                />
-              </span>
-            </div>
-          );
-        })}
-        {todayAt !== null && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute -top-1 -bottom-1 grid w-full grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-3"
-          >
-            <span />
-            <span className="relative">
-              <span
-                className="absolute inset-y-0 w-0.5 bg-urgency"
-                style={{ left: `${todayAt}%` }}
-              />
-            </span>
-          </span>
-        )}
-      </div>
-      <div className="flex justify-between font-mono text-2xs text-muted-foreground tabular-nums">
-        <span>{formatPlainDate(model.start ?? "")}</span>
-        {todayAt !== null && <span className="text-urgency">Today</span>}
-        <span>{formatPlainDate(model.end ?? "")}</span>
-      </div>
-    </section>
-  );
-}
-
-function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
+function VendorRows({ analytics }: { analytics: ExpenseAnalyticsOut }) {
   const { rows, unattributed } = vendorSegments(analytics);
   if (!rows.length && !unattributed) return null;
   const items: ChartRowsDatum[] = rows.map((row) => ({
@@ -796,6 +633,16 @@ function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
     });
   }
   return (
+    <ChartRows
+      label={`Spend by vendor, ${money(analytics.summary.net)} net`}
+      rows={items}
+    />
+  );
+}
+
+function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
+  if (analytics.byVendor.length === 0) return null;
+  return (
     <section className="flex flex-col gap-3" aria-label="Where the money went">
       <SectionHeading
         aside={
@@ -806,141 +653,8 @@ function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
       >
         Where the money went
       </SectionHeading>
-      <ChartRows
-        label={`Spend by vendor, ${money(analytics.summary.net)} net`}
-        rows={items}
-      />
+      <VendorRows analytics={analytics} />
     </section>
-  );
-}
-
-function ReportMode({
-  finance,
-  model,
-  budget,
-  budgetNotes,
-  contribution,
-  analytics,
-  photos,
-  notes,
-  onOpenPhotos,
-}: {
-  finance?: ReactNode;
-  model: ScheduleModel | null;
-  budget: BudgetFigures | null;
-  budgetNotes: ReactNode;
-  contribution: ProjectContributionOut | undefined;
-  analytics: ExpenseAnalyticsOut | undefined;
-  photos: readonly ProjectImage[];
-  notes: ReturnType<typeof parseProjectNotes>;
-  onOpenPhotos: () => void;
-}) {
-  const [pull, ...restDecisions] = notes.decisions;
-  return (
-    <div className="flex flex-col gap-4">
-      {/* The record header and masthead already give the name, state, dates and progress. */}
-      {model && model.subProjects.length > 0 && (
-        <p className="text-sm text-muted-foreground">
-          {countLabel(model.subProjects.length, "sub-project")}
-        </p>
-      )}
-      <PhotoGridInline photos={photos} onMore={onOpenPhotos} />
-
-      {finance}
-      {budget && (
-        <HairlineStrip>
-          {!finance && (
-            <Figure
-              label="Recorded charges"
-              icon={budget.icons.actual}
-              value={money(budget.actual)}
-              hint={
-                budget.credits > 0
-                  ? `${money(-budget.credits)} in credits`
-                  : undefined
-              }
-            />
-          )}
-          <Figure
-            label="Estimate"
-            icon={budget.icons.estimate}
-            value={budget.estimate == null ? "—" : money(budget.estimate)}
-            hint={upperHint(budget)}
-          />
-          <Figure
-            label="Remaining"
-            icon={budget.icons.remaining}
-            value={budget.remaining == null ? "—" : money(budget.remaining)}
-            tone={
-              budget.remaining != null && budget.remaining < 0
-                ? "destructive"
-                : undefined
-            }
-            hint={
-              budget.committed > 0
-                ? `after ${money(budget.committed)} committed`
-                : undefined
-            }
-          />
-          {contribution && (
-            <div className="col-span-2 flex min-w-0 flex-1 flex-col gap-2 px-4 first:pl-0 sm:col-span-1">
-              <Eyebrow as="span">Funded split</Eyebrow>
-              <FundedSplit data={contribution} />
-            </div>
-          )}
-        </HairlineStrip>
-      )}
-      {budgetNotes}
-
-      {(notes.body || pull) && (
-        <section
-          aria-label="Narrative"
-          className={cn(
-            "grid gap-8",
-            notes.decisions.length > 0 &&
-              "md:grid-cols-[minmax(0,1fr)_minmax(0,14rem)]",
-          )}
-        >
-          <div className="flex min-w-0 flex-col gap-5">
-            {notes.body && (
-              <MarkdownText className="max-w-prose font-editorial text-base leading-relaxed text-foreground">
-                {notes.body}
-              </MarkdownText>
-            )}
-            {pull && <DecisionPull decision={pull} />}
-          </div>
-          {notes.decisions.length > 0 && (
-            <aside className="flex flex-col gap-3 border-t border-border pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-5">
-              <Eyebrow as="h3">
-                {countLabel(notes.decisions.length, "decision")}
-              </Eyebrow>
-              <ol className="flex flex-col gap-3 text-sm">
-                {[pull, ...restDecisions].flatMap((decision) =>
-                  decision
-                    ? [
-                        <li key={decision.id} className="flex flex-col gap-0.5">
-                          {decision.label && (
-                            <span className="text-xs text-muted-foreground">
-                              {decision.label}
-                            </span>
-                          )}
-                          <span className="leading-snug">{decision.text}</span>
-                          {decision.costDelta != null && (
-                            <DecisionDelta value={decision.costDelta} />
-                          )}
-                        </li>,
-                      ]
-                    : [],
-                )}
-              </ol>
-            </aside>
-          )}
-        </section>
-      )}
-
-      {model && <ScheduleRibbon model={model} />}
-      {analytics && <VendorBreakdown analytics={analytics} />}
-    </div>
   );
 }
 
@@ -1277,27 +991,23 @@ function FinancialsMode({
       {budget && (
         <HairlineStrip>
           <Figure
-            size="compact"
             label="Recorded charges"
             icon={budget.icons.actual}
             value={money(budget.actual)}
           />
           <Figure
-            size="compact"
             label="Estimate"
             icon={budget.icons.estimate}
             value={estimate == null ? "—" : money(estimate)}
             hint={upperHint(budget)}
           />
           <Figure
-            size="compact"
             label="Committed"
             icon={budget.icons.committed}
             value={money(budget.committed)}
           />
           {budget.credits > 0 && (
             <Figure
-              size="compact"
               label="Credits"
               icon={budget.icons.credits}
               value={money(-budget.credits)}
@@ -1305,7 +1015,6 @@ function FinancialsMode({
             />
           )}
           <Figure
-            size="compact"
             label="Remaining"
             icon={budget.icons.remaining}
             value={budget.remaining == null ? "—" : money(budget.remaining)}
@@ -1444,7 +1153,40 @@ function FinancialsMode({
 // Entry
 // ---------------------------------------------------------------------------
 
-/** Curated Project Summary: Report (monograph) | Financials (precision brief). */
+const TASK_ROWS = 16;
+/** The most projects one photo read accepts. */
+const IMAGE_PROJECTS = 500;
+
+/** What the timeline shows before any phases are saved. */
+function recordedRows(model: ScheduleModel | null): TimelineRow[] {
+  if (!model) return [];
+  const subProjects = model.subProjects.flatMap((sub) =>
+    sub.start && sub.end
+      ? [
+          {
+            key: sub.id,
+            name: (
+              <EntityRefLink entity="project" id={sub.id} name={sub.name} />
+            ),
+            start: sub.start,
+            end: sub.end,
+            net: sub.net - sub.committed,
+          },
+        ]
+      : [],
+  );
+  if (subProjects.length > 0)
+    return subProjects.sort((a, b) => a.start.localeCompare(b.start));
+  return model.datedTasks.slice(0, TASK_ROWS).map((task) => ({
+    key: task.id,
+    name: <EntityRefLink entity="task" id={task.id} name={task.name} />,
+    start: task.start,
+    end: task.end,
+    point: task.start === task.end,
+  }));
+}
+
+/** Curated Project Summary: the report, or Financials (precision brief). */
 export const ProjectSummary: EntitySummaryComponent<"project"> = ({
   record,
   onOpenFullRecord,
@@ -1465,6 +1207,15 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
     }),
     enabled: hydrated,
   });
+  // The report counts what was paid, so its vendors leave planned spend out.
+  const paid = useQuery({
+    ...expense.analytics.queryOptions({
+      projectId: record.id,
+      includeSubProjects: true,
+      future: false,
+    }),
+    enabled: hydrated,
+  });
   const contribution = useQuery({
     ...householdContribution.project.queryOptions({
       projectId: record.id,
@@ -1472,8 +1223,8 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
     }),
     enabled: hydrated,
   });
-  const images = useQuery({
-    ...image.projectSummaries.queryOptions({ projectIds: [record.id] }),
+  const report = useQuery({
+    ...project.projectReport.queryOptions({ projectId: record.id }),
     enabled: hydrated,
   });
 
@@ -1481,7 +1232,6 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
     () => parseProjectNotes(record.notes ?? ""),
     [record.notes],
   );
-  const photos = images.data?.[record.id] ?? [];
   const blocksOf = (slot: (typeof BUDGET_SLOTS)[number]) =>
     reports.data?.reports.find((entry) => entry.slot === slot)?.report.blocks ??
     [];
@@ -1500,30 +1250,47 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
   const scheduleBlock = scheduleBlocks.find(
     (block) => block.kind === "schedule",
   );
-  const model =
-    scheduleBlock?.kind === "schedule"
-      ? scheduleModel(
-          record.id,
-          scheduleBlock.rows,
-          analytics.data?.byProject ?? [],
-          budgetBlocks.find(
-            (block): block is TableBlock =>
-              block.kind === "table" && block.title === "Sub-projects",
-          ),
-        )
-      : null;
+  const byProject = analytics.data?.byProject;
+  const model = useMemo(
+    () =>
+      scheduleBlock?.kind === "schedule"
+        ? scheduleModel(
+            record.id,
+            scheduleBlock.rows,
+            byProject ?? [],
+            budgetBlocks.find(
+              (block): block is TableBlock =>
+                block.kind === "table" && block.title === "Sub-projects",
+            ),
+          )
+        : null,
+    [record.id, scheduleBlock, byProject, budgetBlocks],
+  );
 
-  const [chosenMode, setMode] = useState<SummaryMode | null>(null);
-  const mode: SummaryMode =
-    chosenMode ??
-    (photos.length > 0 || notes.body !== "" || notes.decisions.length > 0
-      ? "report"
-      : "financials");
+  const photoProjects = [
+    record.id,
+    ...(scheduleBlock?.kind === "schedule"
+      ? scheduleBlock.rows.flatMap((row) =>
+          row.entity === "project" && row.id !== record.id
+            ? [projectShortcode.parse(row.id)]
+            : [],
+        )
+      : []),
+  ].slice(0, IMAGE_PROJECTS);
+  const images = useQuery({
+    ...image.projectSummaries.queryOptions({ projectIds: photoProjects }),
+    enabled: hydrated && !reports.isPending,
+    placeholderData: keepPreviousData,
+  });
+  const photos = photoProjects.flatMap((id) => images.data?.[id] ?? []);
+  const timelineRows = useMemo(() => recordedRows(model), [model]);
+  const [mode, setMode] = useState<SummaryMode>("report");
 
   const photoLink = fullRecordLinks.find((link) =>
     /photo|image/i.test(`${link.id} ${link.label}`),
   );
-  const loading = !hydrated || reports.isPending;
+  const loading =
+    !hydrated || reports.isPending || (mode === "report" && report.isPending);
   const residence = fieldValueOf(record.fields.kind) === "residence";
   const finance =
     analytics.data && analytics.data.summary.count > 0 ? (
@@ -1535,9 +1302,30 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
       />
     ) : null;
 
+  const meta = (
+    <>
+      <RecordStatus entity="project" record={record} />
+      {model?.start ? (
+        <span>{formatDateSpan(model.start, model.end)}</span>
+      ) : null}
+      {model && model.tasksTotal > 0 ? (
+        <span>
+          {formatCount(model.tasksDone)} of{" "}
+          {countLabel(model.tasksTotal, "task")} done
+        </span>
+      ) : null}
+      {model && model.subProjects.length > 0 ? (
+        <span>{countLabel(model.subProjects.length, "sub-project")}</span>
+      ) : null}
+    </>
+  );
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex justify-end">
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+          {mode === "financials" ? meta : null}
+        </div>
         <Segmented
           label="Summary view"
           value={mode}
@@ -1550,22 +1338,43 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
       </div>
       {loading ? (
         <div className="flex flex-col gap-4" aria-busy>
-          <Skeleton className="h-10 w-2/3" />
-          <Skeleton className="h-20 w-full" />
+          <Skeleton className="h-96 w-full" />
           <Skeleton className="h-40 w-full" />
         </div>
       ) : mode === "report" ? (
-        <ReportMode
-          finance={residence ? finance : null}
-          model={model}
-          budget={budget}
-          budgetNotes={budgetNotes}
-          contribution={contribution.data}
-          analytics={analytics.data}
-          photos={photos}
-          notes={notes}
-          onOpenPhotos={() => onOpenFullRecord(photoLink?.id)}
-        />
+        report.data ? (
+          <ProjectReport
+            projectId={record.id}
+            name={record.name}
+            meta={meta}
+            report={report.data}
+            budget={budget}
+            budgetNotes={budgetNotes.length > 0 ? budgetNotes : null}
+            recordedRows={timelineRows}
+            photos={photos}
+            notes={notes}
+            decisionDelta={(value) => <DecisionDelta value={value} />}
+            vendors={
+              paid.data && paid.data.byVendor.length > 0 ? (
+                <VendorRows analytics={paid.data} />
+              ) : null
+            }
+            funding={
+              contribution.data && contribution.data.funders.length > 0 ? (
+                <FundedSplit data={contribution.data} />
+              ) : null
+            }
+            residence={residence ? finance : null}
+            expenseCount={paid.data?.summary.count ?? 0}
+            taskCount={model?.tasksTotal ?? 0}
+            onOpenPhotos={() => onOpenFullRecord(photoLink?.id)}
+          />
+        ) : (
+          <ErrorDisplay
+            error={report.error}
+            onRetry={() => void report.refetch()}
+          />
+        )
       ) : (
         <>
           {finance}

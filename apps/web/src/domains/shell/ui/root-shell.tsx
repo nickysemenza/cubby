@@ -153,7 +153,7 @@ export function RootComponent() {
         <RecordOverlayProvider>
           <a
             href={`#${mainContentId}`}
-            className="fixed start-2 top-0 z-[100] -translate-y-full border border-foreground bg-card px-4 py-2 text-sm font-medium text-foreground transition-transform focus:top-[calc(env(safe-area-inset-top)+0.5rem)] focus:translate-y-0"
+            className="fixed start-2 top-0 z-[100] -translate-y-full border border-foreground bg-card px-4 py-2 text-sm font-medium text-foreground transition-transform focus:top-[calc(env(safe-area-inset-top)+0.5rem)] focus:translate-y-0 print:hidden"
           >
             Skip to main content
           </a>
