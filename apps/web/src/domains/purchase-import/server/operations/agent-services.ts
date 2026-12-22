@@ -12,7 +12,6 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import {
   AdmissionDatabaseFault,
-  applyBrowserRepairProposalInput,
   enqueueBrowserCommandInput,
   mailAttemptInput,
   agentProgressReport,
@@ -21,7 +20,6 @@ import {
   purchaseAgentEventRef,
   purchaseAgentOperationRef,
   readBrowserCommandInput,
-  readBrowserRepairProposalInput,
   reconcileSettledRunInput,
   saveBrowserRepairProposalInput,
   stopForReviewInput,
@@ -936,29 +934,10 @@ export function runServicesFor(
       );
     },
 
-    saveBrowserRepairProposal: async (input) => {
+    saveBrowserRepairProposal: (input) => {
       const parsed = saveBrowserRepairProposalInput.parse(input);
-      if (parsed.proposal.actions.length)
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          "A repair Run proposes no changes. Save them with their own run action, or report them as findings.",
-        );
       return withBrowserDatabase((db, repair, authorize) =>
         repair.saveBrowserRepairProposal(db, runId, parsed, authorize),
-      );
-    },
-
-    readBrowserRepairProposal: (input) => {
-      const parsed = readBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db, repair) =>
-        repair.readBrowserRepairProposal(db, runId, parsed),
-      );
-    },
-
-    applyBrowserRepairProposal: (input) => {
-      const parsed = applyBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db, repair, authorize) =>
-        repair.applyBrowserRepairProposal(db, runId, parsed, authorize),
       );
     },
   };

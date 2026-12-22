@@ -123,14 +123,12 @@ import { readRunRepairWrites } from "../repo/repair-writes";
 import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
 import {
-  applyBrowserRepairProposal,
-  decideBrowserRepairProposal,
   loadPurchaseRepairContext,
-  saveBrowserRepairProposal,
   undoBrowserRepairProposal,
 } from "./browser-repair";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import { linkProducts } from "./link-products";
+import { storeOlderRepair } from "./older-repair.fixtures";
 import { saveOrderPage, undoRepairWrite } from "./save-order-page";
 import { saveProductCover } from "./save-product-cover";
 
@@ -3500,75 +3498,82 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ]);
     });
 
-    describe("next to a proposal of the older kind", () => {
-      type Active = Awaited<ReturnType<typeof repairRun>>["run"];
-      const propose = async (
-        { party }: Household,
-        { id, shortcode, dispatchEventId }: Active,
-        target: { shortcode: string },
-        change: { orderId?: string; orderLocatorUrl?: string },
+    describe("next to a change an older report applied", () => {
+      /** Fill the number, or save its link, as an older report did. */
+      const older = async (
+        home: Household,
+        active: Awaited<ReturnType<typeof repairRun>>["run"],
+        target: { id: PurchaseId; shortcode: string },
+        change: "number" | "link",
       ) => {
-        const proposalId = crypto.randomUUID();
-        const generation = dispatchEventId!;
-        const result = await saveBrowserRepairProposal(ctx.db, id, {
-          generation,
-          proposalId,
-          piTaskId: "older",
-          proposal: {
-            summary: "Order",
-            findings: [],
-            actions: [
-              {
-                id: "fill",
-                kind: "update_purchase_metadata",
-                label: "Order",
-                rationale: "Order details",
-                purchaseShortcode: parseShortcodeFor(
-                  "purchase",
-                  target.shortcode,
-                ),
-                ...change,
+        const onTarget = eq(purchase.id, target.id);
+        const [before] = await q()
+          .select({ orderId: purchase.orderId, notes: purchase.notes })
+          .from(purchase)
+          .where(onTarget);
+        const verifiedAt = new Date();
+        if (change === "number")
+          await q().update(purchase).set({ orderId: ORDER }).where(onTarget);
+        else await saveLink(home, target.id, { verifiedAt });
+        const code = parseShortcodeFor("purchase", target.shortcode);
+        const proposalId = await storeOlderRepair(
+          ctx.db,
+          active,
+          { purchaseId: target.id },
+          [
+            {
+              kind: "update_purchase_metadata",
+              purchaseShortcode: code,
+              ...(change === "number"
+                ? { orderId: ORDER }
+                : { orderLocatorUrl: PAGE }),
+              undo: {
+                purchaseShortcode: code,
+                vendorId: home.vendor.id,
+                before: before!,
+                after: { ...before, orderId: ORDER },
+                ...(change === "link" && {
+                  orderKey: `order:${ORDER}`,
+                  before: {
+                    ...before,
+                    locatorDetailUrl: null,
+                    locatorVerifiedAt: null,
+                    locatorPurchaseId: null,
+                    locatorOrderId: null,
+                    locatorExisted: false,
+                  },
+                  after: {
+                    ...before,
+                    locatorDetailUrl: PAGE,
+                    locatorVerifiedAt: verifiedAt.toISOString(),
+                    locatorPurchaseId: target.id,
+                    locatorOrderId: ORDER,
+                  },
+                }),
               },
-            ],
-          },
-        });
-        return {
-          result,
-          // The decision is saved even though no agent wakes in a test.
-          approve: () =>
-            decideBrowserRepairProposal(ctx.db, ctx.actor, party, shortcode, {
-              proposalId,
-              decision: "approved",
-              approvedActionIds: ["fill"],
-            }).catch((error: unknown) => {
-              if (!String(error).includes("decision was saved")) throw error;
-            }),
-          apply: () =>
-            applyBrowserRepairProposal(ctx.db, id, {
-              generation,
-              proposalId,
-              operationId: "apply",
-            }),
-          back: () =>
-            undoBrowserRepairProposal(ctx.db, ctx.actor, party, shortcode, {
-              proposalId,
-            }),
-        };
+            },
+          ],
+        );
+        return () =>
+          undoBrowserRepairProposal(
+            ctx.db,
+            ctx.actor,
+            home.party,
+            active.shortcode,
+            { proposalId },
+          );
       };
 
-      it("undoes an itemization only after a proposal's link on its number", async () => {
+      it("undoes an itemization only after the older link on its number", async () => {
         const home = await household();
         const target = await bankPurchase(home);
         const active = await repairRun(home, target);
         const items = applied(await active.itemize());
-        const later = await propose(home, active.run, target, {
-          orderLocatorUrl: PAGE,
-        });
-        expect(later.result.autoApprovedActionIds).toEqual(["fill"]);
+        const back = await older(home, active.run, target, "link");
         await expect(
           undoWrite(home, target.id, items.receiptRef),
         ).rejects.toThrow(`order link saved in ${active.run.shortcode}`);
-        expect(await later.back()).toMatchObject({ undoneCount: 1 });
+        expect(await back()).toMatchObject({ undoneCount: 1 });
         expect(await links()).toEqual([]);
         await undoWrite(home, target.id, items.receiptRef);
         expect(await stateOf(target.id)).toMatchObject({
@@ -3576,115 +3581,31 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
       });
 
-      it("does not cover an undo with an approval given while it waited", async () => {
-        const home = await household();
-        const target = await bankPurchase(home);
-        const active = await repairRun(home, target);
-        const older = await propose(home, active.run, target, {
-          orderId: ORDER,
-        });
-        await saveLink(home, target.id);
-        const page = saved(await active.savePage());
-        let waiting: Promise<unknown> = Promise.resolve();
-        await withMoneyLock(ctx.db, async (tx) => {
-          waiting = undoWrite(home, target.id, page.receiptRef);
-          await vi.waitFor(async () => {
-            const { rows } = await repositoryQueries(tx).execute<{
-              n: number;
-            }>(
-              sql`select count(*)::int as n from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
-            );
-            expect(rows[0]!.n).toBeGreaterThan(0);
-          });
-          await older.approve();
-        });
-        await waiting;
-        expect((await older.apply()).summary.appliedCount).toBe(0);
-        expect(await stateOf(target.id)).toMatchObject({
-          purchases: [{ orderId: null }],
-        });
-      });
-
       it.each([false, true])(
-        "undoes its number only after the page that needs it (itemized: %s)",
+        "undoes the older number only after the page that needs it (itemized: %s)",
         async (itemized) => {
           const home = await household();
           const target = await bankPurchase(home);
           await saveLink(home, target.id);
           const active = await repairRun(home, target);
           const before = await records();
-          const older = await propose(home, active.run, target, {
-            orderId: ORDER,
-          });
-          expect(older.result.autoApprovedActionIds).toEqual(["fill"]);
+          const back = await older(home, active.run, target, "number");
           const items = itemized ? applied(await active.itemize()) : null;
           const page = saved(await active.savePage());
           const booked = await records();
           for (const { receiptRef } of items ? [page, items] : [page]) {
-            expect(await older.back()).toMatchObject({
+            expect(await back()).toMatchObject({
               undoneCount: 0,
               messages: [expect.stringContaining(receiptRef)],
             });
             await undoWrite(home, target.id, receiptRef);
           }
           expect(booked.purchases).toMatchObject([{ orderId: ORDER }]);
-          expect(await older.back()).toMatchObject({ undoneCount: 1 });
+          expect(await back()).toMatchObject({ undoneCount: 1 });
           const { purchases, links: restored } = await records();
           expect({ purchases, restored }).toEqual({
             purchases: before.purchases,
             restored: before.links,
-          });
-        },
-      );
-
-      it.each([
-        [undefined, ""],
-        [undefined, "?page=2"],
-        [ORDER, ""],
-        [ORDER, "?page=2"],
-      ])(
-        "leaves an undone order to the member (before: %s, address: %s)",
-        async (orderId, query) => {
-          const home = await household();
-          const target = await bankPurchase(home, { orderId });
-          if (!orderId) await saveLink(home, target.id);
-          const { savePage } = await repairRun(home, target);
-          const page = saved(await savePage());
-          await undoWrite(home, target.id, page.receiptRef);
-          const before = await records();
-          const { run: active } = await repairRun(home, target, { query });
-          const { result } = await propose(home, active, target, {
-            ...(orderId ? {} : { orderId: ORDER }),
-            orderLocatorUrl: PAGE + query,
-          });
-          expect(result.autoApprovedActionIds).toEqual([]);
-          expect(await records()).toEqual(before);
-        },
-      );
-
-      it.each(["before", "after"] as const)(
-        "applies a member's approval given %s the undo only if it is later",
-        async (approved) => {
-          const home = await household();
-          const target = await bankPurchase(home);
-          const { run: active, savePage } = await repairRun(home, target);
-          const older = await propose(home, active, target, { orderId: ORDER });
-          expect(older.result.pendingReviewActionIds).toEqual(["fill"]);
-          await saveLink(home, target.id);
-          const page = saved(await savePage());
-          if (approved === "before") await older.approve();
-          await undoWrite(home, target.id, page.receiptRef);
-          if (approved === "after") await older.approve();
-          const applies = approved === "after";
-          const { summary } = await older.apply();
-          expect(summary.appliedCount).toBe(applies ? 1 : 0);
-          expect((await stateOf(target.id)).purchases).toMatchObject([
-            { orderId: applies ? ORDER : null },
-          ]);
-          // It answers for that one change, not for later Runs.
-          expect(await savePage({ requestKey: "fresh" })).toMatchObject({
-            status: "refused",
-            reason: applies ? "already_saved" : "needs_choice",
           });
         },
       );

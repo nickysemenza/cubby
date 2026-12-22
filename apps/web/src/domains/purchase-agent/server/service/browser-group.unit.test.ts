@@ -9,6 +9,7 @@ import {
 import {
   createRegistry,
   defineExtension,
+  defineSignal,
   defineTool,
   Harness,
   type TaskId,
@@ -20,7 +21,6 @@ import { expect, it, vi } from "vite-plus/test";
 
 import {
   BrowserCommandSignal,
-  MemberApprovalSignal,
   browserRepairExtension,
   BrowserInvestigationDoc,
   initialInspectionHook,
@@ -492,8 +492,6 @@ it("reports findings only, and retries a rejected report with a new ID", async (
     .fn(async ({ proposalId }: { proposalId: string }) => ({
       proposalId,
       status: "findings_only",
-      approvedActionIds: null,
-      decisionNote: null,
     }))
     .mockRejectedValueOnce(new Error(error));
   const checkpoint = vi.fn();
@@ -566,128 +564,114 @@ it("reports findings only, and retries a rejected report with a new ID", async (
       "proposal.committed",
     ]);
     expect(save.mock.calls[1]![0]).toMatchObject({
-      proposal: { findings: [finding("own")], actions: [] },
+      proposal: { findings: [finding("own")] },
     });
   } finally {
     await pi.close(context);
   }
 });
 
-it.each(["approved", "rejected", "expired"] as const)(
-  "resumes a repair an older version parked, from the saved %s decision",
-  async (status) => {
-    const models = createModels();
-    const faux = fauxProvider();
-    models.setProvider(faux.provider);
-    const registry = createRegistry();
-    const proposalId = crypto.randomUUID();
-    const parked = Promise.withResolvers<string>();
-    const applyBrowserRepairProposal = vi
-      .fn()
-      .mockResolvedValue({ status: "applied", summary: { appliedCount: 1 } });
-    const saveBrowserRepairProposal = vi.fn();
-    const readBrowserRepairProposal = vi.fn().mockResolvedValue({
-      status,
-      approvedActionIds: status === "approved" ? ["cups"] : null,
-    });
-    registry.install(
-      defineExtension({
-        name: "cubby.browser_repair",
-        tools: [
-          defineTool({
-            name: "propose_purchase_repair",
-            description: "Older version",
-            parameters: { type: "object" },
-            replay: "safe",
-            execute: async (_args, api) => {
-              parked.resolve(String(api.taskId));
-              return {
-                kind: "sleep",
-                signals: [MemberApprovalSignal.key(proposalId)],
-                until: api.now() + 60_000,
-                checkpoint: { proposalId },
-              };
-            },
-          }),
-        ],
+it("wakes a Run parked on an older proposal without applying it", async () => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const registry = createRegistry();
+  const approval = defineSignal({
+    name: "cubby.browser.member_approval",
+    version: 1,
+    schema: { type: "object" } as const,
+  });
+  const olderId = crypto.randomUUID();
+  const parked = Promise.withResolvers<string>();
+  registry.install(
+    defineExtension({
+      name: "cubby.browser_repair",
+      tools: [
+        defineTool({
+          name: "propose_purchase_repair",
+          description: "Older version",
+          parameters: { type: "object" },
+          replay: "safe",
+          execute: async (_args, api) => {
+            parked.resolve(String(api.taskId));
+            return {
+              kind: "sleep",
+              signals: [approval.key(olderId)],
+              until: api.now() + 60_000,
+              checkpoint: { proposalId: olderId },
+            };
+          },
+        }),
+      ],
+    }),
+  );
+  const report = (extra = {}) =>
+    fauxAssistantMessage(
+      fauxToolCall("propose_purchase_repair", {
+        summary: "Check parcel",
+        findings: [],
+        ...extra,
       }),
+      { stopReason: "toolUse" },
     );
-    const extra = vi.fn(() => fauxAssistantMessage("Unexpected second turn"));
-    faux.setResponses([
-      () =>
-        fauxAssistantMessage(
-          fauxToolCall("propose_purchase_repair", {
-            summary: "Check parcel",
-            findings: [],
-            actions: [{ id: "cups", kind: "attach_parcel_line" }],
-          }),
-          { stopReason: "toolUse" },
-        ),
-      extra,
-    ]);
-    const pi = await Harness.open(
-      new MemoryStorage(),
-      { models, registry },
+  const feedback = vi.fn();
+  faux.setResponses([
+    () => report({ actions: [{ id: "cups", kind: "attach_parcel_line" }] }),
+    (req) => {
+      feedback(req.messages.findLast(({ role }) => role === "toolResult"));
+      return report();
+    },
+  ]);
+  const save = vi.fn(async ({ proposalId }: { proposalId: string }) => ({
+    proposalId,
+    status: "findings_only",
+  }));
+  const pi = await Harness.open(
+    new MemoryStorage(),
+    { models, registry },
+    context,
+  );
+  try {
+    const root = await pi.root(context);
+    await root.configure(
+      { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
       context,
     );
-    try {
-      const root = await pi.root(context);
-      await root.configure(
-        { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
-        context,
-      );
-      const submission = await root.submit(
-        { type: "input", content: "Review parcel" },
-        context,
-      );
-      const piTaskId = await parked.promise;
-      // The new version takes the older one's place while the Run waits.
-      registry.install(
-        browserRepairExtension({
-          services: () =>
-            fromPartial({
-              saveBrowserRepairProposal,
-              readBrowserRepairProposal,
-              applyBrowserRepairProposal,
-            }),
-          generationFor: async () => "fixture",
-          loadContext: vi.fn(),
+    const submission = await root.submit(
+      { type: "input", content: "Review parcel" },
+      context,
+    );
+    const piTaskId = await parked.promise;
+    // The new version takes the older one's place while the Run waits.
+    registry.install(
+      browserRepairExtension({
+        services: () => fromPartial({ saveBrowserRepairProposal: save }),
+        generationFor: async () => "fixture",
+        loadContext: vi.fn(),
+      }),
+    );
+    await pi.commit(
+      (tx) =>
+        tx.signal(Number(piTaskId) as TaskId, approval, olderId, {
+          proposalId: olderId,
+          decision: "approved",
+          approvedActionIds: ["cups"],
         }),
-      );
-      // A delayed positive signal must never supersede the recorded decision.
-      await pi.commit(
-        (tx) =>
-          tx.signal(
-            Number(piTaskId) as TaskId,
-            MemberApprovalSignal,
-            proposalId,
-            { proposalId, decision: "approved", approvedActionIds: ["cups"] },
-          ),
-        context,
-      );
-      expect((await submission.wait(context)).status).toBe("done");
-      expect(readBrowserRepairProposal).toHaveBeenCalledWith({
-        proposalId,
-        expireIfProposed: false,
-      });
-      expect(applyBrowserRepairProposal.mock.calls.map(([arg]) => arg)).toEqual(
-        status === "approved"
-          ? [
-              {
-                proposalId,
-                generation: "fixture",
-                operationId: "apply-repair:" + piTaskId,
-              },
-            ]
-          : [],
-      );
-      expect(extra).not.toHaveBeenCalled();
-      expect(saveBrowserRepairProposal).not.toHaveBeenCalled();
-    } finally {
-      await pi.close(context);
-    }
-  },
-);
+      context,
+    );
+    expect((await submission.wait(context)).status).toBe("done");
+    expect(feedback).toHaveBeenCalledWith(
+      expect.objectContaining({ role: "toolResult", isError: true }),
+    );
+    expect(save.mock.calls.map(([sent]) => sent)).toEqual([
+      expect.objectContaining({
+        proposal: { summary: "Check parcel", findings: [] },
+      }),
+    ]);
+  } finally {
+    await pi.close(context);
+  }
+});
 
 it("shows the larger page budget only for account reconciliation", () => {
   const doc = fromPartial<BrowserInvestigationDocState>({

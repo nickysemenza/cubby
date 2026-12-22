@@ -410,7 +410,7 @@ Run locally with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:pos
 
 J2 and G3 · Local subscription on the review changes based on `b994376a79`. The same two-variant case now exercises the real Pi proposal tool, the saved member decision, the shipment writer, MCP readback and Undo in disposable PostgreSQL. One run took 19.70 seconds across three model turns. Applying the saved decision in the coordinator took 14.06 seconds across two turns, with one context read and one browser read in each run. The browser response and immediate member approval were simulated. The clock stops at tool completion before independent readback and Undo. One pair cannot establish a percentile or an installed speedup.
 
-Pi now reports parcel contents as a finding, so that test is retired. Durable tests still wake a Run that an older version parked, with positive signals against saved approvals, rejections and expirations.
+Pi now reports parcel contents as a finding, so that test is retired. A durable test wakes a Run that an older version parked on an approval, and checks that it applies nothing and reports findings.
 
 J2 · A seven-case parcel replay initially passed six cases. Pi skipped the
 requested page for a complete packing slip. The fixture had supplied the saved

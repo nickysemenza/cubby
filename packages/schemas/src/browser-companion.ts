@@ -897,7 +897,8 @@ export const browserRunStatusOut = z.object({
 });
 export type BrowserRunStatusOut = z.infer<typeof browserRunStatusOut>;
 
-/** `POST /api/capture/runs/:shortcode/decision`: Side Panel inline non-financial approval. */
+/** What an extension from before Runs only reported findings sends to approve a
+ * change. No route answers it. Delete both with that Side Panel screen. */
 export const browserRunDecisionInput = z.strictObject({
   proposalId: z.uuid(),
   decision: z.enum(["approved", "rejected"]),
@@ -907,9 +908,8 @@ export const browserRunDecisionInput = z.strictObject({
     .optional(),
   note: z.string().trim().max(500).optional(),
 });
-export type BrowserRunDecisionInput = z.infer<typeof browserRunDecisionInput>;
 
-export const browserRunDecisionOut = z.object({
+const browserRunDecisionOut = z.object({
   proposalId: z.uuid(),
   status: z.string(),
   approvedActionIds: z.array(z.string()),
