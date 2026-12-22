@@ -4,6 +4,7 @@ import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { parseCLI } from "vite-plus/test/node";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { browserPlugins } from "./tooling/test/vitest-browser-plugins.ts";
+import { hangReporter } from "./tooling/test/hang-reporter.ts";
 import { testShuffleSeed } from "./tooling/test/test-seed.ts";
 import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 
@@ -155,7 +156,12 @@ export default defineConfig({
     // and attachments.
     reporters:
       process.env.GITHUB_ACTIONS === "true"
-        ? ["default", ["github-actions", { jobSummary: { enabled: false } }]]
+        ? [
+            "default",
+            ["github-actions", { jobSummary: { enabled: false } }],
+            // About three times a normal shard.
+            hangReporter(12),
+          ]
         : ["default"],
     // Passing fixtures intentionally exercise error logging and transport
     // tracing. Printing those expected messages dominates terminal I/O in the
