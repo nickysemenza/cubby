@@ -321,10 +321,12 @@ export async function readOrderReviewCandidates(
           .limit(limit)
       : [];
   const { receipt } = options;
+  // A receipt lists what was bought, never a planned line.
+  const incurredLines = and(liveLines, eq(line.future, false));
   const spent = sql<string>`(${database
     .select({ total: sql`coalesce(sum(${line.cost}), 0)` })
     .from(line)
-    .where(liveLines)})`;
+    .where(incurredLines)})`;
   const receipts = receipt
     ? await candidates({
         ...fields,
@@ -333,7 +335,7 @@ export async function readOrderReviewCandidates(
         lines: sql<string[] | null>`(${database
           .select({ costs: sql`array_agg(${line.cost}::text)` })
           .from(line)
-          .where(liveLines)})`,
+          .where(incurredLines)})`,
         accountPartyId: vendorAccount.ledgerPartyId,
       })
         .where(
@@ -355,7 +357,7 @@ export async function readOrderReviewCandidates(
                         })
                         .from(line)
                         .where(
-                          liveLines,
+                          incurredLines,
                         )}) = ${textArrayParam(orderedAmounts(receipt.lineAmountsMinor).map(String))}::bigint[]`
                     : undefined,
                 ),

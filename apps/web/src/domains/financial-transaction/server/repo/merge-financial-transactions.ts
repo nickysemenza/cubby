@@ -29,7 +29,7 @@ import { plainDateDaysBetween } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -351,7 +351,8 @@ async function copyAllocationStillNeeded(
   }>(sql`
     SELECT p.shortcode,
       coalesce((SELECT sum(e."costMinor") FROM "Expense" e
-        WHERE e."purchaseId" = p.id AND ${notDeleted("e")}), 0) AS lines,
+        WHERE e."purchaseId" = p.id AND ${notDeleted("e")}
+          AND ${sql.raw(actualExpenseSql("e"))}), 0) AS lines,
       coalesce((SELECT sum(a."amountMinor") FROM "FinancialTransactionAllocation" a
         WHERE a."purchaseId" = p.id AND ${notDeleted("a")}), 0) AS funded,
       sum(l."amountMinor") AS copy

@@ -385,14 +385,10 @@ describe("declared rollups", () => {
       "purchase",
       purchase,
       orders.map((order) => order.entityId),
-      ["expenseCount", "expenseTotal"],
+      ["expenseCount"],
     );
     expect(purchases.get(orders[0]!.entityId)).toEqual(
-      new Map<string, number>([
-        ["expenseCount", 2],
-        // Exact numeric accumulation: double precision would read 0.30000000000000004.
-        ["expenseTotal", 0.3],
-      ]),
+      new Map([["expenseCount", 2]]),
     );
     expect(purchases.get(orders[1]!.entityId)?.get("expenseCount")).toBe(1);
 

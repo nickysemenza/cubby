@@ -874,6 +874,30 @@ export async function refreshSuggestedCategoryShares(
       "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
 }
 
+// Purchase totals stopped counting planned lines without any row changing.
+// Request each Purchase whose stored total still counts them, once the previous
+// Worker can no longer store the old total. Requested as an insert, which every
+// stored value of the row reads, so its search document catches up too; a later
+// deploy then requests nothing.
+export async function refreshPlannedLineTotals(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  await db.execute(sql`
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+    SELECT 'table:Purchase', p.id, ${derivedWriteOpSchema.enum.insert},
+      clock_timestamp() - interval '15 minutes'
+    FROM "Purchase" p
+    JOIN "PurchaseReadSnapshot" s ON s."purchaseId" = p.id
+    JOIN "Expense" e ON e."purchaseId" = p.id AND e."deletedAt" IS NULL
+    WHERE p."deletedAt" IS NULL
+    GROUP BY p.id, s."pricedExpenseTotalCents"
+    HAVING bool_or(e.future) AND s."pricedExpenseTotalCents"
+      <> coalesce(sum(e."costMinor") FILTER (WHERE NOT e.future), 0)
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = EXCLUDED.op, version = DEFAULT, columns = NULL,
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -899,6 +923,7 @@ async function main(): Promise<void> {
       await refreshExpenseNotChargedContributions(db);
       await refreshNegativeAdjustmentShares(db);
       await refreshSuggestedCategoryShares(db);
+      await refreshPlannedLineTotals(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {
