@@ -1,6 +1,10 @@
+import {
+  browserHostMatchesDomain,
+  normalizeBrowserDomain,
+} from "@cubby/schemas/browser-companion";
 import { browserEvidenceRef } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import type {
   SaveProductCoverRequest,
   SaveProductCoverResult,
@@ -10,6 +14,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { releaseBoundImageUpload } from "~/domains/image/server/repo/image-storage";
+import { siblingRetailerDomains } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import type { Database } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -127,11 +132,10 @@ export async function saveProductCover(
       });
     } finally {
       // Until it is attached, the staged photo stays for another try.
-      const kept = cover.reused ? "unused" : "attached";
       await releaseBoundImageUpload(
         db,
         cover.bound,
-        committed && cover.linked ? kept : "failed",
+        committed && cover.linked ? "attached" : "failed",
       );
     }
   } catch (error) {
@@ -270,36 +274,38 @@ async function proveListing(
 ) {
   const { vendor } = await purchaseStore(tx, scope, pageUrl, refuse);
   const url = verifiedPageUrl(pageUrl);
-  const { host } = new URL(pageUrl);
+  if (!url)
+    return refuse(
+      "wrong_listing",
+      "This page's address cannot be saved as a listing.",
+    );
+  // Whichever store it is saved under, the same address is the same listing.
   const { rows } = await repositoryQueries(tx).execute<{
     productId: string;
     url: string;
-    issued: boolean;
+    vendorId: VendorId | null;
   }>(sql`
     SELECT held.* FROM (
-      SELECT x."entityId" AS "productId", x.url,
-        source."vendorId" IS NOT NULL AS issued
+      SELECT x."entityId" AS "productId", x.url, source."vendorId"
       FROM "EntityExternalId" x
       LEFT JOIN "ExternalSource" source ON source.slug = x.source
       WHERE ${notDeleted("x")} AND x.url IS NOT NULL
-        AND (source."vendorId" IS NULL OR source."vendorId" = ${vendor.vendorId})
       UNION ALL
-      SELECT "productId", url, true FROM "BrowserProductEvidence"
-      WHERE "vendorId" = ${vendor.vendorId}
-        AND "ledgerPartyId" = ${scope.loaded.member.ledgerPartyId}
+      SELECT "productId", url, "vendorId" FROM "BrowserProductEvidence"
+      WHERE "ledgerPartyId" = ${scope.loaded.member.ledgerPartyId}
     ) held JOIN "Product" item ON item.id = held."productId"
     WHERE ${notDeleted("item")}`);
   const holders = rows.filter((row) => verifiedPageUrl(row.url) === url);
-  if (!url || holders.some((row) => row.productId !== productId))
+  if (holders.some((row) => row.productId !== productId))
     refuse("wrong_listing", "Another Product has this page as its listing.");
   if (holders.length) return;
-  if (
-    rows.some(
-      (row) =>
-        row.productId === productId &&
-        (row.issued || URL.parse(row.url)?.host === host),
-    )
-  )
+  const domains = [...vendor.domains, ...siblingRetailerDomains(vendor)];
+  const isHere = (row: (typeof rows)[number]) =>
+    (row.vendorId && vendor.vendorIds.includes(row.vendorId)) ||
+    domains.some((domain) =>
+      browserHostMatchesDomain(normalizeBrowserDomain(row.url) ?? "", domain),
+    );
+  if (rows.some((row) => row.productId === productId && isHere(row)))
     refuse("wrong_listing", "This Product has another listing at this store.");
 
   const { orderId } = scope.target;

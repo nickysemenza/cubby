@@ -10,6 +10,7 @@ import {
   type ExpenseId,
   type PurchaseId,
   type RunId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
@@ -99,6 +100,7 @@ import {
   run,
   shipmentItem,
   sourceOrderObservation,
+  vendor as vendorTable,
   vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -2945,6 +2947,55 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
       return productCode(item);
     }
+    /** Another store, or one that shares its orders with the household's. */
+    const storeBeside = async ({ vendor }: Household, sibling = false) => {
+      if (sibling)
+        await q()
+          .update(vendorTable)
+          .set({ browserDomains: ["amazon.com"] })
+          .where(eq(vendorTable.id, vendor.id));
+      return insert(ctx.db, "vendor", {
+        name: "Synthetic outlet",
+        website: `https://${sibling ? "wholefoodsmarket.com" : "outlet.example"}`,
+      });
+    };
+    /** Keep an address on a Product: as seen or sold at a store, or by nobody
+     * in particular. */
+    const keepAddress = async (
+      { party }: Household,
+      code: string,
+      url: string,
+      at: { seen?: VendorId; sold?: VendorId } = {},
+    ) => {
+      const [item] = await q()
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.shortcode, code));
+      const productId = item!.id;
+      if (at.seen)
+        await q().insert(browserProductEvidence).values({
+          ledgerPartyId: party.id,
+          vendorId: at.seen,
+          productId,
+          url,
+        });
+      else
+        await q()
+          .insert(entityExternalId)
+          .values({
+            entityKind: "product",
+            entityId: productId,
+            source: at.sold
+              ? await resolveProductIdentifierSource(ctx.db, {
+                  vendorId: at.sold,
+                })
+              : "gtin",
+            kind: at.sold ? "retailer_sku" : "gtin_14",
+            externalId: at.sold ? "OUT-1" : "00036000291452",
+            url,
+            isPrimary: true,
+          });
+    };
     const everything = async () => ({
       ...(await evidence()),
       products: await q().$count(product),
@@ -5499,6 +5550,70 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await stocked(item.home, "Red cup", { seen: LISTING });
         await refusedAs(item, item.save, "wrong_listing");
         expect(verifier).not.toHaveBeenCalled();
+      });
+
+      const OLD = `https://${HOST}/items/old-mug`;
+      it.each<[string, string, (item: Photographed) => Promise<unknown>]>([
+        ...(["seen", "sold"] as const).map(
+          (how): [string, string, (item: Photographed) => Promise<unknown>] => [
+            `another Product has the page as ${how} at another store`,
+            "Another Product has this page",
+            async ({ home }) => {
+              const { id } = await storeBeside(home, how === "seen");
+              const cup = await stocked(home, "Red cup");
+              await keepAddress(home, cup, LISTING, { [how]: id });
+            },
+          ],
+        ),
+        [
+          "its listing is on another host of the store",
+          "another listing at this store",
+          ({ home, productShortcode }) =>
+            keepAddress(
+              home,
+              productShortcode,
+              OLD.replace("https://", "https://www."),
+            ),
+        ],
+        [
+          "its listing is at a store that shares the orders",
+          "another listing at this store",
+          async ({ home, productShortcode }) => {
+            const { id } = await storeBeside(home, true);
+            const old = "https://wholefoodsmarket.com/items/old-mug";
+            await keepAddress(home, productShortcode, old, { seen: id });
+          },
+        ],
+        [
+          "its listing on that store's host names no store",
+          "another listing at this store",
+          async ({ home, productShortcode }) => {
+            await storeBeside(home, true);
+            const old = "https://www.wholefoodsmarket.com/items/old-mug";
+            await keepAddress(home, productShortcode, old);
+          },
+        ],
+      ])("refuses when %s", async (_, detail, change) => {
+        const item = await photographed({ seen: null });
+        const { orderPageRef, productShortcode } = item;
+        await change(item);
+        expect(await item.save({ orderPageRef })).toMatchObject({
+          status: "refused",
+          reason: "wrong_listing",
+          detail: expect.stringContaining(detail),
+        });
+        expect(await covers(productShortcode)).toEqual([]);
+        expect(verifier).not.toHaveBeenCalled();
+      });
+
+      it("allows a Product that an unrelated store lists too", async () => {
+        const item = await photographed({ seen: null });
+        const { home, orderPageRef, productShortcode } = item;
+        const { id } = await storeBeside(home);
+        const elsewhere = "https://outlet.example/items/pine-mug";
+        await keepAddress(home, productShortcode, elsewhere, { sold: id });
+        saved(await item.save({ orderPageRef }));
+        expect(await covers(productShortcode)).toHaveLength(1);
       });
 
       it("refuses a Product that is on no item, or has a cover", async () => {
