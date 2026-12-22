@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { OptionSelectField } from "~/entity/editing/option-select-field";
 import { entityLabel } from "~/entity/entities";
 import type { EntitySearchScope } from "~/entity/picker/entity-search-hooks";
 import { Picker } from "~/entity/picker/picker";
@@ -77,8 +78,7 @@ export type PickerFieldProps<TFieldValues extends FieldValues> =
           noneLabel?: string;
           /** The roster is still loading (options read from a query). */
           isLoading?: boolean;
-          /** Defaults to `choose` up to {@link CHOOSE_MODE_MAX} options and
-           * `search` beyond. */
+          /** Defaults to `choose` for a short list and `search` beyond. */
           mode?: "search" | "choose";
         }
       | {
@@ -110,10 +110,6 @@ export type PickerFieldProps<TFieldValues extends FieldValues> =
           scope?: EntitySearchScope | null;
         }
     );
-
-/** Above this many options a typed filter beats scanning the list. */
-const CHOOSE_MODE_MAX = 12;
-const NONE = "__none__";
 
 /** The one react-hook-form binding for a value picker. */
 export function PickerField<TFieldValues extends FieldValues>(
@@ -163,19 +159,8 @@ export function PickerField<TFieldValues extends FieldValues>(
 }
 
 function OptionPickerField<TFieldValues extends FieldValues>({
-  form,
-  name,
-  label,
-  hideLabel,
-  options,
-  placeholder,
-  nullable = false,
-  noneLabel = "None",
-  isLoading,
-  disabled = false,
-  description,
   suggestField,
-  mode,
+  ...props
 }: PickerFieldBase<TFieldValues> & {
   options: readonly PickerOption[];
   nullable?: boolean;
@@ -183,67 +168,25 @@ function OptionPickerField<TFieldValues extends FieldValues>({
   isLoading?: boolean;
   mode?: "search" | "choose";
 }) {
-  const controlId = useId();
-  const descriptionId = `${controlId}-description`;
   const suggestion = useAutoFieldSuggestion({
-    form,
-    name,
+    form: props.form,
+    name: props.name,
     field: suggestField ?? "",
     disabled: !suggestField,
   });
-  const items = useMemo(
-    () =>
-      nullable ? [{ value: NONE, label: noneLabel }, ...options] : options,
-    [nullable, noneLabel, options],
-  );
   return (
-    <Controller
-      control={form.control}
-      name={name}
-      render={({ field, fieldState }) => (
-        <FormFieldGroup
-          htmlFor={controlId}
-          label={label}
-          hideLabel={hideLabel}
-          description={description}
-          descriptionId={descriptionId}
-          invalid={fieldState.invalid}
-          error={fieldState.error}
-        >
-          <Picker
-            mode={
-              mode ?? (items.length > CHOOSE_MODE_MAX ? "search" : "choose")
-            }
-            inputId={controlId}
-            inputRef={field.ref}
-            options={items}
-            isLoading={isLoading}
-            value={field.value ?? (nullable ? NONE : null)}
-            onOpenChange={(open) => {
-              if (!open) field.onBlur();
-            }}
-            onValueChange={(value) => {
-              field.onBlur();
-              field.onChange(value === NONE ? null : value);
-            }}
-            placeholder={
-              placeholder ??
-              (label ? `Choose ${label.toLowerCase()}…` : undefined)
-            }
-            label={label}
-            aria-describedby={description ? descriptionId : undefined}
-            disabled={disabled}
+    <OptionSelectField
+      {...props}
+      suggestion={
+        suggestField && (
+          <AutoSuggestControls
+            form={props.form}
+            field={suggestField}
+            result={suggestion}
+            disabled={props.disabled}
           />
-          {suggestField && (
-            <AutoSuggestControls
-              form={form}
-              field={suggestField}
-              result={suggestion}
-              disabled={disabled}
-            />
-          )}
-        </FormFieldGroup>
-      )}
+        )
+      }
     />
   );
 }
