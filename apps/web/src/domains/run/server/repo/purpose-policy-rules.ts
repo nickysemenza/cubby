@@ -1,7 +1,7 @@
 import type { RunPurpose } from "@cubby/schemas/run-fields";
 
 /** Domain writer contracts, independent of the caller's tool catalog. */
-type RunCapability =
+export type RunCapability =
   | "prepare"
   | "commit_purchase_import"
   | "photo_commit"

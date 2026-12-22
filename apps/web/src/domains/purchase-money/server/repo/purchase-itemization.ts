@@ -26,6 +26,7 @@ import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import type { Database } from "~/server/db";
@@ -204,6 +205,28 @@ export async function digestOtherPurchases(
       SELECT 3, a.* FROM (${versions(sql`"FinancialTransactionAllocation" t WHERE t."purchaseId" <> ${purchaseId}`)}) a
     ) other`);
   return result.rows[0]!.digest;
+}
+
+/** Per-party cents by role, whatever lines carry them. */
+export async function partyCents(
+  tx: Database,
+  graph: ItemizationGraph,
+): Promise<string> {
+  const rows = await loadExpenseAllocations(tx, {
+    expenseIds: graph.expenses.map((line) => parseEntityId("expense", line.id)),
+    includeFuture: true,
+  });
+  const totals = new Map<string, bigint>();
+  for (const row of rows) {
+    const key = `${row.role}:${row.ledgerPartyId ?? ""}`;
+    totals.set(key, (totals.get(key) ?? 0n) + row.cents);
+  }
+  return digestValue(
+    [...totals]
+      .filter(([, cents]) => cents !== 0n)
+      .map(([key, cents]) => `${key}=${cents}`)
+      .toSorted(),
+  );
 }
 
 /** The Purchase fields order enrichment may fill, and undo puts back. */
