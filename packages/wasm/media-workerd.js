@@ -2,11 +2,12 @@ import * as bindings from "./media/cubby_media_bg.js";
 import module from "./media/cubby_media_bg.wasm";
 import { createWorkerdWasm } from "./workerd-loader.js";
 
-// A JPEG/WebP render probe can grow linear memory to 48 MiB; past 16 MiB the
-// instance is dropped after the call instead of pinning that buffer in a
-// 128 MiB isolate. Steady-state calls stay well under it and keep their instance.
+// A JPEG/WebP/PNG decode or resize can grow linear memory to 10–48 MiB. Past
+// 2 MiB the instance is dropped after the managed call instead of pinning that
+// buffer inside a 128 MiB Durable Object isolate. Small steady-state calls keep
+// their instance; re-instantiating the precompiled module is cheap.
 const media = createWorkerdWasm(module, bindings, "./cubby_media_bg.js", {
-  reclaimMemoryBytes: 16 * 1024 * 1024,
+  reclaimMemoryBytes: 2 * 1024 * 1024,
 });
 
 export const {

@@ -108,12 +108,16 @@ import {
   MAIL_IMPORT_RULE_REVISION,
   type CarrierNotice,
 } from "../service/mail-import-rule";
-import {
-  prepareMailLink,
-  readEmailImportOutcomesPage,
-  readMail,
-  resolveMail,
-} from "./mail-tool";
+let mailToolPromise: Promise<typeof import("./mail-tool")> | undefined;
+const loadMailTool = () => {
+  mailToolPromise ??=
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- keep mail-tool.ts out of the cold DO isolate until a mail claim needs it.
+    import("./mail-tool").catch((error: unknown) => {
+      mailToolPromise = undefined;
+      throw error;
+    });
+  return mailToolPromise;
+};
 
 type MailRunSource = Awaited<ReturnType<typeof readMailRunSources>>[number];
 
@@ -232,6 +236,7 @@ async function settleCarrierNotices(
   const delivered = notices.every(
     (notice) => notice.kind === "delivered" && notice.timeBasis !== "estimate",
   );
+  const { resolveMail } = await loadMailTool();
   await resolveMail(
     db,
     {
@@ -320,6 +325,7 @@ async function settleExistingLink(
   if (!only || live.length > 1 || only.kind !== "linked")
     return { settled: false, associations };
   try {
+    const { resolveMail } = await loadMailTool();
     await resolveMail(
       db,
       {
@@ -554,6 +560,7 @@ async function linkByExactEvidence(
       ? noticeShipments({ ...input, event, purchaseId, day })
       : undefined;
   try {
+    const { resolveMail } = await loadMailTool();
     await resolveMail(
       db,
       {
@@ -731,6 +738,7 @@ async function linkNoticePurchase(
     const runId = input.actor.runId;
     if (!runId)
       throw new Error("A notice Purchase requires its Mail import Run");
+    const { prepareMailLink, resolveMail } = await loadMailTool();
     const [link, memberRequested] = await Promise.all([
       prepareMailLink(db, input.ref, input.actor, {
         rule: true,
@@ -1051,10 +1059,14 @@ async function settleByRule(
         )
       : [],
   );
-  const newestPromise = readEmailImportOutcomesPage(db, emailEntityId, {
-    limit: 1,
-    offset: 0,
-  }).then((page) => page.items[0]);
+  const newestPromise = loadMailTool()
+    .then(({ readEmailImportOutcomesPage }) =>
+      readEmailImportOutcomesPage(db, emailEntityId, {
+        limit: 1,
+        offset: 0,
+      }),
+    )
+    .then((page) => page.items[0]);
   const pendingQuestionPromise = newestPromise.then((newest) =>
     newest?.checksum === mail.rawChecksum &&
     newest.judgment.kind === "unresolved" &&
@@ -1270,6 +1282,7 @@ async function settleByRule(
       ))
         ? "settled"
         : deferToCoordinator();
+    const { resolveMail } = await loadMailTool();
     await resolveMail(
       db,
       {
@@ -1300,6 +1313,7 @@ async function claimedRead(
   },
 ) {
   try {
+    const { readMail } = await loadMailTool();
     // As `imports_read` serializes it: tool results are JSON, and a read's
     // unset optional fields are absent rather than `undefined`.
     const read = mailReadOut.parse(
