@@ -698,6 +698,7 @@ function pageIndependent(call: Call) {
       parcelPaths: true,
       parcelReview: true,
       profilePause: true,
+      skipImages: true,
     },
   });
   return true;

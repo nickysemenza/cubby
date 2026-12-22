@@ -46,6 +46,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { releaseUnusedBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
@@ -1234,6 +1235,8 @@ export async function claimNextBrowserCommand(
   db: Database,
   grant: ActiveGrant,
   now = new Date(),
+  /** Whether this browser's build can leave a page's pictures alone. */
+  skipImages = false,
 ): Promise<BrowserAgentCommandClaimOut> {
   const startedAt = Date.now();
   let pickupMs = 0;
@@ -1318,7 +1321,8 @@ export async function claimNextBrowserCommand(
     const staleIds: string[] = [];
     for (const item of candidates) {
       const run = { id: item.command.runId, trigger: item.runTrigger };
-      if (inQuietHours(run, now)) continue;
+      if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
+        continue;
       const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
       const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
       const ok =
@@ -1415,6 +1419,9 @@ export async function claimNextBrowserCommand(
         expectedHost: chosen.command.expectedHost,
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
+        ...(isUnattended({ trigger: chosen.runTrigger }) && {
+          skipImages: true as const,
+        }),
       },
       pendingCount: Math.max(0, valid.length - 1),
     };
@@ -1651,6 +1658,25 @@ export async function reportBrowserCommandResult(
       },
     };
   });
+
+  const staged =
+    input.outcome === "completed"
+      ? input.observation.images.flatMap((image) => image.stagedMediaKey ?? [])
+      : [];
+  if (staged.length) {
+    const [owner] = await repositoryQueries(db)
+      .select({ trigger: runTable.trigger })
+      .from(browserAgentCommand)
+      .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
+      .where(eq(browserAgentCommand.id, commandId));
+    // No picture of a Run nobody asked for is kept, whatever became of it.
+    if (owner && isUnattended(owner))
+      await releaseUnusedBrowserUploads(
+        db,
+        { ...grant.member, grantId: grant.grantId },
+        staged,
+      ).catch(() => undefined);
+  }
 
   const signal = settled.signal;
   if (signal) {

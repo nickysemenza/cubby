@@ -711,13 +711,17 @@ describe("capture browser evidence protocol", () => {
       NonNullable<CaptureEndpointDeps["browserEvidence"]>
     >(async () => idle);
     const admitPurchaseGap = vi.fn(async () => undefined);
+    const claimAgentCommand = vi.fn(async () => ({
+      command: null,
+      pendingCount: 0,
+    }));
     const { commandsNext } = createCaptureHandlers({
       ...deps,
       resolveInstance: async (userId, installationId) => ({
         ...(await deps.resolveInstance(userId, installationId)),
         unattended,
       }),
-      claimAgentCommand: async () => ({ command: null, pendingCount: 0 }),
+      claimAgentCommand,
       browserEvidence,
       admitPurchaseGap,
     });
@@ -745,19 +749,27 @@ describe("capture browser evidence protocol", () => {
         }),
       );
     const histories = [profile];
+    const current = { skipImages: true };
 
-    await poll({});
-    await poll({ histories, pendingOnly: true });
-    await poll({ checkHistory: profile });
+    await poll({}, current);
+    await poll({ histories, pendingOnly: true }, current);
+    await poll({ checkHistory: profile }, current);
     browserEvidence.mockResolvedValueOnce({ ...idle, busy: true });
-    await poll({ histories });
+    await poll({ histories }, current);
     unattended = false;
-    await poll({ histories });
+    await poll({ histories }, current);
     unattended = true;
-    expect(browserEvidence).toHaveBeenCalledTimes(5);
+    // A build that would still upload the page's pictures.
+    await poll({ histories });
+    expect(browserEvidence).toHaveBeenCalledTimes(6);
     expect(admitPurchaseGap).not.toHaveBeenCalled();
+    expect(claimAgentCommand).toHaveBeenLastCalledWith(
+      expect.anything(),
+      undefined,
+    );
 
-    expect((await poll({ histories })).status).toBe(200);
+    expect((await poll({ histories }, current)).status).toBe(200);
+    expect(claimAgentCommand).toHaveBeenLastCalledWith(expect.anything(), true);
     expect(admitPurchaseGap).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ grantId: GRANT_ID, member }),
       histories,

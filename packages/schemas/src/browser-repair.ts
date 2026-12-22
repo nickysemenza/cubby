@@ -281,6 +281,8 @@ const browserAgentCommandClaim = z.object({
   expectedHost: z.string().min(1).max(255),
   sectionHint: z.string().max(200).nullable(),
   claimExpiresAt: z.iso.datetime(),
+  /** Nobody asked for this read: reveal, fetch and upload no pictures. */
+  skipImages: z.literal(true).optional(),
 });
 
 export const browserAgentCommandClaimOut = z.object({

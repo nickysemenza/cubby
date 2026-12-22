@@ -2014,7 +2014,8 @@ export function captureDepsForDatabase(
             },
           ),
       ),
-    claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
+    claimAgentCommand: (grant, skipImages) =>
+      claimNextBrowserCommand(db, grant, undefined, skipImages),
     admitPurchaseGap: (grant, histories) =>
       admitPurchaseGap(db, grant, histories).then(
         () => undefined,

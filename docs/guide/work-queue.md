@@ -433,6 +433,8 @@ a Run opens the one order page, can only itemize that Purchase, and keeps
 anything else as findings. The page must stay at the address the Run started
 at, be that order's own, and show no other number built like it. Cubby keeps
 its text and tables, no links or pictures, and drops any other page unread.
+Pictures never leave the browser. Capture neither reveals nor uploads them for
+such a Run, and a Capture build too old for that is never given its pages.
 The order number has to be a part of the address's path. If it is only in the
 query, the vendor's saved order list address must be the history page the
 browser checks, and the order page another one. Any other store waits for a

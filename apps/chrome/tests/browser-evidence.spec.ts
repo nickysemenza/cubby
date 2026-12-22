@@ -2585,7 +2585,7 @@ test("interactive command wake leaves due parcel discovery to the alarm", async 
       polls()
         .slice(before, before + 2)
         .map((call) => call.body),
-    ).toEqual([{}, {}]);
+    ).toEqual([{ skipImages: true }, { skipImages: true }]);
     await fireAlarm(harness, "cubby-tasks");
     await expect
       .poll(() => polls().at(-1)?.body)
