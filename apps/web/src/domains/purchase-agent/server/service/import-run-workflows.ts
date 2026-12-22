@@ -171,12 +171,16 @@ save what they prove and report the rest with citations.
      or when the member's request is about the listing itself.
 5. When \`mode\` is \`repair\` and the target is not a \`product\`, save what the
    order page proves with \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\`, in this order. Skip a step
-   whose gap is not there.
+   whose gap is not there. Each turn takes seconds, so send calls that do not
+   need each other's result together in one turn. After a, or at once without
+   it, one turn holds: \`inspect_target_purchase\` if a was applied, the save of
+   b, the Product lookup of c by printed titles, and \`repair_shop\`. The next
+   turn holds \`link_products\`.
    a. Items. For a \`purchase\` target with \`missing_items\`, call
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
       none. Once it is applied, call \`inspect_target_purchase\` once for the new
-      Expense shortcodes.
+      Expense shortcodes. When it is refused, still do b to d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If
@@ -202,7 +206,8 @@ save what they prove and report the rest with citations.
 6. Every answer is final. \`applied\` is saved, unless it says \`undone: true\`:
    someone has taken that change back since. Report it so and do not save it
    again. \`refused\` changed nothing.
-   - \`needs_choice\` means Cubby has already asked the member. That item is done.
+   - \`needs_choice\` means Cubby has already asked the member. That item is done:
+     do not report the question again as a finding.
      \`held\` means nobody was asked now. Its \`detail\` says why. Report that, and
      say a member decided only when it does.
    - Never retry a refusal with another page, Product, photo, tool or wording, and

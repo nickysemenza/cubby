@@ -377,17 +377,26 @@ links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
 - An existing Product must already have exactly that listing, and be the only
-  one that does. A matching name, SKU or barcode is not enough.
+  one that does. While no Product has it, the one Product with the store's code
+  for the item links too, if it has the item's exact title and the page gives
+  no other size, pack count, version, model, color or brand. The page has to
+  call the code the item's, or have it in the address exactly where another
+  saved listing of the store has its code. The link then saves the listing. A matching name or barcode is
+  not enough.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
   never gets a store code.
 - Codes and sizes can only stop a link. Cubby takes everything the pages the
   Run read print with the item, also from before a restart. It gives
-  `needs_choice` for two codes of one kind, two sizes or two variants, for one
-  that is not the chosen Product's, and for another Product's code. A code
+  `needs_choice` for two codes of one kind, for a code, size or variant that is
+  not the chosen Product's, and for another Product's code. A size or variant in
+  the item's title stands, whatever is printed around it. The lines around it
+  count only for what the title leaves out and the Product has. A code
   between two items could be either's, so both ask. When the Product has a
   code on this listing, that is the one the page must match. A Product whose
   own code is just not printed still links.
+- Of several choices Cubby takes the one that is left when the title denies the
+  size, version or brand of every other.
 
 Two unlinked items with one title also give `needs_choice`. An item a member
 left without a Product stays that way. Each item is written or refused by
@@ -443,8 +452,9 @@ the page's listing, Cubby saves the listing on it, so the same item links by
 itself next time. An address the page links from two items of the Purchase
 proves neither, so it always asks and is never saved. Nor is one that two
 parts of the question link. Leaving an item as it is lasts until its title or
-its listing changes, and leaving a page until its address does. Leaving also
-works while a member has stopped these changes.
+its listing changes, and leaving a page until its address does. Until the
+member sets that order number by hand, no Run saves or itemizes the order for
+this Purchase either. Leaving also works while a member has stopped these changes.
 
 Undoing a link clears the Product and restores the item's earlier Product
 and quantity decisions. It refuses if anyone decided the Product or

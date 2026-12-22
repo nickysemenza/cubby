@@ -471,7 +471,7 @@ async function checkRequest(
   )
     refuse(
       "needs_member",
-      "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
+      "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.",
     );
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
