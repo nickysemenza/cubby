@@ -7620,6 +7620,95 @@ describe("non-agent host service authority", () => {
     150000,
   );
 
+  it("requires the live Purchase Agent grant inside every browser effect", async () => {
+    const { party, owned, db, order, source, generation, read } =
+      await receiptFixture("SYN-495");
+    await read();
+    const env = fromPartial<Env>({
+      HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
+    });
+    const site = {
+      initialUrl: "https://paper.example/",
+      allowedOrigins: ["paper.example"],
+    };
+    await db
+      .update(run)
+      .set({ input: sql`${run.input} || ${JSON.stringify(site)}::jsonb` })
+      .where(eq(run.id, owned.id));
+    const setRevoked = (revoked: Date | null) =>
+      db
+        .update(oauthRefreshToken)
+        .set({ revoked })
+        .where(eq(oauthRefreshToken.userId, ctx.actor.userId));
+    // The member revokes just after the service admits the call.
+    const revoked = runServicesFor(env, testExecutionCtx, owned.id, {
+      fence: async () => {
+        await setRevoked(new Date());
+      },
+    });
+    const proposalId = crypto.randomUUID();
+    const proposal = {
+      generation,
+      proposalId,
+      piTaskId: "receipt",
+      proposal: {
+        summary: "Review the order number",
+        findings: [],
+        actions: [
+          {
+            id: "number",
+            label: "Fill missing order number",
+            kind: "update_purchase_metadata" as const,
+            orderId: "SYN-495",
+            purchaseShortcode: order.shortcode,
+            rationale: `The retained receipt ${source.shortcode} identifies SYN-495.`,
+          },
+        ],
+      },
+    };
+    const refusal = "Purchase Agent authorization is required";
+    await expect(
+      revoked.enqueueBrowserCommand({
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: "visit",
+        kind: "read",
+        url: site.initialUrl,
+      }),
+    ).rejects.toThrow(refusal);
+    await expect(revoked.saveBrowserRepairProposal(proposal)).rejects.toThrow(
+      refusal,
+    );
+    await setRevoked(null);
+    await saveBrowserRepairProposal(ctx.db, owned.id, proposal);
+    await expect(
+      decideBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        {
+          ...party,
+          shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+        },
+        owned.shortcode,
+        { proposalId, decision: "approved", approvedActionIds: ["number"] },
+      ),
+    ).rejects.toThrow(/decision was saved/);
+    const apply = { generation, proposalId, operationId: "apply" };
+    await expect(revoked.applyBrowserRepairProposal(apply)).rejects.toThrow(
+      refusal,
+    );
+    await setRevoked(null);
+    expect(
+      (
+        await runServicesFor(
+          env,
+          testExecutionCtx,
+          owned.id,
+        ).applyBrowserRepairProposal(apply)
+      ).summary.appliedCount,
+    ).toBe(1);
+  });
+
   it.each(["empty", "edited", "already filled", "mail dependency"] as const)(
     "receipt number review protects member edits and undo (%s)",
     async (scenario) => {
@@ -11378,6 +11467,37 @@ describe("non-agent host service authority", () => {
       },
     });
   }, 60_000);
+
+  it("never lets an old dispatch stop its successor for review", async () => {
+    const { party, env } = await services();
+    const owned = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+    });
+    const db = getDb(ctx.db);
+    const successor = crypto.randomUUID();
+    const review = await import("./run-review");
+    const { stopRunForReview } = review;
+    using stop = vi
+      .spyOn(review, "stopRunForReview")
+      .mockImplementationOnce(async (...args) => {
+        await db
+          .update(run)
+          .set({ dispatchEventId: successor })
+          .where(eq(run.id, owned.id));
+        return stopRunForReview(...args);
+      });
+    await runServicesFor(env, testExecutionCtx, owned.id, {
+      fence: (tx) =>
+        fenceDispatchOnDb(tx, owned.id, "turn", owned.dispatchEventId),
+    }).stopForReview({ operationId: "stop", reason: "provider_failure" });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(
+      await db
+        .select({ status: run.status, generation: run.dispatchEventId })
+        .from(run)
+        .where(eq(run.id, owned.id)),
+    ).toEqual([{ status: "running", generation: successor }]);
+  });
 
   it("stops a broken mail query once, preserving retry for transient failures and fencing stale dispatches", async () => {
     const { party, env } = await services();
