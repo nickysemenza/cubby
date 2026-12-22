@@ -85,17 +85,23 @@ async function waitsUnderHold(
   return hold !== null;
 }
 
-/** How much of what this capture booked is still live on its Purchase. */
+/**
+ * How much of what this capture booked is still live on its Purchase. A
+ * deleted Purchase does not count: a reimport may have replaced it.
+ */
 async function bookedLines(tx: Database, observationId: string) {
   const { rows } = await repositoryQueries(tx).execute<{
     live: number;
     gone: number;
+    purchaseId: string | null;
   }>(sql`
     SELECT count(expense.id)::int AS live,
-      count(line."expenseId") FILTER (WHERE expense.id IS NULL)::int AS gone
+      count(line."expenseId") FILTER (WHERE expense.id IS NULL)::int AS gone,
+      min(line."purchaseId"::text) AS "purchaseId"
     FROM ${acceptedOrderLinesForObservationsSql(sql`observation.id = ${observationId}`)} line
     LEFT JOIN "Expense" expense ON expense.id = line."expenseId"
-      AND expense."purchaseId" = line."purchaseId" AND ${notDeleted("expense")}`);
+      AND expense."purchaseId" = line."purchaseId" AND ${notDeleted("expense")}
+    WHERE line."purchaseId" IS NOT NULL`);
   return rows[0]!;
 }
 
@@ -141,7 +147,12 @@ async function settleCapture(
       "conflict",
       "Some items this capture booked were removed or moved since.",
     );
-  if (lines?.live) return untouched("already_settled", null);
+  if (lines?.live)
+    return {
+      status: "already_settled",
+      reason: null,
+      purchaseId: lines.purchaseId,
+    };
   // Another writer may have held this order since it was recorded.
   if (
     await waitsUnderHold(tx, memberPartyId, {

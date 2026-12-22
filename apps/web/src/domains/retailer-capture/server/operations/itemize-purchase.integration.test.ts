@@ -1043,6 +1043,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Order placed 2025/02/03",
         "Order placed 02/03/25",
         "Order placed 2025-2-3",
+        "Order placed 20250203",
+        "Order placed 020325",
+        "Order placed 3 Feb 25",
         "Order placed February 3, \u201925",
       ].map((placed): [string, Misreading] => [
         `another year for "${placed}"`,
@@ -1090,19 +1093,42 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     },
     ...Object.fromEntries(
-      ["Visa ending in (9999)", "Visa last four 9999"].map(
-        (label): [string, Misreading] => [
-          `another card as "${label}"`,
-          {
-            page: pageText(),
-            reading: {},
-            wrong: { payments: [{ ...visa, label }] },
-            refused: disagree("payments"),
-            honest: {},
-          },
-        ],
-      ),
+      [
+        "Visa ending in (9999)",
+        "Visa last four 9999",
+        "Visa ...9999",
+        "Visa \u20269999",
+      ].map((label): [string, Misreading] => [
+        `another card as "${label}"`,
+        {
+          page: pageText(),
+          reading: {},
+          wrong: { payments: [{ ...visa, label }] },
+          refused: disagree("payments"),
+          honest: {},
+        },
+      ]),
     ),
+    "a state's tax as shipping": {
+      page: receipt("Pine mug\n$18.00\nCA sales tax\n$2.00", {
+        paid: "Visa 4242 Exp 11 2028 $20.00",
+      }),
+      reading: {
+        lines: [read("Pine mug", 18)],
+        charges: [charge("tax", "Sales tax", 2)],
+        payments: [{ ...visa, label: "Visa 4242 Exp 11 2028" }],
+      },
+      wrong: {
+        lines: [item("Pine mug", 18)],
+        charges: [charge("shipping", "CA sales tax", 2)],
+      },
+      refused: disagree("charges"),
+      honest: {
+        lines: [item("Pine mug", 18)],
+        charges: [charge("tax", "CA sales tax", 2)],
+        payments: [{ ...visa, label: "Visa 4242 Exp 11 2028" }],
+      },
+    },
     "a payment label that names another card": {
       page: `Store card ending in 9999\n${pageText()}`,
       reading: {},
@@ -1424,7 +1450,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Order placed February 3, 2026",
         `Shipping information\nConfirmed ${day}`,
       )
-      .replace("4242 $20.00", "4242");
+      .replace("4242 $20.00", "4242")
+      .concat("\nSave 01% today");
     const order = {
       ...claim,
       orderedAt: date,

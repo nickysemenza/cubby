@@ -9,12 +9,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { prepareDeletedPurchaseReimport } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { commitOrderEvidence } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { releaseHeldReceipt } from "~/domains/retailer-capture/server/repo/held-receipts";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -343,12 +346,56 @@ describe("settling receipts ingested over MCP", () => {
         )
         .where(notDeleted(expense));
       const before = await costs();
-      expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
-        { settlementStatus: "conflict" },
-      ]);
+      const base = order(home, "TEST-1");
+      const recaptured = { ...base, source: { externalKey: "synthetic:new" } };
+      for (const again of [base, recaptured])
+        expect((await ingest(again)).items).toMatchObject([
+          { settlementStatus: "conflict" },
+        ]);
+      await settleOrderEvidence(ctx.db, await observations(), {
+        actor: ctx.actor,
+      });
       expect(await costs()).toEqual(before);
     },
   );
+
+  it("finds the replacement of a deleted purchase that was reimported", async () => {
+    const home = await household();
+    await ingest(order(home, "TEST-1"));
+    const [first] = await purchases();
+    // Detach the items, delete their purchase, then import the order again.
+    await q().update(expense).set({ purchaseId: null });
+    await q()
+      .update(purchase)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchase.id, first!.id));
+    await withMoneyLock(ctx.db, async (tx) => {
+      const booked = await observations();
+      const { decisions, proofs } = await prepareDeletedPurchaseReimport(
+        tx,
+        booked,
+      );
+      await commitOrderEvidence(tx, ctx.actor, {
+        observations: booked,
+        decisions,
+        acceptedReplayObservations: new Set(),
+        reimportProofs: proofs,
+        explicitReceiptObservationIds: [],
+        applyDefaultTrade: false,
+      });
+    });
+    const [replacement] = await purchases();
+    expect(replacement!.id).not.toBe(first!.id);
+    const before = await costs();
+    expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
+      {
+        settlementStatus: "already_settled",
+        purchaseId: replacement!.shortcode,
+      },
+    ]);
+    expect(await costs()).toEqual(before);
+    expect(before).toHaveLength(2);
+  });
 
   it("holds a booked receipt's copy that names a product while another waits", async () => {
     const home = await household();

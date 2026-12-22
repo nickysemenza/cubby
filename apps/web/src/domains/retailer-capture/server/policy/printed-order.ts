@@ -340,26 +340,48 @@ const sameCharge = (left: string, right: string) => {
   if (a === b) return a !== "";
   const [named, others] = [a.split(" "), b.split(" ")];
   return (
-    [...named, ...others].every((word) => CHARGE_WORDS.has(word)) &&
-    named.some((word) => word !== "and" && others.includes(word))
+    // A state's code is a charge's word too: "CA sales tax".
+    [...named, ...others].every(
+      (word) => CHARGE_WORDS.has(word) || /^[a-z]{2}$/u.test(word),
+    ) &&
+    named.some(
+      (word) =>
+        word !== "and" && CHARGE_WORDS.has(word) && others.includes(word),
+    )
   );
 };
 
 type Payment = BrowserExtractedOrder["payments"][number];
 const endingsOf = ({ label, cardLastFour }: Payment) => [
   ...(cardLastFour ? [cardLastFour] : []),
-  // A payment's own label has no other use for four digits on their own.
-  ...[...words(label).matchAll(/(?<![\d/.,$])\d{4}(?![\d/]|[.,]\d)/gu)].map(
-    ([digits]) => digits,
-  ),
+  ...cardEndingsIn(words(label)),
+  // Besides an expiry, a payment's label has no other use for four digits.
+  ...[
+    ...words(label)
+      .replace(/\bexp[a-z]*[.:]?\s*\d{1,2}[\s/-]+\d{2,4}\b/gu, " ")
+      .matchAll(/(?<![\d/.,$])\d{4}(?![\d/]|[.,]\d)/gu),
+  ].map(([digits]) => digits),
 ];
 
-/** Whether a year stands anywhere on the page, in full or as two digits. */
-const printsYear = (lines: readonly string[], year: string) =>
-  new RegExp(
-    `(?<!\\d|\\$[\\d,]*\\.)(?:${year}|${year.slice(2)})(?!\\d)`,
+/**
+ * Whether the page may print this day's year: in full anywhere, even inside
+ * "20250203", or as two digits that end or start a date.
+ */
+function printsYearOf(lines: readonly string[], day: string) {
+  const [year = "", month, date] = day.split("-");
+  const short = year.slice(2);
+  return new RegExp(
+    [
+      year,
+      `(?<!\\$[\\d,]*)[/.'\u2019-]\\s?${short}(?![\\d%])`,
+      `(?<!\\d)${short}[/.-]\\d{1,2}[/.-]\\d{1,2}(?!\\d)`,
+      `${MONTH}\\s\\d{1,2},?\\s${short}(?![\\d:%])`,
+      `\\d{1,2}\\s${MONTH},?\\s${short}(?![\\d:%])`,
+      `(?<!\\d)(?:${short}${month}${date}|${month}${date}${short}|${date}${month}${short})(?!\\d)`,
+    ].join("|"),
     "u",
   ).test(lines.join("\n"));
+}
 
 /** Refuse unless both readings are one order. Returns the cards they give. */
 export function checkReadingsAgree(
@@ -387,7 +409,7 @@ export function checkReadingsAgree(
       (yearInferred &&
         day !== undefined &&
         day.slice(5) === claimed.orderedAt?.slice(5) &&
-        !printsYear(lines, day.slice(0, 4))),
+        !printsYearOf(lines, day)),
   );
   agree("currency", claimed.currency === read.currency?.trim().toUpperCase());
   agree("total", cents(claimed.total, read.total));

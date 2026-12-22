@@ -16543,6 +16543,12 @@ async function handleExistingOrderPurchase(
 
   // Case B: Existing Purchase has ZERO live expenses (e.g. incomplete-then-complete upgrade).
   if (existingExpenses.length === 0) {
+    // Lines this order already booked were moved or deleted since, so booking
+    // it again would count its spending twice or undo that change.
+    const bookedBefore = [...scopeDecisions.lineRecordChoices.values()].some(
+      (choice) => choice.kind === "set",
+    );
+    if (bookedBefore) return linkConflictingOrderSource(tx, input);
     return handleZeroExpenseExistingOrderPurchase(tx, input, provenance);
   }
 
