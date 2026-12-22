@@ -35,8 +35,6 @@ import {
   type RunUndoRequest,
   type RunUndoResponse,
   type SearchResponse,
-  type StatementDiffRequest,
-  type StatementDiffResponse,
 } from "./api.ts";
 import {
   observationNavigation,
@@ -103,10 +101,6 @@ import {
 } from "./order-history.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
-import {
-  extractVisibleStatementRows,
-  type ExtractedStatementRow,
-} from "./statement-extract.ts";
 import {
   appendActivity,
   canAutoResumeOrderHistory,
@@ -2254,121 +2248,6 @@ async function runPopupQuickAction(
   return { ok: true, result: res.body };
 }
 
-async function runPopupStatementDiff(request: {
-  tabId?: number;
-  expectedUrl?: string;
-  expectedGrantId?: string;
-  accountShortcode?: string;
-  signMode?: "auto" | "card" | "depository";
-}): Promise<
-  { ok: true; result: StatementDiffResponse } | { ok: false; message: string }
-> {
-  const connection = await usableConnection();
-  if (!connection)
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  let state = await readState();
-  if (!isConfigFresh(state.config)) {
-    await refreshConfig();
-    state = await readState();
-  }
-  const initiatingGrantId = state.config?.config.grant.id ?? null;
-  if (
-    state.paused ||
-    !sameConnection(state.connection, connection) ||
-    state.connection?.refusedAt ||
-    state.connection?.signedOut ||
-    !initiatingGrantId
-  ) {
-    return { ok: false, message: "Cubby is paused or disconnected." };
-  }
-  if (
-    request.expectedGrantId &&
-    request.expectedGrantId !== initiatingGrantId
-  ) {
-    return { ok: false, message: "Cubby account changed." };
-  }
-
-  let transactions: ExtractedStatementRow[] = [];
-  let sourceTabUrl: string | null = null;
-  if (request.accountShortcode && request.tabId !== undefined) {
-    const tab = await activeCaptureTab(request.tabId);
-    if (
-      !tab ||
-      (request.expectedUrl && tab.url !== request.expectedUrl) ||
-      !isHttpsUrl(tab.url) ||
-      onCubby(tab.url, connection.origin) ||
-      isDenied(tab.url, state)
-    ) {
-      return {
-        ok: false,
-        message: "Cubby cannot read transactions from this tab.",
-      };
-    }
-    sourceTabUrl = tab.url;
-    try {
-      const injected = await chrome.scripting.executeScript({
-        target: { tabId: request.tabId },
-        func: extractVisibleStatementRows,
-      });
-      const rows = injected?.[0]?.result;
-      if (Array.isArray(rows)) {
-        transactions = rows.slice(0, 150);
-      }
-    } catch {
-      return {
-        ok: false,
-        message: "Could not read visible transactions from this page.",
-      };
-    }
-    const postTab = await chrome.tabs.get(request.tabId).catch(() => null);
-    if (
-      !postTab?.active ||
-      !postTab.url ||
-      postTab.pendingUrl ||
-      postTab.url !== sourceTabUrl
-    ) {
-      return {
-        ok: false,
-        message: "Page navigated during extraction; nothing was sent.",
-      };
-    }
-  }
-
-  const postState = await readState();
-  if (
-    postState.paused ||
-    !sameConnection(postState.connection, connection) ||
-    postState.connection?.refusedAt ||
-    postState.connection?.signedOut ||
-    postState.config?.config.grant.id !== initiatingGrantId ||
-    (sourceTabUrl && isDenied(sourceTabUrl, postState))
-  ) {
-    return { ok: false, message: "Cubby is paused or account changed." };
-  }
-
-  const body: StatementDiffRequest = {
-    ...(request.accountShortcode
-      ? { accountShortcode: request.accountShortcode }
-      : {}),
-    signMode: request.signMode ?? "auto",
-    transactions,
-  };
-  const res = await cubby<StatementDiffResponse>(connection, "statement-diff", {
-    method: "POST",
-    body,
-    expectedGrantId: initiatingGrantId,
-    timeout: 15_000,
-  }).catch(() => null);
-  if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
-  if (!res.ok)
-    return {
-      ok: false,
-      message: res.body.message ?? "Could not compare transactions.",
-    };
-  return { ok: true, result: res.body };
-}
-
 async function handle(
   request: WorkerRequest,
   sender?: chrome.runtime.MessageSender,
@@ -2462,8 +2341,6 @@ async function handle(
       );
     case "quick-action":
       return runPopupQuickAction(request.action, request.expectedGrantId);
-    case "statement-diff":
-      return runPopupStatementDiff(request);
     case "open-url-tab": {
       const state = await readState();
       if (

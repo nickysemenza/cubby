@@ -28,7 +28,6 @@ import type {
   BrowserRunStatusOut,
   BrowserRunUndoOut,
   BrowserSearchOut,
-  BrowserStatementDiffOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
   browserContextInput,
@@ -39,7 +38,6 @@ import type {
   browserRunInterventionInput,
   browserRunScreenshotInput,
   browserRunUndoInput,
-  browserStatementDiffInput,
 } from "@cubby/schemas/browser-companion";
 
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
@@ -88,8 +86,6 @@ export type RunScreenshotResponse = BrowserRunScreenshotOut;
 export type SearchResponse = BrowserSearchOut;
 export type QuickActionRequest = WireInput<typeof browserQuickActionInput>;
 export type QuickActionResponse = BrowserQuickActionOut;
-export type StatementDiffRequest = WireInput<typeof browserStatementDiffInput>;
-export type StatementDiffResponse = BrowserStatementDiffOut;
 
 /** Content types `POST /api/capture/media-upload` accepts. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [

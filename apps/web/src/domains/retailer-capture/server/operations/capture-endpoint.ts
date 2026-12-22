@@ -23,8 +23,6 @@ import {
   browserRunUndoOut,
   browserSearchInput,
   browserSearchOut,
-  browserStatementDiffInput,
-  browserStatementDiffOut,
   type BrowserClipInput,
   type BrowserClipOut,
   type BrowserCompanionConfig,
@@ -50,8 +48,6 @@ import {
   type BrowserRunUndoOut,
   type BrowserSearchInput,
   type BrowserSearchOut,
-  type BrowserStatementDiffInput,
-  type BrowserStatementDiffOut,
 } from "@cubby/schemas/browser-companion";
 import {
   evidenceClaimRequest,
@@ -185,10 +181,6 @@ export type CaptureEndpointDeps = {
     input: BrowserQuickActionInput,
     request: Request,
   ): Promise<BrowserQuickActionOut>;
-  statementDiff?(
-    grant: ActiveGrant,
-    input: BrowserStatementDiffInput,
-  ): Promise<BrowserStatementDiffOut>;
   claimAgentCommand?(
     grant: ActiveGrant,
     skipImages?: boolean,
@@ -1084,21 +1076,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
   );
 
-  const statementDiff = tokenPost(
-    browserStatementDiffInput,
-    browserStatementDiffOut,
-    (grant, input) => {
-      if (!deps.statementDiff) {
-        throw new ClipRefusal(
-          "not_found",
-          "Statement comparison is unavailable.",
-        );
-      }
-      return deps.statementDiff(grant, input);
-    },
-    { fresh: false },
-  );
-
   /** `POST /api/capture/runs/$shortcode/undo`: Side Panel instant Undo. */
   const runUndo: HttpRouteHandlers<{ shortcode: string }, "POST" | "OPTIONS"> =
     {
@@ -1175,7 +1152,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     runScreenshot,
     search,
     quickAction,
-    statementDiff,
     commandsNext,
     evidence,
     commandResult,
