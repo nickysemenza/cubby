@@ -13,14 +13,11 @@ struct TodayTrendRows: View {
     @State private var selection = MarkSelection()
 
     var body: some View {
-        switch model.state {
+        switch model.load.state {
         case .loading:
             LoadingIndicator(label: "Loading trends")
                 .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
-        case .failed(let message):
-            InlineLoadFailure(message: message, isRetrying: model.isLoading) {
-                await model.refresh(reloadCatalog: true)
-            }
+        case .failed: EmptyView()
         case .loaded(let frame):
             let lanes = TodayTrendsModel.rows(frame)
             if lanes.isEmpty {
@@ -32,15 +29,11 @@ struct TodayTrendRows: View {
                         selection: $selection)
                 }
             }
-            if let error = model.refreshError {
-                InlineLoadFailure(message: error, isRetrying: model.isLoading) {
-                    await model.refresh(reloadCatalog: true)
-                }
-            }
         }
+        RetainedLoadFailure(load: model.load) { await model.refresh(reloadCatalog: true) }
         destination("Spending by category", icon: .money, route: .spendingBreakdown)
             .accessibilityIdentifier("today.trends.spending")
-        if case .loaded(let frame) = model.state,
+        if let frame = model.load.value,
             TodayTrendsModel.rows(frame).contains(where: { $0.metric == .healthSleepDuration })
         {
             destination("Sleep stages", icon: .sleep, route: .healthArchive)

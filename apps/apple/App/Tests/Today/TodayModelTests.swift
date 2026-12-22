@@ -115,10 +115,10 @@ struct TodayModelTests {
         let firstPendingValue = await pendingIterator.next()
         let firstPending = try #require(firstPendingValue)
 
-        await waitUntil { Self.loadedTaskName(model.tasks) == "Water seedlings" }
-        #expect(model.mealsIsLoading)
-        #expect(Self.loadedTaskName(model.tasks) == "Water seedlings")
-        if case .loaded(let briefing) = model.tasks {
+        await waitUntil { Self.loadedTaskName(model.tasks.state) == "Water seedlings" }
+        #expect(model.meals.isLoading)
+        #expect(Self.loadedTaskName(model.tasks.state) == "Water seedlings")
+        if case .loaded(let briefing) = model.tasks.state {
             let figures = ReportPresentation(briefing).blocks.flatMap {
                 block -> [ReportPresentation.Figure] in
                 if case .stats(_, let figures) = block { return figures }
@@ -130,7 +130,7 @@ struct TodayModelTests {
         TodayModelStub.respond(to: firstPending, status: 500, data: Self.failurePayload)
         pendingContinuation.finish()
         await refresh.value
-        if case .failed(let message) = model.events {
+        if case .failed(let message) = model.events.state {
             #expect(message == "TEST: Still offline")
         } else {
             Issue.record("Expected a failed calendar section")
@@ -160,9 +160,9 @@ struct TodayModelTests {
         shouldFail.withLock { $0 = true }
         await model.refreshTasks()
 
-        #expect(Self.loadedTaskName(model.tasks) == "Water seedlings")
-        #expect(model.tasksError == "TEST: Still offline")
-        #expect(model.tasksIsLoading == false)
+        #expect(Self.loadedTaskName(model.tasks.state) == "Water seedlings")
+        #expect(model.tasks.refreshError == "TEST: Still offline")
+        #expect(model.tasks.isLoading == false)
     }
 
     @Test
@@ -193,7 +193,7 @@ struct TodayModelTests {
         shouldFail.withLock { $0 = true }
         await model.refreshEvents(now: now)
 
-        guard case .loaded(let entries) = model.events else {
+        guard case .loaded(let entries) = model.events.state else {
             Issue.record("Expected retained calendar events")
             return
         }
@@ -206,8 +206,8 @@ struct TodayModelTests {
         #expect(entry.htmlLink?.host == "calendar.google.com")
         #expect(entry.card.detail == "Community · Recurring")
         #expect(TodaySchedule(entries: entries, now: now).ongoing.map(\.id) == [entry.id])
-        #expect(model.eventsError == "TEST: Still offline")
-        #expect(!model.eventsIsLoading)
+        #expect(model.events.refreshError == "TEST: Still offline")
+        #expect(!model.events.isLoading)
     }
 
     @Test
@@ -260,22 +260,22 @@ struct TodayModelTests {
         await model.refresh()
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: model.meals,
+                tasks: model.tasks.state, meals: model.meals.state,
                 nutrition: .failed("TEST: Still offline"), changesError: "TEST: Still offline"
             ) == "TEST: Still offline")
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: model.meals,
+                tasks: model.tasks.state, meals: model.meals.state,
                 nutrition: .failed("NUTRITION: Upstream response"), changesError: "TEST: Still offline"
             ) == "TEST: Still offline\n\nNUTRITION: Upstream response")
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: .loaded([]),
+                tasks: model.tasks.state, meals: .loaded([]),
                 nutrition: .failed("TEST: Still offline"), changesError: "TEST: Still offline"
             ) == nil)
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: model.meals,
+                tasks: model.tasks.state, meals: model.meals.state,
                 nutrition: .loading, changesError: "TEST: Still offline"
             ) == nil)
     }

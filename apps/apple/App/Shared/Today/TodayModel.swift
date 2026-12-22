@@ -44,29 +44,16 @@ struct TodayCreation: Identifiable, Hashable {
 @MainActor
 @Observable
 final class TodayModel {
-    private(set) var tasks: TodaySectionState<EntityReportOut> = .loading
-    private(set) var events: TodaySectionState<[CalendarEntry]> = .loading
-    private(set) var meals: TodaySectionState<[EntityRow]> = .loading
-
-    private(set) var tasksIsLoading = false
-    private(set) var eventsIsLoading = false
-    private(set) var eventsError: String?
-    private(set) var mealsIsLoading = false
-    private(set) var tasksError: String?
-    private(set) var mealsError: String?
+    let tasks = RetainedLoad<EntityReportOut>(context: "today.tasks")
+    let events = RetainedLoad<[CalendarEntry]>(context: "today.events")
+    let meals = RetainedLoad<[EntityRow]>(context: "today.meals")
 
     /// Runs the briefing rows' commands (a task's Done) on the shared report-command path; a
     /// finished command reloads the briefing.
     let taskCommands: ReportSlotModel
 
     private let client: CubbyClient
-    private var tasksGeneration = 0
-    private var mealsGeneration = 0
-    private var tasksRequest: Task<Void, Never>?
-    private var eventsGeneration = 0
-    private var eventsRequest: Task<Void, Never>?
     private var eventsDay: EpochDay?
-    private var mealsRequest: Task<Void, Never>?
 
     init(client: CubbyClient) {
         self.client = client
@@ -83,122 +70,24 @@ final class TodayModel {
     }
 
     func refreshTasks() async {
-        tasksRequest?.cancel()
-        tasksGeneration += 1
-        let generation = tasksGeneration
-        tasksIsLoading = true
-        tasksError = nil
-        let retained = loadedTasks
-        let client = client
-        let request = Task { [weak self] in
-            do {
-                let value = try await client.todayBriefing()
-                try Task.checkCancellation()
-                guard let self, generation == self.tasksGeneration else { return }
-                self.tasks = .loaded(value)
-            } catch is CancellationError {
-                // A newer refresh owns this section.
-            } catch {
-                guard let self, generation == self.tasksGeneration else { return }
-                let message = error.userMessage
-                if let retained {
-                    self.tasksError = message
-                    self.tasks = .loaded(retained)
-                } else {
-                    self.tasks = .failed(message)
-                }
-                Diagnostics.report(error, context: "today.tasks")
-            }
-        }
-        tasksRequest = request
-        await request.value
-        guard generation == tasksGeneration else { return }
-        tasksRequest = nil
-        tasksIsLoading = false
+        await tasks.refresh { [client] in try await client.todayBriefing() }
     }
 
     func refreshMeals() async {
-        mealsRequest?.cancel()
-        mealsGeneration += 1
-        let generation = mealsGeneration
-        mealsIsLoading = true
-        mealsError = nil
-        let retained = loadedMeals
-        let client = client
-        let request = Task { [weak self] in
-            do {
-                let value = try await client.meals(on: .now)
-                try Task.checkCancellation()
-                guard let self, generation == self.mealsGeneration else { return }
-                self.meals = .loaded(value)
-            } catch is CancellationError {
-                // A newer refresh owns this section.
-            } catch {
-                guard let self, generation == self.mealsGeneration else { return }
-                let message = error.userMessage
-                if let retained {
-                    self.mealsError = message
-                    self.meals = .loaded(retained)
-                } else {
-                    self.meals = .failed(message)
-                }
-                Diagnostics.report(error, context: "today.meals")
-            }
-        }
-        mealsRequest = request
-        await request.value
-        guard generation == mealsGeneration else { return }
-        mealsRequest = nil
-        mealsIsLoading = false
+        await meals.refresh { [client] in try await client.meals(on: .now) }
     }
 
     func refreshEvents(now: Date = .now) async {
-        eventsRequest?.cancel()
-        eventsGeneration += 1
-        let generation = eventsGeneration
         let day = CalendarDays.householdToday(now)
         if eventsDay != day {
-            events = .loading
+            events.reset()
             eventsDay = day
         }
-        eventsIsLoading = true
-        eventsError = nil
-        let client = client
-        let request = Task { [weak self] in
-            do {
-                let range = DayRange(start: day, end: day + 1)
-                let response = try await client.calendarRange(range, kinds: [.event], includeTimed: true)
-                try Task.checkCancellation()
-                guard let self, generation == self.eventsGeneration else { return }
-                self.events = .loaded(CalendarWindow(range: range, response: response).entries(on: day))
-            } catch  where error.isCancellation {
-                return
-            } catch {
-                guard let self, generation == self.eventsGeneration else { return }
-                let message = error.userMessage
-                if case .loaded = self.events {
-                    self.eventsError = message
-                } else {
-                    self.events = .failed(message)
-                }
-                Diagnostics.report(error, context: "today.events")
-            }
+        await events.refresh { [client] in
+            let range = DayRange(start: day, end: day + 1)
+            let response = try await client.calendarRange(range, kinds: [.event], includeTimed: true)
+            return CalendarWindow(range: range, response: response).entries(on: day)
         }
-        eventsRequest = request
-        await request.value
-        guard generation == eventsGeneration else { return }
-        eventsRequest = nil
-        eventsIsLoading = false
-    }
-
-    private var loadedTasks: EntityReportOut? {
-        if case .loaded(let value) = tasks { return value }
-        return nil
-    }
-
-    private var loadedMeals: [EntityRow]? {
-        if case .loaded(let value) = meals { return value }
-        return nil
     }
 
     /// A total outage has one recovery path. Deduplicate identical transport diagnostics while

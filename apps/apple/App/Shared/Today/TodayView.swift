@@ -222,9 +222,7 @@ struct TodayView: View {
                 let nutrition = nutrition
                 TodayContent(
                     dateText: displayDate,
-                    tasks: today.tasks, meals: today.meals, events: today.events,
-                    taskCommands: today.taskCommands,
-                    nutrition: nutrition?.state ?? .loading,
+                    today: today, nutrition: nutrition,
                     nutritionDay: householdDay,
                     onRefresh: {
                         async let changesRefresh: Void = highlights.refresh(client: model.client)
@@ -241,17 +239,6 @@ struct TodayView: View {
                         }
                         _ = await (changesRefresh, countsRefresh, needsYouRefresh, trendsRefresh)
                     },
-                    tasksError: today.tasksError, mealsError: today.mealsError,
-                    eventsError: today.eventsError,
-                    nutritionError: nutrition?.refreshError,
-                    onRetryTasks: { await today.refreshTasks() },
-                    onRetryEvents: { await today.refreshEvents() },
-                    onRetryMeals: { await today.refreshMeals() },
-                    onRetryNutrition: { await nutrition?.refresh() },
-                    tasksIsLoading: today.tasksIsLoading,
-                    mealsIsLoading: today.mealsIsLoading,
-                    eventsIsLoading: today.eventsIsLoading,
-                    nutritionIsLoading: nutrition?.isLoading ?? false,
                     highlights: highlights,
                     browseCounts: browseCounts,
                     needsYou: needsYou,
@@ -419,26 +406,10 @@ struct TodayView: View {
 
 struct TodayContent: View {
     let dateText: String
-    let tasks: TodaySectionState<EntityReportOut>
-    let meals: TodaySectionState<[EntityRow]>
-    var events: TodaySectionState<[CalendarEntry]> = .loaded([])
-    /// Runs the briefing rows' commands; nil (previews) draws them inert.
-    var taskCommands: ReportSlotModel? = nil
-    var nutrition: TodaySectionState<MealNutritionOut> = .loading
-    var nutritionDay = HouseholdDay.string(for: .now)
+    let today: TodayModel
+    let nutrition: MealNutritionModel?
+    let nutritionDay: String
     let onRefresh: @Sendable () async -> Void
-    var tasksError: String?
-    var mealsError: String?
-    var eventsError: String?
-    var nutritionError: String?
-    var onRetryTasks: (@Sendable () async -> Void)?
-    var onRetryEvents: (@Sendable () async -> Void)?
-    var onRetryMeals: (@Sendable () async -> Void)?
-    var onRetryNutrition: (@Sendable () async -> Void)?
-    var tasksIsLoading = false
-    var mealsIsLoading = false
-    var eventsIsLoading = false
-    var nutritionIsLoading = false
     var highlights: WorkHighlightsModel?
     var browseCounts: BrowseCountsModel?
     var needsYou: TodayNeedsYouModel?
@@ -467,8 +438,10 @@ struct TodayContent: View {
     var body: some View {
         Group {
             if let message = TodayModel.failureMessage(
-                tasks: tasks, meals: meals, nutrition: nutrition,
-                changesError: highlights?.entries.isEmpty == true ? highlights?.error : nil, events: events)
+                tasks: today.tasks.state, meals: today.meals.state,
+                nutrition: nutrition?.load.state ?? .loading,
+                changesError: highlights?.entries.isEmpty == true ? highlights?.error : nil,
+                events: today.events.state)
             {
                 LoadFailureView(title: "Couldn’t load Today", message: message, retry: onRefresh)
             } else {
@@ -549,14 +522,12 @@ struct TodayContent: View {
     #endif
 
     @ViewBuilder private var taskContent: some View {
-        switch tasks {
+        switch today.tasks.state {
         case .loading: loadingRow("Loading tasks")
-        case .failed(let message):
-            InlineLoadFailure(
-                message: message, isRetrying: tasksIsLoading, retry: onRetryTasks ?? onRefresh)
+        case .failed: EmptyView()
         case .loaded(let briefing):
             let presentation = TodayBriefingPresentation(briefing)
-            ReportBlocksView(report: ReportPresentation(presentation.tasks), model: taskCommands)
+            ReportBlocksView(report: ReportPresentation(presentation.tasks), model: today.taskCommands)
             ForEach(presentation.moreReady, id: \.self) { footer in
                 NavigationLink(value: Route.entityList(.task)) {
                     TodayLinkLabel(title: footer, symbol: .more)
@@ -565,11 +536,8 @@ struct TodayContent: View {
             }
             if presentation.hasNoTasks { createRow(.task) }
         }
-        if let tasksError {
-            InlineLoadFailure(
-                message: tasksError, isRetrying: tasksIsLoading, retry: onRetryTasks ?? onRefresh)
-        }
-        if let failure = taskCommands?.actionError {
+        RetainedLoadFailure(load: today.tasks) { await today.refreshTasks() }
+        if let failure = today.taskCommands.actionError {
             ActionFailureNotice(title: "Couldn’t update task", message: failure)
         }
     }
@@ -596,16 +564,17 @@ struct TodayContent: View {
 
     @ViewBuilder
     private var eventsSection: some View {
-        switch events {
+        switch today.events.state {
         case .loading:
             eventGroup { loadingRow("Loading calendar") }
-        case .failed(let message):
-            eventGroup { eventFailure(message) }
+        case .failed:
+            eventGroup { eventFailure }
         case .loaded(let entries):
-            if !entries.isEmpty || eventsError != nil {
+            let failed = today.events.failure != nil
+            if !entries.isEmpty || failed {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     let schedule = TodaySchedule(entries: entries, now: context.date)
-                    if !schedule.isEmpty || eventsError != nil {
+                    if !schedule.isEmpty || failed {
                         eventGroup {
                             ForEach(schedule.ongoing) { eventButton($0, ongoing: true) }
                             ForEach(schedule.upcoming) { eventButton($0) }
@@ -616,7 +585,7 @@ struct TodayContent: View {
                                     .accessibilityAddTraits(.isHeader)
                                 ForEach(schedule.allDay) { eventButton($0, compact: true) }
                             }
-                            if let eventsError { eventFailure(eventsError) }
+                            eventFailure
                         }
                     }
                 }
@@ -644,17 +613,14 @@ struct TodayContent: View {
         .todayRowStyle()
     }
 
-    private func eventFailure(_ message: String) -> some View {
-        InlineLoadFailure(
-            message: message, isRetrying: eventsIsLoading, retry: onRetryEvents ?? onRefresh)
+    private var eventFailure: some View {
+        RetainedLoadFailure(load: today.events) { await today.refreshEvents() }
     }
 
     @ViewBuilder private var mealContent: some View {
-        switch meals {
+        switch today.meals.state {
         case .loading: loadingRow("Loading meals")
-        case .failed(let message):
-            InlineLoadFailure(
-                message: message, isRetrying: mealsIsLoading, retry: onRetryMeals ?? onRefresh)
+        case .failed: EmptyView()
         case .loaded(let rows):
             if rows.isEmpty {
                 emptyStateText("No meals planned")
@@ -667,18 +633,13 @@ struct TodayContent: View {
                     .recordListRowInsets()
             }
         }
-        if let mealsError {
-            InlineLoadFailure(
-                message: mealsError, isRetrying: mealsIsLoading, retry: onRetryMeals ?? onRefresh)
-        }
+        RetainedLoadFailure(load: today.meals) { await today.refreshMeals() }
     }
 
     @ViewBuilder private var nutritionContent: some View {
-        switch nutrition {
+        switch nutrition?.load.state ?? .loading {
         case .loading: loadingRow("Loading nutrition")
-        case .failed(let message):
-            InlineLoadFailure(
-                message: message, isRetrying: nutritionIsLoading, retry: onRetryNutrition ?? onRefresh)
+        case .failed: EmptyView()
         case .loaded(let summary):
             MealNutritionCompactView(summary: summary)
             NavigationLink(value: Route.nutrition(day: nutritionDay)) {
@@ -686,9 +647,8 @@ struct TodayContent: View {
             }
             .todayRowStyle()
         }
-        if let nutritionError {
-            InlineLoadFailure(
-                message: nutritionError, isRetrying: nutritionIsLoading, retry: onRetryNutrition ?? onRefresh)
+        if let nutrition {
+            RetainedLoadFailure(load: nutrition.load) { await nutrition.refresh() }
         }
     }
 
@@ -843,7 +803,7 @@ struct TodayContent: View {
     private func mealRow(_ meal: EntityRow) -> some View {
         let descriptor = EntityCatalog[.meal]
         var supplied: Set<String> = ["date"]
-        if case .loaded(let rows) = meals {
+        if let rows = today.meals.value {
             let rails = rows.flatMap { EntityRowPresentation.rail(descriptor: descriptor, row: $0) }
             if rails.allSatisfy({ $0.value == nil && $0.sub == nil }) {
                 supplied.formUnion(rails.map(\.id))

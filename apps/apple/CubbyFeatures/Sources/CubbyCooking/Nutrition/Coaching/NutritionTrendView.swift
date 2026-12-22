@@ -95,28 +95,20 @@ package struct NutritionTrendView: View {
 
     @ViewBuilder private func content(model: NutritionTrendModel) -> some View {
         List {
-            if let refreshError = model.refreshError {
+            if model.load.failure != nil {
                 Section {
-                    InlineLoadFailure(message: refreshError, isRetrying: model.isLoading) {
-                        await model.refresh()
-                    }
-                    .sunroomRowOnPhone()
+                    RetainedLoadFailure(load: model.load) { await model.refresh() }
+                        .sunroomRowOnPhone()
                 }
             }
 
-            switch model.state {
+            switch model.load.state {
             case .loading:
                 Section {
                     LoadingIndicator(label: "Loading coaching overview")
                         .sunroomRowOnPhone()
                 }
-            case .failed(let message):
-                Section {
-                    InlineLoadFailure(message: message, isRetrying: model.isLoading) {
-                        await model.refresh()
-                    }
-                    .sunroomRowOnPhone()
-                }
+            case .failed: EmptyView()
             case .loaded(let overview):
                 let showMigrationTools = CoachingFormat.hasImportedHistoryContext(for: overview)
                 controlsSection(model: model, overview: overview)

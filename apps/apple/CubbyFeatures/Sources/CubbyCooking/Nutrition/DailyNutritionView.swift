@@ -170,20 +170,13 @@ package struct DailyNutritionView: View {
                     }
                 }
 
-                if let refreshError = diary.refreshError {
-                    InlineLoadFailure(message: refreshError, isRetrying: diary.isLoading) {
-                        await diary.load()
-                    }
-                }
+                RetainedLoadFailure(load: diary.summaryLoad) { await diary.load() }
 
-                switch diary.state {
+                switch diary.summaryLoad.state {
                 case .loading:
                     LoadingIndicator(label: "Loading nutrition diary")
                         .frame(maxWidth: .infinity, minHeight: 200)
-                case .failed(let message):
-                    InlineLoadFailure(message: message, isRetrying: diary.isLoading) {
-                        await diary.load()
-                    }
+                case .failed: EmptyView()
                 case .loaded:
                     if diary.canReviewDay, let reviewed = diary.selectedWeekDay, reviewed.isReviewedIncomplete
                     {
