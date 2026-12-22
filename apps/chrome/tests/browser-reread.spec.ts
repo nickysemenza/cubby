@@ -2555,8 +2555,11 @@ test("a read nobody asked for leaves the page's pictures alone", async () => {
     // The page loads its own photo. The one it had not shown stays hidden.
     expect(fetched).not.toContain(mug);
 
+    // Capture looks for more work 350 ms after a read, then every 2.5 s. This
+    // read alone takes about 9 s, so ring for it instead of racing that look.
     queueRead(mock, url, "store.example");
-    await expect.poll(() => mock.results.length).toBe(2);
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => mock.results.length, { timeout: 20_000 }).toBe(2);
     expect(mock.results[1]).toMatchObject({
       observation: {
         images: [
