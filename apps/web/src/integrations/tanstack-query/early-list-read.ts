@@ -53,11 +53,8 @@ type EarlyRead = {
   response: Promise<Response>;
 };
 
-declare global {
-  interface Window {
-    __cubbyEarlyRead?: EarlyRead;
-  }
-}
+/** Only the inline script below sets it. */
+type EarlyReadWindow = Window & { __cubbyEarlyRead?: EarlyRead };
 
 const requests = Object.fromEntries(
   Object.entries(EARLY_LIST_READS).map(([path, read]) => [
@@ -97,9 +94,10 @@ export function claimEarlyRead(
   init: RequestInit,
 ): Promise<Response> | undefined {
   if (typeof window === "undefined") return undefined;
-  const early = window.__cubbyEarlyRead;
+  const page: EarlyReadWindow = window;
+  const early = page.__cubbyEarlyRead;
   if (!early || early.url !== url || early.body !== init.body) return undefined;
-  delete window.__cubbyEarlyRead;
+  delete page.__cubbyEarlyRead;
   if (
     performance.now() - early.at > EARLY_READ_MAX_AGE_MS ||
     new Headers(init.headers).has(STRONG_READ_HEADER)
