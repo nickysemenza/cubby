@@ -161,7 +161,7 @@ vi.mock("~/entity/components/entity-ref-link", () => ({
     </span>
   ),
 }));
-it("keeps the exact proposed order number beside Pi's linked receipt rationale", () => {
+it("still shows what an older Run proposed, with nothing to approve", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <BrowserRepairRunView
@@ -230,9 +230,10 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
       />
     </QueryClientProvider>,
   );
-  expect(
-    screen.getByRole("checkbox", { name: "Fill missing order number" }),
-  ).toBeTruthy();
+  expect(screen.getByText("Expired")).toBeTruthy();
+  expect(screen.getByText("Fill missing order number")).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: /approve|reject/i })).toBeNull();
   expect(screen.getByText("https://store.example/orders/123")).toBeTruthy();
   expect(screen.getByText("product PRD-23456")).toBeTruthy();
   expect(screen.getByText("SKU: BLUE-42")).toBeTruthy();
@@ -257,7 +258,7 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
   ).toBeTruthy();
 });
 
-it("shows the source and whole parcel before member approval", () => {
+it("still shows the source and whole parcel an older Run proposed", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <BrowserRepairRunView
@@ -294,7 +295,7 @@ it("shows the source and whole parcel before member approval", () => {
       />
     </QueryClientProvider>,
   );
-  expect(screen.getByRole("checkbox", { name: "Two blue cups" })).toBeTruthy();
+  expect(screen.getByText("Two blue cups")).toBeTruthy();
   expect(
     screen.getByText(/store.example.*TESTTRACKA contains two blue cups/),
   ).toBeTruthy();

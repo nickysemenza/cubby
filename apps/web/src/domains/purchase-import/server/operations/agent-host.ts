@@ -666,8 +666,7 @@ class PurchaseImportRunAgentHost
         if (
           !body ||
           (body.signalKind !== "browser_command" &&
-            body.signalKind !== "member_intervention" &&
-            body.signalKind !== "member_approval") ||
+            body.signalKind !== "member_intervention") ||
           typeof body.taskId !== "string" ||
           !Number.isSafeInteger(numericTaskId) ||
           numericTaskId <= 0 ||

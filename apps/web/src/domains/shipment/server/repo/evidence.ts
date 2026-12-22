@@ -1017,10 +1017,7 @@ function carriesParcelNumber(
 
 // Validate all proposed lines in one read before exposing record links in
 // review. The caller has already fenced the purchases by member and Run.
-export async function validateParcelLines(
-  db: Database,
-  lines: readonly ParcelLine[],
-) {
+async function validateParcelLines(db: Database, lines: readonly ParcelLine[]) {
   if (!lines.length) return;
   const wanted = requestedRows(
     lines,

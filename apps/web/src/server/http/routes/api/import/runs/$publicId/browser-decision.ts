@@ -1,5 +1,4 @@
 import {
-  browserApprovalDecisionInput,
   browserInterventionDecisionInput,
   browserUndoDecisionInput,
 } from "@cubby/schemas/browser-repair";
@@ -11,10 +10,6 @@ import { importRunMember } from "~/server/http/import-run-member";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 const decisionRequestSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("approval"),
-    payload: browserApprovalDecisionInput,
-  }),
   z.object({
     kind: z.literal("intervention"),
     taskId: z.string().trim().min(1).max(256),
@@ -48,23 +43,9 @@ export const handlers: ServerRouteHandlers<"/api/import/runs/$publicId/browser-d
           { status: 400, headers },
         );
       }
-      const {
-        decideBrowserRepairProposal,
-        respondBrowserIntervention,
-        undoBrowserRepairProposal,
-      } =
+      const { respondBrowserIntervention, undoBrowserRepairProposal } =
         await import("~/domains/retailer-capture/server/operations/browser-repair");
       try {
-        if (parsed.data.kind === "approval") {
-          const result = await decideBrowserRepairProposal(
-            context.db,
-            { userId: context.auth.userId },
-            party,
-            id.data,
-            parsed.data.payload,
-          );
-          return Response.json(result, { status: 200, headers });
-        }
         if (parsed.data.kind === "undo") {
           const result = await undoBrowserRepairProposal(
             context.db,

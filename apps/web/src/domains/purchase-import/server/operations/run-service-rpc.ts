@@ -13,8 +13,6 @@ export const REMOTE_RUN_SERVICES = [
   "enqueueBrowserCommand",
   "readBrowserCommand",
   "saveBrowserRepairProposal",
-  "readBrowserRepairProposal",
-  "applyBrowserRepairProposal",
   "settledRepairSignals",
 ] as const;
 export type RemoteRunService = (typeof REMOTE_RUN_SERVICES)[number];

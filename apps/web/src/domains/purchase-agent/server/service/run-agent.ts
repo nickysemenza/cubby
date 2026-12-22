@@ -73,7 +73,6 @@ import {
   initialInspectionHook,
   BrowserInvestigationDoc,
   browserRepairExtension,
-  MemberApprovalSignal,
   MemberInterventionSignal,
   projectBrowserLiveState,
   publicProductResearchExtension,
@@ -1688,11 +1687,7 @@ export class PurchaseImportRunAgent
       );
     const parsed = z
       .object({
-        signalKind: z.enum([
-          "browser_command",
-          "member_intervention",
-          "member_approval",
-        ]),
+        signalKind: z.enum(["browser_command", "member_intervention"]),
         taskId: z.string().min(1),
         key: z.string().min(1),
         value: z.record(z.string(), z.json()),
@@ -1727,19 +1722,12 @@ export class PurchaseImportRunAgent
     const result =
       signalKind === "browser_command"
         ? await this.harness.signal(piTaskId, BrowserCommandSignal, key, value)
-        : signalKind === "member_intervention"
-          ? await this.harness.signal(
-              piTaskId,
-              MemberInterventionSignal,
-              key,
-              value,
-            )
-          : await this.harness.signal(
-              piTaskId,
-              MemberApprovalSignal,
-              key,
-              value,
-            );
+        : await this.harness.signal(
+            piTaskId,
+            MemberInterventionSignal,
+            key,
+            value,
+          );
     return Response.json({ result });
   }
 
