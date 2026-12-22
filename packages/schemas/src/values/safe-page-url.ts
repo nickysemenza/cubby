@@ -151,3 +151,15 @@ export function verifiedPageUrl(value: string): string | null {
   url.hash = "";
   return url.href;
 }
+
+const TRACKING_PARAM =
+  /^(?:utm_\w+|fbclid|gclid|ref_?|p[fd]_rd_\w+|qid|sr|psc|_encoding)$/iu;
+
+/** {@link verifiedPageUrl} of an address without its tracking parameters. */
+export function untrackedPageUrl(value: string): string | null {
+  const url = URL.parse(value);
+  const keys = [...(url?.searchParams.keys() ?? [])];
+  for (const key of keys.filter((one) => TRACKING_PARAM.test(one)))
+    url?.searchParams.delete(key);
+  return url && verifiedPageUrl(url.href);
+}
