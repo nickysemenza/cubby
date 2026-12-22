@@ -5,8 +5,8 @@ import type {
 
 import { formatCount } from "~/lib/number-format";
 
-import { withoutPlanning } from "./report-figures";
-import { money, moneyRange } from "./report-parts";
+import { designBuildPrice, withoutPlanning } from "./report-figures";
+import { money, roundedMoney, roundedRange } from "./report-parts";
 
 type Comparison = NonNullable<ProjectReportOut["comparison"]>;
 
@@ -15,7 +15,7 @@ const NAMED_PHASES = 4;
 const listed = new Intl.ListFormat("en-US", { type: "conjunction" });
 
 const compared = (difference: number) =>
-  `${money(Math.abs(difference))} ${difference < 0 ? "less" : "more"}`;
+  `about ${roundedMoney(Math.abs(difference))} ${difference < 0 ? "less" : "more"}`;
 
 type WithoutPlanning = ReturnType<typeof withoutPlanning>;
 
@@ -25,8 +25,8 @@ type WithoutPlanning = ReturnType<typeof withoutPlanning>;
  */
 const headline = ({ paid, withGc }: Comparison, ownPlans: WithoutPlanning) =>
   ownPlans
-    ? `You paid ${money(paid)}. A general contractor may have charged about ${money(withGc.likely)} with design, or ${money(ownPlans.price.likely)} without it.`
-    : `You paid ${money(paid)}. A general contractor may have charged about ${money(withGc.likely)}.`;
+    ? `You paid ${money(paid)}. A general contractor may have charged about ${roundedMoney(withGc.likely)} with design, or ${roundedMoney(ownPlans.price.likely)} without it.`
+    : `You paid ${money(paid)}. A general contractor may have charged about ${roundedMoney(withGc.likely)}.`;
 
 const contractorDifference = (
   { paid, withGc }: Comparison,
@@ -41,7 +41,7 @@ const contractorDifference = (
 /** The cheaper way to hand it off: no contractor, and no markup. */
 const withoutContractor = ({ paid, direct, gcMarkup }: Comparison) =>
   gcMarkup.likely > 0
-    ? `Hiring each trade yourself may have cost about ${money(direct.likely)}, which is ${compared(direct.likely - paid)} than you paid.`
+    ? `Hiring each trade yourself may have cost about ${roundedMoney(direct.likely)}, which is ${compared(direct.likely - paid)} than you paid.`
     : null;
 
 interface PricedPhase {
@@ -71,7 +71,9 @@ function largestPhases(phases: readonly PricedPhase[], saved: number) {
     .slice(0, NAMED_PHASES);
   if (saved <= 0 || named.length === 0) return null;
   return `Before contractor markup, the largest differences by phase are ${listed.format(
-    named.map(({ name, difference }) => `${name} (${money(difference)})`),
+    named.map(
+      ({ name, difference }) => `${name} (${roundedMoney(difference)})`,
+    ),
   )}.`;
 }
 
@@ -87,7 +89,7 @@ function hiredPhases(phases: readonly PricedPhase[]) {
 function hourly(report: ProjectReportOut, saved: number) {
   const labor = report.outline?.content.labor;
   if (!labor || labor.hoursLow <= 0 || saved <= 0) return null;
-  return `You worked an estimated ${formatCount(labor.hoursLow)} to ${formatCount(labor.hoursHigh)} hours. The difference works out to ${money(saved / labor.hoursHigh)} to ${money(saved / labor.hoursLow)} for each hour.`;
+  return `You worked an estimated ${formatCount(labor.hoursLow)} to ${formatCount(labor.hoursHigh)} hours. The difference works out to about ${roundedMoney(saved / labor.hoursHigh)} to ${roundedMoney(saved / labor.hoursLow)} for each hour.`;
 }
 
 /**
@@ -104,13 +106,17 @@ export function Takeaway({ report }: { report: ProjectReportOut }) {
   };
   const ownPlans = withoutPlanning(report);
   const phases = pricedPhases(report);
+  const designBuild = ownPlans ? designBuildPrice(report) : null;
   const points = [
+    designBuild === null
+      ? null
+      : `A high-end design-build firm could be about ${roundedMoney(designBuild)}, with design.`,
     contractorDifference(comparison, ownPlans),
     withoutContractor(comparison),
     largestPhases(phases, saved.likely),
     hiredPhases(phases),
     hourly(report, saved.likely),
-    `What you paid comes from your expenses. The contractor price is an estimate, so the difference could be ${moneyRange(saved)}.`,
+    `What you paid comes from your expenses. The contractor price is a rounded estimate, so the difference could be ${roundedRange(saved)}.`,
   ].filter((point) => point !== null);
   return (
     <div className="flex min-w-0 flex-col gap-4">
