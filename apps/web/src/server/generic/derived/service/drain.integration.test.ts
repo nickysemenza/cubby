@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { Pool } from "pg";
+import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -89,7 +89,7 @@ describe("derived write drain", () => {
     const item = await project("rollback batch");
     await drainAll();
     const pool = tracePool(
-      new Pool({ connectionString: ctx.databaseUrl }),
+      createPostgresPool({ connectionString: ctx.databaseUrl }),
       "strong",
     );
     try {

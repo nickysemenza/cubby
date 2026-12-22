@@ -18623,7 +18623,9 @@ async function reconcileRegularOrderObservationTarget(
     if (match.reason === "unowned_sibling_order")
       return receiptTargetConflict(
         observation.id,
-        "Another store's Purchase has this order number and no owner. Set who bought it, then settle this order again.",
+        purchaserId
+          ? "Another store's Purchase has this order number and no owner. Set who bought it, then settle this order again."
+          : "This order has no owner, and another store's Purchase has its number. Set who placed this order, then settle it again.",
       );
     return reviewOrderMatch(tx, observation, ctx, purchaserId, match);
   }

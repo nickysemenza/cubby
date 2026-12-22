@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/source-transaction-record";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
-import { Pool } from "pg";
+import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -686,7 +686,7 @@ describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & 
     const import1 = importIds[0]!;
     const obs1 = observationIds[0]!;
 
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const conn2 = await pool.connect();
     try {
       await withTransaction(ctx.db, async (tx) => {
@@ -733,7 +733,7 @@ describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & 
     ];
     const obs1 = observationIds[0]!;
 
-    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const conn2 = await pool.connect();
     const observer = await pool.connect();
     try {

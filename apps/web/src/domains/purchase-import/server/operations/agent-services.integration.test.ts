@@ -98,6 +98,7 @@ import {
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
+import { updateMemberSettings } from "~/domains/retailer-capture/server/repo/settings";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -2024,6 +2025,18 @@ describe("non-agent host service authority", () => {
       },
     });
     expect(JSON.stringify(exchange)).not.toContain(command.claimToken);
+    const block = (deniedDomains: string[]) =>
+      updateMemberSettings(ctx.db, one.member, { deniedDomains });
+    await block([new URL(url).hostname]);
+    expect(
+      await readCaptureExchange(
+        ctx.db,
+        one.member,
+        command.runShortcode,
+        pageRef,
+      ),
+    ).toMatchObject({ response: { status: "completed", observation: null } });
+    await block([]);
     expect(
       await readCaptureExchange(
         ctx.db,
