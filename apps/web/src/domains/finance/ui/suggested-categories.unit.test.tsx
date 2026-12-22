@@ -419,7 +419,11 @@ it("gives a fact a column where rows differ, and says a shared one once", async 
     }),
     reviewed,
   );
-  expect(await screen.findByRole("link", { name: /^Refund/u })).toBeVisible();
+  expect(
+    await screen.findByRole("link", {
+      name: /^Refund, no item details/u,
+    }),
+  ).toBeVisible();
   expect(screen.getByText("−$10.00")).toHaveClass("text-positive");
   expect(screen.getByRole("link", { name: /^Cabin · Filter/u })).toBeVisible();
   const headers = screen
