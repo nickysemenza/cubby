@@ -105,6 +105,9 @@ const MAX_ACTIVITY = 40;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+const finiteOrZero = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
+
 function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_RE.test(value);
 }
@@ -294,14 +297,8 @@ export async function writeConnection(
       ]);
       const nextSeq =
         Math.max(
-          typeof storedSeq["configSyncSeq"] === "number" &&
-            Number.isFinite(storedSeq["configSyncSeq"])
-            ? storedSeq["configSyncSeq"]
-            : 0,
-          typeof storedSeq["configWrittenSeq"] === "number" &&
-            Number.isFinite(storedSeq["configWrittenSeq"])
-            ? storedSeq["configWrittenSeq"]
-            : 0,
+          finiteOrZero(storedSeq["configSyncSeq"]),
+          finiteOrZero(storedSeq["configWrittenSeq"]),
         ) + 1;
       await chrome.storage.local.remove(["activity", "config", "connection"]);
       await chrome.storage.local.set({
@@ -340,10 +337,7 @@ export async function rotateBrowserInstallation(
 export function nextConfigSyncSeq(): Promise<number> {
   return writeInOrder(async () => {
     const { configSyncSeq } = await chrome.storage.local.get("configSyncSeq");
-    const next =
-      (typeof configSyncSeq === "number" && Number.isFinite(configSyncSeq)
-        ? configSyncSeq
-        : 0) + 1;
+    const next = finiteOrZero(configSyncSeq) + 1;
     await chrome.storage.local.set({ configSyncSeq: next });
     return next;
   });
@@ -358,11 +352,7 @@ export function recordConfigSyncRevoked(
     if (!sameConnection(connection, source)) return;
     const { configWrittenSeq } =
       await chrome.storage.local.get("configWrittenSeq");
-    const written =
-      typeof configWrittenSeq === "number" && Number.isFinite(configWrittenSeq)
-        ? configWrittenSeq
-        : 0;
-    if (seq >= written)
+    if (seq >= finiteOrZero(configWrittenSeq))
       await chrome.storage.local.set({ configWrittenSeq: seq });
   });
 }
@@ -383,12 +373,7 @@ export function writeConfig(
     if (seq !== undefined) {
       const { configWrittenSeq } =
         await chrome.storage.local.get("configWrittenSeq");
-      const written =
-        typeof configWrittenSeq === "number" &&
-        Number.isFinite(configWrittenSeq)
-          ? configWrittenSeq
-          : 0;
-      if (seq < written) return false;
+      if (seq < finiteOrZero(configWrittenSeq)) return false;
     }
     const grantChanged = Boolean(
       previousConfig?.config.grant.id &&
@@ -691,91 +676,38 @@ function extractTrackingChoices(
   return choices;
 }
 
-async function migrateEmptyTrackingToPausedUnlocked(
+/**
+ * Choices a person made under earlier keys, in the keys this build reads: a
+ * paused grant, a carrier list they emptied, and carriers they unchecked.
+ */
+function carriedTrackingChoices(
+  all: Record<string, unknown>,
   grantId: string,
-): Promise<boolean> {
-  const key = trackingOriginsKey(grantId);
-  const pausedKey = parcelChecksPausedKey(grantId);
-  const all = await chrome.storage.local.get(null);
+  automaticOrigins: readonly string[] | undefined,
+): Record<string, unknown> {
+  const updates: Record<string, unknown> = {};
+  const list = all[trackingOriginsKey(grantId)];
   const choices = extractTrackingChoices(all);
-  const raw = all[key];
-  if (
-    !Array.isArray(raw) ||
-    raw.length > 0 ||
-    all[PACKAGES_PAUSED_KEY] !== undefined ||
-    Object.keys(choices).length > 0
-  ) {
-    return all[PACKAGES_PAUSED_KEY] === true;
-  }
-  if (!isActiveGrant(await readState(), null, grantId)) return false;
-  await chrome.storage.local.set({
-    [PACKAGES_PAUSED_KEY]: true,
-    [pausedKey]: true,
-    [trackingChoicesMigratedKey(grantId)]: true,
-  });
-  return true;
-}
-
-function migrateEmptyTrackingToPausedLocked(grantId: string): Promise<boolean> {
-  return writeInOrder(() => migrateEmptyTrackingToPausedUnlocked(grantId));
-}
-
-async function migrateLegacyGrantPauseUnlocked(
-  grantId: string,
-): Promise<boolean> {
   const pausedKey = parcelChecksPausedKey(grantId);
-  const stored = await chrome.storage.local.get([
-    pausedKey,
-    PACKAGES_PAUSED_KEY,
-  ]);
-  if (stored[pausedKey] !== true || stored[PACKAGES_PAUSED_KEY] !== undefined) {
-    return stored[PACKAGES_PAUSED_KEY] === true;
-  }
-  if (!isActiveGrant(await readState(), null, grantId)) return false;
-  await chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: true });
-  return true;
-}
-
-function migrateLegacyGrantPauseLocked(grantId: string): Promise<boolean> {
-  return writeInOrder(() => migrateLegacyGrantPauseUnlocked(grantId));
-}
-
-async function migrateLegacyTrackingChoicesUnlocked(
-  grantId: string,
-  automaticOrigins: readonly string[],
-): Promise<Record<string, "on" | "off">> {
-  const key = trackingOriginsKey(grantId);
   const migratedKey = trackingChoicesMigratedKey(grantId);
-  const all = await chrome.storage.local.get(null);
-  const choices = extractTrackingChoices(all);
-  const rawLegacy = all[key];
-  if (
-    all[migratedKey] === true ||
-    !Array.isArray(rawLegacy) ||
-    rawLegacy.length === 0
-  ) {
-    return choices;
+  const undecided = all[PACKAGES_PAUSED_KEY] === undefined;
+  if (undecided && all[pausedKey] === true) updates[PACKAGES_PAUSED_KEY] = true;
+  if (!automaticOrigins || !Array.isArray(list)) return updates;
+  if (list.length === 0) {
+    if (undecided && Object.keys(choices).length === 0)
+      Object.assign(updates, {
+        [PACKAGES_PAUSED_KEY]: true,
+        [pausedKey]: true,
+        [migratedKey]: true,
+      });
+  } else if (automaticOrigins.length > 0 && all[migratedKey] !== true) {
+    updates[migratedKey] = true;
+    const kept = new Set(parseTrackingOrigins(list));
+    for (const origin of parseValidTrackingOrigins(automaticOrigins))
+      if (!Object.hasOwn(choices, origin))
+        updates[trackingChoiceKey(origin)] = kept.has(origin) ? "on" : "off";
   }
-  if (!isActiveGrant(await readState(), null, grantId)) return choices;
-  const legacySet = new Set(parseTrackingOrigins(rawLegacy));
-  const updates: Record<string, unknown> = { [migratedKey]: true };
-  for (const origin of parseValidTrackingOrigins(automaticOrigins)) {
-    if (Object.hasOwn(choices, origin)) continue;
-    const value: "on" | "off" = legacySet.has(origin) ? "on" : "off";
-    updates[trackingChoiceKey(origin)] = value;
-    choices[origin] = value;
-  }
-  await chrome.storage.local.set(updates);
-  return choices;
-}
-
-function migrateLegacyTrackingChoicesLocked(
-  grantId: string,
-  automaticOrigins: readonly string[],
-): Promise<Record<string, "on" | "off">> {
-  return writeInOrder(() =>
-    migrateLegacyTrackingChoicesUnlocked(grantId, automaticOrigins),
-  );
+  return updates;
 }
 
 export type TrackingOriginsSnapshot = {
@@ -790,46 +722,26 @@ async function trackingOriginsSnapshotInner(
   automaticOrigins: readonly string[] | undefined,
   heldLock: boolean,
 ): Promise<TrackingOriginsSnapshot> {
-  const key = trackingOriginsKey(grantId);
-  const pausedKey = parcelChecksPausedKey(grantId);
-  const migratedKey = trackingChoicesMigratedKey(grantId);
-  const all = await chrome.storage.local.get(null);
+  const carry = async (all: Record<string, unknown>) => {
+    const updates = carriedTrackingChoices(all, grantId, automaticOrigins);
+    if (
+      Object.keys(updates).length === 0 ||
+      !isActiveGrant(await readState(), null, grantId)
+    )
+      return all;
+    await chrome.storage.local.set(updates);
+    return { ...all, ...updates };
+  };
+  const readAll = () => chrome.storage.local.get(null);
+  let all: Record<string, unknown> = await readAll();
+  if (heldLock) all = await carry(all);
+  else if (
+    Object.keys(carriedTrackingChoices(all, grantId, automaticOrigins)).length
+  )
+    all = await writeInOrder(async () => carry(await readAll()));
 
-  const legacyRaw: unknown = all[key];
-  let choices = extractTrackingChoices(all);
-  let globalPaused: unknown = all[PACKAGES_PAUSED_KEY];
-  let grantPaused = all[pausedKey] === true;
-  if (grantPaused && globalPaused === undefined) {
-    const migratedGrantPause = heldLock
-      ? await migrateLegacyGrantPauseUnlocked(grantId)
-      : await migrateLegacyGrantPauseLocked(grantId);
-    if (migratedGrantPause) globalPaused = true;
-  }
-  if (
-    automaticOrigins !== undefined &&
-    Array.isArray(legacyRaw) &&
-    legacyRaw.length === 0 &&
-    globalPaused === undefined &&
-    Object.keys(choices).length === 0
-  ) {
-    const migratedPaused = heldLock
-      ? await migrateEmptyTrackingToPausedUnlocked(grantId)
-      : await migrateEmptyTrackingToPausedLocked(grantId);
-    if (migratedPaused) {
-      globalPaused = true;
-      grantPaused = true;
-    }
-  } else if (
-    automaticOrigins &&
-    automaticOrigins.length > 0 &&
-    Array.isArray(legacyRaw) &&
-    legacyRaw.length > 0 &&
-    all[migratedKey] !== true
-  ) {
-    choices = heldLock
-      ? await migrateLegacyTrackingChoicesUnlocked(grantId, automaticOrigins)
-      : await migrateLegacyTrackingChoicesLocked(grantId, automaticOrigins);
-  }
+  const choices = extractTrackingChoices(all);
+  const legacyRaw = all[trackingOriginsKey(grantId)];
   const hasLegacyList = Array.isArray(legacyRaw);
   const legacyList = parseTrackingOrigins(legacyRaw);
   const legacySet = new Set(legacyList);
@@ -858,7 +770,9 @@ async function trackingOriginsSnapshotInner(
   }
   return {
     enabled,
-    paused: globalPaused === true || grantPaused,
+    paused:
+      all[PACKAGES_PAUSED_KEY] === true ||
+      all[parcelChecksPausedKey(grantId)] === true,
     choices,
     legacyList,
   };
