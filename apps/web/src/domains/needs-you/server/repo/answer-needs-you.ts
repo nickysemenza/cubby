@@ -676,6 +676,63 @@ async function maybeApplyGroupedDuplicateSettlementAction(
   return `Reconciled ${reconciled.reconciledBankPurchaseIds.join(" + ")} into ${reconciled.orderShortcode}.`;
 }
 
+/** Record which Purchase a member said an order is, or that it is none. */
+async function answerOrderChoice(
+  tx: Database,
+  actor: ActorContext,
+  question: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+  observationId: string,
+): Promise<string> {
+  const parsed = pairPayloadSchema.parse(action.payload);
+  const chosen =
+    action.kind === "keep_distinct" ? null : (parsed.secondaryId ?? null);
+  const order = {
+    kind: "order",
+    observationId,
+  } as const;
+  const current = await reconcilePurchaseOrder(tx, order, { actor });
+  if (
+    current.kind !== "ambiguous" ||
+    !current.orderChoice ||
+    current.orderChoice.key !== question.metadata?.orderChoiceKey ||
+    (chosen && !current.candidatePurchaseIds.includes(chosen))
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The order evidence changed. Refresh this choice.",
+    );
+  // Record the comparison on this immutable observation alone. An explicit
+  // receipt attachment has a different contract and forbids lump replacement.
+  for (const id of current.candidatePurchaseIds) {
+    const [subject, other] = [
+      `orderObservation:${observationId}`,
+      `purchase:${id}`,
+    ].sort();
+    await recordMemberDecision(tx, actor, {
+      channel: "identity",
+      subject: subject!,
+      slot: other!,
+      field: other!,
+      kind: id === chosen ? "same" : "distinct",
+      other: other!,
+    });
+  }
+  const result = await reconcilePurchaseOrder(tx, order, { actor });
+  if (
+    result.kind === "ambiguous" ||
+    result.kind === "conflict" ||
+    result.kind === "conservation_mismatch" ||
+    (chosen && result.purchaseId !== chosen)
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The selected purchase could not accept this order.",
+    );
+  if (!chosen) return "Kept the order apart from those purchases.";
+  return `Linked the order to ${parsed.secondaryShortcode}.`;
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -688,52 +745,9 @@ async function applyPairAction(
   if (
     question.metadata?.orderChoiceKey &&
     parsed.observationId &&
-    parsed.secondaryId
-  ) {
-    const order = {
-      kind: "order",
-      observationId: parsed.observationId,
-    } as const;
-    const current = await reconcilePurchaseOrder(tx, order, { actor });
-    if (
-      current.kind !== "ambiguous" ||
-      !current.orderChoice ||
-      current.orderChoice.key !== question.metadata.orderChoiceKey ||
-      !current.candidatePurchaseIds.includes(parsed.secondaryId)
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The order evidence changed. Refresh this choice.",
-      );
-    // Record the comparison on this immutable observation alone. An explicit
-    // receipt attachment has a different contract and forbids lump replacement.
-    for (const id of current.candidatePurchaseIds) {
-      const [subject, other] = [
-        `orderObservation:${parsed.observationId}`,
-        `purchase:${id}`,
-      ].sort();
-      await recordMemberDecision(tx, actor, {
-        channel: "identity",
-        subject: subject!,
-        slot: other!,
-        field: other!,
-        kind: id === parsed.secondaryId ? "same" : "distinct",
-        other: other!,
-      });
-    }
-    const result = await reconcilePurchaseOrder(tx, order, { actor });
-    if (
-      result.kind === "ambiguous" ||
-      result.kind === "conflict" ||
-      result.kind === "conservation_mismatch" ||
-      result.purchaseId !== parsed.secondaryId
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The selected purchase could not accept this order.",
-      );
-    return `Linked the order to ${parsed.secondaryShortcode}.`;
-  }
+    (parsed.secondaryId || action.kind === "keep_distinct")
+  )
+    return answerOrderChoice(tx, actor, question, action, parsed.observationId);
 
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);

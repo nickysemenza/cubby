@@ -579,12 +579,15 @@ async function checkRequest(
     requestDigest,
     receipts,
     page,
-    bundle: bundleOf({
-      pageUrl: page.finalUrl,
-      title: page.title,
-      compactText: page.text,
-      tables: page.tables,
-    }),
+    bundle: {
+      ...bundleOf({
+        pageUrl: page.finalUrl,
+        title: page.title,
+        compactText: page.text,
+        tables: page.tables,
+      }),
+      readOn: page.observedAt.slice(0, 10),
+    },
     grantId,
     commandId,
     facts,

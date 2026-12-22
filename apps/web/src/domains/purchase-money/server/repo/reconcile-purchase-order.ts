@@ -201,7 +201,10 @@ import {
   type PaymentMatchRead,
 } from "~/domains/purchase-money/server/policy/payment-match";
 import { isMoreSpecificSiblingVendor } from "~/domains/purchase-money/server/policy/sibling-retailers";
-import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import {
+  acceptedOrderLinesBoundToSql,
+  acceptedOrdersBoundToSql,
+} from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import {
@@ -13847,44 +13850,42 @@ async function loadOrderCandidateGraph(
       : [];
 
   const purchaseIds = purchaseRows.map((p) => p.id);
-  const [allExpenses, allAllocs, distinctPurchaseIds, boundObsRows] =
-    await Promise.all([
-      purchaseIds.length > 0
-        ? q
-            .select()
-            .from(expense)
-            .where(
-              and(
-                inArray(expense.purchaseId, purchaseIds),
-                notDeleted(expense),
-              ),
-            )
-        : Promise.resolve([]),
-      purchaseIds.length > 0
-        ? q
-            .select()
-            .from(financialTransactionAllocation)
-            .where(
-              and(
-                inArray(financialTransactionAllocation.purchaseId, purchaseIds),
-                notDeleted(financialTransactionAllocation),
-              ),
-            )
-        : Promise.resolve([]),
-      loadDistinctPurchaseIds(tx, [
-        `orderObservation:${observation.id}`,
-        eventKey,
-        `purchaseEvent:${eventKey}`,
-        ...(linkedPurchaseId ? [`purchase:${linkedPurchaseId}`] : []),
-      ]),
-      purchaseIds.length > 0
-        ? q
-            .select()
-            .from(sourceOrderObservation)
-            .where(inArray(sourceOrderObservation.purchaseId, purchaseIds))
-        : Promise.resolve([]),
-    ]);
+  const [allExpenses, allAllocs, identity, boundObsRows] = await Promise.all([
+    purchaseIds.length > 0
+      ? q
+          .select()
+          .from(expense)
+          .where(
+            and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)),
+          )
+      : Promise.resolve([]),
+    purchaseIds.length > 0
+      ? q
+          .select()
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              inArray(financialTransactionAllocation.purchaseId, purchaseIds),
+              notDeleted(financialTransactionAllocation),
+            ),
+          )
+      : Promise.resolve([]),
+    loadPurchaseIdentityDecisions(tx, [
+      `orderObservation:${observation.id}`,
+      eventKey,
+      `purchaseEvent:${eventKey}`,
+      ...(linkedPurchaseId ? [`purchase:${linkedPurchaseId}`] : []),
+    ]),
+    purchaseIds.length > 0
+      ? q
+          .select()
+          .from(sourceOrderObservation)
+          .where(inArray(sourceOrderObservation.purchaseId, purchaseIds))
+      : Promise.resolve([]),
+  ]);
 
+  const { distinctIds: distinctPurchaseIds, sameIds: samePurchaseIds } =
+    identity;
   const memberEditedExpenseIds = await loadProtectedExpenseIds(
     tx,
     allExpenses.map((e) => e.id),
@@ -14090,6 +14091,7 @@ async function loadOrderCandidateGraph(
     memberEditedExpenseIds,
     matchCandidates,
     distinctPurchaseIds,
+    samePurchaseIds,
   };
 }
 
@@ -16545,10 +16547,12 @@ async function handleExistingOrderPurchase(
   if (existingExpenses.length === 0) {
     // Lines this order already booked were moved or deleted since, so booking
     // it again would count its spending twice or undo that change.
-    const bookedBefore = [...scopeDecisions.lineRecordChoices.values()].some(
-      (choice) => choice.kind === "set",
-    );
-    if (bookedBefore) return linkConflictingOrderSource(tx, input);
+    const { rows } = await repositoryQueries(tx).execute<{
+      expenseId: string;
+    }>(sql`
+      SELECT line."expenseId" FROM ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${existingRow.id}`)} line
+      WHERE line."expenseId" IS NOT NULL LIMIT 1`);
+    if (rows.length) return linkConflictingOrderSource(tx, input);
     return handleZeroExpenseExistingOrderPurchase(tx, input, provenance);
   }
 
@@ -17748,17 +17752,31 @@ async function reviewOrderMatch(
     memberPartyId: observation.ledgerPartyId ?? purchaserId,
     prompt:
       "Which purchase does this order describe? The others will stay separate.",
-    actions: choices.map((row) => ({
-      id: `order:${row.shortcode}:${key}`,
-      kind: "merge_same" as const,
-      label: `Use ${row.shortcode}`,
-      payload: {
-        observationId: observation.id,
-        secondaryEntity: "purchase",
-        secondaryId: row.id,
-        secondaryShortcode: row.shortcode,
-      },
-    })),
+    actions: [
+      ...choices.map((row) => ({
+        id: `order:${row.shortcode}:${key}`,
+        kind: "merge_same" as const,
+        label: `Use ${row.shortcode}`,
+        payload: {
+          observationId: observation.id,
+          secondaryEntity: "purchase",
+          secondaryId: row.id,
+          secondaryShortcode: row.shortcode,
+        },
+      })),
+      // One of several Purchases at one store is this order. One at a sibling
+      // store may also be another order.
+      ...(match.reason === "unowned_sibling_order"
+        ? [
+            {
+              id: `order:separate:${key}`,
+              kind: "keep_distinct" as const,
+              label: "Different order",
+              payload: { observationId: observation.id },
+            },
+          ]
+        : []),
+    ],
     metadata: {
       orderChoiceKey: key,
       candidates: choices.map((row) => ({
@@ -18573,6 +18591,7 @@ async function reconcileRegularOrderObservationTarget(
     linkedPurchaseId,
     linkedPurchaseIsImplicit,
     distinctPurchaseIds: graph.distinctPurchaseIds,
+    samePurchaseIds: graph.samePurchaseIds,
   };
   const observedTarget = matchOrderObservation(
     matchInput,

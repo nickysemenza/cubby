@@ -404,6 +404,8 @@ export type OrderMatchInput = {
    */
   linkedPurchaseIsImplicit?: boolean;
   distinctPurchaseIds: ReadonlySet<string>;
+  /** Purchases a member said this order is, whoever they belong to. */
+  samePurchaseIds?: ReadonlySet<string>;
 };
 
 export type OrderPurchaseMatchCandidate = {
@@ -447,6 +449,7 @@ export type OrderMatchDecision =
 
 type OrderMatchTieReason =
   | "multiple_order_id_matches"
+  | "unowned_sibling_order"
   | "multiple_itemized_matches"
   | "bank_duplicate_requires_review"
   | "multiple_bank_duplicates"
@@ -713,14 +716,16 @@ export function matchOrderToExistingPurchases(
         orderInput.purchaserId === c.purchaserId
       : arePurchasersCompatible(orderInput.purchaserId, c.purchaserId));
   // A sibling retailer's Purchase is reachable only through the exact order
-  // id with explicit matching member ownership; never via null wildcard,
-  // date/amount bank lumps, or orderless itemizations.
+  // id with explicit matching member ownership, or a member's own answer;
+  // never via null wildcard, date/amount bank lumps, or orderless itemizations.
   const siblingVendorIds = new Set(orderInput.siblingVendorIds ?? []);
-  const siblingOrders = candidates.filter(
+  const siblings = candidates.filter(
     (c) =>
       siblingVendorIds.has(c.vendorId) &&
-      !orderInput.distinctPurchaseIds.has(c.id) &&
-      exactOrder(c, true),
+      !orderInput.distinctPurchaseIds.has(c.id),
+  );
+  const siblingOrders = siblings.filter((c) =>
+    exactOrder(c, !orderInput.samePurchaseIds?.has(c.id)),
   );
 
   const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
@@ -753,6 +758,19 @@ export function matchOrderToExistingPurchases(
       reason: "multiple_order_id_matches",
     };
   }
+
+  // The same order number at a sibling, with an owner missing on either side,
+  // may be this order. Creating another Purchase would count it twice.
+  const unownedSiblings =
+    linked || orderIdMatches.length
+      ? []
+      : siblings.filter((c) => exactOrder(c, false));
+  if (unownedSiblings.length)
+    return {
+      kind: "ambiguous",
+      candidates: unownedSiblings,
+      reason: "unowned_sibling_order",
+    };
 
   const anchoredOrder =
     linked ??

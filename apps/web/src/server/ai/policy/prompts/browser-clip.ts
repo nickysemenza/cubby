@@ -127,6 +127,8 @@ export type BrowserClipBundle = {
   tables: string;
   /** Structured main-content blocks with indexed `[L#]` links and `[I#]` images. */
   evidence?: string;
+  /** The day the page was read, to date an order printed without its year. */
+  readOn?: string;
 };
 
 const bundleMessage = (bundle: BrowserClipBundle) =>
@@ -136,6 +138,7 @@ const bundleMessage = (bundle: BrowserClipBundle) =>
     text: bundle.compactText,
     tables: bundle.tables,
     ...(bundle.evidence ? { evidence: bundle.evidence } : {}),
+    ...(bundle.readOn ? { readOn: bundle.readOn } : {}),
   });
 
 const ORDER_EXTRACTION_RULES = [
@@ -155,11 +158,17 @@ const ORDER_EXTRACTION_RULES = [
   "Set confidence high only when the order number, date, grand total, and every line's price (printed line amount, or exact integer quantity with printed unitPrice) are printed and legible. Leave warnings empty for normal completed or delivered orders with clear final amounts (even if split across multiple deliveries or showing a waived/free shipping note); only add warnings when money or fulfillment is genuinely uncertain (estimated weights, pending charges, unshipped or cancelled items).",
 ].join("\n");
 
+const YEARLESS_DATE_RULE =
+  "readOn is the day this page was read; it is never the order date. Only when the printed order date shows no year in any form, use its latest occurrence on or before readOn. A year printed with it, even as two digits such as '25, always wins.";
+
 export function browserOrderExtractionRequest(
   bundle: BrowserClipBundle,
 ): AiChatRequest {
   return {
-    systemPrompts: [ORDER_EXTRACTION_RULES],
+    systemPrompts: [
+      ORDER_EXTRACTION_RULES,
+      ...(bundle.readOn ? [YEARLESS_DATE_RULE] : []),
+    ],
     messages: [{ role: "user", content: bundleMessage(bundle) }],
   };
 }

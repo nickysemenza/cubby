@@ -363,31 +363,11 @@ const endingsOf = ({ label, cardLastFour }: Payment) => [
   ].map(([digits]) => digits),
 ];
 
-/**
- * Whether the page may print this day's year: in full anywhere, even inside
- * "20250203", or as two digits that end or start a date.
- */
-function printsYearOf(lines: readonly string[], day: string) {
-  const [year = "", month, date] = day.split("-");
-  const short = year.slice(2);
-  return new RegExp(
-    [
-      year,
-      `(?<!\\$[\\d,]*)[/.'\u2019-]\\s?${short}(?![\\d%])`,
-      `(?<!\\d)${short}[/.-]\\d{1,2}[/.-]\\d{1,2}(?!\\d)`,
-      `${MONTH}\\s\\d{1,2},?\\s${short}(?![\\d:%])`,
-      `\\d{1,2}\\s${MONTH},?\\s${short}(?![\\d:%])`,
-      `(?<!\\d)(?:${short}${month}${date}|${month}${date}${short}|${date}${month}${short})(?!\\d)`,
-    ].join("|"),
-    "u",
-  ).test(lines.join("\n"));
-}
-
 /** Refuse unless both readings are one order. Returns the cards they give. */
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
-  { lines, yearInferred }: PageFacts,
+  { lines }: PageFacts,
 ): string[] {
   const agree = (field: ItemizationField, same: boolean) =>
     same ||
@@ -401,16 +381,7 @@ export function checkReadingsAgree(
   const key = normalizeOrderKey(claimed.orderId ?? "");
   agree("orderId", key !== "" && key === normalizeOrderKey(read.orderId ?? ""));
   const day = normalizeExtractedDate(read.orderedAt)?.slice(0, 10);
-  // A reader may guess the year of a yearless day. One the page prints is no
-  // guess, in whatever form it stands there.
-  agree(
-    "orderedAt",
-    day === claimed.orderedAt ||
-      (yearInferred &&
-        day !== undefined &&
-        day.slice(5) === claimed.orderedAt?.slice(5) &&
-        !printsYearOf(lines, day)),
-  );
+  agree("orderedAt", day === claimed.orderedAt);
   agree("currency", claimed.currency === read.currency?.trim().toUpperCase());
   agree("total", cents(claimed.total, read.total));
   agree(

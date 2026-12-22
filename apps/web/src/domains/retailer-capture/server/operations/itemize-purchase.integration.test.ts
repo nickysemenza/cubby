@@ -1046,6 +1046,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Order placed 20250203",
         "Order placed 020325",
         "Order placed 3 Feb 25",
+        "Order placed 3rd Feb 25",
+        "Order placed February 3,25",
+        "Order placed 02/03 25",
         "Order placed February 3, \u201925",
       ].map((placed): [string, Misreading] => [
         `another year for "${placed}"`,
@@ -1353,6 +1356,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         title: "Order details",
         compactText: pageText(),
         tables: "",
+        readOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u),
       },
     ]);
     // A replay needs no model.
@@ -1450,8 +1454,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Order placed February 3, 2026",
         `Shipping information\nConfirmed ${day}`,
       )
-      .replace("4242 $20.00", "4242")
-      .concat("\nSave 01% today");
+      .replace("4242 $20.00", "4242");
     const order = {
       ...claim,
       orderedAt: date,
@@ -1462,9 +1465,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       orderId: ORDER,
       date: "2025-01-15",
     });
-    // The reader guesses a year the page never prints.
+    // The reader dates it from the day the page was read.
     const reading = {
-      orderedAt: `2001-${date.slice(5)}`,
+      orderedAt: date,
       payments: order.payments,
     };
     const wrong = await repairRun(home, far, { page: { text }, reading });

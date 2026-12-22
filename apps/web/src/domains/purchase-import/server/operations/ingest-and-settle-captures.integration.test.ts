@@ -2,12 +2,14 @@ import { systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { and, asc, eq, like, sql } from "drizzle-orm";
+import { omit } from "es-toolkit";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { prepareDeletedPurchaseReimport } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -22,6 +24,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   financialTransactionAllocation,
+  needsYouQuestion,
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
@@ -358,6 +361,136 @@ describe("settling receipts ingested over MCP", () => {
       expect(await costs()).toEqual(before);
     },
   );
+
+  it("books nothing again when moved items were bound before line decisions", async () => {
+    const home = await household();
+    await ingest(order(home, "TEST-1"));
+    const [booked] = await observations();
+    const live = await q().select().from(expense).where(notDeleted(expense));
+    // Older evidence names its Expenses on the receipt itself.
+    await q()
+      .update(sourceOrderObservation)
+      .set({
+        productBindings: booked!.productBindings.map((binding, index) => ({
+          ...binding,
+          legacyExpenseId: live[index]!.id,
+        })),
+      })
+      .where(eq(sourceOrderObservation.id, booked!.id));
+    const lineRecords = like(decision.slot, "line-record:%");
+    await q()
+      .insert(decision)
+      .values(
+        (await q().select().from(decision).where(lineRecords)).map((row) => ({
+          ...omit(row, ["id", "at"]),
+          kind: "release" as const,
+          value: null,
+        })),
+      );
+    const elsewhere = await insert(ctx.db, "purchase", {
+      vendorId: home.vendor.id,
+      date: DAY,
+    });
+    await q().update(expense).set({ purchaseId: elsewhere.id });
+    const before = await costs();
+    const recaptured = {
+      ...order(home, "TEST-1"),
+      source: { externalKey: "synthetic:new" },
+    };
+    expect((await ingest(recaptured)).items).toMatchObject([
+      { settlementStatus: "conflict" },
+    ]);
+    expect(await costs()).toEqual(before);
+  });
+
+  it("reports a changed copy of an order that lost an item", async () => {
+    const home = await household();
+    await ingest(order(home, "TEST-1"));
+    const [line] = await q().select().from(expense).where(notDeleted(expense));
+    await q()
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, line!.id));
+    const { items } = await ingest({
+      ...order(home, "TEST-1"),
+      source: { externalKey: "synthetic:new" },
+    });
+    expect(items).toMatchObject([{ settlementStatus: "conflict" }]);
+    expect(await costs()).toHaveLength(1);
+  });
+
+  it("says so when the order's purchase was deleted", async () => {
+    const home = await household();
+    await ingest(order(home, "TEST-1"));
+    await q().update(expense).set({ deletedAt: new Date() });
+    await q().update(purchase).set({ deletedAt: new Date() });
+    expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
+      {
+        settlementStatus: "conflict",
+        settlementReason: expect.stringMatching(/deleted/u),
+        purchaseId: null,
+      },
+    ]);
+    expect(await purchases()).toEqual([]);
+  });
+
+  describe("at a sibling retailer", () => {
+    async function siblings() {
+      const home = await household();
+      const [parent, child] = await Promise.all(
+        ["amazon.com", "wholefoodsmarket.com"].map((domain) =>
+          insert(ctx.db, "vendor", {
+            name: `Synthetic ${domain}`,
+            website: `https://${domain}`,
+          }),
+        ),
+      );
+      const at = (vendor: typeof parent) => ({ ...home, vendor: vendor! });
+      return { parent: at(parent), child: at(child) };
+    }
+
+    it("books nothing again once the order's items were moved", async () => {
+      const { parent, child } = await siblings();
+      await ingest(order(parent, "TEST-1"));
+      const elsewhere = await insert(ctx.db, "purchase", {
+        vendorId: parent.vendor.id,
+        date: DAY,
+      });
+      await q()
+        .update(purchase)
+        .set({ purchaserOverrideId: parent.party.id })
+        .where(eq(purchase.orderId, "TEST-1"));
+      await q().update(expense).set({ purchaseId: elsewhere.id });
+      const before = await costs();
+      expect((await ingest(order(child, "TEST-1"))).items).toMatchObject([
+        { settlementStatus: "conflict" },
+      ]);
+      expect(await costs()).toEqual(before);
+    });
+
+    it.each([
+      ["merge_same", 2],
+      ["keep_distinct", 4],
+    ] as const)(
+      "asks before booking an order without an owner twice: %s",
+      async (kind, booked) => {
+        const { parent, child } = await siblings();
+        await ingest(order(parent, "TEST-1"));
+        await q().update(purchase).set({ purchaserOverrideId: null });
+        expect((await ingest(order(child, "TEST-1"))).items).toMatchObject([
+          { settlementStatus: "waiting", purchaseId: null },
+        ]);
+        expect(await costs()).toHaveLength(2);
+        const [card] = await q().select().from(needsYouQuestion);
+        await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+          questionId: card!.id,
+          actionId: card!.actions.find((action) => action.kind === kind)!.id,
+        });
+        expect(await costs()).toHaveLength(booked);
+        expect(await purchases()).toHaveLength(booked / 2);
+      },
+    );
+  });
 
   it("finds the replacement of a deleted purchase that was reimported", async () => {
     const home = await household();

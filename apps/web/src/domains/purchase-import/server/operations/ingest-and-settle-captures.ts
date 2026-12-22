@@ -105,6 +105,8 @@ async function bookedLines(tx: Database, observationId: string) {
   return rows[0]!;
 }
 
+const LINES_GONE = "Some items this order booked were removed or moved since.";
+
 /** Settle one recorded capture unless it is booked, unready or held. */
 async function settleCapture(
   tx: Database,
@@ -142,11 +144,7 @@ async function settleCapture(
   const lines = captured.purchaseId
     ? await bookedLines(tx, observationId)
     : null;
-  if (lines?.gone)
-    return untouched(
-      "conflict",
-      "Some items this capture booked were removed or moved since.",
-    );
+  if (lines?.gone) return untouched("conflict", LINES_GONE);
   if (lines?.live)
     return {
       status: "already_settled",
@@ -169,7 +167,19 @@ async function settleCapture(
   const outcome =
     outcomes.find((entry) => entry.scope.key === eventKey) ?? outcomes[0];
   const purchaseId = await booked((await read()).purchaseId);
-  if (outcome?.status === "settled" && purchaseId)
+  if (
+    outcome?.result.kind === "noop" &&
+    outcome.result.reason === "member_deleted_purchase"
+  )
+    return {
+      status: "conflict",
+      reason: "The Purchase this order was booked on was deleted.",
+      purchaseId: null,
+    };
+  // A changed copy shares the bindings of the order it repeats.
+  if (outcome?.status === "settled" && purchaseId) {
+    if ((await bookedLines(tx, observationId)).gone)
+      return { status: "conflict", reason: LINES_GONE, purchaseId };
     return {
       status:
         captured.purchaseId && outcome.result.kind === "noop"
@@ -178,6 +188,7 @@ async function settleCapture(
       reason: null,
       purchaseId,
     };
+  }
   return {
     status:
       !outcome || outcome.status === "settled" ? "waiting" : outcome.status,
