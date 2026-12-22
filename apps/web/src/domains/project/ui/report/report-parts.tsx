@@ -14,6 +14,14 @@ export const moneyRange = (range: { low: number; high: number }) =>
     ? money(range.low)
     : `${money(range.low)} to ${money(range.high)}`;
 
+/** An estimated total, to two figures. It is not known any closer than that. */
+export const roundedMoney = (value: number) =>
+  money(Number(value.toPrecision(2)));
+export const roundedRange = (range: { low: number; high: number }) =>
+  range.low === range.high
+    ? roundedMoney(range.low)
+    : `${roundedMoney(range.low)} to ${roundedMoney(range.high)}`;
+
 /** A money cell shaded by size. A net refund is outlined, never a paler shade. */
 export const heatCellClass = (value: number, max: number) =>
   cn(

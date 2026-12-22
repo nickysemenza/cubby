@@ -10,7 +10,13 @@ import {
 } from "~/ui/data-ink/chart-card";
 
 import { hireOutRows } from "./report-figures";
-import { ESTIMATE_COLOR, money, moneyRange, PAID_COLOR } from "./report-parts";
+import {
+  ESTIMATE_COLOR,
+  money,
+  PAID_COLOR,
+  roundedMoney,
+  roundedRange,
+} from "./report-parts";
 
 interface Segment {
   value: number;
@@ -76,7 +82,7 @@ function TotalRow({
 }: {
   label: string;
   detail?: ReactNode;
-  value: number;
+  value: string;
   children: ReactNode;
 }) {
   return (
@@ -88,7 +94,7 @@ function TotalRow({
         ) : null}
       </span>
       <span className="text-right font-mono text-base font-medium tabular-nums @2xl:order-last">
-        {money(value)}
+        {value}
       </span>
       <span className="col-span-2 @2xl:col-span-1">{children}</span>
     </li>
@@ -133,20 +139,20 @@ export function HireOutCost({ report }: { report: ProjectReportOut }) {
           ]}
         />
         <ol className="m-0 flex list-none flex-col gap-4 p-0">
-          <TotalRow label="You paid" value={paid}>
+          <TotalRow label="You paid" value={money(paid)}>
             <StackedBar scale={totalScale} segments={[paidPart(paid)]} />
           </TotalRow>
           <TotalRow
             label="Hiring each trade"
-            detail={moneyRange(direct)}
-            value={direct.likely}
+            detail={roundedRange(direct)}
+            value={roundedMoney(direct.likely)}
           >
             <StackedBar scale={totalScale} segments={toDirect} />
           </TotalRow>
           <TotalRow
             label="Using a general contractor"
-            detail={moneyRange(withGc)}
-            value={withGc.likely}
+            detail={roundedRange(withGc)}
+            value={roundedMoney(withGc.likely)}
           >
             <StackedBar
               scale={totalScale}

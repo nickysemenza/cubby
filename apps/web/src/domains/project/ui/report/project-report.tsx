@@ -27,7 +27,12 @@ import { HireOutCost } from "./hire-out-cost";
 import { MoneyMatrix } from "./money-matrix";
 import { PhaseEditor, PhaseGrid } from "./phases";
 import { reportBuckets, withoutPlanning } from "./report-figures";
-import { money, moneyRange, ReportSection } from "./report-parts";
+import {
+  money,
+  ReportSection,
+  roundedMoney,
+  roundedRange,
+} from "./report-parts";
 import { photosOf, type ReportPhoto } from "./report-photos";
 import { Takeaway } from "./takeaway";
 import { ReportTimeline, type TimelineRow } from "./timeline";
@@ -156,24 +161,24 @@ export function ProjectReport(props: ProjectReportProps) {
             label: ownPlans
               ? "General contractor with design, estimated"
               : "With a general contractor, estimated",
-            value: money(comparison.withGc.likely),
-            hint: moneyRange(comparison.withGc),
+            value: roundedMoney(comparison.withGc.likely),
+            hint: roundedRange(comparison.withGc),
           },
           ...(ownPlans
             ? [
                 {
                   key: "gc-own-plans",
                   label: "General contractor without design, estimated",
-                  value: money(ownPlans.price.likely),
-                  hint: moneyRange(ownPlans.price),
+                  value: roundedMoney(ownPlans.price.likely),
+                  hint: roundedRange(ownPlans.price),
                 },
               ]
             : []),
           {
             key: "direct",
             label: "Hiring each trade, estimated",
-            value: money(comparison.direct.likely),
-            hint: moneyRange(comparison.direct),
+            value: roundedMoney(comparison.direct.likely),
+            hint: roundedRange(comparison.direct),
           },
         ]
       : []),

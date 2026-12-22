@@ -196,6 +196,29 @@ export function hireOutRows(
 }
 
 /**
+ * The average markup of high-end design-build remodelers, from the Journal of
+ * Light Construction's 2016 comparison of the two business models.
+ */
+const DESIGN_BUILD_MARKUP = 55;
+
+/** The same work from a high-end design-build firm, which marks up more. */
+export function designBuildPrice(
+  report: Pick<ProjectReportOut, "comparison" | "estimate">,
+) {
+  const { comparison, estimate } = report;
+  if (
+    !comparison ||
+    !estimate ||
+    estimate.content.gcMarkup.likely >= DESIGN_BUILD_MARKUP
+  )
+    return null;
+  return (
+    comparison.lines.likely * (1 + DESIGN_BUILD_MARKUP / 100) +
+    comparison.passThrough
+  );
+}
+
+/**
  * The contractor price without design, drawings and permits, for someone who
  * brings their own. Their markup comes off too, and so does what the household
  * paid for the same work. Null when the estimate prices no planning.
