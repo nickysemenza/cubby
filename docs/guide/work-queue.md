@@ -378,11 +378,14 @@ to several places, the result is `needs_choice`.
 
 - An existing Product must already have exactly that listing, and be the only
   one that does. While no Product has it, the one Product with the store's code
-  for the item links too, if it has the item's exact title and nothing in that
-  title denies its size, version or brand. The link then saves the listing. A
-  matching name or barcode is not enough.
+  for the item links too, if it has the item's exact title and the page gives
+  no other size, version, color or brand. The page has to call the code the
+  item's, or have it in the address where another saved listing of the store
+  has its code. The link then saves the listing. A matching name or barcode is
+  not enough.
 - If the page prints the title as a label of its own but links it nowhere, the
-  only Product with exactly that title links. If there is none, a new Product
+  only Product with exactly that title links, unless the page gives another
+  size, version, color or brand. If there is none, a new Product
   is made without a store page.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
@@ -453,8 +456,9 @@ the page's listing, Cubby saves the listing on it, so the same item links by
 itself next time. An address the page links from two items of the Purchase
 proves neither, so it always asks and is never saved. Nor is one that two
 parts of the question link. Leaving an item as it is lasts until its title or
-its listing changes, and leaving a page until its address does. Leaving also
-works while a member has stopped these changes.
+its listing changes, and leaving a page until its address does. Until the
+member sets that order number by hand, no Run saves or itemizes the order for
+this Purchase either. Leaving also works while a member has stopped these changes.
 
 Undoing a link clears the Product and restores the item's earlier Product
 and quantity decisions. It refuses if anyone decided the Product or

@@ -3244,6 +3244,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ["only the same name", {}, "Blue"],
           ["another listing", { seen: `${LISTING}-blue` }, "Blue"],
           ["the printed barcode", MUG_GTIN, "UPC 0 36000 29145 2"],
+          ["a word of the address as its SKU", { sku: "items" }, "Blue"],
           ["a barcode inside a word", MUG_GTIN, "REF036000291452BLUE"],
           ["a barcode inside a number", MUG_GTIN, "123-036000291452-7"],
           ["a SKU inside a longer code", { sku: "MUG-1" }, "KIT/MUG-1/RED"],
@@ -3270,7 +3271,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ] => [
           `a Product with ${key}`,
           "needs_choice",
-          key === "the printed barcode" ? ALIKE : "does not have the listing",
+          ["the printed barcode", "a word of the address as its SKU"].includes(
+            key,
+          )
+            ? ALIKE
+            : "does not have the listing",
           existing("Pine mug", ids),
           [undefined, mugRow(cell, href)],
         ],
@@ -4214,6 +4219,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           mugRow(cell, href),
         );
         const existing = await stocked(home, "Pine mug", { sku: "MUG-1" });
+        // Another saved listing shows where this store's addresses have it.
+        const cup = `https://${HOST}/items/CUP-9`;
+        await stocked(home, "Red cup", { sku: "CUP-9" });
+        await q()
+          .update(entityExternalId)
+          .set({ url: cup })
+          .where(eq(entityExternalId.externalId, "CUP-9"));
         const before = await q().select().from(entityExternalId);
         const receipt = linked(
           await link([{ expenseShortcode: code, choices: [{ existing }] }]),
@@ -4280,6 +4292,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             .update(product)
             .set({ name: "Pine mug, boxed" })
             .where(eq(product.id, id)),
+      ],
+      [
+        "letter size",
+        "Pine shirt",
+        "SKU MUG-1 Size: S",
+        (_, id) =>
+          q().update(product).set({ size: "XL" }).where(eq(product.id, id)),
+      ],
+      [
+        "color",
+        "Blue pine mug",
+        "SKU MUG-1",
+        (_, id) =>
+          q().update(product).set({ color: "Red" }).where(eq(product.id, id)),
       ],
       [
         "holder of the code",
@@ -4352,10 +4378,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ).toEqual(["needs_choice"]);
       });
 
-      it("asks for its namesake of another size", async () => {
-        const { home, code, link } = await itemized([name], bare());
-        const existing = await stocked(home, name);
-        await q().update(product).set({ size: "16 oz" });
+      it.each<[string, string, string, Partial<typeof product.$inferInsert>]>([
+        ["size", name, name, { size: "16 oz" }],
+        ["letter size", "Pine shirt", "Pine shirt\nSize: S", { size: "XL" }],
+        ["color", "Blue mug", "Blue mug", { color: "red" }],
+        [
+          "model number",
+          "Beam headphones 1.2",
+          "Beam headphones 1.2",
+          { name: "Beam headphones 12" },
+        ],
+      ])("asks for its namesake of another %s", async (_, title, text, has) => {
+        const { home, code, link } = await itemized([title], bare(text));
+        const existing = await stocked(home, title);
+        await q().update(product).set(has);
         expect(
           reasons(
             await link([{ expenseShortcode: code, choices: [{ existing }] }]),
@@ -5666,6 +5702,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await readRunAsks(ctx.db, active.run.id)).toHaveLength(1);
         expect(await save("after no")).toMatchObject({ reason: "held" });
         expect(await questions(home)).toEqual([]);
+      });
+
+      it("does not itemize an order the member said is not this purchase", async () => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const active = await repairRun(home, target);
+        await active.savePage({ requestKey: "page" });
+        const [question] = await questions(home);
+        await answer(home, question!.id, [question!.parts![0]!.choices[1]!.id]);
+        expect(await refusal(() => active.itemize())).toBe("needs_member");
+        // Setting the number is the member's later word.
+        await updatePurchase(
+          ctx.db,
+          parseShortcodeFor("purchase", target.shortcode),
+          { orderId: ORDER },
+          ctx.actor,
+        );
+        applied(await active.itemize({ requestKey: "again" }));
       });
     });
 

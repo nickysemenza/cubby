@@ -38,7 +38,7 @@ export async function leaveAsIs(
       channel: "assignment",
       kind: "none",
       field: repairLineSubject,
-      value: { seen: ask.seen },
+      value: { seen: ask.seen, orderKey: ask.order?.orderKey },
       ...decisionActor(actor),
     });
 }

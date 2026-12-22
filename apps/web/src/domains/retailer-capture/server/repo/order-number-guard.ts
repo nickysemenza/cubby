@@ -2,6 +2,7 @@ import type { BrowserRepairUndoRecord } from "@cubby/schemas/browser-repair";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
+import { repairLineSubject } from "~/domains/expense/server/repo/product-link-hold";
 import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
 import {
@@ -10,18 +11,19 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog, run } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { constraintViolation } from "~/server/errors/app-error";
 
 import { orderMemoryKey } from "./order-memory";
 import { findRepairWrites } from "./repair-writes";
 
 /**
- * Whether a member undid saving this order for this Purchase, whatever
- * address its page has. Every repair that would write the order's number or
- * link asks this first. Only the member's own later change to this number, a
- * later approval of the very change, or a page saved since, which took the
- * member's own answer, settles it. What a Run, a settlement
- * or an undo writes does not.
+ * Whether a member undid saving this order for this Purchase, or said it is
+ * not this Purchase, whatever address its page has. Every repair that would
+ * write the order's number or link asks this first. Only the member's own
+ * later change to this number, a later approval of the very change, or a page
+ * saved since, which took the member's own answer, settles it. What a Run, a
+ * settlement or an undo writes does not.
  */
 export async function isOrderTakenBack(
   tx: Database,
@@ -37,7 +39,16 @@ export async function isOrderTakenBack(
       purchaseId: target.id,
     })
   ).filter(({ receipt }) => receipt.undo.orderKey === orderKey);
-  const undone = writes.filter((entry) => entry.undone);
+  const declined = await repositoryQueries(tx)
+    .select({ at: decision.at })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.subject, `${repairLineSubject}:${target.id}`),
+        sql`${decision.value}->>'orderKey' = ${orderKey}`,
+      ),
+    );
+  const undone = [...writes.filter((entry) => entry.undone), ...declined];
   if (!undone.length) return false;
   const [change] = await repositoryQueries(tx)
     .select({ at: sql`max(${auditLog.createdAt})`.mapWith(auditLog.createdAt) })
