@@ -198,6 +198,48 @@
       },
       "title": "Needs attention",
       "eta": null
+    },
+    {
+      "name": "needsAuthorization after all available history completes",
+      "status": {
+        "member": "LPY-2222",
+        "owner": true,
+        "members": [],
+        "connected": true,
+        "generation": null,
+        "types": [
+          "HKQuantityTypeIdentifierSynthetic",
+          "HKQuantityTypeIdentifierSyntheticUnavailable"
+        ],
+        "checks": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "state": "needsAuthorization",
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "earliestAuthorized": null
+          },
+          {
+            "type": "HKQuantityTypeIdentifierSyntheticUnavailable",
+            "state": "unavailable",
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "earliestAuthorized": null
+          }
+        ],
+        "run": null,
+        "reportedAt": null,
+        "coverage": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "count": 2,
+            "earliest": null,
+            "latest": null,
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "complete": true
+          }
+        ]
+      },
+      "title": "Needs attention",
+      "eta": null
     }
   ],
   "eta": [

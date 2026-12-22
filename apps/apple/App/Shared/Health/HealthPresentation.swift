@@ -323,13 +323,17 @@ struct HealthSyncNarrative: Equatable, Sendable {
         guard let run, summary.isSyncing else {
             let paused = run?.phase == .paused || summary.waitingForUnlockTypes > 0
             title =
-                paused
-                ? "Paused"
-                : summary.isAllChecked
-                    ? "Up to date"
-                    : summary.checkedTypes < summary.totalTypes
-                        ? "Partly imported"
-                        : summary.hasIssues ? "Needs attention" : "Connected"
+                if paused {
+                    "Paused"
+                } else if summary.hasIssues && summary.incompleteTypes == 0 {
+                    "Needs attention"
+                } else if summary.isAllChecked {
+                    "Up to date"
+                } else if summary.hasUncheckedTypes {
+                    "Partly imported"
+                } else {
+                    "Connected"
+                }
             runLine = paused ? Self.pauseText(run?.pausedReason ?? "deviceLocked") : nil
             etaLine = nil
             nowLine = nil
