@@ -1,9 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  parseEntityId,
-  type LedgerPartyId,
-  type VendorId,
-} from "@cubby/schemas/identifiers";
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   IngestRetailerCaptureInput,
@@ -13,19 +9,11 @@ import type {
 import { eq, sql } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
-import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { acceptedOrderLinesForObservationsSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
-import { reusedNumberPurchases } from "~/domains/purchase-money/server/repo/itemization-undo";
-import {
-  ownUndoneHolds,
-  readItemizations,
-} from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
-import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
-import { replayAliases } from "~/domains/retailer-capture/server/operations/clip-handler";
-import { findUnreleasedHold } from "~/domains/retailer-capture/server/repo/held-receipts";
+import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -45,45 +33,6 @@ type Settlement = {
   reason: string | null;
   purchaseId: string | null;
 };
-
-/**
- * Whether this receipt, however it changed since, waits for a member. An
- * undo's own hold does not cover a much later order that reuses its number.
- */
-async function waitsUnderHold(
-  tx: Database,
-  ledgerPartyId: LedgerPartyId,
-  receipt: {
-    vendorId: VendorId;
-    externalKey: string;
-    orderId: string | null;
-    orderedAt: string | null;
-  },
-) {
-  const vendorIds = [
-    receipt.vendorId,
-    ...(await loadSiblingVendorIds(tx, receipt.vendorId)),
-  ];
-  const reused = await reusedNumberPurchases(
-    tx,
-    { vendorIds, ledgerPartyId, candidate: { orderId: receipt.orderId } },
-    receipt.orderedAt ? printedOrderDate(receipt.orderedAt) : null,
-  );
-  const receipts = await Promise.all(
-    reused.map((id) => readItemizations(tx, parseEntityId("purchase", id))),
-  );
-  const hold = await findUnreleasedHold(
-    tx,
-    { ledgerPartyId },
-    {
-      ...receipt,
-      vendorIds,
-      aliases: await replayAliases([], [receipt.orderId]),
-      exceptIds: await ownUndoneHolds(tx, receipts.flat()),
-    },
-  );
-  return hold !== null;
-}
 
 /**
  * How much of what this capture booked is still live on its Purchase. A

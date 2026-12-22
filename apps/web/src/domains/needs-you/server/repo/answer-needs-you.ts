@@ -34,6 +34,7 @@ import {
   reconcilePurchaseOrder,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
+import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
   approveStandingRule,
@@ -52,6 +53,7 @@ import {
   financialAccount,
   financialTransaction,
   purchase,
+  sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -676,61 +678,25 @@ async function maybeApplyGroupedDuplicateSettlementAction(
   return `Reconciled ${reconciled.reconciledBankPurchaseIds.join(" + ")} into ${reconciled.orderShortcode}.`;
 }
 
-/** Record which Purchase a member said an order is, or that it is none. */
-async function answerOrderChoice(
-  tx: Database,
-  actor: ActorContext,
-  question: NeedsYouQuestionRow,
-  action: NeedsYouQuestionAction,
-  observationId: string,
-): Promise<string> {
-  const parsed = pairPayloadSchema.parse(action.payload);
-  const chosen =
-    action.kind === "keep_distinct" ? null : (parsed.secondaryId ?? null);
-  const order = {
-    kind: "order",
-    observationId,
-  } as const;
-  const current = await reconcilePurchaseOrder(tx, order, { actor });
-  if (
-    current.kind !== "ambiguous" ||
-    !current.orderChoice ||
-    current.orderChoice.key !== question.metadata?.orderChoiceKey ||
-    (chosen && !current.candidatePurchaseIds.includes(chosen))
-  )
+/** An answer books the order, so it waits like the order's receipt does. */
+async function refuseHeldOrder(tx: Database, observationId: string) {
+  const [capture] = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, observationId));
+  if (!capture?.ledgerPartyId || capture.sourceKind !== "vendor_export") return;
+  const { candidate } = capture.extraction;
+  const isHeld = await waitsUnderHold(tx, capture.ledgerPartyId, {
+    vendorId: capture.vendorId,
+    externalKey: capture.sourceExternalKey,
+    orderId: candidate?.orderId ?? null,
+    orderedAt: candidate?.orderedAt ?? null,
+  });
+  if (isHeld)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "The order evidence changed. Refresh this choice.",
+      "A copy of this receipt waits for review. Release it first, then answer.",
     );
-  // Record the comparison on this immutable observation alone. An explicit
-  // receipt attachment has a different contract and forbids lump replacement.
-  for (const id of current.candidatePurchaseIds) {
-    const [subject, other] = [
-      `orderObservation:${observationId}`,
-      `purchase:${id}`,
-    ].sort();
-    await recordMemberDecision(tx, actor, {
-      channel: "identity",
-      subject: subject!,
-      slot: other!,
-      field: other!,
-      kind: id === chosen ? "same" : "distinct",
-      other: other!,
-    });
-  }
-  const result = await reconcilePurchaseOrder(tx, order, { actor });
-  if (
-    result.kind === "ambiguous" ||
-    result.kind === "conflict" ||
-    result.kind === "conservation_mismatch" ||
-    (chosen && result.purchaseId !== chosen)
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "The selected purchase could not accept this order.",
-    );
-  if (!chosen) return "Kept the order apart from those purchases.";
-  return `Linked the order to ${parsed.secondaryShortcode}.`;
 }
 
 async function applyPairAction(
@@ -745,9 +711,53 @@ async function applyPairAction(
   if (
     question.metadata?.orderChoiceKey &&
     parsed.observationId &&
-    (parsed.secondaryId || action.kind === "keep_distinct")
-  )
-    return answerOrderChoice(tx, actor, question, action, parsed.observationId);
+    parsed.secondaryId
+  ) {
+    const order = {
+      kind: "order",
+      observationId: parsed.observationId,
+    } as const;
+    await refuseHeldOrder(tx, parsed.observationId);
+    const current = await reconcilePurchaseOrder(tx, order, { actor });
+    if (
+      current.kind !== "ambiguous" ||
+      !current.orderChoice ||
+      current.orderChoice.key !== question.metadata.orderChoiceKey ||
+      !current.candidatePurchaseIds.includes(parsed.secondaryId)
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The order evidence changed. Refresh this choice.",
+      );
+    // Record the comparison on this immutable observation alone. An explicit
+    // receipt attachment has a different contract and forbids lump replacement.
+    for (const id of current.candidatePurchaseIds) {
+      const [subject, other] = [
+        `orderObservation:${parsed.observationId}`,
+        `purchase:${id}`,
+      ].sort();
+      await recordMemberDecision(tx, actor, {
+        channel: "identity",
+        subject: subject!,
+        slot: other!,
+        field: other!,
+        kind: id === parsed.secondaryId ? "same" : "distinct",
+        other: other!,
+      });
+    }
+    const result = await reconcilePurchaseOrder(tx, order, { actor });
+    if (
+      result.kind === "ambiguous" ||
+      result.kind === "conflict" ||
+      result.kind === "conservation_mismatch" ||
+      result.purchaseId !== parsed.secondaryId
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The selected purchase could not accept this order.",
+      );
+    return `Linked the order to ${parsed.secondaryShortcode}.`;
+  }
 
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);

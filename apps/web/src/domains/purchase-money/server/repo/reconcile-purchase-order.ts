@@ -13850,42 +13850,44 @@ async function loadOrderCandidateGraph(
       : [];
 
   const purchaseIds = purchaseRows.map((p) => p.id);
-  const [allExpenses, allAllocs, identity, boundObsRows] = await Promise.all([
-    purchaseIds.length > 0
-      ? q
-          .select()
-          .from(expense)
-          .where(
-            and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)),
-          )
-      : Promise.resolve([]),
-    purchaseIds.length > 0
-      ? q
-          .select()
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              inArray(financialTransactionAllocation.purchaseId, purchaseIds),
-              notDeleted(financialTransactionAllocation),
-            ),
-          )
-      : Promise.resolve([]),
-    loadPurchaseIdentityDecisions(tx, [
-      `orderObservation:${observation.id}`,
-      eventKey,
-      `purchaseEvent:${eventKey}`,
-      ...(linkedPurchaseId ? [`purchase:${linkedPurchaseId}`] : []),
-    ]),
-    purchaseIds.length > 0
-      ? q
-          .select()
-          .from(sourceOrderObservation)
-          .where(inArray(sourceOrderObservation.purchaseId, purchaseIds))
-      : Promise.resolve([]),
-  ]);
+  const [allExpenses, allAllocs, distinctPurchaseIds, boundObsRows] =
+    await Promise.all([
+      purchaseIds.length > 0
+        ? q
+            .select()
+            .from(expense)
+            .where(
+              and(
+                inArray(expense.purchaseId, purchaseIds),
+                notDeleted(expense),
+              ),
+            )
+        : Promise.resolve([]),
+      purchaseIds.length > 0
+        ? q
+            .select()
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                inArray(financialTransactionAllocation.purchaseId, purchaseIds),
+                notDeleted(financialTransactionAllocation),
+              ),
+            )
+        : Promise.resolve([]),
+      loadDistinctPurchaseIds(tx, [
+        `orderObservation:${observation.id}`,
+        eventKey,
+        `purchaseEvent:${eventKey}`,
+        ...(linkedPurchaseId ? [`purchase:${linkedPurchaseId}`] : []),
+      ]),
+      purchaseIds.length > 0
+        ? q
+            .select()
+            .from(sourceOrderObservation)
+            .where(inArray(sourceOrderObservation.purchaseId, purchaseIds))
+        : Promise.resolve([]),
+    ]);
 
-  const { distinctIds: distinctPurchaseIds, sameIds: samePurchaseIds } =
-    identity;
   const memberEditedExpenseIds = await loadProtectedExpenseIds(
     tx,
     allExpenses.map((e) => e.id),
@@ -14091,7 +14093,6 @@ async function loadOrderCandidateGraph(
     memberEditedExpenseIds,
     matchCandidates,
     distinctPurchaseIds,
-    samePurchaseIds,
   };
 }
 
@@ -17752,31 +17753,17 @@ async function reviewOrderMatch(
     memberPartyId: observation.ledgerPartyId ?? purchaserId,
     prompt:
       "Which purchase does this order describe? The others will stay separate.",
-    actions: [
-      ...choices.map((row) => ({
-        id: `order:${row.shortcode}:${key}`,
-        kind: "merge_same" as const,
-        label: `Use ${row.shortcode}`,
-        payload: {
-          observationId: observation.id,
-          secondaryEntity: "purchase",
-          secondaryId: row.id,
-          secondaryShortcode: row.shortcode,
-        },
-      })),
-      // One of several Purchases at one store is this order. One at a sibling
-      // store may also be another order.
-      ...(match.reason === "unowned_sibling_order"
-        ? [
-            {
-              id: `order:separate:${key}`,
-              kind: "keep_distinct" as const,
-              label: "Different order",
-              payload: { observationId: observation.id },
-            },
-          ]
-        : []),
-    ],
+    actions: choices.map((row) => ({
+      id: `order:${row.shortcode}:${key}`,
+      kind: "merge_same" as const,
+      label: `Use ${row.shortcode}`,
+      payload: {
+        observationId: observation.id,
+        secondaryEntity: "purchase",
+        secondaryId: row.id,
+        secondaryShortcode: row.shortcode,
+      },
+    })),
     metadata: {
       orderChoiceKey: key,
       candidates: choices.map((row) => ({
@@ -18591,7 +18578,6 @@ async function reconcileRegularOrderObservationTarget(
     linkedPurchaseId,
     linkedPurchaseIsImplicit,
     distinctPurchaseIds: graph.distinctPurchaseIds,
-    samePurchaseIds: graph.samePurchaseIds,
   };
   const observedTarget = matchOrderObservation(
     matchInput,
@@ -18614,8 +18600,14 @@ async function reconcileRegularOrderObservationTarget(
     booking: initialBooking,
     purchaserId,
   });
-  if (match.kind === "ambiguous")
+  if (match.kind === "ambiguous") {
+    if (match.reason === "unowned_sibling_order")
+      return receiptTargetConflict(
+        observation.id,
+        "Another store's Purchase has this order number and no owner. Set who bought it, then settle this order again.",
+      );
     return reviewOrderMatch(tx, observation, ctx, purchaserId, match);
+  }
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.

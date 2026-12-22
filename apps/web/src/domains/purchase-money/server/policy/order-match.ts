@@ -404,8 +404,6 @@ export type OrderMatchInput = {
    */
   linkedPurchaseIsImplicit?: boolean;
   distinctPurchaseIds: ReadonlySet<string>;
-  /** Purchases a member said this order is, whoever they belong to. */
-  samePurchaseIds?: ReadonlySet<string>;
 };
 
 export type OrderPurchaseMatchCandidate = {
@@ -716,17 +714,15 @@ export function matchOrderToExistingPurchases(
         orderInput.purchaserId === c.purchaserId
       : arePurchasersCompatible(orderInput.purchaserId, c.purchaserId));
   // A sibling retailer's Purchase is reachable only through the exact order
-  // id with explicit matching member ownership, or a member's own answer;
-  // never via null wildcard, date/amount bank lumps, or orderless itemizations.
+  // id with explicit matching member ownership; never via null wildcard,
+  // date/amount bank lumps, or orderless itemizations.
   const siblingVendorIds = new Set(orderInput.siblingVendorIds ?? []);
   const siblings = candidates.filter(
     (c) =>
       siblingVendorIds.has(c.vendorId) &&
       !orderInput.distinctPurchaseIds.has(c.id),
   );
-  const siblingOrders = siblings.filter((c) =>
-    exactOrder(c, !orderInput.samePurchaseIds?.has(c.id)),
-  );
+  const siblingOrders = siblings.filter((c) => exactOrder(c, true));
 
   const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
   const linkedCandidate = orderInput.linkedPurchaseId

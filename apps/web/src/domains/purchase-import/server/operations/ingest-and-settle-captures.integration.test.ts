@@ -468,28 +468,70 @@ describe("settling receipts ingested over MCP", () => {
       expect(await costs()).toEqual(before);
     });
 
-    it.each([
-      ["merge_same", 2],
-      ["keep_distinct", 4],
-    ] as const)(
-      "asks before booking an order without an owner twice: %s",
-      async (kind, booked) => {
-        const { parent, child } = await siblings();
-        await ingest(order(parent, "TEST-1"));
-        await q().update(purchase).set({ purchaserOverrideId: null });
-        expect((await ingest(order(child, "TEST-1"))).items).toMatchObject([
-          { settlementStatus: "waiting", purchaseId: null },
-        ]);
-        expect(await costs()).toHaveLength(2);
-        const [card] = await q().select().from(needsYouQuestion);
-        await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-          questionId: card!.id,
-          actionId: card!.actions.find((action) => action.kind === kind)!.id,
-        });
-        expect(await costs()).toHaveLength(booked);
-        expect(await purchases()).toHaveLength(booked / 2);
-      },
+    it("waits for the owner of an order that a sibling holds", async () => {
+      const { parent, child } = await siblings();
+      await ingest(order(parent, "TEST-1"));
+      await q().update(purchase).set({ purchaserOverrideId: null });
+      expect((await ingest(order(child, "TEST-1"))).items).toMatchObject([
+        {
+          settlementStatus: "conflict",
+          settlementReason: expect.stringMatching(/no owner/u),
+          purchaseId: null,
+        },
+      ]);
+      expect(await costs()).toHaveLength(2);
+      expect(await q().select().from(needsYouQuestion)).toEqual([]);
+
+      await q().update(purchase).set({ purchaserOverrideId: parent.party.id });
+      expect((await ingest(order(child, "TEST-1"))).items).toMatchObject([
+        { settlementStatus: "settled" },
+      ]);
+      expect(await costs()).toHaveLength(2);
+      expect(await purchases()).toHaveLength(1);
+    });
+  });
+
+  it("answers which purchase an order is only once its held copy is released", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    await bankPurchase(home);
+    await ingest(order(home, "TEST-1"));
+    const [card] = await q().select().from(needsYouQuestion);
+    const answer = () =>
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: card!.id,
+        actionId: card!.actions.find(({ label }) =>
+          label.includes(target.shortcode),
+        )!.id,
+      });
+    const copy = {
+      ...order(home, "TEST-1"),
+      source: { externalKey: "synthetic:other" },
+    };
+    await ingestRetailerCapture(ctx.db, ctx.actor, home.party.id, input(copy), {
+      reviewHold: { detail: "Synthetic hold" },
+    });
+    await expect(answer()).rejects.toThrow(/waits for review/u);
+    expect(await costs()).toHaveLength(2);
+
+    const held = (await observations()).find(
+      (row) => row.sourceExternalKey === "synthetic:other",
     );
+    await releaseHeldReceipt(
+      ctx.db,
+      ctx.actor,
+      {
+        ledgerPartyId: home.party.id,
+        userId: userId.parse(ctx.actor.userId),
+      },
+      held!.id,
+    );
+    await answer();
+    expect(await costs()).toEqual([
+      [800n, "item_line"],
+      [1200n, "item_line"],
+      [2000n, "allocation"],
+    ]);
   });
 
   it("finds the replacement of a deleted purchase that was reimported", async () => {
