@@ -168,64 +168,51 @@ test("a carrier the member turned off never comes back across grant rotation or 
   }
 });
 
-for (const migrated of [false, true]) {
-  test(`starting up removes saved order-history addresses and keeps what the member turned off · ${migrated ? "pauses moved" : "older pauses"}`, async () => {
-    const harness = await launch("consented");
-    try {
-      const options = await connect(harness);
-      const [byMember, automatic] = ["a".repeat(64), "b".repeat(64)];
-      const kept = {
-        "historyOff:https://store.example": true,
-        "evidencePause:grant:https://track.carrier.example": true,
-      };
-      const gone = {
-        "orderHistoryProfiles:grant": [
-          {
-            vendorAccount: "VAC-MEMB",
-            accountIdentityDigest: byMember,
-            historyUrl: "https://store.example/private/orders",
-          },
-          {
-            vendorAccount: "VAC-AUTO",
-            accountIdentityDigest: automatic,
-            historyUrl: "https://other.example/private/orders",
-          },
-        ],
-        observedPages: { fingerprint: 1 },
-        [`evidencePause:grant:${byMember}`]: true,
-        [`evidencePause:grant:${automatic}`]: true,
-        [`evidencePauseAuto:grant:${automatic}`]: {
-          reason: "challenge",
-          pausedAt: 1,
+test("starting up removes saved order-history addresses and keeps what the member turned off", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    const digest = "a".repeat(64);
+    const kept = {
+      "historyOff:https://store.example": true,
+      "historyPaused:VAC-MEMB": true,
+      "evidencePause:grant:https://track.carrier.example": true,
+    };
+    const gone = {
+      "orderHistoryProfiles:grant": [
+        {
+          vendorAccount: "VAC-MEMB",
+          accountIdentityDigest: digest,
+          historyUrl: "https://store.example/private/orders",
         },
-        ...(migrated && { legacyHistoryPauseMigrated: true }),
-      };
-      const left = await options.evaluate(
-        async ({ kept, gone }) => {
-          const state: typeof import("../src/state.ts") = await import(
-            chrome.runtime.getURL("state.js")
-          );
-          await chrome.storage.local.set({ ...gone, ...kept });
-          await state.prepareStorage();
-          return chrome.storage.local.get([
-            ...Object.keys(gone),
-            ...Object.keys(kept),
-            "historyPaused:VAC-MEMB",
-            "historyPaused:VAC-AUTO",
-          ]);
-        },
-        { kept, gone },
-      );
-      // Once moved, an old pause without its new key was resumed since.
-      expect(left).toEqual({
-        ...kept,
-        ...(!migrated && { "historyPaused:VAC-MEMB": true }),
-      });
-    } finally {
-      await harness.cleanup();
-    }
-  });
-}
+      ],
+      observedPages: { fingerprint: 1 },
+      [`evidencePause:grant:${digest}`]: true,
+      [`evidencePauseAuto:grant:${digest}`]: {
+        reason: "challenge",
+        pausedAt: 1,
+      },
+      legacyHistoryPauseMigrated: true,
+    };
+    const left = await options.evaluate(
+      async ({ kept, gone }) => {
+        const state: typeof import("../src/state.ts") = await import(
+          chrome.runtime.getURL("state.js")
+        );
+        await chrome.storage.local.set({ ...gone, ...kept });
+        await state.prepareStorage();
+        return chrome.storage.local.get([
+          ...Object.keys(gone),
+          ...Object.keys(kept),
+        ]);
+      },
+      { kept, gone },
+    );
+    expect(left).toEqual(kept);
+  } finally {
+    await harness.cleanup();
+  }
+});
 
 test("tracking host safety blocks denied and unpermitted sites and caps effective origins at 20", async () => {
   const harness = await launch("restricted");

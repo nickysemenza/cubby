@@ -3081,15 +3081,7 @@ export async function computeStagedMediaDigests(
     set.add(expectedProduct);
   };
   for (const action of actions) {
-    if (
-      action.kind === "link_expense_product" &&
-      action.createProduct?.stagedMediaKey
-    ) {
-      addRequirement(
-        action.createProduct.stagedMediaKey,
-        action.createProduct.name,
-      );
-    } else if (action.kind === "attach_product_cover") {
+    if (action.kind === "attach_product_cover") {
       // Always verify against the live persisted Product name rather than an
       // optional rename action that the member may decline at approval time.
       const expectedName = productNameByCode.get(action.productShortcode);
@@ -3218,12 +3210,7 @@ export async function prebindValidatedStagedImages(
   const requestedKeys = new Set<ImageShortcode>();
   for (const action of actions) {
     if (!approvedSet.has(action.id)) continue;
-    if (
-      action.kind === "link_expense_product" &&
-      action.createProduct?.stagedMediaKey
-    ) {
-      requestedKeys.add(action.createProduct.stagedMediaKey);
-    } else if (action.kind === "attach_product_cover") {
+    if (action.kind === "attach_product_cover") {
       requestedKeys.add(action.stagedMediaKey);
     }
   }
@@ -4350,16 +4337,11 @@ export async function readBrowserRunStatusForGrant(
       ? row.status
       : pendingIntervention
         ? "awaiting_member"
-        : latestProposal?.status === "proposed"
-          ? "awaiting_approval"
-          : latestProposal &&
-              (latestProposal.status === "applied" ||
-                latestProposal.status === "partially_applied" ||
-                latestProposal.status === "findings_only")
-            ? "completed"
-            : pendingCommand
-              ? "waiting_for_chrome"
-              : "investigating";
+        : latestProposal?.status === "findings_only"
+          ? "completed"
+          : pendingCommand
+            ? "waiting_for_chrome"
+            : "investigating";
 
   const sc = parseShortcodeFor("run", row.shortcode);
   return {
