@@ -34,6 +34,7 @@
     "./browser-evidence": "./src/browser-evidence.ts",
     "./browser-repair": "./src/browser-repair.ts",
     "./purchase-itemization": "./src/purchase-itemization.ts",
+    "./repair-writes": "./src/repair-writes.ts",
     "./retailer-capture": "./src/retailer-capture.ts",
     "./message-intake": "./src/message-intake.ts",
     "./purchase-import-debug": "./src/purchase-import-debug.ts",

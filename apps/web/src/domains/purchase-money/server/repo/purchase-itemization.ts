@@ -1,4 +1,4 @@
-import type { runItemization } from "@cubby/schemas/browser-repair";
+import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
@@ -6,7 +6,6 @@ import {
   parseShortcodeFor,
   type PurchaseId,
   type RunId,
-  type UserId,
 } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
@@ -26,6 +25,7 @@ import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import type { Database } from "~/server/db";
@@ -206,6 +206,28 @@ export async function digestOtherPurchases(
   return result.rows[0]!.digest;
 }
 
+/** Per-party cents by role, whatever lines carry them. */
+export async function partyCents(
+  tx: Database,
+  graph: ItemizationGraph,
+): Promise<string> {
+  const rows = await loadExpenseAllocations(tx, {
+    expenseIds: graph.expenses.map((line) => parseEntityId("expense", line.id)),
+    includeFuture: true,
+  });
+  const totals = new Map<string, bigint>();
+  for (const row of rows) {
+    const key = `${row.role}:${row.ledgerPartyId ?? ""}`;
+    totals.set(key, (totals.get(key) ?? 0n) + row.cents);
+  }
+  return digestValue(
+    [...totals]
+      .filter(([, cents]) => cents !== 0n)
+      .map(([key, cents]) => `${key}=${cents}`)
+      .toSorted(),
+  );
+}
+
 /** The Purchase fields order enrichment may fill, and undo puts back. */
 const purchaseBefore = z.object({
   orderId: z.string().nullable(),
@@ -295,12 +317,11 @@ export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
   });
 }
 
-/** The latest itemization a repair Run booked on its target Purchase. */
-export async function readRunItemization(
+/** Every itemization a repair Run booked on its target, newest first. */
+export async function readRunItemizations(
   db: Database,
   runId: RunId,
-  owner?: UserId,
-): Promise<z.output<typeof runItemization> | undefined> {
+): Promise<RunRepairWrite[]> {
   const [target] = await repositoryQueries(db)
     .select({ id: purchase.id, shortcode: purchase.shortcode })
     .from(run)
@@ -308,22 +329,25 @@ export async function readRunItemization(
       purchase,
       sql`${purchase.id}::text = ${run.input}->>'purchaseId'`,
     )
-    .where(
-      and(eq(run.id, runId), owner ? eq(run.actorUserId, owner) : undefined),
-    );
-  const entry =
-    target &&
-    (await readItemizations(db, target.id)).find(
-      ({ receipt }) => receipt.runId === runId,
-    );
-  return entry
-    ? {
-        receiptRef: entry.receipt.receiptRef,
-        purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-        itemCount: entry.receipt.createdExpenseIds.length,
-        undone: entry.undone,
-      }
-    : undefined;
+    .where(eq(run.id, runId));
+  if (!target) return [];
+  return (await readItemizations(db, target.id)).flatMap(
+    ({ receipt, undone }) =>
+      receipt.runId === runId
+        ? [
+            {
+              kind: "itemize_purchase" as const,
+              receiptRef: receipt.receiptRef,
+              purchaseShortcode: parseShortcodeFor(
+                "purchase",
+                target.shortcode,
+              ),
+              itemCount: receipt.createdExpenseIds.length,
+              undone,
+            },
+          ]
+        : [],
+  );
 }
 
 const same = (left: unknown, right: unknown) =>

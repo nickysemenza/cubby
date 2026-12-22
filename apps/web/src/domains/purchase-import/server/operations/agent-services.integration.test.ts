@@ -7,6 +7,7 @@ import {
   browserPageReference,
   type PurchaseRepairRunInput,
   startPurchaseRepairInput,
+  runRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
@@ -98,6 +99,7 @@ import {
 } from "~/domains/retailer-capture/server/repo/grants";
 import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
+import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
@@ -860,6 +862,9 @@ describe("non-agent host service authority", () => {
     expect(
       await call("itemize_purchase", { ...request, runId: owned.shortcode }),
     ).toMatchObject({ isError: true });
+    // Only a member may save an order page so far.
+    const { order: _, ...orderPage } = request;
+    await expect(call("save_order_page", orderPage)).rejects.toThrow(/tool/i);
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -915,11 +920,11 @@ describe("non-agent host service authority", () => {
     });
     expect(state).toMatchObject({
       stageLabel: "Added 2 items",
-      itemization: { receiptRef, itemCount: 2, undone: false },
+      repairWrites: [{ receiptRef, itemCount: 2, undone: false }],
     });
 
     const undo = { purchaseShortcode: target!.shortcode, receiptRef };
-    await expect(call("undo_itemize_purchase", undo)).rejects.toThrow(/tool/i);
+    await expect(call("undo_repair_write", undo)).rejects.toThrow(/tool/i);
     const member = memberClient();
     expect(
       (
@@ -928,15 +933,47 @@ describe("non-agent host service authority", () => {
           input: { runId: owned.shortcode },
         })
       ).structuredContent,
-    ).toMatchObject({ itemization: { receiptRef, undone: false } });
+    ).toMatchObject({ repairWrites: [{ receiptRef, undone: false }] });
     expect(
-      (await member("run", { action: "undo_itemize_purchase", input: undo }))
+      (await member("run", { action: "undo_repair_write", input: undo }))
         .structuredContent,
     ).toMatchObject({ receiptRef, replayed: false });
     expect((await context()).purchase?.gaps).toContain("missing_items");
 
+    const page = await member("run", {
+      action: "save_order_page",
+      input: { ...orderPage, runId: owned.shortcode },
+    });
+    expect(page.structuredContent).toMatchObject({
+      status: "applied",
+      orderUrl: url,
+    });
+    // The Run lists every receipt, so undo needs nothing kept from the write.
+    const listed = await member("run_read", {
+      action: "work_snapshot",
+      input: { runId: owned.shortcode },
+    });
+    const { repairWrites } = z
+      .object({ repairWrites: z.array(runRepairWrite) })
+      .parse(listed.structuredContent);
+    expect(repairWrites).toMatchObject([
+      { kind: "itemize_purchase", undone: true },
+      { kind: "save_order_page", orderId: "TEST-1001", undone: false },
+    ]);
+    expect(
+      (
+        await member("run", {
+          action: "undo_repair_write",
+          input: {
+            purchaseShortcode: target!.shortcode,
+            receiptRef: repairWrites[1]!.receiptRef,
+          },
+        })
+      ).structuredContent,
+    ).toMatchObject({ replayed: false });
+
     await member("run", {
-      action: "set_itemization",
+      action: "set_repair_writes",
       input: { enabled: false },
     });
     const again = { ...request, requestKey: "second", runId: owned.shortcode };
@@ -945,7 +982,7 @@ describe("non-agent host service authority", () => {
         .structuredContent,
     ).toMatchObject({ status: "refused", reason: "stopped" });
     await member("run", {
-      action: "set_itemization",
+      action: "set_repair_writes",
       input: { enabled: true },
     });
     expect(
@@ -3497,6 +3534,7 @@ describe("non-agent host service authority", () => {
     "changed original",
     "changed expense",
     "changed back",
+    "saved page",
     "superseded",
     "different subject",
     "normalized mail",
@@ -3765,7 +3803,28 @@ describe("non-agent host service authority", () => {
           .update(expense)
           .set({ name: "Reviewed ride" })
           .where(eq(expense.id, line.id));
+      if (scenario === "saved page")
+        await recordRepairWrite(ctx.db, ctx.actor, {
+          kind: "save_order_page",
+          runId: crypto.randomUUID(),
+          requestKey: "page",
+          requestDigest: "synthetic",
+          generation: "synthetic",
+          pageRef: "synthetic",
+          commandId: "synthetic",
+          model: null,
+          purchaseId: order.id,
+          undo: {
+            kind: "update_purchase_metadata",
+            reversible: true,
+            before: { orderId: number },
+            after: { orderId: number },
+          },
+        });
       const undone = await undo();
+      expect(JSON.stringify(undone).includes("Undo repair_")).toBe(
+        scenario === "saved page",
+      );
       expect(initial ? await dependencies() : null).toEqual(initial);
       expect(!!undone.isError).toBe(scenario !== "clean");
       expect(await read()).toBe(

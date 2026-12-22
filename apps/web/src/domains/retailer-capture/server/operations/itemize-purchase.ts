@@ -1,10 +1,8 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
-import { browserPageReference } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
-  parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
@@ -19,7 +17,6 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -30,6 +27,7 @@ import {
   loadItemizationGraph,
   readItemizations,
   ownUndoneHolds,
+  partyCents,
   recordItemization,
   releaseUndoneItemization,
   type ItemizationGraph,
@@ -40,7 +38,6 @@ import {
 } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
-import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import type {
@@ -59,7 +56,6 @@ import {
   purchase,
   run as runTable,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -79,103 +75,27 @@ import {
 } from "../policy/printed-order";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
-import { itemizationEnabled } from "../repo/itemization-switch";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
-import { completedRunPages } from "../repo/repair-receipt";
+import { repairWritesEnabled } from "../repo/itemization-switch";
+import { isOrderTakenBack } from "../repo/order-number-guard";
 import { readCapturedObservation } from "../repo/settle-receipt";
-import { resolveStoreVendor } from "../repo/store-resolver";
-import {
-  deliverableObservation,
-  loadActivePurchaseRepairRun,
-} from "./browser-command-lifecycle";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
+import {
+  assertSameRequest,
+  lockRepairTarget,
+  purchaseStore,
+  readRunPage,
+  repairUnauthorized,
+  type EnterRepair,
+  type RepairDispatch,
+} from "./repair-target";
 
 const log = createLogger("itemize-purchase");
-const unauthorized = (message: string) =>
-  createAppError("RUN_CONTROL_REFUSED", message);
-
-type RepairDispatch = { runId: RunId; generation: string | null };
-/**
- * Authorize the caller's private repair in a transaction and work inside it.
- * It runs once before the second reading and again, under the money lock, for
- * the write: whatever changed while the reader ran is checked anew.
- */
-export type EnterRepair = <T>(
-  db: Database,
-  work: (tx: Database, dispatch: RepairDispatch) => Promise<T>,
-) => Promise<T>;
-
 type OrderReading = { order: BrowserExtractedOrder; model: string };
 /** Reads the order on a page. It is given the page and nothing of the claim. */
 export type OrderReader = (
   page: BrowserClipBundle,
   owner: { db: Database; runId: RunId; includedOnly: boolean },
 ) => Promise<OrderReading>;
-
-/** The live repair Run, its member and its one target Purchase, under lock. */
-async function lockRepairTarget(
-  tx: Database,
-  actor: ActorContext,
-  { runId, generation }: RepairDispatch,
-  purchaseShortcode: string,
-) {
-  const q = repositoryQueries(tx);
-  await q
-    .select({ id: runTable.id })
-    .from(runTable)
-    .where(eq(runTable.id, runId))
-    .for("no key update");
-  const loaded = await loadActivePurchaseRepairRun(tx, runId);
-  if (
-    !loaded ||
-    loaded.run.status !== "running" ||
-    !generation ||
-    loaded.run.dispatchEventId !== generation ||
-    loaded.member.userId !== actor.userId
-  )
-    throw unauthorized("This private repair Run is no longer active.");
-  assertRunCapability(loaded.run.purpose, "itemize_purchase");
-  if (loaded.input.mode !== "repair")
-    throw unauthorized(
-      "This Run may only investigate. It cannot change a purchase.",
-    );
-  const { input } = loaded;
-  if (
-    input.targetKind === "vendor_account" ||
-    input.targetKind === "product" ||
-    input.purchaseShortcode !== purchaseShortcode
-  )
-    throw unauthorized("Only this Run's own target purchase can be itemized.");
-  const [target] = await q
-    .select()
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.id, parseEntityId("purchase", input.purchaseId)),
-        notDeleted(purchase),
-        memberOwnsPurchase(loaded.member),
-      ),
-    )
-    .for("no key update");
-  if (!target)
-    throw unauthorized("The purchase is no longer available to this member.");
-  return { loaded, generation, target };
-}
-
-/** The one completed page of this dispatch the reference names. */
-async function readRunPage(
-  tx: Database,
-  { loaded, generation }: Awaited<ReturnType<typeof lockRepairTarget>>,
-  pageRef: string,
-) {
-  for (const row of await completedRunPages(tx, loaded.run.id, generation)) {
-    if ((await browserPageReference(row.id)) !== pageRef) continue;
-    const page = await deliverableObservation(tx, row, loaded);
-    const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
-    if (page && grantId) return { page, grantId, commandId: row.id };
-  }
-  throw unauthorized("This Run has no completed page with that reference.");
-}
 
 /**
  * The amounts Cubby already recorded for the Purchase. Each must equal the
@@ -285,28 +205,6 @@ async function checkRecordedPayment(
       "needs_member",
       "The page prints no year, and no recorded payment near that day on the printed card supports it.",
     );
-}
-
-/** Per-party cents by role, whatever lines carry them. */
-async function partyCents(
-  tx: Database,
-  graph: ItemizationGraph,
-): Promise<string> {
-  const rows = await loadExpenseAllocations(tx, {
-    expenseIds: graph.expenses.map((line) => parseEntityId("expense", line.id)),
-    includeFuture: true,
-  });
-  const totals = new Map<string, bigint>();
-  for (const row of rows) {
-    const key = `${row.role}:${row.ledgerPartyId ?? ""}`;
-    totals.set(key, (totals.get(key) ?? 0n) + row.cents);
-  }
-  return digestValue(
-    [...totals]
-      .filter(([, cents]) => cents !== 0n)
-      .map(([key, cents]) => `${key}=${cents}`)
-      .toSorted(),
-  );
 }
 
 /** File the order as this Run's evidence, and read back what was stored. */
@@ -515,8 +413,9 @@ async function checkRequest(
     actor,
     dispatch,
     request.purchaseShortcode,
+    { capability: "itemize_purchase", verb: "itemized" },
   );
-  const { loaded, target } = scope;
+  const { target } = scope;
   const requestDigest = digestValue({
     pageRef: request.pageRef,
     order: request.order,
@@ -528,16 +427,12 @@ async function checkRequest(
       receipt.requestKey === request.requestKey,
   );
   if (prior) {
-    if (prior.receipt.requestDigest !== requestDigest)
-      throw createAppError(
-        "RUN_OPERATION_REPLAY_CONFLICT",
-        "This request key was already used for a different order. Choose a new key.",
-      );
+    assertSameRequest(prior, requestDigest);
     return {
       replay: applied(target.shortcode, prior.receipt, true, prior.undone),
     };
   }
-  if (!(await itemizationEnabled(tx)))
+  if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
   const { page, grantId, commandId } = await readRunPage(
@@ -552,28 +447,23 @@ async function checkRequest(
       normalizeOrderKey(request.order.orderId)
   )
     refuse("different_purchase", "This purchase has another order number.");
+  if (
+    !target.orderId &&
+    (await isOrderTakenBack(tx, target, request.order.orderId))
+  )
+    refuse(
+      "needs_member",
+      "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
+    );
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 
-  const store = await resolveStoreVendor(tx, loaded.member, page.finalUrl);
-  if (
-    store.kind !== "resolved" ||
-    !store.vendor.vendorIds.includes(target.vendorId)
-  )
-    return refuse("wrong_store", "The page is not on this purchase's store.");
-  const { account, vendor } = store;
-  if (
-    !account ||
-    (loaded.run.vendorAccountId &&
-      loaded.run.vendorAccountId !== account.vendorAccountId) ||
-    (target.vendorAccountId &&
-      target.vendorId === vendor.vendorId &&
-      target.vendorAccountId !== account.vendorAccountId)
-  )
-    return refuse(
-      "account_conflict",
-      "The purchase is not on the member's one account at this store.",
-    );
+  const { account, vendor } = await purchaseStore(
+    tx,
+    scope,
+    page.finalUrl,
+    refuse,
+  );
   return {
     ...scope,
     requestDigest,
@@ -705,7 +595,9 @@ async function writeItemization(
       grantId,
     )
   )
-    throw unauthorized("The browser or its store account is no longer linked.");
+    throw repairUnauthorized(
+      "The browser or its store account is no longer linked.",
+    );
   if (await orderAccountConflict(tx, binding, key, order.orderId!, externalKey))
     refuse(
       "account_conflict",

@@ -191,7 +191,11 @@ import {
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import {
+  AppError,
+  constraintViolation,
+  createAppError,
+} from "~/server/errors/app-error";
 import { validateExternalHttpUrl } from "~/server/external-fetch";
 import {
   resolveLiveShortcode,
@@ -232,6 +236,10 @@ import {
   upsertOrderLocatorForRepair,
   type OrderLocatorUpsertResult,
 } from "../repo/order-memory";
+import {
+  isOrderTakenBack,
+  refuseUnderLaterReceipt,
+} from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
 import {
   recordProductEvidence,
@@ -3294,7 +3302,7 @@ async function supportsAutomaticOrderRepair(
     return false;
   if (target.orderId && !destination) return true;
   const orderId = target.orderId ?? number;
-  if (!orderId) return false;
+  if (!orderId || (await isOrderTakenBack(db, target, orderId))) return false;
   const source = await automaticOrderSource(db, member, {
     vendorId: target.vendorId,
     purchaseId: target.id,
@@ -3934,6 +3942,11 @@ export async function saveBrowserRepairProposal(
         };
       }
 
+      await lockMoneyForActions(
+        txDb,
+        boundProposal.actions,
+        partition.autoActionIds,
+      );
       // Transactionally lock and revalidate the Run before performing any
       // automatic Tier 1-2 repairs or persisting the proposal.
       const [lockedRun] = await tx
@@ -5265,6 +5278,7 @@ type ApplyRepairContext = {
   runningNotes: { value: string };
   runningOrderId: { value: string | null };
   decisionSource: "auto" | "member";
+  approvedAt?: Date | null;
   tier?: 1 | 2 | 3 | 4;
   requireUnlinkedForAuto: boolean;
   observedEvidence?: RunObservedEvidence;
@@ -5814,7 +5828,7 @@ async function checkRepairMailEffects(
     !vendorId ||
     (await orderNumberTouchesMail(db, partyId, vendorId, numbers))
   )
-    throw new Error(
+    constraintViolation(
       "Review the linked mail before changing this order number.",
     );
 }
@@ -6139,6 +6153,25 @@ async function applySingleRepairAction(
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "The observed order no longer matches this purchase.",
+    );
+  // An approval given before the member undid this order does not cover it.
+  if (
+    ctx.decisionSource === "member" &&
+    ctx.purchaseRow &&
+    ((action.kind === "update_purchase_metadata" &&
+      (action.orderId || action.orderLocatorUrl)) ||
+      (action.kind === "record_browser_evidence" && action.detailUrl)) &&
+    (await isOrderTakenBack(
+      ctx.db,
+      ctx.purchaseRow,
+      ctx.runningOrderId.value ??
+        (action.kind === "update_purchase_metadata" ? action.orderId : null),
+      ctx.approvedAt,
+    ))
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This order was undone after the approval. Review it again.",
     );
   if (action.kind === "attach_parcel_line") {
     if (
@@ -6620,6 +6653,27 @@ async function verifyUnchangedMonetaryInTx(
   }
 }
 
+/**
+ * Brand resolution and parcel writes need the exclusive money lock. Take it
+ * before the Run, any other row or individual Product scope: a direct repair
+ * write locks in that order, and a later action cannot upgrade a scoped lock
+ * or extend it to a second Product.
+ */
+async function lockMoneyForActions(
+  txDb: Database,
+  actions: readonly BrowserRepairAction[],
+  selectedActionIds: readonly string[],
+) {
+  if (
+    actions.some(
+      (action) =>
+        action.kind !== "record_browser_evidence" &&
+        selectedActionIds.includes(action.id),
+    )
+  )
+    await repositoryAcquireExclusiveMoneyLock(txDb);
+}
+
 async function executeProposalActionsInTx(opts: {
   txDb: Database;
   runId: RunId;
@@ -6630,6 +6684,7 @@ async function executeProposalActionsInTx(opts: {
   preboundImages: Map<string, PreboundStagedImage>;
   settings: Awaited<ReturnType<typeof readMemberSettings>>;
   decisionSource: "auto" | "member";
+  approvedAt?: Date | null;
   tierByActionId?: ReadonlyMap<string, 1 | 2 | 3 | 4>;
   requireUnlinkedForAuto: boolean;
   parcelObservations?: readonly BrowserCommandObservation[];
@@ -6648,6 +6703,7 @@ async function executeProposalActionsInTx(opts: {
     preboundImages,
     settings,
     decisionSource,
+    approvedAt,
     tierByActionId,
     requireUnlinkedForAuto,
     observedEvidence,
@@ -6656,17 +6712,6 @@ async function executeProposalActionsInTx(opts: {
     pendingReviewActionIds,
   } = opts;
 
-  // Brand resolution and parcel writes need the exclusive lock. Take it
-  // before any row or individual Product scope, since a later action cannot
-  // upgrade a scoped lock or extend it to a second Product.
-  if (
-    actions.some(
-      (action) =>
-        action.kind !== "record_browser_evidence" &&
-        selectedActionIds.includes(action.id),
-    )
-  )
-    await repositoryAcquireExclusiveMoneyLock(txDb);
   const { purchaseStates, productOnlyAllowed, productOnlyVendorId } =
     await loadApplyTargetStatesInTx(
       txDb,
@@ -6817,6 +6862,7 @@ async function executeProposalActionsInTx(opts: {
           runningNotes,
           runningOrderId,
           decisionSource,
+          approvedAt,
           ...(tierByActionId?.get(action.id)
             ? { tier: tierByActionId.get(action.id) }
             : {}),
@@ -6960,6 +7006,11 @@ export async function applyBrowserRepairProposal(
       await runAfterCommit(txDb, async () => {
         dbCommitted = true;
       });
+      await lockMoneyForActions(
+        txDb,
+        previewRow.proposal.actions,
+        previewRow.approvedActionIds ?? [],
+      );
       const [lockedRun] = await tx
         .select()
         .from(runTable)
@@ -7080,6 +7131,7 @@ export async function applyBrowserRepairProposal(
         preboundImages,
         settings,
         decisionSource: "member",
+        approvedAt: row.decidedAt,
         requireUnlinkedForAuto: false,
         priorOutcomes: row.applyResult?.outcomes,
         autoApprovedActionIds: row.applyResult?.autoApprovedActionIds,
@@ -7205,7 +7257,7 @@ async function undoProductMetadataInTx(
   );
 }
 
-async function undoPurchaseMetadataInTx(
+export async function undoPurchaseMetadataInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
   txDb: Database,
   kernelCtx: UndoKernelCtx,
@@ -7218,7 +7270,8 @@ async function undoPurchaseMetadataInTx(
     undo.purchaseShortcode,
     "purchase",
   );
-  if (!purUuid) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
+  if (!purUuid)
+    constraintViolation(`${undo.purchaseShortcode} no longer exists.`);
   const [cur] = await repositoryQueries(txDb)
     .select({
       vendorId: purchase.vendorId,
@@ -7229,7 +7282,7 @@ async function undoPurchaseMetadataInTx(
     .where(eq(purchase.id, parseEntityId("purchase", purUuid)))
     .for("no key update")
     .limit(1);
-  if (!cur) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
+  if (!cur) constraintViolation(`${undo.purchaseShortcode} no longer exists.`);
   const patch: Record<string, unknown> = {};
   let numbers: string[] = [];
   // Receipts snapshot both fields. Only restore what the action changed.
@@ -7238,7 +7291,7 @@ async function undoPurchaseMetadataInTx(
     undo.before.orderId !== undo.after?.orderId
   ) {
     if ((cur.orderId ?? null) !== (undo.after?.orderId ?? null)) {
-      throw new Error(
+      constraintViolation(
         `${undo.purchaseShortcode} orderId was modified after Pi updated it; undo skipped.`,
       );
     }
@@ -7253,7 +7306,7 @@ async function undoPurchaseMetadataInTx(
     undo.before.notes !== undo.after?.notes
   ) {
     if ((cur.notes ?? null) !== (undo.after?.notes ?? null)) {
-      throw new Error(
+      constraintViolation(
         `${undo.purchaseShortcode} notes were modified after Pi updated them; undo skipped.`,
       );
     }
@@ -7434,7 +7487,11 @@ async function undoSingleActionInTx(
     (undo.kind === "link_expense_product" && undo.expenseShortcode)
   ) {
     const [target] = await repositoryQueries(txDb)
-      .select({ id: purchase.id, orderId: purchase.orderId })
+      .select({
+        id: purchase.id,
+        orderId: purchase.orderId,
+        vendorId: purchase.vendorId,
+      })
       .from(purchase)
       .where(
         and(
@@ -7474,6 +7531,7 @@ async function undoSingleActionInTx(
       );
     if (undo.orderKey && orderMemoryKey(target.orderId ?? "") !== undo.orderKey)
       throw new Error("The order changed after the receipt link was saved.");
+    await refuseUnderLaterReceipt(txDb, target, undo);
   }
   if (undo.kind === "attach_parcel_line") {
     if (!undo.parcel)
@@ -7730,13 +7788,13 @@ async function restoreOrderLocatorInTx(
     .for("no key update")
     .limit(1);
   if (!cur) {
-    throw new Error("Order locator no longer exists; undo skipped.");
+    constraintViolation("Order locator no longer exists; undo skipped.");
   }
   if (
     undo.after?.locatorDetailUrl !== undefined &&
     (cur.detailUrl ?? null) !== (undo.after.locatorDetailUrl ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator URL changed after Pi saved it; undo skipped.",
     );
   }
@@ -7744,7 +7802,7 @@ async function restoreOrderLocatorInTx(
     undo.after?.locatorPurchaseId !== undefined &&
     (cur.purchaseId ?? null) !== (undo.after.locatorPurchaseId ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator purchase association changed after Pi saved it; undo skipped.",
     );
   }
@@ -7752,7 +7810,7 @@ async function restoreOrderLocatorInTx(
     undo.after?.locatorOrderId !== undefined &&
     (cur.orderId ?? null) !== (undo.after.locatorOrderId ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator order ID changed after Pi saved it; undo skipped.",
     );
   }
@@ -7761,7 +7819,7 @@ async function restoreOrderLocatorInTx(
     (cur.verifiedAt?.toISOString() ?? null) !==
       (undo.after.locatorVerifiedAt ?? null)
   ) {
-    throw new Error(
+    constraintViolation(
       "Order locator was reverified after Pi saved it; undo skipped.",
     );
   }

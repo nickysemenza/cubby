@@ -15,6 +15,7 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { currentOrderObservationSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
+import { refuseUnderLaterReceipt } from "~/domains/retailer-capture/server/repo/order-number-guard";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -113,6 +114,11 @@ async function receiptPlan(
   )
     stale();
   const db = databaseForTransaction(tx);
+  if (undoEntryKey)
+    await refuseUnderLaterReceipt(db, before, {
+      before: { orderId: null },
+      after: { orderId: number },
+    });
   const [original] = await tx
     .select({
       id: email.id,

@@ -1,0 +1,172 @@
+import {
+  browserRepairUndoRecord,
+  type RunRepairWrite,
+} from "@cubby/schemas/browser-repair";
+import type { ActorContext } from "@cubby/schemas/context";
+import { decisionChannel } from "@cubby/schemas/field-provenance";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type RunId,
+  type UserId,
+} from "@cubby/schemas/identifiers";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
+
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { readRunItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import type { Database } from "~/server/db";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { decisionCurrentState, run } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { jsonSnapshot } from "~/server/lib/canonical-json";
+
+/**
+ * The receipts of a repair Run's direct writes, except itemizations, which
+ * keep their own. One Decision slot holds one receipt: `set` once written,
+ * `none` with the same receipt once undone.
+ */
+const SUBJECT = "repairWrite";
+const repairWrite = z.object({
+  receiptRef: z.string(),
+  kind: z.literal("save_order_page"),
+  runId: z.string(),
+  requestKey: z.string(),
+  requestDigest: z.string(),
+  generation: z.string(),
+  /** The page that proved the write, the read that stored it, and the model
+   * of the Run. */
+  pageRef: z.string(),
+  commandId: z.string(),
+  model: z.string().nullable(),
+  purchaseId: z.string(),
+  /** What the write replaced and what it left, for undo to compare. */
+  undo: browserRepairUndoRecord,
+});
+export type RepairWrite = z.output<typeof repairWrite>;
+
+async function findRepairWrite(tx: Database, where: SQL | undefined) {
+  const rows = await repositoryQueries(tx)
+    .select({
+      kind: decisionCurrentState.kind,
+      value: decisionCurrentState.value,
+      at: decisionCurrentState.at,
+    })
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(decisionCurrentState.subjectType, SUBJECT),
+        eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
+        where,
+      ),
+    )
+    .orderBy(desc(decisionCurrentState.at), desc(decisionCurrentState.slot));
+  return rows.map(({ kind, value, at }) => ({
+    receipt: repairWrite.parse(value),
+    undone: kind === "none",
+    /** When it was written or, once undone, undone. */
+    at,
+  }));
+}
+
+/** The receipts with these values, such as a Run's own under a request key. */
+export const findRepairWrites = (
+  tx: Database,
+  {
+    runId,
+    ...values
+  }: { runId?: RunId } & Partial<
+    Pick<RepairWrite, "kind" | "requestKey" | "purchaseId" | "receiptRef">
+  >,
+) =>
+  findRepairWrite(
+    tx,
+    and(
+      runId && eq(decisionCurrentState.subjectKey, runId),
+      sql`${decisionCurrentState.value} @> ${JSON.stringify(values)}::jsonb`,
+    ),
+  );
+
+/** Everything a repair Run changed directly, for its member to undo. */
+export async function readRunRepairWrites(
+  db: Database,
+  runId: RunId,
+  owner?: UserId,
+): Promise<RunRepairWrite[]> {
+  if (owner) {
+    const [own] = await repositoryQueries(db)
+      .select({ id: run.id })
+      .from(run)
+      .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
+    if (!own) return [];
+  }
+  const [itemizations, pages] = await Promise.all([
+    readRunItemizations(db, runId),
+    findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
+  ]);
+  return [
+    ...itemizations,
+    ...pages.map(({ receipt, undone }) => ({
+      kind: receipt.kind,
+      receiptRef: receipt.receiptRef,
+      purchaseShortcode: parseShortcodeFor(
+        "purchase",
+        receipt.undo.purchaseShortcode ?? "",
+      ),
+      orderId: receipt.undo.after?.orderId ?? "",
+      undone,
+    })),
+  ];
+}
+
+async function fileReceipt(
+  tx: Database,
+  actor: ActorContext,
+  receipt: RepairWrite,
+  kind: "set" | "none",
+) {
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values({
+      channel: "assignment",
+      kind,
+      subject: `${SUBJECT}:${receipt.runId}`,
+      slot: `${receipt.requestKey}:${receipt.purchaseId}`,
+      field: SUBJECT,
+      value: jsonSnapshot.parse(receipt),
+      // Not when the transaction began: it may have waited for the money lock.
+      at: sql`clock_timestamp()`,
+      ...decisionActor(actor),
+    });
+  await logAuditEntry(tx, actor, {
+    entityKind: "purchase",
+    entityId: parseEntityId("purchase", receipt.purchaseId),
+    action: "update",
+    changes: {
+      repairWrite:
+        kind === "set"
+          ? { from: null, to: receipt.receiptRef }
+          : { from: receipt.receiptRef, to: null },
+    },
+  });
+}
+
+export async function recordRepairWrite(
+  tx: Database,
+  actor: ActorContext,
+  write: Omit<RepairWrite, "receiptRef">,
+): Promise<RepairWrite> {
+  const receipt = {
+    ...write,
+    receiptRef: `repair_${crypto.randomUUID().replaceAll("-", "")}`,
+  };
+  await fileReceipt(tx, actor, receipt, "set");
+  return receipt;
+}
+
+export const recordRepairUndo = (
+  tx: Database,
+  actor: ActorContext,
+  receipt: RepairWrite,
+) => fileReceipt(tx, actor, receipt, "none");

@@ -50,7 +50,7 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
 
 it.each([
   [false, "Added 2 items"],
-  [true, "Items undone"],
+  [true, "Changes undone"],
 ])(
   "reads as applied work when items were booked (undone: %s)",
   (undone, badge) => {
@@ -65,7 +65,7 @@ it.each([
           browserState={fromPartial({
             stage: "completed",
             visitedPages: [],
-            itemization: { itemCount: 2, undone },
+            repairWrites: [{ kind: "itemize_purchase", itemCount: 2, undone }],
             latestProposal: {
               status: "findings_only",
               proposal: { summary: "Synthetic", findings: [], actions: [] },
