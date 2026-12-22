@@ -1166,14 +1166,16 @@ describe("a repair Run that Cubby starts by itself", () => {
         return (await visit(code, pageOf("SYN-1001"), "reread")).status;
       };
 
-      it.each([{}, { off: true }])(
-        "is left alone after a history check: %j",
-        async (change) => {
-          const { home, code } = await started();
-          await historyChallenge(home, change);
-          expect(await again(code)).toBe("refused");
-        },
-      );
+      it.each([
+        { paused: true },
+        {},
+        { off: true },
+        { off: true, paused: true },
+      ])("is left alone after a history check: %j", async (change) => {
+        const { home, code } = await started();
+        await historyChallenge(home, change);
+        expect(await again(code)).toBe("refused");
+      });
 
       it("is left alone when it asked while Runs were off", async () => {
         const { home, code } = await started();

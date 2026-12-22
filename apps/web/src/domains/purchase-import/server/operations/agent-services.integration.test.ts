@@ -1216,17 +1216,15 @@ describe("non-agent host service authority", () => {
       ).structuredContent,
     ).toMatchObject({ replayed: false });
 
-    // Runs Cubby starts by itself cannot be turned on yet.
-    expect(
+    // Runs Cubby starts by itself are off until a member turns them on.
+    expect(await unattendedEnabled(ctx.db)).toBe(false);
+    for (const unattended of [true, false]) {
       await member("run", {
         action: "set_repair_writes",
-        input: { enabled: true, unattended: true },
-      }),
-    ).toMatchObject({
-      isError: true,
-      content: [{ text: expect.stringContaining("by itself yet") }],
-    });
-    expect(await unattendedEnabled(ctx.db)).toBe(false);
+        input: { enabled: true, unattended },
+      });
+      expect(await unattendedEnabled(ctx.db)).toBe(unattended);
+    }
     await member("run", {
       action: "set_repair_writes",
       input: { enabled: false },

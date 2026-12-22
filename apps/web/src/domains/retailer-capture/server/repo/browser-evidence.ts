@@ -1270,7 +1270,17 @@ async function transition(
       .limit(1);
     const parsed = browserEvidenceRunInput.safeParse(row?.input);
     if (!row || !parsed.success) return { action, version, accepted: false };
-    const input = parsed.data;
+    // Every outcome below keeps it, also a retry or a source that is gone, and
+    // also while these Runs are off.
+    const challenged =
+      action === "report" &&
+      request.result.kind === "refused" &&
+      request.result.reason === browserEvidenceRefusal.enum.challenge &&
+      parsed.data.approval.kind === "missing_order";
+    const input = {
+      ...parsed.data,
+      ...(challenged && { challengedAt: now.toISOString() }),
+    };
 
     if (
       row.status !== "paused_offline" ||

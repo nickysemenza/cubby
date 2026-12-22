@@ -492,8 +492,8 @@ itemization was saved on it, and names the receipt to undo first. For a link
 an older proposal saved, it names the Run to undo it in. It also refuses once the number or link changed or the Purchase moved to another
 vendor.
 
-The same setting has an `unattended` flag. It is off, and turning it on is
-refused for now. With it on, Cubby starts a repair by itself for a recent Purchase that lacks its
+The same setting has an `unattended` flag. It is off until a member
+turns it on. With it on, Cubby starts a repair by itself for a recent Purchase that lacks its
 items, but only in the browser whose own history check found that order. Such
 a Run opens the one order page, can only itemize that Purchase, and keeps
 anything else as findings. It may ask the owner where only they can decide. A
