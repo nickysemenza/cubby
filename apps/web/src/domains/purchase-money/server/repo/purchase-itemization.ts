@@ -6,6 +6,7 @@ import {
   parseShortcodeFor,
   type PurchaseId,
   type RunId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
@@ -26,6 +27,7 @@ import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
@@ -46,11 +48,9 @@ import {
   expenseAttribution,
   purchase,
   run,
-  searchDocument,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { restoreEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { constraintViolation } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -58,6 +58,9 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 import { normalizeOrderKey } from "../policy/order-identity";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
+  joinOrderParts,
+  planOrderParts,
+  restoreFoldedPurchases,
   softDeleteEntityRows,
   syncObservationFactKeys,
 } from "./reconcile-purchase-order";
@@ -98,7 +101,10 @@ const itemizationGraph = z.object({
   /** Rows of other tables that refer to one of the lines. */
   dependents: z.array(dependent),
 });
-export type ItemizationGraph = z.output<typeof itemizationGraph>;
+/** `parts` are the graphs of the Purchases folded into this one, if any. */
+export type ItemizationGraph = z.output<typeof itemizationGraph> & {
+  parts?: ItemizationGraph[];
+};
 
 /**
  * Every live row that refers to one of these Expenses, whichever relation the
@@ -138,6 +144,7 @@ export async function loadItemizationGraph(
   tx: Database,
   purchaseId: PurchaseId,
   orderSubjects: readonly string[],
+  partIds: readonly string[] = [],
 ): Promise<ItemizationGraph> {
   const all = (from: ReturnType<typeof sql>) =>
     sql`coalesce((SELECT jsonb_agg(to_jsonb(t) - 'updatedAt' ORDER BY t.id) FROM ${from}), '[]'::jsonb)`;
@@ -180,29 +187,39 @@ export async function loadItemizationGraph(
       tx,
       graph.expenses.map((line) => line.id),
     ),
+    ...(partIds.length
+      ? {
+          parts: await Promise.all(
+            partIds.map((id) =>
+              loadItemizationGraph(tx, parseEntityId("purchase", id), []),
+            ),
+          ),
+        }
+      : {}),
   };
 }
 
 /**
- * One digest of every Purchase, Expense and allocation row but this
- * Purchase's, taken before and after a write in the same transaction. It
+ * One digest of every Purchase, Expense and allocation row but these
+ * Purchases', taken before and after a write in the same transaction. It
  * reads each row's id and physical version (`ctid`), not its columns: an
  * insert or delete changes the set, and any update moves the row to a new
  * version that no open transaction lets Postgres reuse.
  */
 export async function digestOtherPurchases(
   tx: Database,
-  purchaseId: PurchaseId,
+  ...purchaseIds: PurchaseId[]
 ): Promise<string> {
+  const own = textArrayParam(purchaseIds);
   const versions = (from: ReturnType<typeof sql>) =>
     sql`SELECT count(*) AS n, sum(hashtextextended(t.id::text || t.ctid::text, 0)) AS h FROM ${from}`;
   const result = await repositoryQueries(tx).execute<{ digest: string }>(sql`
     SELECT string_agg(n || ':' || coalesce(h, 0), ',' ORDER BY part) AS digest FROM (
-      SELECT 1 AS part, p.* FROM (${versions(sql`"Purchase" t WHERE t.id <> ${purchaseId}`)}) p
+      SELECT 1 AS part, p.* FROM (${versions(sql`"Purchase" t WHERE t.id::text <> ALL(${own})`)}) p
       UNION ALL
-      SELECT 2, e.* FROM (${versions(sql`"Expense" t WHERE t."purchaseId" IS DISTINCT FROM ${purchaseId}`)}) e
+      SELECT 2, e.* FROM (${versions(sql`"Expense" t WHERE coalesce(t."purchaseId"::text, '') <> ALL(${own})`)}) e
       UNION ALL
-      SELECT 3, a.* FROM (${versions(sql`"FinancialTransactionAllocation" t WHERE t."purchaseId" <> ${purchaseId}`)}) a
+      SELECT 3, a.* FROM (${versions(sql`"FinancialTransactionAllocation" t WHERE t."purchaseId"::text <> ALL(${own})`)}) a
     ) other`);
   return result.rows[0]!.digest;
 }
@@ -272,6 +289,19 @@ const receiptSchema = z.object({
   ),
   beforeDigest: z.string(),
   afterDigest: z.string(),
+  /** The order's other parts, folded into this Purchase first. Its own
+   * placeholder carried the whole total until the items replaced it. */
+  joined: z
+    .object({
+      placeholderId: z.string(),
+      costMinor: z.number(),
+      partIds: z.array(z.string()),
+      allocations: z.array(
+        z.object({ allocationId: z.string(), purchaseId: z.string() }),
+      ),
+    })
+    .nullable()
+    .default(null),
 });
 type ItemizationReceipt = z.output<typeof receiptSchema>;
 
@@ -394,10 +424,10 @@ const without = <T extends { id: string }>(
 const restorableDigest = (
   graph: ItemizationGraph,
   retired: ReadonlySet<string>,
-) =>
-  digestValue({
-    ...graph,
-    decisions: graph.decisions.filter(
+) => {
+  const restorable = (part: ItemizationGraph): ItemizationGraph => ({
+    ...part,
+    decisions: part.decisions.filter(
       (state) =>
         state.kind !== "release" &&
         !(
@@ -405,7 +435,120 @@ const restorableDigest = (
           retired.has(state.subject.replace(/^expense:/u, ""))
         ),
     ),
+    ...(part.parts ? { parts: part.parts.map(restorable) } : {}),
   });
+  return digestValue(restorable(graph));
+};
+
+/** What the write must leave as it was: the parts' rows as the Purchase's own. */
+function withParts(graph: ItemizationGraph): ItemizationGraph {
+  if (!graph.parts) return graph;
+  const { id: purchaseId } = graph.purchase;
+  const all = <T extends { id: string }>(
+    rows: (part: ItemizationGraph) => T[],
+  ) =>
+    [graph, ...graph.parts!]
+      .flatMap(rows)
+      .toSorted((a, b) => (a.id < b.id ? -1 : 1));
+  return {
+    ...graph,
+    expenses: all((part) => part.expenses),
+    attributions: all((part) => part.attributions),
+    allocations: all((part) =>
+      part.allocations.map((entry) => ({ ...entry, purchaseId })),
+    ),
+    transactions: all((part) => part.transactions),
+    dependents: [graph, ...graph.parts].flatMap((part) => part.dependents),
+  };
+}
+
+/** Lock every Purchase that could be a part of these amounts. A Run on one of
+ * them locks it before its browser's key, so this must come before that too. */
+export const lockPossibleParts = (
+  tx: Database,
+  vendorId: VendorId,
+  amounts: readonly bigint[],
+) =>
+  repositoryQueries(tx)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .innerJoin(expense, eq(expense.purchaseId, purchase.id))
+    .where(
+      and(
+        eq(purchase.vendorId, vendorId),
+        inArray(expense.cost, [...amounts]),
+        notDeleted(purchase),
+        notDeleted(expense),
+      ),
+    )
+    .orderBy(purchase.id)
+    .for("no key update", { of: purchase });
+
+/**
+ * Fold the order's other charges into the Purchase, when the printed `amounts`
+ * prove which they are. Returns what the receipt and the caller's checks need
+ * of the state before, or why nothing was joined.
+ */
+export async function joinItemizationParts(
+  tx: Database,
+  actor: ActorContext,
+  observation: typeof sourceOrderObservation.$inferSelect,
+  input: {
+    target: typeof purchase.$inferSelect;
+    before: ItemizationGraph;
+    orderSubjects: readonly string[];
+    amounts: readonly bigint[];
+    cardLastFour: string;
+  },
+) {
+  const { target, before } = input;
+  const plan = await planOrderParts(tx, observation, input);
+  if ("refused" in plan) return plan;
+  const { purchaseIds } = plan;
+  const joint = await loadItemizationGraph(
+    tx,
+    target.id,
+    input.orderSubjects,
+    purchaseIds,
+  );
+  const [others, parties] = await Promise.all([
+    digestOtherPurchases(tx, target.id, ...purchaseIds),
+    partyCents(tx, withParts(joint)),
+  ]);
+  const [placeholder] = before.expenses;
+  await joinOrderParts(
+    tx,
+    {
+      purchaseId: target.id,
+      expenseId: parseEntityId("expense", placeholder!.id),
+      totalMinor: input.amounts.reduce((sum, amount) => sum + amount, 0n),
+    },
+    {
+      purchaseIds,
+      expenseIds: joint.parts!.flatMap((part) =>
+        part.expenses.map(({ id }) => parseEntityId("expense", id)),
+      ),
+    },
+    actor,
+  );
+  return {
+    purchaseIds,
+    others,
+    parties,
+    before: joint,
+    joined: {
+      placeholderId: placeholder!.id,
+      costMinor: z.number().parse(placeholder!.costMinor),
+      partIds: purchaseIds,
+      allocations: joint.parts!.flatMap((part) =>
+        part.allocations.map(({ id }) => ({
+          allocationId: id,
+          purchaseId: part.purchase.id,
+        })),
+      ),
+    },
+  };
+}
 
 /**
  * Record the receipt, or return null when the write touched anything its undo
@@ -428,6 +571,7 @@ export async function recordItemization(
     | "observationId"
     | "effectiveVendorId"
     | "createdExpenseIds"
+    | "joined"
   > & {
     purchaseId: PurchaseId;
     orderSubjects: string[];
@@ -435,7 +579,8 @@ export async function recordItemization(
     after: ItemizationGraph;
   },
 ): Promise<ItemizationReceipt | null> {
-  const { purchaseId, before, after, ...identity } = input;
+  const { purchaseId, before: prior, after, ...identity } = input;
+  const before = withParts(prior);
   const created = new Set(input.createdExpenseIds);
   const kept = new Set(after.expenses.map((line) => line.id));
   const retired = new Set(
@@ -478,7 +623,7 @@ export async function recordItemization(
   )
     return null;
   const key = (state: DecisionState) => `${state.subject}\0${state.slot}`;
-  const prior = new Map(before.decisions.map((state) => [key(state), state]));
+  const decided = new Map(before.decisions.map((state) => [key(state), state]));
   const receipt: ItemizationReceipt = {
     ...identity,
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
@@ -495,7 +640,7 @@ export async function recordItemization(
       own.has(entry.id),
     ),
     decisionsBefore: after.decisions.flatMap((state) => {
-      const was = prior.get(key(state));
+      const was = decided.get(key(state));
       return state.subject.startsWith("expense:") || same(was, state)
         ? []
         : [
@@ -507,7 +652,7 @@ export async function recordItemization(
             },
           ];
     }),
-    beforeDigest: restorableDigest(before, retired),
+    beforeDigest: restorableDigest(prior, retired),
     afterDigest: digestValue(after),
   };
   await repositoryQueries(tx)
@@ -640,11 +785,13 @@ export async function undoPurchaseItemization(
       return constraintViolation("This purchase has no such itemization.");
     if (found.undone) return { replayed: true };
     const { receipt } = found;
-    const current = await loadItemizationGraph(
-      tx,
-      purchaseId,
-      receipt.orderSubjects,
+    const { joined } = receipt;
+    const partIds = (joined?.partIds ?? []).map((id) =>
+      parseEntityId("purchase", id),
     );
+    const load = () =>
+      loadItemizationGraph(tx, purchaseId, receipt.orderSubjects, partIds);
+    const current = await load();
     if (digestValue(current) !== receipt.afterDigest)
       return constraintViolation(
         "The purchase, its items, payments or sources changed after the itemization. Undo or review those changes first.",
@@ -663,21 +810,22 @@ export async function undoPurchaseItemization(
         .where(inArray(expense.id, created));
       await softDeleteEntityRows(tx, "expense", created, now);
     }
-    if (retired.length) {
+    await restoreFoldedPurchases(tx, {
+      purchaseIds: partIds,
+      redirects: [],
+      expenseIds: retired,
+      now,
+    });
+    if (joined) {
       await q
         .update(expense)
-        .set({ deletedAt: null, updatedAt: now })
-        .where(inArray(expense.id, retired));
-      await restoreEntityIdentities(tx, retired);
-      await q
-        .update(searchDocument)
-        .set({ deletedAt: null })
-        .where(
-          and(
-            eq(searchDocument.entityKind, "expense"),
-            inArray(searchDocument.entityId, retired),
-          ),
-        );
+        .set({ cost: BigInt(joined.costMinor) })
+        .where(eq(expense.id, parseEntityId("expense", joined.placeholderId)));
+      const updates = joined.allocations.map((entry) => ({
+        ...entry,
+        purchaseId: parseEntityId("purchase", entry.purchaseId),
+      }));
+      await restoreSettlementAllocations(tx, { updates }, actor);
     }
     if (receipt.retiredAttributionIds.length)
       await q
@@ -773,13 +921,8 @@ export async function undoPurchaseItemization(
     );
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
 
-    const restored = await loadItemizationGraph(
-      tx,
-      purchaseId,
-      receipt.orderSubjects,
-    );
     if (
-      restorableDigest(restored, new Set(receipt.retiredExpenseIds)) !==
+      restorableDigest(await load(), new Set(receipt.retiredExpenseIds)) !==
       receipt.beforeDigest
     )
       return constraintViolation(
@@ -787,7 +930,7 @@ export async function undoPurchaseItemization(
       );
 
     await withTransaction(tx, (inner) =>
-      refreshPurchaseReadSnapshots(inner, [purchaseId]),
+      refreshPurchaseReadSnapshots(inner, [purchaseId, ...partIds]),
     );
     await logAuditEntry(tx, actor, {
       entityKind: "purchase",

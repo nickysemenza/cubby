@@ -25,7 +25,9 @@ import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-ke
 import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   digestOtherPurchases,
+  joinItemizationParts,
   loadItemizationGraph,
+  lockPossibleParts,
   readItemizations,
   ownUndoneHolds,
   partyCents,
@@ -77,7 +79,7 @@ import {
   readingsGiveCard,
   refuse,
 } from "../policy/printed-order";
-import { loginUnproven } from "../policy/unattended-repair";
+import { isUnattended, loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
@@ -133,6 +135,15 @@ function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
       "The printed total is not what Cubby recorded for this purchase.",
     );
   return recorded.length > 0;
+}
+
+/** An order's one tip and the rest of its total, or nothing. */
+function tipAndRest({ charges, total }: ItemizePurchaseRequest["order"]) {
+  const [tip, ...others] = charges.filter(({ kind }) => kind === "tip");
+  if (!tip || others.length) return [];
+  const tipMinor = moneyToMinor(tip.amount);
+  const restMinor = moneyToMinor(total) - tipMinor;
+  return tipMinor > 0n && restMinor > 0n ? [restMinor, tipMinor] : [];
 }
 
 /** The bank may record an order some days late, and never early. */
@@ -468,12 +479,17 @@ type Plan =
       beforeSend: () => Promise<void>;
     };
 
+const TAKEN_BACK =
+  "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.";
+
 /** Everything that can be settled without the second reading. */
 async function checkRequest(
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
   request: ItemizePurchaseRequest,
+  /** Only a write, under the money lock, may lock more than its target. */
+  writing = false,
 ) {
   const scope = await lockRepairTarget(
     tx,
@@ -483,6 +499,8 @@ async function checkRequest(
     { capability: "itemize_purchase", verb: "itemized" },
   );
   const { target } = scope;
+  if (writing)
+    await lockPossibleParts(tx, target.vendorId, tipAndRest(request.order));
   const requestDigest = digestValue({
     pageRef: request.pageRef,
     order: request.order,
@@ -518,10 +536,7 @@ async function checkRequest(
     !target.orderId &&
     (await isOrderTakenBack(tx, target, request.order.orderId))
   )
-    refuse(
-      "needs_member",
-      "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.",
-    );
+    refuse("needs_member", TAKEN_BACK);
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 
@@ -575,7 +590,7 @@ async function writeItemization(
     settle: typeof settleOrderEvidence;
   },
 ): Promise<ItemizePurchaseResult> {
-  const checked = await checkRequest(tx, actor, dispatch, request);
+  const checked = await checkRequest(tx, actor, dispatch, request, true);
   if (checked.replay) return checked.replay;
   const {
     loaded,
@@ -606,30 +621,44 @@ async function writeItemization(
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
-  const corroborated =
-    checkRecordedMoney(before, moneyToMinor(request.order.total)) ||
-    target.orderId !== null;
-  const namesAccount = await checkRecordedPayment(
-    tx,
-    target,
-    {
-      cardEndings: [...new Set([...facts.cardEndings, ...cardEndings])],
-      yearInferred: facts.yearInferred,
-      tenderInferred: [request.order, reading.order].some(({ payments }) =>
-        payments.some((payment) => payment.amount === null),
-      ),
-      proof: card
-        ? {
-            cardAgreed: readingsGiveCard(card, [order, read]),
-            ledgerPartyId: member.ledgerPartyId,
-          }
-        : null,
-    },
-    {
-      orderedAt: request.order.orderedAt,
-      totalMinor: moneyToMinor(request.order.total),
-    },
-  );
+  const totalMinor = moneyToMinor(request.order.total);
+  const cards = [...new Set([...facts.cardEndings, ...cardEndings])];
+  let namesAccount = true;
+  const checkMoney = async (graph: ItemizationGraph) => {
+    const recorded = checkRecordedMoney(graph, totalMinor);
+    namesAccount = await checkRecordedPayment(
+      tx,
+      target,
+      {
+        cardEndings: cards,
+        yearInferred: facts.yearInferred,
+        tenderInferred: [request.order, reading.order].some(({ payments }) =>
+          payments.some((payment) => payment.amount === null),
+        ),
+        proof: card
+          ? {
+              cardAgreed: readingsGiveCard(card, [order, read]),
+              ledgerPartyId: member.ledgerPartyId,
+            }
+          : null,
+      },
+      { orderedAt: request.order.orderedAt, totalMinor },
+    );
+    return recorded || target.orderId !== null;
+  };
+  // Both readings agree on the tip by now. A Purchase that recorded only it, or
+  // only the rest, has its money checked once the other part has joined it.
+  const [line, ...more] = before.expenses.map((e) => String(e.costMinor));
+  const split = tipAndRest(request.order);
+  const isPart = !more.length && split.some((part) => String(part) === line);
+  if (isPart && isUnattended(loaded.run))
+    refuse(
+      "needs_member",
+      "The store charged this order's tip apart, and Cubby started this Run by itself, so a member must ask for it.",
+      "payments",
+    );
+  const amounts = isPart ? split : null;
+  const corroborated = amounts !== null || (await checkMoney(before));
   // Both readings must be fit to book, though only the claim is booked.
   const gates = [order, read].flatMap((candidate) => [
     ...previewOnlyReasons(candidate),
@@ -708,7 +737,7 @@ async function writeItemization(
     candidate: { orderId: order.orderId },
   });
 
-  const [others, parties] = await Promise.all([
+  let [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id),
     partyCents(tx, before),
   ]);
@@ -728,15 +757,39 @@ async function writeItemization(
   if (!observation || isBrowserReviewHeld(observation.extraction))
     return refuse("needs_member", "The order needs a member's review.");
 
+  const parts =
+    amounts &&
+    (await joinItemizationParts(tx, actor, observation, {
+      target,
+      before,
+      orderSubjects,
+      amounts,
+      cardLastFour: cards.length === 1 ? cards[0]! : "",
+    }));
+  if (parts && "refused" in parts) return refuse(parts.refused, parts.detail);
+  if (parts) {
+    ({ others, parties } = parts);
+    await checkMoney(await loadItemizationGraph(tx, target.id, orderSubjects));
+  }
+  const partIds = parts?.purchaseIds ?? [];
+  for (const id of partIds)
+    if (await isOrderTakenBack(tx, { id, orderId: null }, order.orderId))
+      refuse("needs_member", TAKEN_BACK);
+
   const [outcome] = await settle(tx, [observation], { actor });
   const createdExpenseIds = settledLines(
     outcome,
     target.id,
     before.expenses.length === 0,
   );
-  const after = await loadItemizationGraph(tx, target.id, orderSubjects);
-  checkRecordedMoney(after, moneyToMinor(request.order.total));
-  if (others !== (await digestOtherPurchases(tx, target.id)))
+  const after = await loadItemizationGraph(
+    tx,
+    target.id,
+    orderSubjects,
+    partIds,
+  );
+  checkRecordedMoney(after, totalMinor);
+  if (others !== (await digestOtherPurchases(tx, target.id, ...partIds)))
     refuse("different_purchase", "Booking this would change another purchase.");
   if (before.expenses.length && parties !== (await partyCents(tx, after)))
     refuse(
@@ -758,8 +811,9 @@ async function writeItemization(
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
     orderSubjects,
-    before,
+    before: parts?.before ?? before,
     after,
+    joined: parts?.joined ?? null,
   });
   if (!receipt)
     return refuse(
