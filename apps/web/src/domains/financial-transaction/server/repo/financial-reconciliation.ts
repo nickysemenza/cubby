@@ -98,13 +98,12 @@ export const vendorExpenseTotal = (purchaseId: SQL) =>
     .sum((line) => vendorExpenseCost(line.cost));
 
 /**
- * Classify charge and refund lines in exact parity with
- * `classifyPurchaseExpenseSides` in `expense-side.ts`. Each window is scoped
- * to one requested purchase.
+ * A `WITH` list ending in `classified`, one row per live Expense: its charge or
+ * refund `side` in exact parity with `classifyPurchaseExpenseSides` in
+ * `expense-side.ts`. Each window is scoped to one requested purchase.
  */
-export const vendorExpenseAggregate = (
+export const classifiedVendorExpenses = (
   requested: (purchaseId: SQL) => SQL,
-  grouped = false,
 ) => {
   const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
   const chargeKinds = sqlEnumList(financialTransactionKind, [
@@ -119,8 +118,6 @@ export const vendorExpenseAggregate = (
   const datedAfterPurchase = sql`lines.date > lines."purchaseDate"`;
   const vendor = sql`lines."economicRole" = ${VENDOR_ROLE}`;
   const charge = sql`lines.side = 'charge'`;
-  const sumDollars = (condition: SQL) =>
-    sql`(coalesce(sum(lines."costMinor") FILTER (WHERE ${condition}), 0) / 100.0)::double precision`;
 
   return sql`
     WITH expense_lines AS (
@@ -227,7 +224,22 @@ export const vendorExpenseAggregate = (
           ELSE 'charge'
         END AS side
       FROM refund_totals lines
-    )
+    )`;
+};
+
+/** Totals over each requested purchase's classified Expense lines. */
+export const vendorExpenseAggregate = (
+  requested: (purchaseId: SQL) => SQL,
+  grouped = false,
+) => {
+  const feeLine = sqlEnumConstant(expenseLineKindSchema, "fee");
+  const vendor = sql`lines."economicRole" = ${VENDOR_ROLE}`;
+  const charge = sql`lines.side = 'charge'`;
+  const sumDollars = (condition: SQL) =>
+    sql`(coalesce(sum(lines."costMinor") FILTER (WHERE ${condition}), 0) / 100.0)::double precision`;
+
+  return sql`
+    ${classifiedVendorExpenses(requested)}
     SELECT ${grouped ? sql`lines."purchaseId",` : sql.empty()}
       count(*)::int AS "expenseCount",
       count(*) FILTER (
