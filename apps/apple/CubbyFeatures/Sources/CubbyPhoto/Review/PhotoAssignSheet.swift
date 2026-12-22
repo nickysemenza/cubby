@@ -650,23 +650,28 @@ struct PhotoAssignContent: View {
 
     private func search() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            results = []
-            searchError = nil
-            return
+        // Another query's records must not stay tappable while this one waits.
+        results = []
+        searchError = nil
+        searching = !trimmed.isEmpty
+        guard searching else { return }
+        // A superseded search, or a Retry the query has moved past, leaves the newer one's results
+        // and spinner alone.
+        func isCurrent() -> Bool {
+            !Task.isCancelled && query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
         }
-        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-        searching = true
-        defer { searching = false }
         do {
-            results = try await PhotoRecordSearch.matches(
+            try await Task.sleep(for: .milliseconds(250))
+            let matches = try await PhotoRecordSearch.matches(
                 query: trimmed, allowedSources: Set(manifest.sourceTypeOptions.map(\.source)),
                 client: appModel.client)
-            searchError = nil
-        } catch is CancellationError {
+            guard isCurrent() else { return }
+            results = matches
         } catch {
-            searchError = error.userMessage
+            guard isCurrent() else { return }
+            if !error.isCancellation { searchError = error.userMessage }
         }
+        searching = false
     }
 }
 
