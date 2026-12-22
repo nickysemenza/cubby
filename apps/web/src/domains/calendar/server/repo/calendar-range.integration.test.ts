@@ -61,9 +61,17 @@ describe("calendar range read", () => {
     expect(plain.days["2026-11-10"]?.itemIds).toEqual([lateInside]);
     expect(plain.days[TODAY]?.itemIds).toEqual([]);
 
-    const rolled = await getCalendarRange(ctx.db, {
-      ...november,
-      rollForwardTo: TODAY,
+    const rolled = await getCalendarRange(
+      ctx.db,
+      { ...november, rollForwardTo: TODAY },
+      { today: TODAY },
+    );
+    expect(
+      rolled.items.find((item) => `${item.kind}:${item.id}` === billInside)
+        ?.card,
+    ).toMatchObject({
+      money: { text: "$20", tone: "destructive" },
+      detail: "Overdue 13 days",
     });
     const late = [lateBefore, billBefore, billInside, lateInside];
     expect(rolled.days[TODAY]?.itemIds).toEqual(late);

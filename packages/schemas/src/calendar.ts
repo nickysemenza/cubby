@@ -105,9 +105,62 @@ const calendarInteraction = z
   .enum(["move", "read-only"])
   .meta({ id: "CalendarInteraction" });
 
-const calendarItemBase = {
+const calendarItemDates = {
   startDate: plainDate,
   endDateExclusive: plainDate,
+};
+
+/** How a card's figure reads: planned spend in warning ink, overdue planned in destructive, refunds positive, active deliveries in accent. */
+const calendarCardTone = z
+  .enum(["default", "muted", "accent", "warning", "destructive", "positive"])
+  .meta({ id: "CalendarCardTone" });
+export type CalendarCardTone = z.infer<typeof calendarCardTone>;
+
+/** The mark that leads a card's figure; each client draws its own symbol. */
+const calendarCardIcon = z
+  .enum(["delivered", "warning"])
+  .meta({ id: "CalendarCardIcon" });
+export type CalendarCardIcon = z.infer<typeof calendarCardIcon>;
+
+/** How tentative a delivery estimate reads. */
+const calendarCardTentative = z
+  .enum(["future", "today", "late"])
+  .meta({ id: "CalendarCardTentative" });
+
+/**
+ * A calendar card's words, written by the server on the household's today
+ * (`domains/calendar/server/policy/calendar-card.ts`). Clients display them and
+ * map tone and icon ids to their own colours and symbols; they reload when the
+ * household day changes. Lateness, images and people stay structural fields.
+ */
+export const calendarCardText = z
+  .object({
+    /** Spoken with the item's mark: a Task's or Project's status, "Recurring". */
+    statusLabel: z.string().nullable(),
+    money: z
+      .object({
+        text: z.string(),
+        tone: calendarCardTone,
+        icon: calendarCardIcon.nullable(),
+      })
+      .meta({ id: "CalendarCardMoney" })
+      .nullable(),
+    /** Line 2, short enough for a narrow cell. */
+    context: z.string().nullable(),
+    /** `context` in full, when `context` shortens it (a tracking number). */
+    contextFull: z.string().nullable(),
+    detail: z.string().nullable(),
+    /** What the record still lacks ("2 gaps"). */
+    gap: z.string().nullable(),
+    tentative: calendarCardTentative.nullable(),
+  })
+  .meta({ id: "CalendarCardText" });
+export type CalendarCardText = z.infer<typeof calendarCardText>;
+
+const calendarItemBase = {
+  ...calendarItemDates,
+  /** Set by `calendar.range` and `calendar.detail` only. */
+  card: calendarCardText.optional(),
 };
 
 /** Current source facts are distinct from the occurrence's layout coordinates. */
@@ -909,7 +962,7 @@ export const calendarOverviewDrawsShipments = (scale: CalendarOverviewScale) =>
 
 const calendarOverviewItemBase = {
   title: z.string(),
-  ...calendarItemBase,
+  ...calendarItemDates,
 };
 
 /** One Google calendar a compact event appears on, as a label and stripe need it. */

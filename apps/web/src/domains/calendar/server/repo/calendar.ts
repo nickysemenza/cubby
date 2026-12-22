@@ -83,6 +83,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 
+import { withCalendarCards } from "~/domains/calendar/server/policy/calendar-card";
 import {
   type ExpenseSpendingAllocationRow,
   loadExpenseSpendingAllocations,
@@ -1962,7 +1963,7 @@ const loadPlantingSeasons = async (
 export async function getCalendarRange(
   db: Database,
   input: CalendarRangeInput,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; today?: string } = {},
 ): Promise<CalendarRangeOut> {
   const rollTo = rollForwardDay(input);
   const [window, late, plantingSeasons, events] = await Promise.all([
@@ -1983,7 +1984,7 @@ export async function getCalendarRange(
       : window.items;
   const { days, rolled } = summarizeCalendarDays(input, items);
   return {
-    items,
+    items: withCalendarCards(items, options.today),
     days,
     ...(plantingSeasons && { plantingSeasons }),
     ...(rollTo !== null &&
@@ -2383,7 +2384,7 @@ const loadLateBetween = async (
 export async function getCalendarDetail(
   db: Database,
   { parent, startDate, endDateExclusive }: CalendarDetailInput,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; today?: string } = {},
 ): Promise<CalendarRangeOut> {
   const rollTo = rollForwardDay(parent);
   const { rollForwardTo: _parentRollForward, ...scope } = parent;
@@ -2436,7 +2437,7 @@ export async function getCalendarDetail(
     items,
   );
   return {
-    items,
+    items: withCalendarCards(items, options.today),
     days: summaries,
     ...(plantingSeasons && { plantingSeasons }),
     ...(rollHere !== null &&

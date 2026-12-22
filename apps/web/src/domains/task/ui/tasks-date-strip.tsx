@@ -27,6 +27,7 @@ import {
 } from "~/domains/calendar/ui/calendar-period";
 import { calendarRead } from "~/domains/calendar/ui/calendar-read";
 import type { CalendarRecordRef } from "~/domains/calendar/ui/calendar-search";
+import { useCalendarDayRefresh } from "~/domains/calendar/ui/use-calendar-day-refresh";
 import type {
   EntityEditDialog as EntityEditDialogComponent,
   EntityEditDialogRequest,
@@ -88,6 +89,7 @@ export function TasksDateStrip({
 }) {
   const queryClient = useQueryClient();
   const today = useHouseholdToday() ?? householdLocalDate();
+  useCalendarDayRefresh();
 
   const [anchor, setAnchor] = useState<string | undefined>();
   const anchorDate = anchor ?? today;
