@@ -171,7 +171,11 @@ save what they prove and report the rest with citations.
      or when the member's request is about the listing itself.
 5. When \`mode\` is \`repair\` and the target is not a \`product\`, save what the
    order page proves with \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\`, in this order. Skip a step
-   whose gap is not there.
+   whose gap is not there. Each turn takes seconds, so send calls that do not
+   need each other's result together in one turn. After a, or at once without
+   it, one turn holds: \`inspect_target_purchase\` if a was applied, the save of
+   b, the Product lookup of c by printed titles, and \`repair_shop\`. The next
+   turn holds \`link_products\`.
    a. Items. For a \`purchase\` target with \`missing_items\`, call
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
