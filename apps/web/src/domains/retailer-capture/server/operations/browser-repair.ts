@@ -2129,7 +2129,8 @@ async function loadOrderContext(
       ...purchaseRepairAssessment({
         orderEvidence: vendorRow?.orderEvidence ?? null,
         orderId: purchaseRow.orderId ?? null,
-        orderUrl,
+        // The page a Run starts from is not saved for the purchase yet.
+        orderUrl: locatorDetailUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         itemsMissing: lines.itemsMissing,

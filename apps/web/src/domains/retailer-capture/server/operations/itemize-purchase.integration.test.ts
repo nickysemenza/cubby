@@ -119,6 +119,7 @@ import { answerRepairQuestion } from "./answer-repair-question";
 import {
   applyBrowserRepairProposal,
   decideBrowserRepairProposal,
+  loadPurchaseRepairContext,
   saveBrowserRepairProposal,
   undoBrowserRepairProposal,
 } from "./browser-repair";
@@ -5321,6 +5322,22 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ).toEqual(["applied"]);
       });
 
+      it("counts the page a Run starts from as missing until it is saved", async () => {
+        const home = await household();
+        await q()
+          .update(vendorTable)
+          .set({ orderEvidence: "online_account" })
+          .where(eq(vendorTable.id, home.vendor.id));
+        const { run: active, savePage } = await itemized(undefined, { home });
+        const isMissing = async () =>
+          (
+            await loadPurchaseRepairContext(ctx.db, active.id)
+          ).purchase!.gaps.includes("missing_order_url");
+        expect(await isMissing()).toBe(true);
+        expect(await savePage()).toMatchObject({ status: "applied" });
+        expect(await isMissing()).toBe(false);
+      });
+
       it("asks whether a page is this purchase's order", async () => {
         const home = await household();
         const target = await bankPurchase(home);
@@ -5328,7 +5345,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           page: orderPage("Pine mug"),
         });
         const save = (requestKey: string) => active.savePage({ requestKey });
-        expect(await save("page")).toMatchObject({ reason: "needs_choice" });
+        expect(await save("page")).toMatchObject({
+          reason: "needs_choice",
+          detail: expect.stringContaining("Cubby has asked the member."),
+        });
         const [question] = await questions(home);
         expect(question).toMatchObject({
           prompt: "Is this the order for this purchase?",

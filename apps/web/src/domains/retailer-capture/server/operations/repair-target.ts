@@ -94,7 +94,9 @@ export async function askAfter(tx: Database, error: RepairRefused) {
   if (error instanceof RepairDoubt) {
     const { target, loaded } = error.scope;
     const { ledgerPartyId } = loaded.member;
-    if (!(await askMember(tx, target, ledgerPartyId, error.ask))) {
+    if (await askMember(tx, target, ledgerPartyId, error.ask))
+      detail = `${detail} Cubby has asked the member.`;
+    else {
       reason = "held";
       detail = "A member chose to leave this as it is, so nobody was asked.";
     }
