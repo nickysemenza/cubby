@@ -3,7 +3,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { expect, it } from "vite-plus/test";
 
-import { namesOrder, unattendedPageRefusal } from "./unattended-repair";
+import { namesOrder, unattendedPage } from "./unattended-repair";
 
 const ORIGIN = "https://store.example";
 const START = `${ORIGIN}/orders/SYN-1001`;
@@ -15,12 +15,12 @@ const linkTo = (...paths: string[]) =>
     kind: "other" as const,
   }));
 
-const refusal = (
+const read = (
   change: Partial<BrowserCommandObservation>,
   orderNumber = "SYN-1001",
   start = START,
 ) =>
-  unattendedPageRefusal(
+  unattendedPage(
     fromPartial<BrowserCommandObservation>({
       kind: "order",
       finalUrl: start,
@@ -34,7 +34,11 @@ const refusal = (
     }),
     start,
     orderNumber,
-  )?.errorCode ?? null;
+  );
+const refusal = (...args: Parameters<typeof read>) => {
+  const result = read(...args);
+  return result.page ? null : result.errorCode;
+};
 
 it("keeps a page that shows its one order", () => {
   expect(refusal({})).toBeNull();
@@ -51,6 +55,9 @@ it.each([
   ["a split of it", { text: "Order #SYN-1001\nSee SYN-1001-2" }],
   ["a split by a long dash", { text: "Order #SYN-1001\nSee SYN-1001–2" }],
   ["another in a table", { tables: [{ rows: [["SYN-2002", "Chair"]] }] }],
+  ["another in a caption", { tables: [{ caption: "SYN-2002", rows: [] }] }],
+  ["another in a folded item", { collapsedItems: ["SYN-2002 Chair $88"] }],
+  ["another in its data", { jsonLdSummary: '{"isRelatedTo":"SYN-2002"}' }],
   ["another in a link", { links: linkTo("/view/SYN-2002") }],
   ["another in an encoded link", { links: linkTo("/view/SYN%2D2002") }],
 ] satisfies [string, Partial<BrowserCommandObservation>][])(
@@ -109,29 +116,97 @@ it("drops a page that is another order's, cut short, a challenge or unclear", ()
   ).toBe("captcha");
 });
 
+it("keeps the order and drops what leads elsewhere", () => {
+  const { page } = read({
+    links: linkTo("/orders", "/products/MUG-77"),
+    images: [fromPartial({ alt: "Mug" })],
+    identifiers: { orderId: "SYN-1001" },
+    tables: [
+      fromPartial({
+        caption: "Items",
+        rows: [["Pine mug", "$12.00"]],
+        rowAssets: [],
+      }),
+    ],
+    collapsedItems: ["Oak tray $8.00"],
+  });
+  expect(page).toMatchObject({
+    text: "Order #SYN-1001\nPine mug $12.00",
+    tables: [{ caption: "Items", rows: [["Pine mug", "$12.00"]] }],
+    collapsedItems: ["Oak tray $8.00"],
+    links: [],
+    images: [],
+    identifiers: {},
+  });
+  expect(page?.tables[0]).not.toHaveProperty("rowAssets");
+});
+
+const mayStart = async (
+  url: string,
+  list: { enrolled?: string; bookmark?: string | null } = {},
+) => {
+  const { enrolled = "/orders", bookmark = ORIGIN + "/orders" } = list;
+  return namesOrder(
+    new URL(url),
+    {
+      orderNumber: "SYN-1001",
+      history: { origin: ORIGIN, key: await sha256Hex(ORIGIN + enrolled) },
+    },
+    bookmark,
+  );
+};
+
 it.each([
   ["/orders/SYN-1001", true],
   ["/orders/syn-1001/", true],
-  ["/view?orderId=SYN-1001", true],
   ["/orders/SYN-1001-2", false],
   ["/orders/2-SYN-1001", false],
   ["/orders/f3a9c2", false],
   ["/orders", false],
-  ["/orders/?page=2&orderId=SYN-1001", false],
-  ["/%6Frders?orderId=SYN-1001", false],
-  ["/%256Frders?orderId=SYN-1001", false],
-  ["/x%2F..%2Forders?orderId=SYN-1001", false],
-  ["/orders?orderId=SYN-1001#SYN-1001", false],
-])("lets a Run start at %s: %s", async (path, expected) => {
-  for (const enrolled of ["/orders", "/orders/"])
-    for (const origin of [ORIGIN, "https://STORE.example", "https://x.example"])
-      expect(
-        await namesOrder(new URL(origin + path), {
-          orderNumber: "SYN-1001",
-          history: {
-            origin: ORIGIN,
-            key: await sha256Hex(ORIGIN + enrolled),
-          },
-        }),
-      ).toBe(expected);
+  ["/orders%2FSYN-1001", false],
+])("needs the number as a part of the path %s: %s", async (path, expected) => {
+  for (const bookmark of [null, ORIGIN + "/orders"])
+    expect(await mayStart(ORIGIN + path, { bookmark })).toBe(expected);
+});
+
+it.each(["/orders/SYN-1001", "/orders/SYN-1001/", "/%6Frders/SYN-1001"])(
+  "never starts at the history page itself: %s",
+  async (path) => {
+    for (const enrolled of ["/orders/SYN-1001", "/orders/SYN-1001/"])
+      expect(await mayStart(ORIGIN + path, { enrolled })).toBe(false);
+    const bookmark = ORIGIN + "/Orders/SYN%2D1001/";
+    expect(await mayStart(ORIGIN + path, { bookmark })).toBe(false);
+  },
+);
+
+it("takes a number in the query only beside a known history page", async () => {
+  // One page per order, apart from the list, as many large stores do it.
+  const detail = ORIGIN + "/account/order-details?ref=list&orderID=SYN-1001";
+  const list = {
+    enrolled: "/account/history",
+    bookmark: ORIGIN + "/account/history",
+  };
+  expect(await mayStart(detail, list)).toBe(true);
+  expect(
+    await mayStart(detail, { ...list, bookmark: list.bookmark + "?ref=nav" }),
+  ).toBe(true);
+
+  expect(await mayStart(detail, { ...list, bookmark: null })).toBe(false);
+  expect(
+    await mayStart(detail, { ...list, bookmark: ORIGIN + "/account/orders" }),
+  ).toBe(false);
+  for (const path of [
+    "/account/history?orderID=SYN-1001",
+    "/account/History/?orderID=SYN-1001",
+    "/account/%68istory?orderID=SYN-1001",
+    "/account%2Fhistory?orderID=SYN-1001",
+    "/account/%2568istory?orderID=SYN-1001",
+    "/account/order-details?orderID=SYN-2002",
+  ])
+    expect([path, await mayStart(ORIGIN + path, list)]).toEqual([path, false]);
+  expect(
+    await mayStart("https://x.example/account/order-details?orderID=SYN-1001", {
+      ...list,
+    }),
+  ).toBe(false);
 });

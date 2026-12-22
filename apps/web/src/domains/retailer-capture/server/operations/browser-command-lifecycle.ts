@@ -22,7 +22,7 @@ import {
   enqueueBrowserCommandInput,
   readBrowserCommandInput,
 } from "@cubby/schemas/purchase-agent-services";
-import { runPurpose } from "@cubby/schemas/run-fields";
+import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
 import {
   browserHostMatchesDomain,
   isDeniedBrowserHost,
@@ -75,11 +75,9 @@ import { createLogger } from "~/server/observability/log";
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
+  isForbiddenBrowserHost,
 } from "../policy/browser-policy";
-import {
-  isUnattended,
-  unattendedPageRefusal,
-} from "../policy/unattended-repair";
+import { isUnattended, unattendedPage } from "../policy/unattended-repair";
 import {
   type CaptureMember,
   lockLiveGrant,
@@ -92,24 +90,10 @@ import {
   memberOwnsPurchase,
   purchaseWindow,
 } from "../repo/purchase-scope";
-import { repairStop } from "../repo/repair-admission";
+import { mayContinue } from "../repo/repair-admission";
 import { currentReceiptStart } from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
-
-const CUBBY_FORBIDDEN_HOSTS = new Set([
-  "cubby.nickysemenza.com",
-  "localhost",
-  "127.0.0.1",
-]);
-
-export function isForbiddenBrowserHost(host: string): boolean {
-  const normalized = normalizeBrowserDomain(host);
-  if (!normalized) return true;
-  if (CUBBY_FORBIDDEN_HOSTS.has(normalized)) return true;
-  if (normalized.endsWith(".localhost")) return true;
-  return false;
-}
 
 /**
  * Validates and normalizes a browser page URL using Cubby's canonical
@@ -632,7 +616,8 @@ export async function hasConnectedBrowserGrant(
   return Boolean(grant);
 }
 
-export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
+/** A live repair Run as its member may see it, also once it may do no more. */
+export async function loadRepairRun(db: Database, runId: RunId) {
   const [row] = await repositoryQueries(db)
     .select()
     .from(runTable)
@@ -656,6 +641,12 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   } satisfies CaptureMember;
 
   return { run: row, input: parsedInput.data, member };
+}
+
+/** A live repair Run that may still read, send, store and write. */
+export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
+  const loaded = await loadRepairRun(db, runId);
+  return loaded && (await mayContinue(db, loaded)) ? loaded : null;
 }
 
 // ---- Pi -> Server browser command queue ----------------------------------
@@ -778,7 +769,7 @@ export async function enqueueBrowserCommand(
   authorize?: (tx: Database) => Promise<void>,
 ) {
   const input = enqueueBrowserCommandInput.parse(rawInput);
-  const loaded = await loadActivePurchaseRepairRun(db, runId);
+  const loaded = await loadRepairRun(db, runId);
   if (!loaded || loaded.run.status !== "running") {
     return { status: "refused" as const, reason: "Run is no longer active." };
   }
@@ -873,7 +864,8 @@ export async function enqueueBrowserCommand(
         "Runs that Cubby starts by itself are stopped, outside their hours or no longer fit this purchase.",
     };
     // Before any replay: a stop also withholds what was already read.
-    if (await repairStop(databaseForTransaction(tx), loaded)) return refused;
+    if (!(await mayContinue(databaseForTransaction(tx), loaded)))
+      return refused;
     const [receipt] = memberRequest
       ? []
       : await tx
@@ -1048,15 +1040,16 @@ export async function deliverableObservation(
       typeof browserAgentCommand.$inferSelect,
       "targetGrantId" | "ledgerPartyId" | "userId" | "observation"
     >,
-  current?: NonNullable<
-    Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
-  >,
+  current?: NonNullable<Awaited<ReturnType<typeof loadRepairRun>>>,
+  forMember = false,
 ) {
-  const loaded = current ?? (await loadActivePurchaseRepairRun(db, row.runId));
+  const loaded = current ?? (await loadRepairRun(db, row.runId));
   if (
     !loaded ||
     loaded.run.id !== row.runId ||
-    loaded.run.status !== "running" ||
+    // A member may still see what a Run they never started read.
+    (loaded.run.status !== "running" &&
+      !(forMember && isUnattended(loaded.run))) ||
     loaded.run.dispatchEventId !== row.generation ||
     loaded.member.userId !== row.userId ||
     loaded.member.ledgerPartyId !== row.ledgerPartyId
@@ -1088,10 +1081,11 @@ export async function deliverableObservation(
     )
       return null;
   }
+  // Last, so that nothing it proved can end before the page is handed over.
   if (
     !row.observation ||
-    (await repairStop(db, loaded)) ||
-    !(await commandStillAllowed(db, loaded, row))
+    !(await commandStillAllowed(db, loaded, row)) ||
+    !(forMember || (await mayContinue(db, loaded)))
   )
     return null;
   return scopeObservationLinks(
@@ -1136,6 +1130,7 @@ export async function readBrowserCommand(
   db: Database,
   runId: RunId,
   rawInput: z.input<typeof readBrowserCommandInput>,
+  forMember = false,
 ) {
   const input = readBrowserCommandInput.parse(rawInput);
   let [row] = await repositoryQueries(db)
@@ -1208,7 +1203,9 @@ export async function readBrowserCommand(
     if (latest) row = latest;
   }
   const observation =
-    row.status === "completed" ? await deliverableObservation(db, row) : null;
+    row.status === "completed"
+      ? await deliverableObservation(db, row, undefined, forMember)
+      : null;
   if (row.status === "completed" && !observation) {
     return {
       commandId: row.id,
@@ -1320,7 +1317,7 @@ export async function claimNextBrowserCommand(
     const valid: typeof candidates = [];
     const staleIds: string[] = [];
     for (const item of candidates) {
-      const run = { trigger: item.runTrigger };
+      const run = { id: item.command.runId, trigger: item.runTrigger };
       if (inQuietHours(run, now)) continue;
       const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
       const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
@@ -1340,7 +1337,7 @@ export async function claimNextBrowserCommand(
         : null;
       if (
         target &&
-        !(await repairStop(tx, target)) &&
+        (await mayContinue(tx, target)) &&
         (await commandStillAllowed(tx, target, item.command))
       )
         valid.push(item);
@@ -1489,7 +1486,6 @@ export async function reportBrowserCommandResult(
       !loaded ||
       loaded.run.status !== "running" ||
       loaded.run.dispatchEventId !== row.generation ||
-      (await repairStop(tx, loaded)) ||
       !(await commandStillAllowed(tx, loaded, row))
     ) {
       await q
@@ -1499,6 +1495,14 @@ export async function reportBrowserCommandResult(
           claimedByGrantId: null,
           claimToken: null,
           claimExpiresAt: null,
+          // After a Run Cubby started by itself stops, a sign-in or a check
+          // the store asked it for still holds for the account.
+          errorCode: sql`(SELECT ${
+            (input.outcome === "failed"
+              ? input.errorCode
+              : input.observation.challenge.reason) ?? null
+          }::text FROM ${runTable} WHERE ${runTable.id} = ${row.runId}
+            AND ${runTable.trigger} = ${runTrigger.enum.scheduled})`,
           updatedAt: now,
           completedAt: now,
         })
@@ -1521,13 +1525,11 @@ export async function reportBrowserCommandResult(
         isUnattended(loaded.run) &&
         "admission" in loaded.input &&
         loaded.input.admission;
+      const kept =
+        admission &&
+        unattendedPage(input.observation, row.url, admission.orderNumber);
       const refusal =
-        (admission &&
-          unattendedPageRefusal(
-            input.observation,
-            loaded.input.initialUrl,
-            admission.orderNumber,
-          )) ||
+        (kept && !kept.page && kept) ||
         (landed
           ? null
           : {
@@ -1543,7 +1545,8 @@ export async function reportBrowserCommandResult(
             claimedByGrantId: null,
             claimToken: null,
             claimExpiresAt: null,
-            ...refusal,
+            errorCode: refusal?.errorCode,
+            errorMessage: refusal?.errorMessage,
             updatedAt: now,
             completedAt: now,
           })
@@ -1570,7 +1573,7 @@ export async function reportBrowserCommandResult(
 
       const sanitizedObservation = {
         ...scopeObservationLinks(
-          input.observation,
+          (kept && kept.page) || input.observation,
           loaded.input.allowedOrigins,
           settings,
         ),

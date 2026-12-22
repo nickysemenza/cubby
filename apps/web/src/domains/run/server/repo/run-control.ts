@@ -307,6 +307,7 @@ export async function loadAgentMcpAuth(
       purpose: runTable.purpose,
       repairInput: sql`CASE WHEN ${runTable.purpose} = ${runPurpose.enum.purchase_repair} THEN ${runTable.input} END`,
       status: runTable.status,
+      trigger: runTable.trigger,
       dispatchEventId: runTable.dispatchEventId,
       deletedAt: runTable.deletedAt,
       retiredAt: runTable.retiredAt,
@@ -364,6 +365,7 @@ export async function loadAgentMcpAuth(
         .safeParse(row.repairInput).success &&
       purchaseRepairRunInput.safeParse(row.repairInput).success,
     status: row.status,
+    trigger: row.trigger,
     dispatchEventId: row.dispatchEventId,
     deletedAt: row.deletedAt,
     retiredAt: row.retiredAt,

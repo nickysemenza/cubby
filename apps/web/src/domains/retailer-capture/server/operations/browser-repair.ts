@@ -213,6 +213,7 @@ import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
+  isForbiddenBrowserHost,
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import {
@@ -256,6 +257,7 @@ import {
   memberOwnsPurchase,
   purchaseWindow,
 } from "../repo/purchase-scope";
+import { mayContinue } from "../repo/repair-admission";
 import {
   repairPurchaseEvidence,
   verifiedRepairSettlements,
@@ -280,11 +282,11 @@ import {
   commandStillAllowed,
   deliverableObservation,
   isOriginAllowedForRun,
-  isForbiddenBrowserHost,
   browserWaiters,
   deliverPurchaseRepairSignal,
   hasConnectedBrowserGrant,
   loadActivePurchaseRepairRun,
+  loadRepairRun,
   orderBinding,
 } from "./browser-command-lifecycle";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -293,6 +295,7 @@ import { coverChoice, coverChoices } from "./cover-choice";
 
 export {
   enqueueBrowserCommand,
+  loadActivePurchaseRepairRun,
   readBrowserCommand,
   readInitialBrowserPage,
   claimNextBrowserCommand,
@@ -1347,7 +1350,7 @@ export async function searchRepairProductCandidates(
   rawInput: z.input<typeof searchRepairProductCandidatesInput>,
 ): Promise<z.infer<typeof searchRepairProductCandidatesResult>> {
   const input = searchRepairProductCandidatesInput.parse(rawInput);
-  const loaded = await loadActivePurchaseRepairRun(db, runId);
+  const loaded = await loadRepairRun(db, runId);
   if (!loaded) {
     throw createAppError(
       "RUN_NOT_FOUND",
@@ -1886,7 +1889,7 @@ export async function loadPurchaseRepairContext(
   selection: AccountSelection = {},
   preloadGeneration?: string | null,
 ): Promise<PurchaseRepairContextResult> {
-  const loaded = await loadActivePurchaseRepairRun(db, runId);
+  const loaded = await loadRepairRun(db, runId);
   if (!loaded) {
     throw createAppError(
       "RUN_NOT_FOUND",
@@ -3987,7 +3990,8 @@ export async function saveBrowserRepairProposal(
         lockedRun.status !== "running" ||
         lockedRun.dispatchEventId !== input.generation ||
         lockedRun.actorUserId !== loaded.member.userId ||
-        lockedRun.ledgerPartyId !== loaded.member.ledgerPartyId
+        lockedRun.ledgerPartyId !== loaded.member.ledgerPartyId ||
+        !(await mayContinue(txDb, loaded))
       ) {
         throw createAppError(
           "RUN_CONTROL_REFUSED",

@@ -77,7 +77,7 @@ import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { isOrderTakenBack } from "../repo/order-number-guard";
-import { repairStop } from "../repo/repair-admission";
+import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
@@ -95,7 +95,13 @@ type OrderReading = { order: BrowserExtractedOrder; model: string };
 /** Reads the order on a page. It is given the page and nothing of the claim. */
 export type OrderReader = (
   page: BrowserClipBundle,
-  owner: { db: Database; runId: RunId; includedOnly: boolean },
+  owner: {
+    db: Database;
+    runId: RunId;
+    includedOnly: boolean;
+    /** Throws once the Run may send nothing more. Ask before every send. */
+    beforeSend: () => Promise<void>;
+  },
 ) => Promise<OrderReading>;
 
 /**
@@ -288,10 +294,15 @@ function settledLines(
 }
 
 /** The second reader: the order extraction every Chrome clip uses. */
-const readClipOrder: OrderReader = async (page, { includedOnly, ...owner }) => {
+const readClipOrder: OrderReader = async (
+  page,
+  { includedOnly, beforeSend, ...owner },
+) => {
   let model: string = BROWSER_ORDER_EXTRACTION_FEATURE.model;
-  const admit = (route: "paid" | "included_cover") => () =>
-    assertCoordinatorSend(owner.db, owner.runId, route);
+  const admit = (route: "paid" | "included_cover") => async () => {
+    await assertCoordinatorSend(owner.db, owner.runId, route);
+    await beforeSend();
+  };
   const order = await runStructuredFeature(
     BROWSER_ORDER_EXTRACTION_FEATURE,
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
@@ -322,9 +333,10 @@ const readClipOrder: OrderReader = async (page, { includedOnly, ...owner }) => {
  */
 async function readPageOnce(
   db: Database,
-  { page, commandId, runId, includedOnly }: Extract<Plan, { page: unknown }>,
+  { page, commandId, ...owner }: Extract<Plan, { page: unknown }>,
   read: OrderReader,
 ): Promise<OrderReading> {
+  const { runId } = owner;
   try {
     return await executeLeasedOperation(
       db,
@@ -334,7 +346,7 @@ async function readPageOnce(
         kind: "browser.order_reading",
         payload: { page: digestValue(page) },
       },
-      () => read(page, { db, runId, includedOnly }),
+      () => read(page, { db, ...owner }),
     );
   } catch (error) {
     log.warn("second reading unavailable", { runId, commandId, error });
@@ -372,6 +384,10 @@ export async function itemizePurchase(
         runId: dispatch.runId,
         includedOnly:
           "includedOnly" in loaded.input && loaded.input.includedOnly === true,
+        beforeSend: async () => {
+          if (!(await mayContinue(db, loaded)))
+            throw repairUnauthorized("This repair Run may not continue.");
+        },
       };
     });
     if ("replay" in plan) return plan.replay;
@@ -400,6 +416,7 @@ type Plan =
       commandId: string;
       runId: RunId;
       includedOnly: boolean;
+      beforeSend: () => Promise<void>;
     };
 
 /** Everything that can be settled without the second reading. */
@@ -433,14 +450,8 @@ async function checkRequest(
       replay: applied(target.shortcode, prior.receipt, true, prior.undone),
     };
   }
-  const stop = await repairStop(tx, scope.loaded);
-  if (stop === "stopped" || !(await repairWritesEnabled(tx)))
+  if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
-  if (stop)
-    refuse(
-      "different_purchase",
-      "What Cubby started this Run on no longer holds.",
-    );
 
   const { page, grantId, commandId } = await readRunPage(
     tx,

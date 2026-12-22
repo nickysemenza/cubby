@@ -22,9 +22,20 @@ import {
   type BrowserEvidenceClaim,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
@@ -35,7 +46,10 @@ import {
 } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { prioritizeShippedOrders } from "~/domains/shipment/server/repo/recent-orders";
 import type { Database } from "~/server/db";
-import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -88,6 +102,37 @@ export const atAccountStore = (account: AccountRow) =>
       eq(purchase.vendorId, parseEntityId("vendor", account.vendorId)),
     ),
   );
+
+/** A store that asked this account for a sign-in or a check is left alone
+ * until a later history check there finds an order. */
+export function signedInSince(member: CaptureMember, account: AccountRow) {
+  const check = alias(run, "found_check");
+  const code = account.vendorAccountShortcode;
+  const challenge = browserEvidenceRefusal.enum.challenge;
+  const challengedAt = sql`(${run.input}->>'challengedAt')::timestamptz AT TIME ZONE 'UTC'`;
+  return sql`NOT EXISTS (SELECT 1 FROM ${run} LEFT JOIN ${browserAgentCommand}
+      ON ${browserAgentCommand.runId} = ${run.id}
+      AND ${inArray(browserAgentCommand.errorCode, ["login_required", "captcha"])}
+    WHERE ${notDeleted("Run")}
+      AND ${eq(run.ledgerPartyId, parseEntityId("ledgerParty", member.ledgerPartyId))}
+      AND ${or(
+        eq(
+          run.vendorAccountId,
+          parseEntityId("vendorAccount", account.vendorAccountId),
+        ),
+        sql`${run.input}->'admission'->>'vendorAccount' = ${code}`,
+        sql`${run.input}->'approval'->>'vendorAccount' = ${code}`,
+      )}
+      AND (${browserAgentCommand.id} IS NOT NULL
+        OR ${run.input}->>'challengedAt' IS NOT NULL
+        OR ${run.input}->'result'->>'reason' = ${challenge})
+      AND coalesce(${browserAgentCommand.completedAt}, ${challengedAt}, ${run.endedAt}, ${run.updatedAt}) >= ALL (
+        SELECT ${check.endedAt} FROM ${run} found_check
+        WHERE ${notDeleted("found_check")} AND ${eq(check.ledgerPartyId, member.ledgerPartyId)}
+          AND ${eq(check.status, runStatus.enum.completed)}
+          AND ${check.input}->'approval'->>'vendorAccount' = ${code}
+          AND ${check.input}->'result'->>'orderFound' = 'true'))`;
+}
 
 /** Ties a history check to its account, login, history and source record. */
 export const orderCheckBinding = (
@@ -438,6 +483,7 @@ async function approveBrowserEvidence(
   now: Date,
   parcelReview = false,
   claim?: ClaimRequest,
+  again = false,
 ): Promise<{
   run: BrowserEvidenceClaim["run"] | null;
   state: "waiting" | "already_covered" | "unavailable";
@@ -484,15 +530,24 @@ async function approveBrowserEvidence(
     const input = browserEvidenceRunInput.safeParse(prior.input);
     const shouldRevisit = async () => {
       if (!input.success) return false;
-      if (approval.kind === "missing_order")
-        return freshOrderSource(
-          tx,
-          prior,
-          input.data,
-          grant,
-          approval,
-          target.binding,
+      if (approval.kind === "missing_order") {
+        const { result } = input.data;
+        const settled =
+          result?.kind === "refused"
+            ? result.reason === browserEvidenceRefusal.enum.challenge
+            : result?.kind === "missing_order" && result.orderFound;
+        return (
+          (again && settled) ||
+          freshOrderSource(
+            tx,
+            prior,
+            input.data,
+            grant,
+            approval,
+            target.binding,
+          )
         );
+      }
       if (input.data.binding !== target.binding) return false;
       return (
         reviewingParcel && parcelReviewDue(tx, prior, input.data, grant, now)
@@ -803,11 +858,19 @@ async function discoverOrders(
   tx: Database,
   grant: ActiveGrant,
   now: Date,
+  asked = false,
 ) {
   const vendorAccount = parseShortcodeFor(
     "vendorAccount",
     account.vendorAccountShortcode,
   );
+  // A sign-in or a check holds back every Run Cubby would start here. The
+  // member's own check may look for an order again to show it is over.
+  const again = asked
+    ? sql`(${unattendedSwitchHint} and not (${signedInSince(grant.member, account)})
+        and coalesce(${run.input}->'result'->>'orderFound' = 'true'
+          or ${run.input}->'result'->>'reason' = ${browserEvidenceRefusal.enum.challenge}, false))`
+    : sql`false`;
   const candidates = await repositoryQueries(tx)
     .select({ id: purchase.id, orderNumber: purchase.orderId })
     .from(purchase)
@@ -826,7 +889,8 @@ async function discoverOrders(
         and not coalesce((${eq(run.status, "failed")}
           and ${run.input}->>'automatic'='true'
           and (${run.input}->>'result' is null
-            or ${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout},${browserEvidenceRefusal.enum.unavailable}))),false))`,
+            or ${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout},${browserEvidenceRefusal.enum.unavailable}))),false)
+        and not ${again})`,
       ),
     )
     .orderBy(sql`${purchase.date} desc`, asc(purchase.id));
@@ -863,6 +927,9 @@ async function discoverOrders(
         vendorAccount,
       },
       now,
+      false,
+      undefined,
+      asked && incomplete.includes(orderNumber),
     );
     return approved.state === "waiting";
   }
@@ -1000,7 +1067,7 @@ async function discoverEvidence(
     const [selected] = await orderDiscoveries(tx, grant.member, {
       histories: [profile],
     });
-    return selected && (await discoverOrders(selected, tx, grant, now))
+    return selected && (await discoverOrders(selected, tx, grant, now, true))
       ? claim()
       : none;
   }

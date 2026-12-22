@@ -22,6 +22,7 @@ import { runServicesFor } from "~/domains/purchase-import/server/operations/agen
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   controlRun,
+  markRunFailed,
   redispatchFundingPausedImports,
 } from "~/domains/run/server/repo/run-control";
 import {
@@ -35,11 +36,13 @@ import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
   browserOrderLocator,
+  browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorAccount } from "~/server/db/schema";
 import {
+  expense,
   financialTransactionAllocation,
   purchase,
   run,
@@ -52,16 +55,24 @@ import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
+import { updateMemberSettings } from "../repo/settings";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   readBrowserCommand,
   claimNextBrowserCommand,
   enqueueBrowserCommand,
+  loadActivePurchaseRepairRun,
   reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
-import { startPurchaseRepairRun } from "./browser-repair";
+import {
+  saveBrowserRepairProposal,
+  startPurchaseRepairRun,
+} from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { itemizePurchase } from "./itemize-purchase";
+import { readMemberPage } from "./member-browser";
+import type { EnterRepair } from "./repair-target";
+import { saveOrderPage } from "./save-order-page";
 
 const HOST = "store.example";
 const ORIGIN = `https://${HOST}`;
@@ -574,6 +585,8 @@ describe("a repair Run that Cubby starts by itself", () => {
       await home.check();
       return { home, code: await home.admit() };
     }
+    const itemLines = () =>
+      q().$count(expense, eq(expense.lineBasis, "item_line"));
 
     it("visits its order page and no other", async () => {
       const { home, code } = await started();
@@ -782,39 +795,508 @@ describe("a repair Run that Cubby starts by itself", () => {
       ).toMatchObject({ status: "cancelled", observation: null });
     });
 
-    it.each(["switch", "waiver", "edit"])(
-      "writes nothing after a change during the second reading: %s",
-      async (action) => {
-        const { target, itemize } = await readyToItemize();
-        const result = await itemize("key", async () => {
-          if (action === "switch")
-            await setRepairWritesSwitch(ctx.db, {
-              enabled: true,
-              unattended: false,
-            });
-          if (action === "waiver")
-            await setDataException(
-              ctx.db,
-              {
-                entityId: target.shortcode,
-                check: "purchase_itemization",
-                reason: "history_expired",
-                note: "Synthetic archive expired.",
-              },
-              ctx.actor,
-            );
-          if (action === "edit")
-            await q()
-              .update(purchase)
-              .set({ orderId: "SYN-2002" })
-              .where(eq(purchase.id, target.id));
+    /** What can end under a Run after it was admitted. */
+    const endings = {
+      switch: () =>
+        setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false }),
+      waiver: async () =>
+        setDataException(
+          ctx.db,
+          {
+            entityId: (await q().select().from(purchase))[0]!.shortcode,
+            check: "purchase_itemization",
+            reason: "history_expired",
+            note: "Synthetic archive expired.",
+          },
+          ctx.actor,
+        ),
+      number: () => q().update(purchase).set({ orderId: "SYN-2002" }),
+      date: () =>
+        q()
+          .update(purchase)
+          .set({ date: shiftPlainDate(today(), -40) }),
+      link: () =>
+        q()
+          .update(vendorTable)
+          .set({ orderUrlTemplate: null })
+          .where(eq(vendorTable.website, ORIGIN)),
+      check: () =>
+        q()
+          .update(run)
+          .set({ retiredAt: new Date() })
+          .where(eq(run.purpose, "background")),
+      store: async () => {
+        const twin = await insert(ctx.db, "vendor", {
+          name: "Synthetic twin store",
+          website: ORIGIN,
+          browserDomains: [HOST],
         });
-        expect(result).toMatchObject({
-          status: "refused",
-          reason: action === "switch" ? "stopped" : "different_purchase",
+        const [party] = await q().select().from(vendorAccount);
+        await insert(ctx.db, "vendorAccount", {
+          ledgerPartyId: party!.ledgerPartyId,
+          vendorId: twin.id,
+        });
+      },
+    };
+    const changes = Object.entries<() => Promise<unknown>>(endings);
+
+    it.each(changes)(
+      "writes nothing after a change during the second reading: %s",
+      async (_name, end) => {
+        const { itemize } = await readyToItemize();
+        const late = itemize("key", async () => {
+          await end();
+        });
+        await expect(late).rejects.toThrow(/no longer active/);
+        expect(await itemLines()).toBe(0);
+      },
+    );
+
+    it.each(changes)(
+      "keeps, delivers and sends no page after a change: %s",
+      async (_name, end) => {
+        const { home, code } = await started();
+        const { id, dispatchEventId } = await load(code);
+        await visit(code, pageOf("SYN-1001"));
+        const page = { text: "Order SYN-1001" };
+        const first = await claimed(home.primary);
+        await report(home.primary, first, page);
+        const read = () =>
+          readBrowserCommand(ctx.db, id, { commandId: first.id });
+        const { observation } = await read();
+        expect(observation?.text).toBe(page.text);
+        await visit(code, pageOf("SYN-1001"), "reread");
+        const second = await claimed(home.primary);
+        const turn = async () => {
+          let sent = false;
+          const { agentModelTurn, fenceDispatchOnDb } =
+            await import("~/domains/purchase-import/server/operations/agent-services");
+          const answer = await agentModelTurn(
+            fromPartial<Env>({
+              HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
+            }),
+            { waitUntil: () => {} },
+            id,
+            {
+              generation: dispatchEventId!,
+              request: {
+                id: crypto.randomUUID(),
+                page: observation?.text ?? "",
+              },
+            },
+            async () => {
+              sent = true;
+              return new Response("synthetic");
+            },
+            (db) => fenceDispatchOnDb(db, id, "synthetic", dispatchEventId),
+          );
+          expect(answer.status).toBe(sent ? 200 : 403);
+          return sent;
+        };
+        expect(await turn()).toBe(true);
+
+        await end();
+        expect(await turn()).toBe(false);
+        expect(await report(home.primary, second, page)).toMatchObject({
+          accepted: false,
+          status: "cancelled",
+        });
+        expect(await read()).toMatchObject({
+          status: "cancelled",
+          observation: null,
+        });
+        // The member may still look at what was read.
+        expect(
+          await readMemberPage(
+            ctx.db,
+            id,
+            dispatchEventId,
+            await browserPageReference(first.id),
+          ),
+        ).toMatchObject({ observation: page });
+      },
+    );
+
+    it("asks again right before the second reader sends the page", async () => {
+      const { itemize } = await readyToItemize();
+      const late = itemize("key", async (beforeSend) => {
+        await beforeSend();
+        await endings.switch();
+        await expect(beforeSend()).rejects.toThrow(/may not continue/);
+      });
+      await expect(late).rejects.toThrow(/no longer active/);
+    });
+
+    const proposal = (code: RunShortcode | null, actions: "note" | "none") =>
+      load(code).then(async (row) =>
+        saveBrowserRepairProposal(ctx.db, row.id, {
+          generation: row.dispatchEventId!,
+          proposalId: crypto.randomUUID(),
+          piTaskId: "synthetic",
+          proposal: {
+            summary: "Review",
+            actions:
+              actions === "note"
+                ? [
+                    {
+                      id: "note",
+                      kind: "update_purchase_metadata",
+                      label: "Save a note",
+                      rationale: "Order read",
+                      notes: "Order read",
+                    },
+                  ]
+                : [],
+            findings: [
+              {
+                id: "info",
+                severity: "info",
+                title: "Order",
+                detail: "Synthetic review",
+                sourceUrl: pageOf("SYN-1001"),
+                evidenceQuote: "Pine mug",
+              },
+            ],
+          },
+        }),
+      );
+
+    it("keeps a proposal as findings, and none after a stop", async () => {
+      const { code, target } = await readyToItemize();
+      const saved = await proposal(code, "note");
+      expect(saved.applyResult?.appliedCount ?? 0).toBe(0);
+      const [row] = await q()
+        .select({ notes: purchase.notes })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row?.notes).toBeNull();
+      await endings.switch();
+      await expect(proposal(code, "none")).rejects.toThrow(/no longer active/);
+      expect(await q().$count(browserRepairProposal)).toBe(1);
+    });
+
+    it("saves no order page", async () => {
+      const { code, target, pageRef, enter } = await readyToItemize();
+      expect((await load(code)).trigger).toBe("scheduled");
+      await expect(
+        saveOrderPage(
+          ctx.db,
+          { ...ctx.actor, writeSource: "pi_repair" },
+          enter,
+          {
+            requestKey: "page",
+            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+            pageRef,
+            orderId: "SYN-1001",
+          },
+        ),
+      ).rejects.toThrow(/can only itemize/);
+    });
+
+    it("starts at a number in the query beside a known history page", async () => {
+      const home = await household();
+      await home.order("SYN-1001");
+      await home.check();
+      const setStore = (ordersListUrl: string | null, path: string) =>
+        q()
+          .update(vendorTable)
+          .set({
+            agentHints: {
+              ordersListUrl,
+              notes: [],
+              pagination: null,
+              orderLinkPattern: null,
+            },
+            orderUrlTemplate: `${ORIGIN}${path}?orderId={orderId}`,
+          })
+          .where(eq(vendorTable.id, home.vendor.id));
+      for (const [list, path] of [
+        [null, "/order-details"],
+        [`${ORIGIN}/history`, "/history"],
+        [`${ORIGIN}/history`, "/order-details"],
+        [`${ORIGIN}/orders`, "/orders"],
+      ] as const) {
+        await setStore(list, path);
+        expect([list, path, await home.admit()]).toEqual([list, path, null]);
+      }
+      await setStore(`${ORIGIN}/orders`, "/order-details");
+      const code = await home.admit();
+      const start = `${ORIGIN}/order-details?orderId=SYN-1001`;
+      expect((await load(code)).input).toMatchObject({ initialUrl: start });
+      await visit(code, start);
+      expect(
+        await report(home.primary, await claimed(home.primary), {
+          text: "Order SYN-1001",
+        }),
+      ).toMatchObject({ status: "completed" });
+    });
+
+    it.each(["paused", "needs_review", "paused_auth"] as const)(
+      "gives its slot away while it is %s",
+      async (status) => {
+        const { home, code } = await started();
+        await home.order("SYN-1002");
+        await home.check();
+        expect(await home.admit()).toBeNull();
+        const { id } = await load(code);
+        await q().update(run).set({ status }).where(eq(run.id, id));
+        const next = await home.admit();
+        expect((await load(next)).input).toMatchObject({
+          initialUrl: pageOf("SYN-1002"),
         });
       },
     );
+
+    describe("a store that asks for a sign-in or a check", () => {
+      /** A history check for a second order meets the store's challenge. */
+      async function historyChallenge(
+        home: Awaited<ReturnType<typeof household>>,
+        change: { off?: boolean; paused?: boolean },
+      ) {
+        await home.order("SYN-1002");
+        const next = await handleBrowserEvidence(ctx.db, home.primary, {
+          action: "claim",
+          version: 1,
+          histories: [home.profile],
+        });
+        if (next.action !== "claim" || !next.claim) throw new Error("No check");
+        if (change.off) await endings.switch();
+        return handleBrowserEvidence(ctx.db, home.primary, {
+          action: "report",
+          version: 1,
+          lease: next.claim.lease,
+          run: next.claim.run,
+          ...(change.paused && { profilePaused: true }),
+          result: { kind: "refused", reason: "challenge" },
+        });
+      }
+      const again = async (code: RunShortcode | null) => {
+        await setRepairWritesSwitch(ctx.db, {
+          enabled: true,
+          unattended: true,
+        });
+        return (await visit(code, pageOf("SYN-1001"), "reread")).status;
+      };
+
+      it.each([{}, { off: true }])(
+        "is left alone after a history check: %j",
+        async (change) => {
+          const { home, code } = await started();
+          await historyChallenge(home, change);
+          expect(await again(code)).toBe("refused");
+        },
+      );
+
+      it("is left alone when it asked while Runs were off", async () => {
+        const { home, code } = await started();
+        await visit(code, pageOf("SYN-1001"));
+        const { id, claimToken } = await claimed(home.primary);
+        await endings.switch();
+        await reportBrowserCommandResult(ctx.db, home.primary, id, {
+          claimToken,
+          outcome: "failed",
+          errorCode: "captcha",
+          errorMessage: "Challenge",
+        });
+        expect(await again(code)).toBe("refused");
+      });
+
+      it("is asked again after the member's own check finds an order", async () => {
+        const { home, code } = await started();
+        await visit(code, pageOf("SYN-1001"));
+        const { id, claimToken } = await claimed(home.primary);
+        const checkNow = async () => {
+          const next = await handleBrowserEvidence(ctx.db, home.primary, {
+            action: "claim",
+            version: 1,
+            checkHistory: home.profile,
+          });
+          return next.action === "claim" ? next.claim : null;
+        };
+        expect(await checkNow()).toBeNull();
+        await reportBrowserCommandResult(ctx.db, home.primary, id, {
+          claimToken,
+          outcome: "failed",
+          errorCode: "login_required",
+          errorMessage: "Sign in",
+        });
+        expect(await again(code)).toBe("refused");
+        // While these Runs are off, a found order is not looked for again.
+        await endings.switch();
+        expect(await checkNow()).toBeNull();
+        await setRepairWritesSwitch(ctx.db, {
+          enabled: true,
+          unattended: true,
+        });
+
+        const claim = await checkNow();
+        if (!claim) throw new Error("No check");
+        expect(claim.target).toMatchObject({ orderNumber: "SYN-1001" });
+        await handleBrowserEvidence(ctx.db, home.primary, {
+          action: "report",
+          version: 1,
+          run: claim.run,
+          lease: claim.lease,
+          result: {
+            kind: "missing_order",
+            accountIdentityDigest: home.profile.accountIdentityDigest,
+            finalUrl: `${ORIGIN}/`,
+            orderFound: true,
+            hasNextPage: false,
+          },
+        });
+        expect(await again(code)).toBe("queued");
+        expect(await checkNow()).toBeNull();
+      });
+    });
+
+    it("goes by the newest check of the order", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      const { id, claimToken } = await claimed(home.primary);
+      await reportBrowserCommandResult(ctx.db, home.primary, id, {
+        claimToken,
+        outcome: "failed",
+        errorCode: "captcha",
+        errorMessage: "Challenge",
+      });
+      const next = await handleBrowserEvidence(ctx.db, home.primary, {
+        action: "claim",
+        version: 1,
+        checkHistory: home.profile,
+      });
+      if (next.action !== "claim" || !next.claim) throw new Error("No check");
+      await handleBrowserEvidence(ctx.db, home.primary, {
+        action: "report",
+        version: 1,
+        run: next.claim.run,
+        lease: next.claim.lease,
+        result: {
+          kind: "missing_order",
+          accountIdentityDigest: home.profile.accountIdentityDigest,
+          finalUrl: `${ORIGIN}/`,
+          orderFound: false,
+          hasNextPage: false,
+        },
+      });
+      // Another order ends the challenge, and says nothing about this one.
+      await home.order("SYN-1002", { daysAgo: 5 });
+      expect(await home.check()).toEqual(["SYN-1002"]);
+      expect((await visit(code, pageOf("SYN-1001"), "reread")).status).toBe(
+        "refused",
+      );
+      await finish(code);
+      expect((await load(await home.admit())).input).toMatchObject({
+        initialUrl: pageOf("SYN-1002"),
+      });
+    });
+
+    it("sends nothing once the member blocks the store", async () => {
+      const { home, code } = await started();
+      const { id } = await load(code);
+      await updateMemberSettings(ctx.db, home.primary.member, {
+        deniedDomains: [HOST],
+      });
+      expect(await loadActivePurchaseRepairRun(ctx.db, id)).toBeNull();
+      await finish(code);
+      await updateMemberSettings(ctx.db, home.primary.member, {
+        deniedDomains: [],
+      });
+      expect(await loadActivePurchaseRepairRun(ctx.db, id)).not.toBeNull();
+    });
+
+    it("shows its member the page after it ended, and no blocked store", async () => {
+      const { home, code } = await started();
+      const { id, dispatchEventId } = await load(code);
+      await visit(code, pageOf("SYN-1001"));
+      const command = await claimed(home.primary);
+      await report(home.primary, command, { text: "Order SYN-1001" });
+      await endings.switch();
+      await markRunFailed(ctx.db, {
+        runId: id,
+        dispatchEventId,
+        failureCode: "agent_transient",
+      });
+      const page = async () =>
+        readMemberPage(
+          ctx.db,
+          id,
+          dispatchEventId,
+          await browserPageReference(command.id),
+        );
+      expect((await page()).observation?.text).toBe("Order SYN-1001");
+      expect(
+        (await readBrowserCommand(ctx.db, id, { commandId: command.id }))
+          .observation,
+      ).toBeNull();
+      await updateMemberSettings(ctx.db, home.primary.member, {
+        deniedDomains: [HOST],
+      });
+      expect((await page()).observation).toBeNull();
+    });
+
+    it("notes no sign-in on a page a member's own Run had cancelled", async () => {
+      const home = await household();
+      const target = await home.order("SYN-1001");
+      const { runShortcode: code } = await startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        {
+          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          mode: "repair",
+          url: pageOf("SYN-1001"),
+        },
+        { targetGrantId: home.primary.grantId },
+      );
+      await visit(code, pageOf("SYN-1001"));
+      const { id, claimToken } = await claimed(home.primary);
+      await finish(code);
+      await reportBrowserCommandResult(ctx.db, home.primary, id, {
+        claimToken,
+        outcome: "failed",
+        errorCode: "captcha",
+        errorMessage: "Challenge",
+      });
+      expect(await q().select().from(browserAgentCommand)).toMatchObject([
+        { status: "cancelled", errorCode: null },
+      ]);
+    });
+
+    it("may close its turn after its own items, until they are undone", async () => {
+      const { target, code, itemize } = await readyToItemize();
+      const { id } = await load(code);
+      const receipt = await itemize();
+      if (receipt.status !== "applied") throw new Error("Not applied");
+      expect(await loadActivePurchaseRepairRun(ctx.db, id)).not.toBeNull();
+      expect(await itemize()).toMatchObject({ ...receipt, replayed: true });
+
+      // A stop holds here too, and leaves the undo alone.
+      await endings.switch();
+      expect(await loadActivePurchaseRepairRun(ctx.db, id)).toBeNull();
+      const undo = () =>
+        undoPurchaseItemization(
+          ctx.db,
+          { ...ctx.actor, writeSource: "repair_undo" },
+          { purchaseId: target.id, receiptRef: receipt.receiptRef },
+        );
+      await undo();
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: true });
+      expect(await loadActivePurchaseRepairRun(ctx.db, id)).toBeNull();
+    });
+
+    it("may not go on when someone else listed the items", async () => {
+      const { target, code } = await readyToItemize();
+      await q()
+        .update(expense)
+        .set({ lineBasis: "item_line" })
+        .where(eq(expense.purchaseId, target.id));
+      const { id } = await load(code);
+      expect(await loadActivePurchaseRepairRun(ctx.db, id)).toBeNull();
+    });
 
     it("delivers no page once the order number changes", async () => {
       const { home, code } = await started();
@@ -1186,17 +1668,19 @@ Visa ending in 4242 $20.00`,
         warnings: [],
       };
       const pageRef = await browserPageReference(command.id);
-      const itemize = (requestKey = "first", during = async () => {}) =>
+      const enter: EnterRepair = (db, work) =>
+        withTransactionDatabase(db, (tx) =>
+          work(tx, { runId: active.id, generation: active.dispatchEventId! }),
+        );
+      const itemize = (
+        requestKey = "first",
+        during: (beforeSend: () => Promise<void>) => Promise<void> = async () =>
+          undefined,
+      ) =>
         itemizePurchase(
           ctx.db,
           { ...ctx.actor, writeSource: "pi_repair" },
-          (db, work) =>
-            withTransactionDatabase(db, (tx) =>
-              work(tx, {
-                runId: active.id,
-                generation: active.dispatchEventId!,
-              }),
-            ),
+          enter,
           {
             requestKey,
             purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
@@ -1204,8 +1688,8 @@ Visa ending in 4242 $20.00`,
             order: claim,
           },
           {
-            read: async () => (
-              await during(),
+            read: async (_page, { beforeSend }) => (
+              await during(beforeSend),
               {
                 order: claimAsExtraction(claim),
                 model: "synthetic-reader",
@@ -1213,16 +1697,13 @@ Visa ending in 4242 $20.00`,
             ),
           },
         );
-      return { home, target, code, itemize };
+      return { home, target, code, itemize, enter, pageRef };
     }
 
     it("itemizes its own purchase unless stopped, and never after an undo", async () => {
       const { home, target, code, itemize } = await readyToItemize();
       await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
-      expect(await itemize()).toMatchObject({
-        status: "refused",
-        reason: "stopped",
-      });
+      await expect(itemize()).rejects.toThrow(/no longer active/);
       // The other flag alone brings it back: each keeps its own value.
       await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: true });
       await setRepairWritesSwitch(ctx.db, { enabled: true });
@@ -1315,15 +1796,7 @@ Visa ending in 4242 $20.00`,
             .update(purchase)
             .set({ orderId: "SYN-2002" })
             .where(eq(purchase.id, target.id));
-        const result = await itemize().catch((error: Error) => ({
-          status: "threw",
-          reason: error.message,
-        }));
-        expect(result).toMatchObject(
-          why === "revoked"
-            ? { status: "threw" }
-            : { status: "refused", reason: "different_purchase" },
-        );
+        await expect(itemize()).rejects.toThrow(/no longer active|purchase/i);
       },
     );
 

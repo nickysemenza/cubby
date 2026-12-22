@@ -21,7 +21,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { browserDisplayLabel } from "../policy/browser-policy";
 import {
   enqueueBrowserCommand,
-  loadActivePurchaseRepairRun,
+  loadRepairRun,
   readBrowserCommand,
 } from "./browser-command-lifecycle";
 
@@ -73,7 +73,7 @@ export async function readMemberPage(
   pageRef: string,
 ) {
   const row = await memberCommand(db, runId, generation, pageRef);
-  const read = await readBrowserCommand(db, runId, { commandId: row.id });
+  const read = await readBrowserCommand(db, runId, { commandId: row.id }, true);
   const page = read.status === "completed" ? read.observation : null;
   const expired =
     (read.status === "pending" || read.status === "claimed") &&
@@ -160,9 +160,7 @@ async function enqueueMemberPage(
 ) {
   let url: string | null | undefined;
   if (input.kind === "read") {
-    url =
-      input.url ??
-      (await loadActivePurchaseRepairRun(db, runId))?.input.initialUrl;
+    url = input.url ?? (await loadRepairRun(db, runId))?.input.initialUrl;
   } else {
     const { observation } = await readMemberPage(
       db,

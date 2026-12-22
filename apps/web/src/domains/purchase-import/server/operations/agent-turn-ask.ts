@@ -53,6 +53,16 @@ class ModelTurnResponseError extends Error {
   }
 }
 
+/** The final refusal of paid admission, which Pi does not try again. */
+export const turnRefused = (message: string) =>
+  new ModelTurnResponseError({
+    status: 403,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      error: { type: "cubby_admission_refused", message },
+    }),
+  });
+
 /** One model turn through its Ask: the committed Answer, or the failed response unstored. */
 export async function runAgentTurn(
   db: Database,
@@ -142,7 +152,11 @@ export async function runAgentTurn(
       status: answer.status,
       headers: answer.headers,
     });
-  } catch (failure) {
+  } catch (error) {
+    const failure =
+      error instanceof WorkDeferredError && error.reason === "ai_funding_window"
+        ? turnRefused(error.message)
+        : error;
     // A provider replied. Keep its status and funding fallback without storing
     // a failed response as a durable Answer.
     if (failure instanceof ModelTurnResponseError)
@@ -150,16 +164,6 @@ export async function runAgentTurn(
         status: failure.response.status,
         headers: failure.response.headers,
       });
-    if (
-      failure instanceof WorkDeferredError &&
-      failure.reason === "ai_funding_window"
-    )
-      return Response.json(
-        {
-          error: { type: "cubby_admission_refused", message: failure.message },
-        },
-        { status: 403 },
-      );
     throw failure;
   }
 }

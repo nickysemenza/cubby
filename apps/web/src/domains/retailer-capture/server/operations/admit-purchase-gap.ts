@@ -1,42 +1,25 @@
+import type { RepairAdmission } from "@cubby/schemas/browser-repair";
 import {
-  browserEvidenceRunInput,
-  type RepairAdmission,
-} from "@cubby/schemas/browser-repair";
-import {
-  parseEntityId,
   parseShortcodeFor,
-  type PurchaseId,
   type PurchaseShortcode,
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
-import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { purchaseOrderUrl } from "@cubby/schemas/vendor";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
-import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, run } from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
-import { namesOrder } from "../policy/unattended-repair";
-import {
-  busyEvidenceScopes,
-  evidenceRuns,
-  orderCheckBinding,
-  orderDiscoveries,
-} from "../repo/browser-evidence";
+import { busyEvidenceScopes } from "../repo/browser-evidence";
 import { fenceGrant, GrantFenceError } from "../repo/grants";
 import { unattendedEnabled } from "../repo/itemization-switch";
-import { admissiblePurchases } from "../repo/repair-admission";
-import { resolveStoreVendor } from "../repo/store-resolver";
-import { parseVerifiedBrowserUrl } from "./browser-command-lifecycle";
+import { repairableOrders } from "../repo/repair-admission";
 import { resolveGrantParty, startPurchaseRepairRun } from "./browser-repair";
 import type { ActiveGrant, GapHistories } from "./capture-endpoint";
 
@@ -47,12 +30,9 @@ const KEY_PREFIX = "purchase-gap:";
 /** The first sample, for the whole household. Read every Run before raising. */
 const DAILY_LIMIT = 3;
 const TOTAL_LIMIT = 10;
-const WINDOW_DAYS = 30;
-const CANDIDATE_LIMIT = 20;
 const TURN_MS = 15 * 60_000;
 
 type Candidate = {
-  id: PurchaseId;
   shortcode: PurchaseShortcode;
   admission: RepairAdmission;
   url: string;
@@ -108,8 +88,8 @@ export async function admitPurchaseGap(
           if (
             (await closed(tx, grant, now)) ||
             busy.profile(candidate.admission.accountIdentityDigest) ||
-            (await nextCandidate(tx, grant, histories, candidate.id))
-              ?.clientKey !== candidate.clientKey
+            (await nextCandidate(tx, grant, histories))?.clientKey !==
+              candidate.clientKey
           )
             throw new RepairNotAdmitted();
         },
@@ -132,7 +112,7 @@ async function closed(db: Database, { member }: ActiveGrant, now: Date) {
       total: sql<number>`count(*)::int`,
       today: sql<number>`count(*) FILTER (WHERE ${run.createdAt} >= ${today}::timestamp)::int`,
       active: sql<number>`count(*) FILTER (WHERE ${run.ledgerPartyId} = ${member.ledgerPartyId}
-        AND ${openRun} AND ${notDeleted(run)} AND ${isNull(run.retiredAt)})::int`,
+        AND ${run.status} = ${runStatus.enum.running} AND ${notDeleted(run)} AND ${isNull(run.retiredAt)})::int`,
     })
     .from(run)
     .where(
@@ -150,164 +130,26 @@ async function closed(db: Database, { member }: ActiveGrant, now: Date) {
   );
 }
 
-const openRun = inArray(run.status, [
-  "running",
-  "paused",
-  "paused_auth",
-  "paused_offline",
-  "needs_review",
-]);
-
-/** This grant's own history checks that found their order. The binding names
- * the account, login, history and purchase each was made for. */
-async function foundChecks(db: Database, grant: ActiveGrant) {
-  const rows = await repositoryQueries(db)
-    .select({ input: run.input, endedAt: run.endedAt })
-    .from(run)
-    .where(
-      and(
-        evidenceRuns,
-        eq(run.status, "completed"),
-        eq(run.actorUserId, grant.member.userId),
-        eq(run.ledgerPartyId, grant.member.ledgerPartyId),
-        sql`${run.input}->>'grantId' = ${grant.grantId}`,
-        sql`${run.input}->'result'->>'orderFound' = 'true'`,
-        // A check runs only for a recent order, so an older one has expired.
-        sql`${run.createdAt} >= current_date - ${WINDOW_DAYS}::int`,
-      ),
-    )
-    .orderBy(asc(run.endedAt), asc(run.id));
-  return new Map(
-    rows.flatMap(({ input, endedAt }) => {
-      const check = browserEvidenceRunInput.safeParse(input).data;
-      return check?.approval.kind === "missing_order"
-        ? [
-            [
-              check.binding,
-              { orderNumber: check.approval.orderNumber, endedAt },
-            ] as const,
-          ]
-        : [];
-    }),
-  );
-}
-
-/** The newest purchase this grant may repair now and has not yet tried on the
+/** The newest purchase this browser may repair now and has not yet tried on the
  * same evidence. */
 async function nextCandidate(
   db: Database,
   grant: ActiveGrant,
   histories: GapHistories,
-  only?: PurchaseId,
 ): Promise<Candidate | null> {
-  const profiles = await orderDiscoveries(db, grant.member, { histories });
-  if (!profiles.length) return null;
-  const checks = await foundChecks(db, grant);
-  if (!checks.size) return null;
-  const orderKeys = [...checks.values()].map(({ orderNumber }) =>
-    normalizeOrderKey(orderNumber),
-  );
-  const q = repositoryQueries(db);
-  const purchaseId = outer(purchase.id);
-  const repairs = sql`FROM ${run} WHERE ${run.purpose} = ${runPurpose.enum.purchase_repair}
-    AND ${run.input}->>'purchaseId' = ${purchaseId}::text AND ${notDeleted(run)}`;
-  const rows = await q
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      orderId: purchase.orderId,
-      vendorId: purchase.vendorId,
-      vendorAccountId: purchase.vendorAccountId,
-      // An allocation or a total that arrives later is new evidence.
-      money: sql<string>`jsonb_build_array(${purchase.statedTotal},
-        (SELECT sum(e."costMinor") FROM "Expense" e WHERE e."purchaseId" = ${purchaseId} AND ${notDeleted("e")}),
-        (SELECT sum(a."amountMinor") FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}))::text`,
-      saved: sql<
-        string | null
-      >`(SELECT l."detailUrl" FROM ${browserOrderLocator} l
-        WHERE l."purchaseId" = ${purchaseId} AND l."ledgerPartyId" = ${grant.member.ledgerPartyId}
-          AND l."vendorId" = ${outer(purchase.vendorId)} AND l."detailUrl" IS NOT NULL
-        ORDER BY l."updatedAt" DESC, l."detailUrl" LIMIT 1)`,
-      open: sql<boolean>`EXISTS (SELECT 1 ${repairs} AND ${openRun} AND ${isNull(run.retiredAt)})`,
-      askedAt:
-        sql<Date | null>`(SELECT max(coalesce(${run.endedAt}, ${run.updatedAt})) ${repairs}
-        AND ${run.trigger} <> ${runTrigger.enum.scheduled})`.mapWith(
-          run.endedAt,
-        ),
-    })
-    .from(purchase)
-    .where(
-      and(
-        only ? eq(purchase.id, only) : undefined,
-        sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`,
-        or(
-          ...profiles.map(({ account }) =>
-            admissiblePurchases(grant.member, account, orderKeys),
-          ),
-        ),
-      ),
-    )
-    .orderBy(sql`${purchase.date} DESC`, asc(purchase.id))
-    .limit(CANDIDATE_LIMIT);
-
-  for (const row of rows) {
-    const profile = profiles.find(({ account }) =>
-      row.vendorAccountId
-        ? row.vendorAccountId === account.vendorAccountId
-        : row.vendorId === account.vendorId,
-    );
-    if (!profile || row.open) continue;
-    const { account, history, digest } = profile;
-    const binding = await orderCheckBinding(
-      account,
-      { accountIdentityDigest: digest, history },
-      [row.id],
-    );
-    const check = checks.get(binding);
-    const key = normalizeOrderKey(row.orderId ?? "");
-    if (!check || normalizeOrderKey(check.orderNumber) !== key) continue;
+  for await (const order of repairableOrders(db, grant, histories)) {
+    const { id, key, admission, url, money, askedAt, foundAt } = order;
     // A member already had this repaired or looked at since the check.
-    if (row.askedAt && check.endedAt && row.askedAt > check.endedAt) continue;
-    const admission: RepairAdmission = {
-      vendorAccount: parseShortcodeFor(
-        "vendorAccount",
-        account.vendorAccountShortcode,
-      ),
-      accountIdentityDigest: digest,
-      history,
-      orderNumber: check.orderNumber,
-      binding,
-    };
-    let url: string | undefined;
-    for (const raw of [row.saved, purchaseOrderUrl({ ...account, ...row })]) {
-      const page = parseVerifiedBrowserUrl(raw);
-      if (!url && page && (await namesOrder(page, admission))) url = page.href;
-    }
-    if (!url) continue;
-    const evidence = [EVIDENCE_VERSION, row.id, key, binding, url, row.money];
+    if (order.open || (askedAt && foundAt && askedAt > foundAt)) continue;
+    const evidence = [EVIDENCE_VERSION, id, key, admission.binding, url, money];
     const clientKey = KEY_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
-    const [spent] = await q
+    const [spent] = await repositoryQueries(db)
       .select({ id: run.id })
       .from(run)
       .where(eq(run.clientKey, clientKey));
     if (spent) continue;
-    // The same store and account rule the write will apply to the page.
-    const store = await resolveStoreVendor(
-      db,
-      grant.member,
-      new URL(url).hostname,
-    );
-    if (
-      store.kind === "resolved" &&
-      store.account?.vendorAccountId === account.vendorAccountId
-    )
-      return {
-        id: parseEntityId("purchase", row.id),
-        shortcode: parseShortcodeFor("purchase", row.shortcode),
-        admission,
-        url,
-        clientKey,
-      };
+    const shortcode = parseShortcodeFor("purchase", order.shortcode);
+    return { shortcode, admission, url, clientKey };
   }
   return null;
 }

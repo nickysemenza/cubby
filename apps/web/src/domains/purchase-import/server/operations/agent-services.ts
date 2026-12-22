@@ -85,7 +85,7 @@ import {
   coordinatorRetired,
   assertRetirableRun,
 } from "../repo/run-retirement";
-import { runAgentTurn } from "./agent-turn-ask";
+import { runAgentTurn, turnRefused } from "./agent-turn-ask";
 import { loadBrowserRepair } from "./browser-repair-loader";
 
 /** The MCP endpoint the delegation bearer's audience names. */
@@ -376,7 +376,18 @@ export function agentModelTurn(
           db,
           { runId: rawRunId, ...input },
           () => send(warmPrivateCapture),
-          () => fence(db),
+          async () => {
+            await fence(db);
+            // Its request carries the pages the Run already read.
+            if (
+              isUnattended(scope.public) &&
+              scope.public.purpose === "purchase_repair" &&
+              !(await (
+                await loadBrowserRepair()
+              ).loadActivePurchaseRepairRun(db, scope.public.runId))
+            )
+              throw turnRefused("This repair Run may not continue.");
+          },
         ),
     );
   });

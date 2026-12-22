@@ -29,29 +29,53 @@ function plainAddress(url: URL) {
     return plain && !/[/?#]/u.test(plain) ? plain : null;
   });
   const query = [...url.searchParams].toSorted(([a], [b]) => (a < b ? -1 : 1));
-  const values = [...parts, ...query.map(([, value]) => value)];
-  if (parts.includes(null) || values.some((value) => value?.includes("%")))
+  if (parts.includes(null) || query.some(([, value]) => value.includes("%")))
     return null;
-  return { parts, values, key: JSON.stringify([url.origin, parts, query]) };
+  return { parts, query, key: JSON.stringify([url.origin, parts, query]) };
 }
 
-/** Whether an address names this order by a whole part or parameter, and is
- * not the enrolled history at any query. Cubby holds only a digest of that. */
+/** Whether two addresses are one page, however each is spelled. */
+export function sameAddress(left: string, right: string | null) {
+  const [a, b] = [left, right].map((value) => {
+    const url = URL.parse(value ?? "");
+    return url && plainAddress(url)?.key;
+  });
+  return !!a && a === b;
+}
+
+/**
+ * Whether a Run nobody asked for may start at this address. It is never the
+ * order history, which Cubby knows by a digest or by the vendor's bookmark. A
+ * part of its path has to be the order number. If only its query names the
+ * order, the bookmark has to be that history, on the same site, to rule out
+ * that this is the history in another spelling.
+ */
 export async function namesOrder(
   url: URL,
   { orderNumber, history }: Pick<RepairAdmission, "orderNumber" | "history">,
+  bookmark: string | null,
 ): Promise<boolean> {
-  const address = plainAddress(url);
   const key = normalizeOrderKey(orderNumber);
-  if (!address?.values.some((value) => normalizeOrderKey(value ?? "") === key))
+  const named = (value: string | null) =>
+    normalizeOrderKey(value ?? "") === key;
+  const address = plainAddress(url);
+  if (!address) return false;
+  const index = URL.parse(bookmark ?? "");
+  const listed = index && plainAddress(index)?.parts.join("/");
+  const path = address.parts.join("/");
+  const spelled = [url.pathname, `/${path}`, `/${path}/`];
+  const digests = spelled.map((own) => sha256Hex(url.origin + own));
+  if (
+    listed?.toLowerCase() === path.toLowerCase() ||
+    (await Promise.all(digests)).includes(history.key)
+  )
     return false;
-  const plain = new URL("/" + address.parts.join("/"), url).pathname;
-  const digests = await Promise.all(
-    [plain, url.pathname.replace(/\/$/u, "")]
-      .flatMap((path) => [path, path + "/"])
-      .map((path) => sha256Hex(history.origin + path)),
+  return (
+    address.parts.some(named) ||
+    (address.query.some(([, value]) => named(value)) &&
+      index?.origin === url.origin &&
+      (await sha256Hex(index.origin + index.pathname)) === history.key)
   );
-  return !digests.includes(history.key);
 }
 
 /**
@@ -79,29 +103,31 @@ function printsAnother(text: string, key: string) {
 }
 
 /**
- * Why a page must not be kept for an unattended Run, or null. No member has
- * approved unattended reads of an order list, so the page has to be the one
- * the Run was started for and show that order alone.
+ * What Cubby keeps of a page an unattended Run read, or why it keeps nothing.
+ * No member has approved unattended reads of an order list, so the page has to
+ * be the one the Run was started for and show that order alone, also in the
+ * parts that are not kept as text. Links and pictures are dropped: the Run
+ * may open nothing else.
  */
-export function unattendedPageRefusal(
+export function unattendedPage(
   page: BrowserCommandObservation,
-  start: string | null,
+  start: string,
   orderNumber: string,
-): { errorCode: string; errorMessage: string } | null {
+):
+  | { page: BrowserCommandObservation }
+  | { page: null; errorCode: string; errorMessage: string } {
   if (page.challenge.detected)
     return {
+      page: null,
       errorCode: page.challenge.reason ?? "login_required",
       errorMessage: "The store asked for a sign-in or a check.",
     };
   const refuse = (errorCode: string, why: string) => ({
+    page: null,
     errorCode,
     errorMessage: `${why} Cubby did not keep the page.`,
   });
-  const [from, landed] = [start, page.finalUrl].map((value) => {
-    const url = URL.parse(value ?? "");
-    return url && plainAddress(url)?.key;
-  });
-  if (!landed || landed !== from)
+  if (!sameAddress(page.finalUrl, start))
     return refuse("other_page", "The store led to another address.");
   const key = normalizeOrderKey(orderNumber);
   if (
@@ -111,18 +137,41 @@ export function unattendedPageRefusal(
     documentOrder(page)?.key !== key
   )
     return refuse("other_page", "The page is not clearly this order's own.");
-  const text = [
-    page.title,
-    ...page.headings,
-    page.text,
-    ...page.tables.flatMap((table) => table.rows.flat()),
-    ...(page.visibleOrders ?? []).map((row) => row.orderId),
+  const { title, headings, text, jsonLdSummary, collapsedItems } = page;
+  const tables = page.tables.map(({ caption, rows }) => ({ caption, rows }));
+  const printed = [
+    title,
+    ...headings,
+    text,
+    jsonLdSummary ?? "",
+    ...(collapsedItems ?? []),
+    ...tables.flatMap(({ caption, rows }) => [caption ?? "", ...rows.flat()]),
+    ...(page.visibleOrders ?? []).map(({ orderId }) => orderId),
     ...page.links.flatMap(({ label, href }) => [
       label,
       decodedForms(href)?.at(-1) ?? href,
     ]),
-  ].join("\n");
-  return printsAnother(text, key)
-    ? refuse("order_list", "The page may show other orders.")
-    : null;
+  ];
+  if (printsAnother(printed.join("\n"), key))
+    return refuse("order_list", "The page may show other orders.");
+  return {
+    page: {
+      url: start,
+      finalUrl: start,
+      origin: new URL(start).origin,
+      title,
+      kind: page.kind,
+      headings,
+      text,
+      tables,
+      ...(jsonLdSummary && { jsonLdSummary }),
+      ...(collapsedItems && { collapsedItems }),
+      identifiers: {},
+      links: [],
+      images: [],
+      challenge: { detected: false },
+      truncated: false,
+      observedAt: page.observedAt,
+    },
+  };
 }

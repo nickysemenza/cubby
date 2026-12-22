@@ -431,12 +431,17 @@ refused for now. With it on, Cubby starts a repair by itself for a recent Purcha
 items, but only in the browser whose own history check found that order. Such
 a Run opens the one order page, can only itemize that Purchase, and keeps
 anything else as findings. The page must stay at the address the Run started
-at, be that order's own, and show no other number built like it. Cubby drops
-any other page unread, and a store whose addresses do not carry the number
-waits for a member. The Run's reads and writes end when a member turns the
-flag off, or when the Purchase, its number or its account changes. A sign-in
-or a check ends them for that account until a later history check finds an
-order there.
+at, be that order's own, and show no other number built like it. Cubby keeps
+its text and tables, no links or pictures, and drops any other page unread.
+The order number has to be a part of the address's path. If it is only in the
+query, the vendor's saved order list address must be the history page the
+browser checks, and the order page another one. Any other store waits for a
+member. Everything the Run started on is checked again before each page, model
+request and write: the flag, the newest check of that order, the member's
+blocked sites, the Purchase, its number, date, account and address. When one
+fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
+Runs for that account until a later history check finds an order there. The
+member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet
 hours, and tries a Purchase again only when its evidence changes. A Purchase
 whose items a member took back is never tried again.

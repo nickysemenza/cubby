@@ -290,6 +290,14 @@ export const itemizationNeverUndone = (purchaseId: AnyColumn) =>
     WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
       AND ${decision.kind} = ${decisionKind.enum.none} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text)`;
 
+/** This Run booked the Purchase's items. Beside {@link itemizationNeverUndone},
+ * its receipt still stands. */
+export const itemizedByRun = (purchaseId: AnyColumn, runId: RunId) =>
+  sql`EXISTS (SELECT 1 FROM ${decision}
+    WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
+      AND ${decision.kind} = ${decisionKind.enum.set} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text
+      AND ${decision.value}->>'runId' = ${runId})`;
+
 /** Every receipt this Purchase ever had, newest first, and its undo if any. */
 export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
   const rows = await repositoryQueries(tx)
