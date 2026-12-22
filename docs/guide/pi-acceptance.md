@@ -463,6 +463,24 @@ With Pi Durable 1.10.0 and zero inline schema budget, the generated discovery se
 
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
 
+### Itemizing a bank placeholder · J1, J9 and J12
+
+A private repair Run gained its first write, `run.itemize_purchase`.
+[Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase.integration.test.ts)
+with synthetic orders cover placeholders with and without an order number,
+an empty Purchase, conserved cents and shares, refusals, a failure after
+settlement, replay, exact undo and undo refused after a later edit. A
+separate test sends the write through the coordinator's MCP service.
+
+**Proof gap.** No model has chosen this action yet. The tests supply the
+claim, so they measure safety and say nothing about how often Pi copies a
+page correctly, how many calls it needs, or what it costs. The added tool
+and instructions also make repair prompts longer by an unmeasured amount.
+Before claiming a win, replay varied order pages with a real model. Count
+applied, correctly refused and wrongly refused orders, calls and input
+tokens against the proposal-only version. Then verify one installed-browser
+Run and its undo with independent readback. G1, G2, G4 and G7 stay open.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.
