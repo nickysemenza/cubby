@@ -133,7 +133,7 @@ const calendarCardTentative = z
  * map tone and icon ids to their own colours and symbols; they reload when the
  * household day changes. Lateness, images and people stay structural fields.
  */
-export const calendarCardText = z
+const calendarCardText = z
   .object({
     /** Spoken with the item's mark: a Task's or Project's status, "Recurring". */
     statusLabel: z.string().nullable(),
