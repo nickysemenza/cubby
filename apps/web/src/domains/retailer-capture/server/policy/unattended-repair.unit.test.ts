@@ -141,6 +141,30 @@ it("keeps the order and drops what leads elsewhere", () => {
   expect(page?.tables[0]).not.toHaveProperty("rowAssets");
 });
 
+it("keeps the links of the purchase's own items alone", () => {
+  const link = (label: string, path: string) => ({
+    ...linkTo(path)[0]!,
+    label,
+  });
+  const own = link("PINE mug!", "/products/MUG-77");
+  const page = fromPartial<BrowserCommandObservation>({
+    kind: "order",
+    finalUrl: START,
+    title: "Order details",
+    headings: [],
+    text: "Order #SYN-1001",
+    tables: [],
+    links: [
+      own,
+      link("Pine mug rack", "/products/RACK-1"),
+      link("Orders", "/orders"),
+    ],
+    challenge: { detected: false },
+  });
+  const kept = unattendedPage(page, START, "SYN-1001", new Set(["pine mug"]));
+  expect(kept.page?.links).toEqual([own]);
+});
+
 const mayStart = async (
   url: string,
   list: { enrolled?: string; bookmark?: string | null } = {},

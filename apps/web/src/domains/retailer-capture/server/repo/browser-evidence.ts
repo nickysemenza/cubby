@@ -22,20 +22,9 @@ import {
   type BrowserEvidenceClaim,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { runStatus } from "@cubby/schemas/run-fields";
 import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  inArray,
-  isNull,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, asc, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
@@ -46,10 +35,7 @@ import {
 } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { prioritizeShippedOrders } from "~/domains/shipment/server/repo/recent-orders";
 import type { Database } from "~/server/db";
-import {
-  browserAgentCommand,
-  browserCompanionGrant,
-} from "~/server/db/browser-companion-schema";
+import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -70,6 +56,7 @@ import { findMemberPurchasesByOrder, observedOrderKeys } from "./order-memory";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { orderStatusOf, readPurchaseStates } from "./purchase-state";
 import { lockMemberSettings } from "./settings";
+import { stoppedAccounts } from "./store-stops";
 
 const RETRY_MS = 5 * 60_000;
 const ATTEMPT_LIMIT = 3;
@@ -86,53 +73,32 @@ export const evidenceRuns = and(
   isNull(run.retiredAt),
 );
 
+/** What a history check meets that closes the account to Cubby's own Runs. */
+const { challenge, identity } = browserEvidenceRefusal.enum;
+const stops = { challenge, identity };
+
 /** The account's purchases. While unattended Runs are allowed, also those at
  * its store that name no account. Ownership is checked beside this. An empty
  * account then needs the member's own pin, and only a check that finds the
  * order shows whose login it is. */
-export const atAccountStore = (account: AccountRow) =>
+const atAccountStore = (account: AccountRow) =>
   or(
     eq(
       purchase.vendorAccountId,
       parseEntityId("vendorAccount", account.vendorAccountId),
     ),
     and(
-      unattendedSwitchHint,
+      unattendedSwitchHint(account.ledgerPartyId),
       isNull(purchase.vendorAccountId),
       eq(purchase.vendorId, parseEntityId("vendor", account.vendorId)),
     ),
   );
 
-/** A store that asked this account for a sign-in or a check is left alone
- * until a later history check there finds an order. */
-export function signedInSince(member: CaptureMember, account: AccountRow) {
-  const check = alias(run, "found_check");
-  const code = account.vendorAccountShortcode;
-  const challenge = browserEvidenceRefusal.enum.challenge;
-  const challengedAt = sql`(${run.input}->>'challengedAt')::timestamptz AT TIME ZONE 'UTC'`;
-  return sql`NOT EXISTS (SELECT 1 FROM ${run} LEFT JOIN ${browserAgentCommand}
-      ON ${browserAgentCommand.runId} = ${run.id}
-      AND ${inArray(browserAgentCommand.errorCode, ["login_required", "captcha"])}
-    WHERE ${notDeleted("Run")}
-      AND ${eq(run.ledgerPartyId, parseEntityId("ledgerParty", member.ledgerPartyId))}
-      AND ${or(
-        eq(
-          run.vendorAccountId,
-          parseEntityId("vendorAccount", account.vendorAccountId),
-        ),
-        sql`${run.input}->'admission'->>'vendorAccount' = ${code}`,
-        sql`${run.input}->'approval'->>'vendorAccount' = ${code}`,
-      )}
-      AND (${browserAgentCommand.id} IS NOT NULL
-        OR ${run.input}->>'challengedAt' IS NOT NULL
-        OR ${run.input}->'result'->>'reason' = ${challenge})
-      AND coalesce(${browserAgentCommand.completedAt}, ${challengedAt}, ${run.endedAt}, ${run.updatedAt}) >= ALL (
-        SELECT ${check.endedAt} FROM ${run} found_check
-        WHERE ${notDeleted("found_check")} AND ${eq(check.ledgerPartyId, member.ledgerPartyId)}
-          AND ${eq(check.status, runStatus.enum.completed)}
-          AND ${check.input}->'approval'->>'vendorAccount' = ${code}
-          AND ${check.input}->'result'->>'orderFound' = 'true'))`;
-}
+/** The store has not asked this account for a sign-in or a check, or has shown
+ * since that it is over. */
+export const signedInSince = (account: Pick<AccountRow, "vendorAccountId">) =>
+  sql`NOT EXISTS (SELECT 1 FROM ${stoppedAccounts} stopped
+    WHERE stopped.id = ${account.vendorAccountId})`;
 
 /** Ties a history check to its account, login, history and source record. */
 export const orderCheckBinding = (
@@ -534,7 +500,7 @@ async function approveBrowserEvidence(
         const { result } = input.data;
         const settled =
           result?.kind === "refused"
-            ? result.reason === browserEvidenceRefusal.enum.challenge
+            ? result.reason in stops
             : result?.kind === "missing_order" && result.orderFound;
         return (
           (again && settled) ||
@@ -867,9 +833,9 @@ async function discoverOrders(
   // A sign-in or a check holds back every Run Cubby would start here. The
   // member's own check may look for an order again to show it is over.
   const again = asked
-    ? sql`(${unattendedSwitchHint} and not (${signedInSince(grant.member, account)})
+    ? sql`(${unattendedSwitchHint(account.ledgerPartyId)} and not (${signedInSince(account)})
         and coalesce(${run.input}->'result'->>'orderFound' = 'true'
-          or ${run.input}->'result'->>'reason' = ${browserEvidenceRefusal.enum.challenge}, false))`
+          or ${run.input}->'result'->>'reason' in (${stops.challenge}, ${stops.identity}), false))`
     : sql`false`;
   const candidates = await repositoryQueries(tx)
     .select({ id: purchase.id, orderNumber: purchase.orderId })
@@ -1270,7 +1236,18 @@ async function transition(
       .limit(1);
     const parsed = browserEvidenceRunInput.safeParse(row?.input);
     if (!row || !parsed.success) return { action, version, accepted: false };
-    const input = parsed.data;
+    // Every outcome below keeps it, also a retry or a source that is gone, and
+    // also while these Runs are off.
+    const stopped =
+      action === "report" &&
+      request.result.kind === "refused" &&
+      parsed.data.approval.kind === "missing_order" &&
+      request.result.reason;
+    const input = {
+      ...parsed.data,
+      ...(stopped === stops.challenge && { challengedAt: now.toISOString() }),
+      ...(stopped === stops.identity && { otherLoginAt: now.toISOString() }),
+    };
 
     if (
       row.status !== "paused_offline" ||

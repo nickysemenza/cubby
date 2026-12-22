@@ -26,6 +26,7 @@ import {
   extractNetQuantities,
   extractVariantQualifiers,
 } from "~/domains/product/server/repo/product-identity-variant-guards";
+import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadItemizationGraph,
@@ -59,6 +60,7 @@ import {
   type OrderItemEvidence,
 } from "../policy/order-item-evidence";
 import { sharesTitleWord } from "../policy/repair-title-proof";
+import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { recordProductEvidence } from "../repo/product-evidence";
@@ -74,7 +76,6 @@ import { resolveStoreVendor } from "../repo/store-resolver";
 import { undoLinkExpenseProductInTx } from "./browser-repair";
 import {
   askAfter,
-  assertMayWrite,
   assertSameRequest,
   enterToWrite,
   lockRepairTarget,
@@ -135,7 +136,6 @@ export async function linkLines(
     kind: "link_products",
     requestKey,
   });
-  if (prior.length) assertMayWrite(scope);
   for (const earlier of prior)
     assertSameRequest(earlier, identity.requestDigest);
   const isCheck = dispatch.confirmed === "check";
@@ -200,9 +200,25 @@ async function citedPage(
   pageRef: string,
 ): Promise<Cited> {
   const { orderId } = scope.target;
-  return orderId
-    ? readOrderPage(tx, scope, pageRef, orderId)
-    : refuse("number_missing", "This purchase has no order number yet.");
+  if (!orderId)
+    return refuse("number_missing", "This purchase has no order number yet.");
+  const cited = await readOrderPage(tx, scope, pageRef, orderId);
+  // Such a Run keeps an item's link only once the item is recorded. Without
+  // it every item would be a question about a listing the page does have.
+  const reads = cited.pages.filter(
+    ({ finalUrl }) => finalUrl === cited.page.finalUrl,
+  );
+  if (
+    isUnattended(scope.loaded.run) &&
+    !scope.confirmed &&
+    !cited.page.links.length &&
+    (reads.length < 2 || reads.some(({ links }) => links.length))
+  )
+    refuse(
+      "page_unusable",
+      "This page was read before its items were saved. Read it again with browser_reread and cite that page.",
+    );
+  return cited;
 }
 
 async function linkLine(
@@ -219,8 +235,6 @@ async function linkLine(
   } = scope;
   const { expenseShortcode } = line;
   const item = await openLine(tx, target.id, line);
-  const [choice, ...more] = line.choices;
-  if (!choice) return constraintViolation("Name a Product for this item.");
   const evidence = orderItemEvidence(
     cited.page,
     cited.pages,
@@ -235,13 +249,22 @@ async function linkLine(
     evidence,
     line.choices.flatMap((one) => nameOf(one) ?? []),
   );
+  const fitting = line.choices.filter((one) => !found.deniedBy(nameOf(one)));
+  const [choice, ...more] = fitting.length ? fitting : line.choices;
+  if (!choice) return constraintViolation("Name a Product for this item.");
   // An address another item is linked to as well proves neither.
   const listing = scope.shared ? null : found.listing;
   const doubts = [
     item.doubt ?? [],
     more.length ? "Several Products could be this item." : [],
-    found.doubtsOf(nameOf(choice)),
+    found.doubtsOf(nameOf(choice), item.linked !== null),
   ].flat();
+  // The Product an item already has only gains the store page it lacks.
+  if (
+    item.linked &&
+    (!listing || doubts.length || !found.lacksPage(item.linked))
+  )
+    refuse("already_linked", "This item already has a Product.");
   if (mustAsk(scope, doubts.join(" "))) {
     const { choices, products } = await offeredChoices(tx, found, line, doubts);
     throw new RepairDoubt(
@@ -264,7 +287,6 @@ async function linkLine(
       { item: item.row, page: cited.url, products },
     );
   }
-  assertMayWrite(scope);
 
   const decisionsBefore = await lineDecisions(tx, item.id);
   const before = await booksWithout(tx, target.id, item.id);
@@ -289,15 +311,16 @@ async function linkLine(
     (await saveListing(tx, member, cited, productShortcode, listing));
   const rows =
     created || taught ? await productRows(tx, [productShortcode]) : [];
-  await executeEntity(
-    kernel,
-    entityBrowserMutationCommandSchema.parse({
-      action: "update",
-      entity: "expense",
-      id: expenseShortcode,
-      data: { productId: productShortcode },
-    }),
-  );
+  if (!item.linked)
+    await executeEntity(
+      kernel,
+      entityBrowserMutationCommandSchema.parse({
+        action: "update",
+        entity: "expense",
+        id: expenseShortcode,
+        data: { productId: productShortcode },
+      }),
+    );
   const [linked] = await repositoryQueries(tx)
     .select({
       productId: product.id,
@@ -323,8 +346,8 @@ async function linkLine(
       productShortcode,
       ...(created && { createdProductShortcode: productShortcode }),
       before: {
-        productId: null,
-        productShortcode: null,
+        productId: item.productId,
+        productShortcode: item.linked,
         productQuantity: item.productQuantity,
       },
       after: linked,
@@ -468,12 +491,14 @@ async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
       name: expense.name,
       row: sql<object>`to_jsonb(${expense}) - '{createdAt,updatedAt}'::text[]`,
       productId: expense.productId,
+      linked: product.shortcode,
       productQuantity: expense.productQuantity,
       takenBack: repairLinkTakenBack,
       cleared: memberClearedProductLink,
       expected: captureProductExpectedSql(memberClearedProductLink),
     })
     .from(expense)
+    .leftJoin(product, eq(product.id, expense.productId))
     .where(
       and(
         eq(expense.shortcode, line.expenseShortcode),
@@ -481,13 +506,16 @@ async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
         notDeleted(expense),
       ),
     )
-    .for("update");
+    .for("update", { of: expense });
   if (!row)
     return refuse("not_on_purchase", "This item is not on the purchase.");
-  if (row.productId)
+  if (row.productId && line.choices.map(nameOf).join() !== row.linked)
     refuse("already_linked", "This item already has a Product.");
-  if (row.cleared) refuse("held", "A member left this item without a Product.");
-  if (!row.expected)
+  if (row.productId && row.takenBack)
+    refuse("held", "A member undid what a Run saved for this item.");
+  if (!row.productId && row.cleared)
+    refuse("held", "A member left this item without a Product.");
+  if (!row.productId && !row.expected)
     refuse("not_expected", "This item does not call for a Product.");
   // Two lines of one title can be two variants, and a Product made for the
   // first would then match the second by name alone.
@@ -515,12 +543,16 @@ async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
 
 /**
  * The listing that proves this choice, or why none does: the one address at
- * this store that the order page links from the item's title. An existing Product must be the only
- * one with exactly that listing, and a new one the first. Codes, sizes and
- * names never prove a Product. They only stop one: when the pages name two of
- * a kind for the item, or one that is not the Product's. The listing is
- * returned only while no Product has it and no other item is linked to it, so
- * that no answer can teach what it does not prove.
+ * this store that the order page links from the item's title. A new Product
+ * must be the first with that listing. An existing one must be the only one
+ * with it or, while nobody has it, the only one with the store code printed
+ * for the item, under the item's own title, with nothing on the page against
+ * it. Otherwise codes, sizes and names only stop a Product: when the pages
+ * name two codes for the item, or a code, size or version that is not the
+ * Product's. What the title says of a size or version stands, whatever the
+ * lines around it say. The listing is returned
+ * only while no Product has it and no other item is linked to it, so that no
+ * answer can teach what it does not prove.
  */
 async function weighListing(
   tx: Database,
@@ -554,6 +586,9 @@ async function weighListing(
     shortcode: string;
     name: string;
     size: string | null;
+    sizeSystem: string | null;
+    color: string | null;
+    model: string | null;
     url: string | null;
     barcode: boolean | null;
     issued: boolean | null;
@@ -561,8 +596,15 @@ async function weighListing(
     digits: string | null;
     named: boolean;
     printed: boolean;
+    otherBrand: boolean | null;
   }>(sql`
-    WITH code AS (
+    WITH brand AS (
+      SELECT id FROM "Vendor" maker
+      WHERE ${notDeleted("maker")}
+        AND id IN (SELECT "brandId" FROM "Product" item WHERE ${notDeleted("item")})
+        AND strpos(${codeText(item.name).words}::text, ' ' || btrim(
+          regexp_replace(lower(name), '[^[:alnum:]]+', ' ', 'g')) || ' ') > 0
+    ), code AS (
       SELECT x."entityId" AS id, x."externalId" AS code, x.url,
         x.kind = ${externalIdKind.enum.gtin_14} AS barcode,
         source."vendorId" IS NOT NULL AS issued
@@ -591,13 +633,16 @@ async function weighListing(
         regexp_replace(lower(code), '[^[:alnum:]]+', ' ', 'g')), '') AS words
       FROM code
     ), item AS (
-      SELECT item.shortcode, item.name, item.size, held.url, held.barcode, held.issued,
+      SELECT item.shortcode, item.name, item.size, item."sizeSystem",
+        item.color, item.model, held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
             THEN ${printed.words}::text ELSE ${labelled}::text END,
             ' ' || held.words || ' ') > 0
           OR (held.barcode AND strpos(${printed.digits}::text, held.digits) > 0),
-          false) AS printed
+          false) AS printed,
+        item."brandId" NOT IN (SELECT id FROM brand)
+          AND EXISTS (SELECT FROM brand) AS "otherBrand"
       FROM "Product" item LEFT JOIN held ON held.id = item.id
       WHERE ${notDeleted("item")}
     )
@@ -620,12 +665,15 @@ async function weighListing(
         kind !== "barcode" &&
         code.startsWith(` ${words} `) &&
         first.length <= ` ${words} `.length;
-  // A code never links by itself, but its Product is the best one to offer.
-  const address = URL.parse(listing ?? "")?.pathname.split("/") ?? [];
-  const parts = address.map((part) => codeText(part).words);
+  // The Product with the item's code is the best one to offer.
+  const pathOf = (url: string | null) =>
+    (URL.parse(url ?? "")?.pathname.split("/") ?? []).map(
+      (part) => codeText(part).words,
+    );
+  const parts = pathOf(listing);
   const codedBy = (texts: readonly string[], inAddress = false) => {
     const found = texts.flatMap(labelledCodes);
-    const held = rows.filter(
+    return rows.filter(
       (row) =>
         found.some((one) => isCode(row, one)) ||
         // A short number in an address is as likely a year or a page.
@@ -634,10 +682,78 @@ async function weighListing(
           !/^ [\d ]{1,5} $/u.test(` ${row.words} `) &&
           parts.includes(` ${row.words} `)),
     );
-    return [...new Map(held.map((row) => [row.shortcode, row.name]))];
   };
-  const coded = codedBy(own, true);
-  const below = codedBy(lines);
+  const productsOf = (held: typeof rows) => [
+    ...new Map(held.map((row) => [row.shortcode, row.name])),
+  ];
+  const ownCodes = codedBy(own, true);
+  const coded = productsOf(ownCodes);
+  const below = productsOf(codedBy(lines));
+  /** What Cubby has of a Product that the item's own title denies. */
+  const deniedBy = (existing: string | null) => {
+    const known = rows.find(({ shortcode }) => shortcode === existing);
+    if (!known) return null;
+    return (
+      differ([item.name, known.name, known.size ?? ""]) ??
+      (known.otherBrand ? "brand" : null)
+    );
+  };
+  /** Whether the page says of the item what is not this Product's. A labelled
+   * line speaks for itself. One that is not below the title counts where no
+   * line there has its label. */
+  const contradicts = (existing: string | null) => {
+    const known = rows.find(({ shortcode }) => shortcode === existing);
+    if (!known || deniedBy(existing)) return true;
+    const labelled = (line: string) =>
+      /\b(size|colou?r|pack|model)\s*[:#].*/iu.exec(line) ?? [];
+    const labelOf = (line: string) => labelled(line)[1]?.toLowerCase();
+    const stated = new Set(lines.map(labelOf));
+    const around = [...mine, ...shared]
+      .flatMap((text) => text.split("\n"))
+      .filter((line) => !stated.has(labelOf(line)));
+    const packs = (text: string | null) =>
+      text?.replace(/\bpack\s*[:#]\s*(\d+)/iu, "$1 pack");
+    return [...lines, ...around].some(
+      (line) =>
+        evaluateProvenIdentityMatch(
+          {
+            name: packs(labelled(line)[0] ?? `${item.name} ${line}`),
+            model: /\bmodel\s*[:#]\s*(\S+)/iu.exec(line)?.[1],
+          },
+          { ...known, size: packs(known.size) },
+        ).variantConflict,
+    );
+  };
+  const exact = (name = "") =>
+    foldTitle(name.replace(/(?<=[\p{L}\p{N}])\+(?!\w)/gu, " plus"));
+  /** Where an address has a code: what is before it, and what after. */
+  const placeOf = (path: string[], { words }: (typeof rows)[number]) => {
+    const at = path.indexOf(` ${words} `);
+    const after = path.slice(at + 1).join("");
+    return [path[at - 1], after.trim()];
+  };
+  /** Whether this is the item bought before, on a page nobody saved. The page
+   * calls the code the item's, or the address has it exactly where another
+   * listing of this store does. */
+  const isRepeat = (existing: string | null) =>
+    coded.length === 1 &&
+    ownCodes.some((code) => {
+      const [before, after] = placeOf(parts, code);
+      return (
+        code.shortcode === existing &&
+        code.issued &&
+        (own.flatMap(labelledCodes).some((one) => isCode(code, one)) ||
+          (/\d/u.test(code.words ?? "") &&
+            rows.some((saved) => {
+              const [first, last] = placeOf(pathOf(saved.url), saved);
+              return (
+                saved.issued && first === before && (!after || last === after)
+              );
+            })))
+      );
+    }) &&
+    exact(coded[0]?.[1]) === exact(item.name) &&
+    !contradicts(existing);
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
   const doubtsOf = (existing: string | null, isOffer = false) => {
@@ -666,13 +782,17 @@ async function weighListing(
       ask(
         `${holder[1]} has this item's listing, but their names share no word.`,
       );
-    if (listing && !holder && alike && !(isOffer && alike[0] === existing))
-      ask(
-        `${alike[1]} looks like the same item, but its store page isn't saved yet.`,
-        alike[0],
-      );
-    else if (existing && listing && !holder && !isOffer)
-      ask(`${chosen} does not have the listing this page links.`);
+    if (listing && !holder && !isRepeat(existing)) {
+      if (alike && !(isOffer && alike[0] === existing))
+        ask(
+          `${alike[1]} looks like the same item, but its store page isn't saved yet.`,
+          alike[0],
+        );
+      else if (existing && !isOffer)
+        ask(`${chosen} does not have the listing this page links.`);
+      if (known[0]?.otherBrand)
+        ask(`The item's title names another brand than ${chosen} has.`);
+    }
     if (!existing && rows.some((row) => row.named))
       ask("There is already a Product with this name.");
     if (rows.some((row) => !said.has(row.shortcode) && row.printed))
@@ -703,19 +823,13 @@ async function weighListing(
     }
     if (codes.some((one) => codes.some((other) => codesDiffer(one, other))))
       ask("The page shows two codes near this item.");
-    // A line below the title may need it to say what it is about.
-    const printedLines = [
-      ...lines,
-      ...lines.map((line) => `${item.name} ${line}`),
-    ];
-    const two = differ(printedLines);
-    const other = differ([
-      ...printedLines,
-      known[0]?.name ?? item.name,
-      known[0]?.size ?? "",
-    ]);
-    if (two) ask(`The page shows two ${two}s near this item.`);
-    else if (lines.some((line) => offersSeveral(line, item.name)))
+    // Beside the title, a line adds only what the title leaves out. That
+    // matters where the Product has it. A new Product has just the title.
+    const record = known[0] ? [known[0].name, known[0].size ?? ""] : [];
+    const other = lines
+      .map((line) => differ([`${item.name} ${line}`, ...record]))
+      .find(Boolean);
+    if (lines.some((line) => offersSeveral(line, item.name, record)))
       ask("The page offers several sizes or versions near this item.");
     else if (other)
       ask(
@@ -725,25 +839,41 @@ async function weighListing(
   };
   return {
     listing: holder || evidence.alsoLinks ? null : listing,
+    /** Whether a Product has no page at this store, and this one is its own.
+     * An old link can be wrong, so their names have to share a word. */
+    lacksPage: (shortcode: string) =>
+      !contradicts(shortcode) &&
+      rows.some(
+        (row) =>
+          row.shortcode === shortcode && sharesTitleWord(item.name, row.name),
+      ) &&
+      !rows.some(
+        (row) =>
+          row.shortcode === shortcode &&
+          row.url &&
+          URL.parse(row.url)?.host === URL.parse(listing ?? "")?.host,
+      ),
     doubtsOf,
+    deniedBy,
     rows,
     likely: [...holders, ...coded, ...below].map(([code]) => code),
   };
 }
 
-/** Whether a line gives several sizes, or variants, that the title does not.
- * One that agrees with the Product would hide the other. */
-function offersSeveral(line: string, title: string) {
+/** Whether a line gives several sizes, or variants, where the Product has one
+ * that the title does not. The one that agrees would hide the other. */
+function offersSeveral(line: string, title: string, record: string[]) {
   const stated = extractNetQuantities([title]);
+  const sizes = extractNetQuantities(record);
   const variants = extractVariantQualifiers([title]);
+  const more = (texts: string[]) =>
+    [...extractVariantQualifiers(texts)].filter((word) => !variants.has(word));
   return (
     [...extractNetQuantities([line])].some(
-      ([kind, sizes]) =>
-        sizes.length > 1 &&
-        sizes.some((size) => !stated.get(kind)?.includes(size)),
+      ([kind, found]) =>
+        found.length > 1 && sizes.has(kind) && !stated.has(kind),
     ) ||
-    [...extractVariantQualifiers([line])].filter((word) => !variants.has(word))
-      .length > 1
+    (more(record).length > 0 && more([line]).length > 1)
   );
 }
 

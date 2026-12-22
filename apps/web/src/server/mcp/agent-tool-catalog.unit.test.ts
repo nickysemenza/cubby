@@ -183,6 +183,12 @@ describe("agent tool catalog", () => {
     expect(write?.inputSchema).toMatchObject({
       properties: { action: { enum: [...writes, "describe"] } },
     });
+    // Pi needs no turn to look an input up.
+    for (const name of writes)
+      expect(write?.description).toContain(
+        `${name} input: {"type":"object","properties":{"requestKey":`,
+      );
+    expect(write?.description).toContain("do not call describe");
     expect(write?.description).not.toMatch(
       /lifecycle|start_repair|undo_repair_write|set_repair_writes|runId/,
     );

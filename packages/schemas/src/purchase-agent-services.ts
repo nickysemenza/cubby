@@ -738,8 +738,9 @@ export const searchRepairProductCandidatesInput = z.strictObject({
     .array(
       z.object({
         name: z.string().trim().min(1).max(300),
-        brand: z.string().trim().max(120).optional(),
-        sku: z.string().trim().max(120).optional(),
+        // Pi sends null for what the page does not print.
+        brand: z.string().trim().max(120).nullish(),
+        sku: z.string().trim().max(120).nullish(),
       }),
     )
     .min(1)

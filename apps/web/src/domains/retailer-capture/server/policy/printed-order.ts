@@ -17,6 +17,7 @@ import {
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
+import { documentOrder } from "./order-finding";
 
 /**
  * The proof behind an itemization. Text rules only refuse: a page that is not
@@ -95,6 +96,84 @@ const cardEndingsIn = (text: string) =>
   CARD_ENDINGS.flatMap((pattern) =>
     [...text.matchAll(pattern)].map((match) => match[1]!),
   );
+/** What a page prints above, or before, the card that paid. */
+const PAYMENT_LABEL =
+  /^(?:payments?(?: (?:method|summary|details|information))?|paid with|billed to)(?= |$)/u;
+/** A card's name, a mask, or nothing before the digits but "ending in". */
+const CARD_LINE =
+  /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)\b|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
+/** Words of a line that is about something else than the card that paid. */
+const NOT_PAID_WITH =
+  /\b(?:phone|mobile|tel|contact|cards|methods|saved|stored|default|on file|address|account|member(?:ship)?|loyalty|gift|add|declined|failed|expired)\b/u;
+/** A page that also lists cards kept for later does not say which one paid. */
+const KEPT_CARDS =
+  /\b(?:saved|stored|other|your)(?: \w+){0,2} (?:cards|payment methods)\b|\b(?:saved|stored)(?: \w+)? (?:card|payment method)\b/u;
+/** What the order cost, whatever else its line says, but no other sum of it. */
+const TOTAL_LABEL =
+  /\b(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)/u;
+
+/**
+ * The card lines a page prints as its payment, each with an amount right under
+ * it. The card stands on the label's own line or within two lines of it. One
+ * line may come between, such as a name, but no figure and no other label.
+ */
+function paymentEntry(page: BrowserCommandObservation) {
+  const headings = new Set(page.headings.map(words));
+  const lines = page.text.split("\n").map(words).filter(Boolean);
+  return lines.flatMap((line, at) => {
+    const label = tokens(line.replace(MONEY, " "));
+    if (!PAYMENT_LABEL.test(label)) return [];
+    const near = label.replace(PAYMENT_LABEL, "")
+      ? [line]
+      : lines.slice(at + 1, at + 3);
+    const found = near.findIndex((own) => cardEndingsIn(own).length);
+    const [card = "", ...between] = near.slice(0, found + 1).toReversed();
+    if (
+      !CARD_LINE.test(card) ||
+      [card, ...between].some((own) => NOT_PAID_WITH.test(own)) ||
+      between.some((own) => /\d|:$/u.test(own) || headings.has(own))
+    )
+      return [];
+    const under = lines[lines.indexOf(card, at) + 1] ?? "";
+    return tokens(under.replace(MONEY, "")) ? [card] : [card, under];
+  });
+}
+
+/**
+ * The one card every read of an order page proves this total was paid with, or
+ * null. Each must print it in the payment itself, no other card anywhere, and
+ * no other total. A page that leaves any of this open proves nothing.
+ */
+export function provenCard(
+  pages: readonly BrowserCommandObservation[],
+  totalMinor: bigint | null,
+): string | null {
+  const [card = null, ...others] = new Set(
+    pages.map((page) => {
+      const lines = printedLines(page);
+      const entry = paymentEntry(page).join(" ");
+      const [paid, ...more] = new Set(cardEndingsIn(lines.join(" ")));
+      // A label's amount can stand on the line after it.
+      const totals = lines.flatMap((line, index) => {
+        if (!TOTAL_LABEL.test(tokens(line.replace(MONEY, " ")))) return [];
+        const own = printedAmounts(line);
+        return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
+      });
+      const stated = toCents(documentOrder(page)?.total ?? Number.NaN);
+      return paid &&
+        !more.length &&
+        !lines.some((line) => KEPT_CARDS.test(tokens(line))) &&
+        cardEndingsIn(entry).includes(paid) &&
+        totals.length &&
+        [stated, ...totals, ...printedAmounts(entry)].every(
+          (amount) => totalMinor !== null && amount === Number(totalMinor),
+        )
+        ? paid
+        : null;
+    }),
+  );
+  return others.length ? null : card;
+}
 /** Words just before a date that make it the order's day, or another day. */
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
@@ -146,6 +225,32 @@ export type PageFacts = {
   lines: string[];
 };
 
+const printedLines = (page: BrowserCommandObservation) =>
+  [
+    page.title,
+    ...page.headings,
+    page.text,
+    ...page.tables.flatMap((table) => [
+      table.caption ?? "",
+      ...table.rows.map((row) => row.join(" ")),
+    ]),
+  ]
+    .flatMap((text) => text.split("\n"))
+    .map(words)
+    .filter(Boolean);
+
+/** Every amount in the text, in cents. */
+const printedAmounts = (text: string) =>
+  new Set(
+    [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
+      toCents(
+        Number(
+          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
+        ),
+      ),
+    ),
+  );
+
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
@@ -170,16 +275,7 @@ export function checkStoredPage(
     tables: page.tables,
     jsonLd,
   });
-  const lines = [
-    ...printed,
-    ...page.tables.flatMap((table) => [
-      table.caption ?? "",
-      ...table.rows.map((row) => row.join(" ")),
-    ]),
-  ]
-    .flatMap((text) => text.split("\n"))
-    .map(words)
-    .filter(Boolean);
+  const lines = printedLines(page);
   const text = lines.join(" ");
   // The shared cues need a word's end. A page can glue the card's code to it.
   if (cues.length || /\bgift ?card(?!s)|\bstore ?credit/u.test(text))
@@ -205,15 +301,7 @@ export function checkStoredPage(
 
   if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
-  const amounts = new Set(
-    [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
-      toCents(
-        Number(
-          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
-        ),
-      ),
-    ),
-  );
+  const amounts = printedAmounts(text);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)
       if (value && !amounts.has(Math.abs(toCents(value))))
@@ -362,6 +450,20 @@ const endingsOf = ({ label, cardLastFour }: Payment) => [
       .matchAll(/(?<![\d/.,$])\d{4}(?![\d/]|[.,]\d)/gu),
   ].map(([digits]) => digits),
 ];
+
+/** Whether every payment of each reading gives this card, and no other. */
+export const readingsGiveCard = (
+  card: string,
+  readings: readonly BrowserExtractedOrder[],
+) =>
+  readings.every(
+    ({ payments }) =>
+      payments.length > 0 &&
+      payments.every((payment) => {
+        const given = endingsOf(payment);
+        return given.length > 0 && given.every((ending) => ending === card);
+      }),
+  );
 
 /** Refuse unless both readings are one order. Returns the cards they give. */
 export function checkReadingsAgree(

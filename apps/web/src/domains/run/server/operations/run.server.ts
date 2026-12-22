@@ -449,13 +449,8 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   setRepairWrites: async (context, input) => {
     requireMemberControl(context.actorContext);
-    await memberParty(context);
-    if (input.unattended)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Cubby cannot start repairs by itself yet, so this stays off.",
-      );
-    return setRepairWritesSwitch(context.db, input);
+    const { id } = await memberParty(context);
+    return setRepairWritesSwitch(context.db, input, id);
   },
   repairImage: async (context, { runId, stagedMediaKeys }) =>
     readRepairImages(() =>

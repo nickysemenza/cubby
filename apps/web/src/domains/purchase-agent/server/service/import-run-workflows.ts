@@ -171,12 +171,16 @@ save what they prove and report the rest with citations.
      or when the member's request is about the listing itself.
 5. When \`mode\` is \`repair\` and the target is not a \`product\`, save what the
    order page proves with \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\`, in this order. Skip a step
-   whose gap is not there.
+   whose gap is not there. Each turn takes seconds, so send calls that do not
+   need each other's result together in one turn. After a, or at once without
+   it, one turn holds: \`inspect_target_purchase\` if a was applied, the save of
+   b, the Product lookup of c by printed titles, and \`repair_shop\`. The next
+   turn holds \`link_products\`.
    a. Items. For a \`purchase\` target with \`missing_items\`, call
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
       none. Once it is applied, call \`inspect_target_purchase\` once for the new
-      Expense shortcodes.
+      Expense shortcodes. When it is refused, still do b to d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If
@@ -191,6 +195,9 @@ save what they prove and report the rest with citations.
         unclear items too. Cubby asks the member about those.
       - A Product of another size, count or version is not a match, however close
         its name. Offer \`create\` and leave that Product out.
+      - Also send each linked item whose Product shows no \`listing\` here, with
+        that Product as its one choice. Cubby adds the store page if it has none.
+        \`already_linked\` means nothing was missing. Do not report it.
    d. Covers. Only for a Product on this purchase that has no cover, also one you
       just created. Open their listings together, up to ${BROWSER_READ_BATCH_SIZE} in one
       \`browser_follow\` and more in further batches. Then call \`save_product_cover\` once per Product, with that listing's
@@ -202,7 +209,8 @@ save what they prove and report the rest with citations.
 6. Every answer is final. \`applied\` is saved, unless it says \`undone: true\`:
    someone has taken that change back since. Report it so and do not save it
    again. \`refused\` changed nothing.
-   - \`needs_choice\` means Cubby has already asked the member. That item is done.
+   - \`needs_choice\` means Cubby has already asked the member. That item is done:
+     do not report the question again as a finding.
      \`held\` means nobody was asked now. Its \`detail\` says why. Report that, and
      say a member decided only when it does.
    - Never retry a refusal with another page, Product, photo, tool or wording, and
@@ -262,10 +270,11 @@ save what they prove and report the rest with citations.
      Use \`collapsedItems\` to account for folded rows. Only cite visible text.
 `;
 
-/** Overrides the steps above that need a member or a second page. */
+/** Overrides the steps above that need a member or another page. */
 const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answer you. This overrides the steps above.
-- Read the target's own order page and nothing else. Cubby refuses the store's home page, its order history and every link.
-- If that page is itemizable, itemize the purchase, then finish. That is the only change you can make. Report anything else as a finding.
+- Read the target's own order page. Cubby refuses the store's home page, its order history and any other order. That page shows no links until its items are saved, and never a photo.
+- Do step 5a first. Once it is applied, call \`browser_reread\` once for the order page, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
+- Skip step 5d. Cubby refuses every item's listing. Report a Product without a cover as a finding.
 - If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.`;
 
 /** The run carries identity and tools; the workflow is shared Markdown. */

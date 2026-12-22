@@ -137,6 +137,25 @@ function delegatedTools(
   return { names, replacements };
 }
 
+const NOISE = new Set(
+  "$schema pattern additionalProperties minLength maxLength minItems maxItems minimum maximum exclusiveMinimum".split(
+    " ",
+  ),
+);
+/** A repair Run uses nearly every write once. Each `describe` is a model turn
+ * of about four seconds, so the tool states its inputs itself. */
+const withInputs = (tool: ReturnType<typeof compiledMcpTools>[number]) =>
+  [
+    tool.description.replace(
+      /Use action `describe`[^.]*\./u,
+      "The input of each action is at the end, so do not call describe.",
+    ),
+    ...tool.actionNames.map(
+      (name) =>
+        `${name} input: ${JSON.stringify(tool.actionInputJson(name), (key, value: unknown) => (NOISE.has(key) ? undefined : value))}`,
+    ),
+  ].join("\n");
+
 export function compileAgentToolCatalog() {
   const entries = (compiled: ReturnType<typeof compiledMcpTools>) =>
     compiled.map((tool) => ({
@@ -148,20 +167,23 @@ export function compileAgentToolCatalog() {
     compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS),
   );
   const repairBinding = purchaseRepairReadBinding(MCP_TOOL_BINDINGS.run_read);
-  const privatePurchaseRepair = entries(
-    compiledMcpTools(
-      {
-        run_read: repairBinding,
-        run: purchaseRepairWriteBinding(MCP_TOOL_BINDINGS.run),
+  const repairTools = compiledMcpTools(
+    {
+      run_read: repairBinding,
+      run: purchaseRepairWriteBinding(MCP_TOOL_BINDINGS.run),
+    },
+    {
+      ...MCP_TOOL_DECLARATIONS,
+      run: {
+        description:
+          "Save what a page this repair Run read proves about its purchases.",
       },
-      {
-        ...MCP_TOOL_DECLARATIONS,
-        run: {
-          description:
-            "Save what a page this repair Run read proves about its purchases.",
-        },
-      },
-    ),
+    },
+  );
+  const privatePurchaseRepair = entries(repairTools).map((tool, at) =>
+    tool.name === "run"
+      ? { ...tool, description: withInputs(repairTools[at]!) }
+      : tool,
   );
   return {
     tools,

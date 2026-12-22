@@ -14,6 +14,10 @@ import { and, eq, ne, or, type SQL } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
+  itemizationNeverUndone,
+  itemizedByRun,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
+import {
   assertRunCapability,
   type RunCapability,
 } from "~/domains/run/server/repo/purpose-policy-rules";
@@ -26,7 +30,8 @@ import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
-import { isUnattended } from "../policy/unattended-repair";
+import { provenCard } from "../policy/printed-order";
+import { loginUnproven } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
@@ -225,6 +230,22 @@ export async function lockRepairTarget(
     throw repairUnauthorized(
       "The purchase is no longer available to this member.",
     );
+  if (
+    !confirmed &&
+    capability !== "itemize_purchase" &&
+    loginUnproven(loaded) &&
+    !(await q.$count(
+      purchase,
+      and(
+        eq(purchase.id, target.id),
+        itemizedByRun(purchase.id, runId, generation),
+        itemizationNeverUndone(purchase.id),
+      ),
+    ))
+  )
+    throw repairUnauthorized(
+      "Itemize this purchase first. Until then nothing shows whose login the browser has.",
+    );
   return {
     loaded,
     generation,
@@ -235,15 +256,6 @@ export async function lockRepairTarget(
 }
 
 export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
-
-/** A Run nobody asked for may ask its member about a page or an item. What it
- * proved by itself it leaves as it is, without a question. */
-export function assertMayWrite({ loaded, confirmed }: RepairScope) {
-  if (isUnattended(loaded.run) && !confirmed)
-    throw repairUnauthorized(
-      "A Run Cubby started by itself can only itemize its purchase.",
-    );
-}
 
 /** The one completed page of this dispatch the reference names, and every
  * page the Run read, also before a restart, which may contradict it. */
@@ -330,6 +342,12 @@ export async function readOrderPage(
     return refuse(
       "page_unusable",
       "The page is not one complete order with this purchase's order number.",
+    );
+  // The proof stands for the payment it was made on, whatever is read later.
+  if (loginUnproven(loaded) && !provenCard(read.pages, target.statedTotal))
+    refuse(
+      "page_unusable",
+      "The page does not show the total and the card this purchase was itemized from.",
     );
   const [other] = await repositoryQueries(tx)
     .select({ id: purchase.id })
