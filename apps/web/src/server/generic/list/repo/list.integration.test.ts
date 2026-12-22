@@ -458,7 +458,9 @@ describe("declared rollups", () => {
       undefined,
       { qualitySource: "live" },
     );
-    expect(liveOverride.data[0]?.dataQuality).toEqual(singleQuality);
+    // A batch read promises no row order.
+    const sameTask = liveOverride.data.find((row) => row.id === shortcodes[0]);
+    expect(sameTask?.dataQuality).toEqual(singleQuality);
 
     // getByIds chunks too and preserves requested id order.
     const reversedIds = [...ids].reverse();
