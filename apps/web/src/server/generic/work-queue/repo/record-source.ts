@@ -19,6 +19,8 @@ type RecordSource = Pick<WorkSource, "id" | "family" | "inputLabel"> & {
     eligible: SQL | undefined;
     columns: Pick<WorkCandidateColumns, "name" | "date" | "amount" | "key"> & {
       id: SQL;
+      /** Says more of a row than the source's own reason. */
+      reason?: SQL;
     } & ({ shared: true } | { owners: SQL; exclusiveOwner?: SQL });
     ctes?: readonly WorkCte[];
   };
@@ -43,7 +45,7 @@ export const recordWorkSource = ({
         ...columns,
         owners: "owners" in columns ? columns.owners : sql`ARRAY[]::uuid[]`,
         entity: declaration.entity,
-        reason,
+        reason: columns.reason ?? reason,
         reasonKeys: [declaration.id],
       })
         .from(from)

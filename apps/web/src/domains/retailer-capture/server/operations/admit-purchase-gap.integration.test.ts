@@ -7,6 +7,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type LedgerPartyId,
   type RunShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
@@ -43,6 +44,7 @@ import {
   resumeAuthorizedRuns,
   pauseRunForAuthorization,
 } from "~/domains/run/server/repo/run-control";
+import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
@@ -69,10 +71,11 @@ import {
 } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 import { captureWasm } from "~/server/wasm-capture";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
-import { handleBrowserEvidence } from "../repo/browser-evidence";
+import { handleBrowserEvidence, signedInSince } from "../repo/browser-evidence";
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import { reserveBrowserMedia } from "../repo/media-reservations";
@@ -1257,6 +1260,97 @@ describe("a repair Run that Cubby starts by itself", () => {
         });
         expect(await again(code)).toBe("queued");
         expect(await checkNow()).toBeNull();
+      });
+    });
+
+    describe("a store that asked to sign in", () => {
+      const reason = async (
+        shortcode: string,
+        memberPartyId: LedgerPartyId,
+      ) => {
+        const work = await readRecordWorkQueueWith(
+          ctx.db,
+          await workQueueComposition(),
+          { memberPartyId, memberOnly: true, id: shortcode },
+        );
+        return work.items.find(({ key }) =>
+          key.startsWith("purchase-missing-items:"),
+        )?.reason;
+      };
+      /** The store stops a Run of Cubby's, then its member has a page read. */
+      async function stopThenRead(
+        page: Partial<BrowserCommandObservation>,
+        change: { browser?: "other"; trigger?: "scheduled" } = {},
+      ) {
+        const { home, code } = await started();
+        const { purchaseShortcode } = (await load(code)).input as {
+          purchaseShortcode: string;
+        };
+        await visit(code, pageOf("SYN-1001"));
+        await report(home.primary, await claimed(home.primary), {
+          challenge: { detected: true, reason: "login_required" },
+        });
+        await finish(code);
+        expect(await reason(purchaseShortcode, home.party.id)).toMatch(
+          /^Needs sign-in/u,
+        );
+        const grant = change.browser
+          ? await browser(ctx.actor.userId)
+          : home.primary;
+        const { runShortcode } = await startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+          {
+            ...home.party,
+            shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+          },
+          {
+            purchaseShortcode: parseShortcodeFor("purchase", purchaseShortcode),
+            mode: "investigate",
+            url: pageOf("SYN-1001"),
+          },
+          { targetGrantId: grant.grantId },
+        );
+        await visit(runShortcode, pageOf("SYN-1001"));
+        await report(grant, await claimed(grant), page);
+        if (change.trigger)
+          await q()
+            .update(run)
+            .set({ trigger: change.trigger })
+            .where(eq(run.shortcode, runShortcode));
+        const open = await q().$count(
+          vendorAccount,
+          signedInSince({ vendorAccountId: home.account.id }),
+        );
+        const row = await reason(purchaseShortcode, home.party.id);
+        return {
+          open: open === 1,
+          needsSignIn: !!row?.startsWith("Needs sign-in"),
+        };
+      }
+      const order = { text: "Order SYN-1001" };
+
+      it("is read again once its member had an order read there", async () => {
+        expect(await stopThenRead(order)).toEqual({
+          open: true,
+          needsSignIn: false,
+        });
+      });
+
+      it.each([
+        ["a public page", { kind: "page" as const }, {}],
+        [
+          "another sign-in page",
+          { challenge: { detected: true, reason: "login_required" as const } },
+          {},
+        ],
+        ["another browser", order, { browser: "other" as const }],
+        ["a Run of Cubby's own", order, { trigger: "scheduled" as const }],
+      ])("stays closed after %s", async (_what, page, change) => {
+        expect(await stopThenRead(page, change)).toEqual({
+          open: false,
+          needsSignIn: true,
+        });
       });
     });
 

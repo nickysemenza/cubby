@@ -264,7 +264,7 @@ export async function* repairableOrders(
           vendorAccount.id,
           parseEntityId("vendorAccount", account.vendorAccountId),
         ),
-        signedInSince(member, account),
+        signedInSince(account),
       ),
     );
     if (!signedIn) continue;

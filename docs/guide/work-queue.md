@@ -513,7 +513,10 @@ member. Everything the Run started on is checked again before each page, model
 request and write: the flag, the permit, the member's
 blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
-Runs for that account until a later history check finds an order there. The
+Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things
+end the stop: a later history check that finds an order there, or an order or
+order list that the same browser reads after it for a Run the member started.
+A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet
 hours, and tries a Purchase again only when its evidence changes. A Purchase
