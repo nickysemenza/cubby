@@ -199,6 +199,8 @@ You're saving $9.95`;
     text: string,
     charges: ItemizedOrderClaim["charges"] = [],
     links: { label: string; href: string }[] = [],
+    pages: BrowserCommandObservation[] = [],
+    line: Partial<ItemizedOrderClaim["lines"][number]> = {},
   ) {
     const order: ItemizedOrderClaim = {
       orderId: "TEST-1001",
@@ -213,6 +215,7 @@ You're saving $9.95`;
           unit: null,
           unitPrice: null,
           amount: 21,
+          ...line,
         },
       ],
       charges: [BAG, TIP, ...charges],
@@ -233,6 +236,7 @@ You're saving $9.95`;
     const page = fromPartial<BrowserCommandObservation>({
       title: "Order details",
       kind: "order",
+      finalUrl: "https://shop.example/orders/invoice",
       headings: [],
       text,
       tables: [],
@@ -241,7 +245,7 @@ You're saving $9.95`;
       truncated: false,
       observedAt: "2026-03-08T12:00:00.000Z",
     });
-    const facts = checkStoredPage(page, order);
+    const facts = checkStoredPage(page, order, [page, ...pages]);
     const reading = claimAsExtraction(order);
     checkReadingsAgree(reading, reading, facts);
     return facts.cardEndings;
@@ -258,23 +262,101 @@ You're saving $9.95`;
   });
 
   const MENU = "Store Credit & Refunds";
-  const menu = { label: MENU, href: "https://shop.example/account/credit" };
-  it("looks past a menu entry about refunds and nothing else", () => {
-    const see = (line: string, ...links: (typeof menu)[]) =>
-      check(`${line}\n${TEXT}`, [], links);
-    expect(see(MENU, menu)).toEqual(["4242"]);
-    const status = "View refund status";
-    const unclear = expect.objectContaining({ reason: "order_unclear" });
-    for (const [line, ...links] of [
-      [MENU],
-      [`${MENU}: $5.00`, menu],
-      [`${MENU}\n\n-$5.00`, menu],
-      [`${MENU}\nYour refund was issued`, menu],
-      ["Refunded", { ...menu, label: "Refunded" }],
-      [MENU, menu, { ...menu, href: `${menu.href}?orderId=TEST-1001` }],
-      [status, { label: status, href: "https://shop.example/refunds/1001" }],
-    ] satisfies [string, ...(typeof menu)[]][])
-      expect(() => see(line, ...links)).toThrow(unclear);
+  const ACTIVITY = "https://shop.example/account/activity";
+  const unclear = expect.objectContaining({ reason: "order_unclear" });
+  /** The page with one more line, which is also the label of links. */
+  const see = (line: string, ...hrefs: string[]) =>
+    check(
+      `${line}\n${TEXT}`,
+      [],
+      hrefs.map((href) => ({ label: line.split("\n")[0]!, href })),
+    );
+  it.each([MENU, "Returns & Orders", "Orders, returns and gift cards"])(
+    "looks past a menu's %s",
+    (line) => {
+      expect(see(line, ACTIVITY)).toEqual(["4242"]);
+    },
+  );
+  it.each([
+    [MENU],
+    [`${MENU}: $5.00`, ACTIVITY],
+    [`${MENU}\n\n-$5.00`, ACTIVITY],
+    [`${MENU}\nYour refund was issued`, ACTIVITY],
+    [MENU, ACTIVITY, `${ACTIVITY}?orderId=TEST-1001`],
+    [MENU, "https://shop.example/refunds/1001"],
+    ["View refund status", ACTIVITY],
+    ["Gift card & store credit", ACTIVITY],
+    ["Refunded", ACTIVITY],
+    ["Refund issued", ACTIVITY],
+    ["Refunded $5.00", ACTIVITY],
+    ["Order cancelled", ACTIVITY],
+    ["Gift card applied $5.00", ACTIVITY],
+    ["Split payment with store credit", ACTIVITY],
+  ])("does not look past %j", (line, ...hrefs) => {
+    expect(() => see(line, ...hrefs)).toThrow(unclear);
+  });
+
+  it("reads what the Run's other pages of the order say", () => {
+    const other = (page: object) =>
+      check(
+        TEXT,
+        [],
+        [],
+        [
+          fromPartial<BrowserCommandObservation>({
+            title: "Order details",
+            kind: "order",
+            finalUrl: "https://shop.example/orders/test-1001",
+            headings: [],
+            text: "Order cancelled",
+            tables: [],
+            links: [],
+            ...page,
+          }),
+        ],
+      );
+    expect(() => other({})).toThrow(unclear);
+    expect(() =>
+      other({
+        finalUrl: "https://shop.example/details",
+        text: "Order #: TEST-1001\nRefunded $5.00",
+      }),
+    ).toThrow(unclear);
+    for (const page of [
+      { text: MENU, links: [{ label: MENU, href: ACTIVITY }] },
+      { finalUrl: "https://shop.example/orders/test-1002" },
+      { kind: "order_list" },
+    ])
+      expect(other(page)).toEqual(["4242"]);
+  });
+
+  const weigh = (row: string, quantity: number, unit: string | null = "lb") =>
+    check(TEXT.replace("Pine mug $21.00", `2\nPine mug\n${row}`), [], [], [], {
+      quantity,
+      unit,
+    });
+  it.each([
+    "6.00 lb ($3.50/lb) $21.00",
+    "2\n6.00 lb ($3.50/lb)\n$21.00\nWeight adjusted from est. 5.50 lb",
+    "6 lb\n$3.50 / lb\n$21.00",
+  ])("takes the weight of %j as its quantity, not a count", (row) => {
+    expect(weigh(row, 6)).toEqual(["4242"]);
+    const unprinted = expect.objectContaining({
+      reason: "not_printed",
+      field: "lines",
+    });
+    expect(() => weigh(row, 2, null)).toThrow(unprinted);
+    expect(() => weigh(row, 5.5)).toThrow(unprinted);
+  });
+  it.each([
+    "Est. 6.00 lb ($3.50/lb) $21.00",
+    "Estimated weight:\n6.00 lb ($3.50/lb) $21.00",
+    "6.00 lb est. ($3.50/lb) $21.00",
+    "6.00 lb ($3.50/lb) estimated $21.00",
+  ])("takes no weight from %j", (row) => {
+    expect(() => weigh(row, 6)).toThrow(
+      expect.objectContaining({ reason: "not_printed", field: "lines" }),
+    );
   });
 
   const FEE = {
@@ -301,5 +383,26 @@ You're saving $9.95`;
     expect(() => check(text, charges)).toThrow(
       expect.objectContaining({ reason: "not_printed", field: "charges" }),
     );
+  });
+
+  it("refuses a struck price that is printed elsewhere too", () => {
+    const fee = { ...FEE, amount: 1.5 };
+    const discount = { ...off("Delivery Discount"), amount: -1.5 };
+    const text = TEXT.replace(
+      "Delivery Fee: $9.95 $0.00",
+      "Pears 1.50 lb\nDelivery Fee: $1.50 $0.00\nDelivery Discount: $1.50 $0.00",
+    );
+    const unprinted = expect.objectContaining({
+      reason: "not_printed",
+      field: "charges",
+    });
+    expect(check(text)).toEqual(["4242"]);
+    expect(() => check(text, [fee, discount])).toThrow(unprinted);
+  });
+
+  it("keeps the amounts of charges printed in columns", () => {
+    const text = TEXT.replace("Bag Fee: $0.50", "Tax Bag Fee\n$1.25 $0.50");
+    const tax = { kind: "tax" as const, label: "Tax", amount: 1.25 };
+    expect(check(text, [tax])).toEqual(["4242"]);
   });
 });

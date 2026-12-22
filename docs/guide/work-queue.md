@@ -345,8 +345,9 @@ second reader then extracts the order from that copy without seeing Pi's
 values. Both must agree on the order number, date, currency, total, items,
 charges and payment. Cubby books Pi's values or nothing, never a mix.
 A struck-out price or "You're saving" is no charge. For a weighed item the
-quantity is the weight, not a count of pieces beside it. When a page folds its
-items away, Pi itemizes from the page's own item list, invoice or print view.
+quantity is the final weight, not a count of pieces beside it. When a page folds
+its items away, Pi itemizes from the page's own item list, invoice or print
+view. A refund or cancellation on any page of the order this Run read refuses.
 
 The order then goes through ordinary settlement. It must match the Run's
 Purchase, and its total and each person's share must stay the same. Every
@@ -362,9 +363,8 @@ the items. Each amount must be exactly one settled charge on the printed card
 near the order date, on an otherwise untouched Purchase of the same store and
 buyer, and all on one account. A charge without a bank status counts as settled after 14 days, unless a
 posted one could be the same. The parts may share a category, trade, project or
-purchaser. When several charges fit, those dated before the order are left out,
-since a charge cannot come before its order. Cubby refuses when several still
-fit, naming them, when one charge paid the whole total, or when any stored copy of another order at the
+purchaser. Cubby refuses when several charges fit, naming them, when one
+charge paid the whole total, or when any stored copy of another order at the
 store, even one held, cancelled or unreadable, could be one of these charges by
 its total, tip or payment. A member combines the two when the other Purchase
 has Product links, stock or merged Purchases of its own, when a member said it

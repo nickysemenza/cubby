@@ -78,7 +78,6 @@ import {
   provenCard,
   readingsGiveCard,
   refuse,
-  withoutMenu,
 } from "../policy/printed-order";
 import { isUnattended, loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
@@ -526,7 +525,7 @@ async function checkRequest(
     scope,
     request.pageRef,
   );
-  const facts = checkStoredPage(page, request.order);
+  const facts = checkStoredPage(page, request.order, pages);
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -565,7 +564,7 @@ async function checkRequest(
       ...bundleOf({
         pageUrl: page.finalUrl,
         title: page.title,
-        compactText: withoutMenu(page),
+        compactText: page.text,
         tables: page.tables,
       }),
       readOn: page.observedAt.slice(0, 10),

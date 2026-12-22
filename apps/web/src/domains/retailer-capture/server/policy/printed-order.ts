@@ -62,13 +62,14 @@ const tokens = (value: string) =>
     .filter(Boolean)
     .join(" ");
 
-/** `value` stands in `text` on its own, not inside a longer word or number. */
-const prints = (text: string, value: string) =>
-  value !== "" &&
+/** One of `values` on its own, not inside a longer word or number. */
+const standing = (...values: string[]) =>
   new RegExp(
-    `(?<![\\p{L}\\p{N}]|[\\p{L}\\p{N}][-_/.])${escapeRegExp(value)}(?![-_/.]?[\\p{L}\\p{N}])`,
+    `(?<![\\p{L}\\p{N}]|[\\p{L}\\p{N}][-_/.])(${values.map(escapeRegExp).join("|")})(?![-_/.]?[\\p{L}\\p{N}])`,
     "u",
-  ).test(text);
+  );
+const prints = (text: string, value: string) =>
+  value !== "" && standing(value).test(text);
 
 const MONEY =
   /(?<![\d.,])(?:\$\s?(\d[\d,]*)(?:\.(\d{1,2}))?|(\d[\d,]*)\.(\d{2}))(?![\d%]|[.,]\d)/gu;
@@ -253,33 +254,51 @@ const printedAmounts = (text: string) =>
     ),
   );
 
-/**
- * The page's text without menu entries such as "Store Credit & Refunds": lines
- * of several words, with no amount under them, that only label links to an
- * address without a query or a number. Anything else may be about the order.
- */
-export const withoutMenu = ({ text, links }: BrowserCommandObservation) =>
-  text
-    .split("\n")
-    .filter((line, at, lines) => {
-      if (!/credit|refund|return|cancel|gift/iu.test(line)) return true;
-      const named = links.filter(({ label }) => words(label) === words(line));
-      return (
-        !named.length ||
-        !/\S\s+\S/u.test(line) ||
-        printedAmounts(lines.slice(at + 1).find((own) => own.trim()) ?? "")
-          .size > 0 ||
-        named.some(({ href }) =>
-          /[?\d]/u.test(href.replace(/^\w+:\/\/[^/]+/u, "")),
-        )
-      );
-    })
+/** Plain nouns and nothing else, as in "Store Credit & Refunds". */
+const MENU_ENTRY =
+  /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
+/** Refuse a page that says more than a plain paid order, menu links aside. */
+function refuseCues(page: BrowserCommandObservation) {
+  const isMenu = (line: string, next = "") => {
+    const own = page.links.filter(({ label }) => words(label) === words(line));
+    return (
+      MENU_ENTRY.test(words(line)) &&
+      own.length > 0 &&
+      own.every(({ href }) => /^\w+:\/\/[^/]+[^?\d]*$/u.test(href)) &&
+      !printedAmounts(next).size
+    );
+  };
+  const body = page.text.split("\n").filter((line) => line.trim());
+  const text = body
+    .filter((line, at) => !isMenu(line, body[at + 1]))
     .join("\n");
+  const printed = [
+    ...printedLines({ ...page, text }),
+    ...(page.collapsedItems ?? []),
+  ].join("\n");
+  const cues = pageConflictCues({
+    compactText: withoutRefundPolicy(printed),
+    tables: page.tables,
+    jsonLd: documents(page.jsonLdSummary),
+  });
+  // The shared cues need a word's end. A page can glue the card's code to it.
+  if (cues.length || /\bgift\s?card(?!s)|\bstore\s?credit/iu.test(printed))
+    refuse(
+      "order_unclear",
+      "A page of this order mentions a refund, cancellation, stored value or split payment.",
+    );
+}
+
+/** A weight beside its price per weight, and a word that it is an estimate. */
+const WEIGHED =
+  /(?:\best(?:imated)?\b[^\d$]*)?(?<![\d.,])(\d*\.?\d+) ?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$[\d.,]+ ?(?:\/|per) ?(?:lb|pound|k?g|gram|oz|ounce)\b(?:[^\d$]*(?<!from )\best(?:imated)?\b)?/gu;
 
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
   order: ItemizedOrderClaim,
+  /** Every page the Run read. One of this order can say what this one omits. */
+  pages: readonly BrowserCommandObservation[] = [],
 ): PageFacts {
   if (
     page.challenge.detected ||
@@ -292,23 +311,15 @@ export function checkStoredPage(
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   const jsonLd = documents(page.jsonLdSummary);
-  const printed = [page.title, ...page.headings, withoutMenu(page)];
-  const cues = pageConflictCues({
-    compactText: withoutRefundPolicy(
-      [...printed, ...(page.collapsedItems ?? [])].join("\n"),
-    ),
-    tables: page.tables,
-    jsonLd,
-  });
+  const id = words(order.orderId).replace(/^#\s*/u, "");
+  for (const own of [page, ...pages])
+    if (
+      own.kind !== "order_list" &&
+      [words(own.finalUrl), ...printedLines(own)].join(" ").includes(id)
+    )
+      refuseCues(own);
   const lines = printedLines(page);
   const text = lines.join(" ");
-  const cued = printedLines({ ...page, text: withoutMenu(page) }).join(" ");
-  // The shared cues need a word's end. A page can glue the card's code to it.
-  if (cues.length || /\bgift ?card(?!s)|\bstore ?credit/u.test(cued))
-    refuse(
-      "order_unclear",
-      "The page mentions a refund, cancellation, stored value or split payment.",
-    );
   if (FOREIGN_CURRENCY.test(text) || !/\$|\busd\b/u.test(text))
     refuse("order_unclear", "The page is not in US dollars.", "currency");
   const key = normalizeOrderKey(order.orderId);
@@ -325,24 +336,24 @@ export function checkStoredPage(
   if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
-    missing("orderId", "this order number");
-  // "$9.95 $0.00" strikes the first price out, and a saving is no charge.
-  const charged = lines
-    .filter((line) => !/\byou(?:'re| are) saving\b/u.test(line))
-    .map((line) => line.replace(/^([^$]*)\$[\d.,]+ (?=\$[^$]+$)/u, "$1"))
-    .join(" ");
+  if (!prints(text, id)) missing("orderId", "this order number");
   const amounts = printedAmounts(text);
-  const chargedAmounts = printedAmounts(charged);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
-    const printed = field === "charges" ? chargedAmounts : amounts;
     for (const value of values)
-      if (value && !printed.has(Math.abs(toCents(value))))
+      if (value && !amounts.has(Math.abs(toCents(value))))
         missing(field, "one of the stated amounts");
   };
   amount("total", order.total);
   amount("subtotal", order.subtotal);
   amount("payments", ...order.payments.map((payment) => payment.amount));
+  // Titles and, after each, what the page prints up to the next one.
+  const rows = text.split(
+    standing(
+      ...order.lines
+        .map(({ title }) => words(title))
+        .toSorted((a, b) => b.length - a.length),
+    ),
+  );
   for (const line of order.lines) {
     amount("lines", line.amount, line.unitPrice);
     const title = words(line.title);
@@ -351,11 +362,26 @@ export function checkStoredPage(
     if (!prints(text, title)) missing("lines", "one of the stated titles");
     if (line.unit && line.quantity === null)
       missing("lines", "how much of a measured item was bought");
+    const weights = rows.flatMap((row, at) =>
+      rows[at - 1] === title
+        ? [...row.matchAll(WEIGHED)].map(([all, weight]) =>
+            /\best/u.test(all) ? null : Number(weight),
+          )
+        : [],
+    );
+    if (weights.length && !weights.includes(line.quantity ?? Number.NaN))
+      missing("lines", "this quantity as an item's final weight");
   }
   for (const charge of order.charges) {
     amount("charges", charge.amount);
-    if (!prints(charged, words(charge.label).replace(/[:*\s]+$/u, "")))
+    const label = words(charge.label).replace(/[:*\s]+$/u, "");
+    if (!prints(text, label) || /\byou(?:'re| are) saving\b/u.test(label))
       missing("charges", "one of the stated charge labels");
+    // "$9.95 $0.00" right after a label strikes the first price out.
+    const struck = `${escapeRegExp(label)}[:*\\s]*(\\$[\\d.,]+) \\$`;
+    for (const [, price] of text.matchAll(new RegExp(struck, "gu")))
+      if (printedAmounts(price!).has(Math.abs(toCents(charge.amount))))
+        missing("charges", "one of the stated amounts as a charge");
   }
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
