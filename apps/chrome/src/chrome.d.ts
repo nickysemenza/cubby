@@ -32,7 +32,6 @@ declare namespace chrome {
       ): void;
     };
     function sendMessage(message: unknown): Promise<unknown>;
-    function openOptionsPage(): Promise<void>;
     interface NativePort {
       postMessage(message: unknown): void;
       disconnect(): void;
@@ -203,7 +202,6 @@ declare namespace chrome {
       title: string;
       tabId?: number;
     }): Promise<void>;
-    const openPopup: (() => Promise<void>) | undefined;
   }
 
   namespace alarms {
@@ -215,7 +213,6 @@ declare namespace chrome {
       name: string,
       info: {
         periodInMinutes?: number;
-        delayInMinutes?: number;
         when?: number;
       },
     ): Promise<void>;

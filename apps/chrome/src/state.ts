@@ -69,7 +69,6 @@ export type ActivityRecord = {
   detail: string;
   stage?: Stage | null;
   entityShortcode?: string | null;
-  completenessScore?: number | null;
   openGapCount?: number | null;
   orderId?: string;
   /** SHA-256 of the receipt facts read from the page. */
@@ -77,7 +76,6 @@ export type ActivityRecord = {
   /** What an enrich clip attached: `2 products enriched · 1 photo added`. */
   enrichment?: string;
   total?: number | null;
-  productCount?: number;
   /** Order lines with their HTTPS thumbnails, origin and path only. */
   previews?: { title: string; imageUrl?: string }[];
 };

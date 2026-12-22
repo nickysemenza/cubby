@@ -544,7 +544,6 @@ function activityFor(
       : {}),
     ...(previewLines.length
       ? {
-          productCount: previewLines.length,
           previews: previewLines.slice(0, 4).map(({ title }) => ({ title })),
         }
       : {}),
