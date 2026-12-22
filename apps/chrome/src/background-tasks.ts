@@ -95,6 +95,7 @@ import {
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  activeGrantId,
   RUNNER_LOCK,
   evidenceScopeLock,
   orderHistoryProfiles,
@@ -401,7 +402,7 @@ async function checkIdleRun(page: RunPage) {
   const connection = state.connection;
   if (
     connection &&
-    resolveActiveAgentGrantId(connection, state) === page.grantId &&
+    activeGrantId(connection, state) === page.grantId &&
     !isDenied(page.url, state) &&
     (await hasHostPermission(page.url))
   ) {
@@ -576,7 +577,7 @@ async function restoreIdleObservation(runner: RunnerTab) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (
     !state.connection ||
-    resolveActiveAgentGrantId(state.connection, state) !== grantId ||
+    activeGrantId(state.connection, state) !== grantId ||
     !tab?.url ||
     tab.active ||
     tab.pendingUrl ||
@@ -1225,16 +1226,9 @@ export async function captureUrlInBackground(options: {
           message: "Cubby Capture is reloading an update.",
         };
       const preState = await readState();
-      const initiatingGrantId = preState.config?.config.grant.id ?? null;
-      if (
-        preState.paused ||
-        !sameConnection(preState.connection, connection) ||
-        preState.connection?.refusedAt ||
-        preState.connection?.signedOut ||
-        !initiatingGrantId
-      ) {
+      const initiatingGrantId = activeGrantId(connection, preState);
+      if (!initiatingGrantId)
         return { ok: false, message: "Connect Cubby first." };
-      }
       let tabId: number | undefined;
       const expectedOrderId = options.expectedOrderId?.trim() || null;
       const requireSamePath = Boolean(
@@ -1296,13 +1290,7 @@ export async function captureUrlInBackground(options: {
           expectedHost: guarded.expectedHost,
           stillValid: async (readUrl) => {
             const liveState = await readState();
-            if (
-              liveState.paused ||
-              !sameConnection(liveState.connection, connection) ||
-              liveState.connection?.refusedAt ||
-              liveState.connection?.signedOut ||
-              liveState.config?.config.grant.id !== initiatingGrantId
-            )
+            if (activeGrantId(connection, liveState) !== initiatingGrantId)
               return "disconnected";
             const post = await verifyPostReadDocument({
               tabId: targetTabId,
@@ -1437,22 +1425,14 @@ function agentLinksFromBundle(
 async function agentBindingStillValid(
   connection: Connection,
   targetUrl: string,
-  expectedGrantId?: string | null,
+  expectedGrantId: string,
 ): Promise<boolean> {
   const liveState = await readState();
-  if (
-    liveState.paused ||
-    !sameConnection(liveState.connection, connection) ||
-    liveState.connection?.refusedAt ||
-    liveState.connection?.signedOut ||
-    (expectedGrantId !== undefined &&
-      (!expectedGrantId ||
-        liveState.config?.config.grant.id !== expectedGrantId))
-  )
-    return false;
-  if (isCubbyOrigin(targetUrl, connection) || isDenied(targetUrl, liveState))
-    return false;
-  return true;
+  return (
+    activeGrantId(connection, liveState) === expectedGrantId &&
+    !isCubbyOrigin(targetUrl, connection) &&
+    !isDenied(targetUrl, liveState)
+  );
 }
 
 const pageFailures = {
@@ -1660,23 +1640,6 @@ function buildObservedImages(
     .filter((img): img is NonNullable<typeof img> => img !== null);
 }
 
-function resolveActiveAgentGrantId(
-  connection: Connection,
-  state: Awaited<ReturnType<typeof readState>>,
-): string | null {
-  const grantId = state.config?.config.grant.id ?? null;
-  if (
-    state.paused ||
-    !sameConnection(state.connection, connection) ||
-    state.connection?.refusedAt ||
-    state.connection?.signedOut ||
-    !grantId
-  ) {
-    return null;
-  }
-  return grantId;
-}
-
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -1684,9 +1647,7 @@ async function executeClaimedAgentCommand(
 ): Promise<boolean> {
   const claimToken = command.claimToken;
   const initialState = await readState();
-  if (
-    resolveActiveAgentGrantId(connection, initialState) !== initiatingGrantId
-  ) {
+  if (activeGrantId(connection, initialState) !== initiatingGrantId) {
     return false;
   }
   if (
@@ -2055,14 +2016,10 @@ export async function buildSeedObservationForTab(
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || tab.pendingUrl) return null;
   const preState = await readState();
-  const initiatingGrantId = preState.config?.config.grant.id ?? null;
+  const initiatingGrantId = activeGrantId(connection, preState);
   if (
-    !sameConnection(preState.connection, connection) ||
-    preState.connection?.refusedAt ||
-    preState.connection?.signedOut ||
     !initiatingGrantId ||
     (expectedGrantId && initiatingGrantId !== expectedGrantId) ||
-    preState.paused ||
     isDenied(tab.url, preState)
   ) {
     return null;
@@ -2247,7 +2204,7 @@ async function executeEvidenceClaim(
       (!claim.automatic ||
         selectedEvidence ||
         !isQuietHoursNow(state.config?.config.quietHours)) &&
-      resolveActiveAgentGrantId(connection, state) === grantId
+      activeGrantId(connection, state) === grantId
     );
   };
   const localAccess = async () =>
@@ -2923,7 +2880,7 @@ export async function runAgentCommands(
   const state = await readState();
   const connection = state.connection;
   if (!connection) return 0;
-  const grantId = resolveActiveAgentGrantId(connection, state);
+  const grantId = activeGrantId(connection, state);
   if (!grantId || (expectedGrant && expectedGrant !== grantId)) return 0;
 
   const lastKey = "lastTracking:" + grantId;
@@ -2947,7 +2904,7 @@ export async function runAgentCommands(
       async (lock) => {
         if (!lock || isUpdateActivating()) return;
         const current = await readState();
-        if (resolveActiveAgentGrantId(connection, current) !== grantId) return;
+        if (activeGrantId(connection, current) !== grantId) return;
 
         const availableSlots =
           requestedGrant === grantId

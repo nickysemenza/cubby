@@ -255,6 +255,16 @@ export const sameConnection = (
   left?.installationId === right?.installationId &&
   left?.origin === right?.origin;
 
+/** The grant `connection` may act under now, or null when it may not act. */
+export function activeGrantId(
+  connection: Connection,
+  state: ExtensionState,
+): string | null {
+  return !state.paused && isActiveGrant(state, connection)
+    ? (state.config?.config.grant.id ?? null)
+    : null;
+}
+
 export async function writeConnection(
   connection: Connection | null,
   options: { onlyForOrigin?: string; onlyForGrantId?: string } = {},

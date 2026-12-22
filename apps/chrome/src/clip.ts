@@ -45,6 +45,7 @@ import {
 import { captureWasm, type CaptureWasm } from "./wasm.ts";
 import { stageEachImage, stageImages, stagePdf } from "./media-upload.ts";
 import {
+  activeGrantId,
   appendActivity,
   readState,
   sameConnection,
@@ -564,11 +565,8 @@ async function sendClip(
   try {
     const preState = await readState();
     if (
-      preState.paused ||
-      !sameConnection(preState.connection, connection) ||
-      preState.connection?.refusedAt ||
-      preState.connection?.signedOut ||
-      (preState.config?.config.grant.id ?? null) !== initiatingGrantId
+      !initiatingGrantId ||
+      activeGrantId(connection, preState) !== initiatingGrantId
     ) {
       return failure("refused", "The Cubby connection changed.");
     }
@@ -799,11 +797,8 @@ export async function clipDirectMedia(options: {
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
   const midState = await readState();
   if (
-    midState.paused ||
-    !sameConnection(midState.connection, connection) ||
-    midState.connection?.refusedAt ||
-    midState.connection?.signedOut ||
-    (midState.config?.config.grant.id ?? null) !== initiatingGrantId
+    !initiatingGrantId ||
+    activeGrantId(connection, midState) !== initiatingGrantId
   ) {
     return failure("refused", "The Cubby connection changed.");
   }
@@ -822,11 +817,8 @@ export async function clipDirectMedia(options: {
     );
   const postStageState = await readState();
   if (
-    postStageState.paused ||
-    !sameConnection(postStageState.connection, connection) ||
-    postStageState.connection?.refusedAt ||
-    postStageState.connection?.signedOut ||
-    (postStageState.config?.config.grant.id ?? null) !== initiatingGrantId
+    !initiatingGrantId ||
+    activeGrantId(connection, postStageState) !== initiatingGrantId
   ) {
     return failure("refused", "The Cubby connection changed.");
   }

@@ -96,6 +96,7 @@ import {
 import type { Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  activeGrantId,
   appendActivity,
   canAutoResumeOrderHistory,
   dismissActiveRun,
@@ -659,15 +660,10 @@ async function autoEnrollStillAllowed(
   if (
     isUpdateActivating() ||
     activeManualClips > 0 ||
-    state.paused ||
-    !state.connection ||
-    state.connection.refusedAt ||
-    state.connection.signedOut ||
-    !sameConnection(state.connection, connection) ||
-    state.config?.config.grant.id !== grantId ||
+    activeGrantId(connection, state) !== grantId ||
     !state.config?.config.automaticSetup ||
     isDenied(historyUrl, state) ||
-    onCubby(historyUrl, state.connection.origin)
+    onCubby(historyUrl, connection.origin)
   ) {
     return false;
   }
