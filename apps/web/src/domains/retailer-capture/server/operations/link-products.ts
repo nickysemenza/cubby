@@ -426,7 +426,14 @@ async function provenListing(
       "The page links no listing at this store from this item's title.",
     );
 
-  const printed = codeText([...own, ...mine, ...shared, listing].join("\n"));
+  const around = [...own, ...mine, ...shared];
+  const printed = codeText([...around, listing].join("\n"));
+  // Dates, prices and postcodes print short numbers too, so one that no store
+  // Cubby knows issued is a code only where the page calls it one.
+  const labelled = around
+    .flatMap(labelledCodes)
+    .map(({ first }) => first)
+    .join("");
   const folded = (name: SQL) =>
     sql`regexp_replace(lower(${name}), '[^[:alnum:]]+', '', 'g')`;
   const named = sql`${folded(sql`item.name`)} = ${folded(sql`${item.name}::text`)}`;
@@ -463,7 +470,9 @@ async function provenListing(
     ), item AS (
       SELECT item.shortcode, item.name, item.size, held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
-        coalesce(strpos(${printed.words}::text, ' ' || held.words || ' ') > 0
+        coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
+            THEN ${printed.words}::text ELSE ${labelled}::text END,
+            ' ' || held.words || ' ') > 0
           OR (held.barcode AND strpos(${printed.digits}::text, held.digits) > 0),
           false) AS printed
       FROM "Product" item LEFT JOIN held ON held.id = item.id

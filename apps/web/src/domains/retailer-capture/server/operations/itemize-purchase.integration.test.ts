@@ -4005,6 +4005,26 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(reasons(await link(asked))).toEqual(["applied", "applied"]);
     });
 
+    it.each([
+      ["Ship to\n10 Example St 00000-1237\nPine mug", "applied"],
+      ["Pine mug\nItem # 1237", "needs_choice"],
+    ])("reads another store's short number in %j", async (text, expected) => {
+      const { home, code, link } = await itemized(undefined, {
+        page: orderPage(text, { links: [listed()] }),
+      });
+      await stocked(home, "Oak bolt", { sku: "1237" });
+      await q()
+        .insert(externalSource)
+        .values({ slug: "synthetic-bolts", label: "Bolts" });
+      await q()
+        .update(entityExternalId)
+        .set({ source: "synthetic-bolts" })
+        .where(eq(entityExternalId.externalId, "1237"));
+      expect(
+        reasons(await link([{ expenseShortcode: code, choices: [newMug] }])),
+      ).toEqual([expected]);
+    });
+
     it("counts a pack printed in one statement as one size", async () => {
       const name = "Pine syrup 16 oz (2 x 8 oz)";
       const { code, link } = await itemized([name], {
