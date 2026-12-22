@@ -500,22 +500,33 @@ test("a second click sends nothing while a save or an answer is finishing", asyn
     };
     await popup.getByLabel("Your answer").fill("The desk lamp");
     const answer = popup.getByRole("button", { name: "Continue" });
-    const calls = () =>
-      harness.mock.callsTo("runs/" + status.runShortcode + "/intervention");
-    const runs = await hold(harness, /\/api\/capture\/runs\/[^/]+$/u);
+    const sent = await hold(
+      harness,
+      /\/api\/capture\/runs\/.+\/intervention$/u,
+    );
+    const answerAgain = () =>
+      popup.evaluate(() => {
+        const form = document.querySelector<HTMLFormElement>("#question-form")!;
+        form.querySelector<HTMLButtonElement>("[type=submit]")!.click();
+        form.requestSubmit();
+      });
     await answer.click();
-    await expect.poll(() => calls().length).toBe(1);
-    await expect.poll(runs.held).toBeGreaterThan(0);
+    await expect.poll(sent.held).toBe(1);
     await expect(answer).toHaveAttribute("aria-disabled", "true");
-    await answer.dispatchEvent("click");
-    await popup.getByLabel("Your answer").press("Enter");
-    await quiet(500);
-    expect(calls()).toHaveLength(1);
-    status.pendingIntervention = null;
+    await answerAgain();
+    // Cubby has the answer, but its Run still reports the question. The form
+    // closes on the next redraw, which can come before or after this.
+    const runs = await hold(harness, /\/api\/capture\/runs\/[^/]+$/u);
+    sent.release();
+    await expect.poll(runs.held).toBeGreaterThan(0);
+    await answerAgain();
     runs.release();
     // The form is gone, so focus moves to the answer.
     await expect(popup.locator("#question")).toBeHidden();
     await expect(popup.locator("#answer-title")).toBeFocused();
+    await answerAgain();
+    await quiet(500);
+    expect(sent.held()).toBe(1);
   } finally {
     await harness.cleanup();
   }
