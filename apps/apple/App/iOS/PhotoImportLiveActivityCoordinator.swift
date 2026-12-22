@@ -95,7 +95,7 @@ final class PhotoImportLiveActivityCoordinator {
             startedBatches.removeAll()
             activityBatches.removeAll()
             UserDefaults.standard.removeObject(forKey: "photoRunActivityBatches")
-            await Self.endAllPhotoRunActivities()
+            await PhotoRunActivityAttributes.endAll()
             return
         }
         let flows = model.latestPhotoImportFlows
@@ -143,7 +143,7 @@ final class PhotoImportLiveActivityCoordinator {
                     if state.shouldEnd {
                         await end(activityID: activity.id, runID: runID, state: state, client: model.client)
                     } else if lastStates[runID] != state {
-                        await Self.updateActivity(activity.id, state: state)
+                        await PhotoRunActivityAttributes.update(activity.id, state: state)
                         lastStates[runID] = state
                     }
                 } catch { Diagnostics.report(error, context: "photos.import.liveActivity.refresh") }
@@ -185,7 +185,7 @@ final class PhotoImportLiveActivityCoordinator {
             let allForRun = await Self.allPhotoRunActivities(for: runID)
             for previous in allForRun
             where activityBatches[previous.id] != flow.liveActivityBatchID {
-                await Self.endRunActivityImmediate(previous.id)
+                await PhotoRunActivityAttributes.end(previous.id)
                 tokenTasks.removeValue(forKey: runID)?.cancel()
                 trackedActivities.removeValue(forKey: runID)
                 lastStates.removeValue(forKey: runID)
@@ -198,7 +198,7 @@ final class PhotoImportLiveActivityCoordinator {
             }) {
                 activityID = existing.id
                 if uploading, lastStates[runID] != state {
-                    await Self.updateActivity(existing.id, state: state)
+                    await PhotoRunActivityAttributes.update(existing.id, state: state)
                 }
             } else {
                 guard foreground, flow.isBusy, uploading, !startedBatches.contains(flow.liveActivityBatchID),
@@ -248,7 +248,8 @@ final class PhotoImportLiveActivityCoordinator {
         trackedActivities.removeValue(forKey: runID)
         lastStates.removeValue(forKey: runID)
         activityBatches.removeValue(forKey: activityID)
-        await Self.endRunActivity(activityID, state: state)
+        await PhotoRunActivityAttributes.end(
+            activityID, state: state, until: state.dismissalDate(at: .now))
         do { _ = try await client.endPhotoRunLiveActivity(.init(runId: runID)) } catch {
             Diagnostics.report(error, context: "photos.import.liveActivity.end")
         }
@@ -275,12 +276,6 @@ final class PhotoImportLiveActivityCoordinator {
         Activity<PhotoRunActivityAttributes>.activities
             .filter { $0.attributes.runId == runID }
             .map { (id: $0.id, runID: $0.attributes.runId) }
-    }
-
-    @concurrent private static func endAllPhotoRunActivities() async {
-        for activity in Activity<PhotoRunActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
     }
 
     @concurrent private static func startPhotoRunActivity(
@@ -319,29 +314,4 @@ final class PhotoImportLiveActivityCoordinator {
             }
         }
     }
-
-    @concurrent private static func endRunActivity(
-        _ id: String, state: PhotoRunActivityAttributes.ContentState
-    ) async {
-        guard let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.end(
-            ActivityContent(state: state, staleDate: nil),
-            dismissalPolicy: .after(state.dismissalDate(at: .now)))
-    }
-
-    @concurrent private static func endRunActivityImmediate(_ id: String) async {
-        guard let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.end(nil, dismissalPolicy: .immediate)
-    }
-
-    @concurrent private static func updateActivity(
-        _ id: String, state: PhotoRunActivityAttributes.ContentState
-    ) async {
-        guard let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.update(ActivityContent(state: state, staleDate: nil))
-    }
-
 }

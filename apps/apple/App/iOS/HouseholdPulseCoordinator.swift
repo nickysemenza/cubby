@@ -144,7 +144,7 @@ final class HouseholdPulseCoordinator {
         await Self.saveSnapshot(nil, to: store)
         await Self.saveThumbnails([:], to: thumbnailStore)
         await Self.reloadWidget()
-        for id in await Self.runningActivities().map(\.id) { await Self.endActivity(id, state: nil) }
+        for id in await Self.runningActivities().map(\.id) { await DeliveryActivityAttributes.end(id) }
     }
 
     private func reconcileDeliveries(_ snapshot: HouseholdPulseSnapshot) async {
@@ -152,7 +152,7 @@ final class HouseholdPulseCoordinator {
         let running = await Self.runningActivities()
         // Always collapse any duplicate activities so deliveries occupy at most one slot.
         for duplicate in running.dropFirst() {
-            await Self.endActivity(duplicate.id, state: nil)
+            await DeliveryActivityAttributes.end(duplicate.id)
         }
         let primary = running.first
         let now = Date.now
@@ -164,7 +164,7 @@ final class HouseholdPulseCoordinator {
             await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
         case .endImmediate:
             pendingDeliverySnapshot = nil
-            if let primary { await Self.endActivity(primary.id, state: nil) }
+            if let primary { await DeliveryActivityAttributes.end(primary.id) }
             await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
         case .endDelivered(let summary):
             pendingDeliverySnapshot = nil
@@ -173,7 +173,9 @@ final class HouseholdPulseCoordinator {
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
-                await Self.endActivity(primary.id, state: state)
+                // A delivered summary stays on the Lock Screen briefly; cleared deliveries leave at once.
+                await DeliveryActivityAttributes.end(
+                    primary.id, state: state, until: state.dismissalDate(at: .now))
             }
         case .update(let summary):
             pendingDeliverySnapshot = nil
@@ -183,7 +185,8 @@ final class HouseholdPulseCoordinator {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
                 if primary.state != state {
-                    await Self.updateActivity(primary.id, state: state)
+                    await DeliveryActivityAttributes.update(
+                        primary.id, state: state, staleDate: Date.now.addingTimeInterval(4 * 60 * 60))
                 }
             }
         case .start(let summary):
@@ -342,30 +345,6 @@ final class HouseholdPulseCoordinator {
         }
     ) async -> LiveActivityStartOutcome {
         LiveActivityStartOutcome.run(areEnabled: areEnabled()) { try request(state, now) }
-    }
-
-    @concurrent private static func updateActivity(
-        _ id: String, state: DeliveryActivityAttributes.ContentState
-    ) async {
-        guard let activity = Activity<DeliveryActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.update(
-            ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(4 * 60 * 60)))
-    }
-
-    /// A delivered summary stays on the Lock Screen briefly; cleared deliveries leave at once.
-    @concurrent private static func endActivity(
-        _ id: String, state: DeliveryActivityAttributes.ContentState?
-    ) async {
-        guard let activity = Activity<DeliveryActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        if let state {
-            await activity.end(
-                ActivityContent(state: state, staleDate: nil),
-                dismissalPolicy: .after(state.dismissalDate(at: .now)))
-        } else {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
     }
 }
 
