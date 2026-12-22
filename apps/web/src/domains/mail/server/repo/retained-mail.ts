@@ -205,13 +205,15 @@ export async function readRetainedMailIdentity(
 
 export type RetainedMail = Awaited<ReturnType<typeof readRetainedMail>>[number];
 
+type MailContentIdentity = Pick<
+  RetainedMail,
+  "id" | "rawChecksum" | "contentObjectKey" | "headers"
+>;
+
 /** Whether content read before a transaction still belongs to the row read inside it. */
 export function matchesPreloadedMail(
-  row: Pick<
-    RetainedMail,
-    "id" | "rawChecksum" | "contentObjectKey" | "headers"
-  >,
-  preloaded: RetainedMail,
+  row: MailContentIdentity,
+  preloaded: MailContentIdentity,
 ) {
   return (
     row.id === preloaded.id &&

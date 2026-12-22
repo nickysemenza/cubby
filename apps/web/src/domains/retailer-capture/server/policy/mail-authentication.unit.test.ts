@@ -20,6 +20,29 @@ describe("what the mail provider saw of a sender", () => {
     ).toBe("pass");
   });
 
+  it("ignores another server's result below the provider's", () => {
+    expect(
+      saw(
+        `${PASS}, spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=relay.example;dmarc=pass action=none header.from=store.example`,
+      ),
+    ).toBe("pass");
+  });
+
+  it.each([
+    ", ",
+    ", [x]; ",
+    ", (c) x.example; ",
+    ', "x.example"; ',
+    ", x/y; ",
+    ",\n",
+  ])("refuses a pass the sender wrote after %j", (gap) => {
+    expect(
+      saw(
+        `mx.google.com; spf=pass smtp.mailfrom=a@forged.example${gap}${POLICY}`,
+      ),
+    ).toBe("fail");
+  });
+
   it("takes a policy on the address's own domain, and for no other", () => {
     expect(saw(PASS.replace("store", "mail.store"))).toBe("pass");
     expect(saw(PASS.replace("store", "other.store"))).toBe("fail");

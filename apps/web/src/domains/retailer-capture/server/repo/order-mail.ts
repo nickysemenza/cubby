@@ -7,13 +7,12 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
-import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 
 import {
   hydrateRetainedMailRows,
   matchesPreloadedMail,
   retainedMailJoin,
-  retainedMailRowProjection,
 } from "~/domains/mail/server/repo/retained-mail";
 import { hasMailForwardingEvidence } from "~/domains/purchase-import/server/policy/mail-owner";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
@@ -70,33 +69,39 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
   ];
   const rows = await repositoryQueries(tx)
     .select({
-      ...retainedMailRowProjection,
+      emailId: email.id,
+      provider: email.provider,
+      mailboxId: email.mailboxId,
+      messageId: email.messageId,
+      sender: email.sender,
+      subject: email.subject,
+      receivedAt: email.receivedAt,
       shortcode: email.shortcode,
       orderKeys: email.orderKeys,
       linked,
+      stored: orderMail,
     })
-    .from(orderMail)
-    .innerJoin(email, retainedMailJoin)
-    .where(and(own, isNotNull(orderMail.contentObjectKey), or(linked, near)))
-    .orderBy(email.id);
-  const unread = await repositoryQueries(tx)
-    .select({ sender: email.sender, orderKeys: email.orderKeys })
     .from(email)
     .leftJoin(orderMail, retainedMailJoin)
-    .where(and(own, isNull(orderMail.contentObjectKey), near));
+    .where(
+      and(own, or(and(linked, isNotNull(orderMail.contentObjectKey)), near)),
+    )
+    .orderBy(email.id);
   const senders = await senderProofVendors(
     tx,
-    [...rows, ...unread].map(({ sender }) => sender),
+    rows.map(({ sender }) => sender),
   );
-  const fromStore = ({ sender }: { sender: string | null }) => {
+  const sent = rows.filter(({ sender }) => {
     const proven = senders.get(senderAddress(sender) ?? "");
     return !!proven && vendorIds.includes(proven.id);
-  };
+  });
   return {
     vendorIds,
-    mails: rows.filter(fromStore),
+    mails: sent.flatMap(({ stored, ...mail }) =>
+      stored?.contentObjectKey ? [{ ...stored, ...mail }] : [],
+    ),
     /** Mails that could be its receipt too, but have no stored copy. */
-    unread: unread.filter(fromStore),
+    unread: sent.filter(({ stored }) => !stored?.contentObjectKey),
   };
 }
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
@@ -163,7 +168,7 @@ export async function citedOrderMail(
       htmlText: page.text,
     })
   )
-    refuse("forwarded_copy", "This mail is a forwarded copy.");
+    refuse("sender_unproven", "This mail is a forwarded copy.");
   const address = senderAddress(mail.sender)!;
   if (!distinctSenderDomain(address))
     refuse(

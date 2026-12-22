@@ -14,9 +14,8 @@ export function senderAuthentication(
   address: string,
 ): "pass" | "fail" | "missing" {
   // Repeated headers are stored as one, joined by commas in their own order.
-  const [first = ""] = (headers["authentication-results"] ?? "").split(
-    /,\s*(?=[\w.-]+\s*(?:\d+\s*)?;)/u,
-  );
+  // A comma of the provider's own cuts its result short, which only refuses.
+  const [first = ""] = (headers["authentication-results"] ?? "").split(",");
   if (!/^\s*mx\.google\.com\s*;/iu.test(first)) return "missing";
   // Quoted text goes first: a comment can quote an address the sender chose,
   // and a bracket in it would end the comment early.

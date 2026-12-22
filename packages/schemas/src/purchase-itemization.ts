@@ -150,7 +150,6 @@ const itemizationRefusal = z.enum([
   "page_unusable",
   "wrong_store",
   "sender_unproven",
-  "forwarded_copy",
   "not_printed",
   "readings_disagree",
   "reader_unavailable",

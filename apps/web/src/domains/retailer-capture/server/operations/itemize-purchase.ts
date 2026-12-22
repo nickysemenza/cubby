@@ -251,10 +251,11 @@ async function checkRecordedPayment(
       "payments",
     );
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
+  // The day a mail came says less about the order's day than a printed one.
+  const window =
+    orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
   const near = (day: string | null) =>
-    day !== null &&
-    Math.abs(plainDateDaysBetween(day, orderedAt)) <=
-      ORDER_BANK_MATCH_WINDOW_DAYS;
+    day !== null && Math.abs(plainDateDaysBetween(day, orderedAt)) <= window;
   const lag = target.date ? plainDateDaysBetween(orderedAt, target.date) : -1;
   if (
     proof &&
@@ -606,12 +607,7 @@ async function checkRequest(
     : await citedOrderMail(tx, scope, request, mails, writing);
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
-  const facts = checkStoredPage(
-    page,
-    order,
-    read?.pages,
-    cited?.receivedOn,
-  );
+  const facts = checkStoredPage(page, order, read?.pages, cited?.receivedOn);
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==

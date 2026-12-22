@@ -78,6 +78,8 @@ const FULL_DATE = new RegExp(
   `\\d{4}-\\d{2}-\\d{2}|${MONTH}\\s\\d{1,2},?\\s\\d{4}|\\d{1,2}\\s${MONTH},?\\s\\d{4}|\\d{1,2}/\\d{1,2}/\\d{4}`,
   "gu",
 );
+/** A date in any numeric spelling, also ones whose year is in doubt. */
+const NUMERIC_DATE = /(?<![\d/-])\d{1,4}([/-])\d{1,2}\1\d{1,4}(?![\d/-])/gu;
 const MONTH_DAY = new RegExp(
   `${MONTH}\\s\\d{1,2}(?!\\d|,?\\s\\d{4})|\\d{1,2}\\s${MONTH}(?!,?\\s\\d{4})`,
   "gu",
@@ -181,7 +183,6 @@ export function provenCard(
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
   /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
-const DELIVERY_DAY = /\b(?:deliver|ship|dispatch|arriv|pick(?:ed)?[ -]?up)/u;
 /** A labelled size, color or option printed under an item's name. */
 const VARIANT_LINE =
   /^(?:size|colou?r|style|variant|option|material|pack)\s*:/u;
@@ -471,16 +472,22 @@ function claimedDayIsInferred(
           .split("\n")
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
+      const isOtherDay = OTHER_DAY.test(label);
       return {
         day: normalizeExtractedDate(`${match[0]}${year}`),
-        isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
-        isDeliveryDay: DELIVERY_DAY.test(label),
+        isOrderDay: ORDER_DAY.test(label) && !isOtherDay,
+        isOtherDay,
       };
     });
   const dated = days(FULL_DATE);
   if (dated.some(({ day }) => day === orderedAt)) return false;
   const yearless = days(MONTH_DAY, " 2000");
-  if (receivedOn && [...dated, ...yearless].every((day) => day.isDeliveryDay)) {
+  if (
+    receivedOn &&
+    [...dated, ...yearless, ...days(NUMERIC_DATE)].every(
+      (day) => day.isOtherDay,
+    )
+  ) {
     if (orderedAt === receivedOn) return true;
     refuse(
       "not_printed",

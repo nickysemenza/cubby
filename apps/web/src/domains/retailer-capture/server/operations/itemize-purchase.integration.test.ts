@@ -2528,6 +2528,37 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       applied(await itemize({ ...mail.cite, requestKey: "second" }));
     });
 
+    it.each([
+      [
+        "needs_member",
+        "came long after the payment",
+        "2026-02-14",
+        "Thank you",
+      ],
+      ["not_printed", "prints a short order date", DAY, "Order placed 1/20/26"],
+      ["not_printed", "prints a short date", DAY, "Date\n2026-1-20"],
+      ["applied", "prints when to expect it", DAY, "Expected by February 9"],
+      ["applied", "prints a short date to expect", DAY, "Arrives 2/9/26"],
+    ])(
+      "answers %s for an undated mail that %s",
+      async (answer, _what, day, line) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          text: pageText().replace("Order placed February 3, 2026", line),
+          receivedAt: new Date(`${day}T20:00:00Z`),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderedAt: null },
+        });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, orderedAt: day },
+        });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
     const headers = (result: string, more: Record<string, string> = {}) => ({
       headers: { "authentication-results": result, ...more },
     });
@@ -2582,13 +2613,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       [
-        "forwarded_copy",
+        "sender_unproven",
         "a copy sent on by a mailbox",
         headers(PROVEN, { "x-forwarded-for": "a@example.test" }),
       ],
-      ["forwarded_copy", "a forwarded subject", { subject: "Fwd: Your order" }],
       [
-        "forwarded_copy",
+        "sender_unproven",
+        "a forwarded subject",
+        { subject: "Fwd: Your order" },
+      ],
+      [
+        "sender_unproven",
         "a forwarded page body",
         {
           html: `<p>---------- Forwarded message ---------</p><pre>${pageText()}</pre>`,
