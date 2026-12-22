@@ -33,6 +33,7 @@ import {
   extractSizeFromText,
   normalizeColorValue,
   normalizeSizeValue,
+  type VariantRelation,
 } from "~/domains/product/server/repo/proven-identity";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
@@ -686,15 +687,23 @@ async function weighListing(
     if (!known || foldTitle(known.name) !== foldTitle(item.name)) return false;
     const size = normalizeSizeValue(known.size, known.sizeSystem);
     const color = normalizeColorValue(known.color);
-    const texts = lines.map((line) => `${item.name} ${line}`);
+    // What a label says above the title counts where nothing below says it.
+    const above = [...mine, ...shared]
+      .flatMap((text) => text.split("\n"))
+      .filter((line) => /\b(?:size|colou?r)\b/iu.test(line));
+    const differs = (compare: (text: string) => VariantRelation) => {
+      const found = lines.map((line) => compare(`${item.name} ${line}`));
+      return (
+        found.includes("same") ? found : [...found, ...above.map(compare)]
+      ).includes("different");
+    };
     return !(
       deniedBy(existing) ||
-      texts.some(
-        (text) =>
-          compareNormalizedSize(extractSizeFromText(text), size) ===
-            "different" ||
-          compareNormalizedColor(extractColorFromText(text), color) ===
-            "different",
+      differs((text) =>
+        compareNormalizedSize(extractSizeFromText(text), size),
+      ) ||
+      differs((text) =>
+        compareNormalizedColor(extractColorFromText(text), color),
       )
     );
   };
@@ -720,11 +729,15 @@ async function weighListing(
             ))),
     ) &&
     isSame(existing);
-  /** Whether no other Product has the item's title. */
+  /** Whether no other Product has the item's title, and no other item, which
+   * could be another size or color. */
   const isAlone = (existing: string | null) =>
     !existing ||
-    (productsOf(rows.filter((row) => row.named)).join() ===
-      productsOf(rows.filter((row) => row.shortcode === existing)).join() &&
+    (item.others.every(
+      ({ name }) => foldTitle(name) !== foldTitle(item.name),
+    ) &&
+      productsOf(rows.filter((row) => row.named)).join() ===
+        productsOf(rows.filter((row) => row.shortcode === existing)).join() &&
       isSame(existing));
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */

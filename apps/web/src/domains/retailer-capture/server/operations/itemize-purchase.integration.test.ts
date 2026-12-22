@@ -4383,6 +4383,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ["letter size", "Pine shirt", "Pine shirt\nSize: S", { size: "XL" }],
         ["color", "Blue mug", "Blue mug", { color: "red" }],
         [
+          "color above its title",
+          "Pine shirt",
+          "Color: Blue\nPine shirt",
+          { color: "red" },
+        ],
+        [
           "model number",
           "Beam headphones 1.2",
           "Beam headphones 1.2",
@@ -4397,6 +4403,38 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             await link([{ expenseShortcode: code, choices: [{ existing }] }]),
           ),
         ).toEqual(["needs_choice"]);
+      });
+
+      it("asks for a second item of a title that has a Product", async () => {
+        const title = "Pine shirt";
+        const { home, codes, link } = await itemized(
+          [title, title],
+          bare(`${title}\nColor: Blue\n${title}\nColor: Red`),
+        );
+        const existing = await stocked(home, title);
+        await updateExpense(
+          ctx.db,
+          codes[0]!,
+          { productId: existing },
+          ctx.actor,
+        );
+        const choices = [{ existing }];
+        expect(
+          reasons(await link([{ expenseShortcode: codes[1]!, choices }])),
+        ).toEqual(["needs_choice"]);
+      });
+
+      it("reads a color above a title only where the item has none below", async () => {
+        const { home, codes, link } = await itemized(
+          ["Oak shirt", "Pine shirt"],
+          bare("Oak shirt\nColor: Blue\nPine shirt\nColor: Red"),
+        );
+        const existing = await stocked(home, "Pine shirt");
+        await q().update(product).set({ color: "red" });
+        const choices = [{ existing }];
+        expect(
+          reasons(await link([{ expenseShortcode: codes[1]!, choices }])),
+        ).toEqual(["applied"]);
       });
     });
 

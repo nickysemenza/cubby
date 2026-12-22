@@ -385,7 +385,7 @@ to several places, the result is `needs_choice`.
   not enough.
 - If the page prints the title as a label of its own but links it nowhere, the
   only Product with exactly that title links, unless the page gives another
-  size, version, color or brand. If there is none, a new Product
+  size, version, color or brand, or another item of the Purchase has the title. If there is none, a new Product
   is made without a store page.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
