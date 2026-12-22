@@ -51,6 +51,7 @@ import {
   hasVerifiedScopedBinding,
   isEntityKernelPluginsSource,
   importedSpecifierName,
+  walkAstSubtree,
   astSubtreeCallsVerifiedGuard,
   findNamedFunctionNode,
 } from "~/server/testing/write-boundary-ast";
@@ -263,20 +264,26 @@ const SHIPMENT_ROW_PREPARE_EXPORTS = new Set(["prepareShipmentRowsWriteGuard"]);
 const SHIPMENT_ROW_FINALIZE_EXPORTS = new Set([
   "finalizeShipmentRowsWriteGuard",
 ]);
-const OBSERVATION_ROW_PREPARE_EXPORTS = new Set([
+
+/** The shared UPDATE/DELETE sequence and every guard step it must run. */
+const SHARED_ROW_WRITE_FILE =
+  "src/server/entity-kernel/repo/guarded-row-write.ts";
+const SHARED_ROW_WRITE = "writeRowsWithIdentityGuard";
+const SHARED_ROW_WRITE_STEPS = [
+  "prepareShipmentRowsWriteGuard",
   "prepareShipmentObservationRowsWriteGuard",
-]);
-const OBSERVATION_ROW_FINALIZE_EXPORTS = new Set([
+  "assertMutatedIdsWithinCaptured",
+  "finalizeShipmentRowsWriteGuard",
   "finalizeShipmentObservationRowsWriteGuard",
-]);
+] as const;
 
 type VerifiedShipmentGuardBindings = {
   insertPrepares: WeakMap<Scope, Set<string>>;
   rowPrepares: WeakMap<Scope, Set<string>>;
   rowFinalizes: WeakMap<Scope, Set<string>>;
-  obsPrepares: WeakMap<Scope, Set<string>>;
-  obsFinalizes: WeakMap<Scope, Set<string>>;
   guardObjects: WeakMap<Scope, Set<string>>;
+  guardLoaders: WeakMap<Scope, Set<string>>;
+  sharedRowWrites: WeakMap<Scope, Set<string>>;
 };
 
 function isShipmentIdentityWriterSource(importSource: string): boolean {
@@ -317,10 +324,9 @@ function collectVerifiedShipmentGuardBindings(
   const insertPrepares = new WeakMap<Scope, Set<string>>();
   const rowPrepares = new WeakMap<Scope, Set<string>>();
   const rowFinalizes = new WeakMap<Scope, Set<string>>();
-  const obsPrepares = new WeakMap<Scope, Set<string>>();
-  const obsFinalizes = new WeakMap<Scope, Set<string>>();
   const guardObjects = new WeakMap<Scope, Set<string>>();
   const guardLoaders = new WeakMap<Scope, Set<string>>();
+  const sharedRowWrites = new WeakMap<Scope, Set<string>>();
 
   const registerExport = (
     scope: Scope | undefined,
@@ -335,12 +341,6 @@ function collectVerifiedShipmentGuardBindings(
     }
     if (SHIPMENT_ROW_FINALIZE_EXPORTS.has(imported)) {
       addScopedBinding(rowFinalizes, scope, local);
-    }
-    if (OBSERVATION_ROW_PREPARE_EXPORTS.has(imported)) {
-      addScopedBinding(obsPrepares, scope, local);
-    }
-    if (OBSERVATION_ROW_FINALIZE_EXPORTS.has(imported)) {
-      addScopedBinding(obsFinalizes, scope, local);
     }
   };
 
@@ -367,6 +367,13 @@ function collectVerifiedShipmentGuardBindings(
         imported === "loadShipmentIdentityGuard"
       ) {
         addScopedBinding(guardLoaders, declScope, local);
+      } else if (
+        /(?:^|\/)entity-kernel\/repo\/guarded-row-write(?:\.ts)?$/u.test(
+          importSource,
+        ) &&
+        imported === SHARED_ROW_WRITE
+      ) {
+        addScopedBinding(sharedRowWrites, declScope, local);
       }
     }
   }
@@ -407,120 +414,226 @@ function collectVerifiedShipmentGuardBindings(
     insertPrepares,
     rowPrepares,
     rowFinalizes,
-    obsPrepares,
-    obsFinalizes,
     guardObjects,
+    guardLoaders,
+    sharedRowWrites,
   };
 }
 
-type DelegatedGuardCheck = {
-  file: string;
-  functionName: string;
-  requireShipmentRowGuard?: boolean;
-  requireObservationRowGuard?: boolean;
-};
-
-const DELEGATED_SHIPMENT_GUARD_FUNCTIONS: readonly DelegatedGuardCheck[] = [
+/** Generic writers whose table can be `"Shipment"` or `"ShipmentObservation"`. */
+const DELEGATED_SHIPMENT_GUARD_FUNCTIONS = [
   {
     file: "src/server/generic/removal/repo/entity.ts",
     functionName: "removeRows",
-    requireShipmentRowGuard: true,
-    requireObservationRowGuard: true,
   },
   {
     file: "src/server/generic/removal/repo/dispositions.ts",
     functionName: "detach",
-    requireShipmentRowGuard: true,
-    requireObservationRowGuard: true,
   },
   {
     file: "src/server/generic/removal/repo/dispositions.ts",
     functionName: "applyMergePolicy",
-    requireShipmentRowGuard: true,
-    requireObservationRowGuard: true,
   },
   {
     file: "src/server/generic/merge/repo/core.ts",
     functionName: "repointEdge",
-    requireShipmentRowGuard: true,
-    requireObservationRowGuard: true,
   },
   {
     file: "src/server/generic/merge/repo/core.ts",
     functionName: "finalizeMerge",
-    requireShipmentRowGuard: true,
   },
   {
     file: "src/server/entity-kernel/repo/entity-patch.ts",
     functionName: "patchEntityRows",
-    requireShipmentRowGuard: true,
   },
   {
     file: "src/server/entity-kernel/repo/entity-patch.ts",
     functionName: "bulkPatchEntities",
-    requireShipmentRowGuard: true,
   },
   {
     file: "src/server/ai/fields/fill-job.ts",
     functionName: "writeFieldValue",
-    requireShipmentRowGuard: true,
   },
   {
     file: "src/server/ai/fields/repo/direct-field-actions.ts",
     functionName: "applyDirectFieldAuthorityAction",
-    requireShipmentRowGuard: true,
   },
-];
+] as const;
 
-function functionHasVerifiedShipmentGuardCalls(
+function memberCallName(node: AstNode): string | null {
+  if (node.type !== "CallExpression") return null;
+  const callee = unwrapExpression(node.callee);
+  if (callee?.type !== "MemberExpression" || callee.computed) return null;
+  const property = unwrapExpression(callee.property);
+  return property?.type === "Identifier" && typeof property.name === "string"
+    ? property.name
+    : null;
+}
+
+function objectPropertyValue(
+  object: AstNode | null,
+  name: string,
+): AstNode | null {
+  if (object?.type !== "ObjectExpression" || !Array.isArray(object.properties))
+    return null;
+  for (const property of object.properties) {
+    if (!isAstNode(property) || property.type !== "Property") continue;
+    const key = unwrapExpression(property.key);
+    if (!property.computed && key?.type === "Identifier" && key.name === name)
+      return unwrapExpression(property.value);
+  }
+  return null;
+}
+
+/** True when the UPDATE or DELETE call `statement` starts is chained to `.where()`. */
+function statementHasWhere(
+  statement: AstNode,
+  parentMap: WeakMap<AstNode, AstNode | null>,
+): boolean {
+  let call = statement;
+  for (;;) {
+    const member = parentMap.get(call);
+    if (member?.type !== "MemberExpression" || member.object !== call)
+      return false;
+    const next = parentMap.get(member);
+    if (next?.type !== "CallExpression" || next.callee !== member) return false;
+    if (memberCallName(next) === "where") return true;
+    call = next;
+  }
+}
+
+/**
+ * True when every UPDATE or DELETE in `write` is filtered, and every filter is
+ * the `where` it receives. A filtered SELECT does not cover for either.
+ */
+function writeUsesReceivedWhere(
+  write: AstNode | null,
+  parentMap: WeakMap<AstNode, AstNode | null>,
+): boolean {
+  if (write?.type !== "ArrowFunctionExpression") return false;
+  const [param] = Array.isArray(write.params) ? write.params : [];
+  if (!isAstNode(param) || param.type !== "Identifier") return false;
+  const filters: AstNode[] = [];
+  const statements: AstNode[] = [];
+  walkAstSubtree(write.body, (node) => {
+    const method = memberCallName(node);
+    if (method === "where") filters.push(node);
+    if (method === "update" || method === "delete") statements.push(node);
+    return false;
+  });
+  return (
+    statements.length > 0 &&
+    statements.every((node) => statementHasWhere(node, parentMap)) &&
+    filters.every((node) => {
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const arg = unwrapExpression(args[0]);
+      return (
+        args.length === 1 &&
+        arg?.type === "Identifier" &&
+        arg.name === param.name
+      );
+    })
+  );
+}
+
+/**
+ * True when the named function writes through a verified import of the shared
+ * row write, hands it the verified guard loader, and issues no UPDATE or
+ * DELETE outside a `write` callback that keeps the captured `where`.
+ */
+function functionWritesOnlyThroughSharedRowWrite(
   relPath: string,
   source: string,
-  spec: DelegatedGuardCheck,
+  functionName: string,
 ): boolean {
   const { program } = parseSync(relPath, source);
   const { nodes, parentMap, nodeScope } = buildScopeTree(program, "shipment");
   markMutatedBindings(nodes, nodeScope);
   const bindings = collectVerifiedShipmentGuardBindings(nodes, nodeScope);
-  const fnNode = findNamedFunctionNode(nodes, parentMap, spec.functionName);
+  const fnNode = findNamedFunctionNode(nodes, parentMap, functionName);
   if (!fnNode) return false;
 
-  if (spec.requireShipmentRowGuard) {
-    const hasPrepare = astSubtreeCallsVerifiedGuard(
-      fnNode,
-      nodeScope,
-      bindings.rowPrepares,
-      bindings.guardObjects,
-      SHIPMENT_ROW_PREPARE_EXPORTS,
-    );
-    const hasFinalize = astSubtreeCallsVerifiedGuard(
-      fnNode,
-      nodeScope,
-      bindings.rowFinalizes,
-      bindings.guardObjects,
-      SHIPMENT_ROW_FINALIZE_EXPORTS,
-    );
-    if (!hasPrepare || !hasFinalize) return false;
-  }
+  const guardedWrites = new Set<AstNode>();
+  let calls = 0;
+  walkAstSubtree(fnNode, (node) => {
+    if (node.type !== "CallExpression") return false;
+    const callee = unwrapExpression(node.callee);
+    if (
+      !callee ||
+      !hasVerifiedScopedBinding(callee, nodeScope, bindings.sharedRowWrites)
+    )
+      return false;
+    calls += 1;
+    const args = Array.isArray(node.arguments) ? node.arguments : [];
+    const options = unwrapExpression(args[1]);
+    const loader = objectPropertyValue(options, "loadGuards");
+    const write = objectPropertyValue(options, "write");
+    if (
+      loader &&
+      hasVerifiedScopedBinding(loader, nodeScope, bindings.guardLoaders) &&
+      write &&
+      writeUsesReceivedWhere(write, parentMap)
+    )
+      guardedWrites.add(write);
+    return false;
+  });
+  if (calls === 0 || guardedWrites.size !== calls) return false;
 
-  if (spec.requireObservationRowGuard) {
-    const hasPrepare = astSubtreeCallsVerifiedGuard(
-      fnNode,
-      nodeScope,
-      bindings.obsPrepares,
-      bindings.guardObjects,
-      OBSERVATION_ROW_PREPARE_EXPORTS,
-    );
-    const hasFinalize = astSubtreeCallsVerifiedGuard(
-      fnNode,
-      nodeScope,
-      bindings.obsFinalizes,
-      bindings.guardObjects,
-      OBSERVATION_ROW_FINALIZE_EXPORTS,
-    );
-    if (!hasPrepare || !hasFinalize) return false;
-  }
+  return !walkAstSubtree(fnNode, (node) => {
+    const method = memberCallName(node);
+    if (method !== "update" && method !== "delete") return false;
+    for (
+      let ancestor = parentMap.get(node);
+      ancestor;
+      ancestor = parentMap.get(ancestor)
+    )
+      if (guardedWrites.has(ancestor)) return false;
+    return true;
+  });
+}
 
-  return true;
+/**
+ * The guard steps the shared row write runs on the guards it was handed: none
+ * unless `guards` is one constant bound to `await args.loadGuards()`.
+ */
+function sharedRowWriteSteps(source: string): Set<string> {
+  const { program } = parseSync(SHARED_ROW_WRITE_FILE, source);
+  const { nodes, parentMap } = buildScopeTree(program, "shipment");
+  const steps = new Set<string>();
+  const fnNode = findNamedFunctionNode(nodes, parentMap, SHARED_ROW_WRITE);
+  const bindings: AstNode[] = [];
+  walkAstSubtree(fnNode, (node) => {
+    if (
+      node.type === "VariableDeclarator" &&
+      isAstNode(node.id) &&
+      node.id.name === "guards"
+    )
+      bindings.push(node);
+    return false;
+  });
+  const [binding] = bindings;
+  const init = isAstNode(binding?.init) ? binding.init : null;
+  if (
+    bindings.length !== 1 ||
+    parentMap.get(binding!)?.kind !== "const" ||
+    init?.type !== "AwaitExpression" ||
+    !isAstNode(init.argument) ||
+    memberCallName(init.argument) !== "loadGuards"
+  )
+    return steps;
+  const loaderCallee = unwrapExpression(init.argument.callee);
+  const loaderOwner = unwrapExpression(loaderCallee?.object);
+  if (loaderOwner?.type !== "Identifier" || loaderOwner.name !== "args")
+    return steps;
+  walkAstSubtree(fnNode, (node) => {
+    const name = memberCallName(node);
+    const callee = name ? unwrapExpression(node.callee) : null;
+    const object = unwrapExpression(callee?.object);
+    if (name && object?.type === "Identifier" && object.name === "guards")
+      steps.add(name);
+    return false;
+  });
+  return steps;
 }
 
 function auditShipmentIdentityFile(
@@ -2229,16 +2342,19 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       expect(files).toContain(site.file);
     }
 
-    // Verify each required delegated generic write helper individually invokes
-    // lexically-verified shipment identity prepare + finalize guard bindings.
-    for (const spec of DELEGATED_SHIPMENT_GUARD_FUNCTIONS) {
+    // The shared write runs every guard step, and each generic writer issues
+    // its UPDATE or DELETE only through it with the genuine guard loader.
+    expect([
+      ...sharedRowWriteSteps(readWebFile(SHARED_ROW_WRITE_FILE)),
+    ]).toEqual(expect.arrayContaining([...SHARED_ROW_WRITE_STEPS]));
+    for (const { file, functionName } of DELEGATED_SHIPMENT_GUARD_FUNCTIONS) {
       expect(
-        functionHasVerifiedShipmentGuardCalls(
-          spec.file,
-          readWebFile(spec.file),
-          spec,
+        functionWritesOnlyThroughSharedRowWrite(
+          file,
+          readWebFile(file),
+          functionName,
         ),
-        `Expected lexically-verified AST shipment identity guard calls in ${spec.file}#${spec.functionName}`,
+        `Expected every UPDATE/DELETE in ${file}#${functionName} to run through ${SHARED_ROW_WRITE} with loadShipmentIdentityGuard`,
       ).toBe(true);
     }
 
@@ -2476,42 +2592,65 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       ]);
     }
 
-    // Delegated per-function guard verification catches removing prepare OR finalize in removeRows / finalizeMerge.
-    expect(
-      functionHasVerifiedShipmentGuardCalls(
-        "src/server/generic/merge/repo/core.ts",
-        `import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
-         export const finalizeMerge = async (tx) => {
-           const shipmentGuard = await loadShipmentIdentityGuard();
-           // await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {});
-           await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, { changedIds: [], syncTrackingKeys: true, validate: true });
-         };`,
-        {
-          file: "src/server/generic/merge/repo/core.ts",
-          functionName: "finalizeMerge",
-          requireShipmentRowGuard: true,
-        },
-      ),
-    ).toBe(false);
+    // Delegated writers: each way of leaving the shared guarded write FAILS.
+    const mergeFile = "src/server/generic/merge/repo/core.ts";
+    const guardedMerge = `
+      import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
+      import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
+      export const finalizeMerge = async (tx, table, ids, patch) => {
+        await writeRowsWithIdentityGuard(tx, {
+          table,
+          change: { op: "update", where: inArray(table.id, ids), patch },
+          loadGuards: loadShipmentIdentityGuard,
+          write: (target) => tx.update(table).set(patch).where(target).returning(),
+        });
+      };
+    `;
+    const writesThroughGuard = (source: string) =>
+      functionWritesOnlyThroughSharedRowWrite(
+        mergeFile,
+        source,
+        "finalizeMerge",
+      );
+    expect(writesThroughGuard(guardedMerge)).toBe(true);
+    for (const [from, to] of [
+      // The write bypasses the shared helper.
+      ["await writeRowsWithIdentityGuard(tx, {", "await writeDirectly(tx, {"],
+      // A second, unguarded statement sits beside the guarded one.
+      ["};\n    ", "await tx.delete(table).where(inArray(table.id, ids)); };"],
+      // Stubbed guards, or a local stub shadowing the shared helper.
+      ["loadGuards: loadShipmentIdentityGuard", "loadGuards: () => stubs"],
+      [
+        "await writeRowsWithIdentityGuard(tx, {",
+        "const writeRowsWithIdentityGuard = async () => {}; await writeRowsWithIdentityGuard(tx, {",
+      ],
+      // The statement ignores the captured rows.
+      [".where(target)", ".where(inArray(table.id, ids))"],
+      // A filtered SELECT covers for an UPDATE of the whole table.
+      [
+        "tx.update(table).set(patch).where(target).returning()",
+        "{ await tx.select().from(table).where(target); return tx.update(table).set(patch).returning(); }",
+      ],
+    ] as const) {
+      const planted = guardedMerge.replace(from, to);
+      expect(planted).not.toBe(guardedMerge);
+      expect(writesThroughGuard(planted)).toBe(false);
+    }
 
-    expect(
-      functionHasVerifiedShipmentGuardCalls(
-        "src/server/generic/removal/repo/entity.ts",
-        `import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
-         const removeRows = async (tx) => {
-           const shipmentGuard = await loadShipmentIdentityGuard();
-           await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {});
-           await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, { changedIds: [], syncTrackingKeys: true, validate: true });
-           // missing observation guard!
-         };`,
-        {
-          file: "src/server/generic/removal/repo/entity.ts",
-          functionName: "removeRows",
-          requireShipmentRowGuard: true,
-          requireObservationRowGuard: true,
-        },
-      ),
-    ).toBe(false);
+    const sharedSource = readWebFile(SHARED_ROW_WRITE_FILE);
+    for (const step of SHARED_ROW_WRITE_STEPS)
+      expect(
+        sharedRowWriteSteps(
+          sharedSource.replaceAll(`guards.${step}(`, "skipped("),
+        ).has(step),
+      ).toBe(false);
+    // Guards that did not come from the caller's loader count for nothing.
+    const stubbedSource = sharedSource.replace(
+      "await args.loadGuards()",
+      "stubs",
+    );
+    expect(stubbedSource).not.toBe(sharedSource);
+    expect(sharedRowWriteSteps(stubbedSource)).toEqual(new Set());
   });
 
   it("catches direct, aliased, cross-scope, mutated-patch, computed-schema, concatenated-SQL, and nested-comment bypasses on Shipment and ShipmentObservation", () => {

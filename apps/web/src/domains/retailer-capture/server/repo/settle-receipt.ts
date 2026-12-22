@@ -10,10 +10,11 @@ import type {
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
 import { attachResidualOrderPayments } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   settleOrderEvidence,
@@ -39,12 +40,9 @@ import {
   repositoryTransaction,
 } from "~/server/db/repository-access.boundary";
 import {
-  auditLog,
-  decisionCurrentState,
   expense,
   financialTransaction,
   financialTransactionAllocation,
-  ledgerSourceClaim,
   purchase,
   sourceOrderObservation,
   vendor,
@@ -316,61 +314,6 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         accountId,
       })),
   };
-}
-
-async function hasProtectedRefundExpenseDate(
-  db: Database,
-  expenseId: ExpenseId,
-): Promise<boolean> {
-  const q = repositoryQueries(db);
-  const [auditRows, decisionRows, claimRows] = await Promise.all([
-    q
-      .select({ changes: auditLog.changes })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "expense"),
-          eq(auditLog.entityId, expenseId),
-          eq(auditLog.action, "update"),
-        ),
-      ),
-    q
-      .select({ decisionId: decisionCurrentState.decisionId })
-      .from(decisionCurrentState)
-      .where(
-        and(
-          eq(decisionCurrentState.channel, "assignment"),
-          eq(decisionCurrentState.subject, `expense:${expenseId}`),
-          ne(decisionCurrentState.kind, "release"),
-          or(
-            eq(decisionCurrentState.field, "date"),
-            eq(decisionCurrentState.slot, "date"),
-          ),
-        ),
-      )
-      .limit(1),
-    q
-      .select({ id: ledgerSourceClaim.id })
-      .from(ledgerSourceClaim)
-      .where(
-        and(
-          eq(ledgerSourceClaim.expenseId, expenseId),
-          notDeleted(ledgerSourceClaim),
-        ),
-      )
-      .limit(1),
-  ]);
-  if (decisionRows.length > 0 || claimRows.length > 0) return true;
-  return auditRows.some((row) => {
-    if (
-      !row.changes ||
-      typeof row.changes !== "object" ||
-      Array.isArray(row.changes)
-    ) {
-      return true;
-    }
-    return "date" in row.changes;
-  });
 }
 
 /**

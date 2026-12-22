@@ -65,6 +65,7 @@ import { EMPTY_RETAINED_MAIL_CONTENT } from "~/domains/mail/server/repo/order-ma
 import {
   RETAINED_MAIL_PROVIDERS,
   hydrateRetainedMailRow,
+  matchesPreloadedMail,
   readRetainedMailIdentity,
   retainedMailJoin,
   retainedMailRowProjection,
@@ -162,7 +163,6 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
@@ -293,24 +293,6 @@ async function mailImportRun(db: Database, runId: RunId | null) {
   return validateMailImportRunRow(row ?? null);
 }
 
-function matchesPreloadedRetainedMail(
-  row: {
-    id: string;
-    rawChecksum: string;
-    contentObjectKey: string | null;
-    headers: Record<string, string> | null;
-  },
-  preloaded: RetainedMail,
-) {
-  return (
-    row.id === preloaded.id &&
-    row.rawChecksum === preloaded.rawChecksum &&
-    row.contentObjectKey === preloaded.contentObjectKey &&
-    canonicalJson(jsonSnapshot.parse(row.headers)) ===
-      canonicalJson(jsonSnapshot.parse(preloaded.headers))
-  );
-}
-
 /**
  * The member's own retained Email. A Mail import Run may read its member's
  * Emails from the mailboxes it admitted but write only the Emails on its
@@ -380,7 +362,7 @@ async function ownedMail(
     };
   } else if (
     options?.preloadedMail &&
-    matchesPreloadedRetainedMail(row, options.preloadedMail)
+    matchesPreloadedMail(row, options.preloadedMail)
   ) {
     mail = { ...row, content: options.preloadedMail.content };
     reusedPreloadedContent = true;

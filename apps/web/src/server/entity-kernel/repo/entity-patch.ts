@@ -42,6 +42,7 @@ import {
   loadPurchaseOrderIdentityGuard,
   loadShipmentIdentityGuard,
 } from "~/server/entity-kernel/plugins";
+import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -115,50 +116,15 @@ export async function patchEntityRows<T extends PatchTable>(
       ),
       notDeleted(table),
     );
-    const shipmentGuard =
-      writesColumns && definition.entity === "shipment"
-        ? await loadShipmentIdentityGuard()
-        : null;
-    const preparedShipment =
-      shipmentGuard && shipmentGuard.shipmentPatchTouchesIdentity(values)
-        ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
-            op: "update",
-            where: updateWhere,
-            patch: values,
-          })
-        : null;
-    const effectiveUpdateWhere = preparedShipment?.guarded
-      ? inArray(table.id, preparedShipment.capturedIds)
-      : updateWhere;
     const updated = writesColumns
-      ? preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
-        ? []
-        : await tx
-            .update(updateTable)
-            .set(values)
-            .where(effectiveUpdateWhere)
-            .returning()
+      ? await writeRowsWithIdentityGuard(tx, {
+          table,
+          change: { op: "update", where: updateWhere, patch: values },
+          loadGuards: loadShipmentIdentityGuard,
+          write: (target) =>
+            tx.update(updateTable).set(values).where(target).returning(),
+        })
       : changes.map(({ row }) => row);
-    if (preparedShipment?.guarded && shipmentGuard) {
-      shipmentGuard.assertMutatedIdsWithinCaptured(
-        preparedShipment.capturedIds,
-        updated.map((row) => String((row as { id: unknown }).id)),
-        "Shipment",
-      );
-    }
-    if (
-      preparedShipment &&
-      shipmentGuard &&
-      preparedShipment.changedIds.length
-    ) {
-      await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-        changedIds: preparedShipment.changedIds,
-        syncIds: preparedShipment.syncIds,
-        validateIds: preparedShipment.validateIds,
-        syncTrackingKeys: preparedShipment.trackingKeysChanged,
-        validate: true,
-      });
-    }
     // SAFETY: RETURNING projects the same table columns and non-null id as
     // the pre-update query.
     const rows = updated as (InferSelectModel<T> & { id: string })[];
@@ -284,49 +250,17 @@ export async function bulkPatchEntities<
     // SAFETY: `values` is a partial row of `table`, defined values only.
     const set = values as PgUpdateSetSource<T>;
     if (Object.keys(values).length) {
-      const bulkWhere = and(inArray(table.id, ids), notDeleted(table));
-      const shipmentGuard =
-        spec.entity === "shipment" ? await loadShipmentIdentityGuard() : null;
-      const preparedShipment =
-        shipmentGuard && shipmentGuard.shipmentPatchTouchesIdentity(values)
-          ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
-              op: "update",
-              where: bulkWhere,
-              patch: values,
-            })
-          : null;
-      const effectiveBulkWhere = preparedShipment?.guarded
-        ? inArray(table.id, preparedShipment.capturedIds)
-        : bulkWhere;
-      if (!(
-        preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
-      )) {
-        const written = await tx
-          .update(table)
-          .set(set)
-          .where(effectiveBulkWhere)
-          .returning({ id: table.id });
-        if (preparedShipment?.guarded && shipmentGuard) {
-          shipmentGuard.assertMutatedIdsWithinCaptured(
-            preparedShipment.capturedIds,
-            written.map((row) => String(row.id)),
-            "Shipment",
-          );
-        }
-      }
-      if (
-        preparedShipment &&
-        shipmentGuard &&
-        preparedShipment.changedIds.length
-      ) {
-        await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-          changedIds: preparedShipment.changedIds,
-          syncIds: preparedShipment.syncIds,
-          validateIds: preparedShipment.validateIds,
-          syncTrackingKeys: preparedShipment.trackingKeysChanged,
-          validate: true,
-        });
-      }
+      await writeRowsWithIdentityGuard(tx, {
+        table,
+        change: {
+          op: "update",
+          where: and(inArray(table.id, ids), notDeleted(table)),
+          patch: values,
+        },
+        loadGuards: loadShipmentIdentityGuard,
+        write: (target) =>
+          tx.update(table).set(set).where(target).returning({ id: table.id }),
+      });
       if (spec.entity === "purchase") {
         const {
           deferPurchaseVendorOrderIdentity,

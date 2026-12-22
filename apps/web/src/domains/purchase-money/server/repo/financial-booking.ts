@@ -49,6 +49,7 @@ import { loadLiveEnrichedAccounts } from "~/domains/financial-transaction/server
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
@@ -363,37 +364,7 @@ async function bookingAction(
       bookingKindByCode.set(booked.shortcode, booked.kind);
     }
   }
-  const negativeLineIds = graph.lines
-    .filter(
-      (line) =>
-        (line.cost !== null && line.cost < 0) ||
-        (line.sourceCostMinor !== null && line.sourceCostMinor < 0),
-    )
-    .map((line) => line.id);
-  const claimDatesByLineId = new Map<string, string[]>();
-  if (negativeLineIds.length > 0) {
-    const claimRows = await getDb(db)
-      .select({
-        expenseId: ledgerSourceClaim.expenseId,
-        occurredOn: sql<
-          string | null
-        >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
-      })
-      .from(ledgerSourceClaim)
-      .where(
-        and(
-          inArray(ledgerSourceClaim.expenseId, negativeLineIds),
-          notDeleted(ledgerSourceClaim),
-          sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
-        ),
-      );
-    for (const claim of claimRows) {
-      if (!claim.expenseId || !claim.occurredOn) continue;
-      const existing = claimDatesByLineId.get(claim.expenseId);
-      if (existing) existing.push(claim.occurredOn);
-      else claimDatesByLineId.set(claim.expenseId, [claim.occurredOn]);
-    }
-  }
+  const claimDatesByLineId = await loadCreditClaimDates(db, graph.lines);
   const decision = decideBookingAction({
     economicRole: input.economicRole,
     transactionAmountMinor: moneyToMinor(row.amount),

@@ -17,17 +17,12 @@ import {
   deferPurchaseVendorOrderIdentity,
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
-import {
-  assertMutatedIdsWithinCaptured,
-  finalizeShipmentRowsWriteGuard,
-  prepareShipmentRowsWriteGuard,
-  shipmentPatchTouchesIdentity,
-} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
+import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
 import { createAppError } from "~/server/errors/app-error";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import {
@@ -251,42 +246,21 @@ export async function applyDirectFieldAuthorityAction(
         );
     } else {
       const priorPatch = { [input.field]: prior };
-      const preparedShipment =
-        input.entity === "shipment" && shipmentPatchTouchesIdentity(priorPatch)
-          ? await prepareShipmentRowsWriteGuard(tx, {
-              op: "update",
-              where: eq(table.id, recordId),
-              patch: priorPatch,
-            })
-          : null;
-      if (!(
-        preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
-      )) {
-        const targetWhere = preparedShipment?.guarded
-          ? sql`${table.id} = ANY(${uuidArrayParam(preparedShipment.capturedIds)})`
-          : eq(table.id, recordId);
-        const written = await query
-          .update(table)
-          .set(priorPatch)
-          .where(targetWhere)
-          .returning({ id: table.id });
-        if (preparedShipment?.guarded) {
-          assertMutatedIdsWithinCaptured(
-            preparedShipment.capturedIds,
-            written.map((row) => String(row.id)),
-            "Shipment",
-          );
-        }
-      }
-      if (preparedShipment && preparedShipment.changedIds.length) {
-        await finalizeShipmentRowsWriteGuard(tx, {
-          changedIds: preparedShipment.changedIds,
-          syncIds: preparedShipment.syncIds,
-          validateIds: preparedShipment.validateIds,
-          syncTrackingKeys: preparedShipment.trackingKeysChanged,
-          validate: true,
-        });
-      }
+      await writeRowsWithIdentityGuard(tx, {
+        table,
+        change: {
+          op: "update",
+          where: eq(table.id, recordId),
+          patch: priorPatch,
+        },
+        loadGuards: loadShipmentIdentityGuard,
+        write: (target) =>
+          query
+            .update(table)
+            .set(priorPatch)
+            .where(target)
+            .returning({ id: table.id }),
+      });
       if (
         input.entity === "purchase" &&
         purchasePatchTouchesOrderIdentity({ [input.field]: prior })
