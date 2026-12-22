@@ -1,0 +1,241 @@
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  mailboxClassification,
+  type RetainedMailContent,
+} from "@cubby/schemas/mailbox-research";
+import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
+import { and, eq, or, sql } from "drizzle-orm";
+
+import {
+  hydrateRetainedMailRows,
+  matchesPreloadedMail,
+  retainedMailJoin,
+  retainedMailRowProjection,
+} from "~/domains/mail/server/repo/retained-mail";
+import { hasMailForwardingEvidence } from "~/domains/purchase-import/server/policy/mail-owner";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
+import { senderAddress } from "~/lib/vendor/domains";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { email, orderMail, vendor, vendorAccount } from "~/server/db/schema";
+
+import type { RepairScope } from "../operations/repair-target";
+import { senderAuthentication } from "../policy/mail-authentication";
+import { printsAmount, refuse } from "../policy/printed-order";
+import { repairReceiptSourcesSql, unboundReceipt } from "./repair-receipt";
+
+/** A receipt mail as the evidence for an itemization, in place of a page. */
+
+type Scope = Pick<RepairScope, "loaded" | "target">;
+
+/** More mails than this near a purchase are too many to tell apart. */
+const MAX_MAILS = 12;
+
+/**
+ * The mails linked to a purchase and, when it has no order number, the store's
+ * other mails near its date, any of which could be its receipt instead.
+ */
+async function storeMails(tx: Database, { loaded, target }: Scope) {
+  const { member } = loaded;
+  const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member)}) source)`;
+  const day = (days: number) =>
+    householdDateTime(shiftPlainDate(target.date!, days));
+  const near =
+    target.orderId === null && target.date
+      ? sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`
+      : sql`false`;
+  const vendorIds = [
+    target.vendorId,
+    ...(await loadSiblingVendorIds(tx, target.vendorId)),
+  ];
+  const rows = await repositoryQueries(tx)
+    .select({
+      ...retainedMailRowProjection,
+      shortcode: email.shortcode,
+      orderKeys: email.orderKeys,
+      linked,
+    })
+    .from(orderMail)
+    .innerJoin(email, retainedMailJoin)
+    .where(
+      and(
+        eq(email.ledgerPartyId, member.ledgerPartyId),
+        notDeleted(email),
+        sql`${orderMail.contentObjectKey} IS NOT NULL`,
+        or(
+          linked,
+          and(
+            near,
+            sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
+            unboundReceipt,
+          ),
+        ),
+      ),
+    )
+    .orderBy(email.id);
+  const senders = await senderProofVendors(
+    tx,
+    rows.map(({ sender }) => sender),
+  );
+  return {
+    vendorIds,
+    mails: rows.filter((row) => {
+      const proven = senders.get(senderAddress(row.sender) ?? "");
+      return !!proven && vendorIds.includes(proven.id);
+    }),
+  };
+}
+type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
+export type LoadedMail = StoreMail & { content: RetainedMailContent };
+
+/** Read the mails a request needs. Runs outside every transaction and lock. */
+export async function loadOrderMails(
+  enter: <T>(work: (tx: Database, scope: Scope) => Promise<T>) => Promise<T>,
+): Promise<LoadedMail[]> {
+  const { mails } = await enter(storeMails);
+  return hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1));
+}
+
+/**
+ * The cited mail as a page, once it is unchanged, from the purchase's own
+ * store and, for a purchase without an order number, the only one that fits.
+ */
+export async function citedOrderMail(
+  tx: Database,
+  scope: Scope,
+  { emailShortcode, order }: ItemizePurchaseRequest,
+  loaded: readonly LoadedMail[],
+) {
+  const { target } = scope;
+  const { mails, vendorIds } = await storeMails(tx, scope);
+  if (mails.length > MAX_MAILS)
+    refuse(
+      "several_matches",
+      "The store sent too many mails near this purchase to tell which is its receipt.",
+    );
+  if (
+    mails.length !== loaded.length ||
+    mails.some((row, at) => !matchesPreloadedMail(row, loaded[at]!))
+  )
+    refuse("page_unusable", "The purchase's mails changed while being read.");
+  const at = mails.findIndex(
+    ({ shortcode, linked }) => linked && shortcode === emailShortcode,
+  );
+  const mail = loaded[at];
+  if (!mail)
+    return refuse(
+      "wrong_store",
+      "This is not a receipt mail linked to this purchase that its store is proven to have sent.",
+    );
+  const pages = loaded.map((entry) => mailPage(entry));
+  const page = pages[at]!;
+  // Only the full stored copy keeps the provider's result.
+  const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
+  // On a forwarded copy the result speaks for the forwarder.
+  if (
+    hasMailForwardingEvidence({
+      headers,
+      subject: mail.subject,
+      bodyText: mail.content.bodyText,
+      htmlText: page.text,
+    })
+  )
+    refuse("forwarded_copy", "This mail is a forwarded copy.");
+  const seen = senderAuthentication(headers);
+  if (seen === "missing")
+    refuse(
+      "sender_unproven",
+      "The stored mail has no result from the member's mail provider about who sent it.",
+    );
+  if (seen === "fail")
+    refuse(
+      "wrong_store",
+      "The member's mail provider could not confirm that the store sent this mail.",
+    );
+  if (
+    target.orderId === null &&
+    loaded.some(
+      (other, index) =>
+        index !== at &&
+        !other.orderKeys?.includes(normalizeOrderKey(order.orderId)) &&
+        (pages[index]!.truncated || printsAmount(pages[index]!, order.total)),
+    )
+  )
+    refuse(
+      "several_matches",
+      "Another mail from this store near that day prints the same total, so a member must choose.",
+    );
+  const [store] = await repositoryQueries(tx)
+    .select({
+      vendorShortcode: vendor.shortcode,
+      vendorName: vendor.name,
+      ownerId: vendorAccount.ledgerPartyId,
+    })
+    .from(vendor)
+    .leftJoin(
+      vendorAccount,
+      sql`${vendorAccount.id} = ${target.vendorAccountId}::uuid`,
+    )
+    .where(and(eq(vendor.id, target.vendorId), notDeleted(vendor)));
+  if (!store) return refuse("wrong_store", "The purchase's store is gone.");
+  if (
+    target.vendorAccountId &&
+    store.ownerId !== scope.loaded.member.ledgerPartyId
+  )
+    refuse(
+      "account_conflict",
+      "The purchase is on another member's store account.",
+    );
+  return {
+    page,
+    receivedOn: page.observedAt.slice(0, 10),
+    mail: {
+      emailId: mail.emailId,
+      checksum: mail.rawChecksum,
+      externalKey: `${mail.provider}:${mail.mailboxId}:${mail.messageId}`,
+    },
+    vendor: {
+      vendorId: target.vendorId,
+      vendorShortcode: parseShortcodeFor("vendor", store.vendorShortcode),
+      vendorName: store.vendorName,
+      vendorIds,
+    },
+  };
+}
+
+/** A mail in a page's shape. Its links are left out: Cubby follows none. */
+function mailPage(mail: LoadedMail): BrowserCommandObservation {
+  const { text, truncated } = readCompleteMail(mail.content);
+  const address = `email:${mail.shortcode}`;
+  // The household's day, not the server's, is the day the member received it.
+  const received = householdLocalDate(mail.receivedAt ?? mail.createdAt);
+  return {
+    url: address,
+    finalUrl: address,
+    origin: address,
+    title: mail.subject ?? "",
+    kind: "order",
+    headings: [],
+    text,
+    tables: [],
+    identifiers: {},
+    links: [],
+    images: [],
+    challenge: { detected: false },
+    truncated:
+      truncated || !text.trim() || text.length > BROWSER_COMMAND_MAX_TEXT_CHARS,
+    observedAt: `${received}T00:00:00.000Z`,
+  };
+}

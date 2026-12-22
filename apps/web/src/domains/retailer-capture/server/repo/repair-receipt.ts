@@ -64,7 +64,7 @@ const noReceiptExclusion = sql`
  AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
 `;
 
-const unboundReceipt = sql`
+export const unboundReceipt = sql`
  NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
  AND NOT EXISTS (${emailAcceptedEvidenceSql(true, "ignore")})
  AND ${noReceiptExclusion}

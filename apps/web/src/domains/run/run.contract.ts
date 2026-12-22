@@ -391,7 +391,7 @@ export const runContract = defineContract(
     }),
     itemizePurchase: mutation({
       description:
-        "Replace the bank placeholder on a repair Run's target purchase with the item lines printed on a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Copy every value as printed. A second reader that never sees your values must read the same order from the stored page. Cubby then matches the order itself and refuses unless it lands on the target with every recorded cent unchanged. When the page prints a tip the store charged apart, Cubby first joins the purchase of that other charge into the target. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
+        "Replace the bank placeholder on a repair Run's target purchase with the item lines printed on a page that Run already read, or in a receipt mail linked to it. Members supply runId. Delegated repairs omit it. Requires repair mode. Copy every value as printed. A second reader that never sees your values must read the same order from the stored page. Cubby then matches the order itself and refuses unless it lands on the target with every recorded cent unchanged. When the page prints a tip the store charged apart, Cubby first joins the purchase of that other charge into the target. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
       input: itemizePurchaseInput,
       output: itemizePurchaseResult,
       invalidates: ["runOnly", "purchase", "expense"],

@@ -52,7 +52,7 @@ export function headerAddresses(value: string | undefined): Set<string> {
  * The header with quoted strings and (nested) comments blanked, honouring
  * backslash escapes, so neither can contribute a recipient.
  */
-function withoutQuotesAndComments(value: string): string {
+export function withoutQuotesAndComments(value: string): string {
   let out = "";
   let depth = 0;
   let quoted = false;

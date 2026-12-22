@@ -184,6 +184,9 @@ save what they prove and report the rest with citations.
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
       none. ${WEIGHED_ITEM_RULE}
+      When no order page can be read, for example behind a sign-in, and a
+      receipt mail linked to the purchase prints the whole order, send its
+      \`emailShortcode\` instead of \`pageRef\`.
       Once it is applied, call \`inspect_target_purchase\` once for the new
       Expense shortcodes. When it is refused, that is
       the result: skip b, and still do c and d.

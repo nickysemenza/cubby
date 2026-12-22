@@ -6,13 +6,14 @@ import {
   repairRequestKey,
 } from "./browser-repair";
 import {
+  emailShortcode,
   expenseShortcode,
   purchaseShortcode,
   runShortcode,
 } from "./identifier-fields";
 
 /**
- * One order as an agent read it from a Chrome page Cubby already stored. The
+ * One order as an agent read it from a page or mail Cubby already stored. The
  * names follow the clip extraction (`browserExtractedOrderSchema`). Every
  * value is a claim: the server accepts it only when the stored page prints it
  * and a second reading of that page, made without the claim, says the same.
@@ -34,7 +35,7 @@ const itemizedOrderClaim = z.strictObject({
   orderedAt: z.iso
     .date()
     .describe(
-      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read.",
+      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read. When a mail prints no order date, the day it was received.",
     ),
   currency: z
     .string()
@@ -123,14 +124,24 @@ const itemizedOrderClaim = z.strictObject({
 });
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
 
-export const itemizePurchaseRequest = z.strictObject({
-  requestKey: repairRequestKey,
-  purchaseShortcode,
-  pageRef: browserPageRef.describe(
-    "The completed page this Run read that prints the order.",
-  ),
-  order: itemizedOrderClaim,
-});
+export const itemizePurchaseRequest = z
+  .strictObject({
+    requestKey: repairRequestKey,
+    purchaseShortcode,
+    pageRef: browserPageRef
+      .optional()
+      .describe("The completed page this Run read that prints the order."),
+    emailShortcode: emailShortcode
+      .optional()
+      .describe(
+        "Instead of pageRef: a receipt mail linked to this purchase that prints the whole order.",
+      ),
+    order: itemizedOrderClaim,
+  })
+  .refine(
+    ({ pageRef, emailShortcode }) => !pageRef !== !emailShortcode,
+    "Give either pageRef or emailShortcode.",
+  );
 export type ItemizePurchaseRequest = z.output<typeof itemizePurchaseRequest>;
 
 /** Why nothing was written. Every refusal leaves the Purchase as it was. */
@@ -138,6 +149,8 @@ const itemizationRefusal = z.enum([
   "stopped",
   "page_unusable",
   "wrong_store",
+  "sender_unproven",
+  "forwarded_copy",
   "not_printed",
   "readings_disagree",
   "reader_unavailable",
@@ -186,6 +199,6 @@ export const itemizePurchaseResult = z.discriminatedUnion("status", [
 ]);
 export type ItemizePurchaseResult = z.infer<typeof itemizePurchaseResult>;
 
-export const itemizePurchaseInput = itemizePurchaseRequest.extend({
+export const itemizePurchaseInput = itemizePurchaseRequest.safeExtend({
   runId: runShortcode.optional(),
 });

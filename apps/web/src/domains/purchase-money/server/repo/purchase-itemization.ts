@@ -271,8 +271,13 @@ const receiptSchema = z.object({
   createdExpenseIds: z.array(z.string()),
   createdAliasIds: z.array(z.string()),
   /** The page the claim was proved against, and the read that stored it. */
-  pageRef: z.string(),
-  commandId: z.string(),
+  pageRef: z.string().nullable(),
+  commandId: z.string().nullable(),
+  /** The mail it was proved against instead, as it was then. */
+  mail: z
+    .object({ emailId: z.string(), checksum: z.string() })
+    .nullable()
+    .default(null),
   /** The model behind the claim, the one behind the blind reading, and that
    * reading's digest. */
   claimModel: z.string().nullable(),
@@ -346,14 +351,15 @@ const bookedByRun = (purchaseId: AnyColumn, runId: RunId) =>
       AND ${decision.kind} = ${decisionKind.enum.set} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text
       AND ${decision.value}->>'runId' = ${runId}`;
 
-/** This Run, or only this dispatch of it, booked the Purchase's items. Beside
+/** This Run booked the Purchase's items, or this dispatch did from a page:
+ * a mail does not show whose login the browser has. Beside
  * {@link itemizationNeverUndone}, its receipt still stands. */
 export const itemizedByRun = (
   purchaseId: AnyColumn,
   runId: RunId,
   generation?: string,
 ) => sql`EXISTS (SELECT 1 ${bookedByRun(purchaseId, runId)}
-  ${generation ? sql`AND ${decision.value}->>'generation' = ${generation}` : sql``})`;
+  ${generation ? sql`AND ${decision.value}->>'generation' = ${generation} AND ${decision.value}->>'commandId' IS NOT NULL` : sql``})`;
 
 /** The date the Purchase had before this Run booked its items, if it did. */
 export const dateBeforeItemizing = (purchaseId: AnyColumn, runId: RunId) =>
@@ -598,6 +604,7 @@ export async function recordItemization(
     | "requestDigest"
     | "pageRef"
     | "commandId"
+    | "mail"
     | "claimModel"
     | "readerModel"
     | "readingDigest"
@@ -974,6 +981,7 @@ export async function undoPurchaseItemization(
         subject.startsWith("email:") ? [subject.slice("email:".length)] : [],
       ),
     );
+    if (receipt.mail) emailIds.add(receipt.mail.emailId);
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
 
     if (
