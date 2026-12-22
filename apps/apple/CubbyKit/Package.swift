@@ -21,6 +21,8 @@ let package = Package(
     products: [
         .library(name: "CubbyKit", targets: ["CubbyKit"]),
         .library(name: "CubbyKitCore", targets: ["CubbyKitCore"]),
+        // Test doubles for this package's tests and CubbyFeatures'.
+        .library(name: "CubbyTestSupport", targets: ["CubbyTestSupport"]),
         .executable(name: "cubby", targets: ["cubby"]),
     ],
     dependencies: [
@@ -149,6 +151,11 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
+        .target(
+            name: "CubbyTestSupport",
+            dependencies: ["CubbyKit"],
+            path: "Tests/CubbyTestSupport"
+        ),
         .testTarget(
             name: "CubbyKitTests",
             dependencies: [
@@ -157,6 +164,7 @@ let package = Package(
                 "CubbyKitCore",
                 "CubbyKitPhoto",
                 "CubbyKitWorkflows",
+                "CubbyTestSupport",
             ],
             resources: [.copy("Fixtures")]
         ),

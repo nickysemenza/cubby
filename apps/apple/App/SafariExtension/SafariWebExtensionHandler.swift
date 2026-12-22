@@ -53,6 +53,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let contextBox = ExtensionContextBox(context)
         let task = Self.proxySession.dataTask(with: urlRequest) { data, response, error in
             if let error {
+                // device-error-ok: the extension reads the transport text
                 Self.reply(["networkError": error.localizedDescription], to: contextBox.context)
                 return
             }

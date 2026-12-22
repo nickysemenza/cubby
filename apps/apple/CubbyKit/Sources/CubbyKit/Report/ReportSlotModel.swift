@@ -114,7 +114,7 @@ public final class ReportSlotModel: PolledReadOwner {
     public var isLoading: Bool { poll.isLoading }
     /// The last read's failure, kept whole so the app reports the cause, not its text.
     public private(set) var loadFailure: (any Error)?
-    public var loadError: String? { loadFailure?.localizedDescription }
+    public var loadError: String? { loadFailure?.userMessage }
     public private(set) var busyActionID: String?
     public private(set) var actionError: String?
     public private(set) var actionNotice: String?
@@ -262,7 +262,7 @@ public final class ReportSlotModel: PolledReadOwner {
             restartPolling()
             return outcome
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             return nil
         }
     }
@@ -299,7 +299,7 @@ public final class ReportSlotModel: PolledReadOwner {
             restartPolling()
             return outcome
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             return nil
         }
     }

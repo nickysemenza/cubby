@@ -51,7 +51,7 @@ public final class ConnectedSectionModel: Identifiable {
             error = nil
             loaded = true
         } catch {
-            self.error = String(describing: error)
+            self.error = error.userMessage
         }
     }
 }
@@ -86,7 +86,7 @@ public final class ConnectedRecordsPreviewModel {
             preview = try await client.connectedRecordsPreview(source: source)
             error = nil
         } catch {
-            self.error = String(describing: error)
+            self.error = error.userMessage
         }
     }
 }

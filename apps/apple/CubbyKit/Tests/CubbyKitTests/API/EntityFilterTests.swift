@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -7,17 +8,7 @@ import Testing
 @testable import CubbyKitPhoto
 @testable import CubbyKitWorkflows
 
-private final class FilterStub: URLProtocol, @unchecked Sendable {
-    static let handler = Mutex<StubNetworking.Handler?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 })
-    }
-    override func stopLoading() {}
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
-}
+private typealias FilterStub = StubURLProtocol<EntityFilterTests>
 
 /// `listPage`/`timeline` re-nest each flat filter name under the operation input's `filters` and
 /// type its value from `Generated/entity-manifest.json`; these pin the JSON each parameter kind

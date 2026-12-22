@@ -215,7 +215,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     func fail(_ failure: any Error) {
         readinessTask?.cancel()
         ready = false
-        error = failure.localizedDescription
+        error = failure.userMessage
         Diagnostics.report(failure, context: "nativeWorkspaces.load")
         onRetentionChange?(false)
     }

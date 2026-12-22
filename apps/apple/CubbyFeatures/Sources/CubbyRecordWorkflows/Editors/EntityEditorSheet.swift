@@ -567,7 +567,7 @@ package struct EntityEditorSheet: View {
             } catch is CancellationError {
                 return
             } catch {
-                uploadStatus = "Couldn't upload photos: \(error.localizedDescription)"
+                uploadStatus = "Couldn't upload photos: \(error.userMessage)"
                 Diagnostics.report(error, context: "editor.upload")
                 return
             }

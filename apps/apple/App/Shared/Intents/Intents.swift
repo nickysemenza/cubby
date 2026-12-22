@@ -41,22 +41,43 @@ struct FindEntityIntent: AppIntent {
     }
 }
 
-/// Constrains both typed matches and saved Shortcuts parameters to Products.
-nonisolated struct ProductIntentQuery: EntityStringQuery {
+/// An entity query constrained to one kind, for typed matches and saved Shortcuts parameters alike.
+nonisolated protocol KindIntentQuery: EntityStringQuery where Entity == CubbyEntity {
+    static var kind: EntityKey { get }
+}
+
+nonisolated extension KindIntentQuery {
     func entities(for identifiers: [String]) async throws -> [CubbyEntity] {
-        let products = identifiers.filter { EntityCatalog.descriptor(forShortcode: $0)?.key == .product }
-        return try await CubbyEntityQuery().entities(for: products)
+        let matching = identifiers.filter { EntityCatalog.descriptor(forShortcode: $0)?.key == Self.kind }
+        return try await CubbyEntityQuery().entities(for: matching)
     }
 
     func entities(matching string: String) async throws -> [CubbyEntity] {
         let client = try await IntentContext.client()
-        return try await client.search(string, kinds: [.product], limit: 10).compactMap(
+        return try await client.search(string, kinds: [Self.kind], limit: 10).compactMap(
             CubbyEntity.init(hit:))
     }
 
     func suggestedEntities() async throws -> [CubbyEntity] {
         try await entities(for: RecentEntities.ids())
     }
+}
+
+nonisolated struct ProductIntentQuery: KindIntentQuery {
+    static let kind = EntityKey.product
+}
+
+nonisolated struct RecipeIntentQuery: KindIntentQuery {
+    static let kind = EntityKey.recipe
+}
+
+nonisolated struct PlantingIntentQuery: KindIntentQuery {
+    static let kind = EntityKey.planting
+}
+
+/// Any Location, including ones without stock; ambiguous matches stay for Shortcuts to ask about.
+nonisolated struct LocationIntentQuery: KindIntentQuery {
+    static let kind = EntityKey.location
 }
 
 /// Answers from the selected Product's current, server-projected placement.
@@ -200,23 +221,6 @@ struct LookUpCodeIntent: AppIntent {
             await IntentContext.openSearch(prefilling: code)
         }
         return .result()
-    }
-}
-
-/// Recipe parameters stay constrained even when a saved Shortcut is edited.
-nonisolated struct RecipeIntentQuery: EntityStringQuery {
-    func entities(for identifiers: [String]) async throws -> [CubbyEntity] {
-        let recipes = identifiers.filter { EntityCatalog.descriptor(forShortcode: $0)?.key == .recipe }
-        return try await CubbyEntityQuery().entities(for: recipes)
-    }
-
-    func entities(matching string: String) async throws -> [CubbyEntity] {
-        let client = try await IntentContext.client()
-        return try await client.search(string, kinds: [.recipe], limit: 10).compactMap(CubbyEntity.init(hit:))
-    }
-
-    func suggestedEntities() async throws -> [CubbyEntity] {
-        try await entities(for: RecentEntities.ids())
     }
 }
 

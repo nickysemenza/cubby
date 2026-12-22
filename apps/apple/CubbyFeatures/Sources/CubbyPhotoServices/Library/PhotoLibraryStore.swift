@@ -602,6 +602,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                     return
                 } catch {
                     guard generation == token else { return }
+                    // device-error-ok: the photo library
                     matches.markUnavailable(for: asset.localIdentifier, message: error.localizedDescription)
                     if PhotoLibraryFailure.isCloudUnavailable(error) {
                         deferredCloudIDs.insert(asset.localIdentifier)
@@ -762,6 +763,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                     break
                 } catch {
                     guard generation == token else { return }
+                    // device-error-ok: the photo library
                     matches.markUnavailable(for: id, message: error.localizedDescription)
                     if PhotoLibraryFailure.isCloudUnavailable(error) {
                         if !isAttach {

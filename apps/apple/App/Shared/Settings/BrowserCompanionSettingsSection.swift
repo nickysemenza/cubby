@@ -49,8 +49,7 @@ struct BrowserCompanionSettingsSection: View {
     private var connectedSection: some View {
         Section {
             if let loadError {
-                Text(loadError).foregroundStyle(CubbyTokens.destructive)
-                Button("Try again") { Task { await load() } }
+                InlineLoadFailure(message: loadError) { await load() }
             } else if let overview {
                 if overview.activeGrants.isEmpty {
                     Text("No browsers connected yet.").foregroundStyle(.secondary)
@@ -201,6 +200,7 @@ struct BrowserCompanionSettingsSection: View {
                 try await SFSafariApplication.showPreferencesForExtension(withIdentifier: extensionID)
                 actionError = nil
             } catch {
+                // device-error-ok: Safari
                 actionError = error.localizedDescription
             }
         }

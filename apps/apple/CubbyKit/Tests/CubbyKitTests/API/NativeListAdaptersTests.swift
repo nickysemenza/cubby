@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -7,21 +8,7 @@ import Testing
 @testable import CubbyKitPhoto
 @testable import CubbyKitWorkflows
 
-private final class NativeListStub: URLProtocol, @unchecked Sendable {
-    static let handler = Mutex<StubNetworking.Handler?>(nil)
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 })
-    }
-
-    override func stopLoading() {}
-
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
-}
+private typealias NativeListStub = StubURLProtocol<NativeListAdaptersTests>
 
 @Suite("Native list adapters", .timeLimit(.minutes(1)), .serialized)
 @MainActor
@@ -55,7 +42,9 @@ struct NativeListAdaptersTests {
         let requests = Mutex<[(String, Data?)]>([])
         NativeListStub.handler.withLock { handler in
             handler = { request in
-                requests.withLock { $0.append((request.url?.path ?? "", try? Self.requestBody(request))) }
+                requests.withLock {
+                    $0.append((request.url?.path ?? "", try? StubNetworking.requestBody(request)))
+                }
                 return (200, Self.pagePayload(Self.cookbooks))
             }
         }
@@ -104,7 +93,7 @@ struct NativeListAdaptersTests {
         let body = Mutex<Data?>(nil)
         NativeListStub.handler.withLock { handler in
             handler = { request in
-                body.withLock { $0 = try? Self.requestBody(request) }
+                body.withLock { $0 = try? StubNetworking.requestBody(request) }
                 return (200, Self.usdaPage)
             }
         }
@@ -161,7 +150,7 @@ struct NativeListAdaptersTests {
         NativeListStub.handler.withLock { handler in
             handler = { request in
                 requests.withLock {
-                    $0.append((request.url?.path ?? "", try? Self.requestBody(request)))
+                    $0.append((request.url?.path ?? "", try? StubNetworking.requestBody(request)))
                 }
                 switch request.url?.path {
                 case "/api/operations/entity.detail": return (200, Self.cookbookDetailPayload)
@@ -264,18 +253,4 @@ struct NativeListAdaptersTests {
         return try #require(envelope["input"])
     }
 
-    nonisolated private static func requestBody(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        let stream = try #require(request.httpBodyStream)
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
-            if count == 0 { return data }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-    }
 }

@@ -99,6 +99,7 @@ final class PhotoMatchInspectionModel {
                             modificationDate: record?.modificationDate)
                     } catch {
                         try check(token)
+                        // device-error-ok: local files
                         report?.cacheRead = .init(status: .failure, message: error.localizedDescription)
                         failure(error, stage: .cacheRead)
                     }
@@ -127,7 +128,7 @@ final class PhotoMatchInspectionModel {
                     )
                 } catch {
                     try check(token)
-                    report?.freshServerIndex = .init(status: .failure, message: error.localizedDescription)
+                    report?.freshServerIndex = .init(status: .failure, message: error.userMessage)
                     failure(error, stage: .freshIndex)
                 }
 
@@ -207,6 +208,7 @@ final class PhotoMatchInspectionModel {
     }
 
     func shareFailed(_ error: Error) {
+        // device-error-ok: local files
         exportError = error.localizedDescription
         Diagnostics.report(error, context: "photos.match.export")
     }
@@ -223,7 +225,7 @@ final class PhotoMatchInspectionModel {
     }
 
     private func failure(_ error: Error, stage: Report.Issue.Stage) {
-        report?.issues.append(.init(stage: stage, message: error.localizedDescription))
+        report?.issues.append(.init(stage: stage, message: error.userMessage))
         Diagnostics.report(error, context: "photos.match.\(stage.rawValue)")
     }
 
@@ -252,6 +254,7 @@ final class PhotoMatchInspectionModel {
         } catch {
             try check(token)
             shareFailed(error)
+            // device-error-ok: local files
             report?.issues.append(.init(stage: .export, message: error.localizedDescription))
         }
         stage = nil

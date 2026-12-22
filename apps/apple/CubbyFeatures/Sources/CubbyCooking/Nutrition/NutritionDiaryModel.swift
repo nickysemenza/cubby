@@ -59,9 +59,7 @@ final class NutritionDiaryModel {
     }
 
     private(set) var day: String
-    private(set) var state: TodaySectionState<MealNutritionOut> = .loading
-    private(set) var isLoading = false
-    private(set) var refreshError: String?
+    let summaryLoad = RetainedLoad<MealNutritionOut>(context: "nutrition.diary.load")
     private(set) var dayMealRows: [EntityRow] = []
     private(set) var people: [NutritionPersonOption] = []
     private(set) var recentFoods: [RecentFrequentFood] = []
@@ -103,10 +101,7 @@ final class NutritionDiaryModel {
         self.onMealMutation = onMealMutation
     }
 
-    var summary: MealNutritionOut? {
-        if case .loaded(let value) = state { return value }
-        return nil
-    }
+    var summary: MealNutritionOut? { summaryLoad.value }
 
     func target(for personID: String) -> NutritionBudgetTarget? { targets[personID] }
 
@@ -276,13 +271,9 @@ final class NutritionDiaryModel {
         if let newDay { day = newDay }
         generation += 1
         let currentGeneration = generation
-        isLoading = true
-        refreshError = nil
-        let retained = summary
         let targetDay = day
         let client = client
-
-        do {
+        let loaded = await summaryLoad.refresh { [self] in
             async let nutritionTask = client.mealNutrition(on: targetDay)
             async let mealsTask = client.list(
                 EntityCatalog[.meal], page: 1, pageSize: 30, sort: "date",
@@ -290,50 +281,36 @@ final class NutritionDiaryModel {
             async let statusTask = client.healthStatus(.init())
             let (nutritionOut, mealsPage, status) = try await (nutritionTask, mealsTask, statusTask)
             try Task.checkCancellation()
-            guard currentGeneration == generation else { return }
             activeMemberID = status.member
             people = status.members.map { NutritionPersonOption(id: $0.id, name: $0.name) }
-            state = .loaded(nutritionOut)
             dayMealRows = mealsPage.items
             ensureValidScope()
             targets = [:]
-            isLoading = false
-            if let start = DiaryWeekMath.weekStart(for: targetDay) {
-                for person in people.sorted(by: { $0.id == activePersonID && $1.id != activePersonID }) {
-                    let response = try? await client.diaryWeek(
-                        .init(ledgerPartyId: person.id, from: PlainDate(rawValue: start)))
-                    guard generation == currentGeneration, !Task.isCancelled else { return }
-                    if let response, person.id == activePersonID {
-                        applyWeek(
-                            start: start, personID: person.id, days: response.days.map(Self.weekDay(from:)))
-                    } else if response == nil && person.id == activePersonID {
-                        applyWeekFailure(
-                            start: start, personID: person.id,
-                            message: "Couldn’t load this week. Pull to refresh.")
-                    }
-                    guard let t = response?.days.first(where: { $0.date.rawValue == targetDay })?.targets
-                    else { continue }
-                    targets[person.id] = NutritionBudgetTarget(t)
+            return nutritionOut
+        }
+        guard loaded, !Task.isCancelled else { return }
+        if let start = DiaryWeekMath.weekStart(for: targetDay) {
+            for person in people.sorted(by: { $0.id == activePersonID && $1.id != activePersonID }) {
+                let response = try? await client.diaryWeek(
+                    .init(ledgerPartyId: person.id, from: PlainDate(rawValue: start)))
+                guard generation == currentGeneration, !Task.isCancelled else { return }
+                if let response, person.id == activePersonID {
+                    applyWeek(
+                        start: start, personID: person.id, days: response.days.map(Self.weekDay(from:)))
+                } else if response == nil && person.id == activePersonID {
+                    applyWeekFailure(
+                        start: start, personID: person.id,
+                        message: "Couldn’t load this week. Pull to refresh.")
                 }
+                guard let t = response?.days.first(where: { $0.date.rawValue == targetDay })?.targets
+                else { continue }
+                targets[person.id] = NutritionBudgetTarget(t)
             }
-            await loadFoodMarks()
+        }
+        await loadFoodMarks()
 
-            if forceHistory || historyLoadedForDay != targetDay {
-                await refreshHistory(around: targetDay, generation: currentGeneration)
-            }
-        } catch is CancellationError {
-            // Superseded by a newer day or refresh.
-        } catch {
-            guard currentGeneration == generation else { return }
-            let message = error.userMessage
-            if let retained {
-                state = .loaded(retained)
-                refreshError = message
-            } else {
-                state = .failed(message)
-            }
-            isLoading = false
-            Diagnostics.report(error, context: "nutrition.diary.load")
+        if forceHistory || historyLoadedForDay != targetDay {
+            await refreshHistory(around: targetDay, generation: currentGeneration)
         }
     }
 

@@ -1,4 +1,5 @@
 import CubbyKit
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -23,7 +24,7 @@ struct SessionTeardownTests {
         let held = server.hold("location.makeTree", token: "token-a-1")
         let client = model.client
         let late = Task { try await client.locationTree() }
-        await held.arrived()
+        await held.arrivals()
         await server.expire(model)
 
         await model.signIn(email: "a", password: "synthetic")
@@ -100,11 +101,11 @@ struct SessionTeardownTests {
         let owner = model.workOwner
         try old.store.save(.bearer(new.issue("b")), for: CubbyBaseURL.host(of: new.url))
 
-        let stopping = Latch()
-        AppHooks.stopHealth = { await stopping.pass() }
+        let stopping = Gate()
+        AppHooks.stopHealth = { await stopping.hold() }
         defer { AppHooks.stopHealth = {} }
         await old.expire(model)
-        await stopping.arrived()
+        await stopping.arrivals()
         model.baseURL = new.url
         stopping.open()
         await observe { model.accountID != nil && model.phase == .signedIn }
@@ -126,7 +127,7 @@ struct SessionTeardownTests {
 
         let held = old.hold("sign-out", token: "token-a-1")
         let signOut = Task { await model.signOut() }
-        await held.arrived()
+        await held.arrivals()
         model.baseURL = new.url
         await observe { model.accountID != nil && model.phase == .signedIn }
         held.open()
@@ -235,20 +236,28 @@ private nonisolated final class StubServer: Sendable {
         var counts: [String: Int] = [:]
         var refused: Set<String> = []
         var signOuts: [String] = []
-        var holds: [String: Latch] = [:]
+        var holds: [String: Gate] = [:]
     }
     private let state = Mutex(State())
+    private static let all = Mutex<[String: StubServer]>([:])
+    private typealias Stub = StubURLProtocol<SessionTeardownTests>
 
     init() {
         let host = "\(UUID().uuidString.lowercased()).invalid"
         url = URL(string: "https://\(host)")!
-        StubProtocol.servers.withLock { $0[host] = self }
+        Self.all.withLock { $0[host] = self }
+        Stub.answer { request in
+            guard let server = Self.all.withLock({ $0[request.url?.host() ?? ""] }) else {
+                throw URLError(.cannotFindHost)
+            }
+            return await server.answer(request)
+        }
     }
 
     var signOuts: [String] { state.withLock { $0.signOuts } }
 
     @MainActor func model() -> AppModel {
-        AppModel.preview(signedIn: false, baseURL: url, store: store, protocolClass: StubProtocol.self)
+        AppModel.preview(signedIn: false, baseURL: url, store: store, protocolClass: Stub.self)
     }
 
     func issue(_ account: String) -> String {
@@ -260,11 +269,11 @@ private nonisolated final class StubServer: Sendable {
         }
     }
 
-    /// Holds the next answer to a path ending in `name` for `token` until the latch opens.
-    func hold(_ name: String, token: String) -> Latch {
-        let latch = Latch()
-        state.withLock { $0.holds["\(name)|\(token)"] = latch }
-        return latch
+    /// Holds the next answer to a path ending in `name` for `token` until the gate opens.
+    func hold(_ name: String, token: String) -> Gate {
+        let gate = Gate()
+        state.withLock { $0.holds["\(name)|\(token)"] = gate }
+        return gate
     }
 
     /// Refuses the model's current token and has it find out from an ordinary request.
@@ -303,18 +312,18 @@ private nonisolated final class StubServer: Sendable {
         }
     }
 
-    func answer(_ request: URLRequest) async -> (status: Int, headers: [String: String], body: Data) {
+    func answer(_ request: URLRequest) async -> StubResponse {
         let path = request.url!.path
         let name = request.url!.lastPathComponent
         if path == "/api/auth/sign-in/email" {
-            let body = request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data()
+            let body = (try? StubNetworking.requestBody(request)) ?? Data()
             let email = (try? JSONDecoder().decode(JSONValue.self, from: body))?["email"]?.stringValue
-            return (200, ["set-auth-token": issue(email ?? "nobody")], Data("{}".utf8))
+            return StubResponse(200, Data("{}".utf8), headers: ["set-auth-token": issue(email ?? "nobody")])
         }
         let token = request.value(forHTTPHeaderField: "Authorization")?
             .replacingOccurrences(of: "Bearer ", with: "")
-        if let token, let latch = state.withLock({ $0.holds.removeValue(forKey: "\(name)|\(token)") }) {
-            await latch.pass()
+        if let token, let gate = state.withLock({ $0.holds.removeValue(forKey: "\(name)|\(token)") }) {
+            await gate.hold()
         }
         let account = state.withLock { state -> String? in
             guard let token, !state.refused.contains(token) else { return nil }
@@ -323,71 +332,11 @@ private nonisolated final class StubServer: Sendable {
         }
         switch (name, account) {
         case ("get-session", let account?):
-            return (200, [:], Data(#"{"session":{},"user":{"id":"\#(account)"}}"#.utf8))
-        case ("get-session", nil): return (200, [:], Data("null".utf8))
-        case ("sign-out", _): return (200, [:], Data("{}".utf8))
-        case (_, nil): return (401, [:], Data("{}".utf8))
-        default: return (500, [:], Data("{}".utf8))
+            return StubResponse(200, Data(#"{"session":{},"user":{"id":"\#(account)"}}"#.utf8))
+        case ("get-session", nil): return StubResponse(200, Data("null".utf8))
+        case ("sign-out", _): return StubResponse(200, Data("{}".utf8))
+        case (_, nil): return StubResponse(401, Data("{}".utf8))
+        default: return StubResponse(500, Data("{}".utf8))
         }
-    }
-
-    private static func read(_ stream: InputStream) -> Data {
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
-            data.append(contentsOf: buffer.prefix(count))
-        }
-        return data
-    }
-}
-
-private nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
-    static let servers = Mutex<[String: StubServer]>([:])
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let server = Self.servers.withLock({ $0[request.url?.host() ?? ""] }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
-            return
-        }
-        // URLProtocol is not Sendable; its client is only messaged once the answer is ready.
-        nonisolated(unsafe) let stub = self
-        let request = request
-        Task.detached {
-            let answer = await server.answer(request)
-            let response = HTTPURLResponse(
-                url: request.url!, statusCode: answer.status, httpVersion: "HTTP/1.1",
-                headerFields: answer.headers.merging(["Content-Type": "application/json"]) { $1 })!
-            stub.client?.urlProtocol(stub, didReceive: response, cacheStoragePolicy: .notAllowed)
-            stub.client?.urlProtocol(stub, didLoad: answer.body)
-            stub.client?.urlProtocolDidFinishLoading(stub)
-        }
-    }
-    override func stopLoading() {}
-}
-
-/// Parks callers until opened, and says when the first one is there.
-private nonisolated final class Latch: Sendable {
-    private let reached = AsyncStream<Void>.makeStream()
-    private let opened = AsyncStream<Void>.makeStream()
-
-    func pass() async {
-        reached.continuation.finish()
-        for await _ in opened.stream {}
-    }
-    func arrived() async { for await _ in reached.stream {} }
-    func open() { opened.continuation.finish() }
-}
-
-/// Suspends until observed state satisfies `condition`.
-@MainActor
-private func observe(until condition: @escaping @MainActor @Sendable () -> Bool) async {
-    while !Task.isCancelled {
-        let (changed, change) = AsyncStream<Void>.makeStream()
-        if withObservationTracking(condition, onChange: { change.finish() }) { return }
-        for await _ in changed {}
     }
 }

@@ -24,7 +24,7 @@ public final class ReportBatchModel: PolledReadOwner {
     public var isLoading: Bool { poll.isLoading }
     /// The last read's failure, kept whole so the app reports the cause, not its text.
     public private(set) var loadFailure: (any Error)?
-    public var loadError: String? { loadFailure?.localizedDescription }
+    public var loadError: String? { loadFailure?.userMessage }
     public private(set) var live = false
     /// The record's status as of the last read: a screen whose own header follows the record
     /// (a Run detail) reads it here instead of polling the record separately.

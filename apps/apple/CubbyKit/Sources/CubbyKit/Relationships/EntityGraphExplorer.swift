@@ -56,7 +56,7 @@ public final class EntityGraphExplorer {
             rebuildVisible()
         } catch {
             guard requestGeneration == generation else { return }
-            if !(error is CancellationError) { errors[root.stableKey] = error.localizedDescription }
+            if !(error is CancellationError) { errors[root.stableKey] = error.userMessage }
         }
         guard requestGeneration == generation else { return }
         tasks[root.stableKey] = nil
@@ -143,7 +143,7 @@ public final class EntityGraphExplorer {
             return requestGeneration == generation ? page : nil
         } catch {
             if requestGeneration == generation, !(error is CancellationError) {
-                errors[key] = error.localizedDescription
+                errors[key] = error.userMessage
             }
             return nil
         }

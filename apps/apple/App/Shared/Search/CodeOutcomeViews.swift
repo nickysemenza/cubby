@@ -19,21 +19,31 @@ struct ProductMatchesPanel: View {
                 Text("\(rows.count) products carry this code").cubbyEyebrow()
                 Text(code).font(.cubbyCode).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            SheetCard(padding: 0, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 {
-                        SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
-                    }
-                    Button {
-                        onSelect(row)
-                    } label: {
-                        EntityRowView(key: .product, row: row)
-                            .padding(.horizontal, CubbyTokens.Space.md)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("code.match.\(row.id)")
+            ProductMatchRows(rows: rows, onSelect: onSelect)
+        }
+    }
+}
+
+/// The candidate products as one card of tappable record rows.
+struct ProductMatchRows: View {
+    let rows: [EntityRow]
+    let onSelect: (EntityRow) -> Void
+
+    var body: some View {
+        SheetCard(padding: 0, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 {
+                    SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
                 }
+                Button {
+                    onSelect(row)
+                } label: {
+                    EntityRowView(key: .product, row: row)
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("code.match.\(row.id)")
             }
         }
     }

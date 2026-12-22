@@ -163,17 +163,9 @@ struct BarcodeFoodLogSheet: View {
                 {
                     Section("Portion & diner") {
                         LabeledContent("Product", value: productName)
-                        Picker("Meal", selection: $selectedSlot) {
-                            ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { slot in
-                                Label(slot.title, icon: slot.icon).tag(slot)
-                            }
-                        }
+                        MealSlotPicker(selection: $selectedSlot)
                         if !model.people.isEmpty {
-                            Picker("For", selection: $selectedPersonID) {
-                                ForEach(model.people) { person in
-                                    Text(person.name).tag(person.id)
-                                }
-                            }
+                            DinerPicker(people: model.people, selection: $selectedPersonID)
                         }
                         if let other = otherPerson {
                             Toggle("Also log for \(other.name)", isOn: $logForBoth)

@@ -898,11 +898,7 @@ public actor HealthSyncEngine {
             if checkpointReplaced(identifier, since: revision) { return }
             checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
             checkpoint.recentPassComplete = true
-            checkpoint.waitingForUnlock = false
-            checkpoint.needsAuthorization = false
-            checkpoint.consecutiveFailures = 0
-            checkpoint.nextRetryAt = nil
-            checkpoint.lastErrorSummary = nil
+            checkpoint.clearFailure()
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
             // Let every selected type publish its recent window before the historical drain.
             enqueue([identifier])
@@ -950,12 +946,7 @@ public actor HealthSyncEngine {
                     checkpoint.backfillComplete = true
                 }
                 if checkpointReplaced(identifier, since: revision) { return }
-                checkpoint.lastSuccessAt = Date()
-                checkpoint.waitingForUnlock = false
-                checkpoint.needsAuthorization = false
-                checkpoint.consecutiveFailures = 0
-                checkpoint.nextRetryAt = nil
-                checkpoint.lastErrorSummary = nil
+                checkpoint.markSucceeded()
                 saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
                 return
             }
@@ -992,16 +983,11 @@ public actor HealthSyncEngine {
             if checkpointReplaced(identifier, since: revision) { return }
             // Durable checkpoint commit: ONLY reached after every batch in this page succeeded.
             checkpoint.setAnchor(page.newAnchor)
-            checkpoint.lastSuccessAt = Date()
             checkpoint.lastUploadedSampleCount = counts.samplesUploaded
             checkpoint.lastDeletedCount = counts.deletionsUploaded
             checkpoint.totalUploadedSampleCount += counts.samplesUploaded
             if !checkpoint.backfillComplete { checkpoint.drainedCount += page.fetchedCount }
-            checkpoint.waitingForUnlock = false
-            checkpoint.needsAuthorization = false
-            checkpoint.consecutiveFailures = 0
-            checkpoint.nextRetryAt = nil
-            checkpoint.lastErrorSummary = nil
+            checkpoint.markSucceeded()
             checkpoint.backfillComplete = checkpoint.backfillComplete || isFinalPage
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
 
@@ -1245,14 +1231,9 @@ public actor HealthSyncEngine {
             }
             if checkpointReplaced(identifier, since: revision) { return }
             checkpoint.recentPassComplete = true
-            checkpoint.lastSuccessAt = Date()
             checkpoint.lastUploadedSampleCount = 0
             checkpoint.lastDeletedCount = 0
-            checkpoint.waitingForUnlock = false
-            checkpoint.needsAuthorization = false
-            checkpoint.consecutiveFailures = 0
-            checkpoint.nextRetryAt = nil
-            checkpoint.lastErrorSummary = nil
+            checkpoint.markSucceeded()
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
             return
         }
@@ -1273,15 +1254,10 @@ public actor HealthSyncEngine {
         checkpoint.setAnchor(newAnchor)
         checkpoint.backfillComplete = true
         checkpoint.recentPassComplete = true
-        checkpoint.lastSuccessAt = Date()
         checkpoint.lastUploadedSampleCount = counts.samplesUploaded
         checkpoint.lastDeletedCount = 0
         checkpoint.totalUploadedSampleCount += counts.samplesUploaded
-        checkpoint.waitingForUnlock = false
-        checkpoint.needsAuthorization = false
-        checkpoint.consecutiveFailures = 0
-        checkpoint.nextRetryAt = nil
-        checkpoint.lastErrorSummary = nil
+        checkpoint.markSucceeded()
         saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
     }
 
@@ -1381,12 +1357,7 @@ public actor HealthSyncEngine {
                 totalUploaded += slice.count
                 checkpoint.totalUploadedSampleCount += slice.count
                 checkpoint.lastUploadedSampleCount = slice.count
-                checkpoint.lastSuccessAt = Date()
-                checkpoint.waitingForUnlock = false
-                checkpoint.needsAuthorization = false
-                checkpoint.consecutiveFailures = 0
-                checkpoint.nextRetryAt = nil
-                checkpoint.lastErrorSummary = nil
+                checkpoint.markSucceeded()
                 if isLast {
                     checkpoint.backfillComplete = true
                     checkpoint.recentPassComplete = true
@@ -1400,14 +1371,9 @@ public actor HealthSyncEngine {
         if checkpointReplaced(identifier, since: revision) { return }
         checkpoint.backfillComplete = true
         checkpoint.recentPassComplete = true
-        checkpoint.lastSuccessAt = Date()
         checkpoint.lastUploadedSampleCount = totalUploaded
         checkpoint.lastDeletedCount = 0
-        checkpoint.waitingForUnlock = false
-        checkpoint.needsAuthorization = false
-        checkpoint.consecutiveFailures = 0
-        checkpoint.nextRetryAt = nil
-        checkpoint.lastErrorSummary = nil
+        checkpoint.markSucceeded()
         saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
     }
 

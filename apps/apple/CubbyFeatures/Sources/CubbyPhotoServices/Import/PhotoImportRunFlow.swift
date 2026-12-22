@@ -412,6 +412,7 @@ package final class PhotoImportRunFlow {
                     notificationsRequested: notifyWhenReady, at: url)
             } catch {
                 Diagnostics.report(error, context: "photos.import.persistSelection")
+                // device-error-ok: the photo library
                 prepareError = error.localizedDescription
                 return
             }

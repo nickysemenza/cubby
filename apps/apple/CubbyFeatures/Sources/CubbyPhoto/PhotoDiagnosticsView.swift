@@ -57,6 +57,7 @@ final class PhotoDiagnosticsModel {
             } catch {
                 guard generation == self.generation else { return }
                 Diagnostics.report(error, context: "photos.diagnostics")
+                // device-error-ok: on-device analysis
                 self.state = .failed(error.localizedDescription)
             }
         }

@@ -12,7 +12,7 @@ import Synchronization
 /// the way that work would.
 // `nonisolated` because the app test targets default to MainActor isolation, and a double parks
 // on the gate from any isolation.
-nonisolated final class Gate: Sendable {
+public nonisolated final class Gate: Sendable {
     private struct Parked {
         let id: Int
         let continuation: CheckedContinuation<Void, any Error>
@@ -39,15 +39,15 @@ nonisolated final class Gate: Sendable {
     }
     private let state: Mutex<State>
 
-    init(open: Bool = false) {
+    public init(open: Bool = false) {
         state = Mutex(State(isOpen: open))
     }
 
     /// How many callers have reached the gate.
-    var arrived: Int { state.withLock { $0.arrived } }
+    public var arrived: Int { state.withLock { $0.arrived } }
 
     /// Records an arrival and suspends until released, opened, or cancelled.
-    func pass() async throws {
+    public func pass() async throws {
         let id = nextID()
         try await withTaskCancellationHandler {
             try await park(id: id, cancellable: true)
@@ -62,13 +62,13 @@ nonisolated final class Gate: Sendable {
     /// Records an arrival and suspends until released or opened, ignoring cancellation, so a
     /// superseded request answers only when the test lets it. It parks a double's task, never the
     /// test's own, so a time-limited test still unwinds through `arrivals(_:)`.
-    func hold() async {
+    public func hold() async {
         try? await park(id: nextID(), cancellable: false)
     }
 
     /// `hold()` for a synchronous double such as a URL protocol handler. Block only a thread
-    /// nothing else in the test needs (`StubNetworking.startLoading(detached: true)`).
-    func holdBlocking() {
+    /// nothing else in the test needs (`StubURLProtocol.session(parking: true)`).
+    public func holdBlocking() {
         let released = DispatchSemaphore(value: 0)
         Task {
             await hold()
@@ -104,13 +104,13 @@ nonisolated final class Gate: Sendable {
     }
 
     /// Records an arrival without parking, for a double that only reports it was reached.
-    func signal() {
+    public func signal() {
         for watcher in state.withLock({ $0.arrive() }) { watcher.resume() }
     }
 
     /// Suspends until at least `count` callers have reached the gate, or the waiting task is
     /// cancelled (a test's time limit), so a double that is never reached fails rather than hangs.
-    func arrivals(_ count: Int = 1) async {
+    public func arrivals(_ count: Int = 1) async {
         let id = nextID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -130,7 +130,7 @@ nonisolated final class Gate: Sendable {
     }
 
     /// Lets the `count` earliest parked callers through; any not yet parked pass on arrival.
-    func release(_ count: Int = 1) {
+    public func release(_ count: Int = 1) {
         let released = state.withLock { state in
             let released = Array(state.parked.prefix(count))
             state.parked.removeFirst(released.count)
@@ -141,7 +141,7 @@ nonisolated final class Gate: Sendable {
     }
 
     /// Lets every parked and future caller through.
-    func open() {
+    public func open() {
         let released = state.withLock { state in
             state.isOpen = true
             defer { state.parked = [] }
@@ -155,7 +155,7 @@ nonisolated final class Gate: Sendable {
 /// changes. The condition must read `@Observable` state: a change to anything else never wakes
 /// it, and a value that turns true and back between two reads is missed.
 @MainActor
-func observe(until condition: @escaping @MainActor @Sendable () -> Bool) async {
+public func observe(until condition: @escaping @MainActor @Sendable () -> Bool) async {
     // Not `Observations`: its `@isolated(any)` closure parameter crashes Swift 6.3.3
     // (Xcode 26.6) in IR generation, whether passed a stored closure or a literal.
     while !Task.isCancelled {

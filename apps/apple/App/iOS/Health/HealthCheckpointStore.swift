@@ -58,6 +58,19 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
         self.drainedCount = try container.decodeIfPresent(Int.self, forKey: .drainedCount) ?? 0
     }
 
+    mutating func clearFailure() {
+        waitingForUnlock = false
+        needsAuthorization = false
+        consecutiveFailures = 0
+        nextRetryAt = nil
+        lastErrorSummary = nil
+    }
+
+    mutating func markSucceeded() {
+        lastSuccessAt = Date()
+        clearFailure()
+    }
+
     func decodedAnchor() -> HKQueryAnchor? {
         guard let anchorData else { return nil }
         return try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: anchorData)

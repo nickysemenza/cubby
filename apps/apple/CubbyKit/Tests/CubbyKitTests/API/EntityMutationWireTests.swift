@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -8,17 +9,7 @@ import zlib
 @testable import CubbyKitPhoto
 @testable import CubbyKitWorkflows
 
-private final class JSONNullStub: URLProtocol, @unchecked Sendable {
-    static let handler = Mutex<StubNetworking.Handler?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 })
-    }
-    override func stopLoading() {}
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
-}
+private typealias JSONNullStub = StubURLProtocol<EntityMutationWireTests>
 
 /// A save is one `entity.mutate` POST with its composed command inside the JSON operation envelope:
 /// a cleared key is an explicit `null` and an omitted key means "leave as is".
@@ -52,7 +43,7 @@ struct EntityMutationWireTests {
         let seen = Mutex<[Seen]>([])
         JSONNullStub.handler.withLock { handler in
             handler = { request in
-                let data = (try? Self.requestBody(request)) ?? Data()
+                let data = (try? StubNetworking.requestBody(request)) ?? Data()
                 let encoding = request.value(forHTTPHeaderField: "Content-Encoding")
                 let json = encoding == "gzip" ? Self.gunzip(data) : data
                 let envelope = (try? JSONDecoder().decode(JSONValue.self, from: json)) ?? .null
@@ -74,22 +65,6 @@ struct EntityMutationWireTests {
         }
         try await body(try makeClient())
         return seen.withLock { $0 }
-    }
-
-    private static func requestBody(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        let stream = try #require(request.httpBodyStream)
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
-            if count == 0 { break }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-        return data
     }
 
     private static func gunzip(_ body: Data) -> Data {

@@ -107,7 +107,7 @@ final class TodayNeedsYouModel {
     }
 
     private func report(_ error: any Error) {
-        self.error = error.localizedDescription
+        self.error = error.userMessage
         Diagnostics.report(error, context: "machinery.needsYou")
     }
 
