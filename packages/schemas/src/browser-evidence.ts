@@ -381,6 +381,8 @@ export const browserEvidenceRunInput = z.strictObject({
   attempts: z.int().min(0).max(3),
   leaseUntil: z.iso.datetime().nullable(),
   retryAfter: z.iso.datetime().nullable(),
+  /** The store last asked for a sign-in or a check, whatever came after. */
+  challengedAt: z.iso.datetime().optional(),
   result: retainedResult.nullable(),
 });
 export type BrowserEvidenceRunInput = z.infer<typeof browserEvidenceRunInput>;

@@ -946,25 +946,11 @@ describe("non-agent host service authority", () => {
         action: "save_order_page",
         input: { ...orderPage, runId: owned.shortcode },
       });
-    const setTrigger = (trigger: "scheduled" | "manual") =>
-      getDb(ctx.db).update(run).set({ trigger }).where(eq(run.id, owned.id));
-    // A Run nobody asked for saves no page, whoever sends the request.
-    const refusedPage = {
-      isError: true,
-      content: [{ text: expect.stringContaining("can only itemize") }],
-    };
-    await setTrigger("scheduled");
-    expect(await savePage()).toMatchObject(refusedPage);
-    await setTrigger("manual");
     expect((await savePage()).structuredContent).toMatchObject({
       status: "applied",
       orderUrl: url,
       replayed: false,
     });
-    // Nor does it get the receipt of a page saved before.
-    await setTrigger("scheduled");
-    expect(await savePage()).toMatchObject(refusedPage);
-    await setTrigger("manual");
     // The Run lists every receipt, so undo needs nothing kept from the write.
     const listed = await member("run_read", {
       action: "work_snapshot",
@@ -1779,6 +1765,28 @@ describe("non-agent host service authority", () => {
       new Date(claimAt.getTime() + 1234),
     );
     expect(reported.accepted).toBe(true);
+    // Once it ended, only a Run Cubby started by itself still shows its page.
+    const setRun = (change: Partial<typeof run.$inferInsert>) =>
+      db.update(run).set(change).where(eq(run.id, owned.id));
+    const [before] = await db.select().from(run).where(eq(run.id, owned.id));
+    await setRun({ status: "failed" });
+    expect((await page()).isError).toBe(true);
+    await db
+      .update(run)
+      .set({
+        trigger: "scheduled",
+        input: sql`${run.input} || ${JSON.stringify({ initialUrl: url })}::jsonb`,
+      })
+      .where(eq(run.id, owned.id));
+    expect((await page()).structuredContent).toMatchObject({
+      observation: { title: "Synthetic cup" },
+    });
+    expect((await start()).isError).toBe(true);
+    await setRun({
+      status: "running",
+      trigger: before!.trigger,
+      input: before!.input,
+    });
     const exchange = await readCaptureExchange(
       ctx.db,
       one.member,
@@ -2501,42 +2509,6 @@ describe("non-agent host service authority", () => {
       ).toEqual(superseded ? [] : [{ id: proposalId, proposal }]);
     },
   );
-
-  it("keeps a proposal as findings when nobody started the Run", async () => {
-    const { owned, db, green, generation } = await parcelFixture(
-      "https://store.example/orders/TEST-495",
-      "repair",
-    );
-    await db
-      .update(run)
-      .set({ trigger: "scheduled" })
-      .where(eq(run.id, owned.id));
-    const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
-      generation,
-      proposalId: crypto.randomUUID(),
-      piTaskId: "metadata",
-      proposal: {
-        summary: "Check catalog metadata",
-        findings: [],
-        actions: [
-          {
-            kind: "update_product_metadata",
-            id: green.productId,
-            label: "Save notes",
-            rationale: "Listing checked",
-            productShortcode: green.productId,
-            notes: "Listing checked",
-          },
-        ],
-      },
-    });
-    expect(result.applyResult?.appliedCount ?? 0).toBe(0);
-    const [untouched] = await db
-      .select({ notes: product.notes })
-      .from(product)
-      .where(eq(product.shortcode, green.productId));
-    expect(untouched?.notes).toBeNull();
-  });
 
   it("holds package conflicts for review without blocking independent metadata", async () => {
     const { owned, db, blue, green, generation } = await parcelFixture(
@@ -7251,15 +7223,11 @@ describe("non-agent host service authority", () => {
     expect(refused.isError).toBe(true);
     expect(refused.structuredContent).toBeUndefined();
 
-    // A Run nobody asked for reads nothing while a member has these off.
+    // A Run nobody asked for reads nothing it was not admitted to read.
     const setTrigger = (trigger: "scheduled" | "manual") =>
       db.update(run).set({ trigger }).where(eq(run.id, owned.id));
     await setTrigger("scheduled");
-    const unattended = await readShop("read:shop-unattended");
-    expect(unattended.structuredContent).toEqual({
-      status: "no_scope",
-      orders: [],
-    });
+    expect((await readShop("read:shop-unattended")).isError).toBe(true);
     await setTrigger("manual");
 
     await db

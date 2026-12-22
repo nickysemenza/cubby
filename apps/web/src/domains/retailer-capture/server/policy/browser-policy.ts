@@ -9,6 +9,20 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 /** A stored settings row, or none: a missing row reads as the defaults. */
 export type SettingsRow = Partial<BrowserCompanionSettings> | null | undefined;
 
+const CUBBY_FORBIDDEN_HOSTS = new Set([
+  "cubby.nickysemenza.com",
+  "localhost",
+  "127.0.0.1",
+]);
+
+export function isForbiddenBrowserHost(host: string): boolean {
+  const normalized = normalizeBrowserDomain(host);
+  if (!normalized) return true;
+  if (CUBBY_FORBIDDEN_HOSTS.has(normalized)) return true;
+  if (normalized.endsWith(".localhost")) return true;
+  return false;
+}
+
 const domainList = (values: unknown): string[] =>
   Array.isArray(values)
     ? [

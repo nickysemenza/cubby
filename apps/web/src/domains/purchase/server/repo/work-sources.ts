@@ -1,5 +1,5 @@
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
-import { and, sql } from "drizzle-orm";
+import { and, or, sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, vendor } from "~/server/db/schema";
@@ -16,15 +16,15 @@ import {
   workAcceptedOrderOwnersFor,
 } from "./work-owners";
 
-/** A live Purchase that needs its items listed and lists none. Work and
- * repair admission read the same rule. */
-export const purchaseMissesItems = () =>
+/** A live Purchase that needs its items listed and lists none, or lists them
+ * as `unless` allows. Work and repair admission read the same rule. */
+export const purchaseMissesItems = (unless?: SQL) =>
   and(
     notDeleted(purchase),
     sql`NOT ${liveWaiver("purchase", "purchase_itemization", purchase)}`,
     sql`${purchase.lifecycleDisposition} IS DISTINCT FROM ${"cancelled"}`,
     sql`${purchaseItemizationExpectationSql("Purchase")} = ${itemizationExpectation.enum.required}`,
-    sql`NOT ${purchaseListsItemsSql("Purchase")}`,
+    or(sql`NOT ${purchaseListsItemsSql("Purchase")}`, unless),
   );
 
 export const purchaseMissingItemsWorkSource = recordWorkSource({

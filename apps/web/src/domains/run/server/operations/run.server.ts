@@ -19,6 +19,7 @@ import {
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
 import {
   loadActivePurchaseRepairRun,
+  loadRepairRun,
   isOriginAllowedForRun,
 } from "~/domains/retailer-capture/server/operations/browser-command-lifecycle";
 import {
@@ -40,9 +41,9 @@ import {
   saveOrderPage,
   undoRepairWrite,
 } from "~/domains/retailer-capture/server/operations/save-order-page";
+import { isUnattended } from "~/domains/retailer-capture/server/policy/unattended-repair";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
-import { repairStop } from "~/domains/retailer-capture/server/repo/repair-admission";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -141,6 +142,7 @@ async function withPrivateRepair<T>(
     db: Parameters<typeof loadPurchaseRepairContext>[0],
     id: RunId,
     dispatch: string | null,
+    auth: Awaited<ReturnType<typeof loadAgentMcpAuth>>,
   ) => Promise<T>,
   lock: true | "no key update" = true,
 ) {
@@ -176,7 +178,11 @@ async function withPrivateRepair<T>(
       (generation &&
         (auth.status !== "running" ||
           auth.dispatchEventId !== generation ||
-          !auth.grantId))
+          !auth.grantId)) ||
+      // A member may still look at a Run that has to stop. Its agent may not.
+      (delegated &&
+        isUnattended(auth) &&
+        !(await loadActivePurchaseRepairRun(tx, runId)))
     )
       throw createAppError(
         "RUN_CONTROL_REFUSED",
@@ -186,6 +192,7 @@ async function withPrivateRepair<T>(
       tx,
       runId,
       auth.status === "running" && auth.grantId ? auth.dispatchEventId : null,
+      auth,
     );
   });
 }
@@ -390,8 +397,13 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   browserPage: async (context, input) => {
     requireMemberControl(context.actorContext);
-    return withPrivateRepair(context, input.runId, (tx, id, dispatch) =>
-      readMemberPage(tx, id, dispatch, input.pageRef),
+    return withPrivateRepair(context, input.runId, (tx, id, dispatch, auth) =>
+      readMemberPage(
+        tx,
+        id,
+        isUnattended(auth) ? auth.dispatchEventId : dispatch,
+        input.pageRef,
+      ),
     );
   },
   itemizePurchase: async (context, { runId, ...request }) =>
@@ -438,13 +450,12 @@ export const runHandlers = implementOperationDomain(runContract, {
   repairShop: async (context, { runId }) => {
     const scope = () =>
       withPrivateRepair(context, runId, async (tx, id, dispatch) => {
-        const active = dispatch && (await loadActivePurchaseRepairRun(tx, id));
+        const active = dispatch && (await loadRepairRun(tx, id));
         if (!dispatch || !active || active.input.targetKind === "product")
           throw createAppError(
             "RUN_CONTROL_REFUSED",
             "An active private order repair is required.",
           );
-        if (await repairStop(tx, active)) return null;
         const settings = await readMemberSettings(tx, active.member);
         return repairShopScope(
           tx,
@@ -504,8 +515,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       request,
       (phase) =>
         withPrivateRepair(context, runId, async (tx, id, dispatch) => {
-          const active =
-            dispatch && (await loadActivePurchaseRepairRun(tx, id));
+          const active = dispatch && (await loadRepairRun(tx, id));
           if (!dispatch || !active || active.input.targetKind === "product")
             throw createAppError(
               "RUN_CONTROL_REFUSED",
