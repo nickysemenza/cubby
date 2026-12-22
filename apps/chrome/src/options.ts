@@ -411,8 +411,9 @@ async function pollRuns() {
   if (runPollTimer !== null) clearTimeout(runPollTimer);
   runPollTimer = null;
   const key = connKey;
+  const expectedGrantId = grantId;
   const { activeRuns } = await readSession();
-  if (!key || key !== connKey) return;
+  if (!expectedGrantId || key !== connKey) return;
   const codes = new Set(activeRuns.map((run) => run.runShortcode));
   for (const code of runStatuses.keys())
     if (!codes.has(code)) runStatuses.delete(code);
@@ -427,6 +428,7 @@ async function pollRuns() {
       sendToWorker<RunStatusResponse | null>({
         type: "run-status",
         runShortcode,
+        expectedGrantId,
       }).catch(() => null),
     ),
   );

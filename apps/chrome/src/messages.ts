@@ -66,7 +66,7 @@ export type WorkerRequest =
       targetLabel: string;
       expectedGrantId?: string;
     }
-  | { type: "run-status"; runShortcode: string }
+  | { type: "run-status"; runShortcode: string; expectedGrantId: string }
   | {
       type: "run-intervention";
       runShortcode: string;

@@ -1743,27 +1743,27 @@ async function startPopupInvestigate(
 
 async function readPopupRunStatus(
   runShortcode: string,
+  expectedGrantId: string,
 ): Promise<RunStatusResponse | null> {
   const { connection, paused, config } = await readState();
-  const initiatingGrantId = config?.config.grant.id ?? null;
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
-    !initiatingGrantId
+    config?.config.grant.id !== expectedGrantId
   )
     return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
-    { expectedGrantId: initiatingGrantId },
+    { expectedGrantId },
   ).catch(() => null);
   if (!res?.ok) return null;
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    await releaseFinishedRun(runShortcode, initiatingGrantId);
-    await markActiveRunTerminal(runShortcode, initiatingGrantId);
+    await releaseFinishedRun(runShortcode, expectedGrantId);
+    await markActiveRunTerminal(runShortcode, expectedGrantId);
   }
   return res.body;
 }
@@ -1824,7 +1824,7 @@ async function handle(
         () => startPopupInvestigate(request),
       );
     case "run-status":
-      return readPopupRunStatus(request.runShortcode);
+      return readPopupRunStatus(request.runShortcode, request.expectedGrantId);
     case "run-intervention": {
       const res = await popupPost<RunInterventionResponse>(
         `runs/${encodeURIComponent(request.runShortcode)}/intervention`,
@@ -1850,12 +1850,13 @@ async function handle(
         "Couldn’t save this. Try again.",
       );
     case "open-url-tab": {
-      const state = await readState();
+      // Without a live account there is no block list to check against.
+      const bound = await popupGrant();
       if (
-        state.paused ||
+        !bound.ok ||
         !isHttpsUrl(request.url) ||
-        isDenied(request.url, state) ||
-        (state.connection && onCubby(request.url, state.connection.origin))
+        isDenied(request.url, bound.state) ||
+        onCubby(request.url, bound.connection.origin)
       )
         return false;
       await chrome.tabs.create({ url: request.url, active: true });
