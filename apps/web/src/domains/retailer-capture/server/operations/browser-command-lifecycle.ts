@@ -717,6 +717,59 @@ function reusableObservation(
   };
 }
 
+/** What a repeated request gets: its own command's state, never a new visit. */
+function repeatedCommand(
+  existing: typeof browserAgentCommand.$inferSelect,
+  taskId: string,
+  input: z.output<typeof enqueueBrowserCommandInput>,
+  url: string,
+  allowedOrigins: Parameters<typeof scopeObservationLinks>[1],
+  settings: Parameters<typeof scopeObservationLinks>[2],
+) {
+  if (
+    existing.generation !== input.generation ||
+    taskId !== input.piTaskId ||
+    existing.url !== url ||
+    existing.kind !== input.kind ||
+    existing.sectionHint !== (input.sectionHint ?? null)
+  )
+    return {
+      status: "refused" as const,
+      reason: "Command identity has changed.",
+    };
+  if (existing.status === "completed" && existing.observation) {
+    return {
+      status: "already_completed" as const,
+      commandId: existing.id,
+      observation: scopeObservationLinks(
+        existing.observation,
+        allowedOrigins,
+        settings,
+      ),
+    };
+  }
+  if (
+    existing.status === "failed" ||
+    existing.status === "expired" ||
+    existing.status === "cancelled"
+  ) {
+    return {
+      status: "already_failed" as const,
+      commandId: existing.id,
+      url: existing.url,
+      errorCode: existing.errorCode ?? existing.status,
+      errorMessage:
+        existing.errorMessage ?? `Browser command ${existing.status}.`,
+    };
+  }
+  return {
+    status: "queued" as const,
+    commandId: existing.id,
+    url: existing.url,
+    expiresAt: existing.expiresAt.toISOString(),
+  };
+}
+
 export async function enqueueBrowserCommand(
   db: Database,
   runId: RunId,
@@ -851,50 +904,15 @@ export async function enqueueBrowserCommand(
         status: "refused" as const,
         reason: "The shared visit is no longer available.",
       };
-    if (existing) {
-      if (
-        existing.generation !== input.generation ||
-        (joined?.taskId ?? existing.piTaskId) !== input.piTaskId ||
-        existing.url !== parsedUrl.href ||
-        existing.kind !== input.kind ||
-        existing.sectionHint !== (input.sectionHint ?? null)
-      )
-        return {
-          status: "refused" as const,
-          reason: "Command identity has changed.",
-        };
-      if (existing.status === "completed" && existing.observation) {
-        return {
-          status: "already_completed" as const,
-          commandId: existing.id,
-          observation: scopeObservationLinks(
-            existing.observation,
-            loaded.input.allowedOrigins,
-            settings,
-          ),
-        };
-      }
-      if (
-        existing.status === "failed" ||
-        existing.status === "expired" ||
-        existing.status === "cancelled"
-      ) {
-        return {
-          status: "already_failed" as const,
-          commandId: existing.id,
-          url: existing.url,
-          errorCode: existing.errorCode ?? existing.status,
-          errorMessage:
-            existing.errorMessage ?? `Browser command ${existing.status}.`,
-        };
-      }
-      return {
-        status: "queued" as const,
-        commandId: existing.id,
-        url: existing.url,
-        expiresAt: existing.expiresAt.toISOString(),
-      };
-    }
+    if (existing)
+      return repeatedCommand(
+        existing,
+        joined?.taskId ?? existing.piTaskId,
+        input,
+        parsedUrl.href,
+        loaded.input.allowedOrigins,
+        settings,
+      );
 
     const targetGrantId =
       loaded.input.targetGrantId ??
