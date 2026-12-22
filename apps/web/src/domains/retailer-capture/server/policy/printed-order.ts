@@ -65,7 +65,7 @@ const tokens = (value: string) =>
 /** One of `values` on its own, not inside a longer word or number. */
 const standing = (...values: string[]) =>
   new RegExp(
-    `(?<![\\p{L}\\p{N}]|[\\p{L}\\p{N}][-_/.])(${values.map(escapeRegExp).join("|")})(?![-_/.]?[\\p{L}\\p{N}])`,
+    `(?<![\\p{L}\\p{N}]|[\\p{L}\\p{N}][-_/.])(${values.map((value) => escapeRegExp(value).replaceAll(" ", "\\s")).join("|")})(?![-_/.]?[\\p{L}\\p{N}])`,
     "u",
   );
 const prints = (text: string, value: string) =>
@@ -289,9 +289,50 @@ function refuseCues(page: BrowserCommandObservation) {
     );
 }
 
-/** A weight beside its price per weight, and a word that it is an estimate. */
+const orderIdsIn = (text: string) =>
+  [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
+    /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
+  );
+/** What a page says of one order. On a list, its rows up to the next order. */
+function partAbout(page: BrowserCommandObservation, key: string) {
+  const id = words(key);
+  if (page.kind !== "order_list")
+    return prints(
+      words([...printedLines(page), page.jsonLdSummary ?? ""].join(" ")),
+      id,
+    ) ||
+      page.finalUrl
+        .split(/[/?&=#]/u)
+        .some((part) => normalizeOrderKey(part) === key)
+      ? page
+      : null;
+  let own = false;
+  const text = page.text.split("\n").filter((line) => {
+    const others = [
+      ...orderIdsIn(words(line)),
+      ...(page.visibleOrders ?? []).map((entry) => words(entry.orderId)),
+    ];
+    if (prints(words(line), id)) own = true;
+    else if (others.some((other) => prints(words(line), other))) own = false;
+    return own;
+  });
+  const tables = page.tables.map(({ rows }) => ({
+    rows: rows.filter((row) => prints(words(row.join(" ")), id)),
+  }));
+  return {
+    ...page,
+    title: "",
+    headings: [],
+    text: text.join("\n"),
+    tables,
+    collapsedItems: [],
+    jsonLdSummary: undefined,
+  };
+}
+
+/** A weight beside its price per weight. */
 const WEIGHED =
-  /(?:\best(?:imated)?\b[^\d$]*)?(?<![\d.,])(\d*\.?\d+) ?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$[\d.,]+ ?(?:\/|per) ?(?:lb|pound|k?g|gram|oz|ounce)\b(?:[^\d$]*(?<!from )\best(?:imated)?\b)?/gu;
+  /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
@@ -311,24 +352,20 @@ export function checkStoredPage(
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   const jsonLd = documents(page.jsonLdSummary);
-  const id = words(order.orderId).replace(/^#\s*/u, "");
-  for (const own of [page, ...pages])
-    if (
-      own.kind !== "order_list" &&
-      [words(own.finalUrl), ...printedLines(own)].join(" ").includes(id)
-    )
-      refuseCues(own);
+  const key = normalizeOrderKey(order.orderId);
+  refuseCues(page);
+  for (const other of pages) {
+    const part = partAbout(other, key);
+    if (part) refuseCues(part);
+  }
   const lines = printedLines(page);
   const text = lines.join(" ");
   if (FOREIGN_CURRENCY.test(text) || !/\$|\busd\b/u.test(text))
     refuse("order_unclear", "The page is not in US dollars.", "currency");
-  const key = normalizeOrderKey(order.orderId);
   const named = [
     ...jsonLdOrderIds(jsonLd),
     ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
-    ...[...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
-      /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
-    ),
+    ...orderIdsIn(text),
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");
@@ -336,7 +373,8 @@ export function checkStoredPage(
   if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!prints(text, id)) missing("orderId", "this order number");
+  if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
+    missing("orderId", "this order number");
   const amounts = printedAmounts(text);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)
@@ -347,13 +385,15 @@ export function checkStoredPage(
   amount("subtotal", order.subtotal);
   amount("payments", ...order.payments.map((payment) => payment.amount));
   // Titles and, after each, what the page prints up to the next one.
-  const rows = text.split(
-    standing(
-      ...order.lines
-        .map(({ title }) => words(title))
-        .toSorted((a, b) => b.length - a.length),
-    ),
-  );
+  const rows = lines
+    .join("\n")
+    .split(
+      standing(
+        ...order.lines
+          .map(({ title }) => words(title))
+          .toSorted((a, b) => b.length - a.length),
+      ),
+    );
   for (const line of order.lines) {
     amount("lines", line.amount, line.unitPrice);
     const title = words(line.title);
@@ -363,10 +403,13 @@ export function checkStoredPage(
     if (line.unit && line.quantity === null)
       missing("lines", "how much of a measured item was bought");
     const weights = rows.flatMap((row, at) =>
-      rows[at - 1] === title
-        ? [...row.matchAll(WEIGHED)].map(([all, weight]) =>
-            /\best/u.test(all) ? null : Number(weight),
-          )
+      words(rows[at - 1] ?? "") === title
+        ? [...row.matchAll(WEIGHED)].map(({ 1: weight, index }) => {
+            const start = row.lastIndexOf("\n", index) + 1;
+            return /^.*(?<!from )\best(?:imated)?\b/u.test(row.slice(start))
+              ? null
+              : Number(weight);
+          })
         : [],
     );
     if (weights.length && !weights.includes(line.quantity ?? Number.NaN))
@@ -378,7 +421,7 @@ export function checkStoredPage(
     if (!prints(text, label) || /\byou(?:'re| are) saving\b/u.test(label))
       missing("charges", "one of the stated charge labels");
     // "$9.95 $0.00" right after a label strikes the first price out.
-    const struck = `${escapeRegExp(label)}[:*\\s]*(\\$[\\d.,]+) \\$`;
+    const struck = `${escapeRegExp(label)}[:*\\s]*(${MONEY.source}) (?:${MONEY.source})`;
     for (const [, price] of text.matchAll(new RegExp(struck, "gu")))
       if (printedAmounts(price!).has(Math.abs(toCents(charge.amount))))
         missing("charges", "one of the stated amounts as a charge");

@@ -315,17 +315,33 @@ You're saving $9.95`;
           }),
         ],
       );
-    expect(() => other({})).toThrow(unclear);
-    expect(() =>
-      other({
-        finalUrl: "https://shop.example/details",
-        text: "Order #: TEST-1001\nRefunded $5.00",
-      }),
-    ).toThrow(unclear);
+    const details = "https://shop.example/details";
+    const jsonLd = (orderNumber: string) =>
+      JSON.stringify([{ "@type": "Order", orderNumber }]);
+    const list = { kind: "order_list", finalUrl: details };
+    for (const page of [
+      {},
+      { finalUrl: details, text: "Order #: TEST-1001\nRefunded $5.00" },
+      { finalUrl: details, jsonLdSummary: jsonLd("TEST-1001") },
+      { ...list, text: "Order #TEST-1001 \u2014 Refunded $5.00" },
+      { ...list, text: "Order #TEST-1001\nCancelled\nOrder #TEST-1002" },
+      { ...list, text: "", tables: [{ rows: [["TEST-1001", "Cancelled"]] }] },
+    ])
+      expect(() => other(page)).toThrow(unclear);
     for (const page of [
       { text: MENU, links: [{ label: MENU, href: ACTIVITY }] },
       { finalUrl: "https://shop.example/orders/test-1002" },
-      { kind: "order_list" },
+      { finalUrl: "https://shop.example/orders/test-1001-2" },
+      { finalUrl: details, text: "Order #: TEST-1001-2\nOrder cancelled" },
+      { finalUrl: details, jsonLdSummary: jsonLd("TEST-1001-2") },
+      { finalUrl: details, jsonLdSummary: '[{"@type":"Pro' },
+      { ...list, text: "Order #TEST-1001-2 \u2014 Refunded $5.00" },
+      { ...list, text: "Order #TEST-1001\nOrder #TEST-1002\nCancelled" },
+      {
+        ...list,
+        text: "Order cancelled\nOrder #TEST-1001",
+        tables: [{ rows: [["TEST-1001"], ["TEST-1002", "Cancelled"]] }],
+      },
     ])
       expect(other(page)).toEqual(["4242"]);
   });
@@ -339,6 +355,8 @@ You're saving $9.95`;
     "6.00 lb ($3.50/lb) $21.00",
     "2\n6.00 lb ($3.50/lb)\n$21.00\nWeight adjusted from est. 5.50 lb",
     "6 lb\n$3.50 / lb\n$21.00",
+    "6 lb ($ 3.50/lb) $21.00",
+    "6 lb ($3.50/lb)\nEstimated tax $0.00\n$21.00",
   ])("takes the weight of %j as its quantity, not a count", (row) => {
     expect(weigh(row, 6)).toEqual(["4242"]);
     const unprinted = expect.objectContaining({
@@ -350,7 +368,7 @@ You're saving $9.95`;
   });
   it.each([
     "Est. 6.00 lb ($3.50/lb) $21.00",
-    "Estimated weight:\n6.00 lb ($3.50/lb) $21.00",
+    "Estimated weight: 6.00 lb ($3.50/lb) $21.00",
     "6.00 lb est. ($3.50/lb) $21.00",
     "6.00 lb ($3.50/lb) estimated $21.00",
   ])("takes no weight from %j", (row) => {
@@ -385,12 +403,12 @@ You're saving $9.95`;
     );
   });
 
-  it("refuses a struck price that is printed elsewhere too", () => {
+  it.each(["$1.50", "$ 1.50"])("refuses a struck %s printed twice", (price) => {
     const fee = { ...FEE, amount: 1.5 };
     const discount = { ...off("Delivery Discount"), amount: -1.5 };
     const text = TEXT.replace(
       "Delivery Fee: $9.95 $0.00",
-      "Pears 1.50 lb\nDelivery Fee: $1.50 $0.00\nDelivery Discount: $1.50 $0.00",
+      `Pears 1.50 lb\nDelivery Fee: ${price} $0.00\nDelivery Discount: ${price} $0.00`,
     );
     const unprinted = expect.objectContaining({
       reason: "not_printed",
