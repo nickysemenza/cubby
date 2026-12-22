@@ -114,7 +114,7 @@ export const recordRepairAsk = (tx: Database, ask: RepairAsk) =>
     getDb(tx),
     {
       runId: parseEntityId("run", ask.runId),
-      operationId: `${ASKED}:${ask.generation}:${ask.purchaseShortcode}:${ask.slot}`,
+      operationId: `${ASKED}:${ask.generation}:${ask.purchaseShortcode}:${ask.slot}:${ask.seen}`,
       kind: ASKED,
       inputFingerprint: ask.shown,
       state: "completed",
@@ -130,10 +130,9 @@ export async function readRunAsks(
   generation?: string,
 ) {
   const { result, runId: ofRun, operationId } = runOperation;
-  // What the key names after its dispatch.
-  const thing = sql`substring(${operationId} from ':[^:]+:(.+)$')`;
+  // Another page of the same thing asks about it once more, not anew.
   const rows = await repositoryQueries(db)
-    .selectDistinctOn([thing], { asked: result })
+    .selectDistinct({ asked: result })
     .from(runOperation)
     .where(
       and(
@@ -141,7 +140,7 @@ export async function readRunAsks(
         like(operationId, `${ASKED}:${generation ?? "%"}:%`),
       ),
     )
-    .orderBy(thing);
+    .orderBy(result);
   return rows.map(({ asked }) => askedAbout.parse(asked));
 }
 

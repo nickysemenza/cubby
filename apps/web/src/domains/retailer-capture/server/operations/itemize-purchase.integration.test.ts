@@ -2715,7 +2715,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           // It answers for that one change, not for later Runs.
           expect(await savePage({ requestKey: "fresh" })).toMatchObject({
             status: "refused",
-            reason: "needs_choice",
+            reason: applies ? "already_saved" : "needs_choice",
           });
         },
       );
@@ -4510,6 +4510,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it.each([
         ["Pine mug", "Desk lamp", false],
         ["Pine mug 12 oz", "Desk lamp 12 oz", false],
+        ["Pine mug 2 packs", "Desk lamp 2 packs", false],
+        ["Pine mug, 300 milliliters", "Desk lamp, 300 milliliters", false],
+        [
+          "Pine mug, 2 boxes of 6 pieces",
+          "Desk lamp, 2 boxes of 6 pieces",
+          false,
+        ],
+        ["Pine mugs 2 packs", "Boxed pine mug", true],
         [
           "Fernhollow Naturals Chicken & Maple Breakfast Sausage Patties, 16 OZ",
           "Fernhollow Farms Maple Chicken Breakfast Sausage Patties, 16 oz",
@@ -5275,6 +5283,62 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
 
+      it("keeps each order one dispatch asked about", async () => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const active = await repairRun(home, target, {
+          page: orderPage("Pine mug"),
+        });
+        await active.savePage();
+        const next = "TEST-3003";
+        await reread(active.run, orderPage("Pine mug", {}, next));
+        await active.savePage({ requestKey: "next", orderId: next });
+        const asks = await readRunAsks(ctx.db, active.run.id);
+        expect(asks.map(({ title }) => title).sort()).toEqual([
+          `Order ${ORDER}`,
+          `Order ${next}`,
+        ]);
+      });
+
+      it("asks nothing about a page that is saved already", async () => {
+        const { home, target, run: first, savePage } = await itemized();
+        expect(await savePage()).toMatchObject({ status: "applied" });
+        const other = await repairRun(home, target, { query: "?page=2" });
+        await other.savePage();
+        const [question] = await questions(home);
+        const [replace] = question!.parts![0]!.choices;
+        await answer(home, question!.id, [replace!.id]);
+        const [write] = await readRunRepairWrites(ctx.db, other.run.id);
+        await undoWrite(home, target.id, write!.receiptRef);
+        expect(await savePage({ requestKey: "again" })).toMatchObject({
+          reason: "already_saved",
+        });
+        expect(await questions(home)).toEqual([]);
+        expect(await readRunAsks(ctx.db, first.id)).toEqual([]);
+      });
+
+      it("asks nothing when another page is saved meanwhile", async () => {
+        const { home, target, savePage } = await itemized();
+        const saving = await withTransactionDatabase(ctx.db, async (tx) => {
+          await repositoryQueries(tx)
+            .insert(browserOrderLocator)
+            .values({
+              ledgerPartyId: home.party.id,
+              vendorId: home.vendor.id,
+              purchaseId: target.id,
+              orderKey: `order:${ORDER}`,
+              orderId: ORDER,
+              detailUrl: `https://${HOST}/meanwhile/1001`,
+              verifiedAt: new Date(),
+            });
+          const result = savePage();
+          await untilBlocked(tx);
+          return { result };
+        });
+        expect(await saving.result).toMatchObject({ reason: "conflict" });
+        expect(await questions(home)).toEqual([]);
+      });
+
       it("offers the Product with the item's code first, and links it next time", async () => {
         const home = await household();
         const named = await stocked(home, "Pine mug");
@@ -5332,7 +5396,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const isMissing = async () =>
           (
             await loadPurchaseRepairContext(ctx.db, active.id)
-          ).purchase!.gaps.includes("missing_order_url");
+          ).purchase?.gaps?.includes("missing_order_url");
         expect(await isMissing()).toBe(true);
         expect(await savePage()).toMatchObject({ status: "applied" });
         expect(await isMissing()).toBe(false);
@@ -5390,6 +5454,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(again!.parts![0]!.reason).toContain("undone or declined");
         const no = again!.parts![0]!.choices[1]!.id;
         await answer(home, again!.id, [no]);
+        expect(await readRunAsks(ctx.db, active.run.id)).toHaveLength(1);
         expect(await save("after no")).toMatchObject({ reason: "held" });
         expect(await questions(home)).toEqual([]);
       });

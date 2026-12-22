@@ -203,7 +203,8 @@ save what they prove and report the rest with citations.
    someone has taken that change back since. Report it so and do not save it
    again. \`refused\` changed nothing.
    - \`needs_choice\` means Cubby has already asked the member. That item is done.
-     \`held\` means a member decided it before, and nobody was asked now.
+     \`held\` means nobody was asked now. Its \`detail\` says why. Report that, and
+     say a member decided only when it does.
    - Never retry a refusal with another page, Product, photo, tool or wording, and
      never open a listing to argue with one.
    - After \`photo_unusable\`, that Product gets no cover in this Run. Send neither

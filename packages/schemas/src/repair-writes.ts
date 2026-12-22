@@ -48,6 +48,8 @@ const repairRefusal = z.enum([
   "different_purchase",
   "touches_mail",
   "needs_choice",
+  "already_saved",
+  "conflict",
   // One line of a Product link.
   "not_on_purchase",
   "already_linked",

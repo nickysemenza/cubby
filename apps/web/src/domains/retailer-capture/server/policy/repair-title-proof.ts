@@ -100,20 +100,25 @@ export function tokenSetCorroboratesTitle(
   return hasAnchor;
 }
 
-/** The words of a title that say what it is: no size, unit or number. */
+const PACKAGING_OR_UNIT =
+  /^(?:pack(?:age|et)?|piece|bundle|box|carton|case|bag|pouch|bottle|can|jar|tube|roll|pair|set|dozen|(?:milli|centi|kilo|mega|giga|tera)?(?:liter|litre|meter|metre|gram|byte|watt)|ounce|fluid|pound|gallon|quart|pint|inch|feet|foot|yard|small|medium|large)$/u;
+
+/** The words of a title that say what it is: no size, unit, packaging or
+ * number. */
 const titleWords = (title: string) =>
   extractTitleEvidenceTokens(title.normalize("NFD").replace(/\p{M}/gu, ""))
-    .map((token) => token.replace(/^[\p{N}.,/]+/u, ""))
+    .map((token) =>
+      token
+        .replace(/^[\p{N}.,/]+/u, "")
+        .replace(/(?<=x|[cs]h|ss)es$|(?<!s)s$/u, ""),
+    )
     .filter(
       (word) =>
         /\p{L}{2}/u.test(word) &&
         !TITLE_STOP_WORDS.has(word) &&
         !TITLE_UNIT_TOKENS.has(word) &&
-        !/^(?:ounce|fluid|pound|gram|liter|litre|gallon|quart|pint|inch|feet|foot|small|medium|large)(?:e?s)?$/u.test(
-          word,
-        ),
-    )
-    .map((word) => word.replace(/s$/u, ""));
+        !PACKAGING_OR_UNIT.test(word),
+    );
 
 /** Whether two names have at least one such word in common. */
 export function sharesTitleWord(title: string, name: string): boolean {
