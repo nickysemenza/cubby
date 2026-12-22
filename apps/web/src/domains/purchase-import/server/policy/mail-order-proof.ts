@@ -11,7 +11,7 @@ import { normalizeEvidenceText } from "~/lib/evidence-text";
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 /** A whole button phrase, as in `T12-ADD-TO-CALENDAR`; `T12-VIEW-WEST` has none. */
 const BUTTON =
-  /[-_/](?:(?:add[-_/]to|track[-_/]your)[-_/][a-z]+|view[-_/](?:your[-_/])?(?:order|receipt|invoice|details|booking|reservation))$/iu;
+  /[-_/](?:(?:add[-_/]to|track[-_/]your)[-_/][a-z]+|view[-_/](?:your[-_/])?(?:order(?:[-_/]details)?|receipt|invoice|details|booking|reservation|tickets|itinerary))$/iu;
 export const isMailIdentifier = (value: string) =>
   IDENTIFIER.test(value) && /\d/u.test(value) && !BUTTON.test(value);
 

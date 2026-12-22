@@ -7,6 +7,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type EmailShortcode,
   type LedgerPartyId,
   type PurchaseId,
   type RunShortcode,
@@ -17,6 +18,7 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
@@ -32,6 +34,7 @@ import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -55,16 +58,19 @@ import {
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorAccount } from "~/server/db/schema";
 import {
+  email,
   expense,
   externalSource,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   image,
+  orderMailEvent,
   purchase,
   run,
   vendor as vendorTable,
@@ -2111,6 +2117,8 @@ ${printed}`;
         requestKey = "first",
         during: (beforeSend: () => Promise<void>) => Promise<void> = async () =>
           undefined,
+        /** A receipt mail to cite instead of the page. */
+        emailShortcode?: EmailShortcode,
       ) =>
         itemizePurchase(
           ctx.db,
@@ -2119,7 +2127,7 @@ ${printed}`;
           {
             requestKey,
             purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-            pageRef,
+            ...(emailShortcode ? { emailShortcode } : { pageRef }),
             order: claim,
           },
           {
@@ -2174,6 +2182,57 @@ ${printed}`;
         await expect(save()).rejects.toThrow(/Itemize this purchase first/);
         expect(await itemize()).toMatchObject({ status: "applied" });
         expect(await save()).toMatchObject({ status: "applied" });
+      });
+
+      it("does not take a receipt mail as proof of whose login it is", async () => {
+        const ready = await readyToItemize({ checked: false });
+        const { home, target, text, itemize } = ready;
+        const checksum = "a".repeat(64);
+        const mail = await syntheticRetainedMail(ctx.db, {
+          ledgerPartyId: home.party.id,
+          vendorId: home.vendor.id,
+          mailboxId: "synthetic-mailbox",
+          messageId: "synthetic-order",
+          sender: `orders@${HOST}`,
+          subject: "Your order",
+          receivedAt: new Date(),
+          rawChecksum: checksum,
+          content: {
+            bodyText: text,
+            bodyHtml: null,
+            snippet: null,
+            headers: {
+              from: `orders@${HOST}`,
+              "authentication-results": `mx.google.com; dmarc=pass header.from=${HOST}`,
+            },
+          },
+        });
+        const [stored] = await q()
+          .update(email)
+          .set({ classification: "related", status: "completed" })
+          .where(eq(email.id, mail.emailId))
+          .returning({ shortcode: email.shortcode });
+        const event = await insertAndReturn(ctx.db, orderMailEvent, {
+          orderMailId: mail.id,
+          event: "placed",
+          orderId: null,
+          sourceKey: "synthetic-order",
+        });
+        await seedEmailLinkDecision(ctx.db, {
+          eventId: event.id,
+          purchaseId: target.id,
+          decision: "linked",
+          evidenceChecksum: checksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "member",
+        });
+        const cited = parseShortcodeFor("email", stored!.shortcode);
+        expect(await itemize("first", undefined, cited)).toMatchObject({
+          status: "applied",
+        });
+        await expect(saveFrom(ready)).rejects.toThrow(
+          /Itemize this purchase first/,
+        );
       });
 
       it.each([

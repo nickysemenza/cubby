@@ -127,6 +127,7 @@ export async function readCapturedObservation(
     SettleCapturedReceiptInput,
     "ledgerPartyId" | "vendorId" | "externalKey" | "checksum" | "orderId"
   >,
+  sourceKind: "vendor_export" | "mail_message" = "vendor_export",
 ) {
   const rows = await repositoryQueries(db)
     .select()
@@ -135,7 +136,7 @@ export async function readCapturedObservation(
       and(
         eq(sourceOrderObservation.ledgerPartyId, input.ledgerPartyId),
         eq(sourceOrderObservation.vendorId, input.vendorId),
-        eq(sourceOrderObservation.sourceKind, "vendor_export"),
+        eq(sourceOrderObservation.sourceKind, sourceKind),
         eq(sourceOrderObservation.sourceExternalKey, input.externalKey),
         eq(sourceOrderObservation.checksum, input.checksum),
       ),

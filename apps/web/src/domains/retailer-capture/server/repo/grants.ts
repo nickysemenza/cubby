@@ -335,18 +335,19 @@ export function withGrantFence<T>(
 }
 
 /** Serialize simultaneous captures of one order, then revalidate the member
- * grant and the account's ownership under lock. */
+ * grant and the account's ownership under lock. A mail has neither. */
 export async function lockCapture(
   db: Database,
-  binding: CaptureBinding,
+  binding: CaptureBinding | null,
   orderKeys: string[],
-  grantId: string,
+  grantId: string | null,
 ) {
   const q = repositoryQueries(db);
   const locks = orderKeys.map((k) => sql`${"retailer:" + k}::text`);
   await q.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(k,0)) FROM unnest(ARRAY[${sql.join(locks, sql`,`)}]) AS k ORDER BY k`,
   );
+  if (!binding || !grantId) return null;
   const refusal = await lockLiveGrant(db, binding, grantId);
   if (refusal === "grant_revoked") return refusal;
   if (refusal) return "binding_invalid" as const;
@@ -501,7 +502,7 @@ export async function listMemberGrants(
  */
 export async function orderAccountConflict(
   db: Database,
-  binding: CaptureBinding,
+  binding: Pick<CaptureBinding, "vendorId" | "ledgerPartyId">,
   orderKey: string,
   orderId: string,
   captureKey: string,

@@ -232,6 +232,8 @@ export async function ingestRetailerCapture(
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
     /** Park nothing on a held observation: the caller answers for its hold. */
     parkNothing?: boolean;
+    /** The retained Email the orders were read from, instead of a capture. */
+    mail?: { emailId: string; checksum: string };
     /**
      * Hold every order for review with this detail instead of letting it
      * settle (Browser Companion clips that failed a gate). The hold is
@@ -424,6 +426,7 @@ export async function ingestRetailerCapture(
     // hold onto the observation in `appendOrderEvidence`, while a clean
     // replay never lifts an existing hold.
     const checksum =
+      deps?.mail?.checksum ??
       order.source.checksum ??
       (await sha256CanonicalJson(
         jsonSnapshot.parse({
@@ -493,6 +496,7 @@ export async function ingestRetailerCapture(
       tx,
       prepared.map((item) => ({
         orderKey: item.orderKey,
+        emailId: deps?.mail?.emailId,
         heldExtraction: waiting.get(item),
         input: {
           orderLocator: item.raw.orderLocator ?? item.raw.source.externalKey,
@@ -505,7 +509,7 @@ export async function ingestRetailerCapture(
           vendorId: item.vendorId,
           vendorAccountId: item.vendorAccountId,
           source: {
-            kind: "vendor_export" as const,
+            kind: deps?.mail ? "mail_message" : "vendor_export",
             externalKey: item.raw.source.externalKey,
             checksum: item.checksum,
           },

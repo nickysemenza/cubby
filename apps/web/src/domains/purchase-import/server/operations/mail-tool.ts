@@ -176,7 +176,11 @@ import {
 import { recordEmailClassificationObservation } from "../repo/gmail/observations";
 import { clearUnrelatedOriginal } from "../repo/gmail/persistence";
 import { gmailProviderForUser } from "../repo/gmail/provider";
-import { fitMailRead, mailReadContent } from "../repo/gmail/read-content";
+import {
+  fitMailRead,
+  mailReadContent,
+  readCompleteMail,
+} from "../repo/gmail/read-content";
 import { readEmailOriginalTransient } from "../repo/gmail/real-time";
 import { GMAIL_PAGE_SIZE } from "../repo/gmail/sync";
 import { GmailAuthorizationError } from "../repo/gmail/tokens";
@@ -3370,47 +3374,6 @@ async function convergeResolvedDelivery(
  * whole-order cancellation accounting; partial cancellations record their
  * scope on `OrderMailEvent.payload` so integrity checks do not flag them.
  */
-const MAX_CANCELLATION_PROOF_BODY_PAGES = 24;
-
-function readCompleteMailForCancellationProof(
-  content: RetainedMail["content"],
-): { text: string; links: string[]; truncated: boolean } {
-  const chunks: string[] = [];
-  const links = new Set<string>();
-  let preheader: string | null = null;
-  let byteOffset: number | undefined;
-  let truncated = false;
-  for (
-    let pageIndex = 0;
-    pageIndex < MAX_CANCELLATION_PROOF_BODY_PAGES;
-    pageIndex++
-  ) {
-    const page = mailReadContent(
-      content,
-      byteOffset === undefined ? {} : { byteOffset },
-    );
-    if (pageIndex === 0 && page.preheader) preheader = page.preheader;
-    if (page.bodyText) chunks.push(page.bodyText);
-    for (const link of page.links) links.add(link.href);
-    if (page.nextByteOffset === null) {
-      // On the final page, `truncated: true` means HTML compaction itself
-      // dropped content before paging; fail closed rather than proving on partial text.
-      if (page.truncated) truncated = true;
-      break;
-    }
-    if (pageIndex === MAX_CANCELLATION_PROOF_BODY_PAGES - 1) {
-      truncated = true;
-      break;
-    }
-    byteOffset = page.nextByteOffset;
-  }
-  // Concatenate bodyText pages without inserting separators so a 120KB page
-  // boundary cannot split an order identifier across a newline.
-  const body = chunks.join("");
-  const text = [preheader, body].filter(Boolean).join("\n");
-  return { text, links: [...links], truncated };
-}
-
 async function convergeResolvedCancellation(
   tdb: Database,
   input: {
@@ -3425,7 +3388,7 @@ async function convergeResolvedCancellation(
   const { mail, targets, proofs, checksum, runId, actor } = input;
   const [onlyTarget] = targets;
   if (!onlyTarget) return;
-  const fullContent = readCompleteMailForCancellationProof(mail.content);
+  const fullContent = readCompleteMail(mail.content);
   const keys = extractMailKeys({
     subject: mail.subject,
     text: fullContent.text,

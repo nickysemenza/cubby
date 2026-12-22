@@ -16,8 +16,10 @@ import type {
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -83,7 +85,12 @@ import {
   refuse,
 } from "../policy/printed-order";
 import { isUnattended, loginUnproven } from "../policy/unattended-repair";
-import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
+import {
+  lockCapture,
+  orderAccountConflict,
+  toBinding,
+  type CaptureBinding,
+} from "../repo/grants";
 import {
   findUnreleasedHolds,
   heldCopyDifferences,
@@ -93,6 +100,11 @@ import {
   settleHold,
 } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
+import {
+  citedOrderMail,
+  loadOrderMails,
+  type LoadedMail,
+} from "../repo/order-mail";
 import { isOrderTakenBack } from "../repo/order-number-guard";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
@@ -166,7 +178,8 @@ const PROOF_LAG_DAYS = 7;
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount, and for a date
- * printed without its year also a day near it on that very card. Where the
+ * printed without its year also a day near it on that very card. For a mail,
+ * itself of about that day, the card may stay unprinted. Where the
  * page alone shows whose login it is, `proof` says if both readings give its
  * card, and the order must be from the week before the recorded date.
  *
@@ -179,11 +192,14 @@ async function checkRecordedPayment(
   {
     cardEndings,
     yearInferred,
+    mailedOn,
     tenderInferred,
     proof,
   }: {
     cardEndings: string[];
     yearInferred: boolean;
+    /** The day the mail came, when a mail is the evidence. */
+    mailedOn: string | undefined;
     tenderInferred: boolean;
     proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
@@ -235,10 +251,11 @@ async function checkRecordedPayment(
       "payments",
     );
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
+  // The day a mail came says less about the order's day than a printed one.
+  const window =
+    orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
   const near = (day: string | null) =>
-    day !== null &&
-    Math.abs(plainDateDaysBetween(day, orderedAt)) <=
-      ORDER_BANK_MATCH_WINDOW_DAYS;
+    day !== null && Math.abs(plainDateDaysBetween(day, orderedAt)) <= window;
   const lag = target.date ? plainDateDaysBetween(orderedAt, target.date) : -1;
   if (
     proof &&
@@ -256,6 +273,23 @@ async function checkRecordedPayment(
       "Nothing but this page shows whose login the browser has, and its total, date and card do not all match the recorded payment.",
       "payments",
     );
+  // Anyone can write a mail, and a stated total may come from this very one.
+  // One well before the payment only announces a charge.
+  if (
+    mailedOn &&
+    !(
+      payments.length &&
+      payments.every(
+        ({ paidAt }) =>
+          paidAt &&
+          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
+      )
+    )
+  )
+    refuse(
+      "needs_member",
+      "Cubby has no recorded payment for this mail, or only one from days after it came.",
+    );
   if (
     (yearInferred || tenderInferred) &&
     (!payments.length || paid !== totalMinor)
@@ -266,11 +300,13 @@ async function checkRecordedPayment(
     );
   if (
     yearInferred &&
-    !payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
+    !payments.every(
+      ({ paidAt, known }) => near(paidAt) && (mailedOn || paidByCard(known)),
+    )
   )
     refuse(
       "needs_member",
-      "The page prints no year, and no recorded payment near that day on the printed card supports it.",
+      "The order's full date is not printed, and no recorded payment near that day on the printed card supports it.",
     );
   for (const { account, paidAt } of proof ? payments : [])
     if (
@@ -282,15 +318,29 @@ async function checkRecordedPayment(
   return true;
 }
 
+type CitedMail = Awaited<ReturnType<typeof citedOrderMail>>;
+/** A store, with the member's account there when a page shows whose it is. */
+type StoreBinding = Pick<
+  CaptureBinding,
+  "vendorId" | "vendorShortcode" | "vendorName" | "ledgerPartyId"
+> &
+  Partial<Pick<CaptureBinding, "vendorAccountShortcode">>;
+
 /** File the order as this Run's evidence, and read back what was stored. */
 async function recordCapture(
   tx: Database,
   actor: ActorContext,
   ledgerPartyId: LedgerPartyId,
-  binding: ReturnType<typeof toBinding>,
+  binding: StoreBinding,
   order: ReturnType<typeof claimAsExtraction>,
-  source: { externalKey: string; run: string; namesAccount: boolean },
+  source: {
+    externalKey: string;
+    run: string;
+    namesAccount: boolean;
+    mail: CitedMail["mail"] | null;
+  },
 ) {
+  const { mail } = source;
   const { items } = await ingestRetailerCapture(
     tx,
     actor,
@@ -306,17 +356,21 @@ async function recordCapture(
       }),
       runId: parseShortcodeFor("run", source.run),
     },
-    { parkNothing: true },
+    { parkNothing: true, mail: mail ?? undefined },
   );
   const [item] = items;
   return item
-    ? readCapturedObservation(tx, {
-        ledgerPartyId,
-        vendorId: binding.vendorId,
-        externalKey: item.externalKey,
-        checksum: item.checksum,
-        orderId: order.orderId!,
-      })
+    ? readCapturedObservation(
+        tx,
+        {
+          ledgerPartyId,
+          vendorId: binding.vendorId,
+          externalKey: item.externalKey,
+          checksum: item.checksum,
+          orderId: order.orderId!,
+        },
+        mail ? "mail_message" : undefined,
+      )
     : null;
 }
 
@@ -450,8 +504,15 @@ export async function itemizePurchase(
   deps: { read?: OrderReader; settle?: typeof settleOrderEvidence } = {},
 ): Promise<ItemizePurchaseResult> {
   try {
+    const mails = request.emailShortcode
+      ? await loadOrderMails((work) =>
+          enter(db, async (tx, dispatch) =>
+            work(tx, await lockTarget(tx, actor, dispatch, request)),
+          ),
+        )
+      : [];
     const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
-      const checked = await checkRequest(tx, actor, dispatch, request);
+      const checked = await checkRequest(tx, actor, dispatch, request, mails);
       if (checked.replay) return { replay: checked.replay };
       const { loaded, bundle, commandId } = checked;
       return {
@@ -474,6 +535,7 @@ export async function itemizePurchase(
         enter(locked, (tx, dispatch) =>
           writeItemization(tx, actor, dispatch, request, {
             reading: { ...reading, pageDigest: digestValue(plan.page) },
+            mails,
             settle: deps.settle ?? settleOrderEvidence,
           }),
         ),
@@ -489,7 +551,7 @@ type Plan =
   | { replay: ItemizePurchaseResult }
   | {
       page: BrowserClipBundle;
-      commandId: string;
+      commandId: string | null;
       runId: RunId;
       includedOnly: boolean;
       beforeSend: () => Promise<void>;
@@ -498,29 +560,33 @@ type Plan =
 const TAKEN_BACK =
   "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.";
 
+const lockTarget = (
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  { purchaseShortcode }: ItemizePurchaseRequest,
+) =>
+  lockRepairTarget(tx, actor, dispatch, purchaseShortcode, {
+    capability: "itemize_purchase",
+    verb: "itemized",
+  });
+
 /** Everything that can be settled without the second reading. */
 async function checkRequest(
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
   request: ItemizePurchaseRequest,
+  mails: readonly LoadedMail[],
   /** Only a write, under the money lock, may lock more than its target. */
   writing = false,
 ) {
-  const scope = await lockRepairTarget(
-    tx,
-    actor,
-    dispatch,
-    request.purchaseShortcode,
-    { capability: "itemize_purchase", verb: "itemized" },
-  );
+  const scope = await lockTarget(tx, actor, dispatch, request);
   const { target } = scope;
   if (writing)
     await lockPossibleParts(tx, target.vendorId, tipAndRest(request.order));
-  const requestDigest = digestValue({
-    pageRef: request.pageRef,
-    order: request.order,
-  });
+  const { pageRef, emailShortcode, order } = request;
+  const requestDigest = digestValue({ pageRef, emailShortcode, order });
   const receipts = await readItemizations(tx, target.id);
   const prior = receipts.find(
     ({ receipt }) =>
@@ -536,12 +602,12 @@ async function checkRequest(
   if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
-  const { page, pages, grantId, commandId } = await readRunPage(
-    tx,
-    scope,
-    request.pageRef,
-  );
-  const facts = checkStoredPage(page, request.order, pages);
+  const cited = pageRef
+    ? null
+    : await citedOrderMail(tx, scope, request, mails, writing);
+  const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
+  const page = cited?.page ?? read!.page;
+  const facts = checkStoredPage(page, order, read?.pages, cited?.receivedOn);
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -556,20 +622,19 @@ async function checkRequest(
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 
-  const { account, vendor } = await purchaseStore(
-    tx,
-    scope,
-    page.finalUrl,
-    refuse,
-  );
-  const card = loginUnproven(scope.loaded)
-    ? (provenCard(pages, moneyToMinor(request.order.total)) ??
-      refuse(
-        "needs_member",
-        "Nothing but this page shows whose login the browser has, and not every read of it clearly prints this total and the one card that paid it.",
-        "payments",
-      ))
-    : null;
+  const { account, vendor } = cited
+    ? { account: null, vendor: cited.vendor }
+    : await purchaseStore(tx, scope, page.finalUrl, refuse);
+  // A mail is the member's own by its mailbox, whoever the browser is.
+  const card =
+    read && loginUnproven(scope.loaded)
+      ? (provenCard(read.pages, moneyToMinor(request.order.total)) ??
+        refuse(
+          "needs_member",
+          "Nothing but this page shows whose login the browser has, and not every read of it clearly prints this total and the one card that paid it.",
+          "payments",
+        ))
+      : null;
   return {
     ...scope,
     card,
@@ -585,13 +650,26 @@ async function checkRequest(
       }),
       readOn: page.observedAt.slice(0, 10),
     },
-    grantId,
-    commandId,
+    grantId: read?.grantId ?? null,
+    commandId: read?.commandId ?? null,
+    mail: cited?.mail ?? null,
+    mailedOn: cited?.receivedOn,
     facts,
     account,
     vendor,
   };
 }
+
+/** The reader leaves out an invoice's number and a day not printed. The
+ * recorded number, and the received day, stand for them. */
+const withMailFacts = (
+  read: BrowserExtractedOrder,
+  known: Pick<BrowserExtractedOrder, "orderId" | "orderedAt">,
+) => ({
+  ...read,
+  orderId: read.orderId ?? known.orderId,
+  orderedAt: read.orderedAt ?? known.orderedAt,
+});
 
 async function writeItemization(
   tx: Database,
@@ -600,13 +678,15 @@ async function writeItemization(
   request: ItemizePurchaseRequest,
   {
     reading,
+    mails,
     settle,
   }: {
     reading: OrderReading & { pageDigest: string };
+    mails: readonly LoadedMail[];
     settle: typeof settleOrderEvidence;
   },
 ): Promise<ItemizePurchaseResult> {
-  const checked = await checkRequest(tx, actor, dispatch, request, true);
+  const checked = await checkRequest(tx, actor, dispatch, request, mails, true);
   if (checked.replay) return checked.replay;
   const {
     loaded,
@@ -617,6 +697,8 @@ async function writeItemization(
     card,
     grantId,
     commandId,
+    mail,
+    mailedOn,
     facts,
     account,
     vendor,
@@ -625,7 +707,14 @@ async function writeItemization(
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
   const order = claimAsExtraction(request.order);
-  const read = withWholePayment(reading.order);
+  const read = withWholePayment(
+    mail
+      ? withMailFacts(reading.order, {
+          orderId: target.orderId,
+          orderedAt: facts.yearInferred ? order.orderedAt : null,
+        })
+      : reading.order,
+  );
   checkReadingsAgree(order, read, facts);
 
   const orderSubjects = [
@@ -647,6 +736,7 @@ async function writeItemization(
       {
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
+        mailedOn,
         tenderInferred: [request.order, reading.order].some(({ payments }) =>
           payments.some((payment) => payment.amount === null),
         ),
@@ -695,15 +785,18 @@ async function writeItemization(
     );
 
   // The same locks and conflict checks as a Chrome clip of this order.
-  const binding = toBinding(member, account);
-  const host = normalizeBrowserDomain(page.finalUrl);
-  if (!host) return refuse("wrong_store", "The page has no store address.");
-  const { externalKey, alternateExternalKeys } = await captureKeys(
-    { pageUrl: page.finalUrl },
-    host,
-    binding.vendorId,
-    order.orderId,
-  );
+  const captured = account && toBinding(member, account);
+  const binding: StoreBinding = captured ?? { ...member, ...vendor };
+
+  const { externalKey, alternateExternalKeys } = mail
+    ? { externalKey: mail.externalKey, alternateExternalKeys: [] }
+    : await captureKeys(
+        { pageUrl: page.finalUrl },
+        normalizeBrowserDomain(page.finalUrl) ??
+          refuse("wrong_store", "The page has no store address."),
+        binding.vendorId,
+        order.orderId,
+      );
   const key = sourceOrderKey({
     vendorId: binding.vendorId,
     orderId: order.orderId,
@@ -711,7 +804,7 @@ async function writeItemization(
   if (
     await lockCapture(
       tx,
-      binding,
+      captured,
       [
         ...vendor.vendorIds.map((vendorId) =>
           sourceOrderKey({ vendorId, orderId: order.orderId }),
@@ -783,6 +876,7 @@ async function writeItemization(
       externalKey,
       run: loaded.run.shortcode,
       namesAccount,
+      mail,
     });
   let observation = await capture();
   // The very page an undo or a member's review held: this request releases
@@ -834,6 +928,7 @@ async function writeItemization(
         (await linkHeldCopy(tx, actor, copy, target.id)) ??
           refuse("held", `${heldSince(copy)} cannot be linked to this order.`),
       );
+  if (mail) await reconcileEmail(tx, mail.emailId);
   const after = await loadItemizationGraph(
     tx,
     target.id,
@@ -852,8 +947,9 @@ async function writeItemization(
     runId: dispatch.runId,
     requestKey: request.requestKey,
     requestDigest,
-    pageRef: request.pageRef,
+    pageRef: request.pageRef ?? null,
     commandId,
+    mail,
     claimModel: loaded.run.coordinatorModel,
     readerModel: reading.model,
     readingDigest: digestValue(reading.order),

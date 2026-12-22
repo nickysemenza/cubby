@@ -285,6 +285,47 @@ export function mailReadContent(
   };
 }
 
+const MAX_COMPLETE_BODY_PAGES = 24;
+
+/** Every page of a mail's read view as one text, or `truncated` when some of
+ * it is missing: a proof must not rest on part of a mail. */
+export function readCompleteMail(content: RetainedMailContent): {
+  text: string;
+  links: string[];
+  truncated: boolean;
+} {
+  const chunks: string[] = [];
+  const links = new Set<string>();
+  let preheader: string | null = null;
+  let byteOffset: number | undefined;
+  let truncated = false;
+  for (let pageIndex = 0; pageIndex < MAX_COMPLETE_BODY_PAGES; pageIndex++) {
+    const page = mailReadContent(
+      content,
+      byteOffset === undefined ? {} : { byteOffset },
+    );
+    if (pageIndex === 0 && page.preheader) preheader = page.preheader;
+    if (page.bodyText) chunks.push(page.bodyText);
+    for (const link of page.links) links.add(link.href);
+    if (page.nextByteOffset === null) {
+      // On the final page, `truncated: true` means HTML compaction itself
+      // dropped content before paging; fail closed rather than proving on partial text.
+      if (page.truncated) truncated = true;
+      break;
+    }
+    if (pageIndex === MAX_COMPLETE_BODY_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    byteOffset = page.nextByteOffset;
+  }
+  // Concatenate bodyText pages without inserting separators so a 120KB page
+  // boundary cannot split an order identifier across a newline.
+  const body = chunks.join("");
+  const text = [preheader, body].filter(Boolean).join("\n");
+  return { text, links: [...links], truncated };
+}
+
 // Room for the MCP envelope around a read's serialized result.
 const ENVELOPE_BYTES = 1_000;
 

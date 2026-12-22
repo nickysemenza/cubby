@@ -78,6 +78,8 @@ const FULL_DATE = new RegExp(
   `\\d{4}-\\d{2}-\\d{2}|${MONTH}\\s\\d{1,2},?\\s\\d{4}|\\d{1,2}\\s${MONTH},?\\s\\d{4}|\\d{1,2}/\\d{1,2}/\\d{4}`,
   "gu",
 );
+/** A date in any numeric spelling, also ones whose year is in doubt. */
+const NUMERIC_DATE = /(?<![\d/-])\d{1,4}([/-])\d{1,2}\1\d{1,4}(?![\d/-])/gu;
 const MONTH_DAY = new RegExp(
   `${MONTH}\\s\\d{1,2}(?!\\d|,?\\s\\d{4})|\\d{1,2}\\s${MONTH}(?!,?\\s\\d{4})`,
   "gu",
@@ -223,7 +225,7 @@ function documents(summary: string | undefined): unknown[] {
 /** What the page's text alone settles, for the checks that follow. */
 export type PageFacts = {
   cardEndings: string[];
-  /** The page prints the claimed day without its year. */
+  /** The page prints the claimed day without its year, or a mail none. */
   yearInferred: boolean;
   lines: string[];
 };
@@ -334,12 +336,18 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
+/** Whether the page prints this amount anywhere, also in its title. */
+export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
+  printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
+
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
   order: ItemizedOrderClaim,
   /** Every page the Run read. One of this order can say what this one omits. */
   pages: readonly BrowserCommandObservation[] = [],
+  /** The day a mail was received, which dates an order that prints no day. */
+  receivedOn: string | null = null,
 ): PageFacts {
   if (
     page.challenge.detected ||
@@ -431,7 +439,12 @@ export function checkStoredPage(
     refuse("order_unclear", "The order was paid in cash.", "payments");
   return {
     lines,
-    yearInferred: claimedYearIsInferred(lines.join("\n"), page, order),
+    yearInferred: claimedDayIsInferred(
+      lines.join("\n"),
+      page,
+      order,
+      receivedOn,
+    ),
     cardEndings: [...new Set(cardEndingsIn(text))],
   };
 }
@@ -441,10 +454,11 @@ export function checkStoredPage(
  * The claim is then the latest such day before the page was read, and needs
  * the bank's support. A printed order year always wins.
  */
-function claimedYearIsInferred(
+function claimedDayIsInferred(
   text: string,
   page: BrowserCommandObservation,
   { orderedAt }: ItemizedOrderClaim,
+  receivedOn: string | null,
 ): boolean {
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
@@ -458,13 +472,29 @@ function claimedYearIsInferred(
           .split("\n")
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
+      const isOtherDay = OTHER_DAY.test(label);
       return {
         day: normalizeExtractedDate(`${match[0]}${year}`),
-        isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+        isOrderDay: ORDER_DAY.test(label) && !isOtherDay,
+        isOtherDay,
       };
     });
   const dated = days(FULL_DATE);
   if (dated.some(({ day }) => day === orderedAt)) return false;
+  const yearless = days(MONTH_DAY, " 2000");
+  if (
+    receivedOn &&
+    [...dated, ...yearless, ...days(NUMERIC_DATE)].every(
+      (day) => day.isOtherDay,
+    )
+  ) {
+    if (orderedAt === receivedOn) return true;
+    refuse(
+      "not_printed",
+      `The mail prints no such order date. It was received on ${receivedOn}.`,
+      "orderedAt",
+    );
+  }
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
   // 2000 is a leap year, so every printed month and day is a real one.
@@ -473,7 +503,7 @@ function claimedYearIsInferred(
       ({ day, isOrderDay }) =>
         isOrderDay || day?.slice(5) === monthDay.join("-"),
     ) ||
-    !days(MONTH_DAY, " 2000").some(
+    !yearless.some(
       ({ day, isOrderDay }) =>
         isOrderDay && day === `2000-${monthDay.join("-")}`,
     ) ||

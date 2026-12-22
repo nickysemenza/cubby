@@ -22,6 +22,7 @@ import {
   importExtractionOutcome,
   type ImportExtractionOutcome,
   isBrowserReviewHeld,
+  importWriterInput,
 } from "@cubby/schemas/purchase-import";
 import type {
   ItemizePurchaseRequest,
@@ -39,6 +40,7 @@ import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
@@ -50,6 +52,7 @@ import {
   type MockInstance,
 } from "vite-plus/test";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -75,6 +78,7 @@ import { reconcileSettledRun } from "~/domains/purchase-import/server/operations
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
+import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
   loadItemizationGraph,
   partyCents,
@@ -83,6 +87,7 @@ import {
   undoPurchaseItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -122,6 +127,8 @@ import {
   sourceOrderObservation,
   vendor as vendorTable,
   vendorAccount,
+  email,
+  orderMail,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
@@ -2286,6 +2293,502 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
       { timeout: 1_500, interval: 20 },
     );
+
+  describe("from its receipt mail", () => {
+    const PROVEN = "mx.google.com; dmarc=pass header.from=store.example";
+    type MailShape = {
+      text?: string;
+      html?: string;
+      subject?: string;
+      sender?: string;
+      headers?: Record<string, string>;
+      ledgerPartyId?: Household["party"]["id"];
+      linked?: boolean;
+      /** Tells several mails apart. */
+      mark?: string;
+      receivedAt?: Date | null;
+    };
+    const receive = async (
+      home: Household,
+      target: { id: PurchaseId },
+      shape: MailShape = {},
+    ) => {
+      const mark = shape.mark ?? "a";
+      const sender =
+        shape.sender ?? "Synthetic store <orders@mail.store.example>";
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: shape.ledgerPartyId ?? home.party.id,
+        vendorId: home.vendor.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: `synthetic-${mark}`,
+        sender,
+        subject: shape.subject ?? "Your order",
+        receivedAt:
+          shape.receivedAt === undefined
+            ? new Date(`${DAY}T20:00:00Z`)
+            : shape.receivedAt,
+        rawChecksum: mark.repeat(64),
+        content: {
+          bodyText: shape.html ? null : (shape.text ?? pageText()),
+          bodyHtml: shape.html ?? null,
+          snippet: null,
+          headers: {
+            from: sender,
+            ...(shape.headers ?? { "authentication-results": PROVEN }),
+          },
+        },
+      });
+      const [stored] = await q()
+        .update(email)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(email.id, mail.emailId))
+        .returning({ shortcode: email.shortcode });
+      if (shape.linked ?? true) {
+        const [event] = await q()
+          .insert(orderMailEvent)
+          .values({
+            orderMailId: mail.id,
+            event: "placed",
+            orderId: null,
+            sourceKey: `synthetic-${mark}`,
+          })
+          .returning({ id: orderMailEvent.id });
+        await seedEmailLinkDecision(ctx.db, {
+          eventId: event!.id,
+          purchaseId: target.id,
+          decision: "linked",
+          evidenceChecksum: mark.repeat(64),
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "member",
+        });
+      }
+      return {
+        ...mail,
+        cite: {
+          pageRef: undefined,
+          emailShortcode: parseShortcodeFor("email", stored!.shortcode),
+        },
+      };
+    };
+
+    it.each([
+      ["without an order number", undefined],
+      ["with an order number", ORDER],
+    ])(
+      "itemizes a purchase %s, replays, and undoes it exactly",
+      async (_shape, orderId) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        const mail = await receive(home, target);
+        const { itemize, reads } = await repairRun(home, target);
+        const before = await stateOf(target.id);
+
+        const receipt = applied(await itemize(mail.cite));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect(reads).toHaveLength(1);
+        expect(
+          await q()
+            .select({
+              kind: sourceOrderObservation.sourceKind,
+              emailId: sourceOrderObservation.emailId,
+              checksum: sourceOrderObservation.checksum,
+            })
+            .from(sourceOrderObservation),
+        ).toEqual([
+          {
+            kind: "mail_message",
+            emailId: mail.emailId,
+            checksum: mail.rawChecksum,
+          },
+        ]);
+        const after = await evidence();
+        expect(applied(await itemize(mail.cite))).toMatchObject({
+          replayed: true,
+          receiptRef: receipt.receiptRef,
+        });
+        expect(await evidence()).toEqual(after);
+
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toEqual(before);
+        const undone = await evidence();
+        await reconcileObservation();
+        expect(await stateOf(target.id)).toEqual(before);
+        expect(undone.observations).toBe(1);
+      },
+    );
+
+    it("undoes exactly beside what the mail's own import stored", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, { linked: false });
+      // The import read the total and no items.
+      await appendOrderEvidence(ctx.db, [
+        {
+          orderKey: sourceOrderKey({
+            vendorId: home.vendor.id,
+            orderId: ORDER,
+          }),
+          emailId: mail.emailId,
+          input: importWriterInput.parse({
+            ledgerPartyId: home.party.id,
+            vendorId: home.vendor.id,
+            vendorAccountId: null,
+            runId: (await repairRun(home, target)).run.id,
+            source: {
+              kind: "mail_message",
+              externalKey: "gmail:synthetic-mailbox:synthetic-a",
+              checksum: mail.rawChecksum,
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: ORDER,
+                orderedAt: `${DAY}T12:00:00Z`,
+                merchant: home.vendor.name,
+                currency: "USD",
+                printedGrandTotal: 20,
+                lines: [],
+                payments: [{ amount: 20, tender: "card" }],
+              },
+            },
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          }),
+        },
+      ]);
+      await reconcileObservation();
+      await reconcileEmail(ctx.db, mail.emailId);
+      const mailState = async () => ({
+        emails: (
+          await q().execute<{ row: unknown }>(
+            sql`SELECT to_jsonb(t) - '{updatedAt,projectionComputedAt}'::text[] AS row FROM "Email" t ORDER BY t.id`,
+          )
+        ).rows,
+        links: (
+          await q().execute<{ row: unknown }>(
+            sql`SELECT to_jsonb(t) - '{id,updatedAt}'::text[] AS row FROM "EmailPurchaseLink" t ORDER BY t."emailId", t.kind, t."eventId"`,
+          )
+        ).rows,
+        imported: await q()
+          .select()
+          .from(sourceOrderObservation)
+          .where(
+            sql`jsonb_array_length(${sourceOrderObservation.extraction}->'candidate'->'lines') = 0`,
+          ),
+      });
+      const all = async () => ({
+        ...(await stateOf(target.id)),
+        ...(await mailState()),
+      });
+      const before = await all();
+      expect(before).toMatchObject({
+        links: [{}],
+        imported: [{ purchaseId: target.id }],
+      });
+
+      const { itemize } = await repairRun(home, target);
+      const receipt = applied(await itemize(mail.cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      await undo(target.id, receipt.receiptRef);
+      expect(await all()).toEqual(before);
+    });
+
+    it("takes a recorded invoice number the reader leaves out, and only that", async () => {
+      const home = await household();
+      const text = pageText().replace("Order #", "Invoice #");
+      const known = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, known, { text });
+      const reading = { orderId: null };
+      const { itemize } = await repairRun(home, known, { reading });
+      applied(await itemize(mail.cite));
+
+      const unknown = await bankPurchase(home, { date: "2026-02-04" });
+      const other = await receive(home, unknown, { text, mark: "b" });
+      const run = await repairRun(home, unknown, { reading });
+      expect(await refusal(() => run.itemize(other.cite))).toBe(
+        "readings_disagree",
+      );
+    });
+
+    it("dates an order without a printed day by the day its mail came", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, {
+        text: pageText().replace("Order placed February 3, 2026\n", ""),
+      });
+      const { itemize } = await repairRun(home, target, {
+        reading: { orderedAt: null },
+      });
+      const order = { ...claim, orderedAt: "2026-02-02" };
+      expect(await itemize({ ...mail.cite, order })).toMatchObject({
+        reason: "not_printed",
+        field: "orderedAt",
+        detail: expect.stringContaining(DAY),
+      });
+      applied(await itemize({ ...mail.cite, requestKey: "second" }));
+    });
+
+    it.each([
+      [
+        "needs_member",
+        "came long after the payment",
+        "2026-02-14",
+        "Thank you",
+      ],
+      ["not_printed", "prints a short order date", DAY, "Order placed 1/20/26"],
+      ["not_printed", "prints a short date", DAY, "Date\n2026-1-20"],
+      ["applied", "prints when to expect it", DAY, "Expected by February 9"],
+      ["applied", "prints a short date to expect", DAY, "Arrives 2/9/26"],
+    ])(
+      "answers %s for an undated mail that %s",
+      async (answer, _what, day, line) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          text: pageText().replace("Order placed February 3, 2026", line),
+          receivedAt: new Date(`${day}T20:00:00Z`),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderedAt: null },
+        });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, orderedAt: day },
+        });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    const headers = (result: string, more: Record<string, string> = {}) => ({
+      headers: { "authentication-results": result, ...more },
+    });
+    it.each<
+      [
+        string,
+        string,
+        MailShape,
+        { orderId?: string; amount?: number; claim?: Partial<Claim> }?,
+      ]
+    >([
+      ["sender_unproven", "no result", { headers: { from: "x" } }],
+      [
+        "sender_unproven",
+        "a result only the sender wrote",
+        headers("relay.example; dmarc=pass"),
+      ],
+      ["wrong_store", "a failed result", headers("mx.google.com; dmarc=fail")],
+      [
+        "wrong_store",
+        "a pass for another domain",
+        headers(PROVEN.replace("store", "forged")),
+      ],
+      [
+        "wrong_store",
+        "a store's address in another sender's name",
+        {
+          sender:
+            '"Synthetic store <orders@store.example>" <billing@forged.example>',
+          ...headers(PROVEN.replace("store", "forged")),
+        },
+      ],
+      [
+        "wrong_store",
+        "a stored sender the mail does not name",
+        headers(PROVEN, { from: "billing@forged.example" }),
+      ],
+      ["page_unusable", "a mail without its time", { receivedAt: null }],
+      [
+        "needs_member",
+        "a mail that announces a later charge",
+        { receivedAt: new Date("2026-01-30T20:00:00Z") },
+      ],
+      [
+        "not_printed",
+        "a day the mail prints under another name",
+        {
+          text: pageText().replace(
+            "Order placed February 3, 2026",
+            "Purchase date: February 1, 2026",
+          ),
+        },
+      ],
+      [
+        "sender_unproven",
+        "a copy sent on by a mailbox",
+        headers(PROVEN, { "x-forwarded-for": "a@example.test" }),
+      ],
+      [
+        "sender_unproven",
+        "a forwarded subject",
+        { subject: "Fwd: Your order" },
+      ],
+      [
+        "sender_unproven",
+        "a forwarded page body",
+        {
+          html: `<p>---------- Forwarded message ---------</p><pre>${pageText()}</pre>`,
+        },
+      ],
+      ["wrong_store", "another sender", { sender: "orders@forged.example" }],
+      ["wrong_store", "a mail not linked to it", { linked: false }],
+      ["page_unusable", "a mail without text", { text: " " }],
+      ["not_printed", "another printed total", { text: pageText("21.00") }],
+      ["total_differs", "another recorded amount", {}, { amount: 21 }],
+      ["different_purchase", "another order number", {}, { orderId: "OTHER" }],
+    ])(
+      "answers %s for %s and writes nothing",
+      async (reason, _what, shape, options = {}) => {
+        const home = await household();
+        const target = await bankPurchase(home, options);
+        const mail = await receive(home, target, shape);
+        const { itemize } = await repairRun(home, target);
+        expect(await refusal(() => itemize(mail.cite))).toBe(reason);
+      },
+    );
+
+    it("never reads the result from the headers kept beside a deleted copy", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target);
+      await q()
+        .update(orderMail)
+        .set({
+          contentObjectKey: null,
+          headers: { "authentication-results": PROVEN },
+        })
+        .where(eq(orderMail.id, mail.id));
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("wrong_store");
+    });
+
+    it("refuses a mail through a service many senders share", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const sender = "receipts@mailgun.org";
+      await q()
+        .update(vendorTable)
+        .set({ orderEmailSenders: [sender] })
+        .where(eq(vendorTable.id, home.vendor.id));
+      const mail = await receive(home, target, {
+        sender,
+        ...headers(PROVEN.replace("store.example", "mailgun.org")),
+      });
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("sender_unproven");
+    });
+
+    it("refuses another member's mail", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const other = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Other synthetic member",
+      });
+      const mail = await receive(home, target, { ledgerPartyId: other.id });
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("wrong_store");
+    });
+
+    it("refuses a purchase on another member's store account", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const other = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Other synthetic member",
+      });
+      const account = await insert(ctx.db, "vendorAccount", {
+        ledgerPartyId: other.id,
+        vendorId: home.vendor.id,
+      });
+      await q()
+        .update(purchase)
+        .set({ vendorAccountId: account.id })
+        .where(eq(purchase.id, target.id));
+      const mail = await receive(home, target);
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("account_conflict");
+    });
+
+    it.each([
+      ["whose stored copy is gone", { contentObjectKey: null }],
+      ["never stored", null],
+    ])("leaves a rival mail %s to the member", async (_what, cleared) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target);
+      const rival = await receive(home, target, { mark: "b", linked: false });
+      if (cleared)
+        await q()
+          .update(orderMail)
+          .set(cleared)
+          .where(eq(orderMail.id, rival.id));
+      else
+        await q()
+          .update(email)
+          .set({ orderMailId: null })
+          .where(eq(email.id, rival.emailId));
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+    });
+
+    it("leaves two mails with the same total to the member", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target);
+      await receive(home, target, {
+        mark: "b",
+        linked: false,
+        text: pageText().replace(ORDER, "TEST-1002"),
+      });
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+    });
+
+    it.each([
+      ["amount", {}],
+      ["payment", { statedTotal: moneyToMinor(20) }],
+    ])("refuses a purchase with no recorded %s", async (_what, recorded) => {
+      const home = await household();
+      const [target] = await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [
+          {
+            vendorId: home.vendor.id,
+            date: DAY,
+            orderId: ORDER,
+            purchaserOverrideId: home.party.id,
+            ...recorded,
+          },
+        ],
+        systemActor(),
+      );
+      const mail = await receive(home, target!);
+      const { itemize } = await repairRun(home, target!);
+      expect(await refusal(() => itemize(mail.cite))).toBe("needs_member");
+    });
+
+    it("writes nothing while stopped or when the mail goes away under the reader", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target);
+      const { itemize } = await repairRun(home, target);
+      const before = await stateOf();
+      const read = async () => {
+        await q()
+          .update(orderMail)
+          .set({ contentObjectKey: null })
+          .where(eq(orderMail.id, mail.id));
+        return readingOf();
+      };
+      expect(await itemize(mail.cite, {}, { read })).toMatchObject({
+        reason: "page_unusable",
+      });
+      expect(await stateOf()).toEqual(before);
+      await setRepairWritesSwitch(ctx.db, { enabled: false });
+      expect(await refusal(() => itemize(mail.cite))).toBe("stopped");
+    });
+  });
 
   describe("an order charged in several parts", () => {
     it("itemizes a purchase two charges paid when the page prints one payment", async () => {
