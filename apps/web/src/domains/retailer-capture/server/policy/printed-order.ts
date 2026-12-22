@@ -96,35 +96,46 @@ const cardEndingsIn = (text: string) =>
   CARD_ENDINGS.flatMap((pattern) =>
     [...text.matchAll(pattern)].map((match) => match[1]!),
   );
-const PAYMENT = /\b(?:payment|paid|billed|charged|tender)\b/u;
-/** All that a payment entry may say. Any other word begins another part. */
-const PAYMENT_ENTRY =
-  /^(?:payment|paid|billed|charged|tender|method|details|information|visa|master|mastercard|amex|american|express|discover|debit|credit|card|number|no|ending|ends|last|four|digits|in|on|to|with|by|using|and|usd|exp|expires|x*\d*)$/u;
+/** What a page prints above, or before, the card that paid. */
+const PAYMENT_LABEL =
+  /^(?:payments?(?: (?:method|summary|details|information))?|paid with|billed to)(?= |$)/u;
+/** A card's name, a mask, or nothing before the digits but "ending in". */
+const CARD_LINE =
+  /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)\b|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
+/** Words of a line that is about something else than the card that paid. */
+const NOT_PAID_WITH =
+  /\b(?:phone|mobile|tel|contact|cards|methods|saved|stored|default|on file|address|account|member(?:ship)?|loyalty|gift|add|declined|failed|expired)\b/u;
+/** A page that also lists cards kept for later does not say which one paid. */
+const KEPT_CARDS =
+  /\b(?:saved|stored|other|your)(?: \w+){0,2} (?:cards|payment methods)\b|\b(?:saved|stored)(?: \w+)? (?:card|payment method)\b/u;
+/** What the order cost, whatever else its line says, but no other sum of it. */
 const TOTAL_LABEL =
-  /^(?:(?:order|grand) )?total(?: (?:paid|charged))?(?: usd)?$|^amount (?:paid|charged)$/u;
+  /\b(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)/u;
 
-/** The lines a page prints as its payment: from the label to the next part. */
+/**
+ * The card lines a page prints as its payment, each with an amount right under
+ * it. The card stands on the label's own line or within two lines of it. One
+ * line may come between, such as a name, but no figure and no other label.
+ */
 function paymentEntry(page: BrowserCommandObservation) {
   const headings = new Set(page.headings.map(words));
-  const parts = [
-    page.text,
-    ...page.tables.map(({ caption, rows }) =>
-      [caption ?? "", ...rows.map((row) => row.join(" "))].join("\n"),
-    ),
-  ];
-  return parts.flatMap((part) => {
-    let inside = false;
-    return part
-      .split("\n")
-      .map(words)
-      .filter((line) => {
-        if (!line) return false;
-        const said = tokens(line.replace(FULL_DATE, " ")).split(" ");
-        inside =
-          said.every((word) => PAYMENT_ENTRY.test(word)) &&
-          (PAYMENT.test(line) || (inside && !headings.has(line)));
-        return inside;
-      });
+  const lines = page.text.split("\n").map(words).filter(Boolean);
+  return lines.flatMap((line, at) => {
+    const label = tokens(line.replace(MONEY, " "));
+    if (!PAYMENT_LABEL.test(label)) return [];
+    const near = label.replace(PAYMENT_LABEL, "")
+      ? [line]
+      : lines.slice(at + 1, at + 3);
+    const found = near.findIndex((own) => cardEndingsIn(own).length);
+    const [card = "", ...between] = near.slice(0, found + 1).toReversed();
+    if (
+      !CARD_LINE.test(card) ||
+      [card, ...between].some((own) => NOT_PAID_WITH.test(own)) ||
+      between.some((own) => /\d|:$/u.test(own) || headings.has(own))
+    )
+      return [];
+    const under = lines[lines.indexOf(card, at) + 1] ?? "";
+    return tokens(under.replace(MONEY, "")) ? [card] : [card, under];
   });
 }
 
@@ -145,12 +156,13 @@ export function provenCard(
       // A label's amount can stand on the line after it.
       const totals = lines.flatMap((line, index) => {
         if (!TOTAL_LABEL.test(tokens(line.replace(MONEY, " ")))) return [];
-        const next = /\d/u.test(line) ? "" : lines[index + 1];
-        return [...printedAmounts(`${line} ${next}`)];
+        const own = printedAmounts(line);
+        return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
       });
       const stated = toCents(documentOrder(page)?.total ?? Number.NaN);
       return paid &&
         !more.length &&
+        !lines.some((line) => KEPT_CARDS.test(tokens(line))) &&
         cardEndingsIn(entry).includes(paid) &&
         totals.length &&
         [stated, ...totals, ...printedAmounts(entry)].every(
