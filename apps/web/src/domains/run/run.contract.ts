@@ -9,7 +9,7 @@ import {
   memberBrowserReceipt,
   memberBrowserPageInput,
   memberBrowserPage,
-  runItemization,
+  runRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
@@ -541,8 +541,8 @@ export const runContract = defineContract(
               .max(25),
           })
           .optional(),
-        /** Items this Run booked. Pass receiptRef to undo_repair_write. */
-        itemization: runItemization.optional(),
+        /** What this Run changed directly. Pass a receiptRef to undo_repair_write. */
+        repairWrites: z.array(runRepairWrite).optional(),
         publicManual: publicManualCase.optional(),
         /**
          * Persisted Workflow evidence; mailbox coverage may advance after this

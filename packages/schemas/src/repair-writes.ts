@@ -1,14 +1,15 @@
 import { z } from "zod";
 
-import { browserPageRef, itemizationRef } from "./browser-repair";
+import {
+  browserPageRef,
+  itemizationRef,
+  repairWriteRef,
+} from "./browser-repair";
 import { purchaseShortcode, runShortcode } from "./identifier-fields";
 
 /** The direct writes of a private repair Run, and their one undo and stop. */
 
-/** Names one repair write other than an itemization, for its undo. */
-const repairWriteRef = z.string().regex(/^repair_[a-f0-9]{32}$/u);
-
-export const saveOrderPageRequest = z.strictObject({
+const saveOrderPageRequest = z.strictObject({
   requestKey: z
     .string()
     .trim()

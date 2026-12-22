@@ -31,7 +31,7 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   readItemizations,
-  readRunItemization,
+  readRunItemizations,
   undoPurchaseItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
@@ -463,11 +463,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           .from(run)
           .where(eq(run.id, active.id)),
       ).toEqual([{ updated: 1 }]);
-      expect(await readRunItemization(ctx.db, active.id)).toMatchObject({
-        receiptRef: receipt.receiptRef,
-        itemCount: 2,
-        undone: false,
-      });
+      expect(await readRunItemizations(ctx.db, active.id)).toMatchObject([
+        { receiptRef: receipt.receiptRef, itemCount: 2, undone: false },
+      ]);
 
       // The same request returns the first receipt and writes nothing.
       const settled = await evidence();
@@ -2107,6 +2105,36 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }
       expect(await everything()).toEqual(before);
       saved(await savePage());
+    });
+
+    it("takes the number back when mail starts to carry it during the write", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await saveLink(home, target.id);
+      const { savePage } = await repairRun(home, target);
+      const before = await everything();
+      {
+        const mail =
+          await import("~/domains/email/server/repo/email-purchase-links");
+        using touches = vi
+          .spyOn(mail, "orderNumberTouchesMail")
+          .mockResolvedValueOnce(false)
+          .mockImplementationOnce(async (tx) => {
+            // The number is already written when mail is checked again.
+            const [row] = await repositoryQueries(tx)
+              .select({ orderId: purchase.orderId })
+              .from(purchase)
+              .where(eq(purchase.id, target.id));
+            expect(row).toEqual({ orderId: ORDER });
+            return true;
+          });
+        expect(await savePage()).toMatchObject({
+          status: "refused",
+          reason: "touches_mail",
+        });
+        expect(touches).toHaveBeenCalledTimes(2);
+      }
+      expect(await everything()).toEqual(before);
     });
 
     it("refuses to undo once a member changed the number or the link", async () => {

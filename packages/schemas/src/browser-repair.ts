@@ -175,13 +175,39 @@ export type BrowserCommandObservation = z.infer<
 /** Names one itemization, for its undo. */
 export const itemizationRef = z.string().regex(/^itemization_[a-f0-9]{32}$/u);
 
-/** One Run's booked items. `undone` once the member took them back. */
-export const runItemization = z.object({
-  receiptRef: itemizationRef,
-  purchaseShortcode,
-  itemCount: z.number().int().nonnegative(),
-  undone: z.boolean(),
-});
+/** Names one repair write other than an itemization, for its undo. */
+export const repairWriteRef = z.string().regex(/^repair_[a-f0-9]{32}$/u);
+
+/** One change a Run made directly. `undone` once the member took it back. */
+export const runRepairWrite = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("itemize_purchase"),
+    receiptRef: itemizationRef,
+    purchaseShortcode,
+    itemCount: z.number().int().nonnegative(),
+    undone: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("save_order_page"),
+    receiptRef: repairWriteRef,
+    purchaseShortcode,
+    orderId: z.string(),
+    undone: z.boolean(),
+  }),
+]);
+export type RunRepairWrite = z.infer<typeof runRepairWrite>;
+
+/** What a Run's changes amount to now, or null when none of them stands. */
+export function repairWritesLabel(
+  writes: readonly RunRepairWrite[],
+): string | null {
+  const counted = (count: number, what: string) =>
+    `${count} ${what}${count === 1 ? "" : "s"}`;
+  const live = writes.filter((write) => !write.undone);
+  const items = live.find((write) => write.kind === "itemize_purchase");
+  if (items) return `Added ${counted(items.itemCount, "item")}`;
+  return live.length ? `Saved ${counted(live.length, "order page")}` : null;
+}
 
 export const browserPageRef = z.string().regex(/^page_[a-f0-9]{32}$/u);
 const browserRequest = {
@@ -789,8 +815,8 @@ export const browserLiveStateSchema = z.object({
       openUrl: z.string().optional(),
     })
     .nullable(),
-  /** The items this Run booked on its target, read live from the receipt. */
-  itemization: runItemization.optional(),
+  /** What this Run changed directly, read live from the receipts. */
+  repairWrites: z.array(runRepairWrite).optional(),
   latestProposal: z
     .object({
       proposalId: z.uuid(),

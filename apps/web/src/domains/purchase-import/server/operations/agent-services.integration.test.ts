@@ -7,6 +7,7 @@ import {
   browserPageReference,
   type PurchaseRepairRunInput,
   startPurchaseRepairInput,
+  runRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
@@ -918,7 +919,7 @@ describe("non-agent host service authority", () => {
     });
     expect(state).toMatchObject({
       stageLabel: "Added 2 items",
-      itemization: { receiptRef, itemCount: 2, undone: false },
+      repairWrites: [{ receiptRef, itemCount: 2, undone: false }],
     });
 
     const undo = { purchaseShortcode: target!.shortcode, receiptRef };
@@ -931,7 +932,7 @@ describe("non-agent host service authority", () => {
           input: { runId: owned.shortcode },
         })
       ).structuredContent,
-    ).toMatchObject({ itemization: { receiptRef, undone: false } });
+    ).toMatchObject({ repairWrites: [{ receiptRef, undone: false }] });
     expect(
       (await member("run", { action: "undo_repair_write", input: undo }))
         .structuredContent,
@@ -946,15 +947,25 @@ describe("non-agent host service authority", () => {
       status: "applied",
       orderUrl: url,
     });
+    // The Run lists every receipt, so undo needs nothing kept from the write.
+    const listed = await member("run_read", {
+      action: "work_snapshot",
+      input: { runId: owned.shortcode },
+    });
+    const { repairWrites } = z
+      .object({ repairWrites: z.array(runRepairWrite) })
+      .parse(listed.structuredContent);
+    expect(repairWrites).toMatchObject([
+      { kind: "itemize_purchase", undone: true },
+      { kind: "save_order_page", orderId: "TEST-1001", undone: false },
+    ]);
     expect(
       (
         await member("run", {
           action: "undo_repair_write",
           input: {
             purchaseShortcode: target!.shortcode,
-            receiptRef: z
-              .object({ receiptRef: z.string() })
-              .parse(page.structuredContent).receiptRef,
+            receiptRef: repairWrites[1]!.receiptRef,
           },
         })
       ).structuredContent,

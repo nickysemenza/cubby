@@ -2,13 +2,13 @@ import {
   browserCaptureMs,
   browserPageReference,
   purchaseRepairRunInput,
+  repairWritesLabel,
   type BrowserLiveState,
   type BrowserRepairProposalPayload,
 } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { readRunItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
@@ -25,6 +25,7 @@ import { browserDisplayLabel } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { completedObservations } from "./repair-receipt";
+import { readRunRepairWrites } from "./repair-writes";
 import { checkImportOffers } from "./unassigned-orders";
 
 /**
@@ -41,9 +42,9 @@ export async function overlayLiveBrowserRepairState(
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
-  const [itemization, commands, pgProposal, pgScreenshots, liveImageRows] =
+  const [repairWrites, commands, pgProposal, pgScreenshots, liveImageRows] =
     await Promise.all([
-      readRunItemization(db, runId),
+      readRunRepairWrites(db, runId),
       q
         .select({
           browser: {
@@ -195,15 +196,15 @@ export async function overlayLiveBrowserRepairState(
   }
 
   const { stagedImages: _staleStagedImages, ...restState } = browserState;
-  const booked = itemization && !itemization.undone;
+  const changed = repairWritesLabel(repairWrites);
   return {
     ...restState,
-    ...(itemization && { itemization }),
+    ...(repairWrites.length > 0 && { repairWrites }),
     // The proposal that ends the Run holds what is left, not what was done.
-    ...(booked &&
+    ...(changed &&
       restState.stage === "completed" &&
       latestProposal?.status === "findings_only" && {
-        stageLabel: `Added ${itemization.itemCount} item${itemization.itemCount === 1 ? "" : "s"}`,
+        stageLabel: changed,
       }),
     browserCommands: await Promise.all(
       commands.map(

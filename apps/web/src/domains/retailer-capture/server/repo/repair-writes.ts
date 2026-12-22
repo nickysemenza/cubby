@@ -1,18 +1,24 @@
-import { browserRepairUndoRecord } from "@cubby/schemas/browser-repair";
+import {
+  browserRepairUndoRecord,
+  type RunRepairWrite,
+} from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
+  parseShortcodeFor,
   type PurchaseId,
   type RunId,
+  type UserId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, desc, eq, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { readRunItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState } from "~/server/db/schema";
+import { decisionCurrentState, run } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -54,7 +60,8 @@ async function findRepairWrite(tx: Database, where: SQL | undefined) {
         eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
         where,
       ),
-    );
+    )
+    .orderBy(desc(decisionCurrentState.at), desc(decisionCurrentState.slot));
   return rows.map(({ kind, value }) => ({
     receipt: repairWrite.parse(value),
     undone: kind === "none",
@@ -80,6 +87,38 @@ export const readPurchaseRepairWrite = async (
     ({ receipt }) =>
       receipt.receiptRef === receiptRef && receipt.purchaseId === purchaseId,
   );
+
+/** Everything a repair Run changed directly, for its member to undo. */
+export async function readRunRepairWrites(
+  db: Database,
+  runId: RunId,
+  owner?: UserId,
+): Promise<RunRepairWrite[]> {
+  if (owner) {
+    const [own] = await repositoryQueries(db)
+      .select({ id: run.id })
+      .from(run)
+      .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
+    if (!own) return [];
+  }
+  const [itemizations, pages] = await Promise.all([
+    readRunItemizations(db, runId),
+    findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
+  ]);
+  return [
+    ...itemizations,
+    ...pages.map(({ receipt, undone }) => ({
+      kind: receipt.kind,
+      receiptRef: receipt.receiptRef,
+      purchaseShortcode: parseShortcodeFor(
+        "purchase",
+        receipt.undo.purchaseShortcode ?? "",
+      ),
+      orderId: receipt.undo.after?.orderId ?? "",
+      undone,
+    })),
+  ];
+}
 
 async function fileReceipt(
   tx: Database,

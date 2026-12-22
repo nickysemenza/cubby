@@ -16,7 +16,6 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
-import { readRunItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
 import {
   loadActivePurchaseRepairRun,
@@ -49,6 +48,7 @@ import {
   readRepairReceipt,
 } from "~/domains/retailer-capture/server/repo/repair-receipt";
 import { repairShopScope } from "~/domains/retailer-capture/server/repo/repair-shop";
+import { readRunRepairWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { readMemberSettings } from "~/domains/retailer-capture/server/repo/settings";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
@@ -684,9 +684,9 @@ export const runHandlers = implementOperationDomain(runContract, {
               ledgerPartyId: party.id,
             })
           : undefined,
-      itemization:
+      repairWrites:
         party && run.purpose === "purchase_repair"
-          ? await readRunItemization(context.db, runId, context.auth.userId)
+          ? await readRunRepairWrites(context.db, runId, context.auth.userId)
           : undefined,
       publicManual:
         party && run.purpose === "background"
