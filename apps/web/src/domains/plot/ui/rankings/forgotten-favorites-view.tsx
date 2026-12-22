@@ -96,7 +96,7 @@ function classifyForgotten(
   };
 }
 
-function formatCostCents(cents: number | null): string {
+export function formatCostCents(cents: number | null): string {
   return cents === null ? "—" : formatCurrency(cents / 100);
 }
 

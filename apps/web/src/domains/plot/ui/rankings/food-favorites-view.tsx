@@ -20,11 +20,7 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
-import {
-  formatCount,
-  formatCurrency,
-  formatDecimal,
-} from "~/lib/number-format";
+import { formatCount, formatDecimal } from "~/lib/number-format";
 import {
   ChartCard,
   ChartRows,
@@ -46,6 +42,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { CalculationDisclosure } from "../calculation-disclosure";
+import { formatCostCents } from "./forgotten-favorites-view";
 
 type FoodSortKey =
   | "rank"
@@ -54,10 +51,6 @@ type FoodSortKey =
   | "cost"
   | "daysSince"
   | "comparisons";
-
-function formatCostCents(cents: number | null): string {
-  return cents === null ? "—" : formatCurrency(cents / 100);
-}
 
 function historyBadge(status: PlotFoodFavoriteItem["mealHistoryStatus"]) {
   switch (status) {
