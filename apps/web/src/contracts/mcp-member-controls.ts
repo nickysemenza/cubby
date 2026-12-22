@@ -42,6 +42,8 @@ const memberControls = new Set<string>([
   "image.create_file_upload",
   "run.browser",
   "run_read.browser_page",
+  "run.undo_itemize_purchase",
+  "run.set_itemization",
   "image.retry",
   "imports.fetch_logo",
   "nutrition.import_from_url",

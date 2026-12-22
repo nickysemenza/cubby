@@ -14,7 +14,10 @@ import {
 } from "~/server/mcp/tool-bindings";
 
 import type { AgentCatalogTool } from "./agent-tool-catalog";
-import { purchaseRepairReadBinding } from "./agent-tool-catalog.scope";
+import {
+  purchaseRepairReadBinding,
+  purchaseRepairWriteBinding,
+} from "./agent-tool-catalog.scope";
 import {
   compiledMcpTools,
   type McpToolBindings,
@@ -146,7 +149,16 @@ export function compileAgentToolCatalog() {
   );
   const repairBinding = purchaseRepairReadBinding(MCP_TOOL_BINDINGS.run_read);
   const privatePurchaseRepair = entries(
-    compiledMcpTools({ run_read: repairBinding }, MCP_TOOL_DECLARATIONS),
+    compiledMcpTools(
+      {
+        run_read: repairBinding,
+        run: purchaseRepairWriteBinding(MCP_TOOL_BINDINGS.run),
+      },
+      {
+        ...MCP_TOOL_DECLARATIONS,
+        run: { description: "Itemize this repair Run's target purchase." },
+      },
+    ),
   );
   return {
     tools,

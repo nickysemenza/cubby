@@ -1096,10 +1096,16 @@ function purchaseRepairAssessment(snapshot: {
     productHasImage: boolean;
     packageConflict: boolean;
   }>;
+  itemsMissing: boolean;
   verifiedSettlement: boolean;
   financialAggregate: PurchaseFinancialAggregate;
 }) {
   const gaps: string[] = [];
+  if (
+    snapshot.itemsMissing &&
+    snapshot.orderEvidence !== vendorOrderEvidence.enum.not_expected
+  )
+    gaps.push("missing_items");
   if (
     snapshot.shipments.some(
       (s) => expectsPurchaseItems(s.purpose) && !s.items.length,
@@ -1801,6 +1807,7 @@ async function loadAccountRepairContextBranch(
         orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
+        itemsMissing: lines.itemsMissing,
         verifiedSettlement: settlements?.has(row.id) ?? false,
         financialAggregate:
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
@@ -2101,6 +2108,7 @@ async function loadOrderContext(
         orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
+        itemsMissing: lines.itemsMissing,
         verifiedSettlement: settlements?.has(purchaseId) ?? false,
         financialAggregate:
           financialAggregates.get(purchaseId) ??

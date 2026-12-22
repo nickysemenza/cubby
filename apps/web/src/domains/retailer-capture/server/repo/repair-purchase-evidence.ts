@@ -6,6 +6,7 @@ import {
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
+import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { verifiedPosting } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
@@ -274,6 +275,8 @@ export async function repairPurchaseEvidence(
         quantity: expense.productQuantity,
         kind: expense.lineKind,
         lineBasis: expense.lineBasis,
+        economicRole: expense.economicRole,
+        projectId: expense.projectId,
         catalogPolicy: captureCatalogPolicySql(),
         productId: expense.productId,
       })
@@ -445,6 +448,18 @@ export async function repairPurchaseEvidence(
       });
       return {
         forGaps,
+        // Nothing booked, or only the one line a bank charge left behind.
+        itemsMissing:
+          !lines.length ||
+          isReplaceableBankLumpPurchase(
+            lines.map((row) => ({
+              ...row,
+              id: row.shortcode,
+              cost: row.amountMinor,
+              lineKind: row.kind,
+            })),
+            new Set(),
+          ),
         evidence: {
           ...evidence,
           shipments: evidence.shipments.map((parcel) => ({

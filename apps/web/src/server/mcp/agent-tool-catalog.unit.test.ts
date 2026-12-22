@@ -3,11 +3,17 @@ import {
   CUBBY_MCP_SCRIPT_READS,
 } from "@cubby/schemas/mcp-tools";
 import { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
+import { runPurpose } from "@cubby/schemas/run-fields";
 import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
 
+import { requiresMemberSession } from "~/contracts/mcp-member-controls";
 import { workflowForRun } from "~/domains/purchase-agent/server/service/import-run-workflows";
 import { scriptActionDisposition } from "~/domains/purchase-agent/server/service/tool-protocol";
+import {
+  runHasCapability,
+  runPurposePolicy,
+} from "~/domains/run/server/repo/purpose-policy-rules";
 
 import { purchaseAgentToolCatalog } from "./agent-tool-catalog";
 import { compileAgentToolCatalog } from "./agent-tool-catalog.compile";
@@ -162,9 +168,41 @@ describe("agent tool catalog", () => {
     ).toBe(false);
   });
 
+  it("offers a repair Run exactly one write, and never to a script", () => {
+    const write = purchaseAgentToolCatalog("purchase_repair").find(
+      ({ name }) => name === "run",
+    );
+    expect(write?.inputSchema).toMatchObject({
+      properties: { action: { enum: ["itemize_purchase", "describe"] } },
+    });
+    expect(JSON.stringify(write)).not.toMatch(
+      /lifecycle|start_repair|undo_itemize_purchase|set_itemization/,
+    );
+    expect([...runPurposePolicy("purchase_repair").capabilities]).toEqual([
+      "itemize_purchase",
+    ]);
+    for (const purpose of runPurpose.options)
+      expect(runHasCapability(purpose, "itemize_purchase")).toBe(
+        purpose === "purchase_repair",
+      );
+    for (const purpose of ["mail_import", "photo_inventory"] as const)
+      expect(JSON.stringify(purchaseAgentToolCatalog(purpose))).not.toContain(
+        "- itemize_purchase:",
+      );
+    expect(
+      scriptActionDisposition(
+        "mcp__cubby__run",
+        "itemize_purchase",
+        "purchase_repair",
+      ),
+    ).toBe("refused");
+    for (const action of ["undo_itemize_purchase", "set_itemization"])
+      expect(requiresMemberSession(`run.${action}`)).toBe(true);
+  });
+
   it("publishes only private context and catalog matches to a repair Run and its scripts", () => {
     const tools = purchaseAgentToolCatalog("purchase_repair");
-    expect(tools.map(({ name }) => name)).toEqual(["run_read"]);
+    expect(tools.map(({ name }) => name)).toEqual(["run_read", "run"]);
     expect(tools[0]?.description).toContain("- repair_context:");
     expect(tools[0]?.description).toContain("- repair_products:");
     expect(tools[0]?.description).toMatch(/- repair_receipt:.*pdfChecksum/);

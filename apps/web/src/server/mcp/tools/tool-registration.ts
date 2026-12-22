@@ -4,6 +4,8 @@ import {
   PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
   scriptOperationScope,
+  PURCHASE_REPAIR_READ_TOOL,
+  PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import {
   repairImageResult,
@@ -1556,7 +1558,7 @@ function toolHandler(
         )
           throw createAppError(
             "RUN_CONTROL_REFUSED",
-            "The read requires this private repair Run's current dispatch.",
+            "This call requires this private repair Run's current dispatch.",
           );
         const raw = action.prepareInput(
           actionArguments(action, parsed.args(), delegation?.generation),
@@ -1767,14 +1769,15 @@ function toolHandler(
     withDatabaseWriteOutcome(() => callback(params, extra));
 }
 
-export function invokeRepairRead(
+export function invokePrivateRepair(
   tool: CompiledTool,
   args: unknown,
   caller: LocalRepair,
 ) {
   if (
     caller.principal.delegation?.scope !== "purchase_repair" ||
-    tool.name !== "run_read"
+    (tool.name !== PURCHASE_REPAIR_READ_TOOL &&
+      tool.name !== PURCHASE_REPAIR_WRITE_TOOL)
   )
     throw new Error("Expected private repair delegation");
   return toolHandler(tool, {})(registeredInput.parse(args), caller);

@@ -9,6 +9,7 @@ import {
   memberBrowserReceipt,
   memberBrowserPageInput,
   memberBrowserPage,
+  runItemization,
 } from "@cubby/schemas/browser-repair";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
@@ -48,6 +49,13 @@ import {
   commitPurchaseImportOut,
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
+import {
+  itemizationSwitch,
+  itemizePurchaseInput,
+  itemizePurchaseResult,
+  undoItemizationInput,
+  undoItemizationResult,
+} from "@cubby/schemas/purchase-itemization";
 import { runHistoryOut } from "@cubby/schemas/run";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { runRestartInput } from "@cubby/schemas/run-fields";
@@ -373,6 +381,28 @@ export const runContract = defineContract(
       input: memberBrowserPageInput,
       output: memberBrowserPage,
     }),
+    itemizePurchase: mutation({
+      description:
+        "Replace the bank placeholder on a repair Run's target purchase with the item lines printed on a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Copy every value as printed. Cubby checks each one against its stored page, matches the order itself and refuses unless it lands on the target with every recorded cent unchanged. A refusal changes nothing and names a reason. The receipt can be undone with undo_itemize_purchase.",
+      input: itemizePurchaseInput,
+      output: itemizePurchaseResult,
+      invalidates: ["runOnly", "purchase", "expense"],
+    }),
+    undoItemizePurchase: mutation({
+      description:
+        "Members only. Undo one itemization by its receiptRef. Restores the placeholder, the purchase and its links, and removes the created lines. Refuses when anything on the purchase changed since. The order is then held, so only a new explicit request can itemize it again.",
+      destructive: true,
+      input: undoItemizationInput,
+      output: undoItemizationResult,
+      invalidates: ["runOnly", "purchase", "expense"],
+    }),
+    setItemization: mutation({
+      description:
+        "Members only. Stop or resume itemizing purchases from pages for the household. Stopping takes effect at once. Undo and reads keep working.",
+      input: itemizationSwitch,
+      output: itemizationSwitch,
+      invalidates: ["runOnly"],
+    }),
     repairImage: query({
       description: `Inspect up to ${BROWSER_READ_BATCH_SIZE} distinct staged photos from completed pages of this active private repair in request order (3 MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.`,
       readPolicy: "strong",
@@ -500,6 +530,8 @@ export const runContract = defineContract(
               .max(25),
           })
           .optional(),
+        /** Items this Run booked. Pass receiptRef to undo_itemize_purchase. */
+        itemization: runItemization.optional(),
         publicManual: publicManualCase.optional(),
         /**
          * Persisted Workflow evidence; mailbox coverage may advance after this

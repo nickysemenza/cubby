@@ -2,6 +2,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  runOutcomeLine,
   runWhatLine,
   type RunPhraseRow,
   runStateReason,
@@ -21,6 +22,27 @@ describe("runWhatLine", () => {
       );
     expect(what("investigate")).toContain("Nothing is applied automatically");
     expect(what("repair")).toContain("applying reversible repairs");
+  });
+});
+
+describe("runOutcomeLine", () => {
+  it("counts an itemized purchase as a change", () => {
+    const outcome = (updated: number) =>
+      runOutcomeLine(
+        {
+          ...fromPartial<RunPhraseRow>({
+            purpose: "purchase_repair",
+            status: "completed",
+          }),
+          ordersSeen: 0,
+          imported: 0,
+          skipped: 0,
+          updated,
+        },
+        { ...fromPartial<RunPhraseContext>({}), outcomeCounts: null },
+      );
+    expect(outcome(1)).toBe("1 purchase itemized");
+    expect(outcome(0)).toBe("Nothing changed");
   });
 });
 

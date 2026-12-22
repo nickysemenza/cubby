@@ -2,8 +2,10 @@ import {
   type AgentImportRunPurpose,
   EXTRACT_ORDER_TOOL,
   PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
+  PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
@@ -186,13 +188,22 @@ export function runMcpClient(
 ) {
   if (purpose === "purchase_repair") {
     return async (name: string, args: JsonObject, signal?: AbortSignal) => {
-      if (name !== PURCHASE_REPAIR_READ_TOOL)
+      if (
+        name !== PURCHASE_REPAIR_READ_TOOL &&
+        !(
+          name === PURCHASE_REPAIR_WRITE_TOOL &&
+          (args.action === PURCHASE_REPAIR_ITEMIZE_ACTION ||
+            args.action === "describe")
+        )
+      )
         throw new Error("Unknown private repair tool");
       const timeout = AbortSignal.timeout(TOOL_CALL_TIMEOUT_MS);
       const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
       scope.throwIfAborted();
       return callResult.parse(
-        await services().readRepair(args, model(), scope),
+        await (name === PURCHASE_REPAIR_WRITE_TOOL
+          ? services().writeRepair(args, model(), scope)
+          : services().readRepair(args, model(), scope)),
       );
     };
   }
@@ -960,10 +971,15 @@ export function cubbyMcpExtension(
   // import_extracted_order needs its writer receipt even without a Worker Loader.
   const structured = (name: string) =>
     structuredResults || name === "purchase_import";
+  // The private repair catalog is one read tool and one write tool. Their
+  // names are shorter than a namespace.
+  const privateRepair = tools.every(
+    ({ name }) =>
+      name === PURCHASE_REPAIR_READ_TOOL || name === PURCHASE_REPAIR_WRITE_TOOL,
+  );
   return defineExtension({
     name: "cubby.mcp",
-    // The private repair catalog has one tool. Its name is shorter than a namespace.
-    ...(tools.length > 1
+    ...(!privateRepair
       ? {
           namespace: {
             name: "cubby",
@@ -986,7 +1002,7 @@ export function cubbyMcpExtension(
           : {}),
         ...(tool.name === "purchase_import_read"
           ? { outputLimits: EMAIL_READ_OUTPUT_LIMITS }
-          : tool.name === PURCHASE_REPAIR_READ_TOOL && tools.length === 1
+          : tool.name === PURCHASE_REPAIR_READ_TOOL && privateRepair
             ? { outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES } }
             : {}),
         execute: async (raw, api, context) => {
@@ -1052,6 +1068,19 @@ export function cubbyMcpExtension(
               },
             };
           }
+          // One receipt per tool call, so a resumed call replays. The writer's
+          // own requestKey decides whether a new call is the same request.
+          if (
+            tool.name === PURCHASE_REPAIR_WRITE_TOOL &&
+            privateRepair &&
+            !script
+          )
+            args = {
+              ...raw,
+              _runExecution: {
+                operationId: `itemize:${await sha256Hex(String(api.taskId))}`,
+              },
+            };
           const compact =
             currentMail && !script ? compactCommit(tool.name, args) : undefined;
           const stamped = await stampGeneration(

@@ -48,6 +48,37 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
   expect(screen.queryByText("No changes needed")).toBeNull();
 });
 
+it.each([
+  [false, "Added 2 items"],
+  [true, "Items undone"],
+])(
+  "reads as applied work when items were booked (undone: %s)",
+  (undone, badge) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BrowserRepairRunView
+          run={fromPartial({
+            status: "completed",
+            startedAt: "2026-11-01T00:00:00Z",
+            endedAt: "2026-11-01T00:00:03Z",
+          })}
+          browserState={fromPartial({
+            stage: "completed",
+            visitedPages: [],
+            itemization: { itemCount: 2, undone },
+            latestProposal: {
+              status: "findings_only",
+              proposal: { summary: "Synthetic", findings: [], actions: [] },
+            },
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText(badge)).toBeTruthy();
+    expect(screen.queryByText("No changes made")).toBeNull();
+  },
+);
+
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- EntityRefLink resolves titles through queries; the stub renders the entity alone.
 vi.mock("~/entity/components/entity-ref-link", () => ({
   EntityRefLink: ({ entity, id }: { entity: string; id: string }) => (

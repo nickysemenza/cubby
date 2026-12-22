@@ -113,6 +113,15 @@ function derivedRunBadge(
       return { label: "Reverted", variant: "secondary", working: false };
     }
     if (proposal.status === "findings_only") {
+      const { itemization } = browserState;
+      if (itemization)
+        return itemization.undone
+          ? { label: "Items undone", variant: "secondary", working: false }
+          : {
+              label: `Added ${itemization.itemCount} item${itemization.itemCount === 1 ? "" : "s"}`,
+              variant: "positive",
+              working: false,
+            };
       return {
         label: proposal.proposal.actions.length
           ? "Suggestions only"
@@ -1406,8 +1415,10 @@ export function BrowserRepairRunView({
 
         {proposal?.status === "findings_only" && model.actions.length > 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">
-            This investigation made no changes. The suggestions below need a
-            fresh check before they can be applied.
+            {browserState.itemization
+              ? "The items above were booked on their own."
+              : "This investigation made no changes."}{" "}
+            The suggestions below need a fresh check before they can be applied.
           </p>
         ) : null}
         <RepairOrderReview

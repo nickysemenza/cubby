@@ -1,5 +1,6 @@
 import {
   browserEvidenceRef,
+  browserPageReference,
   BROWSER_READ_BATCH_SIZE,
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
@@ -434,8 +435,22 @@ function registerPage(
   return pageRef;
 }
 
+/** An order page also carries the reference Cubby knows its stored copy by. */
+const citablePage = (
+  preview: JsonValue,
+  { kind }: BrowserCommandObservation,
+  savedPageRef: string | undefined,
+): JsonValue =>
+  (kind === "order" || kind === "page") &&
+  savedPageRef &&
+  typeof preview === "object" &&
+  preview !== null &&
+  !Array.isArray(preview)
+    ? { ...preview, savedPageRef }
+    : preview;
+
 const pageOutputLimits = {
-  maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
+  maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 2048,
 };
 
 async function recordFailedBrowserCommand(args: {
@@ -531,7 +546,11 @@ async function executeParkedBrowserCommand(args: {
       return registerPage(doc, observation, evidenceRef, generation, id);
     }, context);
     return jsonResult(
-      summarizeObservationForModel(pageRef, observation, args.compact),
+      citablePage(
+        summarizeObservationForModel(pageRef, observation, args.compact),
+        observation,
+        await browserPageReference(id),
+      ),
       api.wake && api.checkpoint
         ? {
             details: {
@@ -1101,14 +1120,18 @@ export function initialInspectionHook(input: {
             recordInspection(current, data);
             const initialPage =
               page &&
-              summarizeObservationForModel(
-                registerPage(
-                  current,
+              citablePage(
+                summarizeObservationForModel(
+                  registerPage(
+                    current,
+                    page.observation,
+                    page.evidenceRef,
+                    generation,
+                  ),
                   page.observation,
-                  page.evidenceRef,
-                  generation,
                 ),
                 page.observation,
+                page.pageRef,
               );
             current.initialRead = {
               generation,

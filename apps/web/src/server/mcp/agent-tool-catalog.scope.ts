@@ -1,6 +1,7 @@
 import {
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_IMAGE_ACTION,
+  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
@@ -15,6 +16,7 @@ import {
   repairContextSelection,
   searchRepairProductCandidatesInput,
 } from "@cubby/schemas/purchase-agent-services";
+import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 
 import type { McpToolBindings } from "./tools/tool-registration";
 
@@ -66,5 +68,30 @@ export function purchaseRepairReadBinding(
     destructive: false,
     openWorld: Boolean(actions[PURCHASE_REPAIR_SHOP_ACTION]),
     actions,
+  };
+}
+
+/** The one write a private repair Run is offered, without the member's runId. */
+export function purchaseRepairWriteBinding(
+  binding: McpToolBindings[string],
+): McpToolBindings[string] {
+  const action = binding.actions[PURCHASE_REPAIR_ITEMIZE_ACTION];
+  if (action?.kind !== "mutation" || action.spec.openWorld)
+    throw new Error("The private repair write is missing from Cubby MCP");
+  return {
+    readOnly: false,
+    destructive: false,
+    openWorld: false,
+    actions: {
+      [PURCHASE_REPAIR_ITEMIZE_ACTION]: {
+        ...action,
+        spec: {
+          ...action.spec,
+          input: itemizePurchaseRequest,
+          description:
+            "Replace the bank placeholder on this Run's target purchase with the item lines printed on a page this Run already read. Repair mode only. Copy every value as printed. Cubby checks each one against its stored page and matches the order itself. A refusal changes nothing and names a reason. Fix a misread value under a new requestKey, or leave the gap for the member.",
+        },
+      },
+    },
   };
 }
