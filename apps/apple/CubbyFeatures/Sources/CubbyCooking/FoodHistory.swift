@@ -35,8 +35,7 @@ private struct FoodHistorySheet: View {
         NavigationStack {
             List {
                 if let failure {
-                    Text(failure).foregroundStyle(CubbyTokens.destructive)
-                    Button("Try again") { revision += 1 }
+                    InlineLoadFailure(message: failure) { revision += 1 }
                 } else if let history {
                     Section {
                         Text(history.name).font(.headline)
@@ -171,11 +170,7 @@ private struct RepeatServing: View {
     var body: some View {
         Form {
             Section("Today · \(person.eater.name)") {
-                Picker("Meal", selection: $slot) {
-                    ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { item in
-                        Text(item.title).tag(item)
-                    }
-                }
+                MealSlotPicker(selection: $slot, showsIcons: false)
                 TextField("Amount (\(amount.unit))", text: $quantity)
                     #if os(iOS)
                         .keyboardType(.decimalPad)

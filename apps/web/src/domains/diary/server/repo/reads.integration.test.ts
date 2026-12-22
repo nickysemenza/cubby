@@ -16,7 +16,7 @@ import { mealFoodEntry } from "~/server/db/schema";
 
 import {
   readFoodHistoryRows,
-  readPersonFoodRows,
+  readDiaryFoodRows,
   readStockCounts,
 } from "./reads";
 
@@ -67,7 +67,7 @@ describe("diary personalization reads", () => {
       });
     }
     const clock = createIntakeClock(new Date("2024-05-04T18:00:00Z"));
-    const rows = await readPersonFoodRows(ctx.db, {
+    const rows = await readDiaryFoodRows(ctx.db, {
       ledgerPartyId: party.id,
       from: "2024-04-01",
       to: "2024-05-04",

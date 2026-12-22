@@ -1,3 +1,4 @@
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { plainDateDaysBetween } from "~/lib/household-date";
 
@@ -334,16 +335,13 @@ export function vendorNamesMatch(
   return shorter.length >= 4 && ` ${longer} `.includes(` ${shorter} `);
 }
 
-const normalizeOrderId = (orderId: string | null) =>
-  (orderId ?? "").trim().toLowerCase();
-
 /** How strongly two Purchases name one order: 3 order id, 2 vendor, 1 name. */
 function purchaseMatchStrength(
   left: PurchaseDuplicateCandidate,
   right: PurchaseDuplicateCandidate,
 ): number {
-  const leftOrder = normalizeOrderId(left.orderId);
-  const rightOrder = normalizeOrderId(right.orderId);
+  const leftOrder = normalizeOrderKey(left.orderId ?? "");
+  const rightOrder = normalizeOrderKey(right.orderId ?? "");
   if (leftOrder && rightOrder) return leftOrder === rightOrder ? 3 : 0;
   if (left.vendorId !== null && left.vendorId === right.vendorId) return 2;
   return vendorNamesMatch(left.vendorName, right.vendorName) ? 1 : 0;
@@ -442,7 +440,8 @@ export function findDuplicatePurchaseCandidates(input: {
       }
       if (
         best.candidate.isReplaceableBankLump &&
-        !normalizeOrderId(best.candidate.orderId) &&
+        // An id that normalizes to nothing is unreadable, not absent.
+        best.candidate.orderId === null &&
         unallocated.hasItemizedLines &&
         !unallocated.isReplaceableBankLump &&
         unallocated.itemizedVendorSumMinor === best.candidate.statedTotalMinor

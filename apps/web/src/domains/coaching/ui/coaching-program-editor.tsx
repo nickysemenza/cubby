@@ -1,4 +1,9 @@
 import {
+  COACHING_MODE_LABELS,
+  DAY_OF_WEEK_FULL_LABELS,
+  DAY_OF_WEEK_LABELS,
+  GOAL_KIND_LABELS,
+  PROTEIN_MODE_LABELS,
   COACHING_MAX_CALORIE_CEILING_KCAL,
   COACHING_MAX_GAIN_RATE_PCT,
   COACHING_MAX_LOSS_RATE_PCT,
@@ -21,6 +26,7 @@ import { toast } from "sonner";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { BODY_WEIGHT_UNIT, kgToLb, lbToKg } from "~/lib/body-weight";
 import { buildWeeklyMacroTargets } from "~/lib/coaching-algorithm";
+import { formatKcal, formatWeight } from "~/lib/coaching-format";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
@@ -40,16 +46,7 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import {
-  COACHING_MODE_LABELS,
-  DAY_OF_WEEK_FULL_LABELS,
-  DAY_OF_WEEK_LABELS,
-  GOAL_KIND_LABELS,
-  PROTEIN_MODE_LABELS,
-  formatGrams,
-  formatKcal,
-  formatWeight,
-} from "./coaching-model";
+import { formatGrams } from "./coaching-model";
 
 const EPHEMERAL_QUERY = {
   gcTime: 0,

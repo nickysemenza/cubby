@@ -442,36 +442,11 @@ private struct HealthSeriesChartSection: View {
                     })
             }
         }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) {
-                value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let date = value.as(Date.self) {
-                    AxisValueLabel {
-                        Text(DatePresentation.format(date, as: .monthDay))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let number = value.as(Double.self) {
-                    AxisValueLabel {
-                        Text(
-                            displayUnit == "%"
-                                ? "\(HealthPresentation.formatNumber(number))%"
-                                : HealthPresentation.formatNumber(number)
-                        )
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
+        .dateXAxis()
+        .valueYAxis {
+            displayUnit == "%"
+                ? "\(HealthPresentation.formatNumber($0))%"
+                : HealthPresentation.formatNumber($0)
         }
         .frame(height: chartHeight)
         .accessibilityLabel("\(title), \(range.accessibilityTitle) chart")

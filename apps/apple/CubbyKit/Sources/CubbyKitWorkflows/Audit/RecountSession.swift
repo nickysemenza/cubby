@@ -12,8 +12,9 @@ import Observation
 /// - The snapshot guard is the only concurrency control: every commit sends the server's opaque
 ///   location snapshot token back; a stale answer refetches the bin and keeps what you staged, and a second
 ///   consecutive stale stops retrying and asks you to reload.
-/// - An expected product scanned in its bin is matched locally, with no request. Only an
-///   unexpected code goes to the server, through the same `ScanDrain` the sweep uses.
+/// - An expected product scanned in its bin is matched locally, with no request; stock it also
+///   holds elsewhere came with the bin's rows. Only an unexpected code goes to the server,
+///   through the same `ScanDrain` the sweep uses.
 @MainActor
 @Observable
 public final class RecountSession {
@@ -58,7 +59,8 @@ public final class RecountSession {
     public private(set) var bins: [LocationTreeNode] = []
     public private(set) var binIndex = 0
     public private(set) var rows: [RowState] = []
-    public private(set) var strays: [ScanSession.QueuedStray] = []
+    private var strayQueue = StrayQueue()
+    public var strays: [ScanSession.QueuedStray] { strayQueue.items }
     public private(set) var adoptions: [AdoptableBin] = []
     public private(set) var chips: [ScanSession.Chip] = []
     public private(set) var completed: Set<LocationCode> = []
@@ -86,12 +88,15 @@ public final class RecountSession {
     }
 
     private let service: any RecountService
-    private let persistenceNamespace: String?
+    /// Read at each save, because the account a recount belongs to can be named after it starts.
+    private let persistenceNamespace: @MainActor () -> String?
     let drain: ScanDrain<Event>
     private var duplicates: Set<ProductCode> = []
     /// Why duplicate products could not be read; rows then carry no duplicate badge.
     public private(set) var duplicatesError: String?
     private var snapshotToken: String?
+    /// Stock the bin's products also hold at other locations, read with the rows.
+    private var elsewhere: [ProductCode: [ScanStrayOut]] = [:]
     private var consecutiveStale = 0
     private var unknownLocation: LocationCode?
     private var lastLocalMatch: (raw: String, at: Date)?
@@ -105,7 +110,10 @@ public final class RecountSession {
     /// Products the server just added to or confirmed in this bin, verified on the next apply.
     private var pendingVerify: Set<ProductCode> = []
 
-    public init(service: any RecountService, persistenceNamespace: String? = nil) {
+    public init(
+        service: any RecountService,
+        persistenceNamespace: @escaping @MainActor () -> String? = { nil }
+    ) {
         self.service = service
         self.persistenceNamespace = persistenceNamespace
         drain = ScanDrain(debounceInterval: ScanSession.debounceInterval) { read in
@@ -251,7 +259,9 @@ public final class RecountSession {
             lastLocalMatch = (trimmed, date)
             if rows[index].resolution == nil { rows[index].resolution = .verify }
             saveProgress()
-            push(Self.chip(label: rows[index].row.product.name, status: .confirmed))
+            let product = rows[index].row.product
+            strayQueue.queue(product.id, name: product.name, rows: elsewhere[product.id] ?? [])
+            push(Self.chip(label: product.name, status: .confirmed))
             report()
             return
         }
@@ -291,19 +301,19 @@ public final class RecountSession {
     }
 
     public func dismissStray(_ productID: ProductCode) {
-        strays.removeAll { $0.productID == productID }
+        strayQueue.dismiss(productID)
     }
 
     /// Moves every queued stray into the current bin, then refetches the bin: the moved rows
     /// are now expected here, and the snapshot has moved with them.
     public func resolveStrays() async throws -> ResolveScanStraysOut? {
         guard let bin = currentBin, !strays.isEmpty else { return nil }
-        let moves = strays.flatMap { stray in
-            stray.rows.map { StrayMove(entryId: $0.entryId, quantity: $0.ambiguousQuantity ? 1 : nil) }
-        }
-        let resolution = try await service.resolveStrays(to: bin.id, moves: moves)
+        let moving = strays
+        let resolution = try await service.resolveStrays(to: bin.id, moves: StrayQueue.moves(for: moving))
         guard currentBin?.id == bin.id else { return resolution }
-        strays.removeAll()
+        strayQueue.remove(moving)
+        // Out of date until the refetch lands; a rescan meanwhile must not offer the same move.
+        for stray in moving { elsewhere[stray.productID] = nil }
         await refetchRows(keepingResolutions: true)
         return resolution
     }
@@ -446,6 +456,7 @@ public final class RecountSession {
                     isDuplicate: duplicates.contains(row.product.id))
             }
             snapshotToken = fresh.token
+            elsewhere = fresh.elsewhere
             pendingVerify.subtract(fresh.rows.map(\.product.id))
             report()
         } catch {
@@ -473,7 +484,8 @@ public final class RecountSession {
 
     private func clearBinState() {
         chips = []
-        strays = []
+        strayQueue = StrayQueue()
+        elsewhere = [:]
         adoptions = []
         stale = nil
         consecutiveStale = 0
@@ -512,36 +524,25 @@ public final class RecountSession {
             patch(token) { $0.status = .failed(message) }
             lastError = message
         case .scanned(let result):
-            if case .unrecognized(let raw) = result.outcome {
-                let message = "Unsupported recount outcome: \(raw)"
+            let status = result.chipStatus
+            if case .failed(let message) = status {
                 patch(token) { $0.status = .failed(message) }
                 lastError = message
                 return
             }
             patch(token) {
                 $0.label = result.product.name
-                switch result.outcome {
-                case .added: $0.status = .added
-                case .confirmed: $0.status = .confirmed
-                case .queued: $0.status = .queued
-                case .unrecognized: break
-                }
+                $0.status = status
             }
+            strayQueue.queue(result)
             switch result.outcome {
-            case .queued:
-                if !result.strays.isEmpty, !strays.contains(where: { $0.productID == result.product.id }) {
-                    strays.append(
-                        .init(
-                            productID: result.product.id, productName: result.product.name,
-                            rows: result.strays))
-                }
             case .added, .confirmed:
                 // The server wrote to this bin (a new row, or a verified stamp), so the expected
                 // set and its snapshot moved. Refetch so the commit matches what is there now.
                 if case .added = result.outcome { summary.added += 1 }
                 pendingVerify.insert(result.product.id)
                 requestRefetch(keepingResolutions: true)
-            case .unrecognized: break
+            case .queued, .unrecognized: break
             }
         }
     }
@@ -612,14 +613,29 @@ public final class RecountSession {
     }
 
     private var progressKey: String? {
-        persistenceNamespace.map { "cubby.recount.v1.\($0)" }
+        persistenceNamespace().map { Self.progressKeyPrefix + $0 }
+    }
+
+    public static let progressKeyPrefix = "cubby.recount.v1."
+
+    /// Moves saved walks to another key. A scope saved under both keeps the newer walk.
+    public static func moveProgress(from key: String, to target: String, in defaults: UserDefaults) {
+        guard key != target, defaults.object(forKey: key) != nil else { return }
+        let merged = records(target, in: defaults).merging(records(key, in: defaults)) {
+            $0.updatedAt >= $1.updatedAt ? $0 : $1
+        }
+        guard let data = try? JSONEncoder().encode(merged) else { return }
+        defaults.set(data, forKey: target)
+        defaults.removeObject(forKey: key)
+    }
+
+    private static func records(_ key: String, in defaults: UserDefaults) -> [String: SavedProgress] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: SavedProgress].self, from: data)) ?? [:]
     }
 
     private func progressRecords() -> [String: SavedProgress] {
-        guard let progressKey, let data = UserDefaults.standard.data(forKey: progressKey) else {
-            return [:]
-        }
-        return (try? JSONDecoder().decode([String: SavedProgress].self, from: data)) ?? [:]
+        progressKey.map { Self.records($0, in: .standard) } ?? [:]
     }
 
     private func saveProgress() {

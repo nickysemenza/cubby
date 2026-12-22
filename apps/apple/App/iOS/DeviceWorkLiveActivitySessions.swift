@@ -27,7 +27,7 @@ final class CookLiveActivity: CookStepActivity {
         if self.recipeID == recipeID {
             latestState = state
             if let activityID {
-                Task { await Self.update(activityID, state: state) }
+                Task { await CookActivityAttributes.update(activityID, state: state) }
             }
             return
         }
@@ -42,21 +42,21 @@ final class CookLiveActivity: CookStepActivity {
             recipeID: recipeID, recipeTitle: title, startedAt: .now,
             destination: CubbyLink.entity(.recipe, id: recipeID).url.absoluteString)
         startTask = Task { [weak self] in
-            let outcome = await Self.start(attributes: attributes, state: state)
+            let outcome = await CookActivityAttributes.startSole(attributes, state: state)
             guard let self else {
-                if case .started(let id) = outcome { await Self.end(id) }
+                if case .started(let id) = outcome { await CookActivityAttributes.end(id) }
                 return
             }
             switch outcome {
             case .started(let id):
                 self.startBackoff.succeeded()
                 guard self.generation == startGen, self.recipeID == recipeID else {
-                    await Self.end(id)
+                    await CookActivityAttributes.end(id)
                     return
                 }
                 self.activityID = id
                 if let latest = self.latestState, latest != state {
-                    await Self.update(id, state: latest)
+                    await CookActivityAttributes.update(id, state: latest)
                 }
             case .disabled, .refused:
                 // Off, backgrounded or over quota: cooking goes on without a Lock Screen card.
@@ -84,36 +84,7 @@ final class CookLiveActivity: CookStepActivity {
         latestState = nil
         guard let activityID else { return }
         self.activityID = nil
-        Task { await Self.end(activityID) }
-    }
-
-    @concurrent private static func start(
-        attributes: CookActivityAttributes, state: CookActivityAttributes.ContentState
-    ) async -> LiveActivityStartOutcome {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
-        // One left by a terminated launch has no owner; it would stay on the Lock Screen.
-        for orphan in Activity<CookActivityAttributes>.activities {
-            await orphan.end(nil, dismissalPolicy: .immediate)
-        }
-        return LiveActivityStartOutcome.run(areEnabled: true) {
-            try Activity.request(
-                attributes: attributes,
-                content: ActivityContent(state: state, staleDate: nil),
-                pushType: nil
-            ).id
-        }
-    }
-
-    @concurrent private static func update(_ id: String, state: CookActivityAttributes.ContentState) async {
-        guard let activity = Activity<CookActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.update(ActivityContent(state: state, staleDate: nil))
-    }
-
-    @concurrent private static func end(_ id: String) async {
-        guard let activity = Activity<CookActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.end(nil, dismissalPolicy: .immediate)
+        Task { await CookActivityAttributes.end(activityID) }
     }
 }
 
@@ -145,7 +116,7 @@ final class CountLiveActivity {
         last = nil
         guard let activityID else { return }
         self.activityID = nil
-        Task { await Self.end(activityID, state: nil) }
+        Task { await CountActivityAttributes.end(activityID) }
     }
 
     private func observe() {
@@ -169,9 +140,9 @@ final class CountLiveActivity {
         if let activityID {
             if complete {
                 self.activityID = nil
-                Task { await Self.end(activityID, state: state) }
+                Task { await Self.finish(activityID, state: state) }
             } else {
-                Task { await Self.update(activityID, state: state) }
+                Task { await CountActivityAttributes.update(activityID, state: state) }
             }
             return
         }
@@ -184,9 +155,9 @@ final class CountLiveActivity {
             scopeName: scope.name,
             destination: CubbyLink.camera(mode: .count, locationId: scope.id).url.absoluteString)
         Task { [weak self] in
-            let outcome = await Self.start(attributes: attributes, state: state)
+            let outcome = await CountActivityAttributes.startSole(attributes, state: state)
             guard let self else {
-                if case .started(let id) = outcome { await Self.end(id, state: nil) }
+                if case .started(let id) = outcome { await CountActivityAttributes.end(id) }
                 return
             }
             if self.generation == startGen {
@@ -196,15 +167,15 @@ final class CountLiveActivity {
             case .started(let id):
                 self.startBackoff.succeeded()
                 guard self.generation == startGen, self.session != nil else {
-                    await Self.end(id, state: nil)
+                    await CountActivityAttributes.end(id)
                     return
                 }
                 if let latest = self.last, latest.isComplete {
-                    await Self.end(id, state: latest)
+                    await Self.finish(id, state: latest)
                 } else {
                     self.activityID = id
                     if let latest = self.last, latest != state {
-                        await Self.update(id, state: latest)
+                        await CountActivityAttributes.update(id, state: latest)
                     }
                 }
             case .disabled:
@@ -219,38 +190,8 @@ final class CountLiveActivity {
         }
     }
 
-    @concurrent private static func start(
-        attributes: CountActivityAttributes, state: CountActivityAttributes.ContentState
-    ) async -> LiveActivityStartOutcome {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
-        // One left by a terminated launch has no owner; it would stay on the Lock Screen.
-        for orphan in Activity<CountActivityAttributes>.activities {
-            await orphan.end(nil, dismissalPolicy: .immediate)
-        }
-        return LiveActivityStartOutcome.run(areEnabled: true) {
-            try Activity.request(
-                attributes: attributes,
-                content: ActivityContent(state: state, staleDate: nil), pushType: nil
-            ).id
-        }
-    }
-
-    @concurrent private static func update(_ id: String, state: CountActivityAttributes.ContentState) async {
-        guard let activity = Activity<CountActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.update(ActivityContent(state: state, staleDate: nil))
-    }
-
-    /// A final state stays on the Lock Screen for ten minutes; without one the activity goes now.
-    @concurrent private static func end(_ id: String, state: CountActivityAttributes.ContentState?) async {
-        guard let activity = Activity<CountActivityAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        if let state {
-            await activity.end(
-                ActivityContent(state: state, staleDate: nil),
-                dismissalPolicy: .after(.now.addingTimeInterval(10 * 60)))
-        } else {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
+    /// The final tally stays on the Lock Screen for ten minutes.
+    private static func finish(_ id: String, state: CountActivityAttributes.ContentState) async {
+        await CountActivityAttributes.end(id, state: state, until: .now.addingTimeInterval(10 * 60))
     }
 }

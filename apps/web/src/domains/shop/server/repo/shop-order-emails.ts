@@ -9,12 +9,27 @@ import {
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lte,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
+import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -88,17 +103,13 @@ const trackingKeysSchema = z.array(
 
 const orderKeysSchema = z.array(z.string());
 
-export function normalizeTrackingNumber(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9]/gu, "").toUpperCase();
-}
-
 export function extractShopTrackingNumbers(rawPayload: unknown): string[] {
   const parsed = fulfillmentEventsSchema.safeParse(rawPayload);
   if (!parsed.success) return [];
   const out = new Set<string>();
   for (const event of parsed.data.fulfillment?.events ?? []) {
     if (!event.tracking_number) continue;
-    const normalized = normalizeTrackingNumber(event.tracking_number);
+    const normalized = shipmentTrackingComparisonKey(event.tracking_number);
     if (normalized.length >= 8) out.add(normalized);
   }
   return [...out];
@@ -110,11 +121,24 @@ function extractEmailTrackingNumbers(trackingKeys: unknown): string[] {
   const out = new Set<string>();
   for (const key of parsed.data) {
     if (!key.number) continue;
-    const normalized = normalizeTrackingNumber(key.number);
+    const normalized = shipmentTrackingComparisonKey(key.number);
     if (normalized.length >= 8) out.add(normalized);
   }
   return [...out];
 }
+
+/**
+ * A stored `EmailTrackingRef` number equal to one of `keys` by comparison key.
+ * It already lacks punctuation, but one indexed before USPS prefixes were
+ * dropped still carries its own. The `420` range keeps those on the index.
+ */
+const emailTrackingRefMatchesSql = (
+  number: SQL,
+  keys: readonly string[],
+): SQL =>
+  sql`(${number} = ANY(${textArrayParam([...keys])})
+    OR (${number} >= '420' AND ${number} < '421'
+      AND ${shipmentTrackingComparisonKeySql(number)} = ANY(${textArrayParam([...keys])})))`;
 
 function rootDomain(domain: string | null | undefined): string | null {
   if (!domain) return null;
@@ -506,7 +530,7 @@ export async function loadEmailsByShopOrderIds(
               tr."normalizedNumber" AS "trackingNumber"
             FROM "EmailTrackingRef" tr
             JOIN "Email" e ON e.id = tr."emailId" AND ${notDeleted("e")}
-            WHERE tr."normalizedNumber" = ANY(${textArrayParam(trackingList)})
+            WHERE ${emailTrackingRefMatchesSql(sql`tr."normalizedNumber"`, trackingList)}
               AND e."ledgerPartyId" = ANY(${columnArrayParam(partyList)})
           `)
         : Promise.resolve({ rows: [] }),
@@ -546,7 +570,7 @@ export async function loadEmailsByShopOrderIds(
 
   const trackingIndex = new Map<string, EmailPill[]>();
   for (const row of byTrackingRows.rows) {
-    const key = `${row.ledgerPartyId}:${row.trackingNumber}`;
+    const key = `${row.ledgerPartyId}:${shipmentTrackingComparisonKey(row.trackingNumber)}`;
     const list = trackingIndex.get(key) ?? [];
     list.push({
       id: parseShortcodeFor("email", row.shortcode),
@@ -825,7 +849,7 @@ export async function findPurchaseForShopOrderViaEmails(
           SELECT DISTINCT e.id, e."orderKeys"
           FROM "EmailTrackingRef" tr
           JOIN "Email" e ON e.id = tr."emailId" AND ${notDeleted("e")}
-          WHERE tr."normalizedNumber" = ANY(${textArrayParam(trackingNums)})
+          WHERE ${emailTrackingRefMatchesSql(sql`tr."normalizedNumber"`, trackingNums)}
             AND e."ledgerPartyId" = ${input.ledgerPartyId}::uuid
         `)
       : Promise.resolve({ rows: [] }),
@@ -903,7 +927,6 @@ export async function findPurchaseForShopOrderViaEmails(
 
   // 2. Fall back to exact normalized orderId match from the matched Emails' orderKeys
   if (candidatePurchaseIds.size === 0 && matchedOrderKeys.size > 0) {
-    const keyList = [...matchedOrderKeys];
     const byOrderKey = await q
       .select({ id: purchase.id, orderId: purchase.orderId })
       .from(purchase)
@@ -917,16 +940,13 @@ export async function findPurchaseForShopOrderViaEmails(
       .where(
         and(
           notDeleted(purchase),
-          isNotNull(purchase.orderId),
           input.vendorId ? eq(purchase.vendorId, input.vendorId) : undefined,
           purchaseOwnerMatchesPartySql({
             purchaserOverrideId: purchase.purchaserOverrideId,
             accountPartyId: vendorAccount.ledgerPartyId,
             partyId: sql`${input.ledgerPartyId}::uuid`,
           }),
-          sql`upper(regexp_replace(${purchase.orderId}, '[^A-Za-z0-9]', '', 'g')) = ANY(${textArrayParam(
-            keyList.map((k) => k.replace(/[^A-Za-z0-9]/gu, "").toUpperCase()),
-          )})`,
+          vendorOrderIdsSql(purchase.orderId, [...matchedOrderKeys]),
         ),
       )
       .limit(2);

@@ -1,5 +1,6 @@
 import {
   CALENDAR_PLANTING_MILESTONE_LABELS,
+  type CalendarCardTone,
   calendarItemKey,
   type EntityCalendarItem,
   type CalendarItem,
@@ -15,6 +16,7 @@ import {
   useState,
 } from "react";
 
+import { itemSpanLabel } from "~/domains/calendar/calendar-span";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
@@ -43,15 +45,13 @@ import {
 } from "./calendar-event-style";
 import {
   CalendarKindGlyph,
-  type CalendarMoneyTone,
   calendarItemPresentation,
 } from "./calendar-kind-registry";
-import { itemSpanLabel } from "./calendar-span";
 
 import "./calendar.css";
 
 /** Money and status figures keep their meaning in Orchard's quieter inks. */
-const MONEY_TONE: Record<CalendarMoneyTone, string> = {
+const MONEY_TONE: Record<CalendarCardTone, string> = {
   default: "text-foreground-strong",
   muted: "text-muted-foreground",
   accent: "text-domain-purchases",
@@ -71,7 +71,7 @@ const badgeTone = {
   warning: "warning",
   destructive: "destructive",
   positive: "positive",
-} satisfies Record<CalendarMoneyTone, BadgeVariant>;
+} satisfies Record<CalendarCardTone, BadgeVariant>;
 
 function EntryKindTag({
   option,
@@ -548,7 +548,7 @@ function CalendarDayEntry({
     <li
       data-slot="calendar-day-entry"
       data-expanded={expanded || undefined}
-      data-tentative={card.tentative}
+      data-tentative={card.tentative ?? undefined}
       className="min-w-0"
     >
       <button

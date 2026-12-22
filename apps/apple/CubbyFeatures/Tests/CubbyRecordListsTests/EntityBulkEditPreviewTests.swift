@@ -1,8 +1,11 @@
 import CubbyKit
+import CubbyTestSupport
 import Foundation
 import Testing
 
 @testable import CubbyRecordLists
+
+private typealias Envelope = FieldEnvelopeFixture
 
 @MainActor
 struct EntityBulkEditPreviewTests {
@@ -31,27 +34,22 @@ struct EntityBulkEditPreviewTests {
     }
 
     private static func envelopeRaw(
-        id: String,
-        title: String,
-        fieldKey: String,
-        assignment: JSONValue,
-        controls: JSONValue,
-        result: JSONValue
+        id: String, title: String, fieldKey: String, assignment: JSONValue = Envelope.value("required"),
+        canSetNone: Bool = false, reset: JSONValue = ["kind": "unavailable"],
+        result: JSONValue = Envelope.live(Envelope.decision("required", provenance: Envelope.own))
     ) -> JSONValue {
-        [
-            "id": .string(id),
-            "name": .string(title),
-            "fields": [
-                fieldKey: [
-                    "current": [
-                        "assignment": assignment,
-                        "controls": controls,
-                    ],
-                    "result": result,
-                ]
-            ],
-        ]
+        Envelope.row(
+            ["id": .string(id), "name": .string(title)],
+            fields: [
+                fieldKey: Envelope.envelope(
+                    assignment: assignment, controls: Envelope.editable(canSetNone: canSetNone, reset: reset),
+                    result: result)
+            ])
     }
+
+    private static let inheritedLive = Envelope.live(
+        Envelope.decision(
+            "not_expected", provenance: Envelope.inherited("vendor", "VND-AAAA", "Example Vendor")))
 
     @Test func detectsResetVsExplicitNoneAndPlainClear() throws {
         let enumField = try Self.resettableEnumField()
@@ -91,39 +89,7 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-AAAA",
                 title: "Sample Order A",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": [
-                            "kind": "ready",
-                            "result": [
-                                "kind": "live",
-                                "decision": [
-                                    "outcome": ["kind": "value", "value": "not_expected"],
-                                    "provenance": [
-                                        "kind": "inherited",
-                                        "source": [
-                                            "entityKind": "vendor",
-                                            "entityId": "VND-AAAA",
-                                            "name": "Example Vendor",
-                                        ],
-                                    ],
-                                ],
-                            ],
-                        ],
-                    ],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
-                    ],
-                ]
+                reset: Envelope.resetReady(Self.inheritedLive)
             )
         )
 
@@ -134,41 +100,18 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-BBBB",
                 title: "Sample Order B",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": [
-                            "kind": "ready",
-                            "result": [
-                                "kind": "cached",
-                                "computedAt": "2026-01-01T00:00:00Z",
-                                "freshness": "stale",
-                                "decision": [
-                                    "outcome": ["kind": "value", "value": "not_expected"],
-                                    "provenance": [
-                                        "kind": "default",
-                                        "source": [
-                                            "entityKind": "vendor",
-                                            "entityId": "VND-BBBB",
-                                            "name": "Default Policy",
-                                        ],
-                                    ],
+                reset: Envelope.resetReady(
+                    Envelope.cached(
+                        Envelope.decision(
+                            "not_expected",
+                            provenance: [
+                                "kind": "default",
+                                "source": [
+                                    "entityKind": "vendor",
+                                    "entityId": "VND-BBBB",
+                                    "name": "Default Policy",
                                 ],
-                            ],
-                        ],
-                    ],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
-                    ],
-                ]
+                            ]), freshness: "stale"))
             )
         )
 
@@ -179,27 +122,8 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-CCCC",
                 title: "Sample Order C",
                 fieldKey: field.key,
-                assignment: ["kind": "inherit"],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": ["kind": "unavailable"],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "not_expected"],
-                        "provenance": [
-                            "kind": "inherited",
-                            "source": [
-                                "entityKind": "vendor",
-                                "entityId": "VND-AAAA",
-                                "name": "Example Vendor",
-                            ],
-                        ],
-                    ],
-                ]
+                assignment: Envelope.inherit,
+                result: Self.inheritedLive
             )
         )
 
@@ -235,20 +159,7 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-1111",
                 title: "Not Loaded",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": ["kind": "available", "preview": ["kind": "not_loaded"]],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
-                    ],
-                ]
+                reset: Envelope.resetNotLoaded
             )
         )
 
@@ -259,26 +170,7 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-2222",
                 title: "Missing Preview",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": [
-                            "kind": "ready",
-                            "result": ["kind": "missing"],
-                        ],
-                    ],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
-                    ],
-                ]
+                reset: Envelope.resetReady(Envelope.missing)
             )
         )
 
@@ -289,22 +181,9 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-3333",
                 title: "Unsupported Preview",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": ["kind": "future_kind"],
-                    ],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
-                    ],
+                reset: [
+                    "kind": "available",
+                    "preview": ["kind": "future_kind"],
                 ]
             )
         )
@@ -354,39 +233,10 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-5555",
                 title: "Known Entity Source",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": [
-                            "kind": "ready",
-                            "result": [
-                                "kind": "live",
-                                "decision": [
-                                    "outcome": ["kind": "value", "value": "not_expected"],
-                                    "provenance": [
-                                        "kind": "inherited",
-                                        "source": [
-                                            "entityKind": "vendor",
-                                            "entityId": "VND-9999",
-                                            "name": .null,
-                                        ],
-                                    ],
-                                ],
-                            ],
-                        ],
-                    ],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
-                    ],
-                ]
+                reset: Envelope.resetReady(
+                    Envelope.live(
+                        Envelope.decision(
+                            "not_expected", provenance: Envelope.inherited("vendor", "VND-9999"))))
             )
         )
 
@@ -397,37 +247,24 @@ struct EntityBulkEditPreviewTests {
                 id: "PUR-6666",
                 title: "Unknown Entity Source",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": false,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": [
-                            "kind": "ready",
-                            "result": [
-                                "kind": "live",
-                                "decision": [
-                                    "outcome": ["kind": "value", "value": "not_expected"],
-                                    "provenance": [
-                                        "kind": "default",
-                                        "source": [
-                                            "entityKind": "future_source",
-                                            "entityId": "FUT-9999",
-                                            "name": "",
-                                        ],
+                reset: [
+                    "kind": "available",
+                    "preview": [
+                        "kind": "ready",
+                        "result": [
+                            "kind": "live",
+                            "decision": [
+                                "outcome": ["kind": "value", "value": "not_expected"],
+                                "provenance": [
+                                    "kind": "default",
+                                    "source": [
+                                        "entityKind": "future_source",
+                                        "entityId": "FUT-9999",
+                                        "name": "",
                                     ],
                                 ],
                             ],
                         ],
-                    ],
-                ],
-                result: [
-                    "kind": "live",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "required"],
-                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
                     ],
                 ]
             )
@@ -461,32 +298,13 @@ struct EntityBulkEditPreviewTests {
                 id: "TSK-AAAA",
                 title: "Sample Task",
                 fieldKey: field.key,
-                assignment: ["kind": "value", "value": "LPY-AAAA", "ownership": ["kind": "record"]],
-                controls: [
-                    "kind": "editable",
-                    "canSetNone": true,
-                    "canConfirm": false,
-                    "reset": [
-                        "kind": "available",
-                        "preview": [
-                            "kind": "ready",
-                            "result": [
-                                "kind": "live",
-                                "decision": [
-                                    "outcome": ["kind": "value", "value": "LPY-BBBB"],
-                                    "provenance": [
-                                        "kind": "inherited",
-                                        "source": [
-                                            "entityKind": "project",
-                                            "entityId": "PRJ-AAAA",
-                                            "name": "Example Project",
-                                        ],
-                                    ],
-                                ],
-                            ],
-                        ],
-                    ],
-                ],
+                assignment: Envelope.value("LPY-AAAA"),
+                canSetNone: true,
+                reset: Envelope.resetReady(
+                    Envelope.live(
+                        Envelope.decision(
+                            "LPY-BBBB",
+                            provenance: Envelope.inherited("project", "PRJ-AAAA", "Example Project")))),
                 result: [
                     "kind": "live",
                     "decision": [

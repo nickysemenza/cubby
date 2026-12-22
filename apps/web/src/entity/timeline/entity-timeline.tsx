@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
 import {
   ENTITY_TIMELINE_DEFAULT_PAGE_SIZE,
   type EntityTimelineEvent,
@@ -123,18 +124,6 @@ const KIND_COLOR = {
   "audit:update": "var(--muted-foreground)",
   "audit:delete": "var(--destructive)",
 } as const satisfies Record<string, string>;
-const KIND_LABEL = {
-  acquired: "Acquired",
-  exited: "Exited",
-  discarded: "Discarded",
-  adjusted: "Price adjusted",
-  unknown: "Unknown",
-  linked: "Linked purchase",
-  "audit:create": "Created",
-  "audit:update": "Updated",
-  "audit:delete": "Deleted",
-} as const satisfies Record<string, string>;
-
 const known = <T extends Record<string, string>>(
   table: T,
   kind: string,
@@ -163,7 +152,7 @@ function useKindLabel(entity: TimelineEntity): KindLabel {
   const fields: readonly { key: string; label: string }[] =
     bundle?.primary.entity === entity ? bundle.primary.fields.fields : [];
   return (kind) => {
-    const table = known(KIND_LABEL, kind);
+    const table = known(ENTITY_TIMELINE_KIND_LABELS, kind);
     if (table) return table;
     if (!kind.startsWith("field:")) return kind;
     const key = kind.slice("field:".length);

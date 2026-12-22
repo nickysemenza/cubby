@@ -26,7 +26,11 @@ function refresh() {
   );
 }
 
-function subscribe(listener: () => void) {
+/**
+ * Calls `listener` when the household day changes. Every listener runs before
+ * React renders the new day, so a cache can be prepared for it here.
+ */
+export function subscribeHouseholdToday(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     window.addEventListener("focus", refresh);
@@ -50,5 +54,9 @@ const getSnapshot = () => today;
 /** One household-day clock for mounted labels, including DST and sleep/wake. */
 export function useHouseholdToday(initialDate?: string) {
   const getServerSnapshot = useCallback(() => initialDate, [initialDate]);
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  return useSyncExternalStore(
+    subscribeHouseholdToday,
+    getSnapshot,
+    getServerSnapshot,
+  );
 }

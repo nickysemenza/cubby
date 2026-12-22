@@ -19,6 +19,7 @@ import { EditIcon } from "~/ui/icons/edit.gen";
 import { Alert } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import {
   Popover,
   PopoverContent,
@@ -143,7 +144,7 @@ function useSaveProductArtists({
       toast.success("Artist links restored");
     },
     onError: (err) => {
-      toast.error(getErrorMessage(err));
+      showErrorToast(err);
     },
   });
 

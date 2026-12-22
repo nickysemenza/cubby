@@ -1,3 +1,5 @@
+import vectors from "@cubby/schemas/golden-vectors/health-sync-story.json";
+import { healthStatus } from "@cubby/schemas/health";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -60,44 +62,28 @@ describe("syncNarrative", () => {
     });
   });
 
-  it("says the iPhone stopped when its run report goes quiet", () => {
-    const story = syncNarrative(status({}, 5 * 60_000), (t) => t, now);
-    expect(story.title).toBe("Waiting for iPhone");
-    expect(story.historyDone).toBe(187);
+  it.each(vectors.cases)("matches the shared story for $name", (vector) => {
+    const story = syncNarrative(
+      healthStatus.parse(vector.status),
+      (type) => type,
+      Date.parse(vectors.now),
+    );
+    expect(story.title).toBe(vector.title);
+    expect(story.etaLine).toBe(vector.eta ?? undefined);
+    expect(story.historyDone).toBe(1);
   });
 
-  it("formats ETA ranges and floors", () => {
-    const run = status({ phase: "history" }).run!;
-    expect(etaText(run)).toBe("Estimating time left…");
-    expect(etaText({ ...run, etaLowSeconds: 120, etaHighSeconds: 480 })).toBe(
-      "2–8 min left",
-    );
-    expect(
-      etaText({
-        ...run,
-        etaLowSeconds: 300,
-        etaHighSeconds: 900,
-        etaIsLowerBound: true,
-      }),
-    ).toBe("At least 5 min left");
-    expect(
-      etaText({
-        ...run,
-        etaLowSeconds: 17,
-        etaHighSeconds: 68,
-        etaIsLowerBound: true,
-      }),
-    ).toBe("Still importing, time left unknown");
-    expect(etaText({ ...run, etaLowSeconds: 10, etaHighSeconds: 30 })).toBe(
-      "Less than a minute left",
-    );
-    expect(
-      etaText({
-        ...run,
-        phase: "recent",
-        etaLowSeconds: 10,
-        etaHighSeconds: 30,
-      }),
-    ).toBe("Less than a minute left, then older history");
-  });
+  it.each(vectors.eta)(
+    "formats $text",
+    ({ low, high, lowerBound, phase, text }) => {
+      const run = healthStatus.shape.run.unwrap().parse({
+        ...status({}).run,
+        phase,
+        etaLowSeconds: low,
+        etaHighSeconds: high,
+        etaIsLowerBound: lowerBound,
+      });
+      expect(etaText(run)).toBe(text);
+    },
+  );
 });

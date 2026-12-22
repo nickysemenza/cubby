@@ -144,7 +144,9 @@ const plotFormulaNodeSchema = z.discriminatedUnion("op", [
 export type PlotFormulaNode = z.infer<typeof plotFormulaNodeSchema>;
 
 /** Return the child node indexes referenced by a formula node. */
-function getFormulaNodeChildIndexes(node: PlotFormulaNode): readonly number[] {
+export function getFormulaNodeChildIndexes(
+  node: PlotFormulaNode,
+): readonly number[] {
   switch (node.op) {
     case "ref":
     case "const":

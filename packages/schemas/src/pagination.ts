@@ -360,6 +360,20 @@ export const listBatchSchema = z
     phases: z.record(z.string(), z.number().int().nonnegative()),
     states: z.record(z.string(), z.number().int().nonnegative()),
     latestActivity: z.iso.datetime({ offset: true }).nullable(),
+    /** The row's words, which every client shows as they are. */
+    summary: z
+      .object({
+        /** "16 Email imports". */
+        title: z.string(),
+        /** The members by state, most urgent first: "3 running, 13 finished". */
+        states: z.string(),
+        /** The state option the row's badge draws. */
+        leadState: z.string().nullable(),
+        /** Members whose state's stage is stuck. */
+        failedCount: z.number().int().nonnegative(),
+      })
+      .meta({ id: "ListBatchSummary" })
+      .optional(),
   })
   .meta({ id: "ListBatch" });
 export type ListBatch = z.infer<typeof listBatchSchema>;

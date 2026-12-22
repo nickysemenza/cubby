@@ -119,6 +119,7 @@ import { RouteNotFound } from "~/ui/primitives/route-not-found";
 import { Separator } from "~/ui/primitives/separator";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Toaster } from "~/ui/primitives/sonner";
+import { SortableHead } from "~/ui/primitives/sortable-head";
 import { Spinner } from "~/ui/primitives/spinner";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
@@ -686,16 +687,24 @@ function SeparatorSpecimen() {
 
 function TableSpecimen() {
   const f = useFixture();
+  const [direction, setDirection] = useState<"asc" | "desc">("asc");
   const rows = [
     { name: f.productName, place: f.locationPath, qty: f.count },
     { name: "Basmati rice", place: "Pantry / Bin 2", qty: 3 },
-  ];
+  ].sort(
+    (a, b) => a.name.localeCompare(b.name) * (direction === "asc" ? 1 : -1),
+  );
   return (
     <Table>
       <caption>Pantry stock</caption>
       <TableHeader>
         <TableRow>
-          <TableHead>Item</TableHead>
+          <SortableHead
+            column="name"
+            label="Item"
+            sort={{ key: "name", direction }}
+            onSort={() => setDirection(direction === "asc" ? "desc" : "asc")}
+          />
           <TableHead>Place</TableHead>
           <TableHead className="text-right">Qty</TableHead>
         </TableRow>

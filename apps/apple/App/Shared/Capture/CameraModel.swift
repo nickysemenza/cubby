@@ -1,4 +1,3 @@
-import CryptoKit
 import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
@@ -55,13 +54,7 @@ final class CameraModel {
 
     // Code
     var codeEntry = ""
-    private(set) var resolving = false
-    private(set) var outcome: LookupOutcome?
-    private(set) var codeError: String?
-    private(set) var creatingProduct = false
-    /// When each raw value was last accepted, per code: the scanner reports every code in frame.
-    private var recentReads: [String: Date] = [:]
-    private static let repeatWindow: TimeInterval = 1.5
+    let codes = CodeLookupSession(context: "camera.code")
 
     // Photo
     private(set) var shots: [PhotoSelectionItem] = []
@@ -84,16 +77,17 @@ final class CameraModel {
     private let preparation = CameraPhotoPreparation()
 
     private let client: CubbyClient
-    private let recountNamespace: String
+    private let recountNamespace: @MainActor () -> String?
 
-    init(client: CubbyClient, featurePrints: FeaturePrintIndex, host: String, credentialKey: String) {
+    init(
+        client: CubbyClient, featurePrints: FeaturePrintIndex,
+        recountNamespace: @escaping @MainActor () -> String?
+    ) {
         self.client = client
         mode = CameraMode.remembered()
         capture = CaptureModel(client: client)
         identify = IdentifyModel(client: client, index: featurePrints)
-        let digest = SHA256.hash(data: Data(credentialKey.utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        recountNamespace = "\(host).\(digest)"
+        self.recountNamespace = recountNamespace
         recount = RecountSession(service: client, persistenceNamespace: recountNamespace)
     }
 
@@ -123,15 +117,11 @@ final class CameraModel {
     // MARK: Code
 
     func lookup(_ raw: String) {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        let now = Date.now
-        if let last = recentReads[value], now.timeIntervalSince(last) < Self.repeatWindow { return }
-        recentReads[value] = now
-        // One lookup at a time: a second read racing the first would swap the result the
-        // panel's buttons act on.
-        guard !resolving else { return }
-        Task { await resolve(value) }
+        codes.read(raw, client: client) { [capture] outcome in
+            // A shelf label in frame moves the location pill; it writes nothing.
+            if case .link(.entity(.location, let id)) = outcome { capture.select(id: LocationCode(id)) }
+            return false
+        }
     }
 
     func submitCodeEntry() {
@@ -140,38 +130,9 @@ final class CameraModel {
         lookup(value)
     }
 
-    func clearOutcome() {
-        outcome = nil
-        codeError = nil
-    }
-
-    private func resolve(_ value: String) async {
-        resolving = true
-        codeError = nil
-        defer { resolving = false }
-        do {
-            let result = try await CodeLookup(service: client).resolve(value)
-            // A shelf label in frame moves the location pill; it writes nothing.
-            if case .link(.entity(.location, let id)) = result { capture.select(id: LocationCode(id)) }
-            outcome = result
-        } catch {
-            codeError = error.userMessage
-            Diagnostics.report(error, context: "camera.code.resolve")
-        }
-    }
-
     /// Creates the product for an unknown code; returns its id so the caller can open it.
     func createProduct(code: String) async -> String? {
-        creatingProduct = true
-        defer { creatingProduct = false }
-        do {
-            let found = try await client.findOrCreateProduct(raw: code)
-            return found.product.id.rawValue
-        } catch {
-            codeError = error.userMessage
-            Diagnostics.report(error, context: "camera.code.createProduct")
-            return nil
-        }
+        await codes.createProduct(code: code, client: client)
     }
 
     /// Hands a code to the sweep's field. It is never submitted here: stocking stays one more tap.
@@ -231,6 +192,7 @@ final class CameraModel {
         do {
             return try await preparation.prepare(try await take())
         } catch {
+            // device-error-ok: the camera
             photoError = error.localizedDescription
             Diagnostics.report(error, context: "camera.photo.capture")
             return nil

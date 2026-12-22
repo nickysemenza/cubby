@@ -1,5 +1,4 @@
 import type {
-  PlotBucket,
   PlotQueryOutput,
   PlotSeriesOut,
   PlotSeriesRequest,
@@ -22,18 +21,10 @@ import {
   resolveSeriesStyles,
 } from "./plot-options";
 import {
+  bucket,
   data as makePlotData,
   series as makeSeries,
 } from "./plot-readout.fixtures";
-
-function bucket(
-  key: string,
-  start: string,
-  end: string,
-  isPartial = false,
-): PlotBucket {
-  return { key, label: key, start, end, isPartial };
-}
 
 function makeHighlight(
   overrides: Partial<ExploreHighlight> & { series: PlotSeriesOut },

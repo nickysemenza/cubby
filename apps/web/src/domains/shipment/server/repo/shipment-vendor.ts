@@ -56,6 +56,7 @@ const citesTracking = (tracking: SQL, text: SQL) =>
   sql`(length(${tracking}) >= 8 AND position(${tracking} in ${text}) > 0)`;
 
 const citesOrder = (orderId: SQL, source: SQL, searchText: SQL) =>
+  // oxlint-disable-next-line cubby/no-ad-hoc-order-key -- a containment search in text stripped the same way, not a comparison of two order numbers
   sql`(length(${orderId}) >= 8 AND (${source}->>'trackingNumber' = ${orderId} OR position(upper(regexp_replace(${orderId}, '\\s', '', 'g')) in ${searchText}) > 0))`;
 
 const urlHost = (url: SQL) =>

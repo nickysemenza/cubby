@@ -50,25 +50,35 @@ if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/too
   exit 1
 fi
 
-# Display text goes through DatePresentation (dates) and ValueFormat (money). A deliberate
-# exception says why in `// display-format-ok: <reason>` on its line or the comment line above.
-display_format_check() {
-  local hits
-  hits="$(grep -rnE --include='*.swift' "$1" "${targets[@]}" \
-    | grep -vE '/(Tests|Generated)/|/Format/DatePresentation\.swift:|^[^:]+:[0-9]+:[[:space:]]*//|display-format-ok: ' \
+# Fails when a source line matches $2, saying $3. A deliberate exception says why in
+# `// $1: <reason>` on its line or the comment line above.
+exempt_check() {
+  local hits tag="$1" pattern="$2" message="$3"
+  hits="$(grep -rnE --include='*.swift' "$pattern" "${targets[@]}" \
+    | grep -vE "/(Tests|Generated)/|/Format/DatePresentation\.swift:|/API/(CubbyAPIError|ErrorDiagnostic)\.swift:|^[^:]+:[0-9]+:[[:space:]]*//|$tag: " \
     | while IFS=: read -r file line text; do
-      sed -n "$((line - 1))p" "$file" | grep -q '^[[:space:]]*// display-format-ok: ' || echo "$file:$line:$text"
+      sed -n "$((line - 1))p" "$file" | grep -q "^[[:space:]]*// $tag: " || echo "$file:$line:$text"
     done || true)"
   [ -z "$hits" ] && return
-  printf '%s\n%s\n' "$hits" "$2" >&2
+  printf '%s\n%s\n' "$hits" "$message" >&2
   exit 1
 }
-display_format_check '(^|[^[:alnum:]_)?!])\.dateTime\b|\.formatted\((date:|\.relative|\.iso8601)|Date\.FormatStyle\(' \
+# Display text goes through DatePresentation (dates) and ValueFormat (money).
+exempt_check display-format-ok '(^|[^[:alnum:]_)?!])\.dateTime\b|\.formatted\((date:|\.relative|\.iso8601)|Date\.FormatStyle\(' \
   "Format dates with DatePresentation."
-display_format_check '\b(DateFormatter|NumberFormatter|RelativeDateTimeFormatter)\(|\.localizedString\(' \
+exempt_check display-format-ok '\b(DateFormatter|NumberFormatter|RelativeDateTimeFormatter)\(|\.localizedString\(' \
   "Format through DatePresentation or ValueFormat instead of a Foundation formatter."
-display_format_check '\.currency\(code:|numberStyle\s*=\s*\.currency' \
+exempt_check display-format-ok '\.currency\(code:|numberStyle\s*=\s*\.currency' \
   "Use Rust ValueFormat.currency (.usd) instead of Foundation currency styles."
+# A server error's `localizedDescription` drops the code and body the household relies on.
+exempt_check device-error-ok '(^|[^.[:alnum:]_])([a-z][[:alnum:]_]*[?!]?\.)+localizedDescription' \
+  "Show errors with userMessage; an error that never leaves the device may keep localizedDescription."
+
+if grep -rnE --include='*.swift' --exclude-dir=CubbyTestSupport '\bURLProtocol\b' apps/apple/CubbyKit/Tests apps/apple/CubbyFeatures/Tests apps/apple/App/Tests \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
+  echo "Stub the network with CubbyTestSupport's StubURLProtocol." >&2
+  exit 1
+fi
 
 if grep -rnE --include='*.swift' '^\s*import\s+XCTest\b' "${targets[@]}"; then
   echo "Use Swift Testing (import Testing, @Test, #expect) instead of XCTest." >&2

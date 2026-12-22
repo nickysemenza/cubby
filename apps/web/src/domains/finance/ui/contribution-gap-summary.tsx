@@ -10,6 +10,7 @@ import { useId, useState } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
@@ -170,12 +171,7 @@ function ContributionGapSummary({
   const [limits, setLimits] = useState<Record<string, number>>({});
 
   const toggle = (code: HouseholdContributionGapCode) => {
-    setExpandedCodes((prev) => {
-      const next = new Set(prev);
-      if (next.has(code)) next.delete(code);
-      else next.add(code);
-      return next;
-    });
+    setExpandedCodes((prev) => toggleInSet(prev, code));
   };
 
   return (

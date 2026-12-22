@@ -15,11 +15,12 @@ import {
 } from "~/domains/diary/server/repo/move";
 import {
   readFoodHistoryRows,
-  readPersonFoodRows,
+  readDiaryFoodRows,
   readStockCounts,
   readUsualServingRows,
 } from "~/domains/diary/server/repo/reads";
 import {
+  readMealRecipeRows,
   readPersonRecipeRows,
   readRecentPreparations,
   readRecipeBases,
@@ -32,6 +33,7 @@ import {
   findCombinations,
   rankFoodSuggestions,
   rankRecipeSuggestions,
+  recentFoods,
   summarizeHistory,
   usualAmounts,
 } from "~/domains/diary/server/service/diary.service";
@@ -59,6 +61,8 @@ type DiaryInput<Member extends keyof typeof diaryContract.ops> = z.output<
 const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 /** Personalization looks back this far from the logged day. */
 const SUGGESTION_WINDOW_DAYS = 90;
+/** The repeat list shows this many days before the logged day. */
+const RECENT_FOOD_WINDOW_DAYS = 21;
 /** A batch older than this is not offered as leftovers. */
 const LEFTOVER_WINDOW_DAYS = 21;
 /** A food eaten rarely still has a usual amount within a year. */
@@ -202,7 +206,7 @@ export async function diarySuggestions(
   const windowFrom = shiftPlainDate(date, -SUGGESTION_WINDOW_DAYS);
   const window = { ledgerPartyId: partyId, from: windowFrom, to: date, clock };
   const [rows, recipeRows] = await Promise.all([
-    readPersonFoodRows(context.db, window),
+    readDiaryFoodRows(context.db, window),
     readPersonRecipeRows(context.db, window),
   ]);
   const ranked = rankFoodSuggestions({
@@ -270,6 +274,25 @@ export async function diarySuggestions(
       recentPreparations: preparations.get(recipeRowId) ?? [],
       recentPreparation: preparations.get(recipeRowId)?.[0] ?? null,
     })),
+  };
+}
+
+export async function diaryRecentFoods(
+  context: DiaryContext,
+  input: DiaryInput<"recentFoods">,
+) {
+  const clock = createIntakeClock();
+  const windowTo = input.date ?? clock.today;
+  const windowFrom = shiftPlainDate(windowTo, -RECENT_FOOD_WINDOW_DAYS);
+  const window = { from: windowFrom, to: windowTo, mealType: input.mealType };
+  const [foods, recipes] = await Promise.all([
+    readDiaryFoodRows(context.db, { ...window, clock }),
+    readMealRecipeRows(context.db, window),
+  ]);
+  return {
+    windowFrom,
+    windowTo,
+    ...recentFoods({ foods, recipes, ledgerPartyId: input.ledgerPartyId }),
   };
 }
 
@@ -478,6 +501,7 @@ export const diaryHandlers = implementOperationDomain(diaryContract, {
       return result;
     }),
   suggestions: (context, input) => diarySuggestions(context, input),
+  recentFoods: (context, input) => diaryRecentFoods(context, input),
   usualAmounts: (context, input) => diaryUsualAmounts(context, input),
   foodHistory: (context, input) => diaryFoodHistory(context, input),
   foodEditImpact: (context, input) => diaryFoodEditImpact(context, input),

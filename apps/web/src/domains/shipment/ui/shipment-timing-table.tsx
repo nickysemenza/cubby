@@ -25,13 +25,11 @@ import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { Picker } from "~/ui/forms/picker";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { ShipmentIcon } from "~/ui/icons/shipment.gen";
-import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
-import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
-import { UnsortedIcon } from "~/ui/icons/unsorted.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { SortableHead } from "~/ui/primitives/sortable-head";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- keyboard-navigable carrier rows and sortable shipment headers
   Table,
@@ -733,47 +731,6 @@ function ShipmentContributingRow({
   );
 }
 
-function SortableHeaderCell({
-  column,
-  label,
-  sortBy,
-  sortDir,
-  alignRight = false,
-  onToggle,
-}: {
-  column: ShipmentTimingSortBy;
-  label: string;
-  sortBy: ShipmentTimingSortBy;
-  sortDir: ShipmentTimingSortDir;
-  alignRight?: boolean;
-  onToggle: (key: ShipmentTimingSortBy) => void;
-}) {
-  const ariaSort =
-    sortBy !== column ? "none" : sortDir === "asc" ? "ascending" : "descending";
-  return (
-    <TableHead
-      scope="col"
-      className={alignRight ? "text-right" : undefined}
-      aria-sort={ariaSort}
-    >
-      <button
-        type="button"
-        onClick={() => onToggle(column)}
-        className="inline-flex items-center gap-1 font-medium"
-      >
-        {label}{" "}
-        {sortBy !== column ? (
-          <UnsortedIcon aria-hidden="true" className="size-3 opacity-50" />
-        ) : sortDir === "asc" ? (
-          <SortAscendingIcon aria-hidden="true" className="size-3" />
-        ) : (
-          <SortDescendingIcon aria-hidden="true" className="size-3" />
-        )}
-      </button>
-    </TableHead>
-  );
-}
-
 /**
  * Server-paginated, server-sorted contributing records table below the Shipping
  * plots. Backed directly by `plot.shipmentRows` so counts, exclusions, Other
@@ -1027,12 +984,11 @@ export function ShipmentContributingTable({
           <Table aria-label="Contributing shipment records">
             <TableHeader>
               <TableRow>
-                <SortableHeaderCell
+                <SortableHead
                   column="date"
                   label="Date"
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onToggle={toggleSort}
+                  sort={{ key: sortBy, direction: sortDir }}
+                  onSort={toggleSort}
                 />
                 <TableHead
                   scope="col"
@@ -1040,36 +996,32 @@ export function ShipmentContributingTable({
                 >
                   Shipment
                 </TableHead>
-                <SortableHeaderCell
+                <SortableHead
                   column="merchant"
                   label="Merchant"
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onToggle={toggleSort}
+                  sort={{ key: sortBy, direction: sortDir }}
+                  onSort={toggleSort}
                 />
-                <SortableHeaderCell
+                <SortableHead
                   column="carrier"
                   label="Carrier"
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onToggle={toggleSort}
+                  sort={{ key: sortBy, direction: sortDir }}
+                  onSort={toggleSort}
                 />
-                <SortableHeaderCell
+                <SortableHead
                   column="status"
                   label="Status"
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onToggle={toggleSort}
+                  sort={{ key: sortBy, direction: sortDir }}
+                  onSort={toggleSort}
                 />
                 <TableHead scope="col">{timingSpec.scanColumnLabel}</TableHead>
                 <TableHead scope="col">Delivery</TableHead>
-                <SortableHeaderCell
+                <SortableHead
                   column="elapsed"
                   label="Elapsed"
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  alignRight
-                  onToggle={toggleSort}
+                  sort={{ key: sortBy, direction: sortDir }}
+                  className="text-right"
+                  onSort={toggleSort}
                 />
                 <TableHead scope="col">Exclusion</TableHead>
               </TableRow>

@@ -128,14 +128,11 @@ struct RecipeQuickLogSheet: View {
             Section {
                 Text(recipe.name).font(.headline)
                 LabeledContent("Nutrition source", value: "Recipe")
-                Picker("Meal", selection: Binding(get: { effectiveSlot }, set: { slot = $0 })) {
-                    ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) {
-                        Text($0.title).tag($0)
-                    }
-                }
-                Picker("For", selection: Binding(get: { effectivePersonID }, set: { personID = $0 })) {
-                    ForEach(availablePeople) { Text($0.name).tag($0.id) }
-                }
+                MealSlotPicker(
+                    selection: Binding(get: { effectiveSlot }, set: { slot = $0 }), showsIcons: false)
+                DinerPicker(
+                    people: availablePeople,
+                    selection: Binding(get: { effectivePersonID }, set: { personID = $0 }))
                 if let otherPerson {
                     Toggle("Also log for \(otherPerson.name)", isOn: $logForBoth)
                 }

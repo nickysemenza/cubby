@@ -801,38 +801,59 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       defaultOutingId: show.id,
     });
 
-    const [splitTicket, _fee, guestOnlyTicket] = await Promise.all([
-      createPurchaseEventRecord(ctx.db, "expense", {
-        name: "Synthetic Split Tickets",
-        date: "2026-05-01",
-        cost: 10000n,
-        costType: "services",
-        future: false,
-        lineKind: "principal",
-        trade: "other",
-        purchaseId: ticketPurchase.id,
-      }),
-      createPurchaseEventRecord(ctx.db, "expense", {
-        name: "Synthetic Order Fee",
-        date: "2026-05-01",
-        cost: 1000n,
-        costType: "services",
-        future: false,
-        lineKind: "fee",
-        trade: "other",
-        purchaseId: ticketPurchase.id,
-      }),
-      createPurchaseEventRecord(ctx.db, "expense", {
-        name: "Synthetic Guest-Only Ticket",
-        date: "2026-05-02",
-        cost: 5000n,
-        costType: "services",
-        future: false,
-        lineKind: "principal",
-        trade: "other",
-        outingId: show.id,
-      }),
-    ]);
+    const [splitTicket, _fee, guestOnlyTicket, guestFee, memberFee] =
+      await Promise.all([
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Split Tickets",
+          date: "2026-05-01",
+          cost: 10000n,
+          costType: "services",
+          future: false,
+          lineKind: "principal",
+          trade: "other",
+          purchaseId: ticketPurchase.id,
+        }),
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Order Fee",
+          date: "2026-05-01",
+          cost: 1000n,
+          costType: "services",
+          future: false,
+          lineKind: "fee",
+          trade: "other",
+          purchaseId: ticketPurchase.id,
+        }),
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Guest-Only Ticket",
+          date: "2026-05-02",
+          cost: 5000n,
+          costType: "services",
+          future: false,
+          lineKind: "principal",
+          trade: "other",
+          outingId: show.id,
+        }),
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Guest Upgrade Fee",
+          date: "2026-05-01",
+          cost: 400n,
+          costType: "services",
+          future: false,
+          lineKind: "fee",
+          trade: "other",
+          purchaseId: ticketPurchase.id,
+        }),
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Member Upgrade Fee",
+          date: "2026-05-01",
+          cost: 201n,
+          costType: "services",
+          future: false,
+          lineKind: "fee",
+          trade: "other",
+          purchaseId: ticketPurchase.id,
+        }),
+      ]);
 
     await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
       {
@@ -853,6 +874,18 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
         ledgerPartyId: guest.id,
         weight: 1,
       },
+      {
+        expenseId: guestFee.id,
+        role: "beneficiary",
+        ledgerPartyId: guest.id,
+        weight: 1,
+      },
+      {
+        expenseId: memberFee.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 1,
+      },
     ]);
 
     const opContext = makeContext(memberA);
@@ -866,10 +899,18 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       }),
     );
 
-    // (10000 + 1000 fee) split 1:1 between Member A and Guest = 5500 household;
-    // Guest-only 5000 ticket is dropped completely.
-    expect(out.entertainmentSpending!.summary.ticketsCents).toBe(5500);
-    expect(out.entertainmentSpending!.summary.totalCents).toBe(5500);
+    // (10000 + 1000 fee) split 1:1 between Member A and Guest = 5500, plus the
+    // 201 fee assigned to Member A. The Guest-only ticket and fee are dropped.
+    expect(out.entertainmentSpending!.summary.ticketsCents).toBe(5701);
+    expect(out.entertainmentSpending!.summary.totalCents).toBe(5701);
+    // The outing itself charges the same assigned fees to the same people.
+    const costs = await loadOutingTicketCosts(ctx.db, [show.id]);
+    expect(
+      costs.get(`${show.id}:${memberA.id}`)?.effectiveTicketPriceCents,
+    ).toBe(5701);
+    expect(costs.get(`${show.id}:${guest.id}`)?.effectiveTicketPriceCents).toBe(
+      10900,
+    );
     expect(out.members.map((m) => m.id)).toEqual([
       parseShortcodeFor("ledgerParty", memberA.shortcode),
     ]);

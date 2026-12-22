@@ -1,6 +1,6 @@
 import CubbyDesignSystem
 import CubbyKit
-import Dispatch
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -8,159 +8,7 @@ import Testing
 @testable import CubbyRecordUI
 @testable import CubbyRecords
 
-/// Deterministic suspension point so concurrency tests prove overlapping requests without sleeping.
-private nonisolated final class TestGate: Sendable {
-    private struct Parked {
-        let id: Int
-        let continuation: CheckedContinuation<Void, any Error>
-    }
-    private struct Watcher {
-        let id: Int
-        let count: Int
-        let continuation: CheckedContinuation<Void, Never>
-    }
-    private struct State {
-        var isOpen = false
-        var arrived = 0
-        var nextID = 0
-        var parked: [Parked] = []
-        var watchers: [Watcher] = []
-
-        mutating func arrive() -> [CheckedContinuation<Void, Never>] {
-            arrived += 1
-            let ready = watchers.filter { $0.count <= arrived }.map(\.continuation)
-            watchers.removeAll { $0.count <= arrived }
-            return ready
-        }
-    }
-
-    private let state = Mutex(State())
-
-    func hold() async {
-        let id = state.withLock { state -> Int in
-            state.nextID += 1
-            return state.nextID
-        }
-        try? await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<Void, any Error>) in
-            let (ready, immediate) = state.withLock {
-                state -> ([CheckedContinuation<Void, Never>], Bool) in
-                let ready = state.arrive()
-                if state.isOpen { return (ready, true) }
-                state.parked.append(Parked(id: id, continuation: continuation))
-                return (ready, false)
-            }
-            for watcher in ready { watcher.resume() }
-            if immediate { continuation.resume() }
-        }
-    }
-
-    func holdBlocking() {
-        let semaphore = DispatchSemaphore(value: 0)
-        Task {
-            await hold()
-            semaphore.signal()
-        }
-        semaphore.wait()
-    }
-
-    func arrivals(_ count: Int) async {
-        let id = state.withLock { state -> Int in
-            state.nextID += 1
-            return state.nextID
-        }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let reached = state.withLock { state in
-                    guard state.arrived < count, !Task.isCancelled else { return true }
-                    state.watchers.append(Watcher(id: id, count: count, continuation: continuation))
-                    return false
-                }
-                if reached { continuation.resume() }
-            }
-        } onCancel: {
-            let watcher = state.withLock { state in
-                state.watchers.firstIndex { $0.id == id }.map { state.watchers.remove(at: $0) }
-            }
-            watcher?.continuation.resume()
-        }
-    }
-
-    func open() {
-        let released = state.withLock { state in
-            state.isOpen = true
-            defer { state.parked = [] }
-            return state.parked
-        }
-        for parked in released { parked.continuation.resume() }
-    }
-}
-
-private nonisolated final class DetailStubProtocol: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) -> (Int, Data)
-
-    static let handler = Mutex<Handler?>(nil)
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler.withLock({ $0 }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        let target = self
-        DispatchQueue.global().async {
-            let (status, payload) = handler(target.request)
-            let wrapped = Self.wrapOperation(request: target.request, status: status, payload: payload)
-            let response = HTTPURLResponse(
-                url: target.request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            target.client?.urlProtocol(target, didReceive: response, cacheStoragePolicy: .notAllowed)
-            target.client?.urlProtocol(target, didLoad: wrapped)
-            target.client?.urlProtocolDidFinishLoading(target)
-        }
-    }
-
-    override func stopLoading() {}
-
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [self]
-        return URLSession(configuration: configuration)
-    }
-
-    static func requestBody(_ request: URLRequest) -> Data? {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return nil }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count <= 0 { return count == 0 ? data : nil }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-    }
-
-    static func operationInput(_ request: URLRequest) -> JSONValue? {
-        guard let data = requestBody(request),
-            let envelope = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { return nil }
-        return envelope["input"]
-    }
-
-    private static func wrapOperation(request: URLRequest, status: Int, payload: Data) -> Data {
-        guard (200..<300).contains(status),
-            let object = try? JSONSerialization.jsonObject(with: payload, options: [.fragmentsAllowed])
-        else { return payload }
-        return
-            (try? JSONSerialization.data(
-                withJSONObject: ["ok": true, "data": object], options: [.fragmentsAllowed])) ?? payload
-    }
-}
+private typealias DetailStub = StubURLProtocol<EntityDetailConcurrencyTests>
 
 @Suite("Entity detail concurrency and lens gating", .timeLimit(.minutes(1)), .serialized)
 @MainActor
@@ -172,7 +20,7 @@ struct EntityDetailConcurrencyTests {
         return CubbyClient(
             baseURL: URL(string: "http://localhost:3000")!,
             credentials: credentials,
-            session: DetailStubProtocol.session())
+            session: DetailStub.session(parking: true))
     }
 
     private func purchaseRowWithQualityGap(id: String = "PUR-4K7M") throws -> EntityRow {
@@ -222,14 +70,14 @@ struct EntityDetailConcurrencyTests {
     }
 
     @Test func summaryLensSkipsFullRecordSidecarsAndSwitchingLoadsThemConcurrently() async throws {
-        defer { DetailStubProtocol.handler.withLock { $0 = nil } }
+        defer { DetailStub.handler.withLock { $0 = nil } }
 
-        let gate = TestGate()
+        let gate = Gate()
         let operations = Mutex<[String]>([])
         let previewData = Self.emptyConnectedPreviewData()
         let qualityData = Self.qualityExplanationData(entity: "purchase", id: "PUR-4K7M")
 
-        DetailStubProtocol.handler.withLock { handler in
+        DetailStub.handler.withLock { handler in
             handler = { request in
                 let op = request.url?.lastPathComponent ?? ""
                 operations.withLock { $0.append(op) }
@@ -294,7 +142,7 @@ struct EntityDetailConcurrencyTests {
     @Test func purchaseSummaryLoadsAllRelationSectionsInOneParallelWaveWithIdenticalCounts()
         async throws
     {
-        defer { DetailStubProtocol.handler.withLock { $0 = nil } }
+        defer { DetailStub.handler.withLock { $0 = nil } }
 
         let descriptor = EntityCatalog[.purchase]
         let expectedCountsByTarget: [String: Int] = [
@@ -308,14 +156,14 @@ struct EntityDetailConcurrencyTests {
         ]
 
         // 1) Parallel load behind a gate that requires every relation section to be in flight at once.
-        let gate = TestGate()
+        let gate = Gate()
         let parallelSections = RelationSectionModel.sections(
             of: descriptor, recordID: "PUR-4K7M", client: try makeClient())
         #expect(parallelSections.count == 7)
 
-        DetailStubProtocol.handler.withLock { handler in
+        DetailStub.handler.withLock { handler in
             handler = { request in
-                let target = DetailStubProtocol.operationInput(request)?["entity"]?.stringValue ?? ""
+                let target = StubNetworking.operationInput(of: request)?["entity"]?.stringValue ?? ""
                 gate.holdBlocking()
                 return (200, Self.listPageData(totalCount: expectedCountsByTarget[target] ?? 0))
             }
@@ -331,9 +179,9 @@ struct EntityDetailConcurrencyTests {
         // 2) Reference serial load with the exact same stubbed responses.
         let serialSections = RelationSectionModel.sections(
             of: descriptor, recordID: "PUR-4K7M", client: try makeClient())
-        DetailStubProtocol.handler.withLock { handler in
+        DetailStub.handler.withLock { handler in
             handler = { request in
-                let target = DetailStubProtocol.operationInput(request)?["entity"]?.stringValue ?? ""
+                let target = StubNetworking.operationInput(of: request)?["entity"]?.stringValue ?? ""
                 return (200, Self.listPageData(totalCount: expectedCountsByTarget[target] ?? 0))
             }
         }
@@ -357,7 +205,7 @@ struct EntityDetailConcurrencyTests {
     @Test func refreshSecondarySkipsFullRecordWorkInSummaryAndOverlapsAllWorkInFullRecord()
         async throws
     {
-        defer { DetailStubProtocol.handler.withLock { $0 = nil } }
+        defer { DetailStub.handler.withLock { $0 = nil } }
 
         let descriptor = EntityCatalog[.purchase]
         let row = try purchaseRowWithQualityGap()
@@ -365,7 +213,7 @@ struct EntityDetailConcurrencyTests {
         let qualityData = Self.qualityExplanationData(entity: "purchase", id: row.id)
 
         // Summary refresh: only relation section list refreshes fire, all concurrently.
-        let summaryGate = TestGate()
+        let summaryGate = Gate()
         let summaryOps = Mutex<[String]>([])
         let summaryClient = try makeClient()
         let summarySections = RelationSectionModel.sections(
@@ -375,7 +223,7 @@ struct EntityDetailConcurrencyTests {
         let summaryQuality = DetailQualityModel(
             subject: EntityRef(entity: .purchase, id: row.id), client: summaryClient)
 
-        DetailStubProtocol.handler.withLock { handler in
+        DetailStub.handler.withLock { handler in
             handler = { request in
                 let op = request.url?.lastPathComponent ?? ""
                 summaryOps.withLock { $0.append(op) }
@@ -401,7 +249,7 @@ struct EntityDetailConcurrencyTests {
         #expect(summaryQuality.checkCount == nil)
 
         // Full Record refresh: all relation sections + connectedRecords + quality overlap concurrently.
-        let fullGate = TestGate()
+        let fullGate = Gate()
         let fullOps = Mutex<[String]>([])
         let fullClient = try makeClient()
         let fullSections = RelationSectionModel.sections(
@@ -411,7 +259,7 @@ struct EntityDetailConcurrencyTests {
         let fullQuality = DetailQualityModel(
             subject: EntityRef(entity: .purchase, id: row.id), client: fullClient)
 
-        DetailStubProtocol.handler.withLock { handler in
+        DetailStub.handler.withLock { handler in
             handler = { request in
                 let op = request.url?.lastPathComponent ?? ""
                 fullOps.withLock { $0.append(op) }

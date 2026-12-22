@@ -8,24 +8,6 @@ import Foundation
 // never writes and only opens the guarded recount. Send Message to Cubby is the exception: it runs
 // unattended from a Messages automation, so it never asks and never speaks.
 
-/// Planting parameters stay constrained even when a saved Shortcut is edited.
-nonisolated struct PlantingIntentQuery: EntityStringQuery {
-    func entities(for identifiers: [String]) async throws -> [CubbyEntity] {
-        let plantings = identifiers.filter { EntityCatalog.descriptor(forShortcode: $0)?.key == .planting }
-        return try await CubbyEntityQuery().entities(for: plantings)
-    }
-
-    func entities(matching string: String) async throws -> [CubbyEntity] {
-        let client = try await IntentContext.client()
-        return try await client.search(string, kinds: [.planting], limit: 10).compactMap(
-            CubbyEntity.init(hit:))
-    }
-
-    func suggestedEntities() async throws -> [CubbyEntity] {
-        try await entities(for: RecentEntities.ids())
-    }
-}
-
 /// Logs today's meal: a recipe at its written scale, a name, or both.
 struct LogMealIntent: AppIntent {
     static let title: LocalizedStringResource = "Log a Meal"
@@ -156,25 +138,6 @@ struct LogHarvestIntent: AppIntent {
             "observedOn": .string(day),
             "harvestAmount": .string(amount),
         ]
-    }
-}
-
-/// Resolves any Location, including ones without stock, while preserving ambiguous matches
-/// for Shortcuts to disambiguate. Saved parameters are constrained by kind too.
-nonisolated struct LocationIntentQuery: EntityStringQuery {
-    func entities(for identifiers: [String]) async throws -> [CubbyEntity] {
-        let locations = identifiers.filter { EntityCatalog.descriptor(forShortcode: $0)?.key == .location }
-        return try await CubbyEntityQuery().entities(for: locations)
-    }
-
-    func entities(matching string: String) async throws -> [CubbyEntity] {
-        let client = try await IntentContext.client()
-        return try await client.search(string, kinds: [.location], limit: 10).compactMap(
-            CubbyEntity.init(hit:))
-    }
-
-    func suggestedEntities() async throws -> [CubbyEntity] {
-        try await entities(for: RecentEntities.ids())
     }
 }
 

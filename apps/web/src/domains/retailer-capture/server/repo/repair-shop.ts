@@ -2,6 +2,7 @@ import type { PurchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -66,9 +67,7 @@ export async function repairShopScope(
   const host = seller.website && URL.parse(seller.website)?.hostname;
   if (host && approvalScope(host, { deniedDomains: [] }))
     domains.push(host.replace(/^www\./u, ""));
-  const focus = account?.focusOrderIds?.map((value) =>
-    value.replace(/^#\s*/u, "").toUpperCase(),
-  );
+  const focus = account?.focusOrderIds?.map(normalizeOrderKey);
   const single =
     !account ||
     (!account.reconciliation &&

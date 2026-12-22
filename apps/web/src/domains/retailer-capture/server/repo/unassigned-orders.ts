@@ -22,6 +22,10 @@ import {
   asc,
 } from "drizzle-orm";
 
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import { loadPurchaseFinancialAggregates } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { quotesParcelNumber } from "~/domains/shipment/server/policy/parcel-quote";
 import type { Database } from "~/server/db";
@@ -52,11 +56,13 @@ export async function unassignedOrders(
   orders: Orders,
 ) {
   if (target.targetKind !== "vendor_account") return [];
-  const keys = orders.map((order) => order.key);
-  if (!keys.length) return [];
-  const key = purchaseOrderKey;
+  if (!orders.length) return [];
+  // The caller joins these rows to the page by the key the page gave.
+  const pageKeys = new Map(
+    orders.map(({ key }) => [normalizeOrderKey(key), key]),
+  );
   const rows = await repositoryQueries(db)
-    .select({ orderId: key, shortcode: purchase.shortcode })
+    .select({ orderId: purchaseOrderKey, shortcode: purchase.shortcode })
     .from(purchase)
     .where(
       and(
@@ -65,12 +71,12 @@ export async function unassignedOrders(
         isNull(purchase.purchaserOverrideId),
         eq(purchase.lifecycleDisposition, "active"),
         notDeleted(purchase),
-        inArray(key, keys),
+        vendorOrderIdsSql(purchase.orderId, [...pageKeys.keys()]),
       ),
     )
     .orderBy(asc(purchase.shortcode));
   return rows.map((row) => ({
-    orderId: row.orderId,
+    orderId: pageKeys.get(row.orderId) ?? row.orderId,
     purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
   }));
 }

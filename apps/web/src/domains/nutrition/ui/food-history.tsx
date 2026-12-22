@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/diary";
 import type { MealFoodAmount } from "@cubby/schemas/meal";
 import {
+  defaultSlotForHour,
   MEAL_TYPE_LABELS,
   mealTypeValues,
   type MealType,
@@ -15,7 +16,6 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { defaultSlotForHour } from "~/domains/meal/ui/diary-model";
 import {
   FoodAmountEditor,
   formatFoodAmount,

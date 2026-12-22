@@ -1,0 +1,15 @@
+const row = { orderId: "#a-1", trackingNumber: "1z 9", shopifyOrderId: "f0" };
+row.orderId.trim().toUpperCase();
+(row.orderId ?? "").replace(/^#/u, "").toUpperCase();
+String(row["orderId"]).toLowerCase();
+row.trackingNumber?.replaceAll(/\s/gu, "");
+sql`SELECT upper(btrim("orderId")) FROM "Purchase"`;
+sql<string>`regexp_replace(${row.trackingNumber}, '[^0-9]', '', 'g')`;
+
+row.orderId.trim();
+row.shopifyOrderId.toUpperCase();
+normalizeOrderKey(row.orderId);
+"orderId".toUpperCase();
+sql`SELECT upper(name), "orderId" FROM "Purchase" WHERE "orderId" = ${row.orderId}`;
+// oxlint-disable-next-line cubby/no-ad-hoc-order-key -- a search, not a comparison
+row.orderId.toLowerCase();

@@ -492,6 +492,19 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       },
     },
     {
+      files: [...WEB_SOURCE, "packages/schemas/src/**/*.ts"],
+      excludeFiles: [
+        ...TEST_FILES,
+        // Loose on purpose: it lists possible duplicates for a member to judge.
+        "apps/web/src/server/generic/problems/repo/detectors-integrity.ts",
+        // Compares two spellings printed on one page; an open PR owns the file.
+        "apps/web/src/domains/purchase-agent/server/service/browser-tools.ts",
+      ],
+      rules: {
+        "cubby/no-ad-hoc-order-key": "error",
+      },
+    },
+    {
       files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
       excludeFiles: [
         ...TEST_FILES,

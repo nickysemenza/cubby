@@ -1,0 +1,159 @@
+{
+  "_doc": "Which treatment a record's state badge draws. Read by apps/web/src/ui/domain/state-badge.unit.test.ts (`stateRole`) and apps/apple CubbyKit RecordStateRoleTests (`RecordState.Role`). A stalled record is `stalled` whatever it declares; otherwise the option's declared stage decides, else its phase; a wait refines only `working` and `waiting`. `stage` and `wait` are null when absent.",
+  "cases": [
+    {
+      "stage": null,
+      "phase": "needs",
+      "stalled": false,
+      "wait": null,
+      "role": "needs_you"
+    },
+    {
+      "stage": null,
+      "phase": "active",
+      "stalled": false,
+      "wait": null,
+      "role": "working"
+    },
+    {
+      "stage": null,
+      "phase": "finished",
+      "stalled": false,
+      "wait": null,
+      "role": "ended"
+    },
+    {
+      "stage": "needs_you",
+      "phase": "active",
+      "stalled": false,
+      "wait": null,
+      "role": "needs_you"
+    },
+    {
+      "stage": "stuck",
+      "phase": "finished",
+      "stalled": false,
+      "wait": null,
+      "role": "stuck"
+    },
+    {
+      "stage": "done",
+      "phase": "finished",
+      "stalled": false,
+      "wait": null,
+      "role": "done"
+    },
+    {
+      "stage": "ended",
+      "phase": "finished",
+      "stalled": false,
+      "wait": null,
+      "role": "ended"
+    },
+    {
+      "stage": "working",
+      "phase": "active",
+      "stalled": false,
+      "wait": null,
+      "role": "working"
+    },
+    {
+      "stage": "waiting",
+      "phase": "active",
+      "stalled": false,
+      "wait": null,
+      "role": "waiting"
+    },
+    {
+      "stage": "working",
+      "phase": "active",
+      "stalled": false,
+      "wait": "in_progress",
+      "role": "working"
+    },
+    {
+      "stage": "waiting",
+      "phase": "active",
+      "stalled": false,
+      "wait": "in_progress",
+      "role": "waiting"
+    },
+    {
+      "stage": "working",
+      "phase": "active",
+      "stalled": false,
+      "wait": "rate_limit",
+      "role": "waiting"
+    },
+    {
+      "stage": null,
+      "phase": "active",
+      "stalled": false,
+      "wait": "retry",
+      "role": "waiting"
+    },
+    {
+      "stage": "working",
+      "phase": "active",
+      "stalled": false,
+      "wait": "paused",
+      "role": "paused"
+    },
+    {
+      "stage": "waiting",
+      "phase": "active",
+      "stalled": false,
+      "wait": "paused",
+      "role": "paused"
+    },
+    {
+      "stage": null,
+      "phase": "active",
+      "stalled": false,
+      "wait": "paused",
+      "role": "paused"
+    },
+    {
+      "stage": "done",
+      "phase": "finished",
+      "stalled": false,
+      "wait": "paused",
+      "role": "done"
+    },
+    {
+      "stage": null,
+      "phase": "needs",
+      "stalled": false,
+      "wait": "retry",
+      "role": "needs_you"
+    },
+    {
+      "stage": "working",
+      "phase": "active",
+      "stalled": true,
+      "wait": null,
+      "role": "stalled"
+    },
+    {
+      "stage": "needs_you",
+      "phase": "needs",
+      "stalled": true,
+      "wait": null,
+      "role": "stalled"
+    },
+    {
+      "stage": "stuck",
+      "phase": "active",
+      "stalled": true,
+      "wait": "paused",
+      "role": "stalled"
+    },
+    {
+      "stage": null,
+      "phase": "active",
+      "stalled": true,
+      "wait": null,
+      "role": "stalled"
+    }
+  ]
+}

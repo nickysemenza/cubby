@@ -1,3 +1,5 @@
+import { sleep } from "~/lib/retry";
+
 export type DoRetryPlatform = {
   random(): number;
   wait(ms: number, signal?: AbortSignal): Promise<void>;
@@ -5,24 +7,7 @@ export type DoRetryPlatform = {
 
 const defaultPlatform: DoRetryPlatform = {
   random: () => Math.random(),
-  wait: (ms, signal) =>
-    new Promise<void>((resolve, reject) => {
-      if (signal?.aborted) {
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
-        reject(signal.reason);
-        return;
-      }
-      const onAbort = () => {
-        clearTimeout(timer);
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
-        reject(signal?.reason);
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      }, ms);
-      signal?.addEventListener("abort", onAbort, { once: true });
-    }),
+  wait: sleep,
 };
 
 /**

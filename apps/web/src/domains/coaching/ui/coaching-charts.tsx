@@ -1,8 +1,15 @@
-import type {
-  CoachingDailyStateOut,
-  CoachingOverviewOut,
-  CoachingUpdateBreakdown,
-  CoachingProjectedPoint,
+import {
+  COMPLETENESS_LABELS,
+  CONFIDENCE_DETAILS,
+  CONFIDENCE_LABELS,
+  EXPENDITURE_STATUS_LABELS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
+  WEIGHT_SOURCE_LABELS,
+  type CoachingDailyStateOut,
+  type CoachingOverviewOut,
+  type CoachingUpdateBreakdown,
+  type CoachingProjectedPoint,
 } from "@cubby/schemas/coaching";
 import { Link } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
@@ -17,10 +24,19 @@ import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
 import {
   bandSeries,
   escapeTooltipHtml,
-  orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
+  axisTooltip,
+  categoryAxis,
+  tooltipHeadingHtml,
+  tooltipRowHtml,
+  valueAxis,
 } from "~/lib/chart-theme";
+import {
+  formatKcal,
+  formatResumeCriterion,
+  formatWeight,
+} from "~/lib/coaching-format";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
@@ -38,18 +54,8 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
-  COMPLETENESS_LABELS,
-  CONFIDENCE_DETAILS,
-  CONFIDENCE_LABELS,
-  EXPENDITURE_STATUS_LABELS,
-  HOLD_REASON_LABELS,
-  INTAKE_SOURCE_LABELS,
-  WEIGHT_SOURCE_LABELS,
   confidenceBadgeVariant,
-  formatKcal,
-  formatResumeCriterion,
   formatSignedWeightDelta,
-  formatWeight,
   formatWeightVelocity,
 } from "./coaching-model";
 
@@ -422,7 +428,6 @@ export function WeightTrendChart({
   const targetLb = targetWeightKg != null ? kgToLb(targetWeightKg) : null;
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const trendColor = tokens.resolveColor(TREND_COLOR);
     const scaleColor = tokens.resolveColor(SCALE_COLOR);
     const benchColor = tokens.resolveColor(BENCHMARK_COLOR);
@@ -521,94 +526,88 @@ export function WeightTrendChart({
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 16, right: 20, bottom: 32, left: 50 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: {
-          type: "line",
-          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
-        },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const idx = first?.dataIndex;
-          if (typeof idx !== "number") return "";
-          const rawDate = allDates[idx];
-          if (!rawDate) return "";
-          const day = dayByDate.get(rawDate);
-          const lines: string[] = [
-            `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(formatCalendarDay(rawDate, "dateShort"))}</div>`,
-          ];
-          const trendVal = trendPoints[idx]?.y;
-          const scaleVal = scalePoints[idx]?.y;
-          const benchVal = benchmarkPoints[idx]?.y;
-          const projVal = projectionByDate.get(rawDate);
+      tooltip: axisTooltip(tokens, (idx) => {
+        const rawDate = allDates[idx];
+        if (!rawDate) return "";
+        const day = dayByDate.get(rawDate);
+        const lines: string[] = [
+          tooltipHeadingHtml(formatCalendarDay(rawDate, "dateShort")),
+        ];
+        const trendVal = trendPoints[idx]?.y;
+        const scaleVal = scalePoints[idx]?.y;
+        const benchVal = benchmarkPoints[idx]?.y;
+        const projVal = projectionByDate.get(rawDate);
 
-          if (trendVal != null) {
-            const isCarried = carriedDates.has(rawDate);
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(trendColor, { dashed: isCarried })}<span>${isCarried ? "Carried trend" : "Trend estimate"}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(trendVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
-            );
-          }
-          if (scaleVal != null) {
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${dotSwatchHtml(scaleColor)}<span>Measured scale</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(scaleVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
-            );
-          }
-          if (projVal != null && rawDate !== latestTrendDay?.date) {
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(trendColor, { dotted: true })}<span>${escapeTooltipHtml(GOAL_PACE_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(projVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
-            );
-          }
-          if (benchVal != null) {
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(benchColor, { dashed: true })}<span>${escapeTooltipHtml(IMPORTED_TREND_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(benchVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
-            );
-          }
-          if (day) {
-            const foot =
-              day.scaleWeightKg != null
-                ? day.weightSource
-                  ? WEIGHT_SOURCE_LABELS[day.weightSource]
-                  : "Measured reading"
-                : day.trendWeightKg != null
-                  ? "No weigh-in · Carried trend"
-                  : "No weigh-in";
-            const vel =
-              day.weightVelocityKgPerWeek != null
-                ? ` · ${formatWeightVelocity(day.weightVelocityKgPerWeek)}`
-                : "";
-            lines.push(
-              `<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${tokens.border};font-size:11px;color:${tokens.mutedForeground};">${escapeTooltipHtml(foot + vel)}</div>`,
-            );
-          }
-          return lines.join("");
-        },
-      },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: allDates,
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+        if (trendVal != null) {
+          const isCarried = carriedDates.has(rawDate);
+          lines.push(
+            tooltipRowHtml(
+              lineSwatchHtml(trendColor, { dashed: isCarried }),
+              isCarried ? "Carried trend" : "Trend estimate",
+              `${formatCount(trendVal, 1)} ${BODY_WEIGHT_UNIT}`,
+            ),
+          );
+        }
+        if (scaleVal != null) {
+          lines.push(
+            tooltipRowHtml(
+              dotSwatchHtml(scaleColor),
+              "Measured scale",
+              `${formatCount(scaleVal, 1)} ${BODY_WEIGHT_UNIT}`,
+            ),
+          );
+        }
+        if (projVal != null && rawDate !== latestTrendDay?.date) {
+          lines.push(
+            tooltipRowHtml(
+              lineSwatchHtml(trendColor, { dotted: true }),
+              GOAL_PACE_SERIES_ID,
+              `${formatCount(projVal, 1)} ${BODY_WEIGHT_UNIT}`,
+            ),
+          );
+        }
+        if (benchVal != null) {
+          lines.push(
+            tooltipRowHtml(
+              lineSwatchHtml(benchColor, { dashed: true }),
+              IMPORTED_TREND_SERIES_ID,
+              `${formatCount(benchVal, 1)} ${BODY_WEIGHT_UNIT}`,
+            ),
+          );
+        }
+        if (day) {
+          const foot =
+            day.scaleWeightKg != null
+              ? day.weightSource
+                ? WEIGHT_SOURCE_LABELS[day.weightSource]
+                : "Measured reading"
+              : day.trendWeightKg != null
+                ? "No weigh-in · Carried trend"
+                : "No weigh-in";
+          const vel =
+            day.weightVelocityKgPerWeek != null
+              ? ` · ${formatWeightVelocity(day.weightVelocityKgPerWeek)}`
+              : "";
+          lines.push(
+            `<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${tokens.border};font-size:11px;color:${tokens.mutedForeground};">${escapeTooltipHtml(foot + vel)}</div>`,
+          );
+        }
+        return lines.join("");
+      }),
+      xAxis: categoryAxis(
+        tokens,
+        allDates,
+        {
           interval: (_index: number, value: string) => xTickSet.has(value),
           formatter: (value: string) => formatCalendarDay(value, "monthDay"),
         },
-      },
-      yAxis: {
-        type: "value",
-        min: yBounds.min,
-        max: yBounds.max,
-        interval: yBounds.interval,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (value: number) =>
-            formatWeightAxisTick(value, yBounds.interval),
-        },
-      },
+        { boundaryGap: false },
+      ),
+      yAxis: valueAxis(
+        tokens,
+        (value: number) => formatWeightAxisTick(value, yBounds.interval),
+        yBounds,
+      ),
       series: chartSeries,
     };
   }, [
@@ -1149,7 +1148,6 @@ export function ExpenditureIntakeChart({
   }, [activeTargetKcal, lastExpenditureUpdateDate, series]);
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const trendColor = tokens.resolveColor(TREND_COLOR);
     const intakeColor = tokens.resolveColor(INTAKE_COLOR);
     const mutedColor = tokens.resolveColor(MUTED_LINE_COLOR);
@@ -1294,116 +1292,107 @@ export function ExpenditureIntakeChart({
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 16, right: 20, bottom: 32, left: 54 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: {
-          type: "line",
-          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
-        },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const idx = first?.dataIndex;
-          if (typeof idx !== "number") return "";
-          const rawDate = dates[idx];
-          if (!rawDate) return "";
-          const day = dayByDate.get(rawDate);
-          const lines: string[] = [
-            `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(formatCalendarDay(rawDate, "dateShort"))}</div>`,
-          ];
-          const expVal = expenditurePoints[idx]?.y;
-          const intakeVal = intakePoints[idx]?.y;
-          const benchVal = benchmarkPoints[idx]?.y;
+      tooltip: axisTooltip(tokens, (idx) => {
+        const rawDate = dates[idx];
+        if (!rawDate) return "";
+        const day = dayByDate.get(rawDate);
+        const lines: string[] = [
+          tooltipHeadingHtml(formatCalendarDay(rawDate, "dateShort")),
+        ];
+        const expVal = expenditurePoints[idx]?.y;
+        const intakeVal = intakePoints[idx]?.y;
+        const benchVal = benchmarkPoints[idx]?.y;
 
-          if (expVal != null) {
-            const isDashed = dashedDates.has(rawDate);
-            const expLabel =
-              EXPENDITURE_STATUS_LABELS[day?.expenditureStatus ?? "none"];
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(isDashed ? mutedColor : trendColor, { dashed: isDashed })}<span>${escapeTooltipHtml(expLabel)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatKcal(expVal))}</strong></div>`,
-            );
-          }
-          if (intakeVal != null) {
-            const kind = classifyMeasurementDot(rawDate, {
-              fastingDates,
-              partialDates,
-              estimatedDates,
-            });
-            const intakeLabel =
-              kind === "fasting"
-                ? "Fasting"
-                : kind === "partial"
-                  ? `${COMPLETENESS_LABELS[day?.dayCompleteness ?? "partial"]} intake`
-                  : kind === "estimated"
-                    ? "Intake (est.)"
-                    : "Measured intake";
-            const swatchCol =
-              kind === "fasting"
-                ? infoColor
-                : kind === "partial"
-                  ? warningColor
-                  : intakeColor;
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${dotSwatchHtml(swatchCol, kind)}<span>${escapeTooltipHtml(intakeLabel)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatKcal(intakeVal))}</strong></div>`,
-            );
-          }
-          if (benchVal != null) {
-            lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(benchColor, { dashed: true })}<span>${escapeTooltipHtml(IMPORTED_EXPENDITURE_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatKcal(benchVal))}</strong></div>`,
-            );
-          }
-          if (day) {
-            const details: string[] = [
-              COMPLETENESS_LABELS[day.dayCompleteness],
-            ];
-            if (day.expenditureStatus === "active") {
-              details.push(CONFIDENCE_LABELS[day.confidence]);
-              if (day.expenditureUncertaintyKcal != null) {
-                details.push(
-                  `Heuristic uncertainty ±${formatKcal(day.expenditureUncertaintyKcal)}`,
-                );
-              }
-            }
-            if (day.expenditureStatus === "held" && day.holdReason) {
-              details.push(HOLD_REASON_LABELS[day.holdReason]);
-            }
-            const updated = updateDateByHeldDay.get(rawDate);
-            if (updated) {
+        if (expVal != null) {
+          const isDashed = dashedDates.has(rawDate);
+          const expLabel =
+            EXPENDITURE_STATUS_LABELS[day?.expenditureStatus ?? "none"];
+          lines.push(
+            tooltipRowHtml(
+              lineSwatchHtml(isDashed ? mutedColor : trendColor, {
+                dashed: isDashed,
+              }),
+              expLabel,
+              formatKcal(expVal),
+            ),
+          );
+        }
+        if (intakeVal != null) {
+          const kind = classifyMeasurementDot(rawDate, {
+            fastingDates,
+            partialDates,
+            estimatedDates,
+          });
+          const intakeLabel =
+            kind === "fasting"
+              ? "Fasting"
+              : kind === "partial"
+                ? `${COMPLETENESS_LABELS[day?.dayCompleteness ?? "partial"]} intake`
+                : kind === "estimated"
+                  ? "Intake (est.)"
+                  : "Measured intake";
+          const swatchCol =
+            kind === "fasting"
+              ? infoColor
+              : kind === "partial"
+                ? warningColor
+                : intakeColor;
+          lines.push(
+            tooltipRowHtml(
+              dotSwatchHtml(swatchCol, kind),
+              intakeLabel,
+              formatKcal(intakeVal),
+            ),
+          );
+        }
+        if (benchVal != null) {
+          lines.push(
+            tooltipRowHtml(
+              lineSwatchHtml(benchColor, { dashed: true }),
+              IMPORTED_EXPENDITURE_SERIES_ID,
+              formatKcal(benchVal),
+            ),
+          );
+        }
+        if (day) {
+          const details: string[] = [COMPLETENESS_LABELS[day.dayCompleteness]];
+          if (day.expenditureStatus === "active") {
+            details.push(CONFIDENCE_LABELS[day.confidence]);
+            if (day.expenditureUncertaintyKcal != null) {
               details.push(
-                `Last updated ${formatCalendarDay(updated, "monthDay")}`,
+                `Heuristic uncertainty ±${formatKcal(day.expenditureUncertaintyKcal)}`,
               );
             }
-            lines.push(
-              `<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${tokens.border};font-size:11px;color:${tokens.mutedForeground};">${escapeTooltipHtml(details.join(" · "))}</div>`,
+          }
+          if (day.expenditureStatus === "held" && day.holdReason) {
+            details.push(HOLD_REASON_LABELS[day.holdReason]);
+          }
+          const updated = updateDateByHeldDay.get(rawDate);
+          if (updated) {
+            details.push(
+              `Last updated ${formatCalendarDay(updated, "monthDay")}`,
             );
           }
-          return lines.join("");
-        },
-      },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: dates,
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+          lines.push(
+            `<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${tokens.border};font-size:11px;color:${tokens.mutedForeground};">${escapeTooltipHtml(details.join(" · "))}</div>`,
+          );
+        }
+        return lines.join("");
+      }),
+      xAxis: categoryAxis(
+        tokens,
+        dates,
+        {
           interval: (_index: number, value: string) => xTickSet.has(value),
           formatter: (value: string) => formatCalendarDay(value, "monthDay"),
         },
-      },
-      yAxis: {
-        type: "value",
-        min: yBounds.min,
-        max: yBounds.max,
-        interval: yBounds.interval,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (value: number) => formatCount(value, 0),
-        },
-      },
+        { boundaryGap: false },
+      ),
+      yAxis: valueAxis(
+        tokens,
+        (value: number) => formatCount(value, 0),
+        yBounds,
+      ),
       series: chartSeries,
     };
   }, [

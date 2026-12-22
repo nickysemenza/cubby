@@ -219,6 +219,17 @@ let package = Package(
             swiftSettings: appSettings
         ),
         .testTarget(
+            name: "CubbyAppCoreTests",
+            dependencies: [
+                "CubbyAppCore",
+                "CubbyAppServices",
+                "CubbyPhotoServices",
+                .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
+            ],
+            swiftSettings: appSettings
+        ),
+        .testTarget(
             name: "CubbyRecordWorkflowsTests",
             dependencies: [
                 "CubbyRecordWorkflows",
@@ -235,6 +246,7 @@ let package = Package(
                 "CubbyAppCore",
                 "CubbyRecordWorkflows",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -246,6 +258,7 @@ let package = Package(
                 "CubbyDesignSystem",
                 "CubbyAppCore",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -257,6 +270,7 @@ let package = Package(
                 "CubbyDesignSystem",
                 "CubbyAppCore",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),

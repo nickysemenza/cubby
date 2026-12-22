@@ -8,23 +8,20 @@ import Observation
 @MainActor
 @Observable
 package final class NutritionTrendModel {
-    package private(set) var state: TodaySectionState<CoachingOverviewOut> = .loading
-    package private(set) var isLoading = false
-    package private(set) var refreshError: String?
+    package let load = RetainedLoad<CoachingOverviewOut>(context: "coaching.overview")
     package private(set) var members: [LedgerPartyRefOut] = []
-    package private(set) var healthStatus: HealthStatus?
     package private(set) var programHistory: [CoachingProgramOut] = []
     package private(set) var checkInsHistory: [CoachingCheckInOut] = []
     package var isRecomputing: Bool { recomputeID != nil }
     package private(set) var recomputeNotice: String?
     package private(set) var recomputeError: String?
 
-    package var selectedMemberId: String?
+    package private(set) var selectedMemberId: String?
     package var range: CoachingRange = .days30
 
     private var client: CubbyClient
+    /// Bumped by every refresh and switch, so slower side reads for the last one are dropped.
     private var generation = 0
-    private var request: Task<Void, Never>?
     private var recomputeID: UUID?
 
     package init(client: CubbyClient, initialMemberId: String? = nil) {
@@ -32,46 +29,32 @@ package final class NutritionTrendModel {
         self.selectedMemberId = initialMemberId
     }
 
-    package var loadedOverview: CoachingOverviewOut? {
-        if case .loaded(let value) = state { return value }
-        return nil
-    }
+    package var loadedOverview: CoachingOverviewOut? { load.value }
 
     /// Discards all cached coaching data on host change, sign-out, or account switch.
     package func resetForAccountChange(client: CubbyClient) {
-        request?.cancel()
-        request = nil
-        generation += 1
         self.client = client
         selectedMemberId = nil
         members = []
-        healthStatus = nil
-        programHistory = []
-        checkInsHistory = []
-        state = .loading
-        isLoading = false
-        refreshError = nil
-        recomputeID = nil
-        recomputeNotice = nil
-        recomputeError = nil
+        clearMember()
     }
 
     package func selectMember(_ memberId: String?) async {
         guard selectedMemberId != memberId else { return }
-        request?.cancel()
-        request = nil
-        generation += 1
         selectedMemberId = memberId
-        // Never display the previous member's health or coaching figures while switching.
-        state = .loading
-        healthStatus = nil
+        clearMember()
+        await refresh()
+    }
+
+    /// Never display the previous member's coaching figures while switching.
+    private func clearMember() {
+        generation += 1
+        load.reset()
         programHistory = []
         checkInsHistory = []
-        refreshError = nil
         recomputeID = nil
         recomputeNotice = nil
         recomputeError = nil
-        await refresh()
     }
 
     package func selectRange(_ newRange: CoachingRange) async {
@@ -81,54 +64,23 @@ package final class NutritionTrendModel {
     }
 
     package func refresh() async {
-        request?.cancel()
         generation += 1
-        let activeGeneration = generation
-        isLoading = true
-        refreshError = nil
-        let retained = loadedOverview
         let memberId = selectedMemberId
         let rangeDays = range.rawValue
-        let activeClient = client
-
-        let task = Task { [weak self] in
-            do {
-                async let overviewTask = activeClient.coachingOverview(
-                    GetCoachingOverviewInput(memberId: memberId, rangeDays: rangeDays)
-                )
-                async let healthTask: HealthStatus? = try? activeClient.healthStatus(
-                    HealthScope(member: memberId)
-                )
-                let (overview, health) = try await (overviewTask, healthTask)
-                try Task.checkCancellation()
-                guard let self, activeGeneration == self.generation else { return }
-                self.state = .loaded(overview)
-                self.healthStatus = health
-                if let health, !health.members.isEmpty {
-                    self.members = health.members
-                }
-                if self.selectedMemberId == nil {
-                    self.selectedMemberId = overview.member.id
-                }
-                self.checkInsHistory = overview.recentCheckIns
-            } catch is CancellationError {
-                // Superseded by a newer refresh or member switch.
-            } catch {
-                guard let self, activeGeneration == self.generation else { return }
-                let message = error.userMessage
-                if let retained, retained.member.id == memberId || memberId == nil {
-                    self.state = .loaded(retained)
-                    self.refreshError = message
-                } else {
-                    self.state = .failed(message)
-                }
-            }
+        await load.refresh { [self, client] in
+            async let overviewTask = client.coachingOverview(
+                GetCoachingOverviewInput(memberId: memberId, rangeDays: rangeDays)
+            )
+            async let healthTask: HealthStatus? = try? client.healthStatus(
+                HealthScope(member: memberId)
+            )
+            let (overview, health) = try await (overviewTask, healthTask)
+            try Task.checkCancellation()
+            if let health, !health.members.isEmpty { members = health.members }
+            if selectedMemberId == nil { selectedMemberId = overview.member.id }
+            checkInsHistory = overview.recentCheckIns
+            return overview
         }
-        request = task
-        await task.value
-        guard activeGeneration == generation else { return }
-        request = nil
-        isLoading = false
     }
 
     package func loadProgramHistory() async {

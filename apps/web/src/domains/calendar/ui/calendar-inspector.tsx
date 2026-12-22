@@ -15,6 +15,7 @@ import {
   useRef,
 } from "react";
 
+import { itemSpanLabel } from "~/domains/calendar/calendar-span";
 import { DuplicateMealButton } from "~/domains/meal/ui/copy-meals";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { entities } from "~/entity/entities";
@@ -53,7 +54,6 @@ import {
   type CalendarRecordRef,
   formatCalendarRecord,
 } from "./calendar-search";
-import { itemSpanLabel } from "./calendar-span";
 
 const LazyEntityWorkbenchInspector = browserOnlyLazy<
   ComponentProps<typeof EntityWorkbenchInspectorComponent>

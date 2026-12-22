@@ -294,3 +294,25 @@ export const toastReceiptExtraction = z.object({
     ),
 });
 export type ToastReceiptExtraction = z.infer<typeof toastReceiptExtraction>;
+
+/**
+ * Delivery codes a carrier or locker prints for the household to use. They are
+ * removed before the verification-code test so "Your pickup code is 4821" is
+ * still a delivery text.
+ */
+export const DELIVERY_CODE_PATTERNS = [
+  String.raw`\b(?:locker|pickup|pick-up|pick up|access|gate|door|delivery|parcel|package|lobby|building)\s+(?:code|pin)\b`,
+];
+
+/**
+ * Authentication and verification wording. These texts never leave the phone,
+ * and the server drops them again before anything is stored.
+ */
+export const OTP_DENY_PATTERNS = [
+  String.raw`\b(?:verification|verify|authentication|auth|security|login|log-in|log in|sign-in|sign in|signin|confirmation|activation|validation|one-time|one time|2-step|two-step|two-factor)\s+(?:code|pin|passcode|number)\b`,
+  String.raw`\bone[- ]?time\s+pass(?:word|code)\b`,
+  String.raw`\b(?:passcode|otp|2fa|mfa|safekey)\b`,
+  String.raw`\bG-\d{4,8}\b`,
+  String.raw`\b(?:your|the)\s+code\s+(?:is|:)`,
+  String.raw`\b(?:do not|don't|dont|never)\s+share\s+(?:this|the|your|it)\b`,
+];

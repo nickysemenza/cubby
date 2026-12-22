@@ -1,3 +1,4 @@
+import { NEEDS_YOU_ANOMALY_LABELS } from "@cubby/schemas/needs-you";
 import type {
   NeedsYouActionWire,
   NeedsYouAiSuggestion,
@@ -132,14 +133,6 @@ export function orderedActions(
     : ordered;
 }
 
-const ANOMALY_LABELS: Record<NeedsYouAnomaly["code"], string> = {
-  unrecognized_new_merchant: "New merchant",
-  cardinality_invariant_violation: "Count mismatch",
-  merchant_double_bill: "Double bill",
-  recurring_price_jump: "Price jump",
-  large_assumed_charge: "Large assumed",
-};
-
 /**
  * The card's band: a loud `Alert` (with its anomaly's kind) on an alert, a
  * quiet `Missing fact` on a card that names one; nothing otherwise.
@@ -162,7 +155,7 @@ export function UrgencyBadge({
         </Badge>
         {item.anomaly ? (
           <Badge variant="urgency" size="sm" radius="full">
-            {ANOMALY_LABELS[item.anomaly.code]}
+            {NEEDS_YOU_ANOMALY_LABELS[item.anomaly.code]}
           </Badge>
         ) : null}
       </span>

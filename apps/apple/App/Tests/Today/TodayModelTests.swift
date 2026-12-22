@@ -1,124 +1,42 @@
 import CubbyKit
 import Foundation
-import Observation
 import Synchronization
 import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
 
-nonisolated private final class TodayModelStub: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest, TodayModelStub) -> Void
-    static let handler = Mutex<Handler?>(nil)
-    // URLProtocol is Foundation-owned and remains alive until the test completes the response.
-    // Each token is removed under the mutex before its one response, and this fixture never
-    // cancels a deferred request. No protocol reference crosses the AsyncStream boundary.
-    private struct PendingResponse: @unchecked Sendable {
-        let stub: TodayModelStub
-    }
-    private static let pending = Mutex<[UUID: PendingResponse]>([:])
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let handler = Self.handler.withLock({ $0 }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        handler(request, self)
-    }
-    override func stopLoading() {}
-
-    func respond(status: Int, data: Data) {
-        var responseData = data
-        if request.url?.path.hasPrefix("/api/operations/") == true,
-            (200..<300).contains(status)
-        {
-            let payload =
-                (try? JSONSerialization.jsonObject(
-                    with: data, options: [.fragmentsAllowed])) ?? NSNull()
-            responseData =
-                (try? JSONSerialization.data(
-                    withJSONObject: ["ok": true, "data": payload], options: [.fragmentsAllowed])) ?? data
-        }
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: responseData)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    static func deferResponse(for stub: TodayModelStub) -> UUID {
-        let token = UUID()
-        pending.withLock { $0[token] = PendingResponse(stub: stub) }
-        return token
-    }
-
-    static func respond(to token: UUID, status: Int, data: Data) {
-        let stub = pending.withLock { $0.removeValue(forKey: token) }
-        stub?.stub.respond(status: status, data: data)
-    }
-
-    static func clearPendingResponses() {
-        pending.withLock { $0.removeAll() }
-    }
-
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [self]
-        return URLSession(configuration: configuration)
-    }
-
-    static func operationInput(_ request: URLRequest) -> JSONValue? {
-        var body = request.httpBody ?? Data()
-        if request.httpBody == nil, let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var bytes = [UInt8](repeating: 0, count: 1024)
-            var length = stream.read(&bytes, maxLength: bytes.count)
-            while length > 0 {
-                body.append(contentsOf: bytes.prefix(length))
-                length = stream.read(&bytes, maxLength: bytes.count)
-            }
-        }
-        return (try? JSONDecoder().decode(JSONValue.self, from: body))?["input"]
-    }
-}
+private typealias TodayModelStub = StubURLProtocol<TodayModelTests>
 
 @MainActor
 @Suite("TodayModel", .serialized)
 struct TodayModelTests {
     @Test(.timeLimit(.minutes(1)))
     func eachSectionPublishesWhenItsOwnRequestCompletes() async throws {
-        defer {
-            TodayModelStub.handler.withLock { $0 = nil }
-            TodayModelStub.clearPendingResponses()
-        }
-        let (pendingRequests, pendingContinuation) = AsyncStream<UUID>.makeStream()
+        defer { TodayModelStub.handler.withLock { $0 = nil } }
+        let meals = Gate()
+        defer { meals.open() }
         TodayModelStub.handler.withLock { handler in
-            handler = { request, stub in
+            handler = { request in
                 switch request.url!.path() {
                 case "/api/operations/entityReport.get":
-                    stub.respond(status: 200, data: Self.tasksPayload)
+                    return (200, Self.tasksPayload)
                 case "/api/operations/calendar.range":
-                    stub.respond(status: 503, data: Self.failurePayload)
+                    return (503, Self.failurePayload)
                 default:
-                    pendingContinuation.yield(TodayModelStub.deferResponse(for: stub))
+                    meals.holdBlocking()
+                    return (500, Self.failurePayload)
                 }
             }
         }
         let model = TodayModel(client: try makeClient())
         let refresh = Task { await model.refresh() }
-        var pendingIterator = pendingRequests.makeAsyncIterator()
-        let firstPendingValue = await pendingIterator.next()
-        let firstPending = try #require(firstPendingValue)
+        await meals.arrivals()
 
-        await waitUntil { Self.loadedTaskName(model.tasks) == "Water seedlings" }
-        #expect(model.mealsIsLoading)
-        #expect(Self.loadedTaskName(model.tasks) == "Water seedlings")
-        if case .loaded(let briefing) = model.tasks {
+        await observe { Self.loadedTaskName(model.tasks.state) == "Water seedlings" }
+        #expect(model.meals.isLoading)
+        #expect(Self.loadedTaskName(model.tasks.state) == "Water seedlings")
+        if case .loaded(let briefing) = model.tasks.state {
             let figures = ReportPresentation(briefing).blocks.flatMap {
                 block -> [ReportPresentation.Figure] in
                 if case .stats(_, let figures) = block { return figures }
@@ -127,10 +45,9 @@ struct TodayModelTests {
             #expect(figures.first { $0.label == "Due this week" }?.value == 1)
             #expect(figures.first { $0.label == "Later" }?.value == 2)
         }
-        TodayModelStub.respond(to: firstPending, status: 500, data: Self.failurePayload)
-        pendingContinuation.finish()
+        meals.open()
         await refresh.value
-        if case .failed(let message) = model.events {
+        if case .failed(let message) = model.events.state {
             #expect(message == "TEST: Still offline")
         } else {
             Issue.record("Expected a failed calendar section")
@@ -142,15 +59,14 @@ struct TodayModelTests {
         defer { TodayModelStub.handler.withLock { $0 = nil } }
         let shouldFail = Mutex(false)
         TodayModelStub.handler.withLock { handler in
-            handler = { request, stub in
+            handler = { request in
                 guard request.url!.path() == "/api/operations/entityReport.get" else {
-                    stub.respond(status: 500, data: Self.failurePayload)
-                    return
+                    return (500, Self.failurePayload)
                 }
                 if shouldFail.withLock({ $0 }) {
-                    stub.respond(status: 503, data: Self.failurePayload)
+                    return (503, Self.failurePayload)
                 } else {
-                    stub.respond(status: 200, data: Self.tasksPayload)
+                    return (200, Self.tasksPayload)
                 }
             }
         }
@@ -160,9 +76,9 @@ struct TodayModelTests {
         shouldFail.withLock { $0 = true }
         await model.refreshTasks()
 
-        #expect(Self.loadedTaskName(model.tasks) == "Water seedlings")
-        #expect(model.tasksError == "TEST: Still offline")
-        #expect(model.tasksIsLoading == false)
+        #expect(Self.loadedTaskName(model.tasks.state) == "Water seedlings")
+        #expect(model.tasks.refreshError == "TEST: Still offline")
+        #expect(model.tasks.isLoading == false)
     }
 
     @Test
@@ -178,12 +94,12 @@ struct TodayModelTests {
         defer { TodayModelStub.handler.withLock { $0 = nil } }
         let shouldFail = Mutex(false)
         TodayModelStub.handler.withLock { handler in
-            handler = { request, stub in
+            handler = { request in
                 #expect(request.url?.path() == "/api/operations/calendar.range")
                 if shouldFail.withLock({ $0 }) {
-                    stub.respond(status: 503, data: Self.failurePayload)
+                    return (503, Self.failurePayload)
                 } else {
-                    stub.respond(status: 200, data: Self.eventsPayload)
+                    return (200, Self.eventsPayload)
                 }
             }
         }
@@ -193,7 +109,7 @@ struct TodayModelTests {
         shouldFail.withLock { $0 = true }
         await model.refreshEvents(now: now)
 
-        guard case .loaded(let entries) = model.events else {
+        guard case .loaded(let entries) = model.events.state else {
             Issue.record("Expected retained calendar events")
             return
         }
@@ -204,10 +120,10 @@ struct TodayModelTests {
         #expect(entry.location == "Town library")
         #expect(entry.isRecurring)
         #expect(entry.htmlLink?.host == "calendar.google.com")
-        #expect(entry.card(today: entry.start).detail?.contains("Community") == true)
+        #expect(entry.card.detail == "Community · Recurring")
         #expect(TodaySchedule(entries: entries, now: now).ongoing.map(\.id) == [entry.id])
-        #expect(model.eventsError == "TEST: Still offline")
-        #expect(!model.eventsIsLoading)
+        #expect(model.events.refreshError == "TEST: Still offline")
+        #expect(!model.events.isLoading)
     }
 
     @Test
@@ -254,28 +170,28 @@ struct TodayModelTests {
     func allFailedKeepsOneRawDiagnosticAndPartialSuccessStaysVisible() async throws {
         defer { TodayModelStub.handler.withLock { $0 = nil } }
         TodayModelStub.handler.withLock { handler in
-            handler = { _, stub in stub.respond(status: 503, data: Self.failurePayload) }
+            handler = { _ in (503, Self.failurePayload) }
         }
         let model = TodayModel(client: try makeClient())
         await model.refresh()
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: model.meals,
+                tasks: model.tasks.state, meals: model.meals.state,
                 nutrition: .failed("TEST: Still offline"), changesError: "TEST: Still offline"
             ) == "TEST: Still offline")
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: model.meals,
+                tasks: model.tasks.state, meals: model.meals.state,
                 nutrition: .failed("NUTRITION: Upstream response"), changesError: "TEST: Still offline"
             ) == "TEST: Still offline\n\nNUTRITION: Upstream response")
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: .loaded([]),
+                tasks: model.tasks.state, meals: .loaded([]),
                 nutrition: .failed("TEST: Still offline"), changesError: "TEST: Still offline"
             ) == nil)
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks, meals: model.meals,
+                tasks: model.tasks.state, meals: model.meals.state,
                 nutrition: .loading, changesError: "TEST: Still offline"
             ) == nil)
     }
@@ -290,21 +206,20 @@ struct TodayModelTests {
         let requestIndex = Mutex(0)
         defer { TodayModelStub.handler.withLock { $0 = nil } }
         TodayModelStub.handler.withLock { handler in
-            handler = { request, stub in
+            handler = { request in
                 let index = requestIndex.withLock { index in
                     defer { index += 1 }
                     return index
                 }
                 guard request.url?.path == "/api/operations/machinery.needsYou",
                     responses.indices.contains(index),
-                    let input = TodayModelStub.operationInput(request),
+                    let input = StubNetworking.operationInput(of: request),
                     input["limit"] == .number(50),
                     input["offset"] == .number(index.isMultiple(of: 2) ? 0 : 50)
                 else {
-                    stub.respond(status: 500, data: Self.failurePayload)
-                    return
+                    return (500, Self.failurePayload)
                 }
-                stub.respond(status: 200, data: responses[index])
+                return (200, responses[index])
             }
         }
         let model = TodayNeedsYouModel(client: try makeClient(), scope: .work)
@@ -352,7 +267,7 @@ struct TodayModelTests {
         return CubbyClient(
             baseURL: URL(string: "http://localhost:3000")!,
             credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: TodayModelStub.session()
+            session: TodayModelStub.session(parking: true)
         )
     }
 
@@ -366,6 +281,10 @@ struct TodayModelTests {
           "items": [{
             "kind": "event", "id": "fixture", "title": "Reading group",
             "startDate": "2026-12-14", "endDateExclusive": "2026-12-15",
+            "card": {
+              "statusLabel": "Recurring", "money": null, "context": "5:00 PM – 6:00 PM · Town library",
+              "contextFull": null, "detail": "Community · Recurring", "gap": null, "tentative": null
+            },
             "interaction": "read-only", "allDay": false, "recurring": true,
             "startAt": "2026-12-15T01:00:00.000Z", "endAt": "2026-12-15T02:00:00.000Z",
             "timeZone": "America/Los_Angeles", "location": "Town library",
@@ -388,24 +307,5 @@ struct TodayModelTests {
             if case .records(let records) = block { return records.rows.first?.title }
         }
         return nil
-    }
-
-    private func waitUntil(_ condition: @MainActor () -> Bool) async {
-        while !condition() {
-            let (changes, continuation) = AsyncStream<Void>.makeStream()
-            withObservationTracking {
-                _ = condition()
-            } onChange: {
-                continuation.yield()
-                continuation.finish()
-            }
-            if condition() {
-                continuation.finish()
-                return
-            }
-            for await _ in changes {
-                break
-            }
-        }
     }
 }

@@ -1,6 +1,7 @@
 import type { DecisionStep } from "@cubby/schemas/decision-step";
 import { useId, useState } from "react";
 
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { SparkBars } from "~/ui/data-ink/spark-echarts";
 import {
@@ -363,12 +364,7 @@ function FilterChipsSpecimen() {
       options={["planning", "active", "done", "archived"]}
       selected={selected}
       onToggle={(value) =>
-        setSelected((previous) => {
-          const next = new Set(previous);
-          if (next.has(value)) next.delete(value);
-          else next.add(value);
-          return next;
-        })
+        setSelected((previous) => toggleInSet(previous, value))
       }
       formatLabel={(value) => value[0]?.toUpperCase() + value.slice(1)}
     />

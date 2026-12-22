@@ -1,6 +1,11 @@
-import type { CoachingOverviewOut } from "@cubby/schemas/coaching";
+import type {
+  CoachingOverviewOut,
+  CoachingReadiness,
+  CoachingReadinessItem,
+} from "@cubby/schemas/coaching";
 import { useMemo, useState } from "react";
 
+import { formatKcal, formatWeight } from "~/lib/coaching-format";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -18,17 +23,14 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
-  type ReadinessCheckStatus,
-  evaluateSwitchReadiness,
-  formatKcal,
   formatSignedWeightDelta,
-  formatWeight,
-  summarizeReplayComparison,
+  replayComparisonRows,
 } from "./coaching-model";
 
-function readinessBadge(
-  overall: ReturnType<typeof evaluateSwitchReadiness>["overall"],
-): { label: string; variant: BadgeVariant } {
+function readinessBadge(overall: CoachingReadiness["overall"]): {
+  label: string;
+  variant: BadgeVariant;
+} {
   switch (overall) {
     case "ready":
       return { label: "Core checks met", variant: "secondary" };
@@ -39,7 +41,7 @@ function readinessBadge(
   }
 }
 
-function dotStateForReadiness(status: ReadinessCheckStatus) {
+function dotStateForReadiness(status: CoachingReadinessItem["status"]) {
   switch (status) {
     case "ready":
       return "done" as const;
@@ -56,14 +58,17 @@ export function ReplayComparisonSection({
   overview: CoachingOverviewOut;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const replay = useMemo(
-    () => summarizeReplayComparison(overview.series),
+  const rows = useMemo(
+    () => replayComparisonRows(overview.series),
     [overview.series],
   );
+  const trend = overview.replaySummary?.trendWeightKg;
+  const expenditure = overview.replaySummary?.expenditureKcal;
+  const sources = overview.replaySummary?.sources ?? [];
   const history = overview.historySummary;
-  const visibleRows = showAll ? replay.rows : replay.rows.slice(0, 14);
+  const visibleRows = showAll ? rows : rows.slice(0, 14);
 
-  const hasReplayRows = replay.rows.length > 0;
+  const hasReplayRows = rows.length > 0;
   const historySpan =
     history.earliestDate && history.latestDate
       ? `${formatCalendarDay(history.earliestDate, "dateShort")} – ${formatCalendarDay(history.latestDate, "dateShort")}`
@@ -73,7 +78,7 @@ export function ReplayComparisonSection({
     <Section
       title="Replay comparison (imported vs computed)"
       headingAs="h3"
-      count={replay.rows.length}
+      count={rows.length}
       caption="Imported benchmarks stay separate from computed Cubby trends and expenditure—never blended into targets or double-counted."
     >
       {!hasReplayRows ? (
@@ -94,32 +99,24 @@ export function ReplayComparisonSection({
             items={[
               {
                 label: "Trend weight MAE",
-                value:
-                  replay.trendMaeKg != null
-                    ? formatWeight(replay.trendMaeKg, 2)
-                    : "—",
-                context:
-                  replay.trendPairedCount > 0
-                    ? `Mean Δ ${formatSignedWeightDelta(replay.trendMeanDeltaKg, 2)} · ${formatCount(replay.trendPairedCount)} paired days`
-                    : "No paired trend benchmarks",
+                value: formatWeight(trend?.meanAbsoluteDelta, 2),
+                context: trend
+                  ? `Mean Δ ${formatSignedWeightDelta(trend.meanDelta, 2)} · ${formatCount(trend.pairedDays)} paired days`
+                  : "No paired trend benchmarks",
               },
               {
                 label: "Expenditure MAE",
-                value:
-                  replay.expenditureMaeKcal != null
-                    ? formatKcal(replay.expenditureMaeKcal)
-                    : "—",
-                context:
-                  replay.expenditurePairedCount > 0
-                    ? `Mean Δ ${formatKcal(replay.expenditureMeanDeltaKcal, { signed: true })} · ${formatCount(replay.expenditurePairedCount)} paired days`
-                    : "No paired expenditure benchmarks",
+                value: formatKcal(expenditure?.meanAbsoluteDelta),
+                context: expenditure
+                  ? `Mean Δ ${formatKcal(expenditure.meanDelta, { signed: true })} · ${formatCount(expenditure.pairedDays)} paired days`
+                  : "No paired expenditure benchmarks",
               },
               {
                 label: "Imported targets",
-                value: formatCount(replay.targetSnapshotDays),
+                value: formatCount(overview.replaySummary?.targetDays ?? 0),
                 context:
-                  replay.sources.length > 0
-                    ? `Sources: ${replay.sources.join(", ")}`
+                  sources.length > 0
+                    ? `Sources: ${sources.join(", ")}`
                     : "Separate target snapshots",
               },
               {
@@ -224,7 +221,7 @@ export function ReplayComparisonSection({
             }
           />
 
-          {replay.rows.length > 14 && (
+          {rows.length > 14 && (
             <Row justify="start">
               <Button
                 type="button"
@@ -234,7 +231,7 @@ export function ReplayComparisonSection({
               >
                 {showAll
                   ? "Show recent 14 paired days"
-                  : `Show all ${formatCount(replay.rows.length)} paired days`}
+                  : `Show all ${formatCount(rows.length)} paired days`}
               </Button>
             </Row>
           )}
@@ -246,20 +243,13 @@ export function ReplayComparisonSection({
 
 export function SwitchReadinessSection({
   overview,
-  healthConnected,
   onEditProgram,
 }: {
   overview: CoachingOverviewOut;
-  healthConnected: boolean | null;
   onEditProgram?: () => void;
 }) {
-  const assessment = useMemo(
-    () =>
-      evaluateSwitchReadiness(overview, {
-        healthConnected,
-      }),
-    [healthConnected, overview],
-  );
+  const assessment = overview.readiness;
+  if (!assessment) return null;
   const badge = readinessBadge(assessment.overall);
 
   return (

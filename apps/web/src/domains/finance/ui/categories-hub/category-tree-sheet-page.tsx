@@ -13,11 +13,11 @@ import {
   type HierarchicalSheetColumn,
 } from "~/ui/data-ink/matrix/hierarchical-sheet";
 import {
-  collectBranchIds,
   flattenMatrixTree,
   type FlattenedMatrixRow,
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
+import { useMatrixTreeState } from "~/ui/data-ink/matrix/use-matrix-tree-state";
 import { TreeExpandAllButton } from "~/ui/data-ink/table/tree-node-cell";
 import { Picker } from "~/ui/forms/picker";
 import { CloseIcon } from "~/ui/icons/close.gen";
@@ -108,7 +108,6 @@ function UnifiedCategoryTreeSheet() {
   const [axis, setAxis] = useState<SheetAxis>("spending-first");
   const [filter, setFilter] = useState<SheetFilter>("all");
   const [search, setSearch] = useState("");
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [drawer, setDrawer] = useState<{
     rowId: string;
     tab: LinkedRecordsTab;
@@ -293,9 +292,7 @@ function UnifiedCategoryTreeSheet() {
     return { overrides, gaps, empty };
   }, [nodes]);
 
-  const branchIds = useMemo(() => collectBranchIds(nodes), [nodes]);
-  const allExpanded =
-    branchIds.length > 0 && branchIds.every((id) => expandedIds.has(id));
+  const tree = useMatrixTreeState(nodes);
 
   const queryTerm = search.trim().toLowerCase();
   const hasActiveFilter = queryTerm.length > 0 || filter !== "all";
@@ -303,7 +300,7 @@ function UnifiedCategoryTreeSheet() {
   const rows = useMemo(
     () =>
       flattenMatrixTree(nodes, {
-        expandedIds,
+        expandedIds: tree.expandedIds,
         expandMatchingAncestors: queryTerm.length > 0,
         predicate: hasActiveFilter
           ? (node) => {
@@ -353,7 +350,7 @@ function UnifiedCategoryTreeSheet() {
           return aName.localeCompare(bName);
         },
       }),
-    [nodes, expandedIds, hasActiveFilter, queryTerm, filter],
+    [nodes, tree.expandedIds, hasActiveFilter, queryTerm, filter],
   );
 
   const openDrawer = (rowId: string, tab: LinkedRecordsTab) => {
@@ -532,13 +529,7 @@ function UnifiedCategoryTreeSheet() {
           </Badge>
         </div>
 
-        <TreeExpandAllButton
-          allExpanded={allExpanded}
-          hasExpandable={branchIds.length > 0}
-          onToggleAll={() =>
-            setExpandedIds(allExpanded ? new Set() : new Set(branchIds))
-          }
-        />
+        <TreeExpandAllButton {...tree.expandAllProps} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -565,7 +556,7 @@ function UnifiedCategoryTreeSheet() {
           onClick={() => {
             const next = filter === "overrides" ? "all" : "overrides";
             setFilter(next);
-            if (next !== "all") setExpandedIds(new Set(branchIds));
+            if (next !== "all") tree.expandAll();
           }}
         >
           Spend overrides ({formatCount(filterCounts.overrides)})
@@ -577,7 +568,7 @@ function UnifiedCategoryTreeSheet() {
           onClick={() => {
             const next = filter === "gaps" ? "all" : "gaps";
             setFilter(next);
-            if (next !== "all") setExpandedIds(new Set(branchIds));
+            if (next !== "all") tree.expandAll();
           }}
         >
           Policy &amp; map gaps ({formatCount(filterCounts.gaps)})
@@ -589,7 +580,7 @@ function UnifiedCategoryTreeSheet() {
           onClick={() => {
             const next = filter === "empty" ? "all" : "empty";
             setFilter(next);
-            if (next !== "all") setExpandedIds(new Set(branchIds));
+            if (next !== "all") tree.expandAll();
           }}
         >
           Empty ({formatCount(filterCounts.empty)})
@@ -618,14 +609,7 @@ function UnifiedCategoryTreeSheet() {
           rows={rows}
           treeColumnHeader="Hierarchy"
           columns={columns}
-          onToggleExpand={(id) =>
-            setExpandedIds((current) => {
-              const next = new Set(current);
-              if (next.has(id)) next.delete(id);
-              else next.add(id);
-              return next;
-            })
-          }
+          onToggleExpand={tree.toggle}
           selectedRowId={drawer?.rowId ?? null}
           expandedDetailRowId={drawer?.rowId ?? null}
           onRowClick={(row) => {

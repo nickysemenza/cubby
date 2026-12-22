@@ -141,11 +141,11 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
             } catch is CancellationError { return } catch {
                 guard await authorized(attempt), !Task.isCancelled else { return }
                 if case NativeWorkspaceError.bootstrap(401, _) = error {
-                    await model.signOut()
+                    await expireSession()
                 } else if case NativeWorkspaceError.bootstrap(426, _) = error {
                     requireUpdate()
                 } else if (error as? URLError)?.code == .userAuthenticationRequired {
-                    await model.signOut()
+                    await expireSession()
                 } else {
                     fail(error)
                 }
@@ -215,7 +215,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     func fail(_ failure: any Error) {
         readinessTask?.cancel()
         ready = false
-        error = failure.localizedDescription
+        error = failure.userMessage
         Diagnostics.report(failure, context: "nativeWorkspaces.load")
         onRetentionChange?(false)
     }
@@ -229,16 +229,22 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     }
 
     /// The page's session is dead. Open a new one and reload once; if that is refused too, the
-    /// account itself is signed out.
+    /// login itself is dead.
     func reauthenticate() async {
         guard current else { return }
         if let last = lastReauthentication, last.duration(to: .now) < .seconds(60) {
-            await model.signOut()
+            await expireSession()
             return
         }
         lastReauthentication = .now
         if let lease { model.nativeWorkspaces.invalidate(lease) }
         retry()
+    }
+
+    /// The server refused this page's login. It ends only that login, and only on this device.
+    private func expireSession() async {
+        guard let credentialRevision else { return }
+        await credentials.expire(revision: credentialRevision)
     }
 
     func processTerminated() {

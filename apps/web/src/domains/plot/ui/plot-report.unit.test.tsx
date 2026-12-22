@@ -18,7 +18,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import type { ExploreHighlight, ExploreReportFilter } from "./explore-state";
-import { series } from "./plot-readout.fixtures";
+import { series, SYNTHETIC_HOW_CALCULATED } from "./plot-readout.fixtures";
 import { PlotReport } from "./plot-report";
 import type { PlotReportState } from "./plot-report-state";
 
@@ -26,13 +26,6 @@ const MEMBER_ALEX = testShortcode("ledgerParty", "alex");
 const MEMBER_SAM = testShortcode("ledgerParty", "sam");
 const OUTING_SHOW = testShortcode("outing", "club-night");
 const VENDOR_SHIP = testShortcode("vendor", "carrier");
-
-const SYNTHETIC_HOW_CALCULATED = {
-  formula: "Synthetic test formula",
-  source: "Synthetic source",
-  dateBasis: "2025-01-01 to 2025-12-31",
-  exclusions: [],
-};
 
 function makeSyntheticSeries(): PlotSeriesOut {
   return series({

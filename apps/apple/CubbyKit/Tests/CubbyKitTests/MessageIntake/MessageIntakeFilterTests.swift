@@ -9,14 +9,21 @@ import Testing
 struct MessageIntakeFilterTests {
     let filter = MessageIntakeFilter()
 
-    @Test func verificationCodesNeverLeaveThePhone() {
-        for text in [
-            "Your verification code is 123456. Do not share it.",
-            "G-482913 is your sign-in code",
-            "123456 is your one-time passcode for Synthetic Bank",
-            "UPS: your security code is 918273",
-        ] {
-            #expect(filter.evaluate(sender: "12345", content: text) == .drop(.verificationCode))
+    private struct PrivacyVectors: Decodable {
+        struct Case: Decodable {
+            let text: String
+            let blocked: Bool
+        }
+        let cases: [Case]
+    }
+
+    @Test func sharedPrivacyVectors() throws {
+        let vectors = try GoldenVectors.decode(PrivacyVectors.self, named: "message-privacy")
+        #expect(!vectors.cases.isEmpty)
+        for vector in vectors.cases {
+            let expected: MessageIntakeFilter.Decision =
+                vector.blocked ? .drop(.verificationCode) : .forward(domain: "shipment")
+            #expect(filter.evaluate(sender: "12345", content: vector.text) == expected, "\(vector.text)")
         }
     }
 

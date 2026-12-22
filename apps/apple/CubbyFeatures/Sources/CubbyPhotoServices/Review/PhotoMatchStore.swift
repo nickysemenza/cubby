@@ -459,7 +459,7 @@ package final class PhotoMatchStore {
                 }
             } catch is CancellationError {} catch {
                 guard generation == token else { return }
-                self.error = error.localizedDescription
+                self.error = error.userMessage
                 Diagnostics.report(error, context: "photos.index")
                 publishCellStates(for: cellStateBoxes.keys)
             }
@@ -645,8 +645,8 @@ package final class PhotoMatchStore {
             let batch = Array(rows[offset..<min(offset + 50, rows.count)])
             let results = await Self.fetchHashes(batch)
             guard !Task.isCancelled, generation == token else { return }
-            let updates = results.compactMap { $0.update }
-            repairFailures += results.filter { $0.update == nil }.count
+            let updates = results.compactMap { $0 }
+            repairFailures += results.count - updates.count
             guard !updates.isEmpty else { continue }
             do {
                 let written = try await client.setPerceptualHashes(updates)
@@ -805,40 +805,22 @@ package final class PhotoMatchStore {
         }
     }
 
-    nonisolated private struct RepairResult: Sendable {
-        let update: ImageHashUpdate?
-    }
-
-    nonisolated private static func fetchHashes(_ rows: [(id: ImageCode, url: URL)]) async -> [RepairResult] {
-        await withTaskGroup(of: RepairResult.self) { group in
-            var iterator = rows.makeIterator()
-            func enqueue(_ row: (id: ImageCode, url: URL)) {
-                group.addTask {
-                    do {
-                        try Task.checkCancellation()
-                        let (file, response) = try await URLSession.cubbyShared.download(
-                            from: ImageTransform.hashSource(row.url))
-                        defer { try? FileManager.default.removeItem(at: file) }
-                        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
-                        else {
-                            return RepairResult(update: nil)
-                        }
-                        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                        guard size > 0, size <= PhotoFile.maximumByteCount else {
-                            return RepairResult(update: nil)
-                        }
-                        let hash = try PerceptualHash64.compute(fileURL: file)
-                        return RepairResult(update: ImageHashUpdate(id: row.id, perceptualHash: hash))
-                    } catch { return RepairResult(update: nil) }
-                }
-            }
-            for _ in 0..<4 { if let row = iterator.next() { enqueue(row) } }
-            var results: [RepairResult] = []
-            for await result in group {
-                results.append(result)
-                if !Task.isCancelled, let row = iterator.next() { enqueue(row) }
-            }
-            return results
+    /// A missing hash is nil, so the caller can count what it could not repair.
+    nonisolated private static func fetchHashes(_ rows: [(id: ImageCode, url: URL)]) async
+        -> [ImageHashUpdate?]
+    {
+        await rows.concurrentMap(limit: 4) { row in
+            do {
+                let (file, response) = try await URLSession.cubbyShared.download(
+                    from: ImageTransform.hashSource(row.url))
+                defer { try? FileManager.default.removeItem(at: file) }
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
+                else { return nil }
+                let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size > 0, size <= PhotoFile.maximumByteCount else { return nil }
+                return ImageHashUpdate(
+                    id: row.id, perceptualHash: try PerceptualHash64.compute(fileURL: file))
+            } catch { return nil }
         }
     }
 }

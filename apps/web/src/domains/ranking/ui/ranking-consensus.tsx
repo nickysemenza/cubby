@@ -15,6 +15,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- interactive sortable consensus headers
   Table,
@@ -32,10 +33,8 @@ import {
   type ConsensusSortKey,
   formatTheta,
   nextSort,
-  type SortState,
   sortConsensus,
 } from "./ranking-format";
-import { SortableHead } from "./ranking-table-parts";
 
 function SufficiencyBadge({ sufficient }: { sufficient: boolean }) {
   return sufficient ? (

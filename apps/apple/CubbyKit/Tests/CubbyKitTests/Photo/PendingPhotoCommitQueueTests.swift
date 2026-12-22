@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -161,6 +162,48 @@ struct PendingPhotoCommitQueueTests {
         await relaunched.waitUntilIdle()
         #expect(script.calls.withLock { $0.isEmpty })
         _ = queue.undo(jobID: id)
+    }
+
+    @Test func adoptedJobsMoveWithTheirPhotosAndNeverReplaceOnesAlreadyThere() async throws {
+        let from = temporaryStore()
+        let to = temporaryStore()
+        func keep(_ id: String, title: String, in store: PendingPhotoCommitStore) throws {
+            try store.save(
+                PendingPhotoCommitRecord(
+                    id: id, title: title, createdAt: Date(timeIntervalSince1970: 0),
+                    work: .group(payload(id: id)), sources: [:]))
+        }
+        try keep("both", title: "Earlier", in: from)
+        try keep("moved", title: "Moved", in: from)
+        try keep("both", title: "Here", in: to)
+        let photo = from.directory.appendingPathComponent("files/moved/0")
+        try FileManager.default.createDirectory(
+            at: photo.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("synthetic".utf8).write(to: photo)
+
+        try to.adopt(from)
+        #expect(Set(to.loadAll().map(\.title)) == ["Here", "Moved"])
+        #expect(
+            FileManager.default.fileExists(
+                atPath: to.directory.appendingPathComponent("files/moved/0").path))
+        #expect(from.loadAll().isEmpty)
+    }
+
+    /// The next session opens the same journals, so it waits for a cancelled commit's last write.
+    @Test func aDiscardedQueueLeavesNoJournalFromALateWrite() async throws {
+        let sending = Gate()
+        let store = temporaryStore()
+        let queue = PendingPhotoCommitQueue(store: store, sleep: { _ in }) { journal, _, onJournal in
+            await sending.hold()
+            try onJournal(journal)
+            return PhotoImportCommitResult()
+        }
+        queue.enqueue(.group(payload()), title: "Add to Sample")
+        await sending.arrivals()
+        queue.suspend(discardPersisted: true)
+        sending.open()
+        await queue.waitUntilStopped()
+        #expect(store.loadAll().isEmpty)
     }
 
     // MARK: Regressions

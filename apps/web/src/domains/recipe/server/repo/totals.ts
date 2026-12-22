@@ -11,8 +11,8 @@ import {
 import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
 import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 
-import { retryWithBackoff } from "~/lib/retry";
 import { type Database } from "~/server/db/database";
+import { retryTopLevelDeadlock } from "~/server/db/helpers/deadlock-retry";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
@@ -22,7 +22,6 @@ import {
   repositoryTransactionOn as withTransactionOn,
 } from "~/server/db/repository-access.boundary";
 import { recipe } from "~/server/db/retained-tables";
-import { isPgDeadlock } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
@@ -45,19 +44,6 @@ const markDecisionTotalsStaleForRecipes = async (
       AND ${notDeleted("mr")}
     RETURNING mr.id`);
   return result.rows.length;
-};
-
-const retryTopLevelDeadlock = <T>(
-  db: Database | DrizzleTransaction,
-  run: () => Promise<T>,
-): Promise<T> => {
-  if ("rollback" in unwrapDb(db)) return run();
-  return retryWithBackoff(run, {
-    delayFor: (result, attempt) =>
-      !result.ok && isPgDeadlock(result.error) && attempt < 3
-        ? 25 + attempt * 50
-        : null,
-  });
 };
 
 const recipeTotalsUseCurrentVersion = sql`(${recipe.totals} ->> 'calculationVersion') IS NOT DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}`;

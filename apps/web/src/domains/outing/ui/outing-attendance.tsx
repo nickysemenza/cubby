@@ -5,7 +5,6 @@ import {
   type OutingAttendanceOut,
   type OutingTier,
 } from "@cubby/schemas/outing-fields";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -23,6 +22,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Label } from "~/ui/primitives/label";
 import { Switch } from "~/ui/primitives/switch";
 import { Textarea } from "~/ui/primitives/textarea";
@@ -75,7 +75,7 @@ export function OutingAttendance({
       setAttendanceDraft(null);
     },
     onError: (error) => {
-      toast.error(getErrorMessage(error));
+      showErrorToast(error);
     },
   });
 
@@ -85,7 +85,7 @@ export function OutingAttendance({
       toast.success("Attendance removed");
     },
     onError: (error) => {
-      toast.error(getErrorMessage(error));
+      showErrorToast(error);
     },
   });
 

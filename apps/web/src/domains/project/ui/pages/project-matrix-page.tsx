@@ -30,7 +30,6 @@ import { heatBucket } from "~/ui/data-ink/heat-scale";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
-  collectBranchIds,
   flattenMatrixTree,
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
@@ -40,6 +39,7 @@ import {
   type RelationalMatrixColumn,
   type RelationalMatrixSelection,
 } from "~/ui/data-ink/matrix/relational-matrix";
+import { useMatrixTreeState } from "~/ui/data-ink/matrix/use-matrix-tree-state";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { TreeExpandAllButton } from "~/ui/data-ink/table/tree-node-cell";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
@@ -265,9 +265,6 @@ function ProjectMatrixWorkspace() {
   const [search, setSearch] = useState("");
   const [onlyWithSpend, setOnlyWithSpend] = useState(true);
   const [showAllColumns, setShowAllColumns] = useState(false);
-  const [expandedOverrides, setExpandedOverrides] = useState<
-    Map<string, boolean>
-  >(() => new Map());
   const [selection, setSelection] = useState<RelationalMatrixSelection | null>(
     null,
   );
@@ -337,33 +334,13 @@ function ProjectMatrixWorkspace() {
     [projectsQuery.records],
   );
 
-  const branchIds = useMemo(() => collectBranchIds(treeNodes), [treeNodes]);
-  const defaultExpandedIds = useMemo(
-    () =>
-      new Set(
-        treeNodes
-          .filter((node) => node.parentId == null)
-          .map((node) => node.id),
-      ),
-    [treeNodes],
-  );
-  const expandedIds = useMemo(() => {
-    const next = new Set<string>();
-    for (const id of branchIds) {
-      if (expandedOverrides.get(id) ?? defaultExpandedIds.has(id)) {
-        next.add(id);
-      }
-    }
-    return next;
-  }, [branchIds, expandedOverrides, defaultExpandedIds]);
-  const allExpanded =
-    branchIds.length > 0 && branchIds.every((id) => expandedIds.has(id));
+  const tree = useMatrixTreeState(treeNodes, { expandRoots: true });
 
   const queryTerm = search.trim().toLowerCase();
   const rows = useMemo(
     () =>
       flattenMatrixTree(treeNodes, {
-        expandedIds,
+        expandedIds: tree.expandedIds,
         expandMatchingAncestors: queryTerm.length > 0,
         predicate:
           queryTerm.length > 0 || onlyWithSpend
@@ -396,7 +373,13 @@ function ProjectMatrixWorkspace() {
             : a.data.name.localeCompare(b.data.name);
         },
       }),
-    [treeNodes, expandedIds, queryTerm, onlyWithSpend, rollup.projectTotals],
+    [
+      treeNodes,
+      tree.expandedIds,
+      queryTerm,
+      onlyWithSpend,
+      rollup.projectTotals,
+    ],
   );
 
   const { columns, totalColumnCount } = useMemo(() => {
@@ -548,15 +531,7 @@ function ProjectMatrixWorkspace() {
             )}
         </div>
 
-        <TreeExpandAllButton
-          allExpanded={allExpanded}
-          hasExpandable={branchIds.length > 0}
-          onToggleAll={() =>
-            setExpandedOverrides(
-              new Map(branchIds.map((id) => [id, !allExpanded])),
-            )
-          }
-        />
+        <TreeExpandAllButton {...tree.expandAllProps} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -639,15 +614,7 @@ function ProjectMatrixWorkspace() {
               </span>
             );
           }}
-          onToggleRowExpand={(id) =>
-            setExpandedOverrides((current) => {
-              const next = new Map(current);
-              const currentlyExpanded =
-                current.get(id) ?? defaultExpandedIds.has(id);
-              next.set(id, !currentlyExpanded);
-              return next;
-            })
-          }
+          onToggleRowExpand={tree.toggle}
           renderColumnHeader={(col) => (
             <span className="inline-flex min-w-0 items-center gap-1">
               {col.data.emoji ? (

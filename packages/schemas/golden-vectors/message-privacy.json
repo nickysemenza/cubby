@@ -1,0 +1,22 @@
+{
+  "cases": [
+    { "text": "UPS: Verification number 123456", "blocked": true },
+    { "text": "UPS: ONE TIME PASSWORD 123456", "blocked": true },
+    { "text": "UPS: OTP 123456", "blocked": true },
+    { "text": "UPS: G-482913", "blocked": true },
+    { "text": "UPS: Your code is 123456", "blocked": true },
+    { "text": "UPS: Never share it.", "blocked": true },
+    {
+      "text": "Your package is in locker 14. Pickup code 4821.",
+      "blocked": false
+    },
+    {
+      "text": "Package delivered. Use access code 7712 at the gate.",
+      "blocked": false
+    },
+    {
+      "text": "Package pickup code 4821. Your login pin is 5512.",
+      "blocked": true
+    }
+  ]
+}

@@ -13,6 +13,7 @@ import {
 
 import { readUnmatchedSpending } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { archiveMember } from "~/domains/health/server/repo/archive";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { householdLocalDate } from "~/lib/household-date";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
@@ -32,28 +33,6 @@ import type {
   PlotSourceResult,
   PlotSourceRunner,
 } from "./types";
-
-async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = Array<R>(items.length);
-  let nextIndex = 0;
-
-  const runner = async () => {
-    while (nextIndex < items.length) {
-      const current = nextIndex++;
-      results[current] = await worker(items[current]!, current);
-    }
-  };
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () =>
-    runner(),
-  );
-  await Promise.all(workers);
-  return results;
-}
 
 function isAuthRefusal(error: unknown): error is AppError {
   return (
@@ -232,7 +211,7 @@ export async function executePlotQuery(
   const authRefusal: { firstError?: AppError } = {};
   let succeededCount = 0;
 
-  const results = await runWithConcurrency(
+  const results = await mapConcurrently(
     input.series,
     concurrency,
     async (req, idx): Promise<PlotSourceResult> => {

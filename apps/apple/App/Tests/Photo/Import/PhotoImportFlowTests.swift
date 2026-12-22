@@ -378,8 +378,8 @@ struct PhotoImportFlowTests {
             id: "PLT-1234", title: "Santa Rosa", subtitle: nil, imageURL: nil,
             raw: ["id": "PLT-1234", "locationId": "LOC-0007"])
         let client = try routeClient(gardenEntries: [(id: "GDE-0001", locationId: "LOC-0007")])
-        PhotoRouteTestProtocol.nextResponse.withLock { next in
-            next = PhotoRouteTestProtocol.response.withLock {
+        PhotoRouteStub.nextResponse.withLock { next in
+            next = PhotoRouteStub.response.withLock {
                 Data(
                     String(decoding: $0, as: UTF8.self).replacingOccurrences(of: "GDE-0001", with: "GDE-0002")
                         .utf8)
@@ -406,11 +406,11 @@ struct PhotoImportFlowTests {
 
         let pendingManifest = makeManifest(items: [first, second])
         _ = try routeClient(gardenEntries: [(id: "GDE-0002", locationId: "LOC-0007")])
-        let laterDayResponse = PhotoRouteTestProtocol.response.withLock { $0 }
+        let laterDayResponse = PhotoRouteStub.response.withLock { $0 }
         let mixedClient = try routeClient(gardenEntries: [
             (id: "GDE-0001", locationId: "LOC-0007"), (id: "GDE-0003", locationId: "LOC-0007"),
         ])
-        PhotoRouteTestProtocol.nextResponse.withLock { $0 = laterDayResponse }
+        PhotoRouteStub.nextResponse.withLock { $0 = laterDayResponse }
         let pending = await pendingManifest.chooseSourceRecord(type, row: row, client: mixedClient)
         guard case .relatedChooser = pending else {
             Issue.record("The ambiguous first day must remain available for member review")
@@ -728,47 +728,33 @@ struct PhotoImportFlowTests {
             }.joined(separator: ",")
         let json =
             "{\"items\":[\(items)],\"meta\":{\"pageIndex\":1,\"pageSize\":25,\"totalCount\":\(gardenEntries.count),\"hasNextPage\":false}}"
-        PhotoRouteTestProtocol.response.withLock {
+        PhotoRouteStub.response.withLock {
             $0 = Data(
                 (statusCode == 200
                     ? "{\"ok\":true,\"data\":\(json)}"
                     : "{\"code\":\"UPSTREAM_ERROR\",\"message\":\"Synthetic lookup refusal\"}").utf8)
         }
-        PhotoRouteTestProtocol.nextResponse.withLock { $0 = nil }
-        PhotoRouteTestProtocol.statusCode.withLock { $0 = statusCode }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [PhotoRouteTestProtocol.self]
         let store = InMemorySessionTokenStore()
         try store.save(.bearer("test-route-token"), for: "photo-routes.example.invalid")
         return CubbyClient(
             baseURL: URL(string: "https://photo-routes.example.invalid")!,
             credentials: CredentialProvider(host: "photo-routes.example.invalid", store: store),
-            session: URLSession(configuration: configuration))
+            session: PhotoRouteStub.session(status: statusCode))
     }
 }
 
 /// The synchronized response belongs only to this serialized suite; it never reaches a network.
-nonisolated private final class PhotoRouteTestProtocol: URLProtocol, @unchecked Sendable {
+nonisolated private enum PhotoRouteStub {
     static let response = Mutex(Data())
+    /// Replaces `response` once it has answered a request.
     static let nextResponse = Mutex<Data?>(nil)
-    static let statusCode = Mutex(200)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: Self.statusCode.withLock { $0 }, httpVersion: nil,
-            headerFields: ["Content-Type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let data = Self.response.withLock { $0 }
-        if let next = Self.nextResponse.withLock({ value in
-            let next = value
-            value = nil
-            return next
-        }) {
-            Self.response.withLock { $0 = next }
+
+    static func session(status: Int) -> URLSession {
+        nextResponse.withLock { $0 = nil }
+        return StubURLProtocol<PhotoImportFlowTests>.session { _ in
+            let data = response.withLock { $0 }
+            if let next = nextResponse.withLock({ $0.take() }) { response.withLock { $0 = next } }
+            return StubResponse(status, data)
         }
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
 }

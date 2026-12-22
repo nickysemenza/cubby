@@ -85,6 +85,16 @@ export const operationEffectSchema = z.enum([
 ]);
 export type OperationEffect = z.infer<typeof operationEffectSchema>;
 
+export const MERGE_IMPACT_LABELS = {
+  block: "Blocks the merge",
+  "soft-delete": "Deleted with it",
+  "hard-delete": "Permanently removed with it",
+  detach: "Link is cleared",
+  repoint: "Moves to the survivor",
+  "move-dedupe": "Merged into the matching record",
+  preserve: "Kept as history",
+} as const satisfies Record<OperationEffect, string>;
+
 export const operationDispositionSchema = z.object({
   code: z.string().min(1),
   effect: operationEffectSchema,

@@ -7,6 +7,7 @@ import {
   datedShipmentEventTime,
   shipmentTimelineOut,
 } from "@cubby/schemas/shipment-evidence";
+import { normalizeShipmentTrackingNumber } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
@@ -191,9 +192,9 @@ export function reconcileShipmentTimeline(
               time: new Date(event.time.value).toISOString(),
               carrier: event.carrierId ?? event.carrierName,
               location: event.location?.trim().toLowerCase() ?? null,
-              trackingNumber:
-                event.trackingNumber?.replaceAll(/\s/g, "").toUpperCase() ??
-                null,
+              trackingNumber: event.trackingNumber
+                ? normalizeShipmentTrackingNumber(event.trackingNumber)
+                : null,
               ...(event.kind === "unknown"
                 ? { rawStatus: event.rawStatus }
                 : {}),
@@ -208,9 +209,9 @@ export function reconcileShipmentTimeline(
                 timezone: event.time.timezone ?? null,
                 carrier: event.carrierId ?? event.carrierName,
                 location: event.location?.trim().toLowerCase() ?? null,
-                trackingNumber:
-                  event.trackingNumber?.replaceAll(/\s/g, "").toUpperCase() ??
-                  null,
+                trackingNumber: event.trackingNumber
+                  ? normalizeShipmentTrackingNumber(event.trackingNumber)
+                  : null,
                 rawStatus: event.rawStatus.trim().toLowerCase(),
               }),
             )

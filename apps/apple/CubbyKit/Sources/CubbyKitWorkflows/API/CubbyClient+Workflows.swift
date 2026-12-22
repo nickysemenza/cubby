@@ -15,7 +15,10 @@ extension CubbyClient {
         let output = try await native_inventory_locationSnapshot(
             body: .init(locationId: location, placement: .stock)
         )
-        return try RecountSnapshot(rows: output.items.map(RecountRow.init), token: output.snapshotToken)
+        return try RecountSnapshot(
+            rows: output.items.map(RecountRow.init), token: output.snapshotToken,
+            elsewhere: Dictionary(
+                (output.elsewhere ?? []).map { ($0.productId, $0.strays) }, uniquingKeysWith: +))
     }
 
     /// Commits one bin's recount. Throws a `CubbyAPIError` with `isStaleInventory` when the bin

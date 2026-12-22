@@ -2,6 +2,19 @@ import CoreLocation
 import Foundation
 import HealthKit
 
+private nonisolated extension HealthSyncSample {
+    /// Identity, dates and source from the HealthKit sample itself.
+    init(_ sample: HKSample, unit: String?, value: Double?, detail: [String: HealthJSONValue]) {
+        self.init(
+            uuid: sample.uuid.uuidString,
+            start: HealthISO8601.string(from: sample.startDate),
+            end: HealthISO8601.string(from: sample.endDate),
+            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
+            unit: unit, value: value,
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail))
+    }
+}
+
 // MARK: - Specialized HealthKit Readers & Serializers
 
 nonisolated enum HealthSpecializedReaders {
@@ -215,14 +228,8 @@ nonisolated enum HealthSpecializedReaders {
         }
 
         return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: numericValue == nil ? nil : resolvedUnit.unitString,
-            value: numericValue,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+            sample, unit: numericValue == nil ? nil : resolvedUnit.unitString, value: numericValue,
+            detail: detail)
     }
 
     // MARK: - Category Samples
@@ -236,15 +243,7 @@ nonisolated enum HealthSpecializedReaders {
         detail["categoryValue"] = .integer(sample.value)
         detail["categoryLabel"] = .string(label)
 
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: nil,
-            value: Double(sample.value),
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(sample, unit: nil, value: Double(sample.value), detail: detail)
     }
 
     // MARK: - Correlations (Blood Pressure, Food)
@@ -301,14 +300,7 @@ nonisolated enum HealthSpecializedReaders {
         if let diastolicMmHg { detail["diastolicMmHg"] = .number(diastolicMmHg) }
 
         return HealthSyncSample(
-            uuid: correlation.uuid.uuidString,
-            start: HealthISO8601.string(from: correlation.startDate),
-            end: HealthISO8601.string(from: correlation.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: correlation),
-            unit: systolicMmHg != nil ? "mmHg" : nil,
-            value: systolicMmHg,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+            correlation, unit: systolicMmHg != nil ? "mmHg" : nil, value: systolicMmHg, detail: detail)
     }
 
     // MARK: - Workouts
@@ -340,15 +332,7 @@ nonisolated enum HealthSpecializedReaders {
             detail["workoutActivities"] = .array(workout.workoutActivities.map(encodeWorkoutActivity))
         }
 
-        return HealthSyncSample(
-            uuid: workout.uuid.uuidString,
-            start: HealthISO8601.string(from: workout.startDate),
-            end: HealthISO8601.string(from: workout.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: workout),
-            unit: duration == nil ? nil : "s",
-            value: duration,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(workout, unit: duration == nil ? nil : "s", value: duration, detail: detail)
     }
 
     private static func encodeWorkoutEvent(_ event: HKWorkoutEvent) -> HealthJSONValue {
@@ -540,15 +524,7 @@ nonisolated enum HealthSpecializedReaders {
         }
         detail["locations"] = .array(points)
 
-        return HealthSyncSample(
-            uuid: route.uuid.uuidString,
-            start: HealthISO8601.string(from: route.startDate),
-            end: HealthISO8601.string(from: route.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: route),
-            unit: "count",
-            value: Double(points.count),
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(route, unit: "count", value: Double(points.count), detail: detail)
     }
 
     // MARK: - Heartbeat Series
@@ -574,15 +550,7 @@ nonisolated enum HealthSpecializedReaders {
         detail["beatCount"] = .integer(beats.count)
         detail["beats"] = .array(beats)
 
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: "count",
-            value: Double(beats.count),
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(sample, unit: "count", value: Double(beats.count), detail: detail)
     }
 
     // MARK: - Electrocardiogram (ECG)
@@ -633,14 +601,7 @@ nonisolated enum HealthSpecializedReaders {
         detail["voltageMeasurements"] = .array(voltages)
 
         return HealthSyncSample(
-            uuid: ecg.uuid.uuidString,
-            start: HealthISO8601.string(from: ecg.startDate),
-            end: HealthISO8601.string(from: ecg.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: ecg),
-            unit: avgHR == nil ? nil : bpmUnit.unitString,
-            value: avgHR,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+            ecg, unit: avgHR == nil ? nil : bpmUnit.unitString, value: avgHR, detail: detail)
     }
 
     // MARK: - Audiogram
@@ -691,15 +652,7 @@ nonisolated enum HealthSpecializedReaders {
         var detail = HealthProvenanceEncoder.baseDetail(for: audiogram)
         detail["sensitivityPoints"] = .array(points)
 
-        return HealthSyncSample(
-            uuid: audiogram.uuid.uuidString,
-            start: HealthISO8601.string(from: audiogram.startDate),
-            end: HealthISO8601.string(from: audiogram.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: audiogram),
-            unit: nil,
-            value: Double(points.count),
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(audiogram, unit: nil, value: Double(points.count), detail: detail)
     }
 
     // MARK: - State of Mind (iOS 18+)
@@ -719,15 +672,7 @@ nonisolated enum HealthSpecializedReaders {
         detail["associations"] = .array(sample.associations.map { .string(stateOfMindAssociationName($0)) })
         detail["associationRawValues"] = .array(sample.associations.map { .integer($0.rawValue) })
 
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: nil,
-            value: valence,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(sample, unit: nil, value: valence, detail: detail)
     }
 
     // MARK: - Scored Assessments (GAD-7 & PHQ-9, iOS 18+)
@@ -740,15 +685,7 @@ nonisolated enum HealthSpecializedReaders {
         detail["riskRaw"] = .integer(sample.risk.rawValue)
         detail["answers"] = .array(sample.answers.map { .integer($0.rawValue) })
 
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: "count",
-            value: Double(sample.score),
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(sample, unit: "count", value: Double(sample.score), detail: detail)
     }
 
     private static func serializePHQ9(_ sample: HKPHQ9Assessment) -> HealthSyncSample {
@@ -759,28 +696,12 @@ nonisolated enum HealthSpecializedReaders {
         detail["riskRaw"] = .integer(sample.risk.rawValue)
         detail["answers"] = .array(sample.answers.map { .integer($0.rawValue) })
 
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: "count",
-            value: Double(sample.score),
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(sample, unit: "count", value: Double(sample.score), detail: detail)
     }
 
     private static func serializeFallbackSample(_ sample: HKSample) -> HealthSyncSample {
         let detail = HealthProvenanceEncoder.baseDetail(for: sample)
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: nil,
-            value: nil,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
+        return HealthSyncSample(sample, unit: nil, value: nil, detail: detail)
     }
 
     // MARK: - Non-Sample Reader: Characteristics (6 types)

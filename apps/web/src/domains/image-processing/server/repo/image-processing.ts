@@ -70,7 +70,6 @@ import {
 import { readConfirmedDescription } from "~/domains/image/server/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/domains/photo-import/server/repo/run/photo-run-advance";
-import { retryWithBackoff } from "~/lib/retry";
 import {
   generateImageKey,
   PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
@@ -105,11 +104,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { aiAnalysis, image } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  findPgError,
-  isHouseholdGateRefusal,
-  isPgDeadlock,
-} from "~/server/errors/db-errors";
+import { findPgError } from "~/server/errors/db-errors";
 import { WorkSupersededError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -130,6 +125,7 @@ import {
   createImageProcessingSubmission,
   readImageSubmissionJobIds,
   recordImageProcessingEvent,
+  retryImageGate,
 } from "./image-processing-history";
 import {
   ringDeviceWorkAt,
@@ -1436,18 +1432,7 @@ export async function failImageProcessingJob(
         });
       }
     });
-  if (isTransaction(getDb(db))) return run();
-  await retryWithBackoff(run, {
-    delayFor: (result, retryIndex) => {
-      if (result.ok || !isTransientImageGateError(result.error)) {
-        return null;
-      }
-      const base = IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS[retryIndex];
-      return base === undefined
-        ? null
-        : Math.round(base * (0.8 + Math.random() * 0.4));
-    },
-  });
+  await retryImageGate(db, run);
 }
 
 /**
@@ -2578,16 +2563,6 @@ export async function renewAssignedImageProcessingLease(
   });
 }
 
-const IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS = [100, 250, 500, 1_000] as const;
-
-function isTransientImageGateError(error: unknown): boolean {
-  return (
-    isHouseholdGateRefusal(error) ||
-    findPgError(error)?.code === "55P03" ||
-    isPgDeadlock(error)
-  );
-}
-
 /**
  * Settle a device or cloud result on its job. Commands carry the job id (or,
  * for a command issued before ADR 0036, its retired Ask id).
@@ -2615,16 +2590,5 @@ export async function completeImageProcessingJob(
         });
       return applied;
     });
-  if (isTransaction(getDb(db))) return attempt();
-  return retryWithBackoff(attempt, {
-    delayFor: (result, retryIndex) => {
-      if (result.ok || !isTransientImageGateError(result.error)) {
-        return null;
-      }
-      const base = IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS[retryIndex];
-      return base === undefined
-        ? null
-        : Math.round(base * (0.8 + Math.random() * 0.4));
-    },
-  });
+  return retryImageGate(db, attempt);
 }

@@ -586,7 +586,7 @@ struct RecordsBlockView: View {
                         if let image = state.image {
                             image.resizable().scaledToFit()
                         } else if let error = state.error {
-                            Text(error.localizedDescription)
+                            Text(error.userMessage)
                         } else {
                             ProgressView()
                         }

@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -5,17 +6,7 @@ import Testing
 @testable import CubbyKit
 @testable import CubbyKitCore
 
-private final class ListStub: URLProtocol, @unchecked Sendable {
-    static let handler = Mutex<StubNetworking.Handler?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 }, detached: true)
-    }
-    override func stopLoading() {}
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
-}
+private typealias ListStub = StubURLProtocol<GenericEntityListModelTests>
 
 @Suite("GenericEntityListModel", .timeLimit(.minutes(1)), .serialized)
 @MainActor
@@ -66,7 +57,7 @@ struct GenericEntityListModelTests {
         return CubbyClient(
             baseURL: URL(string: "http://localhost:3000")!,
             credentials: credentials,
-            session: ListStub.session()
+            session: ListStub.session(parking: true)
         )
     }
 
@@ -788,27 +779,13 @@ struct GenericEntityListModelTests {
     /// The JSON input of a kernel list request; `.null` for anything else, so a stub that sees a
     /// request off the kernel list route answers it as if unscoped.
     nonisolated private static func body(of request: URLRequest) -> JSONValue {
-        guard request.url?.path == "/api/operations/entity.list", let data = try? requestBody(request) else {
+        guard request.url?.path == "/api/operations/entity.list",
+            let data = try? StubNetworking.requestBody(request)
+        else {
             return .null
         }
         guard let envelope = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .null }
         return envelope["input"] ?? .null
-    }
-
-    nonisolated private static func requestBody(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { throw URLError(.cannotDecodeRawData) }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
-            if count == 0 { break }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-        return data
     }
 
     private func productPage(

@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -6,33 +7,25 @@ import Testing
 @testable import CubbyKitCore
 @testable import CubbyKitPhoto
 
-/// Per-suite network stub (`Tests/CubbyKitTests/Support/StubURLProtocol.swift`'s doc comment):
-/// Swift Testing runs `@Suite` types concurrently even when each is `.serialized`, so a handler
-/// shared across suites intermittently answers one suite's request with another's response.
-private final class PhotoImportRunUploaderStub: URLProtocol, @unchecked Sendable {
+private enum PhotoImportRunUploaderStub {
     static let handler = Mutex<StubNetworking.Handler?>(nil)
     static let cancelNextResponse = Mutex<String?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let cancel = Self.cancelNextResponse.withLock { suffix in
-            guard let value = suffix else { return false }
-            let operationSuffix = value.replacingOccurrences(of: "/", with: ".")
-                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            guard request.url?.path.hasSuffix(operationSuffix) == true else { return false }
-            suffix = nil
-            return true
+    static func session() -> URLSession {
+        StubURLProtocol<PhotoImportRunUploaderTests>.session { request in
+            let cancel = cancelNextResponse.withLock { suffix in
+                guard let value = suffix else { return false }
+                let operationSuffix = value.replacingOccurrences(of: "/", with: ".")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                guard request.url?.path.hasSuffix(operationSuffix) == true else { return false }
+                suffix = nil
+                return true
+            }
+            let answer = handler.withLock { $0 }?(request)
+            guard !cancel else { throw URLError(.cancelled) }
+            guard let answer else { throw URLError(.badServerResponse) }
+            return .operation(request, answer)
         }
-        if cancel {
-            _ = Self.handler.withLock { $0 }?(request)
-            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
-            return
-        }
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 })
     }
-    override func stopLoading() {}
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
 }
 
 /// Routes by path rather than a strict call-order queue: a chunking test alone issues well over a

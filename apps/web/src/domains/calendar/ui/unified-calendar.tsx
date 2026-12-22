@@ -170,6 +170,7 @@ import {
 } from "./calendar-search";
 import { type CalendarYearLayout, yearLayouts } from "./calendar-search";
 import { defaultEventOrder } from "./event-calendar/event-calendar-lib";
+import { useCalendarDayRefresh } from "./use-calendar-day-refresh";
 
 import "./calendar.css";
 
@@ -612,6 +613,7 @@ export function UnifiedCalendar({
   const surface = calendarSurface(period, isMobile);
   const today = householdLocalDate();
   useHouseholdToday(today);
+  useCalendarDayRefresh();
   const anchorDate = date ?? today;
   const anchor = useMemo(() => householdCalendarDate(anchorDate), [anchorDate]);
   const zoom = schedule?.zoom ?? "day";

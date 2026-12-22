@@ -239,11 +239,7 @@ struct SharedPortionAndLeftoversSheet: View {
 
     private var preparationPickerSection: some View {
         Section("Recipe batch") {
-            Picker("Serve at", selection: $targetSlot) {
-                ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { slot in
-                    Label(slot.title, icon: slot.icon).tag(slot)
-                }
-            }
+            MealSlotPicker(title: "Serve at", selection: $targetSlot)
             ForEach(model.openPreparations) { prep in
                 let isSelected = prep.id == (selectedPrep?.id)
                 let isLeftover = prep.sourceMealDate != model.day

@@ -60,7 +60,9 @@ struct LoginView: View {
                                 if let error = model.activeError {
                                     // The field values stay; signing in again is the retry.
                                     ActionFailureNotice(
-                                        title: "Couldn’t sign in", diagnostic: error.diagnostic)
+                                        title: error.diagnostic.context == AppModel.expiredContext
+                                            ? "Sign in again" : "Couldn’t sign in",
+                                        diagnostic: error.diagnostic)
                                 }
                             }
                             .disabled(submitting)
@@ -168,8 +170,7 @@ extension View {
     }
 }
 
-/// iPhone: a 44pt white field with a hairline that turns ink on focus — a crisp boundary, never a
-/// glow. Mac: the system rounded field, so keyboard focus keeps the system focus ring.
+/// iPhone: the shared field chrome. Mac: the system rounded field, so keyboard focus keeps the system focus ring.
 private struct FieldBox<Content: View>: View {
     let focused: Bool
     @ViewBuilder let content: Content
@@ -181,26 +182,9 @@ private struct FieldBox<Content: View>: View {
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
         #else
-            box
+            content
+                .font(.cubbyBody)
+                .cubbyField(isFocused: focused)
         #endif
-    }
-
-    private var box: some View {
-        content
-            .font(.cubbyBody)
-            .textFieldStyle(.plain)
-            .padding(.horizontal, CubbyTokens.Space.md)
-            .frame(height: CubbyTokens.touchTarget)
-            .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
-                    .fill(CubbyTokens.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
-                    .strokeBorder(
-                        focused ? CubbyTokens.interaction : CubbyTokens.hairline,
-                        lineWidth: focused ? 2 : CubbyTokens.hairlineWidth
-                    )
-            )
     }
 }

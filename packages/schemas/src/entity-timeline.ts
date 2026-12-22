@@ -58,6 +58,18 @@ const entityTimelineLink = z
   })
   .meta({ id: "EntityTimelineLink" });
 
+export const ENTITY_TIMELINE_KIND_LABELS = {
+  acquired: "Acquired",
+  exited: "Exited",
+  discarded: "Discarded",
+  adjusted: "Price adjusted",
+  unknown: "Unknown",
+  linked: "Linked purchase",
+  "audit:create": "Created",
+  "audit:update": "Updated",
+  "audit:delete": "Deleted",
+} as const satisfies Record<string, string>;
+
 const entityTimelineEvent = z
   .object({
     id: z.string().min(1),

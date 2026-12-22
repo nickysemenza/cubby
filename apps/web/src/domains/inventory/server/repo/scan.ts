@@ -13,14 +13,15 @@ import type {
   LocationId,
   LocationShortcode,
   ProductId,
+  ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { withTransaction } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
@@ -46,34 +47,30 @@ export interface ProductStockRow {
 }
 
 /**
- * Every live STOCK row for a product, with its location.
+ * Live STOCK rows matching `where`, with their locations, oldest first.
  *
  * Stock-only is the whole point, and it is enforced here rather than left to
  * the caller: `loadProductInventoryEntries` returns both populations, so a
  * consumer that reached for it would happily offer to move a faucet out of the
  * wall it is plumbed into.
  */
-export const getProductStockRows = async (
+const liveStockRows = async (
   db: Database,
-  productId: ProductId,
-): Promise<ProductStockRow[]> => {
+  where: SQL,
+): Promise<(ProductStockRow & { productId: ProductShortcode })[]> => {
   const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
           table,
-          and(
-            eq(inventoryEntry.productId, productId),
-            stockOnly(),
-            notDeleted(inventoryEntry),
-          ),
+          and(where, stockOnly(), notDeleted(inventoryEntry)),
         ),
     },
     orderBy: (table: PgTable) =>
       [inventoryEntry.createdAt]
         .flat()
         .map((value) => relationalSql(table, value)),
-    with: { location: true },
+    with: { location: true, product: { columns: { shortcode: true } } },
   });
 
   return rows
@@ -81,6 +78,7 @@ export const getProductStockRows = async (
     .map((row) => ({
       entityId: row.id,
       id: parseShortcodeFor("inventory", row.shortcode),
+      productId: parseShortcodeFor("product", row.product.shortcode),
       amount: amountFromColumns(row),
       location: {
         entityId: row.location.id,
@@ -88,6 +86,37 @@ export const getProductStockRows = async (
         name: row.location.name,
       },
     }));
+};
+
+/** Every live stock row for a product. */
+export const getProductStockRows = (
+  db: Database,
+  productId: ProductId,
+): Promise<ProductStockRow[]> =>
+  liveStockRows(db, eq(inventoryEntry.productId, productId));
+
+/**
+ * Stock rows held at other locations by the products stocked at `locationId`,
+ * so a recount can offer to move them without a request per scan.
+ */
+export const getStockElsewhere = (db: Database, locationId: LocationId) => {
+  const stockedHere = getDb(db)
+    .select({ productId: inventoryEntry.productId })
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.locationId, locationId),
+        stockOnly(),
+        notDeleted(inventoryEntry),
+      ),
+    );
+  return liveStockRows(
+    db,
+    and(
+      ne(inventoryEntry.locationId, locationId),
+      inArray(inventoryEntry.productId, stockedHere),
+    )!,
+  );
 };
 
 /**
@@ -127,31 +156,5 @@ export const getLiveStockRowsByIds = async (
 ): Promise<ProductStockRow[]> => {
   if (shortcodes.length === 0) return [];
 
-  const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            inArray(inventoryEntry.shortcode, [...shortcodes]),
-            stockOnly(),
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    with: { location: true },
-  });
-
-  return rows
-    .filter((row) => row.location && !row.location.deletedAt)
-    .map((row) => ({
-      entityId: row.id,
-      id: parseShortcodeFor("inventory", row.shortcode),
-      amount: amountFromColumns(row),
-      location: {
-        entityId: row.location.id,
-        id: parseShortcodeFor("location", row.location.shortcode),
-        name: row.location.name,
-      },
-    }));
+  return liveStockRows(db, inArray(inventoryEntry.shortcode, [...shortcodes]));
 };

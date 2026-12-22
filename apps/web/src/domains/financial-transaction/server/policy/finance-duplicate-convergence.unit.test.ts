@@ -391,6 +391,60 @@ describe("findDuplicatePurchaseCandidates", () => {
     ]);
   });
 
+  it.each([
+    { left: "#ORD-99", right: "ord-99", outcome: "auto_merge" },
+    { left: "Order #ORD-99", right: "ORD-99", outcome: "auto_merge" },
+    // A split shipment and a differently punctuated id are other orders.
+    { left: "ORD-99", right: "ORD-99-2", outcome: undefined },
+    { left: "ORD-99", right: "ORD99", outcome: undefined },
+    // An unreadable id proves nothing, so the member decides.
+    { left: "#", right: "#", outcome: "open_question" },
+    { left: "Order #", right: "ORD-99", outcome: "open_question" },
+  ])(
+    "compares order ids $left and $right strictly: $outcome",
+    ({ left, right, outcome }) => {
+      const [action] = findDuplicatePurchaseCandidates({
+        purchases: [
+          order("settled", {
+            allocationCount: 1,
+            vendorId: "vendor-1",
+            orderId: left,
+          }),
+          order("repeat", { vendorId: "vendor-1", orderId: right }),
+        ],
+        distinctPairs: none,
+      });
+      expect(action?.kind).toBe(outcome);
+    },
+  );
+
+  it.each([
+    { orderId: null, outcome: "auto_merge" },
+    { orderId: "#", outcome: "open_question" },
+    { orderId: "  ", outcome: "open_question" },
+  ])(
+    "replaces a bank placeholder only without any order id ($orderId)",
+    ({ orderId, outcome }) => {
+      const [action] = findDuplicatePurchaseCandidates({
+        purchases: [
+          order("lump", {
+            allocationCount: 1,
+            vendorId: "vendor-1",
+            isReplaceableBankLump: true,
+            orderId,
+          }),
+          order("itemized", {
+            vendorId: "vendor-1",
+            orderId: "ORD-123",
+            hasItemizedLines: true,
+          }),
+        ],
+        distinctPairs: none,
+      });
+      expect(action?.kind).toBe(outcome);
+    },
+  );
+
   it("auto-merges a unique id-less replaceable bank lump paired with an itemized order", () => {
     const settled = order("settled", {
       allocationCount: 1,

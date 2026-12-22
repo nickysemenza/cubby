@@ -4,7 +4,6 @@ import type {
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
-  PlotBucket,
   PlotExpenseRowsInput,
   PlotExpenseRowsOutput,
   PlotSeriesOut,
@@ -28,44 +27,24 @@ import {
   resolvePlotEvidencePlan,
   SLEEP_EVIDENCE_MAX_PAGES,
 } from "./plot-evidence-inspector-model";
+import { MARCH_BUCKET, series } from "./plot-readout.fixtures";
 
 const CAT_GROCERY = "CAT-2222" as SpendingCategoryShortcode;
 const VND_MARKET = "VND-2222" as VendorShortcode;
 const VND_CARRIER = "VND-2223" as VendorShortcode;
 
-const MARCH_BUCKET: PlotBucket = {
-  key: "2030-03",
-  label: "Mar 2030",
-  start: "2030-03-01",
-  end: "2030-03-31",
-  isPartial: false,
-};
-
 function makeSeries(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
-  return {
+  return series({
     id: "s0",
     requestId: "s0",
-    metric: "expense.spending_net",
     label: "Groceries",
-    unit: "currency_cents",
-    missingPolicy: "zero",
-    aggregation: "sum",
-    role: "named",
-    rank: 0,
-    additive: true,
-    countNoun: ["expense", "expenses"],
-    semanticTone: null,
     breakdownKey: CAT_GROCERY,
     breakdownLabel: "Groceries",
-    emoji: null,
     values: [7500],
-    compareValues: null,
     total: 7500,
-    compareTotal: null,
     count: 2,
-    drill: null,
     ...overrides,
-  };
+  });
 }
 
 let harness: ReturnType<typeof createBrowserTestHarness>;

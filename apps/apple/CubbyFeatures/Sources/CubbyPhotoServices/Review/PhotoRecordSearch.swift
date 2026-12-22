@@ -82,7 +82,7 @@ package enum PhotoRecordSearch {
         guard !distinct.isEmpty, !allowedSources.isEmpty else { return [] }
         let sources = allowedSources.sorted { $0.rawValue < $1.rawValue }
 
-        let hitsByQuery = try await boundedMap(distinct) { query in
+        let hitsByQuery = try await distinct.concurrentMap(limit: maximumConcurrentRequests) { query in
             try await client.search(query, kinds: sources, limit: SearchHit.maxLimit)
         }
         try Task.checkCancellation()
@@ -114,9 +114,10 @@ package enum PhotoRecordSearch {
             guard let entry = best[id], hydrated[id] == nil else { return nil }
             return (id, entry.key, entry.hit.id)
         }
-        let fetched = try await boundedMap(toHydrate) { id, key, rowID in
+        let fetched = try await toHydrate.concurrentMap(limit: maximumConcurrentRequests) { id, key, rowID in
             (id, try await client.row(EntityCatalog[key], id: rowID))
         }
+        try Task.checkCancellation()
         var rows = hydrated
         for (id, row) in fetched { if let row { rows[id] = row } }
         return order.compactMap { id in
@@ -129,31 +130,6 @@ package enum PhotoRecordSearch {
     /// The hit's normalized server strength; ties keep the earlier query's hit.
     private static func strength(_ hit: SearchHit) -> Double {
         PhotoEvidenceScorer.ServerTextHit(matchKind: hit.matchKind, scores: hit.scores).normalized
-    }
-
-    /// Maps `inputs` with at most `maximumConcurrentRequests` in flight, preserving input order.
-    private static func boundedMap<Input: Sendable, Output: Sendable>(
-        _ inputs: [Input], _ transform: @escaping @Sendable (Input) async throws -> Output
-    ) async throws -> [Output] {
-        guard !inputs.isEmpty else { return [] }
-        return try await withThrowingTaskGroup(of: (Int, Output).self, returning: [Output].self) { group in
-            var next = 0
-            var results = [Output?](repeating: nil, count: inputs.count)
-            func enqueue() {
-                guard next < inputs.count else { return }
-                let index = next
-                let input = inputs[index]
-                next += 1
-                group.addTask { (index, try await transform(input)) }
-            }
-            for _ in 0..<min(maximumConcurrentRequests, inputs.count) { enqueue() }
-            for try await (index, output) in group {
-                results[index] = output
-                try Task.checkCancellation()
-                enqueue()
-            }
-            return results.compactMap { $0 }
-        }
     }
 
     /// Whole OCR snippets are searched before their individual lines. This preserves useful label

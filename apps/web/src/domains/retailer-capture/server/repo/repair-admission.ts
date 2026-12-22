@@ -15,7 +15,10 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   dateBeforeItemizing,
   itemizationNeverUndone,
@@ -56,7 +59,7 @@ import {
 } from "./browser-evidence";
 import { memberAccounts, type CaptureMember } from "./grants";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
-import { memberOwnsPurchase, purchaseOrderKey } from "./purchase-scope";
+import { memberOwnsPurchase } from "./purchase-scope";
 import { readMemberSettings } from "./settings";
 import { resolveStoreVendor } from "./store-resolver";
 
@@ -135,9 +138,7 @@ export async function* repairableOrders(
   const profiles = await orderDiscoveries(db, member, { histories });
   const checks = await foundChecks(db, browser);
   const settings = await readMemberSettings(db, member);
-  const orderKeys = [...checks.values()].map(({ orderNumber }) =>
-    normalizeOrderKey(orderNumber),
-  );
+  const orderNumbers = [...checks.values()].map((check) => check.orderNumber);
   const purchaseId = outer(purchase.id);
   const repairs = sql`FROM ${run} WHERE ${run.purpose} = ${runPurpose.enum.purchase_repair}
     AND ${run.input}->>'purchaseId' = ${purchaseId}::text AND ${notDeleted(run)}`;
@@ -182,7 +183,7 @@ export async function* repairableOrders(
         isNull(purchase.sourceCurrency),
         sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`,
         isNotNull(purchase.orderId),
-        or(inArray(purchaseOrderKey, orderKeys), paid),
+        or(vendorOrderIdsSql(purchase.orderId, orderNumbers), paid),
         itemizationNeverUndone(purchase.id),
         sql`EXISTS (SELECT 1 FROM ${browserCompanionGrant}
           WHERE ${browserCompanionGrant.id} = ${grantId} AND ${browserCompanionGrant.revokedAt} IS NULL)`,

@@ -16,21 +16,12 @@ package struct MealNutritionSlot: View {
     package var body: some View {
         Group {
             if let nutrition {
-                switch nutrition.state {
-                case .loading:
-                    LoadingIndicator(label: "Loading nutrition")
-                case .failed(let message):
-                    InlineLoadFailure(message: message, isRetrying: nutrition.isLoading) {
-                        await nutrition.refresh()
-                    }
-                case .loaded(let summary):
-                    MealNutritionPeopleView(summary: summary)
+                switch nutrition.load.state {
+                case .loading: LoadingIndicator(label: "Loading nutrition")
+                case .failed: EmptyView()
+                case .loaded(let summary): MealNutritionPeopleView(summary: summary)
                 }
-                if let error = nutrition.refreshError, case .loaded = nutrition.state {
-                    InlineLoadFailure(message: error, isRetrying: nutrition.isLoading) {
-                        await nutrition.refresh()
-                    }
-                }
+                RetainedLoadFailure(load: nutrition.load) { await nutrition.refresh() }
             } else {
                 LoadingIndicator(label: "Loading nutrition")
             }

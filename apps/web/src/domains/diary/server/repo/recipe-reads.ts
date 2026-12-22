@@ -7,6 +7,7 @@ import {
   type RecipeId,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
+import type { MealType } from "@cubby/schemas/meal-classification";
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import {
   type RecipeYield,
@@ -91,6 +92,41 @@ function recipeFacts(row: {
       ? { kcalPerServingUpper: estimate.upper }
       : {}),
   };
+}
+
+/** Recipes cooked or planned on meals dated `[from, to]`, newest first. */
+export async function readMealRecipeRows(
+  db: Database,
+  params: { from: string; to: string; mealType?: MealType },
+): Promise<{ recipeId: RecipeShortcode; name: string; date: string }[]> {
+  const rows = await getDb(db)
+    .select({
+      recipeId: recipe.shortcode,
+      name: recipe.name,
+      date: meal.date,
+    })
+    .from(mealRecipe)
+    .innerJoin(
+      meal,
+      and(
+        eq(mealRecipe.mealId, meal.id),
+        notDeleted(meal),
+        gte(meal.date, params.from),
+        lte(meal.date, params.to),
+        params.mealType ? eq(meal.mealType, params.mealType) : undefined,
+      ),
+    )
+    .innerJoin(
+      recipe,
+      and(eq(mealRecipe.recipeId, recipe.id), notDeleted(recipe)),
+    )
+    .where(notDeleted(mealRecipe))
+    .orderBy(desc(meal.date), desc(mealRecipe.createdAt))
+    .limit(MAX_RECIPE_ROWS);
+  return rows.map((row) => ({
+    ...row,
+    recipeId: parseShortcodeFor("recipe", row.recipeId),
+  }));
 }
 
 /** A person's live recipe portions on meals dated `[from, to]`, newest first. */

@@ -154,7 +154,7 @@ struct CalendarEntryRow: View {
 
     private var entityRow: some View {
         let late = entry.lateDays(today: today)
-        let card = entry.card(today: today)
+        let card = entry.card
         return HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             lead(card, late: late)
             VStack(alignment: .leading, spacing: 3) {
@@ -292,6 +292,7 @@ struct CalendarMoneyText: View {
         switch money.tone {
         case .standard: CubbyTokens.foreground
         case .muted: CubbyTokens.graphiteSecondary
+        case .accent: CalendarStyle.color(.purchase)
         case .warning: CubbyTokens.warningInk
         case .destructive: CubbyTokens.destructive
         case .positive: CubbyTokens.positive

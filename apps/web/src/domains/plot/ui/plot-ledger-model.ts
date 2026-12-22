@@ -6,6 +6,8 @@ import type {
   PlotUnit,
 } from "@cubby/schemas/plot";
 
+import { toggleInSet } from "~/lib/toggle-in-set";
+
 export type PlotLedgerSortColumn = "label" | "total" | `bucket:${string}`;
 
 export interface PlotLedgerSort {
@@ -687,10 +689,7 @@ export function toggleExpandedKey(
   expandedKeys: readonly string[],
   key: string,
 ): string[] {
-  const next = new Set(expandedKeys);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  return [...next];
+  return [...toggleInSet(new Set(expandedKeys), key)];
 }
 
 /** Pair each bucket with its original index and order chronologically across the full dataset. */

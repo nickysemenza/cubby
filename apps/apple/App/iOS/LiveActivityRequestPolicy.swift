@@ -83,3 +83,43 @@ enum LiveActivityStartOutcome: Sendable {
         }
     }
 }
+
+/// Activities by id. `Activity` is not Sendable and its lookups are synchronous XPC, so each call
+/// resolves its handle off the main actor instead of carrying one across executors.
+nonisolated extension ActivityAttributes where Self: Sendable, ContentState: Sendable {
+    /// Starts the only activity of this kind. One left by a terminated launch has no owner and
+    /// would stay on the Lock Screen, so it ends first.
+    @concurrent static func startSole(_ attributes: Self, state: ContentState) async
+        -> LiveActivityStartOutcome
+    {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
+        await endAll()
+        return LiveActivityStartOutcome.run(areEnabled: true) {
+            try Activity.request(
+                attributes: attributes, content: ActivityContent(state: state, staleDate: nil), pushType: nil
+            ).id
+        }
+    }
+
+    @concurrent static func update(_ id: String, state: ContentState, staleDate: Date? = nil) async {
+        await Activity<Self>.activities.first { $0.id == id }?
+            .update(ActivityContent(state: state, staleDate: staleDate))
+    }
+
+    /// Ends one activity now.
+    @concurrent static func end(_ id: String) async {
+        await Activity<Self>.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
+    }
+
+    /// Ends one activity on `state`, which stays on the Lock Screen until `dismissal`.
+    @concurrent static func end(_ id: String, state: ContentState, until dismissal: Date) async {
+        await Activity<Self>.activities.first { $0.id == id }?
+            .end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(dismissal))
+    }
+
+    @concurrent static func endAll() async {
+        for activity in Activity<Self>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+}

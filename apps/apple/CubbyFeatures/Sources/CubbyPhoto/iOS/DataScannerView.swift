@@ -123,6 +123,7 @@
                 try operation()
                 error = nil
             } catch {
+                // device-error-ok: the scanner
                 self.error = error.localizedDescription
                 Diagnostics.report(error, context: "scanner.start")
             }

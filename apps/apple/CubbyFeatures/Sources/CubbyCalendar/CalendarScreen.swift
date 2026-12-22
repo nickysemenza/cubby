@@ -188,6 +188,7 @@ private struct CalendarContent: View {
         #endif
         .sheet(isPresented: sheetPresented) { sheet }
         .task(id: model.windowKey) { await model.load() }
+        .refreshesCalendarDay(model)
         .task { await model.refreshStaleGoogleCalendars() }
         .onChange(of: appModel.entityMutationRevision) { _, _ in
             Task { await model.handleMutation(of: appModel.entityMutationKeys) }
@@ -737,5 +738,37 @@ private enum CalendarTotals {
         let base = Text(plain.joined(separator: " · "))
         guard late > 0 else { return base }
         return Text("\(base) · \(Text("\(late) late").foregroundStyle(CubbyTokens.urgency))")
+    }
+}
+
+extension View {
+    /// Re-reads `model` at household midnight and whenever the scene resumes on another day.
+    func refreshesCalendarDay(_ model: CalendarModel?, prefetchingNeighbours: Bool = true) -> some View {
+        modifier(CalendarDayRefresh(model: model, prefetchingNeighbours: prefetchingNeighbours))
+    }
+}
+
+private struct CalendarDayRefresh: ViewModifier {
+    let model: CalendarModel?
+    let prefetchingNeighbours: Bool
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct Key: Hashable {
+        let model: ObjectIdentifier?
+        let phase: ScenePhase
+    }
+
+    func body(content: Content) -> some View {
+        // An inactive Mac window still shows the calendar at midnight.
+        content.task(id: Key(model: model.map(ObjectIdentifier.init), phase: scenePhase)) {
+            guard let model, scenePhase != .background else { return }
+            while !Task.isCancelled {
+                await model.refreshForHouseholdDay(prefetchingNeighbours: prefetchingNeighbours)
+                let midnight = CalendarDays.date(CalendarDays.householdToday() + 1)
+                // A second past it, so the server is on the new day too.
+                try? await Task.sleep(for: .seconds(midnight.timeIntervalSinceNow + 1))
+            }
+        }
     }
 }

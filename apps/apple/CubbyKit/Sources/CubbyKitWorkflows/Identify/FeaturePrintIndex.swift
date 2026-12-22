@@ -85,28 +85,18 @@ public actor FeaturePrintIndex {
         var added = 0
         var done = 0
         await progress?(0, pending.count)
-        await withTaskGroup(of: (ProductDetail, FeaturePrintObservation)?.self) { group in
-            var iterator = pending.makeIterator()
-            func enqueue() {
-                guard let product = iterator.next(), let url = product.coverImageURL else { return }
-                group.addTask {
-                    guard let image = try? await loader.load(url),
-                        let print = try? await Self.featurePrint(of: image)
-                    else { return nil }
-                    return (product, print)
-                }
+        _ = await pending.concurrentMap(limit: concurrency) { (result: FeaturePrintEntry?) in
+            done += 1
+            if let result {
+                if entries[result.productID] == nil { added += 1 }
+                entries[result.productID] = result
             }
-            for _ in 0..<max(1, concurrency) { enqueue() }
-            for await result in group {
-                done += 1
-                if let (product, print) = result, let url = product.coverImageURL {
-                    if entries[product.id] == nil { added += 1 }
-                    entries[product.id] = FeaturePrintEntry(
-                        productID: product.id, name: product.name, imageURL: url, print: print)
-                }
-                await progress?(done, pending.count)
-                enqueue()
-            }
+            await progress?(done, pending.count)
+        } _: { product in
+            guard let url = product.coverImageURL, let image = try? await loader.load(url),
+                let print = try? await Self.featurePrint(of: image)
+            else { return nil }
+            return FeaturePrintEntry(productID: product.id, name: product.name, imageURL: url, print: print)
         }
         return added
     }

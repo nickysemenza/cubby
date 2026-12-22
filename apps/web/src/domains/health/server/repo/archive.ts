@@ -1014,6 +1014,21 @@ const endpoint = (direction: "asc" | "desc") =>
     coverage.checkedAt,
   );
 
+const activeConnection = (memberId: LedgerPartyId) =>
+  and(eq(connection.memberId, memberId), isNull(connection.revokedAt));
+
+export async function isHealthConnected(
+  db: Database,
+  memberId: LedgerPartyId,
+): Promise<boolean> {
+  const rows = await getDb(db)
+    .select({ memberId: connection.memberId })
+    .from(connection)
+    .where(activeConnection(memberId))
+    .limit(1);
+  return rows.length > 0;
+}
+
 export async function healthStatus(
   context: AuthenticatedOperationContext,
   member?: LedgerPartyShortcode,
@@ -1026,9 +1041,7 @@ export async function healthStatus(
   const [active] = await client
     .select()
     .from(connection)
-    .where(
-      and(eq(connection.memberId, target.id), isNull(connection.revokedAt)),
-    );
+    .where(activeConnection(target.id));
   const members = await client
     .select({ shortcode: ledgerParty.shortcode, name: ledgerParty.name })
     .from(ledgerParty)

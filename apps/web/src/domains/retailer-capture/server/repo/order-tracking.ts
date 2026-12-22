@@ -4,8 +4,13 @@ import type {
   PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { uniq } from "es-toolkit";
 
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   carrierFamilyName,
   carrierFromNumberInContext,
@@ -33,8 +38,12 @@ export function observedTrackingLabels(
     string,
     { key: string; url: string; quote: string; number: string }
   >();
-  for (const { key, text, url } of observedParcelOrders(pages, window)) {
-    if (!allowed(url) || key.length > 64 || url.length > 2048) continue;
+  for (const { key: printed, text, url } of observedParcelOrders(
+    pages,
+    window,
+  )) {
+    const key = normalizeOrderKey(printed);
+    if (!key || !allowed(url) || key.length > 64 || url.length > 2048) continue;
     for (const [quote, name, raw] of text.matchAll(
       /(?<![\p{L}\p{N}\p{M}_-])([a-z]{2,20})(?:[ \t]+tracking)?[ \t]*[#:][ \t]*([a-z0-9]{8,38})(?![\p{L}\p{N}\p{M}_-])/giu,
     )) {
@@ -92,9 +101,10 @@ export async function addTrackingFindings(
         purchaseWindow(target.reconciliation),
         eq(purchase.lifecycleDisposition, "active"),
         notDeleted(purchase),
-        inArray(purchaseOrderKey, [
-          ...new Set([...labels.values()].map((l) => l.key)),
-        ]),
+        vendorOrderIdsSql(
+          purchase.orderId,
+          uniq([...labels.values()].map((l) => l.key)),
+        ),
       ),
     );
   const seen = new Set<string>();

@@ -160,12 +160,12 @@ struct NativeWorkspaceSessionTests {
         #expect(writer.changes == [[.image]])
     }
 
-    @Test func anUnauthorizedResponseAndSignOutBothEndTheSharedSession() async {
+    @Test(.timeLimit(.minutes(1))) func aRefusedLoginAndSignOutBothEndTheSharedSession() async {
         let rejected = AppModel.preview(signedIn: true)
         let workspace = Workspace()
         rejected.nativeWorkspaces.register(workspace)
-        rejected.handleInlineError(
-            CubbyAPIError(status: 401, operationID: "entity.get", detail: nil), context: "test")
+        await rejected.credentials.expire(revision: rejected.credentials.authenticationRevision())
+        while rejected.phase == .signedIn { await Task.yield() }
         #expect(rejected.phase == .signedOut)
         #expect(workspace.stopped)
 

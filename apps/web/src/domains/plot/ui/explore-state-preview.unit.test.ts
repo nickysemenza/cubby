@@ -9,6 +9,7 @@ import {
   type ExplorePanelState,
   type ExploreReportFilter,
 } from "./explore-state";
+import { series } from "./plot-readout.fixtures";
 import { evaluateReportFilters } from "./plot-report-linking";
 import type { PlotReportState } from "./plot-report-state";
 
@@ -17,30 +18,17 @@ const METRIC_BY_ID = new Map(PLOT_METRICS.map((m) => [m.id, m]));
 function syntheticSeriesOut(
   overrides: Partial<PlotSeriesOut> = {},
 ): PlotSeriesOut {
-  return {
+  return series({
     id: "s0",
     requestId: "s0",
-    metric: "expense.spending_net",
     label: "Net spend",
-    unit: "currency_cents",
-    aggregation: "sum",
-    additive: true,
-    missingPolicy: "zero",
     values: [1000, 2000],
-    compareValues: null,
     total: 3000,
-    compareTotal: null,
     count: 2,
-    countNoun: ["expense", "expenses"],
-    role: "named",
-    rank: 0,
     breakdownKey: null,
     breakdownLabel: null,
-    emoji: null,
-    drill: null,
-    semanticTone: null,
     ...overrides,
-  };
+  });
 }
 
 describe("previewHighlightAsFilter with active dates and report filters", () => {

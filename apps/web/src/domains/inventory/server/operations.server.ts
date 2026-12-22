@@ -23,7 +23,7 @@ import {
 } from "@cubby/schemas/inventory-ownership";
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
 import { scanProductOut, scanStrayOut } from "@cubby/schemas/scan";
-import { uniq } from "es-toolkit";
+import { groupBy, uniq } from "es-toolkit";
 import { match } from "ts-pattern";
 import type { z } from "zod";
 
@@ -45,11 +45,16 @@ import {
   confirmInventoryOwnership,
 } from "~/domains/inventory/server/repo/ownership-mutations";
 import { receiveExpenseInventory } from "~/domains/inventory/server/repo/receive";
+import { getStockElsewhere } from "~/domains/inventory/server/repo/scan";
 import { getReceivingContext } from "~/domains/inventory/server/service/receiving-context.service";
 import {
   resolveScanStrays as resolveScanStraysService,
   scanAtLocation as scanAtLocationService,
 } from "~/domains/inventory/server/service/scan-into-location.service";
+import {
+  type ScanStray,
+  strayFromStock,
+} from "~/domains/inventory/server/service/scan-plan";
 import { findDuplicateUniqueProducts } from "~/domains/product/server/repo/analytics";
 import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import type { Database } from "~/server/db";
@@ -415,6 +420,14 @@ async function findInventoryDuplicates(
   });
 }
 
+const publicStrays = (db: Database, strays: readonly ScanStray[]) =>
+  publicFieldEnvelopeRows({
+    db,
+    entity: "inventory",
+    schema: scanStrayOut,
+    rows: strays.map((row) => ({ ...row, id: row.entryId })),
+  });
+
 async function getInventoryLocationSnapshot(
   db: Database,
   input: z.output<typeof inventoryLocationSnapshotInput>,
@@ -431,7 +444,18 @@ async function getInventoryLocationSnapshot(
   const items = await getInventoryByLocationIds(db, [locationId], {
     placement: input.placement,
   });
-  return { items, snapshotToken };
+  if (input.placement !== "stock") return { items, snapshotToken };
+  const rows = await getStockElsewhere(db, locationId);
+  const strays = await publicStrays(db, rows.map(strayFromStock));
+  const productByEntry = new Map(rows.map((row) => [row.id, row.productId]));
+  const byProduct = groupBy(strays, (stray) =>
+    productByEntry.get(stray.entryId)!,
+  );
+  const elsewhere = uniq(rows.map((row) => row.productId)).map((productId) => ({
+    productId,
+    strays: byProduct[productId] ?? [],
+  }));
+  return { items, snapshotToken, elsewhere };
 }
 
 async function runOwnershipMutation(
@@ -549,12 +573,7 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
         schema: scanProductOut,
         rows: [result.product],
       }),
-      publicFieldEnvelopeRows({
-        db: context.db,
-        entity: "inventory",
-        schema: scanStrayOut,
-        rows: result.strays.map((row) => ({ ...row, id: row.entryId })),
-      }),
+      publicStrays(context.db, result.strays),
     ]);
     const product = products[0];
     if (!product) throw new Error("Scan result produced no public Product");

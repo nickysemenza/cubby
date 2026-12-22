@@ -6,12 +6,10 @@ import {
   parseShortcodeFor,
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
+import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 
-import {
-  type CalendarShipmentDateRow,
-  loadCalendarShipmentDates,
-} from "~/domains/shipment/server/repo/delivery-state";
+import { loadCalendarShipmentDates } from "~/domains/shipment/server/repo/delivery-state";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -29,15 +27,6 @@ const calendarShipmentRead = rawShipmentOut.pick({
   purchaseId: true,
   products: true,
 });
-
-const STATUS_LABELS = {
-  delivered: "Delivered",
-  out_for_delivery: "Out for delivery",
-  in_transit: "In transit",
-  delayed: "Delayed",
-  exception: "Delivery exception",
-  pending: "Label created",
-} as const satisfies Record<CalendarShipmentDateRow["status"], string>;
 
 type ShipmentCalendarPurchaser = {
   id: LedgerPartyShortcode;
@@ -136,7 +125,7 @@ export async function loadCalendarShipmentItems(
         productNames,
         statusLabel: meta.deliveryReported
           ? "Delivery reported"
-          : STATUS_LABELS[meta.status],
+          : SHIPMENT_STATUS_LABELS[meta.status],
         etaWindow: meta.etaWindow,
         etaBounds: meta.etaBounds,
         startDate: meta.date,

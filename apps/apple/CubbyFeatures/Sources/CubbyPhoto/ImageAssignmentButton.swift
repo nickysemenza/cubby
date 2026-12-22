@@ -39,7 +39,7 @@ struct ImageAssignmentButton: View {
                 } catch {
                     guard !Task.isCancelled else { return }
                     Diagnostics.report(error, context: "photos.resumeAssignment")
-                    failure = "Couldn’t open the original photo. \(error.localizedDescription)"
+                    failure = "Couldn’t open the original photo. \(error.userMessage)"
                 }
             }
             .sheet(item: $batch) { selection in

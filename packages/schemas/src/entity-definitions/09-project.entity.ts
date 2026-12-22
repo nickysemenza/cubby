@@ -4,6 +4,7 @@ import {
   defaultVal,
   entitySelect,
   hiddenField,
+  inheritanceModeField,
   idField,
   optionalVal,
   readField,
@@ -232,7 +233,6 @@ const PROJECT_ROLLUP_INPUTS: DerivedStoredInput[] = [
     targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
   },
 ];
-const inheritanceModeSchema = z.enum(["inherit", "explicit"]);
 const { definition, readSchemas } = defineEntityModel({
   key: "project",
   edges: [
@@ -772,29 +772,7 @@ Rules:
           update: z.array(z.string()).optional(),
         },
       },
-      {
-        output: false,
-        key: "locationsMode",
-        column: {
-          defaultValue: "'inherit'",
-          specialized: "enum:inheritance-mode",
-        },
-        kind: "enum",
-        validation: {
-          read: null,
-          create: inheritanceModeSchema.optional(),
-          update: inheritanceModeSchema.optional(),
-        },
-        display: {
-          optionRole: "category",
-          optionColor: "domain-house",
-          optionGlyph: "inherited",
-          valueOptions: [
-            { value: "inherit", label: "Inherit" },
-            { value: "explicit", label: "Explicit" },
-          ],
-        },
-      },
+      inheritanceModeField("locationsMode"),
       {
         key: "assigneeId",
         column: true,
@@ -847,29 +825,7 @@ Rules:
         },
         validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
-      {
-        output: false,
-        key: "assigneeMode",
-        column: {
-          defaultValue: "'inherit'",
-          specialized: "enum:inheritance-mode",
-        },
-        kind: "enum",
-        validation: {
-          read: null,
-          create: inheritanceModeSchema.optional(),
-          update: inheritanceModeSchema.optional(),
-        },
-        display: {
-          optionRole: "category",
-          optionColor: "domain-house",
-          optionGlyph: "inherited",
-          valueOptions: [
-            { value: "inherit", label: "Inherit" },
-            { value: "explicit", label: "Explicit" },
-          ],
-        },
-      },
+      inheritanceModeField("assigneeMode"),
       hiddenField("assigneeName", "text", z.string().nullable()),
       {
         key: "defaultTrade",

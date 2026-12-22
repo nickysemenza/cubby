@@ -56,8 +56,7 @@ public final class ScanSession {
         public var count: Int
     }
 
-    /// One product that turned up elsewhere during the sweep. Keyed by product: scanning two
-    /// copies of the same book must not queue the same decision twice.
+    /// One product that turned up elsewhere during the sweep.
     public struct QueuedStray: Sendable, Hashable, Identifiable {
         public var id: ProductCode { productID }
         public let productID: ProductCode
@@ -82,7 +81,8 @@ public final class ScanSession {
     /// overlay can label a barcode it has already seen without another request.
     public private(set) var scanned: [String: Seen] = [:]
     private var rawByToken: [UUID: String] = [:]
-    public private(set) var strays: [QueuedStray] = []
+    private var strayQueue = StrayQueue()
+    public var strays: [QueuedStray] { strayQueue.items }
     public private(set) var tally = Tally()
     public private(set) var lastError: String?
     public var pendingCount: Int { drain.pendingCount }
@@ -147,24 +147,22 @@ public final class ScanSession {
         chips.removeAll()
         scanned.removeAll()
         rawByToken.removeAll()
-        strays.removeAll()
+        strayQueue = StrayQueue()
         tally = Tally()
         lastError = nil
     }
 
     public func dismissStray(_ productID: ProductCode) {
-        strays.removeAll { $0.productID == productID }
+        strayQueue.dismiss(productID)
     }
 
-    /// Commits every queued stray into the current location. Rows flagged `ambiguousQuantity`
-    /// move one unit; the rest move whole.
+    /// Commits every queued stray into the current location.
     public func resolveStrays() async throws -> ResolveScanStraysOut? {
         guard let location, !strays.isEmpty else { return nil }
-        let moves = strays.flatMap { stray in
-            stray.rows.map { StrayMove(entryId: $0.entryId, quantity: $0.ambiguousQuantity ? 1 : nil) }
-        }
-        let resolution = try await service.resolveStrays(to: location, moves: moves)
-        if self.location == location { strays.removeAll() }
+        let moving = strays
+        let resolution = try await service.resolveStrays(
+            to: location, moves: StrayQueue.moves(for: moving))
+        if self.location == location { strayQueue.remove(moving) }
         return resolution
     }
 
@@ -193,41 +191,26 @@ public final class ScanSession {
     }
 
     private func apply(_ result: ScanAtLocationOut, to chipID: UUID) {
-        if case .unrecognized(let raw) = result.outcome {
-            fail(
-                chipID,
-                UnsupportedNativeResponse(context: "scan outcome", raw: .string(raw)).localizedDescription)
+        let status = result.chipStatus
+        if case .failed(let message) = status {
+            fail(chipID, message)
             return
         }
         patch(chipID) {
             $0.label = result.product.name
-            switch result.outcome {
-            case .added: $0.status = .added
-            case .confirmed: $0.status = .confirmed
-            case .queued: $0.status = .queued
-            case .unrecognized: break
-            }
+            $0.status = status
         }
         note(chipID) {
             $0.label = result.product.name
             $0.count += 1
-            switch result.outcome {
-            case .added: $0.status = .added
-            case .confirmed: $0.status = .confirmed
-            case .queued: $0.status = .queued
-            case .unrecognized: break
-            }
+            $0.status = status
         }
         switch result.outcome {
         case .added: tally.added += 1
         case .confirmed: tally.confirmed += 1
         case .queued, .unrecognized: break
         }
-        if !result.strays.isEmpty, !strays.contains(where: { $0.productID == result.product.id }) {
-            strays.append(
-                QueuedStray(
-                    productID: result.product.id, productName: result.product.name, rows: result.strays))
-        }
+        strayQueue.queue(result)
     }
 
     private func note(_ chipID: UUID, _ change: (inout Seen) -> Void) {

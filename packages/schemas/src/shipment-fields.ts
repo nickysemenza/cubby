@@ -104,6 +104,15 @@ export function shipmentTrackingIdentityNumber(value: string) {
   return USPS_TRACKING_NUMBER_PATTERN.exec(normalized)?.[1] ?? normalized;
 }
 
+/**
+ * The key two printed tracking numbers are compared by: punctuation removed,
+ * then the USPS routing prefix. Compute it for both sides. Never store it, and
+ * never look it up against a stored `shipmentTrackingIdentityNumber`, which
+ * keeps hyphens. SQL twin: `shipmentTrackingComparisonKeySql`.
+ */
+export const shipmentTrackingComparisonKey = (value: string) =>
+  shipmentTrackingIdentityNumber(value.replaceAll(/[^A-Za-z0-9]/gu, ""));
+
 export const shipmentEventKind = z.enum([
   "label_created",
   "vendor_shipped",
@@ -124,6 +133,32 @@ export const shipmentStatusSchema = z.enum([
   ...shipmentEventKind.options,
   "created",
 ]);
+
+export const SHIPMENT_STATUS_LABELS = {
+  label_created: "Label created",
+  vendor_shipped: "Shipped",
+  carrier_possession: "With carrier",
+  in_transit: "In transit",
+  out_for_delivery: "Out for delivery",
+  delivery_attempt: "Delivery attempt",
+  delayed: "Delayed",
+  delivered: "Delivered",
+  exception: "Delivery exception",
+  returned: "Returned",
+  cancelled: "Cancelled",
+  unknown: "Unknown",
+  created: "Created",
+  pending: "Label created",
+} as const satisfies Record<
+  z.infer<typeof shipmentStatusSchema> | "pending",
+  string
+>;
+
+export function shipmentStatusLabel(status: string): string {
+  return Object.hasOwn(SHIPMENT_STATUS_LABELS, status)
+    ? SHIPMENT_STATUS_LABELS[status as keyof typeof SHIPMENT_STATUS_LABELS]
+    : SHIPMENT_STATUS_LABELS.unknown;
+}
 
 /** Reconciled event facts are published as one revision for all list projections. */
 export const shipmentEventSummarySchema = z.object({

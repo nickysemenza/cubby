@@ -10,12 +10,37 @@ public actor CredentialProvider {
     private let store: any SessionTokenStore
     private var cached: CubbyAuthState??
     private var revision = 0
+    /// Counts sign-ins and clears. A rotated bearer is still the same login, unlike `revision`.
+    private var login = 0
+    /// The revision left behind each time the server refuses the current credential. A consumer
+    /// acts on one only while `authenticationRevision()` still matches, so a late refusal never
+    /// ends a newer login. Single consumer.
+    public nonisolated let expirations: AsyncStream<Int>
+    private let expired: AsyncStream<Int>.Continuation
 
     /// - Parameter host: the Keychain key. Use `CubbyBaseURL.host(of:)` so dev and prod tokens
     ///   never collide.
     public init(host: String, store: any SessionTokenStore) {
         self.host = host
         self.store = store
+        (expirations, expired) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    deinit { expired.finish() }
+
+    /// One consistent read of the login: what is stored and the revision it was read at.
+    public struct Login: Sendable {
+        public let credential: CubbyCredential
+        public let accountID: String?
+        public let revision: Int
+        /// Which sign-in this is. Unlike `revision`, a rotated bearer keeps it.
+        public let number: Int
+    }
+
+    public func currentLogin() -> Login? {
+        currentState().map {
+            Login(credential: $0.credential, accountID: $0.accountID, revision: revision, number: login)
+        }
     }
 
     public func current() -> CubbyCredential? {
@@ -39,10 +64,11 @@ public actor CredentialProvider {
 
     /// A replayable snapshot captured immediately before a request leaves the client.
     /// A response may change stored authentication only while this snapshot is current.
-    package struct RequestState: Sendable {
+    public struct RequestState: Sendable {
         package let credential: CubbyCredential?
         package let sessionDataCookies: [String: String]
         fileprivate let revision: Int
+        fileprivate let login: Int
     }
 
     func currentState() -> CubbyAuthState? {
@@ -52,12 +78,13 @@ public actor CredentialProvider {
         return loaded
     }
 
-    package func requestState() -> RequestState {
+    public func requestState() -> RequestState {
         let state = currentState()
         return RequestState(
             credential: state?.credential,
             sessionDataCookies: state?.sessionDataCookies ?? [:],
-            revision: revision
+            revision: revision,
+            login: login
         )
     }
 
@@ -66,6 +93,7 @@ public actor CredentialProvider {
         try store.saveState(state, for: host)
         cached = .some(state)
         revision += 1
+        login += 1
     }
 
     /// Stores a successful interactive sign-in only if nothing changed while it
@@ -87,6 +115,7 @@ public actor CredentialProvider {
         try store.saveState(state, for: host)
         cached = .some(state)
         revision += 1
+        login += 1
         return true
     }
 
@@ -102,7 +131,10 @@ public actor CredentialProvider {
     ) {
         guard isCurrent(request) else { return }
         if status == 401 {
+            // A signed-out request's 401 ends no login, and must not supersede a sign-in in flight.
+            guard request.credential != nil else { return }
             clearCurrentState()
+            expired.yield(revision)
             return
         }
         guard var state = currentState(), case .bearer = state.credential else { return }
@@ -131,6 +163,27 @@ public actor CredentialProvider {
         clearCurrentState()
     }
 
+    /// Ends the login read at `revision` after a refusal seen outside the operation transport, such
+    /// as a hosted page. Does nothing once the login has changed.
+    public func expire(revision: Int) {
+        guard self.revision == revision, currentState() != nil else { return }
+        clearCurrentState()
+        expired.yield(self.revision)
+    }
+
+    /// Whether the login that produced `request` is still signed in, through any token rotation.
+    func isSameLogin(as request: RequestState) -> Bool {
+        login == request.login && currentState() != nil
+    }
+
+    /// Keeps the account a session read named, if that login is still signed in.
+    func recordAccount(_ id: String, for request: RequestState) {
+        guard isSameLogin(as: request), var state = currentState(), state.accountID != id else { return }
+        state.accountID = id
+        try? store.saveState(state, for: host)
+        cached = .some(state)
+    }
+
     private func isCurrent(_ request: RequestState) -> Bool {
         revision == request.revision && currentState()?.credential == request.credential
     }
@@ -139,6 +192,7 @@ public actor CredentialProvider {
         try? store.clear(for: host)
         cached = .some(nil)
         revision += 1
+        login += 1
     }
 
     private static func applySessionDataCookies(

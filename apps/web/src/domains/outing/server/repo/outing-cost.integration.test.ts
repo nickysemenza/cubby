@@ -1,4 +1,6 @@
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { OutingId } from "@cubby/schemas/identifiers";
+import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -477,6 +479,131 @@ describe("loadOutingTicketCosts", () => {
       publicEffectiveTicketPriceCents: 5800,
       hasLinkedExpenses: true,
     });
+  });
+
+  it("charges assigned fees and refunds only to their people, equally for one outing or several", async () => {
+    const [vendor, outingOne, outingTwo, guest, ...members] = await Promise.all(
+      [
+        insertWithShortcode(ctx.db, "vendor", {
+          name: "Synthetic Assigned Fee Vendor",
+        }),
+        insertOuting(ctx.db, "Synthetic Assigned Outing One"),
+        insertOuting(ctx.db, "Synthetic Assigned Outing Two"),
+        insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic Assigned Guest",
+          kind: "guest",
+        }),
+        insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic Ticket Holder",
+          kind: "member",
+        }),
+        insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic Fee Payer",
+          kind: "member",
+        }),
+      ],
+    );
+    const [holder, payer] = members;
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-20",
+    });
+    const [ticketOne, ticketTwo, , assignedFee, assignedRefund] =
+      await Promise.all([
+        expense({
+          name: "Outing one ticket",
+          cost: 1000n,
+          purchaseId: purchase.id,
+          outingId: outingOne,
+        }),
+        expense({
+          name: "Outing two ticket",
+          cost: 1000n,
+          purchaseId: purchase.id,
+          outingId: outingTwo,
+        }),
+        // Outside every outing, but it carries a third of each adjustment.
+        expense({
+          name: "Souvenir",
+          cost: 1000n,
+          costType: "materials",
+          purchaseId: purchase.id,
+        }),
+        // 101 across three equal principals and two equal people ties twice.
+        expense({
+          name: "Assigned upgrade fee",
+          cost: 101n,
+          lineKind: "fee",
+          trade: null,
+          purchaseId: purchase.id,
+        }),
+        expense({
+          name: "Assigned fee refund",
+          cost: -50n,
+          lineKind: "fee",
+          trade: null,
+          purchaseId: purchase.id,
+        }),
+        expense({
+          name: "Shared order fee",
+          cost: 30n,
+          lineKind: "fee",
+          trade: null,
+          purchaseId: purchase.id,
+        }),
+      ]);
+    const assign = (
+      expenseId: typeof ticketOne.id,
+      partyId: typeof guest.id,
+    ) => ({
+      expenseId,
+      role: "beneficiary" as const,
+      ledgerPartyId: partyId,
+      weight: 1,
+    });
+    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+      assign(ticketOne.id, holder.id),
+      assign(ticketTwo.id, holder.id),
+      assign(assignedFee.id, payer.id),
+      assign(assignedFee.id, guest.id),
+      assign(assignedRefund.id, payer.id),
+    ]);
+
+    const both = await loadOutingTicketCosts(ctx.db, [outingOne, outingTwo]);
+    const alone = new Map([
+      ...(await loadOutingTicketCosts(ctx.db, [outingOne])),
+      ...(await loadOutingTicketCosts(ctx.db, [outingTwo])),
+    ]);
+    expect(alone).toEqual(both);
+    expect(both.size).toBe(6);
+
+    const cents = (outingId: OutingId, partyId: string) =>
+      both.get(`${outingId}:${partyId}`)!.effectiveTicketPriceCents!;
+    for (const outingId of [outingOne, outingTwo]) {
+      // The holder pays the ticket and the shared fee, never the assigned one.
+      expect(cents(outingId, holder.id)).toBe(1010);
+      // Both payers appear without a ticket. Only ticket lines decide what is
+      // public, and every ticket names its people.
+      expect(both.get(`${outingId}:${payer.id}`)).toMatchObject({
+        publicEffectiveTicketPriceCents: cents(outingId, payer.id),
+      });
+    }
+
+    // Every cent the fee and its refund put on each ticket is kept, and only
+    // the two assigned people carry it.
+    const byRank = [34 - 17, 34 - 17, 33 - 16];
+    const { rows } = await unwrapDb(ctx.db).execute<{ id: string }>(
+      sql`SELECT id FROM "Expense" WHERE "purchaseId" = ${purchase.id} AND "lineKind" = ${expenseLineKindSchema.enum.principal} ORDER BY id`,
+    );
+    for (const [ticket, outingId] of [
+      [ticketOne, outingOne],
+      [ticketTwo, outingTwo],
+    ] as const) {
+      const rank = rows.findIndex((row) => row.id === ticket.id);
+      expect(cents(outingId, payer.id) + cents(outingId, guest.id)).toBe(
+        byRank[rank],
+      );
+    }
   });
 
   it("nets outing-linked guest reimbursements against multi-ticket vendor purchases", async () => {

@@ -79,9 +79,7 @@ struct ReceiptPriceHistory: View {
             do {
                 let lines = try await appModel.client.productPaidPrices(.init(ids: [productID]))
                 try Task.checkCancellation()
-                days = Dictionary(grouping: lines, by: \.date)
-                    .compactMap { PaidDay(day: $0.key, lines: $0.value) }
-                    .sorted { $0.date < $1.date }
+                days = PaidDay.days(lines)
                 failure = nil
             } catch {
                 if !Task.isCancelled { failure = error.userMessage }

@@ -624,6 +624,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
 
     const service = createCoachingService({
       repo: store.repo,
+      isHealthConnected: async () => true,
       getHealthWeights: async () => new Map([["2026-01-20", 80.0]]),
       getNutritionRange: async () => new Map(),
       requireHealthAccess: async (actor, memberId, scope) => {
@@ -785,6 +786,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
 
     const service = createCoachingService({
       repo: store.repo,
+      isHealthConnected: async () => true,
       getHealthWeights: async (_memberId, from, to) => {
         const out = new Map<string, number>();
         for (const [d, w] of weights.entries()) {
@@ -900,6 +902,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     const store = makeInMemoryCoachingRepo();
     const service = createCoachingService({
       repo: store.repo,
+      isHealthConnected: async () => true,
       getHealthWeights: async () => new Map(),
       getNutritionRange: async () => new Map(),
       requireHealthAccess: async () => {},
@@ -1130,6 +1133,7 @@ describe("coaching incremental replay", () => {
     });
     const service = createCoachingService({
       repo: store.repo,
+      isHealthConnected: async () => true,
       now: () => new Date("2026-06-01T18:00:00Z"),
       requireHealthAccess: async () => {},
       getHealthWeights: async (_memberId, from, to) =>

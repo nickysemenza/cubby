@@ -30,6 +30,7 @@ import { RecipeScaleControl } from "~/domains/recipe/ui/recipe-scale-control";
 import { RecipeTagList } from "~/domains/recipe/ui/recipe-tag";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCount } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
   DEFAULT_DENSE_CELL,
@@ -508,12 +509,7 @@ function ShoppingCardSpecimen() {
     () => new Set(["ING-9R2K"]),
   );
   const toggle = (key: string) =>
-    setCheckedIds((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setCheckedIds((current) => toggleInSet(current, key));
 
   const rows: ShoppingRow[] = [
     {

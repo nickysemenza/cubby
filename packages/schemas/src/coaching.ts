@@ -27,11 +27,27 @@ export const COACHING_MAX_GAIN_RATE_PCT = 1.0;
 export const coachingGoalKindSchema = z.enum(["lose", "maintain", "gain"]);
 export type CoachingGoalKind = z.infer<typeof coachingGoalKindSchema>;
 
+export const GOAL_KIND_LABELS: Record<CoachingGoalKind, string> = {
+  lose: "Lose weight",
+  maintain: "Maintain weight",
+  gain: "Gain weight",
+};
+
 export const coachingModeSchema = z.enum(["adaptive", "manual"]);
 export type CoachingMode = z.infer<typeof coachingModeSchema>;
 
+export const COACHING_MODE_LABELS: Record<CoachingMode, string> = {
+  adaptive: "Adaptive",
+  manual: "Manual",
+};
+
 export const proteinTargetModeSchema = z.enum(["g_per_kg", "fixed_grams"]);
 export type ProteinTargetMode = z.infer<typeof proteinTargetModeSchema>;
+
+export const PROTEIN_MODE_LABELS: Record<ProteinTargetMode, string> = {
+  g_per_kg: "g/kg body weight",
+  fixed_grams: "Fixed grams/day",
+};
 
 const dayOfWeekSchema = z.enum([
   "sun",
@@ -54,6 +70,26 @@ export const DAY_OF_WEEK_ORDER: readonly DayOfWeek[] = [
   "sat",
 ];
 
+export const DAY_OF_WEEK_LABELS: Record<DayOfWeek, string> = {
+  sun: "Sun",
+  mon: "Mon",
+  tue: "Tue",
+  wed: "Wed",
+  thu: "Thu",
+  fri: "Fri",
+  sat: "Sat",
+};
+
+export const DAY_OF_WEEK_FULL_LABELS: Record<DayOfWeek, string> = {
+  sun: "Sunday",
+  mon: "Monday",
+  tue: "Tuesday",
+  wed: "Wednesday",
+  thu: "Thursday",
+  fri: "Friday",
+  sat: "Saturday",
+};
+
 /**
  * Member-editable day completeness states.
  * Missing or untracked days are never equated with zero; only explicit
@@ -67,6 +103,20 @@ export const dayCompletenessReviewSchema = z.enum([
 ]);
 export type DayCompletenessReview = z.infer<typeof dayCompletenessReviewSchema>;
 
+export const REVIEW_CHOICE_LABELS: Record<DayCompletenessReview, string> = {
+  complete: "Complete",
+  partial: "Partial",
+  fasting: "Fasting (0 kcal)",
+  untracked: "Untracked",
+};
+
+export const REVIEW_CHOICE_HINTS: Record<DayCompletenessReview, string> = {
+  complete: "Logged all food eaten that day",
+  partial: "Some food wasn’t logged — exclude from energy balance",
+  fasting: "Intentional 0 kcal day",
+  untracked: "Not logged — treated as missing, never zero",
+};
+
 /** Effective day completeness including system-inferred `uncertain`. */
 export const dayCompletenessKindSchema = z.enum([
   "complete",
@@ -77,6 +127,14 @@ export const dayCompletenessKindSchema = z.enum([
 ]);
 export type DayCompletenessKind = z.infer<typeof dayCompletenessKindSchema>;
 
+export const COMPLETENESS_LABELS: Record<DayCompletenessKind, string> = {
+  complete: "Complete",
+  partial: "Partial",
+  uncertain: "Uncertain",
+  fasting: "Fasting (0 kcal)",
+  untracked: "Untracked",
+};
+
 export const completenessSourceSchema = z.enum([
   "inferred",
   "member_review",
@@ -84,15 +142,26 @@ export const completenessSourceSchema = z.enum([
 ]);
 export type CompletenessSource = z.infer<typeof completenessSourceSchema>;
 
-const dayReviewReasonSchema = z.enum([
-  "unusually_low_intake",
-  "single_entry_low_intake",
-  "incomplete_food_nutrition",
-  "missing_kcal_data",
-  "no_eaten_foods_with_plans_or_skips",
-  "missing_usual_meal",
-]);
+const dayReviewReasonSchema = z
+  .enum([
+    "unusually_low_intake",
+    "single_entry_low_intake",
+    "incomplete_food_nutrition",
+    "missing_kcal_data",
+    "no_eaten_foods_with_plans_or_skips",
+    "missing_usual_meal",
+  ])
+  .meta({ id: "DayReviewReason" });
 export type DayReviewReason = z.infer<typeof dayReviewReasonSchema>;
+
+export const DAY_REVIEW_REASON_LABELS: Record<DayReviewReason, string> = {
+  unusually_low_intake: "Well below usual intake",
+  single_entry_low_intake: "Single low-calorie item",
+  incomplete_food_nutrition: "Some items missing calories",
+  missing_kcal_data: "Logged items missing calories",
+  no_eaten_foods_with_plans_or_skips: "Only planned or skipped items",
+  missing_usual_meal: "A usual meal is missing",
+};
 
 export const intakeEvidenceSourceSchema = z.enum([
   "cubby_diary",
@@ -101,11 +170,22 @@ export const intakeEvidenceSourceSchema = z.enum([
 ]);
 export type IntakeEvidenceSource = z.infer<typeof intakeEvidenceSourceSchema>;
 
+export const INTAKE_SOURCE_LABELS: Record<IntakeEvidenceSource, string> = {
+  cubby_diary: "Cubby diary",
+  historical_import: "Historical import",
+  fasting: "Intentional fasting",
+};
+
 export const weightEvidenceSourceSchema = z.enum([
   "health_archive",
   "historical_import",
 ]);
 export type WeightEvidenceSource = z.infer<typeof weightEvidenceSourceSchema>;
+
+export const WEIGHT_SOURCE_LABELS: Record<WeightEvidenceSource, string> = {
+  health_archive: "Apple Health",
+  historical_import: "Historical import",
+};
 
 export const coachingHoldReasonSchema = z.enum([
   "insufficient_history",
@@ -116,6 +196,14 @@ export const coachingHoldReasonSchema = z.enum([
 ]);
 export type CoachingHoldReason = z.infer<typeof coachingHoldReasonSchema>;
 
+export const HOLD_REASON_LABELS: Record<CoachingHoldReason, string> = {
+  insufficient_history: "Building baseline",
+  sparse_intake: "Not enough logged days",
+  sparse_weight: "Not enough weigh-ins",
+  excessive_partial_days: "Partial days need review",
+  manual_mode: "Manual targets active",
+};
+
 export const coachingConfidenceSchema = z.enum([
   "none",
   "low",
@@ -123,6 +211,21 @@ export const coachingConfidenceSchema = z.enum([
   "high",
 ]);
 export type CoachingConfidence = z.infer<typeof coachingConfidenceSchema>;
+
+export const CONFIDENCE_LABELS: Record<CoachingConfidence, string> = {
+  high: "High model confidence",
+  medium: "Moderate model confidence",
+  low: "Early estimate",
+  none: "No estimate yet",
+};
+
+export const CONFIDENCE_DETAILS: Record<CoachingConfidence, string> = {
+  high: "Steady recent intake and weigh-ins.",
+  medium:
+    "Good recent coverage; the model narrows its uncertainty estimate with more data.",
+  low: "Building baseline with a wide heuristic uncertainty band.",
+  none: "Needs paired intake and weigh-ins to estimate.",
+};
 
 export const checkInDecisionStatusSchema = z.enum([
   "proposed",
@@ -133,6 +236,14 @@ export const checkInDecisionStatusSchema = z.enum([
 ]);
 export type CheckInDecisionStatus = z.infer<typeof checkInDecisionStatusSchema>;
 
+export const CHECK_IN_STATUS_LABELS: Record<CheckInDecisionStatus, string> = {
+  proposed: "Pending",
+  accepted: "Accepted",
+  edited: "Edited",
+  skipped: "Skipped",
+  held: "Held",
+};
+
 const checkInRecommendationSchema = z.enum([
   "adjust",
   "maintain",
@@ -140,6 +251,16 @@ const checkInRecommendationSchema = z.enum([
   "manual",
 ]);
 export type CheckInRecommendation = z.infer<typeof checkInRecommendationSchema>;
+
+export const CHECK_IN_RECOMMENDATION_LABELS: Record<
+  CheckInRecommendation,
+  string
+> = {
+  adjust: "Adjust target",
+  maintain: "Keep target",
+  hold: "Hold target",
+  manual: "Manual target",
+};
 
 const safetyAdjustmentCodeSchema = z.enum([
   "rate_capped",
@@ -150,6 +271,15 @@ const safetyAdjustmentCodeSchema = z.enum([
   "day_distribution_floor_clamped",
 ]);
 export type SafetyAdjustmentCode = z.infer<typeof safetyAdjustmentCodeSchema>;
+
+export const SAFETY_ADJUSTMENT_LABELS: Record<SafetyAdjustmentCode, string> = {
+  rate_capped: "Weekly pace capped",
+  weekly_step_clamped: "Weekly step bounded",
+  calorie_floor_applied: "Calorie floor applied",
+  calorie_ceiling_applied: "Calorie ceiling applied",
+  macro_floor_adjusted: "Essential macro floor adjusted",
+  day_distribution_floor_clamped: "Low-day floor clamped",
+};
 
 /** Per-day calorie & macro allocation across weekdays and weekends. */
 const dayCalorieDistributionSchema = z
@@ -573,6 +703,16 @@ export type CoachingExpenditureStatus = z.infer<
   typeof coachingExpenditureStatusSchema
 >;
 
+export const EXPENDITURE_STATUS_LABELS: Record<
+  CoachingExpenditureStatus,
+  string
+> = {
+  none: "Waiting for intake and weigh-ins",
+  initial_baseline: "Initial baseline",
+  active: "Adaptive expenditure",
+  held: "Held (paused)",
+};
+
 /** Arithmetic behind one adaptive expenditure update. */
 const coachingUpdateBreakdownSchema = z
   .object({
@@ -774,6 +914,58 @@ export type CoachingHistorySummaryOut = z.infer<
   typeof coachingHistorySummaryOutSchema
 >;
 
+/** One imported benchmark against Cubby's own figure over the days that have both. */
+const coachingReplayMetricSchema = z
+  .object({
+    pairedDays: z.number().int().positive(),
+    latestDate: plainDate,
+    latestComputed: z.number(),
+    latestImported: z.number(),
+    meanDelta: z.number().describe("Computed minus imported"),
+    meanAbsoluteDelta: z.number().nonnegative(),
+    latestSource: z.string().nullable(),
+  })
+  .meta({ id: "CoachingReplayMetric" });
+export type CoachingReplayMetric = z.infer<typeof coachingReplayMetricSchema>;
+
+const coachingReplaySummarySchema = z
+  .object({
+    trendWeightKg: coachingReplayMetricSchema.nullable(),
+    expenditureKcal: coachingReplayMetricSchema.nullable(),
+    targetDays: z.number().int().nonnegative(),
+    latestTargetKcal: z.number().nullable(),
+    latestTargetSource: z.string().nullable(),
+    sources: z.array(z.string()),
+  })
+  .meta({ id: "CoachingReplaySummary" });
+export type CoachingReplaySummary = z.infer<typeof coachingReplaySummarySchema>;
+
+const coachingReadinessItemSchema = z
+  .object({
+    key: z.string(),
+    label: z.string(),
+    detail: z.string(),
+    /** `optional` items never hold a member back and are left out of the counts. */
+    status: z
+      .enum(["ready", "attention", "optional"])
+      .meta({ id: "CoachingReadinessStatus" }),
+  })
+  .meta({ id: "CoachingReadinessItem" });
+export type CoachingReadinessItem = z.infer<typeof coachingReadinessItemSchema>;
+
+/** Whether this member's own data can carry the switch to Cubby coaching. */
+const coachingReadinessSchema = z
+  .object({
+    overall: z
+      .enum(["ready", "in_progress", "setup_needed"])
+      .meta({ id: "CoachingReadinessOverall" }),
+    readyRequiredCount: z.number().int().nonnegative(),
+    totalRequiredCount: z.number().int().nonnegative(),
+    items: z.array(coachingReadinessItemSchema),
+  })
+  .meta({ id: "CoachingReadiness" });
+export type CoachingReadiness = z.infer<typeof coachingReadinessSchema>;
+
 export const coachingOverviewOutSchema = z
   .object({
     member: z.object({
@@ -801,6 +993,9 @@ export const coachingOverviewOutSchema = z
     recentCheckIns: z.array(coachingCheckInOutSchema),
     uncertainDays: z.array(coachingUncertainDaySchema),
     historySummary: coachingHistorySummaryOutSchema,
+    /** Covers the returned `series`. */
+    replaySummary: coachingReplaySummarySchema.optional(),
+    readiness: coachingReadinessSchema.optional(),
     disclaimer: z.string(),
   })
   .meta({ id: "CoachingOverviewOut" });

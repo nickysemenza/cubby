@@ -12,6 +12,10 @@ import {
   type SunroomPattern,
   tooltipSwatchHtml,
   useChartTokens,
+  axisTooltip,
+  categoryAxis,
+  seriesTooltipHtml,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import {
@@ -163,15 +167,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
         left: margin.left,
         containLabel: false,
       },
-      xAxis: {
-        type: "value",
-        ...axis,
-        splitNumber: 5,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (val: number) => axisBottomFormat(val),
-        },
-      },
+      xAxis: valueAxis(tokens, axisBottomFormat, { splitNumber: 5 }),
       yAxis: {
         type: "category",
         data: categories,
@@ -457,7 +453,6 @@ export function SpendTrend({
   const tokens = useChartTokens();
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const categories = data[0]?.data.map((pt) => pt.x) ?? [];
     const stride = Math.max(1, Math.ceil(categories.length / 12));
 
@@ -469,60 +464,25 @@ export function SpendTrend({
         bottom: rotateXLabels !== 0 ? 52 : 30,
         left: 64,
       },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: {
-          type: "line",
-          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
-        },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { axisValueLabel?: string } | undefined;
-          const header = first?.axisValueLabel
-            ? `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(first.axisValueLabel)}</div>`
-            : "";
-          const lines = items
-            .map((raw) => {
-              const item = raw as {
-                seriesName?: string;
-                value?: number | null;
-                color?: string;
-              };
-              if (item.value == null || !Number.isFinite(Number(item.value))) {
-                return "";
-              }
-              const val = Number(item.value);
-              if (filterZeroValues && val <= 0) return "";
-              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(String(item.color ?? tokens.palette[0]))}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatValue(val))}</strong></div>`;
-            })
-            .filter(Boolean);
-          return header + lines.join("");
-        },
-      },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: categories,
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+      tooltip: axisTooltip(tokens, (_index, items) =>
+        seriesTooltipHtml(tokens, items, (value) =>
+          filterZeroValues && value <= 0 ? null : formatValue(value),
+        ),
+      ),
+      xAxis: categoryAxis(
+        tokens,
+        categories,
+        {
           rotate: rotateXLabels,
           interval: (index: number) =>
             index % stride === 0 || index === categories.length - 1,
         },
-      },
-      yAxis: {
-        type: "value",
+        { boundaryGap: false },
+      ),
+      yAxis: valueAxis(tokens, formatCurrencyAxisTick, {
         min: yMin,
         max: yMax,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (val: number) => formatCurrencyAxisTick(val),
-        },
-      },
+      }),
       series: data.map((series, index) => {
         const rawColor =
           series.color ??

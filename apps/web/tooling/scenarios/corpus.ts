@@ -28,6 +28,7 @@ import { z } from "zod";
 import type { Pool } from "pg";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import type { Database } from "~/server/db";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { getDb } from "~/server/db/helpers/core";
 import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
 import { createRecipe } from "~/domains/recipe/server/repo/crud";
@@ -147,25 +148,10 @@ type QueueLike = {
   sendBatch?: (messages: Iterable<BufferedQueueMessage>) => Promise<void>;
 };
 
-async function runConcurrent<T, R>(
-  items: readonly T[],
-  worker: (item: T, index: number) => Promise<R>,
-  concurrency = SEED_CONCURRENCY,
-): Promise<R[]> {
-  if (!items.length) return [];
-  const results: R[] = [];
-  let next = 0;
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  await Promise.all(
-    Array.from({ length: limit }, async () => {
-      while (next < items.length) {
-        const index = next++;
-        results[index] = await worker(items[index]!, index);
-      }
-    }),
-  );
-  return results;
-}
+const runTasks = <R>(
+  tasks: readonly (() => Promise<R>)[],
+  limit = SEED_CONCURRENCY,
+) => mapConcurrently(tasks, limit, (task) => task());
 
 /**
  * Buffer `BACKGROUND_QUEUE` messages during seeding and the final derived
@@ -719,7 +705,7 @@ async function seedConnectedHousehold(
       ledgerPartyId: memberCode,
     }),
   ];
-  const layer1 = await runConcurrent(layer1Tasks, (task) => task());
+  const layer1 = await runTasks(layer1Tasks);
   let cursor = 0;
   const account = layer1[cursor++]!;
   const cash = layer1[cursor++]!;
@@ -938,7 +924,7 @@ async function seedConnectedHousehold(
       }),
     ),
   ];
-  const layer2 = await runConcurrent(layer2Tasks, (task) => task());
+  const layer2 = await runTasks(layer2Tasks);
   cursor = 2; // sub-locations
   const projects = layer2.slice(cursor, cursor + PROJECT_SPECS.length);
   cursor += PROJECT_SPECS.length;
@@ -1094,7 +1080,7 @@ async function seedConnectedHousehold(
       mealKind: "leftovers",
     }),
   ];
-  const layer3 = await runConcurrent(layer3Tasks, (task) => task());
+  const layer3 = await runTasks(layer3Tasks);
   cursor = 2; // child projects
   const outing = layer3[cursor++]!;
   const vendorAccounts = layer3.slice(cursor, cursor + vendors.length);
@@ -1281,9 +1267,8 @@ async function seedConnectedHousehold(
         seedHouseholdPhotos(db, context, userId, storage, clothing, readImage),
     ];
 
-    const step4AResults = await runConcurrent(
+    const step4AResults = await runTasks(
       step4ATasks,
-      (task) => task(),
       NON_MONEY_OVERLAP_CONCURRENCY,
     );
     const tasksOffset =
@@ -1335,9 +1320,8 @@ async function seedConnectedHousehold(
         }),
       ),
     ];
-    const step4BResults = await runConcurrent(
+    const step4BResults = await runTasks(
       step4BTasks,
-      (task) => task(),
       NON_MONEY_OVERLAP_CONCURRENCY,
     );
     const plantings = step4BResults.slice(1);
@@ -1360,11 +1344,7 @@ async function seedConnectedHousehold(
         });
       }),
     );
-    await runConcurrent(
-      step4CTasks,
-      (task) => task(),
-      NON_MONEY_OVERLAP_CONCURRENCY,
-    );
+    await runTasks(step4CTasks, NON_MONEY_OVERLAP_CONCURRENCY);
   };
 
   const moneyLane = async () => {
@@ -1435,11 +1415,7 @@ async function seedConnectedHousehold(
         defaultTrade: "other",
       }),
     );
-    const purchases = await runConcurrent(
-      purchaseTasks,
-      (task) => task(),
-      MONEY_CONCURRENCY,
-    );
+    const purchases = await runTasks(purchaseTasks, MONEY_CONCURRENCY);
 
     const lineAndTransactionTasks: (() => Promise<CreatedEntity>)[] = [
       ...purchaseSpecs.flatMap((spec) => {
@@ -1492,11 +1468,7 @@ async function seedConnectedHousehold(
         trade: "other",
       }),
     ];
-    await runConcurrent(
-      lineAndTransactionTasks,
-      (task) => task(),
-      MONEY_CONCURRENCY,
-    );
+    await runTasks(lineAndTransactionTasks, MONEY_CONCURRENCY);
 
     const carrierCode = parseShortcodeFor("vendor", carrier.id);
     const [memberRow, vendorRow, purchaseRow] = await Promise.all([

@@ -26,8 +26,7 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
         self.responseCFRayId = responseCFRayId
     }
 
-    /// `true` for a 401 response — callers use this to drop the stored credential and return to
-    /// LoginView.
+    /// `true` for a 401 response. `CredentialProvider` decides whether it ends the login.
     public var isUnauthorized: Bool {
         status == 401
     }

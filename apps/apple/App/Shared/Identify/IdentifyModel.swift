@@ -103,28 +103,15 @@ final class IdentifyModel {
                 try await client.productIDsWithImages(page: page, pageSize: size)
             }
 
-            let (products, failures) = await withTaskGroup(
-                of: Result<ProductDetail, any Error>.self,
-                returning: ([ProductDetail], [any Error]).self
-            ) { group in
-                var iterator = targetIDs.makeIterator()
-                func enqueue() {
-                    guard let id = iterator.next() else { return }
-                    group.addTask {
-                        do { return .success(try await client.product(id)) } catch { return .failure(error) }
-                    }
+            var products: [ProductDetail] = []
+            var failures: [any Error] = []
+            _ = await targetIDs.concurrentMap(limit: 6) { (result: Result<ProductDetail, any Error>) in
+                switch result {
+                case .success(let product): products.append(product)
+                case .failure(let error): failures.append(error)
                 }
-                for _ in 0..<6 { enqueue() }
-                var collected: [ProductDetail] = []
-                var failures: [any Error] = []
-                for await result in group {
-                    switch result {
-                    case .success(let product): collected.append(product)
-                    case .failure(let error): failures.append(error)
-                    }
-                    enqueue()
-                }
-                return (collected, failures)
+            } _: { id in
+                do { return .success(try await client.product(id)) } catch { return .failure(error) }
             }
             // A product that failed to load is missing from the index; report once per build.
             if let first = failures.first {

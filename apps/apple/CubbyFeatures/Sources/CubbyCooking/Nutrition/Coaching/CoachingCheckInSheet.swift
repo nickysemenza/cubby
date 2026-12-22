@@ -224,7 +224,7 @@ package struct CoachingCheckInSheet: View {
         let currentNote = dayNotes[key] ?? ""
         let summaryFacts: String = {
             var parts: [String] = [
-                CoachingFormat.uncertainDayShortReason(for: day),
+                day.reason.map(CoachingFormat.dayReviewReasonLabel) ?? "Needs classification",
                 "\(day.eatenFoodCount) eaten",
             ]
             if day.plannedFoodCount > 0 { parts.append("\(day.plannedFoodCount) planned") }
@@ -350,7 +350,7 @@ package struct CoachingCheckInSheet: View {
                 Text(CoachingFormat.completenessSourceLabel(day.completenessSource))
                     .font(.caption2)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                if let reasonText = CoachingFormat.dayStatusReasonText(for: day) {
+                if let reasonText = day.reviewReason.map(CoachingFormat.dayReviewReasonLabel) {
                     Text("· \(reasonText)")
                         .font(.caption2)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)

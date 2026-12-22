@@ -350,33 +350,8 @@ struct WeightTrendChartView: View {
         }
         .chartYScale(domain: yDomain)
         .chartXSelection(value: $selectedDate)
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) {
-                value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let date = value.as(Date.self) {
-                    AxisValueLabel {
-                        Text(DatePresentation.format(date, as: .monthDay))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let number = value.as(Double.self) {
-                    AxisValueLabel {
-                        Text(CoachingFormat.decimal(number, fractionDigits: 1))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-        }
+        .dateXAxis()
+        .valueYAxis { CoachingFormat.decimal($0, fractionDigits: 1) }
         .frame(height: 184)
         .accessibilityRepresentation {
             VStack {
@@ -873,33 +848,8 @@ struct ExpenditureIntakeChartView: View {
         }
         .chartYScale(domain: yDomain)
         .chartXSelection(value: $selectedDate)
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) {
-                value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let date = value.as(Date.self) {
-                    AxisValueLabel {
-                        Text(DatePresentation.format(date, as: .monthDay))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let number = value.as(Double.self) {
-                    AxisValueLabel {
-                        Text(ValueFormat.count(number.rounded(), maxFractionDigits: 0))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-        }
+        .dateXAxis()
+        .valueYAxis { ValueFormat.count($0.rounded(), maxFractionDigits: 0) }
         .frame(height: 184)
         .accessibilityRepresentation {
             VStack {
