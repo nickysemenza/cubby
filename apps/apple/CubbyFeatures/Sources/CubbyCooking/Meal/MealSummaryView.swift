@@ -234,45 +234,14 @@ enum MealRecipePlanLoader {
         maxConcurrent: Int = maxConcurrentRequests,
         fetch: @escaping @Sendable (String) async throws -> RecipeCookPlan?
     ) async throws -> [(id: String, plan: RecipeCookPlan)] {
-        guard !ids.isEmpty else { return [] }
-        let limit = max(1, min(maxConcurrent, ids.count))
-        let byIndex = try await withThrowingTaskGroup(
-            of: (Int, RecipeCookPlan?).self,
-            returning: [Int: RecipeCookPlan].self
-        ) { group in
-            var nextIndex = 0
-            while nextIndex < limit {
-                let index = nextIndex
-                let id = ids[index]
-                nextIndex += 1
-                group.addTask {
-                    try Task.checkCancellation()
-                    let plan = try await fetch(id)
-                    try Task.checkCancellation()
-                    return (index, plan)
-                }
-            }
-
-            var loaded: [Int: RecipeCookPlan] = [:]
-            while let (index, plan) = try await group.next() {
-                if let plan { loaded[index] = plan }
-                if nextIndex < ids.count {
-                    let queuedIndex = nextIndex
-                    let id = ids[queuedIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        try Task.checkCancellation()
-                        let plan = try await fetch(id)
-                        try Task.checkCancellation()
-                        return (queuedIndex, plan)
-                    }
-                }
-            }
-            return loaded
+        let loaded = try await ids.concurrentMap(limit: maxConcurrent) { id in
+            try Task.checkCancellation()
+            let plan = try await fetch(id)
+            try Task.checkCancellation()
+            return plan.map { (id: id, plan: $0) }
         }
-        return ids.enumerated().compactMap { index, id in
-            byIndex[index].map { (id: id, plan: $0) }
-        }
+        try Task.checkCancellation()
+        return loaded.compactMap { $0 }
     }
 }
 

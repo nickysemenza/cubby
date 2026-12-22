@@ -94,48 +94,20 @@ public enum PresignedUpload {
         beforeUpload: (@Sendable (FileTransfer) async throws -> Void)? = nil,
         onResult: (@Sendable (FileTransferResult) async -> Void)? = nil
     ) async -> [FileTransferResult] {
-        guard !transfers.isEmpty else { return [] }
-        let limit = max(1, maxConcurrency)
-        return await withTaskGroup(
-            of: (Int, FileTransferResult).self,
-            returning: [FileTransferResult].self
-        ) { group in
-            var next = 0
-            var results: [Int: FileTransferResult] = [:]
-
-            func enqueue() {
-                guard next < transfers.count else { return }
-                let index = next
-                let transfer = transfers[index]
-                next += 1
-                group.addTask {
-                    do {
-                        try Task.checkCancellation()
-                        try await beforeUpload?(transfer)
-                        defer { withExtendedLifetime(transfer.file) {} }
-                        try await put(transfer.file.url, transfer.url, transfer.file.contentType)
-                        return (
-                            index,
-                            FileTransferResult(
-                                id: transfer.id, imageID: transfer.imageID, outcome: .success(()))
-                        )
-                    } catch {
-                        return (
-                            index,
-                            FileTransferResult(
-                                id: transfer.id, imageID: transfer.imageID, outcome: .failure(error))
-                        )
-                    }
-                }
+        await transfers.concurrentMap(limit: maxConcurrency) {
+            await onResult?($0)
+        } _: { transfer in
+            let outcome: Result<Void, any Error>
+            do {
+                try Task.checkCancellation()
+                try await beforeUpload?(transfer)
+                defer { withExtendedLifetime(transfer.file) {} }
+                try await put(transfer.file.url, transfer.url, transfer.file.contentType)
+                outcome = .success(())
+            } catch {
+                outcome = .failure(error)
             }
-
-            for _ in 0..<min(limit, transfers.count) { enqueue() }
-            for await (index, result) in group {
-                results[index] = result
-                await onResult?(result)
-                if !Task.isCancelled { enqueue() }
-            }
-            return results.keys.sorted().compactMap { results[$0] }
+            return FileTransferResult(id: transfer.id, imageID: transfer.imageID, outcome: outcome)
         }
     }
 }

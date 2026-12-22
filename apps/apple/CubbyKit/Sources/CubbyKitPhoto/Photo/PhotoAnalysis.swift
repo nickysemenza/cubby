@@ -244,33 +244,16 @@ public struct LocalPhotoAnalyzer: Sendable {
         _ inputs: [PhotoAnalysisInput],
         progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) async throws -> [PhotoLocalAnalysis] {
-        guard !inputs.isEmpty else { return [] }
-        return try await withThrowingTaskGroup(
-            of: (Int, PhotoLocalAnalysis).self,
-            returning: [PhotoLocalAnalysis].self
-        ) { group in
-            var next = 0
-            var ordered = Array<PhotoLocalAnalysis?>(repeating: nil, count: inputs.count)
-
-            func enqueue() {
-                guard next < inputs.count else { return }
-                let index = next
-                let input = inputs[index]
-                next += 1
-                group.addTask { (index, try await analyze(input)) }
-            }
-
-            for _ in 0..<min(limits.maximumConcurrentImages, inputs.count) { enqueue() }
-            var completed = 0
-            for try await (index, analysis) in group {
-                ordered[index] = analysis
-                completed += 1
-                progress?(completed, inputs.count)
-                try Task.checkCancellation()
-                enqueue()
-            }
-            return ordered.compactMap { $0 }
+        var completed = 0
+        let analyses = try await inputs.concurrentMap(limit: limits.maximumConcurrentImages) { _ in
+            completed += 1
+            progress?(completed, inputs.count)
+        } _: { input in
+            try Task.checkCancellation()
+            return try await analyze(input)
         }
+        try Task.checkCancellation()
+        return analyses
     }
 
     @concurrent private func classify(_ image: CGImage) async throws -> [PhotoClassification] {

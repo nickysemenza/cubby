@@ -78,36 +78,18 @@ struct PhotoVisualEvidenceMatcher: Sendable {
         }
         guard !queryPrints.isEmpty, !candidates.isEmpty else { return PhotoVisualEvidenceResult() }
 
-        let distances = await withTaskGroup(
-            of: (String, [String: Double]).self,
-            returning: [String: [String: Double]].self
-        ) { group in
-            var iterator = candidates.makeIterator()
-            var result: [String: [String: Double]] = [:]
-
-            func enqueue(_ candidate: PhotoVisualEvidenceCandidate) {
-                group.addTask { [loader, cache] in
-                    let prints = await Self.evidencePrints(
-                        for: candidate, client: client, loader: loader, cache: cache)
-                    var values: [String: Double] = [:]
-                    for evidence in prints {
-                        for (photoID, query) in queryPrints {
-                            guard let distance = try? query.distance(to: evidence) else { continue }
-                            values[photoID] = min(values[photoID] ?? .infinity, Double(distance))
-                        }
-                    }
-                    return (candidate.id, values)
+        let distances = await candidates.concurrentMap(limit: Self.maximumConcurrentCandidates) {
+            [loader, cache] candidate in
+            let prints = await Self.evidencePrints(
+                for: candidate, client: client, loader: loader, cache: cache)
+            var values: [String: Double] = [:]
+            for evidence in prints {
+                for (photoID, query) in queryPrints {
+                    guard let distance = try? query.distance(to: evidence) else { continue }
+                    values[photoID] = min(values[photoID] ?? .infinity, Double(distance))
                 }
             }
-
-            for _ in 0..<min(Self.maximumConcurrentCandidates, candidates.count) {
-                if let candidate = iterator.next() { enqueue(candidate) }
-            }
-            for await (candidateID, values) in group {
-                result[candidateID] = values
-                if let candidate = iterator.next() { enqueue(candidate) }
-            }
-            return result
+            return (candidate.id, values)
         }
 
         var result = PhotoVisualEvidenceResult()

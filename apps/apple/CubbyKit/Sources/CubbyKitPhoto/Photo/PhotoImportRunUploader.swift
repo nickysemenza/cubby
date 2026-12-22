@@ -690,27 +690,16 @@ public actor PhotoImportRunUploader {
                 }
             }
         }
-        await withTaskGroup(of: Void.self) { group in
-            var next = 0
-            func enqueue() {
-                guard next < pending.count else { return }
-                let photo = pending[next]
-                next += 1
-                group.addTask {
-                    do {
-                        try await self.awaitDeviceConditions(report: report)
-                        await self.analyzeOne(photo, report: report)
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        await self.recordAnalysisFailure(photo, error: error)
-                    }
-                }
-            }
-            for _ in 0..<min(analysisConcurrency, pending.count) { enqueue() }
-            for await _ in group {
-                report?(progress)
-                enqueue()
+        _ = await pending.concurrentMap(limit: analysisConcurrency) { _ in
+            report?(progress)
+        } _: { photo in
+            do {
+                try await self.awaitDeviceConditions(report: report)
+                await self.analyzeOne(photo, report: report)
+            } catch is CancellationError {
+                return
+            } catch {
+                await self.recordAnalysisFailure(photo, error: error)
             }
         }
     }
