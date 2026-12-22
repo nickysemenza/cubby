@@ -145,7 +145,13 @@ const SPECIMEN_SPECS = {
     ["inline-text-diff", undefined, { compact: true }],
     ["external-link", "External links", { compact: true }],
     ["separator", undefined, { compact: true }],
-    "table",
+    [
+      "table",
+      "Table and SortableHead",
+      {
+        files: ["ui/primitives/table.tsx", "ui/primitives/sortable-head.tsx"],
+      },
+    ],
     ["code-block", "CodeBlock and PayloadBlock"],
     "json-renderer",
     "trace",
