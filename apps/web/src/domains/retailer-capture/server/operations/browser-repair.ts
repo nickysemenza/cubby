@@ -30,6 +30,7 @@ import {
   type BrowserRepairUndoRecord,
   type BrowserUndoDecisionInput,
   type PurchaseRepairRunInput,
+  type OrderSearch,
   type RepairAdmission,
   type StartPurchaseRepairInput,
   type StartPurchaseRepairOut,
@@ -116,6 +117,7 @@ import {
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-lifecycle";
 import {
+  controlRun,
   findRunScopeByShortcode,
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
@@ -208,6 +210,7 @@ import { stageListingReview } from "../repo/captured-label";
 import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
+import { provenLeads, searchInput } from "../repo/history-walk";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
@@ -698,7 +701,11 @@ export async function startPurchaseRepairRun(
     targetGrantId?: string;
     initialObservation?: BrowserCommandObservation;
     /** Nobody asked for this Run. The key admits it once. */
-    scheduled?: { clientKey: string; admission: RepairAdmission };
+    scheduled?: {
+      clientKey: string;
+      admission?: RepairAdmission;
+      search?: OrderSearch;
+    };
   },
 ): Promise<StartPurchaseRepairOut> {
   const input = await resolveRepairTarget(
@@ -898,7 +905,8 @@ export async function startPurchaseRepairRun(
     const persistedRunInput: PurchaseRepairRunInput = {
       ...runInput,
       ...(options?.targetGrantId && { targetGrantId: options.targetGrantId }),
-      ...(scheduled && { admission: scheduled.admission }),
+      ...(scheduled?.admission && { admission: scheduled.admission }),
+      ...(scheduled?.search && { search: scheduled.search }),
     };
     if (persistedRunInput.kind === "purchase_repair" && !scheduled) {
       // A repeat click joins the same grant and selection. Only the creator
@@ -911,17 +919,27 @@ export async function startPurchaseRepairRun(
     }
     if (runVendorAccountId) {
       await advisoryXactLock(tx, "run-vendor-account", runVendorAccountId);
-      const [active] = await tx
-        .select({ id: runTable.id })
+      const active = await tx
+        .select({
+          runPublicId: runTable.shortcode,
+          search: sql<boolean>`${runTable.input}->'search' IS NOT NULL`,
+        })
         .from(runTable)
         .where(
           and(
             eq(runTable.vendorAccountId, runVendorAccountId),
             inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
           ),
-        )
-        .limit(1);
-      if (active)
+        );
+      // A search nobody asked for gives way to its member.
+      if (!scheduled && active.every(({ search }) => search))
+        for (const { runPublicId } of active)
+          await controlRun(
+            databaseForTransaction(tx),
+            buildActorContext(actor.userId),
+            { runPublicId, action: "cancel" },
+          );
+      else if (active.length)
         throw createAppError(
           "RUN_CONTROL_REFUSED",
           "Another Run is active on this account. Finish or stop it before changing the scope.",
@@ -1803,6 +1821,37 @@ export async function loadPurchaseRepairContext(
     );
   }
 
+  const walk = searchInput(input);
+  if (walk)
+    return {
+      targetKind: "vendor_account",
+      orderEvidence: null,
+      mode: walk.mode,
+      purchase: null,
+      vendorAccount: {
+        id: walk.vendorAccountId,
+        shortcode: walk.vendorAccountShortcode,
+        vendorName: walk.vendorName,
+        vendorWebsite: null,
+        savedOrderUrls: [],
+        knownOrderIds: [],
+        purchases: [],
+        catalogCandidates: [],
+        history: walk.search?.history,
+        wanted: walk.search?.wanted.map(
+          ({ purchaseShortcode, date, total, cards }) => ({
+            purchaseShortcode,
+            date,
+            total,
+            cards,
+          }),
+        ),
+      },
+      product: null,
+      allowedOrigins: walk.allowedOrigins,
+      initialUrl: verifiedInitialUrl,
+      hasConnectedBrowser,
+    };
   if (input.targetKind === "vendor_account") {
     const generation = loaded.run.dispatchEventId;
     // A focused refresh needs the same duplicate checks as the full page.
@@ -2402,6 +2451,10 @@ export async function saveBrowserRepairProposal(
     }
   }
 
+  const { leads: reported, ...report } = input.proposal;
+  const leads = await provenLeads(db, loaded, observations, reported);
+  // A search leaves leads, never an offer to import.
+  if (leads) for (const finding of report.findings) delete finding.missingOrder;
   await validateMissingOrderFindings(
     db,
     observations,
@@ -2417,7 +2470,7 @@ export async function saveBrowserRepairProposal(
       db,
       loaded.member,
       loaded.input,
-      { ...input.proposal, actions: [] },
+      { ...report, ...(leads && { leads }), actions: [] },
       observations,
     ),
     observations,

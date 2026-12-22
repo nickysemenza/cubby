@@ -1495,7 +1495,7 @@ function observationContent(
       : {}),
     links,
     ...(visibleOrders.length ? { visibleOrders } : {}),
-    truncated: fullText.length >= BROWSER_COMMAND_MAX_TEXT_CHARS,
+    truncated: bundle.textCut ?? false,
   };
 }
 

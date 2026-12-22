@@ -1,7 +1,5 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
-import { cardLastFoursOn } from "@cubby/schemas/financial-account";
-import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -14,12 +12,10 @@ import type {
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
-import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -40,14 +36,12 @@ import {
   releaseUndoneItemization,
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
-import { resolveAccountPurchaserId } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   settleOrderEvidence,
   type SettleOrderOutcome,
 } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
-import { plainDateDaysBetween } from "~/lib/household-date";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import type {
   BrowserClipBundle,
@@ -55,16 +49,9 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  financialAccount,
-  financialTransaction,
-  financialTransactionAllocation,
-  purchase,
-  run as runTable,
-} from "~/server/db/schema";
+import { purchase, run as runTable } from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -106,6 +93,7 @@ import {
   type LoadedMail,
 } from "../repo/order-mail";
 import { isOrderTakenBack } from "../repo/order-number-guard";
+import { checkRecordedPayment } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
@@ -166,156 +154,6 @@ function tipAndRest({ charges, total }: ItemizePurchaseRequest["order"]) {
   const tipMinor = moneyToMinor(tip.amount);
   const restMinor = moneyToMinor(total) - tipMinor;
   return tipMinor > 0n && restMinor > 0n ? [restMinor, tipMinor] : [];
-}
-
-/** The bank may record an order some days late, and never early. */
-const PROOF_LAG_DAYS = 7;
-
-/**
- * Every card the page or either reading gives must be one of the paying
- * account's. Without a recorded order number the card is part of the match,
- * so an account whose cards Cubby does not know cannot settle it.
- *
- * What the page leaves out, the recorded payment must supply on its own: the
- * whole total for a payment printed without its amount, and for a date
- * printed without its year also a day near it on that very card. For a mail,
- * itself of about that day, the card may stay unprinted. Where the
- * page alone shows whose login it is, `proof` says if both readings give its
- * card, and the order must be from the week before the recorded date.
- *
- * Returns whether that card is the member's alone, as only then it shows whose
- * store account this is.
- */
-async function checkRecordedPayment(
-  tx: Database,
-  target: typeof purchase.$inferSelect,
-  {
-    cardEndings,
-    yearInferred,
-    mailedOn,
-    tenderInferred,
-    proof,
-  }: {
-    cardEndings: string[];
-    yearInferred: boolean;
-    /** The day the mail came, when a mail is the evidence. */
-    mailedOn: string | undefined;
-    tenderInferred: boolean;
-    proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
-  },
-  { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
-) {
-  const payments = (
-    await repositoryQueries(tx)
-      .select({
-        date: financialTransaction.transactionDate,
-        postedDate: financialTransaction.postedDate,
-        account: financialAccount,
-        amountMinor: financialTransactionAllocation.amountMinor,
-      })
-      .from(financialTransactionAllocation)
-      .innerJoin(
-        financialTransaction,
-        eq(
-          financialTransaction.id,
-          financialTransactionAllocation.transactionId,
-        ),
-      )
-      .innerJoin(
-        financialAccount,
-        eq(financialAccount.id, financialTransaction.accountId),
-      )
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, target.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      )
-  ).map(({ account, date, postedDate, amountMinor }) => {
-    const paidAt = date ?? postedDate;
-    const known = cardLastFoursOn(account.cardNumbers, paidAt);
-    return { account, paidAt, amountMinor, known };
-  });
-  const paidByCard = (known: readonly string[]) =>
-    cardEndings.length > 0 &&
-    cardEndings.every((lastFour) => known.includes(lastFour));
-  if (
-    cardEndings.length &&
-    payments.some(({ known }) =>
-      known.length ? !paidByCard(known) : target.orderId === null,
-    )
-  )
-    refuse(
-      "account_conflict",
-      "A card printed on the page is not a known card of the account that paid.",
-      "payments",
-    );
-  const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
-  // The day a mail came says less about the order's day than a printed one.
-  const window =
-    orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
-  const near = (day: string | null) =>
-    day !== null && Math.abs(plainDateDaysBetween(day, orderedAt)) <= window;
-  const lag = target.date ? plainDateDaysBetween(orderedAt, target.date) : -1;
-  if (
-    proof &&
-    !(
-      proof.cardAgreed &&
-      payments.length &&
-      paid === totalMinor &&
-      lag >= 0 &&
-      lag <= PROOF_LAG_DAYS &&
-      payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
-    )
-  )
-    refuse(
-      "needs_member",
-      "Nothing but this page shows whose login the browser has, and its total, date and card do not all match the recorded payment.",
-      "payments",
-    );
-  // Anyone can write a mail, and a stated total may come from this very one.
-  // One well before the payment only announces a charge.
-  if (
-    mailedOn &&
-    !(
-      payments.length &&
-      payments.every(
-        ({ paidAt }) =>
-          paidAt &&
-          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
-      )
-    )
-  )
-    refuse(
-      "needs_member",
-      "Cubby has no recorded payment for this mail, or only one from days after it came.",
-    );
-  if (
-    (yearInferred || tenderInferred) &&
-    (!payments.length || paid !== totalMinor)
-  )
-    refuse(
-      "needs_member",
-      "The page leaves out the year or the paid amount, and no recorded payment of the whole total supports it.",
-    );
-  if (
-    yearInferred &&
-    !payments.every(
-      ({ paidAt, known }) => near(paidAt) && (mailedOn || paidByCard(known)),
-    )
-  )
-    refuse(
-      "needs_member",
-      "The order's full date is not printed, and no recorded payment near that day on the printed card supports it.",
-    );
-  for (const { account, paidAt } of proof ? payments : [])
-    if (
-      !soleCardAccess(account.authorizedUsers, paidAt) ||
-      (await resolveAccountPurchaserId(tx, account, paidAt)) !==
-        proof?.ledgerPartyId
-    )
-      return false;
-  return true;
 }
 
 type CitedMail = Awaited<ReturnType<typeof citedOrderMail>>;
@@ -602,6 +440,12 @@ async function checkRequest(
   if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
+  // A search found this number in the browser, whose login no mail proves.
+  if (!pageRef && !target.orderId && isUnattended(scope.loaded.run))
+    refuse(
+      "needs_member",
+      "Cubby found this order by itself, so only the order's own page can prove it.",
+    );
   const cited = pageRef
     ? null
     : await citedOrderMail(tx, scope, request, mails, writing);

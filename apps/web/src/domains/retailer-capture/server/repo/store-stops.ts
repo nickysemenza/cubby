@@ -27,6 +27,15 @@ const asksMember = sql.join(
   sql`, `,
 );
 
+/** The member started a repair at this store after `at`, in any browser. */
+export const memberStartedSince = (at: SQL, member: SQL, store: SQL) =>
+  sql`EXISTS (SELECT 1 FROM ${run} own
+    WHERE ${notDeleted("own")} AND own.purpose = ${runPurpose.enum.purchase_repair}
+      AND own.trigger = ${runTrigger.enum.manual}
+      AND own.input->>'productId' IS NULL
+      AND own."ledgerPartyId" = ${member}
+      AND own."vendorId" = ${store} AND own."createdAt" > ${at})`;
+
 /**
  * The accounts whose store asked for a sign-in or a check, or where a history
  * check met another person's login, and nothing has shown since that this is
@@ -81,11 +90,6 @@ export const stoppedAccounts = sql`(
         AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`)}
         AND page.observation->>'kind' IN (${kind.enum.order}, ${kind.enum.order_list})
         AND page.observation->'challenge'->>'detected' = 'false')
-    AND NOT EXISTS (SELECT 1 FROM ${run} own
-      WHERE ${notDeleted("own")} AND own.purpose = ${runPurpose.enum.purchase_repair}
-        AND own.trigger = ${runTrigger.enum.manual}
-        AND own.input->>'productId' IS NULL
-        AND own."ledgerPartyId" = account."ledgerPartyId"
-        AND own."vendorId" = account."vendorId" AND own."createdAt" > stop.at
-        AND (stop.other_login OR NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} met
-          WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL))))`;
+    AND NOT (${memberStartedSince(sql`stop.at`, sql`account."ledgerPartyId"`, sql`account."vendorId"`)}
+      AND (stop.other_login OR NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} met
+        WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL))))`;

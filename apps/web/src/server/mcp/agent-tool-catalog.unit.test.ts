@@ -122,6 +122,15 @@ describe("agent tool catalog", () => {
     ).not.toMatch(/verify_staged_image|attach_product_cover/);
   });
 
+  it("has a search read the whole history, as only Cubby knows how far is enough", () => {
+    const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
+      unattended: true,
+    });
+    expect(instructions).toContain(
+      "until it links to no further page or you have read 5",
+    );
+  });
+
   it("keeps hosted instructions consistent with member-only actions", () => {
     const mail = workflowForRun("mail_import", "RUN-TEST").instructions;
     expect(mail).not.toContain("mail_search");

@@ -37,6 +37,7 @@ import {
   piRepairReport,
   purchaseRepairMode,
   accountReconciliationRequest,
+  orderSearch,
 } from "./browser-repair";
 import { runProgressStamp } from "./run-fields";
 
@@ -512,6 +513,10 @@ const purchaseRepairContextResult = z.object({
       remainingPurchases: z.int().nonnegative().optional(),
       focusOrderIds: z.array(z.string()).optional(),
       focusPurchaseShortcodes: z.array(z.string()).optional(),
+      history: z.string().optional(),
+      wanted: z
+        .array(orderSearch.shape.wanted.element.omit({ facts: true }))
+        .optional(),
       purchases: z.array(
         repairPurchaseSnapshot.omit({ catalogCandidates: true }),
       ),

@@ -1,6 +1,8 @@
 import {
   ACCOUNT_RECONCILIATION_PAGE_LIMIT,
   BROWSER_READ_BATCH_SIZE,
+  ORDER_SEARCH_PAGE_LIMIT,
+  PROOF_LAG_DAYS,
 } from "@cubby/schemas/browser-repair";
 import {
   type AgentImportRunPurpose,
@@ -285,7 +287,13 @@ const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answe
 - Read the target's own order page. Cubby refuses the store's home page, its order history, any other order and other views of this one. That page shows no links until its items are saved, and never a photo.
 - Do step 5a first. Once it is applied, call \`browser_reread\` once for the order page, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
 - Skip step 5d. Cubby refuses every item's listing. Report a Product without a cover as a finding.
-- If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.`;
+- If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.
+- A \`vendor_account\` target with \`wanted\` is a search instead, and only this item applies. Those purchases have no order number yet.
+  - Call \`browser_read\` without a URL first. It reads a known order's page, which has to show whose login this is. If that fails, report it and stop.
+  - Then call \`browser_read\` with the \`history\` URL. Follow its links to its other pages in order, leaving none out, until it links to no further page or you have read ${ORDER_SEARCH_PAGE_LIMIT}. Do not stop earlier, however old the orders are: only Cubby knows how far back is enough. Open no other order and reread nothing.
+  - An order fits a wanted purchase when its total is the same and it was placed on the purchase's date or at most ${PROOF_LAG_DAYS} days before. When the row prints a card, it has to be one of \`cards\`.
+  - Finish with \`propose_purchase_repair\`. Put every order that fits in \`leads\` with the wanted \`purchaseShortcode\` and the printed \`orderId\`, also when several fit one purchase. Report orders that only add up to a purchase together as a finding, not a lead. Name the wanted purchases nothing fits in one finding.
+  - If Cubby ends the search, report its reason and stop.`;
 
 /** The run carries identity and tools; the workflow is shared Markdown. */
 export function workflowForRun(

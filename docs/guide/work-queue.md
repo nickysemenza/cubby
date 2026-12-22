@@ -555,6 +555,33 @@ stop by a browser that is disconnected. It proves no login, so a Run Cubby start
 still has to show whose login it is before it saves anything.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
+
+When nothing else is left to start, Cubby may search a store's order history for
+Purchases with a recorded payment and no order number. It first opens an order
+of that account whose saved page already matched its payment in full. The page
+has to match again: number, date, total and a card only this member uses. If it does
+not, Cubby keeps nothing of it and reads no order list. Without such an order it
+does not search. In the same browser it then opens the
+vendor's saved order list address and at most five of that history's own
+pages, reached by links that differ only in `page`. The page's text and rows
+go to the coordinator, without pictures. One search answers for up to 50 Purchases at that store
+and account, runs at most once a day, and leaves leads in its report. It leaves out
+a Purchase recorded as another member's, paid with a card that another member alone uses, or with a payment that has no date.
+A lead changes nothing. It counts only when the list goes on below its order to one Cubby knows from more
+than a week before the Purchase's date, with no page left out or cut off, and prints the Purchase's total exactly once. It ends when the Purchase's date or payment changes, or when a
+newer search looks for that Purchase. When exactly one order fits a Purchase and no other, a separate
+repair starts on that order's page, which has to show number, date, total and the card that paid.
+That card may be shared with the member, but not one that another member alone uses. A receipt mail
+cannot stand in for that page.
+A list that links to an order whose number another member's account holds ends the search and
+drops its leads. A number that is only printed does not. After that, or after a search that never got
+to read the list or did not finish, that browser searches no history of this account for 30 days, or
+until the member starts a repair at that store. After a search that finished, only the Purchases it
+looked for wait like that.
+Repairs still start there, as each page has to prove itself.
+A member's own Run at the account cancels a search under way there, and a site
+the member blocked is never searched.
+
 Cubby starts at most three a day and ten in total, never close to or in quiet
 hours, and tries a Purchase again only when its evidence changes. A Purchase
 whose items a member took back is never tried again.

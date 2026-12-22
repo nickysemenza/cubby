@@ -1,0 +1,156 @@
+import {
+  browserCommandStatus,
+  type OrderSearch,
+} from "@cubby/schemas/browser-repair";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { runStatus } from "@cubby/schemas/run-fields";
+import { minorToMoney } from "@cubby/schemas/values/money";
+import { and, eq, gte, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+
+import type { Database } from "~/server/db";
+import { browserAgentCommand } from "~/server/db/browser-companion-schema";
+import { outer } from "~/server/db/helpers/related";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { purchase, run } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
+
+import { isAllowedBrowserHost } from "../policy/browser-policy";
+import { memberAccounts } from "../repo/grants";
+import { OTHER_LOGIN, provingOrder, searchFacts } from "../repo/history-walk";
+import { onAnothersCard, recordedPayments } from "../repo/recorded-payments";
+import {
+  CANDIDATE_LIMIT,
+  mayOpen,
+  openRun,
+  paid,
+  purchasesToRepair,
+  type Browser,
+} from "../repo/repair-admission";
+import { readMemberSettings } from "../repo/settings";
+import { resolveStoreVendor } from "../repo/store-resolver";
+import { memberStartedSince } from "../repo/store-stops";
+import { historyBookmark } from "./browser-command-lifecycle";
+
+const logger = createLogger("order-search");
+const WAIT_DAYS = 30;
+
+/**
+ * A store's order history to search, and the purchases there without an order
+ * number. One history is searched once a day at most, and only where the vendor
+ * has a bookmark of it and a known order can prove the login first. What a
+ * search of this browser was given waits 30 days, or until the member starts a
+ * repair at that store. The whole account waits after one that did not finish,
+ * never read the history or met another member's login.
+ */
+export async function nextOrderSearch(
+  db: Database,
+  browser: Browser,
+  today: Date,
+) {
+  const { grantId, member } = browser;
+  const settings = await readMemberSettings(db, member);
+  const q = repositoryQueries(db);
+  const page = (which: SQL) =>
+    sql`EXISTS (SELECT 1 FROM ${browserAgentCommand} page
+      WHERE page."runId" = ${outer(run.id)} AND ${which})`;
+  const read = page(sql`page.status = ${browserCommandStatus.enum.completed}
+    AND page.url = ${outer(run.input)}->'search'->>'history'`);
+  const waits = sql<boolean>`(${run.input}->>'targetGrantId' = ${grantId}
+    AND ${gte(run.createdAt, new Date(today.getTime() - WAIT_DAYS * 86_400_000))}
+    AND NOT ${memberStartedSince(outer(run.createdAt), outer(run.ledgerPartyId), outer(run.vendorId))})`;
+  const failed = sql`(${ne(run.status, runStatus.enum.completed)} OR NOT ${read}
+    OR ${page(sql`page."errorCode" = ${OTHER_LOGIN}`)})`;
+  for (const account of await memberAccounts(db, member)) {
+    const start = historyBookmark({
+      website: account.website,
+      history: account.historyBookmark,
+    });
+    const host = start && new URL(start).hostname;
+    if (
+      !host ||
+      !isAllowedBrowserHost(host, settings) ||
+      !(await mayOpen(db, browser, account))
+    )
+      continue;
+    const accountId = parseEntityId("vendorAccount", account.vendorAccountId);
+    const runs = await q
+      .select({
+        search: sql<OrderSearch | null>`${run.input}->'search'`,
+        waits,
+        busy: sql<boolean>`${openRun} OR (${run.input}->'search' IS NOT NULL
+          AND (${gte(run.createdAt, today)} OR (${waits} AND ${failed})))`,
+      })
+      .from(run)
+      .where(
+        and(
+          eq(run.vendorAccountId, accountId),
+          or(openRun, sql`${run.input}->'search' IS NOT NULL`),
+        ),
+      );
+    if (runs.some(({ busy }) => busy)) continue;
+    const given = new Set(
+      runs.flatMap(
+        ({ search, waits }) =>
+          (waits && search?.wanted.map(({ facts }) => facts)) || [],
+      ),
+    );
+    const rows = await purchasesToRepair(
+      db,
+      browser,
+      [account],
+      and(isNull(purchase.orderId), paid),
+    );
+    const wanted: OrderSearch["wanted"] = [];
+    for (const { id, shortcode, date, money, open, askedAt } of rows) {
+      if (wanted.length === CANDIDATE_LIMIT) break;
+      const facts = await searchFacts(
+        start,
+        account.vendorAccountId,
+        grantId,
+        id,
+        date,
+        money,
+      );
+      if (open || askedAt || !date || given.has(facts)) continue;
+      const payments = await recordedPayments(db, id);
+      // Without its day a payment proves no order, nor who used the card.
+      if (
+        payments.some(({ paidAt }) => !paidAt) ||
+        (await onAnothersCard(db, payments, member.ledgerPartyId))
+      )
+        continue;
+      wanted.push({
+        purchaseShortcode: parseShortcodeFor("purchase", shortcode),
+        date,
+        total: minorToMoney(
+          payments.reduce((sum, { amountMinor }) => sum + amountMinor, 0n),
+        ),
+        cards: [...new Set(payments.flatMap(({ known: cards }) => cards))],
+        facts,
+      });
+    }
+    if (!wanted.length) continue;
+    const known = await provingOrder(db, member, account);
+    if (!known) {
+      logger.info("No known order proves this login, so nothing is searched", {
+        vendorAccountId: accountId,
+      });
+      continue;
+    }
+    const store = await resolveStoreVendor(db, member, host);
+    if (
+      isAllowedBrowserHost(new URL(known.url).hostname, settings) &&
+      store.kind === "resolved" &&
+      store.account?.vendorAccountId === account.vendorAccountId
+    )
+      return {
+        vendorAccount: parseShortcodeFor(
+          "vendorAccount",
+          account.vendorAccountShortcode,
+        ),
+        url: known.url,
+        search: { history: start, knownPurchaseId: known.purchaseId, wanted },
+      };
+  }
+  return null;
+}

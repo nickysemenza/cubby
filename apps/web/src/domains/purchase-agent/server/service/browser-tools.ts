@@ -1601,7 +1601,11 @@ export function browserRepairExtension(input: {
               proposalId,
               taskId: String(api.taskId),
               status: saved.status,
-              proposal: { ...proposal, actions: [] },
+              proposal: {
+                summary: proposal.summary,
+                findings: proposal.findings,
+                actions: [],
+              },
               approvedActionIds: null,
               applyResult: null,
             };

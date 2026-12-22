@@ -447,6 +447,44 @@ test("a large menu cannot crowd out another landmark or a page continuation", as
   expect(links?.length).toBeLessThanOrEqual(20);
 });
 
+test("a history cut at the end of a line says so", async () => {
+  const host = "books.example.com";
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://" + host + "/orders";
+  const head = "Order history\nOrders placed\n";
+  const filler = "x".repeat(24_000 - head.length - 1);
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const page = `<title>Order history</title><main><h1>Order history</h1>
+      <p>Orders placed</p><p>${filler}</p>`;
+    await harness.serve(url, `${page}</main>`);
+    await harness.serve(url + "/older", `${page}<p>SYN-9001</p></main>`);
+    queueRead(mock, url, host);
+    queueRead(mock, url + "/older", host);
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(2);
+    expect(
+      mock.results.map((result) =>
+        result.outcome === "completed"
+          ? [
+              result.observation.url,
+              result.observation.text === head + filler,
+              result.observation.truncated,
+            ]
+          : result,
+      ),
+    ).toEqual([
+      [url, true, false],
+      [url + "/older", true, true],
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a long history retains printed orders beyond the clip preview limit", async () => {
   const host = "books.example.com";
   const harness = await launch("consented");
