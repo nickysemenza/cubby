@@ -4,15 +4,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   emailMatchesShopOrderContent,
   extractShopTrackingNumbers,
-  normalizeTrackingNumber,
   shopOrderContentMatchWindows,
 } from "./shop-order-emails";
 
 describe("shop-order-emails matching helpers", () => {
   it("normalizes and deduplicates fulfillment tracking numbers", () => {
-    expect(normalizeTrackingNumber("1z-999 aa1 0123 4567 84")).toBe(
-      "1Z999AA10123456784",
-    );
     expect(
       extractShopTrackingNumbers({
         fulfillment: {

@@ -6,7 +6,10 @@ import type {
   RecordShipmentEvidenceInput,
   ShipmentEvidence,
 } from "@cubby/schemas/shipment-evidence";
-import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
+import {
+  shipmentTrackingComparisonKey,
+  shipmentTrackingIdentityNumber,
+} from "@cubby/schemas/shipment-fields";
 import { eq, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
@@ -23,6 +26,7 @@ import {
   shipmentEventDaySql,
   shipmentIdentityCandidatesSql,
   shipmentIdentityWindowSql,
+  shipmentTrackingComparisonKeySql,
   shipmentTrackingKeySql,
   shipmentTrackingRefsSql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
@@ -1737,6 +1741,22 @@ describe("App-owned Shipment identity writer — Wave C2g-2 (0 triggers & 0 func
       .from(shipment)
       .where(eq(shipment.id, rowA!.id));
     expect(updated[0]?.trackingNumber).toBe("compat-key-a");
+  });
+
+  it.each([
+    ["9400-1092-0609-4434-0000-15", "9400109206094434000015"],
+    ["420 94110 9400-1092-0609-4434-0000-15", "9400109206094434000015"],
+    ["420941101234 9400109206094434000015", "9400109206094434000015"],
+    ["1z-999 aa1.01 2345 6784", "1Z999AA10123456784"],
+    // Not a USPS number behind the prefix, so the prefix stays.
+    ["42094110123456789012", "42094110123456789012"],
+    ["--", ""],
+  ])("compares %s as %s in TypeScript and SQL", async (raw, key) => {
+    expect(shipmentTrackingComparisonKey(raw)).toBe(key);
+    const { rows } = await getDb(ctx.db).execute<{ key: string }>(
+      sql`SELECT ${shipmentTrackingComparisonKeySql(sql`${raw}::text`)} AS key`,
+    );
+    expect(rows).toEqual([{ key }]);
   });
 
   it("uses PostgreSQL tracking-key normalization for Unicode whitespace transitions (AB123 -> AB\\u00A0123 and AB\\uFEFF123) so ShipmentTrackingKey and uniqueness never drift", async () => {

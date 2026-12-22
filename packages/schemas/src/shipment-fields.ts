@@ -104,6 +104,15 @@ export function shipmentTrackingIdentityNumber(value: string) {
   return USPS_TRACKING_NUMBER_PATTERN.exec(normalized)?.[1] ?? normalized;
 }
 
+/**
+ * The key two printed tracking numbers are compared by: punctuation removed,
+ * then the USPS routing prefix. Compute it for both sides. Never store it, and
+ * never look it up against a stored `shipmentTrackingIdentityNumber`, which
+ * keeps hyphens. SQL twin: `shipmentTrackingComparisonKeySql`.
+ */
+export const shipmentTrackingComparisonKey = (value: string) =>
+  shipmentTrackingIdentityNumber(value.replaceAll(/[^A-Za-z0-9]/gu, ""));
+
 export const shipmentEventKind = z.enum([
   "label_created",
   "vendor_shipped",

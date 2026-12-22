@@ -80,6 +80,12 @@ export function shipmentTrackingKeySql(
   >`regexp_replace(upper(regexp_replace(${valueExpr}, '[[:space:]]', '', 'g')), ${sql.raw(USPS_TRACKING_KEY_REGEX_LITERAL)}, '\\1')`;
 }
 
+/** SQL twin of `shipmentTrackingComparisonKey`: compare both sides by it. */
+export const shipmentTrackingComparisonKeySql = (valueExpr: SQLWrapper) =>
+  shipmentTrackingKeySql(
+    sql`regexp_replace(${valueExpr}, '[^A-Za-z0-9]', '', 'g')`,
+  );
+
 /**
  * Inline SQL equivalent of `shipment_carrier_key(code text) RETURNS text`.
  *

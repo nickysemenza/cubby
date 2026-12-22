@@ -28,6 +28,7 @@ import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence"
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
+  shipmentTrackingComparisonKey,
   shipmentTrackingIdentityNumber,
 } from "@cubby/schemas/shipment-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
@@ -56,6 +57,7 @@ import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recogn
 import {
   shipmentIdentityCandidatesSql,
   shipmentIdentityWindowSql,
+  shipmentTrackingComparisonKeySql,
   shipmentTrackingKeySql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -94,9 +96,6 @@ export function purchaseOwnerMatchesParty(input: {
   }
   return effectiveOwner === null || effectiveOwner === input.partyId;
 }
-
-const normalizeTrackingNumber = (raw: string): string =>
-  raw.replace(/[^A-Za-z0-9]/gu, "").toUpperCase();
 
 const emailOrderKeysSchema = z.array(z.string());
 
@@ -172,7 +171,7 @@ export function selectShopOrderBridgePurchase(input: {
     }
 
     const normalized = row.trackingNumber
-      ? normalizeTrackingNumber(row.trackingNumber)
+      ? shipmentTrackingComparisonKey(row.trackingNumber)
       : "";
     unconfirmedVendorMismatches.push({
       shipmentId: row.shipmentId,
@@ -361,7 +360,7 @@ export async function findPurchaseForShopOrderViaShipment(
       purchaseId: string;
     }>(sql`
       SELECT DISTINCT
-        upper(regexp_replace(coalesce(tk->>'number', ''), '[^A-Za-z0-9]', '', 'g')) AS "trackingNumber",
+        ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)} AS "trackingNumber",
         assoc."purchaseId"
       FROM "Email"
       CROSS JOIN LATERAL jsonb_array_elements(
@@ -370,7 +369,7 @@ export async function findPurchaseForShopOrderViaShipment(
       CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) assoc
       WHERE ${notDeleted("Email")}
         AND "Email"."ledgerPartyId" = ${shopOrderRow.ledgerPartyId}::uuid
-        AND upper(regexp_replace(coalesce(tk->>'number', ''), '[^A-Za-z0-9]', '', 'g')) = ANY(${textArrayParam(trackingNums)})
+        AND ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)} = ANY(${textArrayParam(trackingNums)})
         AND assoc."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
     `);
     for (const hit of confirmedByTracking.rows) {
@@ -564,7 +563,7 @@ async function findTrackingLinkedPurchases(
       AND jsonb_typeof("Email"."trackingKeys") = 'array'
       AND EXISTS (
         SELECT 1 FROM jsonb_array_elements("Email"."trackingKeys") tk(entry)
-        WHERE upper(regexp_replace(tk.entry->>'number', '[^A-Za-z0-9]', '', 'g'))
+        WHERE ${shipmentTrackingComparisonKeySql(sql`tk.entry->>'number'`)}
           = ANY(${textArrayParam([...input.trackingNumbers])})
       )
     LIMIT 10
@@ -594,6 +593,8 @@ async function resolveCarrierOnlyPurchase(
     mirrorOwner: LedgerPartyId | null;
   },
 ): Promise<ResolvedShipmentPurchase | null> {
+  // The stored identity number, not the comparison key: the Email index holds
+  // canonical numbers, and the rival check must find every Shipment under it.
   const number = shipmentTrackingIdentityNumber(input.trackingNumber);
   if (number.length < 8 || !/\d/u.test(number)) return null;
   const family = input.carrierName
@@ -1082,7 +1083,7 @@ export async function resolveShipmentPurchaseFromSources(
           (extra) => extra.trackingNumber,
         ),
       ]
-        .flatMap((raw) => (raw ? [normalizeTrackingNumber(raw)] : []))
+        .flatMap((raw) => (raw ? [shipmentTrackingComparisonKey(raw)] : []))
         .filter((number) => number.length >= 8),
     ),
   ];
