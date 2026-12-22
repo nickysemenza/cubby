@@ -1015,8 +1015,8 @@ async function readOrder(
  * Vendor-scoped normalized key serializes clips of one order from any of the
  * store's hosts, and the page URL keys catch an order with no number.
  */
-async function captureKeys(
-  input: BrowserClipInput,
+export async function captureKeys(
+  input: Pick<BrowserClipInput, "pageUrl" | "canonicalUrl">,
   host: string,
   vendorId: string,
   orderId: string | null,

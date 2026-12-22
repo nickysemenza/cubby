@@ -5,7 +5,7 @@ import {
   isBrowserReviewHeld,
   withoutBrowserReviewHold,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 
 import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
 import {
@@ -42,6 +42,8 @@ export async function findUnreleasedHold(
     alternateExternalKeys?: readonly string[];
     orderId: string | null;
     aliases?: readonly string[];
+    /** Holds the caller answers for itself, such as an undone itemization's. */
+    exceptIds?: readonly string[];
   },
 ): Promise<string | null> {
   const externalKeys = [
@@ -83,6 +85,9 @@ export async function findUnreleasedHold(
             : undefined,
           sql`false`,
         ),
+        receipt.exceptIds?.length
+          ? notInArray(sourceOrderObservation.id, [...receipt.exceptIds])
+          : undefined,
         browserHoldSql(),
       ),
     )

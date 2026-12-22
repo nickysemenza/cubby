@@ -867,6 +867,9 @@ export async function loadProtectedExpenseIds(
           inArray(auditLog.entityId, [...expenseIds]),
           eq(auditLog.action, "update"),
           ne(auditLog.channel, "system"),
+          // The kernel's own replacement of a bank lump, undone since, is not
+          // a member edit. The undo leaves its own decision on the Expense.
+          sql`NOT coalesce(jsonb_exists(${auditLog.changes}, 'replacedByItemization'), false)`,
         ),
       ),
     q
@@ -7013,7 +7016,7 @@ async function reconcileBankTransactionTarget(
   });
 }
 
-async function softDeleteEntityRows(
+export async function softDeleteEntityRows(
   tx: Database,
   entityKind: "purchase" | "expense",
   ids: readonly string[],
@@ -7152,7 +7155,7 @@ function buildObservationFactKeys(
   return [...keys];
 }
 
-async function syncObservationFactKeys(
+export async function syncObservationFactKeys(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
   options: {

@@ -123,9 +123,12 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /** The capture's own observation: this member, Vendor, source key and bytes. */
-async function readCapturedObservation(
+export async function readCapturedObservation(
   db: Database,
-  input: SettleCapturedReceiptInput,
+  input: Pick<
+    SettleCapturedReceiptInput,
+    "ledgerPartyId" | "vendorId" | "externalKey" | "checksum" | "orderId"
+  >,
 ) {
   const rows = await repositoryQueries(db)
     .select()
