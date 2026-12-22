@@ -730,6 +730,7 @@ const rollupSql = (entity: Entity, rollup: Rollup, table: PgTable): SQL => {
       ? [sql`${isNull(sql`${firstAlias}."deletedAt"`)}`]
       : []),
     ...rollup.absent.map((column) => sql`${leaf(column)} IS NULL`),
+    ...rollup.unset.map((column) => sql`NOT ${leaf(column)}`),
   ];
   const joins = rest.length ? sql` ${renderJoins({ hops: rest })}` : sql``;
   return sql`(SELECT ${aggregate} FROM ${sql.identifier(first.relation ?? first.table)} ${firstAlias}${joins} WHERE ${sql.join(conditions, sql` AND `)})`;

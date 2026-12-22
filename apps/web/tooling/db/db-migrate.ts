@@ -898,6 +898,52 @@ export async function refreshPlannedLineTotals(
       "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
 }
 
+// Search hits kept the Purchase and Vendor totals of the day they were indexed,
+// and stored brand spend counted planned lines and missed cost edits. Request
+// each record whose stored total differs from its incurred lines; once those
+// are recomputed, a later deploy requests nothing.
+export async function refreshSearchedSpend(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  const shown = (key: string) =>
+    sql`(d."fieldFacts" #>> ${`{fields,${key},result,decision,outcome,value}`}::text[])::numeric`;
+  await db.execute(sql`
+    WITH line AS MATERIALIZED (
+      SELECT p.id AS "purchaseId", p."vendorId", g."brandId", e."costMinor"
+      FROM "Purchase" p
+      JOIN "Expense" e ON e."purchaseId" = p.id AND e."deletedAt" IS NULL AND NOT e.future
+      LEFT JOIN "Product" g ON g.id = e."productId" AND g."deletedAt" IS NULL
+      WHERE p."deletedAt" IS NULL
+    ), stale AS (
+      SELECT 'table:Purchase' AS compute, d."entityId"
+      FROM "SearchDocument" d
+      JOIN "Purchase" r ON r.id = d."entityId" AND r."deletedAt" IS NULL
+      LEFT JOIN (SELECT "purchaseId" AS id, sum("costMinor") AS cents FROM line GROUP BY 1) t ON t.id = d."entityId"
+      WHERE d."deletedAt" IS NULL
+        AND round(${shown("expenseTotal")} * 100) <> coalesce(t.cents, 0)
+      UNION
+      SELECT 'table:Vendor', d."entityId"
+      FROM "SearchDocument" d
+      JOIN "Vendor" r ON r.id = d."entityId" AND r."deletedAt" IS NULL
+      LEFT JOIN (SELECT "vendorId" AS id, sum("costMinor") AS cents FROM line GROUP BY 1) t ON t.id = d."entityId"
+      WHERE d."deletedAt" IS NULL
+        AND round(${shown("spend")} * 100) <> coalesce(t.cents, 0)
+      UNION
+      SELECT 'table:Vendor', s."vendorId"
+      FROM "VendorReadSnapshot" s
+      JOIN "Vendor" v ON v.id = s."vendorId" AND v."deletedAt" IS NULL
+      LEFT JOIN (SELECT "brandId" AS id, sum("costMinor") AS cents FROM line GROUP BY 1) t ON t.id = s."vendorId"
+      WHERE s."brandSpendCents" <> coalesce(t.cents, 0)
+    )
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+    SELECT compute, "entityId", ${derivedWriteOpSchema.enum.insert},
+      clock_timestamp() - interval '15 minutes'
+    FROM stale
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = EXCLUDED.op, version = DEFAULT, columns = NULL,
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -924,6 +970,7 @@ async function main(): Promise<void> {
       await refreshNegativeAdjustmentShares(db);
       await refreshSuggestedCategoryShares(db);
       await refreshPlannedLineTotals(db);
+      await refreshSearchedSpend(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {

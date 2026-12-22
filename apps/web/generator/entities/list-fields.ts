@@ -474,7 +474,7 @@ const rollupNumericKinds = new Set(["number", "currency", "integer"]);
  * A `rollup` derived entry: its relation path compiles like `via`, then the
  * aggregate is checked against what the path ends in. `count` needs a path
  * to a list of records; `sum` a numeric stored field; `min`/`max` a numeric
- * or date one. `absent` names stored fields of the path's last entity.
+ * or date one. `absent` and `unset` name stored fields of the path's last entity.
  */
 const compileRollup = (
   owner: CompiledEntity,
@@ -482,6 +482,7 @@ const compileRollup = (
     rollup: "count" | "sum" | "min" | "max";
     via: string;
     absent?: readonly string[];
+    unset?: readonly string[];
   },
   byKey: ReadonlyMap<string, CompiledEntity>,
   context: string,
@@ -517,14 +518,15 @@ const compileRollup = (
         `${context} cannot ${entry.rollup} ${terminal.column} (${terminal.fieldKind}).`,
       );
   }
-  const absent = (entry.absent ?? []).map((field) => {
-    const stored = target.fieldModel.storage.find(({ key }) => key === field);
-    if (stored === undefined)
-      throw new EntityDeclarationError(
-        `${context} absent ${field} is not a stored field of ${target.key}.`,
-      );
-    return stored.column;
-  });
+  const storedColumns = (option: "absent" | "unset") =>
+    (entry[option] ?? []).map((field) => {
+      const stored = target.fieldModel.storage.find(({ key }) => key === field);
+      if (stored === undefined)
+        throw new EntityDeclarationError(
+          `${context} ${option} ${field} is not a stored field of ${target.key}.`,
+        );
+      return stored.column;
+    });
   const dated = terminal?.fieldKind === "date";
   return {
     shape: "value",
@@ -539,7 +541,8 @@ const compileRollup = (
       steps: via.steps,
       target: via.target,
       column: terminal?.column ?? null,
-      absent,
+      absent: storedColumns("absent"),
+      unset: storedColumns("unset"),
     },
   };
 };
