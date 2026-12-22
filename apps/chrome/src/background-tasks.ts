@@ -778,31 +778,6 @@ function snapshotQueryMatches(snapshotUrl: URL, settled: URL): boolean {
   return true;
 }
 
-export type InspectableSnapshot = {
-  pageUrl: string;
-  challenge: boolean;
-};
-
-type DomStatus = Pick<
-  Awaited<ReturnType<typeof waitForStableDom>>,
-  "ready" | "settled" | "primaryChars"
->;
-
-export type InspectUrlResult<TSnapshot extends InspectableSnapshot> =
-  | {
-      ok: true;
-      requestedUrl: string;
-      landedUrl: string | null;
-      needsHuman: "captcha" | "login_required" | null;
-      redirectedToRoot: boolean;
-      redirectedHost: boolean;
-      loadMs?: number;
-      settleMs?: number;
-      dom?: DomStatus;
-      snapshot: TSnapshot | null;
-    }
-  | { ok: false; message: string };
-
 type GuardedTabOutcome =
   | {
       ok: true;
@@ -810,7 +785,6 @@ type GuardedTabOutcome =
       expectedHost: string;
       loadMs: number;
       settleMs: number;
-      dom?: DomStatus;
       settledTab: chrome.tabs.Tab;
       observed: Awaited<ReturnType<typeof currentDocument>>;
       documentId?: string;
@@ -860,8 +834,8 @@ export async function waitForTabDom(
 }
 
 /**
- * Shared guarded background-tab loader for `inspectUrlInBackground`,
- * `captureUrlInBackground`, and Pi `executeClaimedAgentCommand`.
+ * Shared guarded background-tab loader for `captureUrlInBackground` and Pi
+ * `executeClaimedAgentCommand`.
  * Caller MUST close `result.tabId` (when defined) and clear the `"runner"`
  * session in `finally`.
  */
@@ -1014,22 +988,21 @@ async function openGuardedBackgroundTab(options: {
       ? previous.documentId
       : undefined;
   const settleStart = performance.now();
-  const wait = options.exactUrl
-    ? undefined
-    : await waitForTabDom(
-        tabId,
-        {
-          quietMs: 350,
-          maxWaitMs: options.maxWaitMs ?? 8_500,
-          navigationOnly:
-            options.homepageDiscovery === true &&
-            requestedIsRoot &&
-            !requestedUrl.hash &&
-            isPlainHomepageUrl(loadedCheck.parsed) &&
-            !loadedCheck.parsed.hash,
-        },
-        documentId,
-      );
+  if (!options.exactUrl)
+    await waitForTabDom(
+      tabId,
+      {
+        quietMs: 350,
+        maxWaitMs: options.maxWaitMs ?? 8_500,
+        navigationOnly:
+          options.homepageDiscovery === true &&
+          requestedIsRoot &&
+          !requestedUrl.hash &&
+          isPlainHomepageUrl(loadedCheck.parsed) &&
+          !loadedCheck.parsed.hash,
+      },
+      documentId,
+    );
 
   const settleMs = Math.round(performance.now() - settleStart);
   const settled = await chrome.tabs.get(tabId).catch(() => null);
@@ -1061,13 +1034,6 @@ async function openGuardedBackgroundTab(options: {
     expectedHost,
     loadMs,
     settleMs,
-    ...(wait && {
-      dom: {
-        ready: wait.ready,
-        settled: wait.settled,
-        primaryChars: wait.primaryChars,
-      },
-    }),
     settledTab: settled,
     observed:
       probe?.documentId && probe.result
@@ -1193,150 +1159,6 @@ async function verifyPostReadDocument(options: {
   if (!liveSameDocument || !snapshotSameDocument)
     return { ok: false, kind: "navigated" };
   return { ok: true };
-}
-
-/**
- * Local-only, strictly read-only inspection of one URL in the collapsed
- * "Cubby" tab group. Never posts to Cubby or stages media; closes the tab in
- * `finally`. Exposed only over local nativeMessaging, never web pages.
- */
-export async function inspectUrlInBackground<
-  TSnapshot extends InspectableSnapshot,
->(
-  url: string,
-  readDebug: (tabId: number) => Promise<TSnapshot | null>,
-): Promise<InspectUrlResult<TSnapshot>> {
-  const state = await readState();
-  if (isCubbyOrigin(url, state.connection))
-    return { ok: false, message: "Cubby doesn’t inspect its own pages." };
-  if (!isHttpsUrl(url) || isDenied(url, state))
-    return { ok: false, message: "Cubby doesn’t read this address." };
-  if (!(await hasHostPermission(url)))
-    return {
-      ok: false,
-      message: `Grant ${BROWSER_NAME} access to ${displayDomain(url)} in the extension first.`,
-    };
-  return navigator.locks.request(
-    RUNNER_LOCK,
-    { ifAvailable: true },
-    async (lock): Promise<InspectUrlResult<TSnapshot>> => {
-      if (!lock)
-        return { ok: false, message: "Another capture is already running." };
-      if (isUpdateActivating())
-        return {
-          ok: false,
-          message: "Cubby Capture is reloading an update.",
-        };
-      const initialState = await readState();
-      const initialGrantId = initialState.config?.config.grant.id ?? null;
-      let tabId: number | undefined;
-      try {
-        const guarded = await openGuardedBackgroundTab({
-          url,
-          taskId: "inspect-url",
-          grantId: initialGrantId,
-          allowRootRedirect: true,
-          homepageDiscovery: true,
-        });
-        tabId = guarded.tabId;
-        if (!guarded.ok) {
-          if (guarded.kind === "human") {
-            return {
-              ok: true,
-              requestedUrl: url,
-              landedUrl: bareUrl(guarded.url),
-              needsHuman: guarded.reason ?? "login_required",
-              redirectedToRoot: Boolean(guarded.redirectedToRoot),
-              redirectedHost: Boolean(guarded.redirectedHost),
-              snapshot: null,
-            };
-          }
-          if (guarded.kind === "host_mismatch") {
-            return {
-              ok: true,
-              requestedUrl: url,
-              landedUrl: bareUrl(guarded.url),
-              needsHuman: null,
-              redirectedToRoot: false,
-              redirectedHost: true,
-              snapshot: null,
-            };
-          }
-          return {
-            ok: false,
-            message:
-              guarded.kind === "timeout"
-                ? "The page took too long to load."
-                : guarded.kind === "tab_closed"
-                  ? "The page closed before inspection."
-                  : guarded.kind === "denied"
-                    ? "Redirected to a denied domain."
-                    : "Couldn’t open background tab.",
-          };
-        }
-        const timings = {
-          loadMs: guarded.loadMs,
-          settleMs: guarded.settleMs,
-          ...(guarded.dom && { dom: guarded.dom }),
-        };
-        const snapshot = await readDebug(guarded.tabId);
-        const post = await verifyPostReadDocument({
-          tabId: guarded.tabId,
-          expectedHost: guarded.expectedHost,
-          settledParsed: guarded.settledParsed,
-          ...(snapshot?.pageUrl ? { snapshotUrl: snapshot.pageUrl } : {}),
-        });
-        if (!post.ok) {
-          if (post.kind === "human") {
-            return {
-              ok: true,
-              requestedUrl: url,
-              landedUrl: bareUrl(post.url),
-              needsHuman: post.reason ?? "login_required",
-              redirectedToRoot: false,
-              redirectedHost: Boolean(post.redirectedHost),
-              ...timings,
-              snapshot: null,
-            };
-          }
-          return {
-            ok: false,
-            message:
-              post.kind === "denied"
-                ? "Redirected to a denied domain."
-                : "The page navigated away during inspection.",
-          };
-        }
-        if (snapshot?.challenge) {
-          return {
-            ok: true,
-            requestedUrl: url,
-            landedUrl: bareUrl(snapshot.pageUrl),
-            needsHuman: "login_required",
-            redirectedToRoot: guarded.redirectedToRoot,
-            redirectedHost: false,
-            ...timings,
-            snapshot: null,
-          };
-        }
-        return {
-          ok: true,
-          requestedUrl: url,
-          landedUrl: bareUrl(snapshot?.pageUrl ?? guarded.settledTab.url),
-          needsHuman: null,
-          redirectedToRoot: guarded.redirectedToRoot,
-          redirectedHost: false,
-          ...timings,
-          snapshot,
-        };
-      } catch {
-        return { ok: false, message: "Couldn’t inspect that page." };
-      } finally {
-        if (tabId !== undefined) await closeTab(tabId);
-        await writeRunnerSession(null);
-      }
-    },
-  );
 }
 
 async function isUnverifiedConfigOnlyMiss(
@@ -1720,8 +1542,7 @@ function observationContent(
   };
 }
 
-// Keep local diagnostics on the same final link budget and row checks as Pi.
-export function observationNavigation(
+function observationNavigation(
   bundle: PageBundle,
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
   postState: ExtensionState,

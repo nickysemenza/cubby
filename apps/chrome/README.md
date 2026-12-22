@@ -287,21 +287,6 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
-- On Chrome with the native host installed, use
-  `pnpm --dir apps/chrome native-host:call '{"command":"inspectActiveTab"}'`
-  or `{"command":"inspectUrl","payload":{"url":"https://shop.example/orders"}}`
-  for a permitted page.
-  They require no DevTools connection. For a slow `inspectUrl` read, compare
-  `loadMs` (opening and loading the tab) with `settleMs` (waiting for the DOM).
-  When available, `dom.ready` reports whether the primary content looked ready
-  and `dom.settled` reports whether the page went quiet before the deadline.
-  On order pages,
-  `accountProof` distinguishes a missing marker, an invalid or conflicting
-  marker, a change during inspection, and recognized profile sources.
-  When generic proof is missing or conflicting, `accountSignals` shows
-  which visible markers exist in the header or navigation. These flags
-  contain no identifiers and cannot authorize an account. Recognition
-  alone does not enroll an account.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
   use **Retry sync**. Check **Chrome access** if the extension reports missing
   site access. Use **Pause browser** to stop all browser reads temporarily. Use **Disable
@@ -367,7 +352,8 @@ installed release connected to production.
 Offline Cubby disables coordinator dispatch. Use the
 [subscription replay](../../docs/guide/pi-acceptance.md#real-inference-with-simulated-surroundings)
 for model checks with fictional pages. To inspect a real signed-in page
-without changing the installed connection, use the native bridge below.
+without changing the installed connection, start a repair Run for it, or use
+the DevTools bridge below.
 
 ### Private Capture corpus
 

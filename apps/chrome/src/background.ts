@@ -37,10 +37,8 @@ import {
   type SearchResponse,
 } from "./api.ts";
 import {
-  observationNavigation,
   buildSeedObservationForTab,
   captureUrlInBackground,
-  inspectUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
   hasBusyEvidenceSlots,
@@ -50,7 +48,6 @@ import {
   waitForTabDom,
 } from "./background-tasks.ts";
 import {
-  inspectEvidenceAccess,
   readEvidenceDocument,
   supportsBrowserEvidence,
 } from "./background-evidence.ts";
@@ -73,7 +70,6 @@ import {
   hasHostPermission,
   isConfigFresh,
   isConfigUsableForSettledPage,
-  isCubbyOrigin,
   isDenied,
   isKnownUrlOffline,
   sendHeartbeat,
@@ -97,7 +93,7 @@ import {
   canonicalAutoHistoryUrl,
   matchesKnownAccountOrders,
 } from "./order-history.ts";
-import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
+import type { Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   appendActivity,
@@ -1340,100 +1336,6 @@ async function detect(tabId: number): Promise<Detected | null> {
   };
 }
 
-/** Builds a readable debug snapshot of what Cubby parses from `tabId`. */
-async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  const state = await readState();
-  if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
-  // Project the same visible references as a command on this page. Local
-  // diagnostics have no lease and cannot follow any of them.
-  const bundle = await readBundle(
-    tabId,
-    "diagnostics",
-    null,
-    undefined,
-    tab.url,
-  ).catch(() => null);
-  if (!bundle) return null;
-  const inspection = await inspectBundle(bundle);
-  const pageReviewKind = reviewKind(inspection);
-  const evidenceAccess = await inspectEvidenceAccess(
-    tabId,
-    tab.url,
-    pageReviewKind,
-  );
-  const { links: navigation, visibleOrders } = observationNavigation(
-    bundle,
-    inspection,
-    state,
-    bundle.pageUrl,
-  );
-  const blocks = bundle.evidenceDoc?.blocks ?? [];
-  const links = bundle.evidenceDoc?.links ?? [];
-  const docImages = bundle.evidenceDoc?.images ?? [];
-  const evidencePreview = blocks
-    .slice(0, 80)
-    .map((block) => {
-      const tags = [
-        block.groupId ? `#${block.groupId}` : null,
-        block.collapsed ? "collapsed" : null,
-        block.linkIds?.length ? `links:${block.linkIds.join(",")}` : null,
-        block.imageIds?.length ? `imgs:${block.imageIds.join(",")}` : null,
-      ]
-        .filter(Boolean)
-        .join(" ");
-      return `[${block.id}${tags ? " " + tags : ""}] ${block.text}`;
-    })
-    .join("\n")
-    .slice(0, 6_000);
-  const images = bundle.candidateImageUrls.slice(0, 6).flatMap((raw, index) => {
-    const url = bareUrl(raw);
-    const meta = bundle.candidateImageMetadata?.[index];
-    return url
-      ? [
-          {
-            url,
-            width: meta?.width ?? 0,
-            height: meta?.height ?? 0,
-            source: meta?.source ?? "candidate",
-          },
-        ]
-      : [];
-  });
-  return {
-    ...evidenceAccess,
-    title: bundle.title,
-    pageUrl: bundle.pageUrl,
-    canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
-    kind: inspection.kind,
-    orderId: inspection.orderId,
-    candidateOrderIds: inspection.candidateOrderIds,
-    orderLocatorUrl: inspection.orderLocatorUrl,
-    receiptSignals: inspection.receiptSignals,
-    checkoutForm: inspection.checkoutForm,
-    challenge: inspection.challenge,
-    conflictingOrderIds: inspection.conflictingOrderIds,
-    identifiers: inspection.identifiers,
-    visibleOrderCount: inspection.visibleOrders.length,
-    linkedOrderCount: visibleOrders.length,
-    evidenceGroupCount: new Set(
-      blocks.map((block) => block.groupId).filter(Boolean),
-    ).size,
-    compactTextChars: bundle.compactText.length,
-    evidenceBlockCount: blocks.length,
-    evidenceLinkCount: links.length,
-    reviewKind: pageReviewKind,
-    navigationLinkCount: navigation.length,
-    anchoredLinkCount: navigation.filter(
-      (link) => link.textOffset !== undefined,
-    ).length,
-    evidenceImageCount: docImages.length,
-    images,
-    evidencePreview,
-    compactTextPreview: bundle.compactText.slice(0, 4_000),
-  };
-}
-
 type BridgeResponse =
   | { ok: true; data: unknown }
   | { ok: false; error: string; needsHuman?: boolean; deferred?: boolean };
@@ -1502,35 +1404,6 @@ async function originMismatchError(
     };
   }
   return null;
-}
-
-async function handleBridgeLocalInspect(
-  command: "inspectActiveTab" | "inspectUrl",
-  data: Record<string, unknown>,
-  senderOrigin: string | null,
-): Promise<BridgeResponse> {
-  if (senderOrigin !== null)
-    return { ok: false, error: "Not permitted from web pages." };
-  if (command === "inspectActiveTab") {
-    const [tab] = await chrome.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
-    if (tab?.id === undefined)
-      return { ok: false, error: "No active tab found." };
-    const state = await readState();
-    if (isCubbyOrigin(tab.url, state.connection))
-      return { ok: false, error: "Active tab is Cubby itself." };
-    const snapshot = await inspectDebug(tab.id);
-    if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
-    return { ok: true, data: snapshot };
-  }
-  const url = typeof data["url"] === "string" ? data["url"] : "";
-  if (!url) return { ok: false, error: "Missing url." };
-  const result = await inspectUrlInBackground(url, inspectDebug);
-  return result.ok
-    ? { ok: true, data: result }
-    : { ok: false, error: result.message };
 }
 
 async function inspectChecks(
@@ -1681,10 +1554,6 @@ async function handleBridgeCommand(
 
     case "inspectChecks":
       return inspectChecks(senderOrigin);
-
-    case "inspectActiveTab":
-    case "inspectUrl":
-      return handleBridgeLocalInspect(command, data, senderOrigin);
 
     case "activateUpdate":
       return handleBridgeActivateUpdate(senderOrigin);

@@ -13,7 +13,6 @@ import {
   type PageProbe,
   waitForStableDom,
 } from "../src/compact-bundle.ts";
-import type { DebugSnapshot } from "../src/messages.ts";
 
 function queueRead(
   mock: MockCubby,
@@ -2111,121 +2110,6 @@ test("shared account entry and numeric pagination survive crowded histories", as
   );
   for (const otherPage of [index, index + "/page/1", index + "?page=3"]) {
     expect((await read(otherPage)).links).toEqual([]);
-  }
-});
-
-test("local inspection matches the shared history boundary without hiding challenges or detail pages", async () => {
-  const harness = await launch("consented", { nativeProbe: true });
-  const accountNav =
-    '<nav data-account-id="customer-42" aria-label="My account"><a rel="me" href="/members/customer-42">My profile</a></nav>';
-  const listPage = (prefix: string, extra = "") =>
-    `<title>Orders</title>${accountNav}${extra}<main><h1>Order History</h1>
-    <article>Order #SYN-1001 <a href="${prefix}/SYN-1001">View order details</a></article>
-    <article>Order #SYN-1002 <a href="${prefix}/SYN-1002">View order details</a></article></main>`;
-  try {
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(
-          () =>
-            typeof (globalThis as { nativeCommand?: unknown }).nativeCommand,
-        ),
-      )
-      .toBe("function");
-    const inspect = async (url: string, body: string) => {
-      await harness.serve(url, body);
-      const tab = await visit(harness, url);
-      try {
-        await tab.bringToFront();
-        const reply = await harness.worker.evaluate(() =>
-          (
-            globalThis as unknown as {
-              nativeCommand: (
-                cmd: string,
-                payload?: unknown,
-              ) => Promise<{ ok: boolean; data?: DebugSnapshot }>;
-            }
-          ).nativeCommand("inspectActiveTab", {}),
-        );
-        return reply.ok ? (reply.data ?? null) : null;
-      } finally {
-        await tab.close();
-      }
-    };
-
-    const unscoped = await inspect(
-      "https://shopify.com/account/orders",
-      listPage("/account/orders"),
-    );
-    expect(unscoped).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "unavailable",
-    });
-    expect(unscoped?.accountProof).toBeUndefined();
-    expect(unscoped?.evidenceAccess).toBeUndefined();
-
-    const conflicting = await inspect(
-      "https://shopify.com/orders",
-      `<title>Orders</title>${accountNav}<main><h1>Order History</h1>
-      <p>Order #SYN-1001 · Total $12.00</p>
-      <p>Order #SYN-1002 · Total $15.00</p></main>`,
-    );
-    expect(conflicting).toMatchObject({
-      kind: "order",
-      reviewKind: "order_list",
-      orderAccount: "unavailable",
-    });
-    expect(conflicting?.accountProof).toBeUndefined();
-
-    const challenged = await inspect(
-      "https://shop.app/account/orders",
-      listPage(
-        "/account/orders",
-        '<form action="/checkpoint/verify"><button type="submit">Continue</button></form>',
-      ),
-    );
-    expect(challenged).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "challenge",
-      evidenceAccess: "Account checkpoint",
-    });
-    expect(challenged?.accountProof).toBeUndefined();
-
-    const scoped = await inspect(
-      "https://shopify.com/123456/account/orders",
-      listPage("/123456/account/orders"),
-    );
-    expect(scoped).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "recognized",
-      accountProof: "origin",
-    });
-
-    const detail = await inspect(
-      "https://shopify.com/123456/account/orders/SYN-1001",
-      `<title>Order #SYN-1001</title>${accountNav}<main><h1>Order #SYN-1001</h1><p>Confirmed January 15, 2026</p><p>Total $40.10 USD</p></main>`,
-    );
-    expect(detail).toMatchObject({
-      kind: "order",
-      reviewKind: "order",
-      orderAccount: "recognized",
-      accountProof: "origin",
-    });
-
-    const firstParty = await inspect(
-      "https://studio.example/account/orders",
-      listPage("/account/orders"),
-    );
-    expect(firstParty).toMatchObject({
-      kind: "order_list",
-      reviewKind: "order_list",
-      orderAccount: "recognized",
-      accountProof: "origin",
-    });
-  } finally {
-    await harness.cleanup();
   }
 });
 

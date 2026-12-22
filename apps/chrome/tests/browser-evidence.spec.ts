@@ -2186,22 +2186,13 @@ test("local activateUpdate rejects web bridge callers and defers reload on disk 
     const outcome = await harness.worker.evaluate(async () => {
       const scope = globalThis as ReloadProbe;
       const reply = await scope.nativeCommand("activateUpdate");
-      const duringReload = await scope.nativeCommand("inspectUrl", {
-        url: "https://store.example/orders",
-      });
       return {
         reply,
-        duringReload,
         reloadCountAtReply: scope.__reloadCount ?? 0,
       };
     });
     expect(outcome).toEqual({
       reply: { id: "local", ok: true, data: { reloading: true } },
-      duringReload: {
-        id: "local",
-        ok: false,
-        error: "Cubby Capture is reloading an update.",
-      },
       reloadCountAtReply: 0,
     });
     await expect

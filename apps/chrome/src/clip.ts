@@ -135,7 +135,7 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
 /** Probe and context are lightweight. Only saved clips need full receipt fields. */
 export async function readBundle(
   tabId: number,
-  mode: BundleReadMode | "diagnostics" = "evidence",
+  mode: BundleReadMode = "evidence",
   sectionHint?: string | null,
   documentId?: string,
   requestedPage?: string,
