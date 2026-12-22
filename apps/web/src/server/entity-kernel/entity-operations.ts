@@ -313,9 +313,25 @@ const blank = (value: unknown) =>
   (typeof value === "string" && !value.trim());
 
 /**
+ * Strip omitted/null object keys (and collapse all-null objects to null) so
+ * comparing a partial JSON submission against a normalized read projection
+ * treats explicit null defaults identically to omitted keys.
+ */
+const pruneNullObjectFields = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(pruneNullObjectFields);
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value)
+      .map(([k, v]) => [k, pruneNullObjectFields(v)] as const)
+      .filter(([, v]) => v !== null && v !== undefined);
+    return entries.length ? Object.fromEntries(entries) : null;
+  }
+  return value;
+};
+
+/**
  * Whether a saved value is the one submitted, allowing the normalization a
- * writer applies: trimmed text, blank as null, reference shortcode case, and
- * instant formatting.
+ * writer applies: trimmed text, blank as null, reference shortcode case,
+ * instant formatting, and null-filled optional JSON object keys.
  */
 const holdsSubmitted = (
   saved: unknown,
@@ -335,7 +351,10 @@ const holdsSubmitted = (
     );
   }
   try {
-    return sameJson(saved, submitted);
+    return sameJson(
+      pruneNullObjectFields(saved),
+      pruneNullObjectFields(submitted),
+    );
   } catch {
     // SILENT: a submission with no JSON form cannot be compared; the write stands.
     return true;
@@ -361,7 +380,7 @@ const unappliedFields = (
     if (holdsSubmitted(after[key], submitted[key], reference)) return false;
     return before
       ? Object.hasOwn(before, key) && sameJson(before[key], after[key])
-      : blank(after[key]);
+      : blank(pruneNullObjectFields(after[key]));
   });
 
 /** Every submitted field the write did not apply is named, never echoed as applied. */

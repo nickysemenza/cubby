@@ -6,15 +6,17 @@ import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contra
  */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
+import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
 import type {
   ShortcodeFor,
   ShortcodeType,
 } from "@cubby/schemas/values/shortcode";
 import { type AnyColumn, type SQL, sql } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { minorToDollarsSql } from "~/server/db/computed/money";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { parseWithContext } from "~/server/lib/zod-utils";
 
 import { isNotDeleted } from "./query";
@@ -227,10 +229,46 @@ export const amountJsonSql = (
   >`CASE WHEN ${value} IS NULL THEN NULL ELSE jsonb_build_object('value', ${value}, 'unit', ${unit}) END`;
 
 /**
+ * The API `meta` object built in SQL from `Recipe`'s split columns (`sourceType`,
+ * `sourceUrl`, `activeMinutes`, `totalMinutes`, `meta` jsonb), mirroring
+ * `recipeProvenanceFields(row).meta`. Keeps write receipts aligned with the read
+ * projection when a write only updates `meta.url` or promoted minute columns.
+ */
+const recipeSourceType = z.enum(recipeSourceValues);
+const recipeWebsiteSource = sqlEnumConstant(
+  recipeSourceType,
+  recipeSourceType.enum.Website,
+);
+
+const recipeMetaJsonSql = (
+  columns: Readonly<Record<string, AnyColumn | undefined>>,
+): SQL | undefined => {
+  const { meta, sourceType, sourceUrl, activeMinutes, totalMinutes } = columns;
+  if (!meta || !sourceType || !sourceUrl || !activeMinutes || !totalMinutes)
+    return undefined;
+  return sql`jsonb_build_object(
+    'url', CASE WHEN ${sourceType} = ${recipeWebsiteSource} THEN ${sourceUrl} ELSE NULL END,
+    'times', jsonb_build_object(
+      'active', ${meta}->'times'->'active',
+      'total', ${meta}->'times'->'total',
+      'prep', ${meta}->'times'->'prep',
+      'cook', ${meta}->'times'->'cook',
+      'activeMinutes', to_jsonb(${activeMinutes}),
+      'totalMinutes', to_jsonb(${totalMinutes}),
+      'prepMinutes', ${meta}->'times'->'prepMinutes',
+      'cookMinutes', ${meta}->'times'->'cookMinutes'
+    ),
+    'equipment', ${meta}->'equipment',
+    'page', ${meta}->'page'
+  )`;
+};
+
+/**
  * A stored field's saved scalar from its table's columns: an amount pair as
- * JSON, minor-unit money as dollars, else the column itself (a `bigint` field
- * is already a plain safe integer, never divided). Undefined when the
- * table holds no column for `key`. The stored value, never an inherited one.
+ * JSON, recipe `meta` from its split provenance and minute columns, minor-unit
+ * money as dollars, else the column itself (a `bigint` field is already a plain
+ * safe integer, never divided). Undefined when the table holds no column for
+ * `key`. The stored value, never an inherited one.
  */
 export const storedScalarSql = (
   columns: Readonly<Record<string, AnyColumn | undefined>>,
@@ -241,6 +279,9 @@ export const storedScalarSql = (
     const value = columns[`${key}Value`];
     const unit = columns[`${key}Unit`];
     return value && unit ? amountJsonSql(value, unit) : undefined;
+  }
+  if (specialized === "json:meta") {
+    return recipeMetaJsonSql(columns);
   }
   const column = columns[key];
   if (!column) return undefined;

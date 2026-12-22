@@ -16,6 +16,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { createDevice } from "~/domains/device/server/repo/device";
+import { createRecipe } from "~/domains/recipe/server/repo/crud";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog } from "~/server/db/schema";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
@@ -147,4 +148,75 @@ describe("entity kernel update patch", () => {
       }
     },
   );
+
+  it("recipe meta updates read back split provenance and minute columns without false unapplied warnings", async () => {
+    const created = await createRecipe(
+      ctx.db,
+      { name: "Meta receipt test recipe", sections: [] },
+      ctx.actor,
+    );
+
+    const urlUpdate = await updateThroughKernel(
+      ctx.db,
+      ctx.actor,
+      "recipe",
+      created.id,
+      { meta: { url: "https://example.com/recipes/soup" } },
+    );
+    expect(urlUpdate).toMatchObject({
+      action: "update",
+      appliedFields: ["meta"],
+      item: {
+        id: created.id,
+        meta: { url: "https://example.com/recipes/soup" },
+      },
+    });
+    expect("sideEffects" in urlUpdate && urlUpdate.sideEffects.warnings).toBe(
+      undefined,
+    );
+
+    // Repeating the same partial meta payload should stay clean with no false warning.
+    const repeatedUrl = await updateThroughKernel(
+      ctx.db,
+      ctx.actor,
+      "recipe",
+      created.id,
+      { meta: { url: "https://example.com/recipes/soup" } },
+    );
+    expect(repeatedUrl).toMatchObject({
+      action: "update",
+      appliedFields: ["meta"],
+    });
+    expect(
+      "sideEffects" in repeatedUrl && repeatedUrl.sideEffects.warnings,
+    ).toBe(undefined);
+
+    // Updating only promoted minute columns (stored outside the meta jsonb) also reflects cleanly.
+    const minutesUpdate = await updateThroughKernel(
+      ctx.db,
+      ctx.actor,
+      "recipe",
+      created.id,
+      {
+        meta: {
+          url: "https://example.com/recipes/soup",
+          times: { activeMinutes: 15, totalMinutes: 45 },
+        },
+      },
+    );
+    expect(minutesUpdate).toMatchObject({
+      action: "update",
+      appliedFields: ["meta"],
+      item: {
+        id: created.id,
+        meta: {
+          url: "https://example.com/recipes/soup",
+          times: { activeMinutes: 15, totalMinutes: 45 },
+        },
+      },
+    });
+    expect(
+      "sideEffects" in minutesUpdate && minutesUpdate.sideEffects.warnings,
+    ).toBe(undefined);
+  });
 });
