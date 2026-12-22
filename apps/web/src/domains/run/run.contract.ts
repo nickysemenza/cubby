@@ -59,6 +59,8 @@ import {
   linkProductsResult,
   saveOrderPageInput,
   saveOrderPageResult,
+  saveProductCoverInput,
+  saveProductCoverResult,
   undoRepairWriteInput,
   undoRepairWriteResult,
 } from "@cubby/schemas/repair-writes";
@@ -408,9 +410,16 @@ export const runContract = defineContract(
       output: linkProductsResult,
       invalidates: ["runOnly", "purchase", "expense", "product"],
     }),
+    saveProductCover: mutation({
+      description:
+        "Give one Product its first cover from its own listing page, which a repair Run read. Members supply runId. Delegated repairs omit it. Requires repair mode. The Product must be linked to an item of the purchase and have no cover. The page must be the listing saved for that Product alone. When it has none at this store, also give orderPageRef: the order page must link the item to this listing only. A listing of another size or version is refused. A model must recognize the Product in the photo. No cover is ever replaced. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
+      input: saveProductCoverInput,
+      output: saveProductCoverResult,
+      invalidates: ["runOnly", "product"],
+    }),
     undoRepairWrite: mutation({
       description:
-        "Members only. Undo one change of a repair Run by the receiptRef that itemize_purchase, save_order_page or link_products returned. Refuses when what it changed was changed again since. Undoing an itemization restores the placeholder, the purchase and its links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line.",
+        "Members only. Undo one change of a repair Run by the receiptRef that itemize_purchase, save_order_page, link_products or save_product_cover returned. Refuses when what it changed was changed again since. Undoing an itemization restores the placeholder, the purchase and its links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
       destructive: true,
       input: undoRepairWriteInput,
       output: undoRepairWriteResult,

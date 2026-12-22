@@ -53,7 +53,10 @@ import {
   recordRepairWrite,
   type RepairWrite,
 } from "../repo/repair-writes";
-import { undoPurchaseMetadataInTx } from "./browser-repair";
+import {
+  undoProductCoverInTx,
+  undoPurchaseMetadataInTx,
+} from "./browser-repair";
 import { undoProductLink } from "./link-products";
 import {
   askAfter,
@@ -373,15 +376,16 @@ export async function undoRepairWrite(
     await withTransaction(locked, async (tx) => {
       const txDb = databaseForTransaction(tx);
       const { line } = found.receipt;
+      const kernel = {
+        ...buildCrudServices(txDb),
+        db: txDb,
+        actorContext: actor,
+      };
       if (line) await undoProductLink(txDb, actor, found.receipt, line);
+      else if (kind === "save_product_cover")
+        await undoProductCoverInTx(txDb, kernel, undo);
       else
-        await undoPurchaseMetadataInTx(
-          tx,
-          txDb,
-          { ...buildCrudServices(txDb), db: txDb, actorContext: actor },
-          ledgerPartyId,
-          undo,
-        );
+        await undoPurchaseMetadataInTx(tx, txDb, kernel, ledgerPartyId, undo);
       await recordRepairUndo(txDb, actor, found.receipt);
     });
     return { replayed: false };

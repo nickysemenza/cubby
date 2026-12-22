@@ -7,7 +7,8 @@ export type RunCapability =
   | "photo_commit"
   | "itemize_purchase"
   | "save_order_page"
-  | "link_products";
+  | "link_products"
+  | "save_product_cover";
 
 /**
  * Everything generic Run code needs to know about one purpose. Code outside
@@ -56,6 +57,7 @@ const RUN_PURPOSE_POLICY = {
       "itemize_purchase",
       "save_order_page",
       "link_products",
+      "save_product_cover",
     ]),
     control: "owner",
     mailSources: null,

@@ -731,7 +731,7 @@ function offersSeveral(line: string, title: string) {
 }
 
 /** What two of these statements about one item differ in, if anything. */
-function differ(statements: readonly string[]) {
+export function differ(statements: readonly string[]) {
   const values = [...new Set(statements)].map((text) => ({
     size: extractNetQuantities([text]),
     variant: extractVariantQualifiers([text]),

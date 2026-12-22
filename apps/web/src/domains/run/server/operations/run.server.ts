@@ -42,6 +42,7 @@ import {
   saveOrderPage,
   undoRepairWrite,
 } from "~/domains/retailer-capture/server/operations/save-order-page";
+import { saveProductCover } from "~/domains/retailer-capture/server/operations/save-product-cover";
 import { isUnattended } from "~/domains/retailer-capture/server/policy/unattended-repair";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
@@ -423,6 +424,13 @@ export const runHandlers = implementOperationDomain(runContract, {
     ),
   linkProducts: async (context, { runId, ...request }) =>
     linkProducts(
+      context.db,
+      { ...context.actorContext, writeSource: "pi_repair" },
+      enterRepair(context, runId),
+      request,
+    ),
+  saveProductCover: async (context, { runId, ...request }) =>
+    saveProductCover(
       context.db,
       { ...context.actorContext, writeSource: "pi_repair" },
       enterRepair(context, runId),

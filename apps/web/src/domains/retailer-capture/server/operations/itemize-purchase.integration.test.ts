@@ -22,17 +22,32 @@ import {
   type LinkProductsRequest,
   type LinkProductsResult,
   type SaveOrderPageRequest,
+  type SaveProductCoverRequest,
+  type SaveProductCoverResult,
 } from "@cubby/schemas/repair-writes";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createOrReuseAttachedImage,
+  createPendingImageRecord,
+} from "~/domains/image/server/repo/image";
+import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
@@ -40,6 +55,7 @@ import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import { ingestAndSettleRetailerCaptures } from "~/domains/purchase-import/server/operations/ingest-and-settle-captures";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   loadItemizationGraph,
@@ -51,10 +67,13 @@ import {
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
+import * as mediaStore from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
   browserCompanionGrant,
+  browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
@@ -66,11 +85,13 @@ import { appSettings } from "~/server/db/retained-tables";
 import {
   auditLog,
   decisionCurrentState,
+  entityAttachment,
   entityExternalId,
   expense,
   expenseAttribution,
   externalSource,
   financialTransactionAllocation,
+  image,
   ledgerSourceClaim,
   orderMailEvent,
   product,
@@ -100,6 +121,7 @@ import {
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import { linkProducts } from "./link-products";
 import { saveOrderPage, undoRepairWrite } from "./save-order-page";
+import { saveProductCover } from "./save-product-cover";
 
 const HOST = "store.example";
 const DAY = "2026-02-03";
@@ -5182,6 +5204,453 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await answer(home, again!.id, [no]);
         await save("after no");
         expect(await questions(home)).toEqual([]);
+      });
+    });
+
+    describe("saving a Product's cover", () => {
+      const PNG = [
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMIAAAAUgBR9yHZtwAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNYAAAAogCh3I2xzAAAAABJRU5ErkJggg==",
+      ].map((photo) => Buffer.from(photo, "base64"));
+      const storage = productionImageStoragePorts.objectStorage;
+      /** Object keys that were stored and not deleted since. */
+      let stored: Map<string, Buffer>;
+      let verifier: MockInstance<typeof runFeature.runStructuredFeature>;
+      beforeEach(() => {
+        stored = new Map();
+        const get = async (key: string) =>
+          new Response(new Uint8Array(stored.get(key)!));
+        vi.spyOn(mediaStore, "getS3ObjectRange").mockImplementation(get);
+        vi.spyOn(storage, "getObject").mockImplementation(get);
+        vi.spyOn(storage, "upload").mockImplementation(async (file) => {
+          stored.set(file.key, Buffer.from(file.body as Uint8Array));
+        });
+        vi.spyOn(storage, "deleteObject").mockImplementation(async (key) => {
+          stored.delete(key);
+        });
+        verifier = vi
+          .spyOn(runFeature, "runStructuredFeature")
+          .mockResolvedValue({ verdict: "product_photo" });
+      });
+      afterEach(() => void vi.restoreAllMocks());
+
+      type Page = Partial<BrowserCommandObservation>;
+      /** A bought item with a Product, and its listing's page with a photo. */
+      async function photographed(
+        options: {
+          name?: string;
+          product?: string;
+          seen?: string | null;
+          order?: Page;
+          page?: Page;
+          names?: string[];
+        } = {},
+      ) {
+        const { name = "Pine mug", seen = LISTING } = options;
+        const item = await itemized([name, ...(options.names ?? [])], {
+          page: orderPage(name, {
+            links: [listed(LISTING, name)],
+            ...options.order,
+          }),
+        });
+        const { home, run: active, target } = item;
+        await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+        await q()
+          .update(run)
+          .set({
+            input: sql`${run.input} || '{"includedOnly": true}'::jsonb`,
+          })
+          .where(eq(run.id, active.id));
+        const productShortcode = await stocked(
+          home,
+          options.product ?? name,
+          seen ? { seen } : {},
+        );
+        await updateExpense(
+          ctx.db,
+          item.code,
+          { productId: productShortcode },
+          ctx.actor,
+        );
+        const [read] = await q()
+          .select()
+          .from(browserAgentCommand)
+          .where(eq(browserAgentCommand.runId, active.id));
+        const stage = async (at = 0) => {
+          const key = crypto.randomUUID();
+          const image = await createPendingImageRecord(ctx.db, {
+            key,
+            filename: "photo.png",
+            size: PNG[at]!.length,
+            contentType: "image/png",
+          });
+          stored.set(key, PNG[at]!);
+          await q().insert(browserMediaReservation).values({
+            imageId: image.id,
+            grantId: read!.targetGrantId!,
+            userId: ctx.actor.userId,
+            ledgerPartyId: home.party.id,
+            contentType: "image/png",
+            byteLength: PNG[at]!.length,
+          });
+          return { ...image, key };
+        };
+        /** Follow the order page's link to a page that shows one photo. */
+        const show = async (photo: { shortcode: string }, page: Page = {}) => {
+          const id = crypto.randomUUID();
+          await q()
+            .insert(browserAgentCommand)
+            .values({
+              ...read!,
+              id,
+              piTaskId: id,
+              kind: "follow",
+              url: LISTING,
+              observation: {
+                ...read!.observation!,
+                url: LISTING,
+                finalUrl: LISTING,
+                kind: "product",
+                title: name,
+                headings: [name],
+                text: name,
+                links: [],
+                tables: [],
+                images: [
+                  {
+                    ref: "i1",
+                    alt: name,
+                    src: `${LISTING}.png`,
+                    width: 24,
+                    height: 24,
+                    stagedMediaKey: parseShortcodeFor("image", photo.shortcode),
+                  },
+                ],
+                ...page,
+              },
+            });
+          return browserPageReference(id);
+        };
+        const photo = await stage();
+        const request: SaveProductCoverRequest = {
+          requestKey: "cover",
+          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          productShortcode,
+          pageRef: await show(photo, options.page),
+          coverKey: parseShortcodeFor("image", photo.shortcode),
+        };
+        const save = (change: Partial<SaveProductCoverRequest> = {}) =>
+          saveProductCover(
+            ctx.db,
+            { ...ctx.actor, writeSource: "pi_repair" },
+            (db, work) =>
+              withTransactionDatabase(db, (tx) =>
+                work(tx, {
+                  runId: active.id,
+                  generation: active.dispatchEventId,
+                }),
+              ),
+            { ...request, ...change },
+          );
+        return {
+          ...item,
+          productShortcode,
+          orderPageRef: await browserPageReference(read!.id),
+          photo,
+          stage,
+          show,
+          save,
+        };
+      }
+      type Photographed = Awaited<ReturnType<typeof photographed>>;
+      const covers = async (code: string) =>
+        q()
+          .select({ image: image.shortcode })
+          .from(entityAttachment)
+          .innerJoin(image, eq(image.id, entityAttachment.imageId))
+          .innerJoin(product, eq(product.id, entityAttachment.entityId))
+          .where(
+            and(eq(product.shortcode, code), notDeleted(entityAttachment)),
+          );
+      const saved = (result: SaveProductCoverResult) => {
+        if (result.status !== "applied")
+          throw new Error(JSON.stringify(result));
+        return result;
+      };
+      /** Refused, with nothing written and the photo kept for another try. */
+      const refusedAs = async (
+        { productShortcode, photo, target }: Photographed,
+        attempt: () => Promise<SaveProductCoverResult>,
+        reason: string,
+        coversBefore = 0,
+      ) => {
+        const before = await stateOf(target.id);
+        const files = [...stored.keys()];
+        expect(await attempt()).toMatchObject({ status: "refused", reason });
+        expect(await covers(productShortcode)).toHaveLength(coversBefore);
+        expect(await stateOf(target.id)).toEqual(before);
+        expect([...stored.keys()]).toEqual(files);
+        expect(stored.has(photo.key)).toBe(true);
+      };
+
+      it("saves the first cover once, moves no money, and undo removes it", async () => {
+        const item = await photographed();
+        const { home, target, productShortcode, photo, save } = item;
+        const before = await stateOf(target.id);
+        const receipt = saved(await save());
+        expect(receipt).toMatchObject({ productShortcode, replayed: false });
+        const own = [{ image: receipt.imageShortcode }];
+        expect(await covers(productShortcode)).toEqual(own);
+        expect(await stateOf(target.id)).toEqual(before);
+        // The staged file is gone, and the Product's own copy stays.
+        expect(stored.has(photo.key)).toBe(false);
+        expect(stored.size).toBe(1);
+        expect(verifier).toHaveBeenCalledOnce();
+
+        expect(await save()).toEqual({ ...receipt, replayed: true });
+        await expect(save({ orderPageRef: item.orderPageRef })).rejects.toThrow(
+          "already used",
+        );
+        expect(await covers(productShortcode)).toEqual(own);
+        expect(await readRunRepairWrites(ctx.db, item.run.id)).toMatchObject([
+          { kind: "save_product_cover", productShortcode, undone: false },
+        ]);
+
+        await undoWrite(home, target.id, receipt.receiptRef);
+        expect(await covers(productShortcode)).toEqual([]);
+        expect(await stateOf(target.id)).toEqual(before);
+        expect(await save()).toMatchObject({ replayed: true, undone: true });
+        // What a member took off stays off.
+        const next = await item.stage(1);
+        const again = {
+          requestKey: "again",
+          pageRef: await item.show(next),
+          coverKey: parseShortcodeFor("image", next.shortcode),
+        };
+        expect(await save(again)).toMatchObject({ reason: "held" });
+        expect(await covers(productShortcode)).toEqual([]);
+      });
+
+      it("needs the order page for a Product without a listing", async () => {
+        const item = await photographed({ seen: null });
+        const { save, orderPageRef, productShortcode } = item;
+        await refusedAs(item, save, "wrong_listing");
+        saved(await save({ orderPageRef }));
+        expect(await covers(productShortcode)).toHaveLength(1);
+      });
+
+      it.each<[string, Parameters<typeof photographed>[0]]>([
+        [
+          "another size's listing is saved on the Product",
+          {
+            name: "Pine flour 15 lb",
+            page: { title: "Pine flour 4.5 lb" },
+          },
+        ],
+        [
+          "the Product is another size than the item",
+          { name: "Pine flour 15 lb", product: "Pine flour 4.5 lb" },
+        ],
+        [
+          "the listing is another version",
+          {
+            name: "Fruit yogurt Strawberry",
+            page: { title: "Fruit yogurt Blueberry" },
+          },
+        ],
+        [
+          "the page is not the saved listing",
+          { page: { finalUrl: `${LISTING}-2` } },
+        ],
+        [
+          "the Product has another listing at this store",
+          { seen: `${LISTING}-old` },
+        ],
+        [
+          "the order page links the item to two places",
+          {
+            seen: null,
+            order: {
+              links: [listed(), listed(`${LISTING}-2`, "Pine mug", "link_2")],
+            },
+          },
+        ],
+        [
+          "the order page links another item there too",
+          {
+            seen: null,
+            names: ["Oak tray"],
+            order: { links: [listed(), listed(LISTING, "Oak tray", "link_2")] },
+          },
+        ],
+        ["two items share the title", { seen: null, names: ["Pine mug"] }],
+      ])("refuses when %s", async (_, options) => {
+        const item = await photographed(options);
+        await refusedAs(
+          item,
+          () => item.save({ orderPageRef: item.orderPageRef }),
+          "wrong_listing",
+        );
+        expect(verifier).not.toHaveBeenCalled();
+      });
+
+      it("refuses a listing two Products have", async () => {
+        const item = await photographed();
+        await stocked(item.home, "Red cup", { seen: LISTING });
+        await refusedAs(item, item.save, "wrong_listing");
+        expect(verifier).not.toHaveBeenCalled();
+      });
+
+      it("refuses a Product that is on no item, or has a cover", async () => {
+        const item = await photographed();
+        const other = await stocked(item.home, "Red cup");
+        await refusedAs(
+          item,
+          () => item.save({ productShortcode: other }),
+          "not_on_purchase",
+        );
+        saved(await item.save());
+        const next = await item.stage(1);
+        const again = {
+          requestKey: "again",
+          pageRef: await item.show(next),
+          coverKey: parseShortcodeFor("image", next.shortcode),
+        };
+        await refusedAs(
+          { ...item, photo: next },
+          () => item.save(again),
+          "has_cover",
+          1,
+        );
+        expect(verifier).toHaveBeenCalledOnce();
+      });
+
+      it.each<[string, string, (item: Photographed) => Promise<unknown>]>([
+        [
+          "the photo is not the Product's",
+          "Failed visual product verification",
+          async () => verifier.mockResolvedValue({ verdict: "wrong_product" }),
+        ],
+        [
+          "the photo was used already",
+          "no live member reservation",
+          () =>
+            q().update(browserMediaReservation).set({ consumedAt: new Date() }),
+        ],
+        [
+          "the photo is used while the model looks",
+          "",
+          async () =>
+            verifier.mockImplementation(async () => {
+              await q()
+                .update(browserMediaReservation)
+                .set({ consumedAt: new Date() });
+              return { verdict: "product_photo" };
+            }),
+        ],
+        [
+          "the photo is swapped after the model looked",
+          "The photo is gone.",
+          async ({ photo }) =>
+            verifier.mockImplementation(async () => {
+              stored.set(photo.key, PNG[1]!);
+              return { verdict: "product_photo" };
+            }),
+        ],
+      ])("refuses when %s", async (_, detail, change) => {
+        const item = await photographed();
+        await change(item);
+        const files = [...stored.keys()];
+        await expect(item.save()).resolves.toMatchObject({
+          status: "refused",
+          reason: "photo_unusable",
+          detail: expect.stringContaining(detail),
+        });
+        expect(await covers(item.productShortcode)).toEqual([]);
+        expect([...stored.keys()]).toEqual(files);
+      });
+
+      it.each<
+        [string, (item: Photographed) => Promise<unknown>, string | RegExp]
+      >([
+        [
+          "the browser is revoked",
+          () =>
+            q().update(browserCompanionGrant).set({ revokedAt: new Date() }),
+          /browser|scope|revoked|no completed page/iu,
+        ],
+        [
+          "the Product gets a cover",
+          async ({ productShortcode }) => {
+            const [row] = await q()
+              .select({ id: product.id })
+              .from(product)
+              .where(eq(product.shortcode, productShortcode));
+            await createOrReuseAttachedImage(
+              ctx.db,
+              {
+                key: "synthetic/own.png",
+                filename: "own.png",
+                contentType: "image/png",
+                size: 10,
+              },
+              { entity: "product", id: row!.id },
+            );
+          },
+          "has_cover",
+        ],
+        [
+          "the Product is renamed",
+          ({ productShortcode }) =>
+            q()
+              .update(product)
+              .set({ name: "Pine mug, blue glaze" })
+              .where(eq(product.shortcode, productShortcode)),
+          "failed",
+        ],
+        [
+          "another Product claims the listing",
+          ({ home }) => stocked(home, "Red cup", { seen: LISTING }),
+          "wrong_listing",
+        ],
+        [
+          "the household stops changes",
+          () => setRepairWritesSwitch(ctx.db, { enabled: false }),
+          "stopped",
+        ],
+      ])(
+        "writes nothing when, before the write, %s",
+        async (_, change, expected) => {
+          const item = await photographed();
+          // Everything but the write itself already happened.
+          const upload = vi.mocked(storage.upload).getMockImplementation()!;
+          vi.mocked(storage.upload).mockImplementationOnce(async (file) => {
+            await upload(file);
+            await change(item);
+          });
+          const outcome = await item
+            .save()
+            .then(
+              (result) =>
+                result.status === "refused" ? result.reason : "applied",
+              String,
+            );
+          expect(outcome).toMatch(expected);
+          expect(await readRunRepairWrites(ctx.db, item.run.id)).toEqual([]);
+          // Only the staged file is left.
+          expect([...stored.keys()]).toEqual([item.photo.key]);
+        },
+      );
+
+      it("refuses undo once the cover was changed", async () => {
+        const item = await photographed();
+        const { home, target, productShortcode } = item;
+        const receipt = saved(await item.save());
+        await q().update(entityAttachment).set({ sortOrder: 10 });
+        await expect(
+          undoWrite(home, target.id, receipt.receiptRef),
+        ).rejects.toThrow("cover changed");
+        expect(await covers(productShortcode)).toHaveLength(1);
       });
     });
 
