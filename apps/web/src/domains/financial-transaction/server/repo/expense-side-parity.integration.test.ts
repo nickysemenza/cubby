@@ -422,7 +422,8 @@ describe("Expense side parity between TypeScript and SQL", () => {
     }
 
     const labels = new Map<ExpenseId, string>();
-    const expected: Record<string, PurchaseExpenseSide> = {};
+    // One entry per Expense, by order, so a repeated or misplaced row fails.
+    const expected: Record<string, string[]> = {};
     const insertLine = async (
       label: string,
       purchaseId: PurchaseId | null,
@@ -466,27 +467,41 @@ describe("Expense side parity between TypeScript and SQL", () => {
             reconciliationDecision: "amounts_match",
           });
     };
-    for (const [name, order] of Object.entries(orders))
+    for (const [name, order] of Object.entries(orders)) {
+      expected[name] = [];
       for (const [lineName, line] of Object.entries(order.lines)) {
         const label = `${name}: ${lineName}`;
-        expected[label] = line.side;
+        expected[name].push(`${label} = ${line.side}`);
         await insertLine(label, purchaseIds.get(name)!, line);
       }
+      expected[name].sort();
+    }
     // Neither classifier sees an Expense outside a Purchase.
     await insertLine("no purchase", null, { side: "charge", cost: 5_000n });
 
-    const byLabel = (sides: readonly (readonly [ExpenseId, string])[]) =>
-      Object.fromEntries(sides.map(([id, side]) => [labels.get(id)!, side]));
-    const ids = [...purchaseIds.values()];
-    const inTypeScript = await Promise.all(
-      ids.map((id) => classifyInTypeScript(ctx.db, id)),
-    );
-    const oneAtATime = await Promise.all(
-      ids.map((id) => classifyInSql(ctx.db, [id])),
-    );
+    const sorted = (sides: readonly (readonly [ExpenseId, string])[]) =>
+      sides.map(([id, side]) => `${labels.get(id)} = ${side}`).sort();
+    const byOrder = async (
+      classify: (
+        id: PurchaseId,
+      ) => Promise<readonly (readonly [ExpenseId, string])[]>,
+    ) =>
+      Object.fromEntries(
+        await Promise.all(
+          [...purchaseIds].map(
+            async ([name, id]) => [name, sorted(await classify(id))] as const,
+          ),
+        ),
+      );
 
-    expect(byLabel(inTypeScript.flat())).toEqual(expected);
-    expect(byLabel(await classifyInSql(ctx.db, ids))).toEqual(expected);
-    expect(byLabel(oneAtATime.flat())).toEqual(expected);
+    expect(await byOrder((id) => classifyInTypeScript(ctx.db, id))).toEqual(
+      expected,
+    );
+    expect(await byOrder((id) => classifyInSql(ctx.db, [id]))).toEqual(
+      expected,
+    );
+    expect(
+      sorted(await classifyInSql(ctx.db, [...purchaseIds.values()])),
+    ).toEqual(Object.values(expected).flat().sort());
   });
 });

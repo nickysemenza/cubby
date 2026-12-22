@@ -485,18 +485,45 @@ function objectPropertyValue(
   return null;
 }
 
-/** True when `write` filters every statement by the `where` it receives. */
-function writeUsesReceivedWhere(write: AstNode | null): boolean {
+/** True when the UPDATE or DELETE call `statement` starts is chained to `.where()`. */
+function statementHasWhere(
+  statement: AstNode,
+  parentMap: WeakMap<AstNode, AstNode | null>,
+): boolean {
+  let call = statement;
+  for (;;) {
+    const member = parentMap.get(call);
+    if (member?.type !== "MemberExpression" || member.object !== call)
+      return false;
+    const next = parentMap.get(member);
+    if (next?.type !== "CallExpression" || next.callee !== member) return false;
+    if (memberCallName(next) === "where") return true;
+    call = next;
+  }
+}
+
+/**
+ * True when every UPDATE or DELETE in `write` is filtered, and every filter is
+ * the `where` it receives. A filtered SELECT does not cover for either.
+ */
+function writeUsesReceivedWhere(
+  write: AstNode | null,
+  parentMap: WeakMap<AstNode, AstNode | null>,
+): boolean {
   if (write?.type !== "ArrowFunctionExpression") return false;
   const [param] = Array.isArray(write.params) ? write.params : [];
   if (!isAstNode(param) || param.type !== "Identifier") return false;
   const filters: AstNode[] = [];
+  const statements: AstNode[] = [];
   walkAstSubtree(write.body, (node) => {
-    if (memberCallName(node) === "where") filters.push(node);
+    const method = memberCallName(node);
+    if (method === "where") filters.push(node);
+    if (method === "update" || method === "delete") statements.push(node);
     return false;
   });
   return (
-    filters.length > 0 &&
+    statements.length > 0 &&
+    statements.every((node) => statementHasWhere(node, parentMap)) &&
     filters.every((node) => {
       const args = Array.isArray(node.arguments) ? node.arguments : [];
       const arg = unwrapExpression(args[0]);
@@ -545,7 +572,7 @@ function functionWritesOnlyThroughSharedRowWrite(
       loader &&
       hasVerifiedScopedBinding(loader, nodeScope, bindings.guardLoaders) &&
       write &&
-      writeUsesReceivedWhere(write)
+      writeUsesReceivedWhere(write, parentMap)
     )
       guardedWrites.add(write);
     return false;
@@ -565,22 +592,47 @@ function functionWritesOnlyThroughSharedRowWrite(
   });
 }
 
-/** The guard steps the shared row write runs on the guards it was handed. */
+/**
+ * The guard steps the shared row write runs on the guards it was handed: none
+ * unless `guards` is one constant bound to `await args.loadGuards()`.
+ */
 function sharedRowWriteSteps(source: string): Set<string> {
   const { program } = parseSync(SHARED_ROW_WRITE_FILE, source);
   const { nodes, parentMap } = buildScopeTree(program, "shipment");
   const steps = new Set<string>();
-  walkAstSubtree(
-    findNamedFunctionNode(nodes, parentMap, SHARED_ROW_WRITE),
-    (node) => {
-      const name = memberCallName(node);
-      const callee = name ? unwrapExpression(node.callee) : null;
-      const object = unwrapExpression(callee?.object);
-      if (name && object?.type === "Identifier" && object.name === "guards")
-        steps.add(name);
-      return false;
-    },
-  );
+  const fnNode = findNamedFunctionNode(nodes, parentMap, SHARED_ROW_WRITE);
+  const bindings: AstNode[] = [];
+  walkAstSubtree(fnNode, (node) => {
+    if (
+      node.type === "VariableDeclarator" &&
+      isAstNode(node.id) &&
+      node.id.name === "guards"
+    )
+      bindings.push(node);
+    return false;
+  });
+  const [binding] = bindings;
+  const init = isAstNode(binding?.init) ? binding.init : null;
+  if (
+    bindings.length !== 1 ||
+    parentMap.get(binding!)?.kind !== "const" ||
+    init?.type !== "AwaitExpression" ||
+    !isAstNode(init.argument) ||
+    memberCallName(init.argument) !== "loadGuards"
+  )
+    return steps;
+  const loaderCallee = unwrapExpression(init.argument.callee);
+  const loaderOwner = unwrapExpression(loaderCallee?.object);
+  if (loaderOwner?.type !== "Identifier" || loaderOwner.name !== "args")
+    return steps;
+  walkAstSubtree(fnNode, (node) => {
+    const name = memberCallName(node);
+    const callee = name ? unwrapExpression(node.callee) : null;
+    const object = unwrapExpression(callee?.object);
+    if (name && object?.type === "Identifier" && object.name === "guards")
+      steps.add(name);
+    return false;
+  });
   return steps;
 }
 
@@ -2574,6 +2626,11 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       ],
       // The statement ignores the captured rows.
       [".where(target)", ".where(inArray(table.id, ids))"],
+      // A filtered SELECT covers for an UPDATE of the whole table.
+      [
+        "tx.update(table).set(patch).where(target).returning()",
+        "{ await tx.select().from(table).where(target); return tx.update(table).set(patch).returning(); }",
+      ],
     ] as const) {
       const planted = guardedMerge.replace(from, to);
       expect(planted).not.toBe(guardedMerge);
@@ -2587,6 +2644,13 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
           sharedSource.replaceAll(`guards.${step}(`, "skipped("),
         ).has(step),
       ).toBe(false);
+    // Guards that did not come from the caller's loader count for nothing.
+    const stubbedSource = sharedSource.replace(
+      "await args.loadGuards()",
+      "stubs",
+    );
+    expect(stubbedSource).not.toBe(sharedSource);
+    expect(sharedRowWriteSteps(stubbedSource)).toEqual(new Set());
   });
 
   it("catches direct, aliased, cross-scope, mutated-patch, computed-schema, concatenated-SQL, and nested-comment bypasses on Shipment and ShipmentObservation", () => {
