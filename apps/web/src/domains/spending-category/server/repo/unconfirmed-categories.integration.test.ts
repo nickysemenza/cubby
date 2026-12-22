@@ -192,11 +192,13 @@ describe("unconfirmed categories by seller", () => {
             {
               spendingCategoryId: coffee.code,
               name: "Synthetic coffee",
+              emoji: null,
               expenseCount: 1,
             },
             {
               spendingCategoryId: tools.code,
               name: "Synthetic tools",
+              emoji: null,
               expenseCount: 1,
             },
           ]),
@@ -222,6 +224,7 @@ describe("unconfirmed categories by seller", () => {
             {
               spendingCategoryId: coffee.code,
               name: "Synthetic coffee",
+              emoji: null,
               expenseCount: 1,
             },
           ],
@@ -245,6 +248,7 @@ describe("unconfirmed categories by seller", () => {
     expect(opened.expenses[0]?.suggestion).toEqual({
       spendingCategoryId: coffee.code,
       name: "Synthetic coffee",
+      emoji: null,
       source: "history",
       probability: 0.6,
       runnerUp: null,
@@ -471,6 +475,7 @@ describe("unconfirmed categories by seller", () => {
     const offered = {
       spendingCategoryId: tools.code,
       name: "Synthetic tools",
+      emoji: null,
       probability: 0.3,
     };
     expect(await runnerUps()).toEqual([offered, null]);

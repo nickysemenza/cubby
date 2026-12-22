@@ -90,6 +90,7 @@ const page = (secondCategory: typeof coffee): Page => {
   const suggestion = (spendingCategoryId: typeof coffee) => ({
     spendingCategoryId,
     name: spendingCategoryId === coffee ? "Coffee" : "Tools",
+    emoji: null,
     source: "history" as const,
     probability: 0.6,
     runnerUp: null,
@@ -115,10 +116,27 @@ const page = (secondCategory: typeof coffee): Page => {
       back: 0,
       unsuggestedCount: 0,
       suggestions: agree
-        ? [{ spendingCategoryId: coffee, name: "Coffee", expenseCount: 2 }]
+        ? [
+            {
+              spendingCategoryId: coffee,
+              name: "Coffee",
+              emoji: "☕",
+              expenseCount: 2,
+            },
+          ]
         : [
-            { spendingCategoryId: coffee, name: "Coffee", expenseCount: 1 },
-            { spendingCategoryId: tools, name: "Tools", expenseCount: 1 },
+            {
+              spendingCategoryId: coffee,
+              name: "Coffee",
+              emoji: "☕",
+              expenseCount: 1,
+            },
+            {
+              spendingCategoryId: tools,
+              name: "Tools",
+              emoji: null,
+              expenseCount: 1,
+            },
           ],
       acceptAll: agree ? offer([first, second]) : null,
     },
@@ -234,7 +252,12 @@ it("leaves individually decided lines out of Accept all", async () => {
         ...full.seller!,
         expenseCount: 3,
         suggestions: [
-          { spendingCategoryId: coffee, name: "Coffee", expenseCount: 3 },
+          {
+            spendingCategoryId: coffee,
+            name: "Coffee",
+            emoji: "☕",
+            expenseCount: 3,
+          },
         ],
         acceptAll: offer([first, second, third]),
       },
@@ -291,6 +314,7 @@ it("saves a runner-up as a choice made against the suggestion shown", async () =
   const runnerUp = {
     spendingCategoryId: tools,
     name: "Tools",
+    emoji: null,
     probability: 0.2,
   };
   open(
@@ -434,7 +458,9 @@ it("collects sellers into one review and says when the next will not fit", async
     spent: 10,
     back: 0,
     unsuggestedCount: 0,
-    suggestions: [{ spendingCategoryId: coffee, name: "Coffee", expenseCount }],
+    suggestions: [
+      { spendingCategoryId: coffee, name: "Coffee", emoji: "☕", expenseCount },
+    ],
     acceptAll,
   });
   const small = offer([first]);

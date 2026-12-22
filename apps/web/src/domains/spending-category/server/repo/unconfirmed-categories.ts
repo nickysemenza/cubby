@@ -92,7 +92,7 @@ const sellersSql = sql`by_category AS (
     SELECT g."vendorId", sum(g."expenseCount")::int AS "expenseCount", sum(g.minor) AS minor, sum(g.spent) AS spent,
       COALESCE(sum(g."expenseCount") FILTER (WHERE c.id IS NULL), 0)::int AS "unsuggestedCount",
       COALESCE(jsonb_agg(jsonb_build_object(
-        'spendingCategoryId', c.shortcode, 'name', c.name, 'expenseCount', g."expenseCount")
+        'spendingCategoryId', c.shortcode, 'name', c.name, 'emoji', c.emoji, 'expenseCount', g."expenseCount")
         ORDER BY g."expenseCount" DESC, c.shortcode) FILTER (WHERE c.id IS NOT NULL), '[]'::jsonb) AS suggestions
     FROM by_category g LEFT JOIN "SpendingCategory" c ON c.id = g."suggestedCategoryId"
     GROUP BY g."vendorId"
@@ -199,11 +199,11 @@ export const unconfirmedExpensesSql = (
           FROM "Outing" outing WHERE outing.id = ${effectiveExpenseOutingSql("e")}),
         'transaction', to_jsonb(booked_from), 'possibleOrigin', to_jsonb(origin),
         'suggestion', CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
-          'spendingCategoryId', c.shortcode, 'name', c.name,
+          'spendingCategoryId', c.shortcode, 'name', c.name, 'emoji', c.emoji,
           'source', ${sourceSql},
           'probability', line."suggestionConfidence",
           'runnerUp', CASE WHEN second.id IS NOT NULL THEN jsonb_build_object(
-            'spendingCategoryId', second.shortcode, 'name', second.name,
+            'spendingCategoryId', second.shortcode, 'name', second.name, 'emoji', second.emoji,
             'probability', answered."runnerUpConfidence") END) END) ORDER BY ${largestFirst}), '[]'::jsonb)
       FROM page line JOIN "Expense" e ON e.id = line.id
       LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}

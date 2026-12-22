@@ -35,10 +35,7 @@ import { RecordEmoji } from "~/entity/components/record-emoji";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { Page } from "~/entity/page/page";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
-import {
-  SpendingCategoryLabel,
-  useSpendingCategoryIdentity,
-} from "~/entity/presentation/spending-category-label";
+import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import {
   createCurrencyColumn,
   createImageColumn,
@@ -149,8 +146,9 @@ function ShowMore({
 }
 
 /** A category's emoji and name, for buttons that name one. */
-function CategoryName({ id, name }: { id: string; name: string }) {
-  const { leaf, emoji } = useSpendingCategoryIdentity({ id, name });
+/** The read carries each emoji: looking it up would arrive late, and shift the
+ * rows under a click. */
+function CategoryName({ name, emoji }: { name: string; emoji: string | null }) {
   return (
     <>
       <RecordEmoji
@@ -159,7 +157,7 @@ function CategoryName({ id, name }: { id: string; name: string }) {
         size={12}
         className="me-0.5"
       />
-      <span className="truncate">{leaf}</span>
+      <span className="truncate">{name}</span>
     </>
   );
 }
@@ -189,7 +187,12 @@ function SellerSuggestions({ seller }: { seller: UnconfirmedSeller }) {
           key={row.spendingCategoryId}
           className="flex max-w-full min-w-0 items-center gap-1"
         >
-          <SpendingCategoryLabel id={row.spendingCategoryId} name={row.name} />
+          <EntityRefLink
+            entity="spendingCategory"
+            id={row.spendingCategoryId}
+            name={row.name}
+            emoji={row.emoji}
+          />
           <span className="tabular-nums">{row.expenseCount}</span>
         </li>
       ))}
@@ -648,15 +651,15 @@ function useReview() {
 }
 
 function GuessButton({
-  id,
   name,
+  emoji,
   source,
   probability,
   pressed,
   onClick,
 }: {
-  id: SpendingCategoryShortcode;
   name: string;
+  emoji: string | null;
   /** Where the guess came from: beside it, or on hover where width is short. */
   source?: string;
   probability: number | null;
@@ -678,7 +681,7 @@ function GuessButton({
       disabled={disabled}
       onClick={onClick}
     >
-      <CategoryName id={id} name={name} />
+      <CategoryName name={name} emoji={emoji} />
       <span className={cn("tabular-nums", !pressed && "text-muted-foreground")}>
         {[compact ? source : null, percent].filter(Boolean).join(" ")}
       </span>
@@ -718,8 +721,8 @@ function CategoryChoice({ row }: { row: UnconfirmedExpense }) {
     >
       {suggestion && (
         <GuessButton
-          id={suggestion.spendingCategoryId}
           name={suggestion.name}
+          emoji={suggestion.emoji}
           source={SOURCE_LABELS[suggestion.source]}
           probability={suggestion.probability}
           pressed={decision?.kind === "accept"}
@@ -735,8 +738,8 @@ function CategoryChoice({ row }: { row: UnconfirmedExpense }) {
       )}
       {second && (
         <GuessButton
-          id={second.spendingCategoryId}
           name={second.name}
+          emoji={second.emoji}
           probability={second.probability}
           pressed={secondChosen}
           onClick={() =>
@@ -1018,6 +1021,7 @@ function ExpenseTable({
           )}
         </div>
       )}
+      {mixed && <SellerSuggestions seller={seller} />}
       <div className="border-y border-border [&_button]:scroll-mb-32 [&_input]:scroll-mb-32">
         <ListWorkbench
           model={{ subjectEntity: "expense", table }}
@@ -1026,7 +1030,6 @@ function ExpenseTable({
           showColumnMenu={!compact}
           contextualStatus={
             <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
-              {mixed && <SellerSuggestions seller={seller} />}
               {shared.length > 0 && (
                 <p className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
                   <span>
@@ -1381,8 +1384,8 @@ export function SellerReview({
                 ? `Accept ${undecided.length} of ${suggested} as`
                 : `Accept all ${suggested} as`}{" "}
               <CategoryName
-                id={acceptAll.spendingCategoryId}
                 name={seller.suggestions[0]?.name ?? ""}
+                emoji={seller.suggestions[0]?.emoji ?? null}
               />
             </Button>
           )
