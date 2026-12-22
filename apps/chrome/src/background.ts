@@ -275,6 +275,8 @@ if (BROWSER_TARGET === "chrome") {
           key === "config" ||
           key === "packagesPaused" ||
           key.startsWith("trackingOrigins:") ||
+          key.startsWith("trackingChoice:") ||
+          key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),
       )
     )

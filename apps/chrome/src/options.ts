@@ -135,7 +135,7 @@ type ContextState =
   | "failed"
   | "account_changed";
 
-export type PageInfo = {
+type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
   connKey: string | null;
@@ -2057,9 +2057,6 @@ async function start(synced = false) {
 }
 
 initSettings({
-  page: () => page,
-  pageRevision: () => pageRevision,
-  offline: () => configSyncFailed,
   close: () => showSettings(false),
   render,
   reload: start,

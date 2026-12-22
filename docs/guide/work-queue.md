@@ -80,8 +80,8 @@ payouts, fees and refunds supply settlement evidence only.
 [Chrome Capture](import-journey.md#chrome-capture-and-pi) can review the
 current receipt or, with **Check these orders**, an open order history. Carrier tracking sites supplied by
 automatic setup start on with explicit per-site opt-out.
-If Capture cannot confirm the account, keep the order open until the
-member verifies the account or another authorized source supplies it.
+If the page does not confirm the account, keep the order open until another
+authorized source supplies it.
 
 Match each item to its exact variant. Keep existing item assignments and
 hold conflicting identifiers for review. A stored-value debit preserves

@@ -594,12 +594,7 @@ export async function startMockCubby(): Promise<MockCubby> {
           ? undefined
           : accept(path, evidenceClaimRequest, evidence, send);
       if (evidence !== undefined && !request) return;
-      const command =
-        request &&
-        (("checkHistory" in request && request.checkHistory) ||
-          request.resumeParcel)
-          ? undefined
-          : commands.shift();
+      const command = request?.resumeParcel ? undefined : commands.shift();
       recordRequest(command);
       if (command)
         return reply(

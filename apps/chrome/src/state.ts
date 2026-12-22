@@ -212,12 +212,32 @@ export async function prepareStorage() {
   if (config !== undefined && !currentCachedConfig(config))
     await chrome.storage.local.remove("config");
   // Order-history checks kept private store addresses here. A store the member
-  // turned off stays recorded, so an older release cannot turn it on again.
-  const stale = Object.keys(await chrome.storage.local.get(null)).filter(
-    (key) =>
-      /^(?:orderHistoryProfiles:|observedPages$|evidencePauseAuto:|evidenceAutoResumeAt:|legacyHistoryPauseMigrated$)/u.test(
-        key,
-      ),
+  // turned off or paused stays recorded, so an older release cannot turn it on
+  // again. That release moved an old pause to this record only when next used.
+  const stored = await chrome.storage.local.get(null);
+  const paused: Record<string, true> = {};
+  for (const [key, profiles] of Object.entries(stored)) {
+    const [kind, grantId] = key.split(":");
+    if (
+      kind !== "orderHistoryProfiles" ||
+      !Array.isArray(profiles) ||
+      stored["legacyHistoryPauseMigrated"] === true
+    )
+      continue;
+    for (const profile of profiles) {
+      const scope = `${grantId}:${profile?.accountIdentityDigest}`;
+      if (
+        stored["evidencePause:" + scope] === true &&
+        !stored["evidencePauseAuto:" + scope]
+      )
+        paused["historyPaused:" + profile.vendorAccount] = true;
+    }
+  }
+  await chrome.storage.local.set(paused);
+  const stale = Object.keys(stored).filter((key) =>
+    /^(?:orderHistoryProfiles:|observedPages$|evidencePause:[^:]*:[a-f0-9]{64}$|evidencePauseAuto:|evidenceAutoResumeAt:|legacyHistoryPauseMigrated$)/u.test(
+      key,
+    ),
   );
   if (stale.length) await chrome.storage.local.remove(stale);
   await ensureDefaultConnection();

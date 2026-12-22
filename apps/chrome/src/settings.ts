@@ -16,7 +16,6 @@ import {
 } from "./config-sync.ts";
 import { displayDomain } from "./deny-list.ts";
 import { sendToWorker } from "./messages.ts";
-import type { PageInfo } from "./options.ts";
 import {
   consumeVerificationTab,
   isAllowedCaptureOrigin,
@@ -34,10 +33,6 @@ import type { UpdaterStatus } from "./updater.ts";
 
 /** What the settings need from the page view that hosts them. */
 type SettingsHost = {
-  page: () => PageInfo | null;
-  /** Changes whenever the described page does. */
-  pageRevision: () => number;
-  offline: () => boolean;
   /** Leaves the settings for the answer. */
   close: () => void;
   render: () => Promise<void>;

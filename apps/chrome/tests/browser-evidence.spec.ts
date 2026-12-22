@@ -1418,6 +1418,37 @@ for (const interactive of [false, true]) {
   );
 }
 
+test("a carrier that asks for a check stays paused after report loss", async () => {
+  const trackingNumber = "1Z0000000000000000";
+  const fixture = await setup(
+    trackingDestination("https://www.ups.com", trackingNumber),
+    "<title>Verify you are human</title>",
+    { automatic: true, loseReport: true },
+  );
+  try {
+    const pause = `evidencePause:${fixture.harness.mock.config.grant.id}:https://www.ups.com`;
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results, { timeout: 15_000 })
+      .toEqual([{ kind: "refused", reason: "challenge" }]);
+    const page = await fixture.harness.context.newPage();
+    await page.goto(
+      `chrome-extension://${fixture.harness.extensionId}/options.html`,
+    );
+    await expect(page.locator("#tracking-pauses")).toContainText(
+      "UPS tracking paused",
+    );
+    expect(
+      await fixture.harness.worker.evaluate(
+        async (key) => chrome.storage.local.get(key),
+        pause,
+      ),
+    ).toEqual({ [pause]: true });
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 test("Pi receives the visible parcel result without a carrier layout or surrounding account details", async () => {
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(

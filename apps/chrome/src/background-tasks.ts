@@ -2408,7 +2408,6 @@ async function executeEvidenceClaim(
           await refuse("unavailable");
           return;
         }
-        if (observation.kind !== "parcel_page") return;
         if (
           !singleParcelExcerpt(observation.excerpt, observation.trackingNumber)
         ) {
@@ -2479,6 +2478,7 @@ function evidencePoll(
 ) {
   const authorized = !!trackingOrigins?.length;
   const discover = discoveryDue && authorized;
+  // A later poll of one drain is no discovery: Cubby may start a Run on those.
   const pendingOnly = !resumeParcel && !discover && (authorized || draining);
   return {
     discover,
