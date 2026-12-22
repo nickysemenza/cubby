@@ -12,7 +12,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
-  ItemizationRefusal,
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
@@ -22,6 +21,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -39,10 +39,16 @@ import {
   type SettleOrderOutcome,
 } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
+import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import { plainDateDaysBetween } from "~/lib/household-date";
+import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
+import type {
+  BrowserClipBundle,
+  BrowserExtractedOrder,
+} from "~/server/ai/policy/prompts/browser-clip";
+import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -54,19 +60,22 @@ import {
   run as runTable,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { createLogger } from "~/server/observability/log";
 
 import {
   autoSettleDecision,
   captureInputFromExtraction,
+  claimAsExtraction,
   conservationRefusal,
-  normalizeCountedLineAmounts,
   previewOnlyReasons,
   tenderClean,
+  withWholePayment,
 } from "../policy/ai-receipt-extraction";
 import {
-  claimAsExtraction,
-  provePrintedOrder,
-  type PrintedOrderProof,
+  checkReadingsAgree,
+  checkStoredPage,
+  ItemizationRefused,
+  refuse,
 } from "../policy/printed-order";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
@@ -79,24 +88,29 @@ import {
   deliverableObservation,
   loadActivePurchaseRepairRun,
 } from "./browser-command-lifecycle";
-import { captureKeys, replayAliases } from "./clip-handler";
+import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 
-/** A refusal the agent can explain. Throwing it rolls the whole write back. */
-class ItemizationRefused extends Error {
-  constructor(
-    readonly reason: ItemizationRefusal,
-    readonly detail: string,
-  ) {
-    super(detail);
-  }
-}
-const refuse = (reason: ItemizationRefusal, detail: string): never => {
-  throw new ItemizationRefused(reason, detail);
-};
+const log = createLogger("itemize-purchase");
 const unauthorized = (message: string) =>
   createAppError("RUN_CONTROL_REFUSED", message);
 
 type RepairDispatch = { runId: RunId; generation: string | null };
+/**
+ * Authorize the caller's private repair in a transaction and work inside it.
+ * It runs once before the second reading and again, under the money lock, for
+ * the write: whatever changed while the reader ran is checked anew.
+ */
+export type EnterRepair = <T>(
+  db: Database,
+  work: (tx: Database, dispatch: RepairDispatch) => Promise<T>,
+) => Promise<T>;
+
+type OrderReading = { order: BrowserExtractedOrder; model: string };
+/** Reads the order on a page. It is given the page and nothing of the claim. */
+export type OrderReader = (
+  page: BrowserClipBundle,
+  owner: { db: Database; runId: RunId; includedOnly: boolean },
+) => Promise<OrderReading>;
 
 /** The live repair Run, its member and its one target Purchase, under lock. */
 async function lockRepairTarget(
@@ -190,9 +204,9 @@ function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
 }
 
 /**
- * A printed card must be one of the paying account's. Without a recorded
- * order number the card is part of the match, so an account whose cards
- * Cubby does not know cannot settle it.
+ * Every card the page or either reading gives must be one of the paying
+ * account's. Without a recorded order number the card is part of the match,
+ * so an account whose cards Cubby does not know cannot settle it.
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount, and for a date
@@ -201,7 +215,11 @@ function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
 async function checkRecordedPayment(
   tx: Database,
   target: typeof purchase.$inferSelect,
-  { cardEndings, yearInferred, tenderInferred }: PrintedOrderProof,
+  {
+    cardEndings,
+    yearInferred,
+    tenderInferred,
+  }: { cardEndings: string[]; yearInferred: boolean; tenderInferred: boolean },
   { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
 ) {
   const payments = (
@@ -235,7 +253,8 @@ async function checkRecordedPayment(
     return { paidAt, amountMinor, known: cardLastFoursOn(cards, paidAt) };
   });
   const paidByCard = (known: readonly string[]) =>
-    known.some((lastFour) => cardEndings.includes(lastFour));
+    cardEndings.length > 0 &&
+    cardEndings.every((lastFour) => known.includes(lastFour));
   if (
     cardEndings.length &&
     payments.some(({ known }) =>
@@ -244,7 +263,8 @@ async function checkRecordedPayment(
   )
     refuse(
       "account_conflict",
-      "The card printed on the page is not a known card of the account that paid.",
+      "A card printed on the page is not a known card of the account that paid.",
+      "payments",
     );
   if (!yearInferred && !tenderInferred) return;
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
@@ -368,41 +388,127 @@ function settledLines(
   }
 }
 
+/** The second reader: the order extraction every Chrome clip uses. */
+const readClipOrder: OrderReader = async (page, { includedOnly, ...owner }) => {
+  let model: string = BROWSER_ORDER_EXTRACTION_FEATURE.model;
+  const admit = (route: "paid" | "included_cover") => () =>
+    assertCoordinatorSend(owner.db, owner.runId, route);
+  const order = await runStructuredFeature(
+    BROWSER_ORDER_EXTRACTION_FEATURE,
+    BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
+    {
+      ...owner,
+      operation: "run.itemizePurchase.read",
+      interactive: true,
+      // `readPageOnce` owns the durable reading of this page.
+      ownAsk: true,
+      ...(includedOnly
+        ? {
+            funding: "included" as const,
+            beforeIncludedRequest: admit("included_cover"),
+          }
+        : { beforePaidRequest: admit("paid") }),
+      onAnswered: (answered) => {
+        model = answered;
+      },
+    },
+  );
+  return { order, model };
+};
+
+/**
+ * One reading per page per Run. A corrected claim for the same page is held
+ * to the reading already made, so nothing is gained by asking again.
+ */
+async function readPageOnce(
+  db: Database,
+  { page, commandId, runId, includedOnly }: Extract<Plan, { page: unknown }>,
+  read: OrderReader,
+): Promise<OrderReading> {
+  try {
+    return await executeLeasedOperation(
+      db,
+      {
+        runId,
+        operationId: `order-reading:${commandId}`,
+        kind: "browser.order_reading",
+        payload: { commandId, page: digestValue(page) },
+      },
+      () => read(page, { db, runId, includedOnly }),
+    );
+  } catch (error) {
+    log.warn("second reading unavailable", { runId, commandId, error });
+    return refuse(
+      "reader_unavailable",
+      "The page could not be read a second time, so nothing was booked. Try the same request again later.",
+    );
+  }
+}
+
 /**
  * Replace a Purchase's bank placeholder with the item lines printed on a page
- * this Run already read. The agent's reading is only a claim: the server
- * proves it against the stored page, the settlement kernel matches it, and
- * the match must be the Run's target with every recorded cent unchanged.
- * Anything else rolls back, the order evidence included.
+ * this Run already read. The agent's reading is only a claim. A second reader
+ * that never sees it must give the same order, the settlement kernel matches
+ * that order, and the match must be the Run's target with every recorded cent
+ * unchanged. Anything else rolls back, the order evidence included.
+ *
+ * The second reading runs outside every transaction and lock.
  */
 export async function itemizePurchase(
   db: Database,
   actor: ActorContext,
-  dispatch: RepairDispatch,
+  enter: EnterRepair,
   request: ItemizePurchaseRequest,
-  deps: { settle: typeof settleOrderEvidence } = {
-    settle: settleOrderEvidence,
-  },
+  deps: { read?: OrderReader; settle?: typeof settleOrderEvidence } = {},
 ): Promise<ItemizePurchaseResult> {
-  return withMoneyLock(db, async (tx) => {
-    try {
-      return await withTransactionDatabase(tx, (write) =>
-        writeItemization(write, actor, dispatch, request, deps.settle),
-      );
-    } catch (error) {
-      if (!(error instanceof ItemizationRefused)) throw error;
-      return { status: "refused", reason: error.reason, detail: error.detail };
-    }
-  });
+  try {
+    const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
+      const checked = await checkRequest(tx, actor, dispatch, request);
+      if (checked.replay) return { replay: checked.replay };
+      const { loaded, bundle, commandId } = checked;
+      return {
+        page: bundle,
+        commandId,
+        runId: dispatch.runId,
+        includedOnly:
+          "includedOnly" in loaded.input && loaded.input.includedOnly === true,
+      };
+    });
+    if ("replay" in plan) return plan.replay;
+    const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
+    return await withMoneyLock(
+      db,
+      (locked) =>
+        enter(locked, (tx, dispatch) =>
+          writeItemization(tx, actor, dispatch, request, {
+            reading: { ...reading, pageDigest: digestValue(plan.page) },
+            settle: deps.settle ?? settleOrderEvidence,
+          }),
+        ),
+      { limits: "queued" },
+    );
+  } catch (error) {
+    if (!(error instanceof ItemizationRefused)) throw error;
+    const { reason, detail, field } = error;
+    return { status: "refused", reason, detail, ...(field ? { field } : {}) };
+  }
 }
+type Plan =
+  | { replay: ItemizePurchaseResult }
+  | {
+      page: BrowserClipBundle;
+      commandId: string;
+      runId: RunId;
+      includedOnly: boolean;
+    };
 
-async function writeItemization(
+/** Everything that can be settled without the second reading. */
+async function checkRequest(
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
   request: ItemizePurchaseRequest,
-  settle: typeof settleOrderEvidence,
-): Promise<ItemizePurchaseResult> {
+) {
   const scope = await lockRepairTarget(
     tx,
     actor,
@@ -410,7 +516,6 @@ async function writeItemization(
     request.purchaseShortcode,
   );
   const { loaded, target } = scope;
-  const { member } = loaded;
   const requestDigest = digestValue({
     pageRef: request.pageRef,
     order: request.order,
@@ -427,7 +532,9 @@ async function writeItemization(
         "RUN_OPERATION_REPLAY_CONFLICT",
         "This request key was already used for a different order. Choose a new key.",
       );
-    return applied(target.shortcode, prior.receipt, true, prior.undone);
+    return {
+      replay: applied(target.shortcode, prior.receipt, true, prior.undone),
+    };
   }
   if (!(await itemizationEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
@@ -437,10 +544,7 @@ async function writeItemization(
     scope,
     request.pageRef,
   );
-  const proven = provePrintedOrder(page, request.order);
-  if (proven.refusal)
-    return refuse(proven.refusal.reason, proven.refusal.detail);
-  const order = normalizeCountedLineAmounts(claimAsExtraction(request.order));
+  const facts = checkStoredPage(page, request.order);
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -450,7 +554,7 @@ async function writeItemization(
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 
-  const store = await resolveStoreVendor(tx, member, page.finalUrl);
+  const store = await resolveStoreVendor(tx, loaded.member, page.finalUrl);
   if (
     store.kind !== "resolved" ||
     !store.vendor.vendorIds.includes(target.vendorId)
@@ -469,6 +573,58 @@ async function writeItemization(
       "account_conflict",
       "The purchase is not on the member's one account at this store.",
     );
+  return {
+    ...scope,
+    requestDigest,
+    receipts,
+    page,
+    bundle: bundleOf({
+      pageUrl: page.finalUrl,
+      title: page.title,
+      compactText: page.text,
+      tables: page.tables,
+    }),
+    grantId,
+    commandId,
+    facts,
+    account,
+    vendor,
+  };
+}
+
+async function writeItemization(
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  request: ItemizePurchaseRequest,
+  {
+    reading,
+    settle,
+  }: {
+    reading: OrderReading & { pageDigest: string };
+    settle: typeof settleOrderEvidence;
+  },
+): Promise<ItemizePurchaseResult> {
+  const checked = await checkRequest(tx, actor, dispatch, request);
+  if (checked.replay) return checked.replay;
+  const {
+    loaded,
+    target,
+    receipts,
+    requestDigest,
+    page,
+    grantId,
+    commandId,
+    facts,
+    account,
+    vendor,
+  } = checked;
+  const { member } = loaded;
+  if (digestValue(checked.bundle) !== reading.pageDigest)
+    refuse("page_unusable", "The stored page changed while it was read.");
+  const order = claimAsExtraction(request.order);
+  const read = withWholePayment(reading.order);
+  const cardEndings = checkReadingsAgree(order, read, facts);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -482,23 +638,35 @@ async function writeItemization(
   const corroborated =
     checkRecordedMoney(before, moneyToMinor(request.order.total)) ||
     target.orderId !== null;
-  await checkRecordedPayment(tx, target, proven.proof, {
-    orderedAt: request.order.orderedAt,
-    totalMinor: moneyToMinor(request.order.total),
-  });
-  const gates = [
-    ...previewOnlyReasons(order),
+  await checkRecordedPayment(
+    tx,
+    target,
+    {
+      cardEndings: [...new Set([...facts.cardEndings, ...cardEndings])],
+      yearInferred: facts.yearInferred,
+      tenderInferred: [request.order, reading.order].some(({ payments }) =>
+        payments.some((payment) => payment.amount === null),
+      ),
+    },
+    {
+      orderedAt: request.order.orderedAt,
+      totalMinor: moneyToMinor(request.order.total),
+    },
+  );
+  // Both readings must be fit to book, though only the claim is booked.
+  const gates = [order, read].flatMap((candidate) => [
+    ...previewOnlyReasons(candidate),
     ...autoSettleDecision({
       autoSettleEnabled: true,
-      conservation: conservationRefusal(order),
+      conservation: conservationRefusal(candidate),
       vendor: "resolved",
-      tenderClean: tenderClean(order),
+      tenderClean: tenderClean(candidate),
       corroboratedByLedger: corroborated,
-      confidence: order.confidence,
-      warnings: order.warnings,
-      refundPresent: order.refunds.length > 0,
+      confidence: candidate.confidence,
+      warnings: candidate.warnings,
+      refundPresent: candidate.refunds.length > 0,
     }).reasons,
-  ];
+  ]);
   if (gates.length)
     refuse(
       "order_unclear",
@@ -601,7 +769,10 @@ async function writeItemization(
     requestDigest,
     pageRef: request.pageRef,
     commandId,
-    generation: scope.generation,
+    claimModel: loaded.run.coordinatorModel,
+    readerModel: reading.model,
+    readingDigest: digestValue(reading.order),
+    generation: checked.generation,
     observationId: observation.id,
     effectiveVendorId: target.vendorId,
     createdExpenseIds: [...createdExpenseIds],

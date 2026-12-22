@@ -89,7 +89,7 @@ export function purchaseRepairWriteBinding(
           ...action.spec,
           input: itemizePurchaseRequest,
           description:
-            "Replace the bank placeholder on this Run's target purchase with the item lines printed on a page this Run already read. Repair mode only. Copy every value as printed. Cubby checks each one against its stored page and matches the order itself. A refusal changes nothing and names a reason. Fix a misread value under a new requestKey, or leave the gap for the member.",
+            "Replace the bank placeholder on this Run's target purchase with the item lines printed on a page this Run already read. Repair mode only. Copy every value as printed. A second reader that never sees your values must read the same order from the stored page. Cubby then matches the order itself. A refusal changes nothing and names a reason and, when known, the field. Fix a misread value under a new requestKey, or leave the gap for the member.",
         },
       },
     },

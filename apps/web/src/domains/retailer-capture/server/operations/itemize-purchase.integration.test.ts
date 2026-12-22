@@ -21,6 +21,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
@@ -37,6 +38,7 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -54,11 +56,11 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
-import { claimAsExtraction } from "../policy/printed-order";
+import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
 import { setItemizationSwitch } from "../repo/itemization-switch";
-import { itemizePurchase } from "./itemize-purchase";
+import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 
 const HOST = "store.example";
 const DAY = "2026-02-03";
@@ -77,7 +79,8 @@ Grand total $${total}
 Payment method
 Visa ending in 4242 $${total}`;
 
-const claim: ItemizePurchaseRequest["order"] = {
+type Claim = ItemizePurchaseRequest["order"];
+const claim: Claim = {
   orderId: ORDER,
   orderedAt: DAY,
   currency: "USD",
@@ -108,6 +111,13 @@ const claim: ItemizePurchaseRequest["order"] = {
   confidence: "high",
   warnings: [],
 };
+
+/** The clip extraction of an honest reader, which may leave fields null. */
+type Reading = Partial<ReturnType<typeof claimAsExtraction>>;
+const readingOf = (change: Reading = {}) => ({
+  order: { ...claimAsExtraction(claim), ...change },
+  model: "synthetic-reader",
+});
 
 // Every member, store, order, item and amount here is synthetic.
 describe("itemizing a repair Run's purchase from a stored page", () => {
@@ -221,8 +231,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       mode?: PurchaseRepairMode;
       page?: Partial<BrowserCommandObservation>;
       host?: string;
+      /** What the second reader sees on the page, where it is not `claim`. */
+      reading?: Reading;
     } = {},
   ) {
+    const reads: Parameters<OrderReader>[0][] = [];
     const generation = crypto.randomUUID();
     const url = `https://${options.host ?? HOST}/orders/1001`;
     const active = await insert(ctx.db, "run", {
@@ -237,6 +250,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       actorUserId: ctx.actor.userId,
       ledgerPartyId: party.id,
       dispatchEventId: generation,
+      coordinatorModel: "synthetic-pi",
       input: {
         kind: "purchase_repair",
         mode: options.mode ?? "repair",
@@ -297,11 +311,23 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       itemizePurchase(
         ctx.db,
         { ...(override.actor ?? ctx.actor), writeSource: "pi_repair" },
-        { runId: active.id, generation: override.generation ?? generation },
+        (db, work) =>
+          withTransactionDatabase(db, (tx) =>
+            work(tx, {
+              runId: active.id,
+              generation: override.generation ?? generation,
+            }),
+          ),
         { ...request, ...change },
-        deps,
+        {
+          read: async (page) => {
+            reads.push(page);
+            return readingOf(options.reading);
+          },
+          ...deps,
+        },
       );
-    return { run: active, itemize };
+    return { run: active, itemize, reads };
   }
 
   /** Everything the write may touch, without bookkeeping timestamps. */
@@ -680,6 +706,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     // Another order's page once explained this purchase too, and was undone.
     const later = await repairRun(home, target, {
       page: { text: pageText().replace(ORDER, "TEST-3003") },
+      reading: { orderId: "TEST-3003" },
     });
     const order = { ...claim, orderId: "TEST-3003" };
     await undo(target.id, applied(await later.itemize({ order })).receiptRef);
@@ -786,10 +813,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await refusal(() => itemize())).toBe("needs_member");
   });
 
-  it("refuses a value the stored page does not print", async () => {
+  it("refuses a value the stored page does not print without a second reading", async () => {
     const home = await household();
     const target = await bankPurchase(home);
-    const { itemize } = await repairRun(home, target);
+    const { itemize, reads } = await repairRun(home, target);
     const [mug, tray] = claim.lines;
     for (const stated of [
       [{ ...mug!, title: "Birch bowl" }, tray!],
@@ -797,7 +824,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { ...mug!, amount: 13 },
         { ...tray!, amount: 7 },
       ],
-      [{ ...mug!, quantity: 3 }, tray!],
     ])
       expect(
         await refusal(() => itemize({ order: { ...claim, lines: stated } })),
@@ -806,7 +832,431 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await refusal(() =>
         itemize({ order: { ...claim, orderId: "TEST-9999" } }),
       ),
-    ).toBe("not_printed");
+    ).toBe("order_unclear");
+    expect(reads).toEqual([]);
+    // A count has no label of its own, so only the second reading settles it.
+    const miscounted = [{ ...mug!, quantity: 5 }, tray!];
+    expect(
+      await refusal(() => itemize({ order: { ...claim, lines: miscounted } })),
+    ).toBe("readings_disagree");
+  });
+
+  /** A receipt around these items, in the wording most stores share. */
+  const receipt = (
+    items: string,
+    {
+      number = `Order # ${ORDER}`,
+      date = "Order placed February 3, 2026",
+      sums = "Grand total $20.00",
+      paid = "Visa ending in 4242 $20.00",
+    } = {},
+  ) =>
+    ["Order details", number, date, items, sums, "Payment method", paid].join(
+      "\n",
+    );
+  const item = (
+    title: string,
+    amount: number,
+    quantity: number | null = null,
+  ) => ({ title, quantity, unit: null, unitPrice: null, amount }) as const;
+  const read = (
+    title: string,
+    amount: number,
+    quantity: number | null = null,
+  ) =>
+    claimAsExtraction({ ...claim, lines: [item(title, amount, quantity)] })
+      .lines[0]!;
+  const visa = claim.payments[0]!;
+  const charge = (
+    kind: Claim["charges"][number]["kind"],
+    label: string,
+    amount: number,
+  ) => ({ kind, label, amount });
+  const twelve = {
+    sums: "Grand total $12.00",
+    paid: "Visa ending in 4242 $12.00",
+  };
+  const PAID_12 = { total: 12, payments: [{ ...visa, amount: 12 }] };
+  const ONE_MUG = { lines: [item("Pine mug", 20)] };
+
+  /** `honest`: the claim that says what the page says, and books. */
+  type Misreading = {
+    page: string;
+    bank?: number;
+    reading: Reading;
+    wrong: Partial<Claim>;
+    refused: { reason: string; field?: string };
+    honest?: Partial<Claim>;
+  };
+  const disagree = (field: string) => ({ reason: "readings_disagree", field });
+  const MISREADINGS: Record<string, Misreading> = {
+    "an item that was replaced": {
+      page: receipt(
+        "Pine mug\nOut of stock\nReplaced with\nCeramic cup\n$12.00",
+        twelve,
+      ),
+      bank: 12,
+      reading: { ...PAID_12, lines: [read("Ceramic cup", 12)] },
+      wrong: { ...PAID_12, lines: [item("Pine mug", 12)] },
+      refused: disagree("lines"),
+      honest: { ...PAID_12, lines: [item("Ceramic cup", 12)] },
+    },
+    "a variant as the item's name": {
+      page: receipt("Crew Neck T-Shirt\nNavy / M\n$12.00", twelve),
+      bank: 12,
+      reading: {
+        ...PAID_12,
+        lines: [read("Crew Neck T-Shirt - Navy / M", 12)],
+      },
+      wrong: { ...PAID_12, lines: [item("Navy / M", 12)] },
+      refused: disagree("lines"),
+      honest: { ...PAID_12, lines: [item("Crew Neck T-Shirt", 12)] },
+    },
+    "a longer title's first words": {
+      page: receipt("Pine mug lid\n$20.00\nRelated: Pine mug"),
+      reading: { lines: [read("Pine mug lid", 20)] },
+      wrong: ONE_MUG,
+      refused: disagree("lines"),
+      honest: { lines: [item("Pine mug lid", 20)] },
+    },
+    "two of one item as one at the struck price": {
+      page: receipt("Pine mug\n$20.00\n$12.00\nPine mug\n$8.00"),
+      reading: { lines: [read("Pine mug", 12), read("Pine mug", 8)] },
+      wrong: ONE_MUG,
+      refused: disagree("lines"),
+      honest: { lines: [item("Pine mug", 8), item("Pine mug", 12)] },
+    },
+    "a charge as an item": {
+      page: receipt("Pine mug\n$12.00\nShipping\n$8.00"),
+      reading: {
+        lines: [read("Pine mug", 12)],
+        charges: [charge("shipping", "Shipping", 8)],
+      },
+      wrong: { lines: [item("Pine mug", 12), item("Shipping", 8)] },
+      refused: disagree("lines"),
+      honest: {
+        lines: [item("Pine mug", 12)],
+        charges: [charge("shipping", "Shipping", 8)],
+      },
+    },
+    "a bare count left out": {
+      page: receipt("Pine mug 2 $20.00"),
+      reading: { lines: [read("Pine mug", 20, 2)] },
+      wrong: ONE_MUG,
+      refused: disagree("lines"),
+      honest: { lines: [item("Pine mug", 20, 2)] },
+    },
+    "a count before its title left out": {
+      page: receipt("Qty: 2\nPine mug\n$20.00"),
+      reading: { lines: [read("Pine mug", 20, 2)] },
+      wrong: { lines: [item("Pine mug", 20, 1)] },
+      refused: disagree("lines"),
+      honest: { lines: [item("Pine mug", 20, 2)] },
+    },
+    "a count inside the title": {
+      page: receipt("Pine mug\nQty: 2\n$20.00"),
+      reading: { lines: [read("Pine mug", 20, 2)] },
+      wrong: { lines: [item("Pine mug Qty: 2", 20)] },
+      refused: { reason: "not_printed", field: "lines" },
+      honest: { lines: [item("Pine mug", 20, 2)] },
+    },
+    "the cheaper of two items for the whole total": {
+      page: pageText(),
+      reading: {},
+      wrong: { lines: [item("Oak tray", 20)] },
+      refused: disagree("lines"),
+      honest: {},
+    },
+    "a recommended product": {
+      page: `${pageText()}\nYou may also like\nBirch bowl\n$20.00`,
+      reading: {},
+      wrong: { lines: [item("Birch bowl", 20)] },
+      refused: disagree("lines"),
+      honest: {},
+    },
+    "one printed row twice": {
+      page: receipt("Pine mug\n$10.00\nOak tray\n$10.00"),
+      reading: { lines: [read("Pine mug", 10), read("Oak tray", 10)] },
+      wrong: { lines: [item("Pine mug", 10), item("Pine mug", 10)] },
+      refused: disagree("lines"),
+      honest: { lines: [item("Pine mug", 10), item("Oak tray", 10)] },
+    },
+    "a year as the order number": {
+      page: receipt("Pine mug\n$20.00", { number: `Confirmation ${ORDER}` }),
+      reading: { lines: [read("Pine mug", 20)] },
+      wrong: { ...ONE_MUG, orderId: "2026" },
+      refused: disagree("orderId"),
+      honest: ONE_MUG,
+    },
+    "the delivery date as the order date": {
+      page: receipt("Pine mug\n$20.00", {
+        date: "Order placed February 1, 2026\nDelivered February 3, 2026",
+      }),
+      reading: { lines: [read("Pine mug", 20)], orderedAt: "2026-02-01" },
+      wrong: ONE_MUG,
+      refused: disagree("orderedAt"),
+      honest: { ...ONE_MUG, orderedAt: "2026-02-01" },
+    },
+    "a confirmed delivery as the order date": {
+      page: receipt("Pine mug\n$20.00", {
+        date: "Delivery confirmed February 3, 2026",
+      }),
+      reading: { lines: [read("Pine mug", 20)], orderedAt: null },
+      wrong: ONE_MUG,
+      refused: disagree("orderedAt"),
+    },
+    "the subtotal as the total": {
+      page: receipt("Pine mug\n$20.00", {
+        sums: "Subtotal $20.00\nTax $5.00\nGrand total $25.00",
+        paid: "Visa ending in 4242",
+      }),
+      reading: {
+        lines: [read("Pine mug", 20)],
+        charges: [charge("tax", "Tax", 5)],
+        total: 25,
+        payments: [{ ...visa, amount: 25 }],
+      },
+      wrong: ONE_MUG,
+      refused: disagree("total"),
+    },
+    "the total's label as a payment": {
+      page: pageText(),
+      reading: {},
+      wrong: {
+        payments: [{ ...visa, label: "Grand total", cardLastFour: null }],
+      },
+      refused: disagree("payments"),
+      honest: {},
+    },
+    "a card number from elsewhere on the page": {
+      page: `SKU 4242\n${pageText().replace("4242", "9999")}`,
+      reading: { payments: [{ ...visa, cardLastFour: "9999" }] },
+      wrong: {},
+      refused: disagree("payments"),
+    },
+    "shipping as a discount": {
+      page: receipt("Pine mug\n$14.00\nShipping\n$6.00"),
+      reading: {
+        lines: [read("Pine mug", 14)],
+        charges: [charge("shipping", "Shipping", 6)],
+      },
+      wrong: {
+        lines: [item("Pine mug", 14)],
+        charges: [charge("discount", "Shipping", -6)],
+      },
+      refused: disagree("charges"),
+      honest: {
+        lines: [item("Pine mug", 14)],
+        charges: [charge("shipping", "Shipping", 6)],
+      },
+    },
+    "cash as a bank payment": {
+      page: receipt("Pine mug\n$20.00", { paid: "Cash $20.00" }),
+      reading: {
+        lines: [read("Pine mug", 20)],
+        payments: [
+          { tender: "other", label: "Cash", amount: 20, cardLastFour: null },
+        ],
+      },
+      wrong: {
+        ...ONE_MUG,
+        payments: [
+          { tender: "bank", label: "Cash", amount: 20, cardLastFour: null },
+        ],
+      },
+      refused: { reason: "order_unclear", field: "payments" },
+    },
+  };
+  it.each(Object.entries(MISREADINGS))(
+    "refuses %s, then books the honest claim",
+    async (_what, { page, bank, reading, wrong, refused, honest }) => {
+      const home = await household();
+      const target = await bankPurchase(home, { amount: bank });
+      const { itemize, reads } = await repairRun(home, target, {
+        page: { text: page },
+        reading,
+      });
+      const before = await evidence();
+      expect(await itemize({ order: { ...claim, ...wrong } })).toMatchObject({
+        status: "refused",
+        ...refused,
+      });
+      expect(await evidence()).toEqual(before);
+      if (!honest) return;
+      const order = { ...claim, ...honest };
+      applied(await itemize({ order }));
+      expect((await lines(target.id)).map(({ name }) => name)).toEqual(
+        expect.arrayContaining(order.lines.map(({ title }) => title)),
+      );
+      // The corrected claim met the reading already made of this page.
+      expect(reads).toHaveLength(1);
+    },
+  );
+
+  // Both readings are the same and wrong. Money or the page still refuses.
+  const noEnding = {
+    payments: [{ ...visa, label: "Visa", cardLastFour: null }],
+  };
+  it.each<[string, string, Partial<Claim>, number, string]>([
+    [
+      "the subtotal for the total",
+      receipt("Pine mug\n$20.00", {
+        sums: "Subtotal $20.00\nTax $5.00\nGrand total $25.00",
+        paid: "Visa ending in 4242",
+      }),
+      ONE_MUG,
+      25,
+      "total_differs",
+    ],
+    [
+      "one item missing",
+      pageText(),
+      { lines: [item("Pine mug", 12, 2)] },
+      20,
+      "order_unclear",
+    ],
+    [
+      "a title nobody printed",
+      pageText(),
+      { lines: [item("Birch bowl", 20)] },
+      20,
+      "not_printed",
+    ],
+    [
+      "a second order",
+      `${pageText()}\nOrder # TEST-2002`,
+      {},
+      20,
+      "order_unclear",
+    ],
+    [
+      "a card on two lines",
+      pageText().replace("4242", "\n9999"),
+      noEnding,
+      20,
+      "account_conflict",
+    ],
+    [
+      "a card in brackets",
+      pageText().replace("ending in 4242", "(9999)"),
+      noEnding,
+      20,
+      "account_conflict",
+    ],
+    [
+      "a masked card",
+      pageText().replace("ending in 4242", "\u2022\u2022\u2022\u2022 9999"),
+      noEnding,
+      20,
+      "account_conflict",
+    ],
+  ])(
+    "refuses when both readings miss the same thing: %s",
+    async (_what, text, shared, amount, reason) => {
+      const home = await household();
+      // The order number names the target, so nothing else vouches for it.
+      const target = await bankPurchase(home, { amount, orderId: ORDER });
+      const order = { ...claim, ...shared };
+      const { itemize } = await repairRun(home, target, {
+        page: { text },
+        reading: claimAsExtraction(order),
+      });
+      expect(await refusal(() => itemize({ order }))).toBe(reason);
+    },
+  );
+
+  it("shows the second reader the page and nothing else, outside the money lock", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize, reads } = await repairRun(home, target);
+    const receipt = applied(
+      await itemize(
+        {},
+        {},
+        {
+          read: async (page) => {
+            reads.push(page);
+            // Another writer takes the lock and the Run while the model reads.
+            await withMoneyLock(
+              ctx.db,
+              (tx) => repositoryQueries(tx).update(run).set({ updated: 7 }),
+              { limits: "queued" },
+            );
+            return readingOf();
+          },
+        },
+      ),
+    );
+    expect(reads).toEqual([
+      {
+        pageUrl: `https://${HOST}/orders/1001`,
+        title: "Order details",
+        compactText: pageText(),
+        tables: "",
+      },
+    ]);
+    // A replay needs no model.
+    expect(await itemize()).toEqual({ ...receipt, replayed: true });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("checks the Run and the switch again after the second reading", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize } = await repairRun(home, target);
+    const during = (change: () => Promise<unknown>) =>
+      itemize(
+        {},
+        {},
+        {
+          read: async () => {
+            await change();
+            return readingOf();
+          },
+        },
+      );
+    const before = await stateOf();
+    expect(
+      await during(() => setItemizationSwitch(ctx.db, { enabled: false })),
+    ).toMatchObject({ status: "refused", reason: "stopped" });
+    await setItemizationSwitch(ctx.db, { enabled: true });
+    const other = await repairRun(home, target);
+    await expect(
+      other.itemize(
+        {},
+        {},
+        {
+          read: async () => {
+            await q()
+              .update(run)
+              .set({ dispatchEventId: crypto.randomUUID() })
+              .where(eq(run.id, other.run.id));
+            return readingOf();
+          },
+        },
+      ),
+    ).rejects.toThrow("no longer active");
+    expect(await stateOf()).toEqual(before);
+  });
+
+  it("saves nothing when the page cannot be read again, and can be retried", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize } = await repairRun(home, target);
+    expect(
+      await refusal(() =>
+        itemize(
+          {},
+          {},
+          {
+            read: async () => {
+              throw new Error("synthetic budget refusal");
+            },
+          },
+        ),
+      ),
+    ).toBe("reader_unavailable");
+    applied(await itemize());
   });
 
   it("refuses a page from another store and a card that did not pay", async () => {
@@ -814,50 +1264,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const target = await bankPurchase(home);
     const elsewhere = await repairRun(home, target, { host: "other.example" });
     expect(await refusal(() => elsewhere.itemize())).toBe("wrong_store");
+    const payments = [
+      { ...claim.payments[0]!, label: "Visa", cardLastFour: "7777" },
+    ];
     const card = await repairRun(home, target, {
       page: { text: pageText().replace("4242", "7777") },
+      reading: { payments },
     });
-    const [payment] = claim.payments;
     expect(
-      await refusal(() =>
-        card.itemize({
-          order: {
-            ...claim,
-            payments: [
-              {
-                ...payment!,
-                label: "Visa ending in 7777",
-                cardLastFour: "7777",
-              },
-            ],
-          },
-        }),
-      ),
+      await refusal(() => card.itemize({ order: { ...claim, payments } })),
     ).toBe("account_conflict");
-  });
-
-  it("takes the paying card from the page, never from the claim", async () => {
-    const home = await household();
-    // The order number alone names the target, so only the card disagrees.
-    const target = await bankPurchase(home, { orderId: ORDER });
-    const { itemize } = await repairRun(home, target, {
-      page: {
-        text: pageText()
-          .replace("4242", "9999")
-          .replace("Pine mug", "SKU 4242\nPine mug"),
-      },
-    });
-    const [payment] = claim.payments;
-    const pay = (change: Partial<typeof payment>) =>
-      refusal(() =>
-        itemize({
-          order: { ...claim, payments: [{ ...payment!, ...change }] },
-        }),
-      );
-    expect(await pay({ label: "Visa" })).toBe("not_printed");
-    expect(await pay({ label: "Visa", cardLastFour: null })).toBe(
-      "account_conflict",
-    );
   });
 
   it("accepts a yearless date or unprinted payment only with the bank's support", async () => {
@@ -882,7 +1298,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       orderId: ORDER,
       date: "2025-01-15",
     });
-    const wrong = await repairRun(home, far, { page: { text } });
+    // The reader guesses a year the page never prints.
+    const reading = {
+      orderedAt: `2001-${date.slice(5)}`,
+      payments: order.payments,
+    };
+    const wrong = await repairRun(home, far, { page: { text }, reading });
     expect(await refusal(() => wrong.itemize({ order }))).toBe("needs_member");
     await q()
       .update(purchase)
@@ -890,11 +1311,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       .where(eq(purchase.id, far.id));
 
     const target = await bankPurchase(home, { date });
-    const { itemize } = await repairRun(home, target, { page: { text } });
+    const { itemize } = await repairRun(home, target, {
+      page: { text },
+      reading,
+    });
     const receipt = applied(await itemize({ order }));
     await undo(target.id, receipt.receiptRef);
     // An empty purchase has no payment that could support either.
-    const unpaid = await repairRun(home, target, { page: { text } });
+    const unpaid = await repairRun(home, target, { page: { text }, reading });
     await q()
       .update(financialTransactionAllocation)
       .set({ deletedAt: new Date() })
@@ -1021,6 +1445,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       commandId: command!.id,
       pageRef: await browserPageReference(command!.id),
       generation: command!.generation,
+      claimModel: "synthetic-pi",
+      readerModel: "synthetic-reader",
+      readingDigest: digestValue(readingOf().order),
     });
     expect(
       await q()

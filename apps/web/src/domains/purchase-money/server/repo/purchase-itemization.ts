@@ -231,6 +231,11 @@ const receiptSchema = z.object({
   /** The page the claim was proved against, and the read that stored it. */
   pageRef: z.string(),
   commandId: z.string(),
+  /** The model behind the claim, the one behind the blind reading, and that
+   * reading's digest. */
+  claimModel: z.string().nullable(),
+  readerModel: z.string(),
+  readingDigest: z.string(),
   generation: z.string(),
   observationId: z.string(),
   observationWasLinked: z.boolean(),
@@ -362,6 +367,9 @@ export async function recordItemization(
     | "requestDigest"
     | "pageRef"
     | "commandId"
+    | "claimModel"
+    | "readerModel"
+    | "readingDigest"
     | "generation"
     | "observationId"
     | "effectiveVendorId"

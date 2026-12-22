@@ -102,7 +102,7 @@ import {
   withTransaction,
   databaseForTransaction,
 } from "~/server/db/helpers/core";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   oauthRefreshToken,
   purchase,
@@ -375,21 +375,23 @@ export const runHandlers = implementOperationDomain(runContract, {
       readMemberPage(tx, id, dispatch, input.pageRef),
     );
   },
-  // The money lock comes before the Run row, in the order delegated writes use.
+  // It opens its own transactions: a model reads the page between them, and
+  // the money lock comes before the Run row, as in every delegated write.
   itemizePurchase: async (context, { runId, ...request }) =>
-    withMoneyLock(context.db, (tx) =>
-      withPrivateRepair(
-        bindWriteContext(context, tx),
-        runId,
-        (db, id, generation) =>
-          itemizePurchase(
-            db,
-            { ...context.actorContext, writeSource: "pi_repair" },
-            { runId: id, generation },
-            request,
-          ),
-        "no key update",
-      ),
+    itemizePurchase(
+      context.db,
+      { ...context.actorContext, writeSource: "pi_repair" },
+      (db, work) =>
+        withPrivateRepair(
+          bindWriteContext(context, db),
+          runId,
+          async (tx, id, generation) => {
+            await checkPiWriteScope(tx);
+            return work(tx, { runId: id, generation });
+          },
+          "no key update",
+        ),
+      request,
     ),
   undoItemizePurchase: async (context, input) => {
     requireMemberControl(context.actorContext);

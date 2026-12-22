@@ -10,12 +10,13 @@ import {
 /**
  * One order as an agent read it from a Chrome page Cubby already stored. The
  * names follow the clip extraction (`browserExtractedOrderSchema`). Every
- * value is a claim: the server accepts it only when the stored page prints it.
+ * value is a claim: the server accepts it only when the stored page prints it
+ * and a second reading of that page, made without the claim, says the same.
  */
 const printedText = z.string().trim().min(1).max(500);
 const dollars = z.number().finite().min(-1_000_000).max(1_000_000);
 
-export const itemizedOrderClaim = z.strictObject({
+const itemizedOrderClaim = z.strictObject({
   orderId: z
     .string()
     .trim()
@@ -124,6 +125,8 @@ const itemizationRefusal = z.enum([
   "page_unusable",
   "wrong_store",
   "not_printed",
+  "readings_disagree",
+  "reader_unavailable",
   "order_unclear",
   "held",
   "account_conflict",
@@ -134,6 +137,19 @@ const itemizationRefusal = z.enum([
   "needs_member",
 ]);
 export type ItemizationRefusal = z.infer<typeof itemizationRefusal>;
+
+/** The part of the order a refusal is about. */
+const itemizationField = z.enum([
+  "orderId",
+  "orderedAt",
+  "currency",
+  "total",
+  "subtotal",
+  "lines",
+  "charges",
+  "payments",
+]);
+export type ItemizationField = z.infer<typeof itemizationField>;
 
 const itemizationReceipt = z.object({
   status: z.literal("applied"),
@@ -150,6 +166,7 @@ export const itemizePurchaseResult = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("refused"),
     reason: itemizationRefusal,
+    field: itemizationField.optional(),
     detail: z.string(),
   }),
 ]);

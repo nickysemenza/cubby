@@ -821,6 +821,33 @@ describe("non-agent host service authority", () => {
         _runExecution: { runId: owned.id, generation, operationId },
       });
 
+    // The second reader answers from the page. No refusal below may ask it.
+    using reader = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({
+        orderId: "TEST-1001",
+        orderedAt: day,
+        currency: "USD",
+        merchantName: null,
+        total: 20,
+        subtotal: null,
+        lines: request.order.lines.map((line) => ({
+          ...line,
+          unit: null,
+          unitPrice: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        })),
+        charges: [],
+        payments: request.order.payments,
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment",
+        confidence: "high",
+        warnings: [],
+      });
     // The server refuses investigate mode whatever the prompt said.
     expect(await call("itemize_purchase", request)).toMatchObject({
       isError: true,
@@ -850,6 +877,7 @@ describe("non-agent host service authority", () => {
     );
     expect(http.status).toBe(401);
     expect((await context()).purchase?.gaps).toContain("missing_items");
+    expect(reader).not.toHaveBeenCalled();
 
     const written = await call("itemize_purchase", request, "itemize:kept");
     expect(written.structuredContent).toMatchObject({
@@ -863,7 +891,11 @@ describe("non-agent host service authority", () => {
     expect(
       (await call("itemize_purchase", request, "itemize:kept"))
         .structuredContent,
-    ).toEqual(written.structuredContent);
+    ).toEqual({
+      ...z.record(z.string(), z.json()).parse(written.structuredContent),
+      replayed: true,
+    });
+    expect(reader).toHaveBeenCalledTimes(1);
     expect((await context()).purchase?.gaps).not.toContain("missing_items");
 
     // A Run that ends with findings alone still reads as applied work.

@@ -248,8 +248,10 @@ citations. Cubby applies the member’s policy.
      null when the page prints none.
    - \`status: "applied"\` means Cubby booked the items. Call \`inspect_target_purchase\`
      again, then propose Product links and photos for the new Expense shortcodes.
-   - \`status: "refused"\` changed nothing. Correct a value you misread once under a
-     new \`requestKey\`. Otherwise cite the reason in a finding and leave the gap open.
+   - \`status: "refused"\` changed nothing. For \`readings_disagree\` or \`not_printed\`,
+     check the named \`field\` against the page and correct a value you misread once
+     under a new \`requestKey\`. For \`reader_unavailable\`, send the same request once
+     more. Otherwise cite the reason in a finding and leave the gap open.
    - In investigate mode report the printed items as a finding instead.
 7. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.

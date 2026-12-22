@@ -31,6 +31,7 @@ import {
   bookedLineTitle,
   conservationRefusal,
   hasOnlyRefundReturnCancelConflictCues,
+  jsonLdConflicts,
   jsonLdOrderIds,
   normalizeCountedLineAmounts,
   normalizeExtractedDate,
@@ -410,7 +411,17 @@ export function formatEvidenceDoc(doc: BrowserEvidenceDocument): string {
     .slice(0, MAX_EVIDENCE_DOC_CHARS);
 }
 
-const bundleOf = (input: BrowserClipInput): BrowserClipBundle => ({
+export const bundleOf = (
+  input: Pick<
+    BrowserClipInput,
+    | "canonicalUrl"
+    | "pageUrl"
+    | "title"
+    | "compactText"
+    | "tables"
+    | "evidenceDoc"
+  >,
+): BrowserClipBundle => ({
   pageUrl: input.canonicalUrl ?? input.pageUrl,
   title: input.title,
   compactText: input.compactText ?? "",
@@ -578,8 +589,6 @@ export function titlesMatch(left: string, right: string): boolean {
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
   return short.length >= 16 && long.startsWith(short);
 }
-
-const centsOf = (value: number) => Math.round(value * 100);
 
 /**
  * Deterministically resolve and verify LLM-cited `sourceBlockIds`,
@@ -966,33 +975,7 @@ async function readOrder(
   const read = await ports.extractOrder(bundleOf(input));
   if (!read) return tier1;
   if (!tier1) return read;
-  const structuredConflicts: string[] = [];
-  if (tier1.confidence === "high") {
-    if (
-      tier1.currency &&
-      read.currency &&
-      tier1.currency.toUpperCase() !== read.currency.toUpperCase()
-    )
-      structuredConflicts.push("jsonld_currency_conflict");
-    if (
-      tier1.total !== null &&
-      read.total !== null &&
-      centsOf(tier1.total) !== centsOf(read.total)
-    )
-      structuredConflicts.push("jsonld_total_conflict");
-    if (
-      tier1.orderId &&
-      read.orderId &&
-      !sameOrder(tier1.orderId, read.orderId)
-    )
-      structuredConflicts.push("jsonld_order_id_conflict");
-    if (
-      tier1.lines.length > 0 &&
-      read.lines.length > 0 &&
-      tier1.lines.length !== read.lines.length
-    )
-      structuredConflicts.push("jsonld_line_count_conflict");
-  }
+  const structuredConflicts = jsonLdConflicts(tier1, read);
   return {
     ...read,
     orderId: read.orderId ?? tier1.orderId,
