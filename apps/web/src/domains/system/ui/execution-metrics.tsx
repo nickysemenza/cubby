@@ -8,9 +8,10 @@ import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import {
-  orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
+  categoryAxis,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -269,30 +270,20 @@ function NeonTimeline({
   );
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 8, right: 12, bottom: 28, left: 48 },
-      xAxis: {
-        type: "category",
-        data: chartData.map((d) => d.label),
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+      xAxis: categoryAxis(
+        tokens,
+        chartData.map((d) => d.label),
+        {
           interval: (index: number) =>
             (chartData[index]?.pacificHour ?? 1) % 4 === 0,
         },
-      },
-      yAxis: {
-        type: "value",
+      ),
+      yAxis: valueAxis(tokens, (value) => formatCount(value), {
         splitNumber: 4,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (value: number) => formatCount(value),
-        },
-      },
+      }),
       series: wakeKinds.map(({ name, key, color }) => ({
         name,
         type: "bar",

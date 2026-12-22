@@ -29,7 +29,6 @@ import { Effect } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { retryAfterMs } from "~/lib/retry";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import {
   cachedCall,
@@ -78,6 +77,7 @@ import {
   type DecisionQuestionsInput,
   type DecisionQuestionsResponse,
 } from "./decision-request-batch";
+import { decisionRetryDelay } from "./decision-retry";
 import { settleDecisionWork } from "./decision-work-batch";
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import {
@@ -92,22 +92,6 @@ import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
 const DECISION_MAX_CHOICES = 255;
 /** One slot is reserved for `none`. */
 export const DECISION_MAX_CANDIDATES = DECISION_MAX_CHOICES - 1;
-const DECISION_MAX_ATTEMPTS = 3;
-
-function retryDelay(
-  response: Response,
-  attempt: number,
-  elapsedMs: number,
-): number | null {
-  if (response.status !== 429 || attempt >= DECISION_MAX_ATTEMPTS) return null;
-  // Spread a throttled table's retries out instead of replaying its burst.
-  const backoff = 500 * 2 ** (attempt - 1) * (1 + Math.random());
-  const delayMs = Math.max(
-    backoff,
-    retryAfterMs(response.headers.get("retry-after")) ?? 0,
-  );
-  return elapsedMs + delayMs < DECISION_DEADLINE_MS ? delayMs : null;
-}
 
 export interface DecisionChoiceResponse {
   answers: { selection: ClassifierChoiceAnswer };
@@ -683,7 +667,7 @@ async function sendDecisionRequest(
           const stopped = gatewayProviderStop(response.status, body);
           if (stopped) return yield* refused(stopped);
           const elapsedMs = performance.now() - startedAt;
-          const delayMs = retryDelay(response, attempt, elapsedMs);
+          const delayMs = decisionRetryDelay(response, attempt, elapsedMs);
           if (delayMs === null)
             return yield* refused(
               Object.assign(

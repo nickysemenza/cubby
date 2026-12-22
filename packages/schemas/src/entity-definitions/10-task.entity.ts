@@ -5,6 +5,7 @@ import {
   defaultVal,
   entitySelect,
   hiddenField,
+  inheritanceModeField,
   idField,
   optionalVal,
   readField,
@@ -36,7 +37,6 @@ import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { FILTER_NONE } from "../filter-sentinel-fields.js";
 import { z } from "zod";
 import { plainDate } from "../base-entity";
-const inheritanceModeSchema = z.enum(["inherit", "explicit"]);
 /** A parent's subtasks; subtasks have none of their own. */
 const SUBTASKS = { table: "Task", from: "parentTaskId", to: "id" } as const;
 
@@ -440,29 +440,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
-      {
-        output: false,
-        key: "assigneeMode",
-        column: {
-          defaultValue: "'inherit'",
-          specialized: "enum:inheritance-mode",
-        },
-        kind: "enum",
-        validation: {
-          read: null,
-          create: inheritanceModeSchema.optional(),
-          update: inheritanceModeSchema.optional(),
-        },
-        display: {
-          optionRole: "category",
-          optionColor: "domain-house",
-          optionGlyph: "inherited",
-          valueOptions: [
-            { value: "inherit", label: "Inherit" },
-            { value: "explicit", label: "Explicit" },
-          ],
-        },
-      },
+      inheritanceModeField("assigneeMode"),
       hiddenField("assigneeName", "text", z.string().nullable()),
       {
         key: "projectId",
@@ -515,29 +493,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: defaultVal(projectShortcode.nullable(), null),
       },
-      {
-        output: false,
-        key: "projectMode",
-        column: {
-          defaultValue: "'inherit'",
-          specialized: "enum:inheritance-mode",
-        },
-        kind: "enum",
-        validation: {
-          read: null,
-          create: inheritanceModeSchema.optional(),
-          update: inheritanceModeSchema.optional(),
-        },
-        display: {
-          optionRole: "category",
-          optionColor: "domain-house",
-          optionGlyph: "inherited",
-          valueOptions: [
-            { value: "inherit", label: "Inherit" },
-            { value: "explicit", label: "Explicit" },
-          ],
-        },
-      },
+      inheritanceModeField("projectMode"),
       {
         key: "subjectProductId",
         column: true,
@@ -594,29 +550,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: defaultVal(productShortcode.nullable(), null),
       },
-      {
-        output: false,
-        key: "subjectProductMode",
-        column: {
-          defaultValue: "'inherit'",
-          specialized: "enum:inheritance-mode",
-        },
-        kind: "enum",
-        validation: {
-          read: null,
-          create: inheritanceModeSchema.optional(),
-          update: inheritanceModeSchema.optional(),
-        },
-        display: {
-          optionRole: "category",
-          optionColor: "domain-house",
-          optionGlyph: "inherited",
-          valueOptions: [
-            { value: "inherit", label: "Inherit" },
-            { value: "explicit", label: "Explicit" },
-          ],
-        },
-      },
+      inheritanceModeField("subjectProductMode"),
       {
         key: "parentTaskId",
         column: true,

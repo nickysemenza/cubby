@@ -40,6 +40,7 @@ import {
   type ExplorePanelState,
   type ExploreReportFilter,
 } from "./explore-state";
+import { series } from "./plot-readout.fixtures";
 
 const METRIC_BY_ID = new Map<PlotMetricId, PlotMetricDescriptor>(
   PLOT_METRICS.map((m) => [m.id, m]),
@@ -48,31 +49,22 @@ const METRIC_BY_ID = new Map<PlotMetricId, PlotMetricDescriptor>(
 function syntheticSeriesOut(
   overrides: Partial<PlotSeriesOut> = {},
 ): PlotSeriesOut {
-  return {
+  return series({
     id: "s-1",
     requestId: "r-1",
     metric: "shipment.count",
     label: "Parcel Alpha",
     unit: "count",
-    missingPolicy: "zero",
     aggregation: "count",
-    role: "named",
-    rank: 0,
-    additive: true,
     countNoun: ["shipment", "shipments"],
-    semanticTone: null,
     breakdownKey: testShortcode("vendor", "carrier"),
     breakdownLabel: "Parcel Alpha",
-    emoji: null,
     values: [4, 6, 5],
-    compareValues: null,
     total: 15,
-    compareTotal: null,
     count: 15,
-    drill: null,
     meta: { sampleCount: 15 },
     ...overrides,
-  };
+  });
 }
 
 describe("explore-state: dimensions (up to 3)", () => {

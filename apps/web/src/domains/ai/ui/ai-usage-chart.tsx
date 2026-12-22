@@ -11,6 +11,8 @@ import {
   useChartTokens,
   zeroLine,
   splitPartialLineSeries,
+  categoryAxis,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -496,33 +498,21 @@ export function AiUsageChart({
   );
 
   const singleOption = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const stride = Math.max(1, Math.ceil(data.length / 7));
 
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 10, right: 16, bottom: 32, left: 64 },
-      xAxis: {
-        type: "category",
-        data: data.map((datum) => datum.day),
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+      xAxis: categoryAxis(
+        tokens,
+        data.map((datum) => datum.day),
+        {
           interval: (index: number) =>
             index % stride === 0 || index === data.length - 1,
           formatter: (value: string) => formatCalendarDay(value, "dateShort"),
         },
-      },
-      yAxis: {
-        type: "value",
-        splitNumber: 5,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (value: number) => formatAiCost(value),
-        },
-      },
+      ),
+      yAxis: valueAxis(tokens, formatAiCost, { splitNumber: 5 }),
       series: barSeries,
     };
   }, [tokens, data, barSeries]);

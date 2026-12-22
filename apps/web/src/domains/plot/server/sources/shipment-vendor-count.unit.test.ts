@@ -3,69 +3,19 @@ import {
   FILTER_NONE,
   FILTER_NOT_PREFIX,
 } from "@cubby/schemas/filter-sentinel-fields";
-import { drizzle } from "drizzle-orm/node-postgres";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   SHIPMENT_MULTIPLE_MERCHANTS_KEY,
   SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
 } from "~/domains/shipment/server/repo/shipment-vendor";
-import { createDatabase } from "~/server/db/database-runtime";
 import { loadEntityScaffold } from "~/server/entity-kernel/plugins";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { executePlotQuery } from "../engine";
 import { MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS } from "../entity-pivot";
 import { OTHER_BUCKET } from "../fold";
-
-function captureSql(rowsForQuery: (callIndex: number) => unknown[]) {
-  const queries: Array<{ text: string; values: unknown[] }> = [];
-  const fakePool = {
-    query: async (
-      config: { text: string; values?: unknown[]; rowMode?: string },
-      params?: unknown[],
-    ) => {
-      const idx = queries.length;
-      queries.push({
-        text: config.text,
-        values: params ?? config.values ?? [],
-      });
-      const rows = rowsForQuery(idx);
-      if (config.rowMode === "array") {
-        return { rows, rowCount: rows.length };
-      }
-      return {
-        rows: rows.map((row) =>
-          Array.isArray(row) ? { payload: row[0] } : { payload: row },
-        ),
-        rowCount: rows.length,
-      };
-    },
-  };
-  const client = drizzle({ client: fakePool as never });
-  const db = createDatabase(() => ({
-    client,
-    withConnection: (fn) => fn(client),
-  }));
-  return { db, queries };
-}
-
-const summary = (
-  path: string[],
-  label: string,
-  count: number,
-  parentCount = count,
-) => ({
-  key: JSON.stringify(path),
-  path,
-  label,
-  count,
-  parentCount,
-  fraction: parentCount ? count / parentCount : null,
-  overlapping: false,
-  subtree: false,
-  metrics: {},
-});
+import { captureSql, summary } from "./entity-pivot.fixtures";
 
 describe("shipment.count vendor multiple-merchants drill construction", () => {
   beforeAll(async () => {

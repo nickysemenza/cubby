@@ -229,3 +229,30 @@ export const normalizeAliases = (aliases: readonly string[]): string[] => [
 
 /** Apply only to write inputs; stored read projections preserve historical values. */
 export const aliasList = z.array(z.string()).transform(normalizeAliases);
+
+const inheritanceMode = z.enum(["inherit", "explicit"]);
+
+/** Whether a sibling field keeps its own value or follows its parent record's. */
+export const inheritanceModeField = <const Key extends string>(key: Key) => ({
+  output: false as const,
+  key,
+  column: {
+    defaultValue: "'inherit'" as const,
+    specialized: "enum:inheritance-mode" as const,
+  },
+  kind: "enum" as const,
+  validation: {
+    read: null,
+    create: inheritanceMode.optional(),
+    update: inheritanceMode.optional(),
+  },
+  display: {
+    optionRole: "category" as const,
+    optionColor: "domain-house" as const,
+    optionGlyph: "inherited" as const,
+    valueOptions: [
+      { value: "inherit", label: "Inherit" },
+      { value: "explicit", label: "Explicit" },
+    ],
+  },
+});

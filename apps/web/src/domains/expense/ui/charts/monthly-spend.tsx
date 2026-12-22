@@ -7,11 +7,13 @@ import {
   crossesZero,
   escapeTooltipHtml,
   formatCurrencyAxisTick,
-  orchardAxisStyle,
   orchardBaseOption,
   patternedItemStyle,
   useChartTokens,
   zeroLine,
+  axisTooltip,
+  categoryAxis,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartInlineLegend } from "~/ui/data-ink/chart-card";
@@ -72,7 +74,6 @@ export function MonthlySpend({
   const hasCommitted = data.some((d) => d.committed !== 0);
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const stride = Math.max(1, Math.ceil(data.length / 12));
     const committedStyle = patternedItemStyle(COMMITTED_COLOR, "hatch", tokens);
 
@@ -81,17 +82,10 @@ export function MonthlySpend({
       grid: compact
         ? { top: 8, right: 8, bottom: 26, left: 48 }
         : { top: 10, right: 16, bottom: 28, left: 64 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const d =
-            typeof first?.dataIndex === "number"
-              ? data[first.dataIndex]
-              : undefined;
+      tooltip: axisTooltip(
+        tokens,
+        (index) => {
+          const d = data[index];
           if (!d) return "";
           if (d.net === null)
             return escapeTooltipHtml(d.label) + " · No entries";
@@ -106,29 +100,19 @@ export function MonthlySpend({
               : "",
           ].join("");
         },
-      },
-      xAxis: {
-        type: "category",
-        data: data.map((d) => d.label),
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+        "shadow",
+      ),
+      xAxis: categoryAxis(
+        tokens,
+        data.map((d) => d.label),
+        {
           rotate: 0,
           hideOverlap: true,
           interval: (index: number) =>
             index % stride === 0 || index === data.length - 1,
         },
-      },
-      yAxis: {
-        type: "value",
-        ...axis,
-        splitNumber: 5,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (val: number) => formatCurrencyAxisTick(val),
-        },
-      },
+      ),
+      yAxis: valueAxis(tokens, formatCurrencyAxisTick, { splitNumber: 5 }),
       series: [
         ...(crossesZero(data.map((d) => d.settled))
           ? [

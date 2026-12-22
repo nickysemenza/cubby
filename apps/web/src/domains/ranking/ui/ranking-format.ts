@@ -5,6 +5,7 @@ import type {
 
 import { roundStars } from "~/domains/ranking/lib/scale";
 import { formatCount, formatDecimal } from "~/lib/number-format";
+import type { SortState } from "~/ui/primitives/sortable-head";
 
 /** Strength on the fitted logit scale, with its standard error. */
 export function formatTheta(theta: number, se: number): string {
@@ -36,11 +37,6 @@ export function recencyShifted(entry: {
 }
 
 type SortDirection = "asc" | "desc";
-export interface SortState<Key extends string> {
-  key: Key;
-  direction: SortDirection;
-}
-
 export type LeaderboardSortKey =
   | "rank"
   | "theta"

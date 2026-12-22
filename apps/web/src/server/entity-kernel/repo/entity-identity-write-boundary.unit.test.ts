@@ -1,14 +1,19 @@
-import { globSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vite-plus/test";
 
-const WEB_ROOT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../..",
-);
+import {
+  readWebFile,
+  runtimeWebFiles,
+  type AstNode,
+  lineNumberAt,
+  isAstNode,
+  walkAst,
+  unwrapExpression,
+  staticPropertyName,
+  staticStringValue,
+  DRIZZLE_MUTATION_METHODS,
+  addAlias,
+} from "~/server/testing/write-boundary-ast";
 
 const OWNING_ENTITY_IDENTITY_WRITER =
   "src/server/entity-kernel/repo/entity-identity-writer.ts";
@@ -24,18 +29,12 @@ const TABLE_MUTATING_HELPER_NAMES = new Set([
 const ENTITY_TABLE_TARGET =
   '(?:(?:"?[A-Za-z_][\\w$]*"?\\s*\\.\\s*)?(?:"Entity"|Entity(?![A-Za-z0-9_$])))';
 
+const ENTITY_NAME_RE = /(?:["'`.}\s]|\\[nrtvf])Entity(?![\w$])/iu;
+
 const RAW_SQL_MUTATION_RE = new RegExp(
   `\\b(?:(?:INSERT\\s+INTO|DELETE\\s+FROM(?:\\s+ONLY)?)\\s+${ENTITY_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${ENTITY_TABLE_TARGET}(?:\\s+(?:AS\\s+)?(?:"[A-Za-z_][\\w$]*"|[A-Za-z_][\\w$]*))?\\s+SET\\b)`,
   "iu",
 );
-
-const DRIZZLE_MUTATION_METHODS = new Set(["insert", "update", "delete"]);
-
-type AstNode = Record<string, unknown> & {
-  type?: string;
-  start?: number;
-  end?: number;
-};
 
 type BoundaryViolation = {
   file: string;
@@ -43,95 +42,6 @@ type BoundaryViolation = {
   kind: "drizzle_mutation" | "table_helper_mutation" | "raw_sql_mutation";
   excerpt: string;
 };
-
-function lineNumberAt(source: string, index: number): number {
-  return source.slice(0, index).split("\n").length;
-}
-
-function isAstNode(value: unknown): value is AstNode {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as AstNode).type === "string"
-  );
-}
-
-function walkAst(root: unknown, visit: (node: AstNode) => void): void {
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== "object") continue;
-    if (Array.isArray(current)) {
-      for (let i = current.length - 1; i >= 0; i -= 1) stack.push(current[i]);
-      continue;
-    }
-    if (isAstNode(current)) {
-      visit(current);
-      const keys = Object.keys(current);
-      for (let i = keys.length - 1; i >= 0; i -= 1) {
-        const key = keys[i]!;
-        if (key === "type" || key === "start" || key === "end") continue;
-        const child = current[key];
-        if (child && typeof child === "object") stack.push(child);
-      }
-    }
-  }
-}
-
-function unwrapExpression(node: unknown): AstNode | null {
-  let current = isAstNode(node) ? node : null;
-  while (current) {
-    if (
-      current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSTypeAssertion" ||
-      current.type === "ParenthesizedExpression" ||
-      current.type === "ChainExpression"
-    ) {
-      current = isAstNode(current.expression) ? current.expression : null;
-      continue;
-    }
-    break;
-  }
-  return current;
-}
-
-function staticPropertyName(node: unknown, computed: boolean): string | null {
-  const expr = unwrapExpression(node);
-  if (!expr) return null;
-  if (
-    !computed &&
-    expr.type === "Identifier" &&
-    typeof expr.name === "string"
-  ) {
-    return expr.name;
-  }
-  if (expr.type === "Literal" && typeof expr.value === "string") {
-    return expr.value;
-  }
-  return null;
-}
-
-function staticStringValue(node: unknown): string | null {
-  const expr = unwrapExpression(node);
-  if (!expr) return null;
-  if (expr.type === "Literal" && typeof expr.value === "string") {
-    return expr.value;
-  }
-  if (
-    expr.type === "TemplateLiteral" &&
-    Array.isArray(expr.expressions) &&
-    expr.expressions.length === 0 &&
-    Array.isArray(expr.quasis) &&
-    expr.quasis.length === 1
-  ) {
-    const quasi = expr.quasis[0] as AstNode | undefined;
-    const value = quasi?.value as { cooked?: string; raw?: string } | undefined;
-    return value?.cooked ?? value?.raw ?? null;
-  }
-  return null;
-}
 
 function isEntitySqlIdentifierText(text: string): boolean {
   const trimmed = text.trim();
@@ -142,12 +52,14 @@ function findDirectEntityIdentityMutationViolations(
   relPath: string,
   source: string,
 ): BoundaryViolation[] {
-  // Every detectable Entity table/SQL write references either the Drizzle
-  // table symbol or a SQL DML keyword; skipping unrelated UI files avoids
-  // parsing thousands of files with zero loss of coverage.
+  // Every detectable write names the Drizzle table symbol, or spells both a SQL
+  // DML keyword and the bare table name: after a quote, a dot, whitespace or its
+  // escape, or an interpolation. Parsing only those files keeps the scan short.
   if (
-    !/\bentityIdentity\b|\b(?:INSERT\s+INTO|UPDATE\b|DELETE\s+FROM)\b/iu.test(
-      source,
+    !/\bentityIdentity\b/iu.test(source) &&
+    !(
+      ENTITY_NAME_RE.test(source) &&
+      /\b(?:INSERT\s+INTO|DELETE\s+FROM|UPDATE\b[^]*SET)\b/iu.test(source)
     )
   ) {
     return [];
@@ -301,12 +213,6 @@ function findDirectEntityIdentityMutationViolations(
       }
     }
   });
-
-  const addAlias = (set: Set<string>, name: string): boolean => {
-    if (set.has(name)) return false;
-    set.add(name);
-    return true;
-  };
 
   const propagateIdentifierAlias = (name: string, rhs: unknown): boolean => {
     let updated = false;
@@ -509,7 +415,7 @@ function findDirectEntityIdentityMutationViolations(
     if (node.type === "TemplateLiteral") {
       const quasis = Array.isArray(node.quasis) ? node.quasis : [];
       const expressions = Array.isArray(node.expressions)
-        ? exprList(node.expressions)
+        ? node.expressions
         : [];
       let rendered = "";
       for (let i = 0; i < quasis.length; i += 1) {
@@ -562,26 +468,9 @@ function findDirectEntityIdentityMutationViolations(
   return violations;
 }
 
-function exprList(expressions: unknown[]): unknown[] {
-  return expressions;
-}
-
 describe('Entity ("Entity" / entityIdentity) write boundary', () => {
   it('forbids direct "Entity" mutations outside entity-identity-writer.ts across src/ and tooling/', () => {
-    const files = globSync("{src,tooling}/**/*.{ts,tsx}", { cwd: WEB_ROOT })
-      .map((file) => file.replaceAll("\\", "/"))
-      .filter(
-        (file) =>
-          !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
-          !file.endsWith(".d.ts") &&
-          // Test-only harness helpers under src/server/testing/* and tooling/test/*
-          // and DDL definitions under tooling/db-ddl/* are outside the runtime
-          // write boundary.
-          !file.startsWith("src/server/testing/") &&
-          !file.startsWith("tooling/test/") &&
-          !file.startsWith("tooling/db-ddl/"),
-      )
-      .sort();
+    const files = runtimeWebFiles();
 
     expect(files).toContain(OWNING_ENTITY_IDENTITY_WRITER);
     expect(files).toContain("tooling/factories/base-world.ts");
@@ -590,7 +479,7 @@ describe('Entity ("Entity" / entityIdentity) write boundary', () => {
     const violations: BoundaryViolation[] = [];
     for (const relPath of files) {
       if (relPath === OWNING_ENTITY_IDENTITY_WRITER) continue;
-      const source = readFileSync(join(WEB_ROOT, relPath), "utf8");
+      const source = readWebFile(relPath);
       violations.push(
         ...findDirectEntityIdentityMutationViolations(relPath, source),
       );

@@ -19,6 +19,7 @@ import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -253,7 +254,7 @@ function SharedPortionBalancerContent({
       onClose();
     },
     onError: (error: unknown) => {
-      toast.error(getErrorMessage(error) || "Failed to save portions");
+      showErrorToast(error);
     },
   };
   const save = useMutation(meal.savePreparation.mutationOptions(saveOptions));

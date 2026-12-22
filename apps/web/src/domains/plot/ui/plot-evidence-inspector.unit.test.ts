@@ -1,6 +1,5 @@
 import {
   SHIPMENT_TIMING_METRICS,
-  type PlotBucket,
   type PlotSeriesOut,
   type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
@@ -25,6 +24,7 @@ import {
   stepEvidenceRowIndex,
   type EvidenceFieldCandidate,
 } from "./plot-evidence-inspector-model";
+import { MARCH_BUCKET, series } from "./plot-readout.fixtures";
 
 const CAT_A = testShortcode("spendingCategory", "CAT-2222");
 const CAT_B = testShortcode("spendingCategory", "CAT-2223");
@@ -45,26 +45,14 @@ function field(
 }
 
 function makeSeries(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
-  return {
+  return series({
     id: "s0",
     requestId: "s0",
-    metric: "expense.spending_net",
     label: "Net spend",
-    unit: "currency_cents",
-    missingPolicy: "zero",
-    aggregation: "sum",
-    role: "named",
-    rank: 0,
-    additive: true,
-    countNoun: ["expense", "expenses"],
-    semanticTone: null,
     breakdownKey: null,
     breakdownLabel: null,
-    emoji: null,
     values: [1000, 2000],
-    compareValues: null,
     total: 3000,
-    compareTotal: null,
     count: 2,
     drill: {
       entity: "expense",
@@ -73,16 +61,8 @@ function makeSeries(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
       dateFilterId: "date",
     },
     ...overrides,
-  };
+  });
 }
-
-const MARCH_BUCKET: PlotBucket = {
-  key: "2030-03",
-  label: "Mar 2030",
-  start: "2030-03-01",
-  end: "2030-03-31",
-  isPartial: false,
-};
 
 describe("plot-evidence-inspector-model", () => {
   it("selects up to maxColumns high-signal typed fields and skips identity/prose/hidden", () => {

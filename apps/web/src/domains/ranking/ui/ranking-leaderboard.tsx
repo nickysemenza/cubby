@@ -20,6 +20,7 @@ import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- interactive sortable leaderboard headers
   Table,
@@ -40,10 +41,9 @@ import {
   type LeaderboardSortKey,
   nextSort,
   recencyShifted,
-  type SortState,
   sortLeaderboard,
 } from "./ranking-format";
-import { MovementPill, SortableHead } from "./ranking-table-parts";
+import { MovementPill } from "./ranking-table-parts";
 
 /** Coverage strip shared by the member leaderboard and the arena. */
 function CoverageStats({

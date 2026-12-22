@@ -3,9 +3,12 @@ import { useMemo } from "react";
 
 import {
   escapeTooltipHtml,
-  orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
+  axisTooltip,
+  categoryAxis,
+  tooltipHeadingHtml,
+  valueAxis,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatDecimal } from "~/lib/number-format";
@@ -116,7 +119,6 @@ export function WeightSeriesChart({
   const tokens = useChartTokens();
 
   const option = useMemo((): EChartsCoreOption => {
-    const axis = orchardAxisStyle(tokens);
     const trendColor = tokens.resolveColor("var(--chart-1)");
     const scaleColor = tokens.resolveColor("var(--chart-4)");
     const allNumeric = [...scaleValues, ...(trendValues ?? [])].filter(
@@ -169,64 +171,42 @@ export function WeightSeriesChart({
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 16, right: 20, bottom: 32, left: 50 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: {
-          type: "line",
-          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
-        },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const idx = first?.dataIndex;
-          if (typeof idx !== "number") return "";
-          const rawDate = dates[idx];
-          if (!rawDate) return "";
-          if (formatTooltip) return formatTooltip(rawDate, idx);
-          const scale = scaleValues[idx];
-          const trend = trendValues?.[idx];
-          if (scale == null && trend == null) return "";
-          const parts = [
-            `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(formatCalendarDay(rawDate, "dateShort"))}</div>`,
-          ];
-          if (trend != null) {
-            parts.push(
-              `<div>Trend <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(trend, unit))}</strong></div>`,
-            );
-          }
-          if (scale != null) {
-            parts.push(
-              `<div>Measured <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(scale, unit))}</strong></div>`,
-            );
-          }
-          return parts.join("");
-        },
-      },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: [...dates],
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
+      tooltip: axisTooltip(tokens, (idx) => {
+        const rawDate = dates[idx];
+        if (!rawDate) return "";
+        if (formatTooltip) return formatTooltip(rawDate, idx);
+        const scale = scaleValues[idx];
+        const trend = trendValues?.[idx];
+        if (scale == null && trend == null) return "";
+        const parts = [
+          tooltipHeadingHtml(formatCalendarDay(rawDate, "dateShort")),
+        ];
+        if (trend != null) {
+          parts.push(
+            `<div>Trend <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(trend, unit))}</strong></div>`,
+          );
+        }
+        if (scale != null) {
+          parts.push(
+            `<div>Measured <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(scale, unit))}</strong></div>`,
+          );
+        }
+        return parts.join("");
+      }),
+      xAxis: categoryAxis(
+        tokens,
+        dates,
+        {
           interval: (_index: number, value: string) => tickSet.has(value),
           formatter: (value: string) => formatCalendarDay(value, "monthDay"),
         },
-      },
-      yAxis: {
-        type: "value",
-        min: yBounds.min,
-        max: yBounds.max,
-        interval: yBounds.interval,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (value: number) =>
-            formatWeightAxisTick(value, yBounds.interval),
-        },
-      },
+        { boundaryGap: false },
+      ),
+      yAxis: valueAxis(
+        tokens,
+        (value: number) => formatWeightAxisTick(value, yBounds.interval),
+        yBounds,
+      ),
       series,
     };
   }, [

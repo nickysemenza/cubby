@@ -12,33 +12,20 @@ import {
   shareLayoutUnavailableReason,
   splitRollupSeries,
 } from "./plot-layout";
+import { series as baseSeries } from "./plot-readout.fixtures";
 
 function series(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
-  return {
-    id: "s",
-    requestId: "r0",
+  return baseSeries({
     metric: "shipment.count",
-    label: "Series",
     unit: "count",
-    missingPolicy: "zero",
     aggregation: "count",
-    role: "named",
-    rank: 0,
-    additive: true,
     countNoun: ["shipment", "shipments"],
-    semanticTone: null,
     breakdownKey: "carrier-a",
     breakdownLabel: "Carrier A",
-    emoji: null,
     values: [1, 2],
-    compareValues: null,
     total: 3,
-    compareTotal: null,
-    count: 3,
-    drill: null,
-    meta: undefined,
     ...overrides,
-  };
+  });
 }
 
 describe("plot layout resolution", () => {

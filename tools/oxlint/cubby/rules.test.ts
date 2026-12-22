@@ -90,6 +90,7 @@ beforeAll(() => {
         (scope === "global" ||
           file.startsWith("require-soft-delete-filter-") ||
           file === "no-ordinary-dialog-relative.txt" ||
+          file === "no-ad-hoc-order-key.txt" ||
           file === "no-inline-display-format.txt" ||
           file === "no-swallowed-catch.txt"),
     );
@@ -194,6 +195,15 @@ test("inline display formats are rejected in handwritten app code", () => {
     [1, 2, 3, 4, 9, 10, 11, 12],
   );
   assert.deepEqual(lintFixture(rule, fixture), []);
+});
+
+test("order and tracking numbers are cleaned only by their shared normalizers", () => {
+  assert.deepEqual(
+    lintScopedFixture("no-ad-hoc-order-key", "no-ad-hoc-order-key.txt")
+      .map((diagnostic) => diagnostic.labels[0]?.span.line)
+      .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    [2, 3, 4, 5, 6, 7],
+  );
 });
 
 test("swallowed catch checks honor comments scoped to each catch", () => {

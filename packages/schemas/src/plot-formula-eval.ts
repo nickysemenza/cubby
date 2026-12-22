@@ -1,4 +1,5 @@
 import {
+  getFormulaNodeChildIndexes,
   computeFormulaDepth,
   formatFormulaExpression,
   plotFormulaExpressionSchema,
@@ -1350,29 +1351,7 @@ function subtreeHasPercentile(
     if (nodeInfos[idx]?.isPercentile) return true;
     const node = expr.nodes[idx];
     if (!node) continue;
-    switch (node.op) {
-      case "ref":
-      case "const":
-        break;
-      case "add":
-      case "sub":
-      case "mul":
-      case "div":
-        stack.push(node.left, node.right);
-        break;
-      case "ratio":
-        stack.push(node.numerator, node.denominator);
-        break;
-      case "abs":
-      case "neg":
-      case "lag":
-      case "change":
-      case "rolling_mean":
-      case "rolling_sum":
-      case "cumulative":
-        stack.push(node.input);
-        break;
-    }
+    stack.push(...getFormulaNodeChildIndexes(node));
   }
   return false;
 }
@@ -1558,28 +1537,7 @@ function collectReferencedSeries(
       }
       continue;
     }
-    switch (node.op) {
-      case "const":
-        break;
-      case "add":
-      case "sub":
-      case "mul":
-      case "div":
-        stack.push(node.left, node.right);
-        break;
-      case "ratio":
-        stack.push(node.numerator, node.denominator);
-        break;
-      case "abs":
-      case "neg":
-      case "lag":
-      case "change":
-      case "rolling_mean":
-      case "rolling_sum":
-      case "cumulative":
-        stack.push(node.input);
-        break;
-    }
+    stack.push(...getFormulaNodeChildIndexes(node));
   }
   return refs;
 }

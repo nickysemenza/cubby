@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { Icon } from "~/ui/icon";
 import { ResetIcon } from "~/ui/icons/reset.gen";
@@ -122,12 +123,7 @@ export function FilterPills({
   }>({ fired: false });
   const write = (visible: ReadonlySet<string>) =>
     onSearchChange(filterPillsParams(state, visible));
-  const toggle = (value: string) => {
-    const next = new Set(state.visible);
-    if (next.has(value)) next.delete(value);
-    else next.add(value);
-    write(next);
-  };
+  const toggle = (value: string) => write(toggleInSet(state.visible, value));
   // Soloing the value already shown alone restores every value.
   const solo = (value: string) =>
     write(

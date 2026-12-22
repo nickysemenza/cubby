@@ -12,10 +12,14 @@ import { productCategoryShortcode } from "../identifier-fields";
 import { recordEmojiField } from "../emoji";
 import { z } from "zod";
 import { spendingCategoryShortcode as code } from "../identifier-fields";
-import { productExpectation } from "../purchase-evidence-policy";
+import {
+  productExpectation,
+  ITEMIZATION_SUGGEST_RULE,
+  itemizationExpectationOptions,
+  itemizationExpectation,
+} from "../purchase-evidence-policy";
 import { defineEntity, defineEntityModel } from "./definition";
 
-const expectation = z.enum(["unknown", "required", "not_expected"]);
 const { definition, readSchemas } = defineEntityModel({
   key: "spendingCategory",
   edges: [
@@ -379,33 +383,10 @@ const { definition, readSchemas } = defineEntityModel({
             basis: ["name", "parentId"],
             apply: "review",
             rules: [
-              `Suggest whether the household expects these purchases to be itemized: recorded as the order's own item lines, each goods line naming its Product. Online orders with retrievable order history (Amazon, Home Depot) are expected (required). Restaurant meals, groceries, in-store shops whose receipts are usually not kept, one-amount services, subscriptions and friend reimbursements are not_expected. No policy ever requires a receipt document. Use the actual purchase/source description when available; broad or mixed vendor/category evidence without a clear purpose remains unknown. Return a reviewed proposal only; never overwrite explicit decisions.`,
+              `${ITEMIZATION_SUGGEST_RULE} Return a reviewed proposal only; never overwrite explicit decisions.`,
             ],
           },
-          options: [
-            {
-              value: "unknown",
-              label: "Unclassified",
-              description:
-                "Insufficient or mixed evidence; leave itemization expectation unclassified",
-              color: "neutral-status",
-              glyph: "unknown",
-            },
-            {
-              value: "required",
-              label: "Expected",
-              description:
-                "Household expects the order's item lines with their Products",
-              color: "info",
-            },
-            {
-              value: "not_expected",
-              label: "Not expected",
-              description:
-                "Household does not expect item lines; one amount is enough",
-              color: "neutral-status",
-            },
-          ],
+          options: [...itemizationExpectationOptions],
         },
         display: {
           listHidden: true,
@@ -415,7 +396,7 @@ const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: defaultVal(expectation, "unknown"),
+        validation: defaultVal(itemizationExpectation, "unknown"),
       },
       {
         key: "productExpectation",

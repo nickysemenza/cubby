@@ -35,6 +35,7 @@ import {
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
@@ -186,19 +187,8 @@ const admits = (
   );
 };
 
-/** Bound simultaneous database reads for one preparation stage. */
-async function boundedAll<T, R>(
-  items: readonly T[],
-  run: (item: T) => Promise<R>,
-  concurrency = 4,
-): Promise<R[]> {
-  const results: R[] = [];
-  for (let start = 0; start < items.length; start += concurrency)
-    results.push(
-      ...(await Promise.all(items.slice(start, start + concurrency).map(run))),
-    );
-  return results;
-}
+/** Bound on simultaneous database reads for one preparation stage. */
+const PREPARATION_READS = 4;
 
 /** Every admitted source's candidates as one `work`-shaped union, plus its CTEs. */
 async function candidateUnion(
@@ -212,7 +202,7 @@ async function candidateUnion(
     admittedSourceIds: new Set(admitted.map((source) => source.id)),
   };
   const prepared = (
-    await boundedAll(admitted, async (source) => {
+    await mapConcurrently(admitted, PREPARATION_READS, async (source) => {
       const candidates = await source.candidates(db, admittedScope);
       return candidates ? { ...candidates, declaration: source } : null;
     })
@@ -484,10 +474,8 @@ async function stateRowQualities<Row extends WorkQualityRow>(
     const rows = items.filter((item) => item.entity === entity);
     return rows.length ? [{ entity, rows }] : [];
   });
-  await boundedAll(
-    groups,
-    ({ entity, rows }) => stateRowQuality(db, entity, rows, record, setQuality),
-    2,
+  await mapConcurrently(groups, 2, ({ entity, rows }) =>
+    stateRowQuality(db, entity, rows, record, setQuality),
   );
 }
 
@@ -852,7 +840,7 @@ async function readCauseCounts(
     ...causeScope(input, read),
     summarize: true,
   };
-  const prepared = await boundedAll(sources, (source) =>
+  const prepared = await mapConcurrently(sources, PREPARATION_READS, (source) =>
     prepareCause(db, source, scope),
   );
   if (prepared.every((candidate) => candidate === null)) return prepared;
