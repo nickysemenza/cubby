@@ -1,3 +1,27 @@
+import {
+  COACHING_MAX_CALORIE_CEILING_KCAL,
+  COACHING_MAX_GAIN_RATE_PCT,
+  COACHING_MAX_LOSS_RATE_PCT,
+  COACHING_MIN_CALORIE_FLOOR_KCAL,
+  CHECK_IN_RECOMMENDATION_LABELS,
+  CHECK_IN_STATUS_LABELS,
+  COACHING_MODE_LABELS,
+  COMPLETENESS_LABELS,
+  CONFIDENCE_DETAILS,
+  CONFIDENCE_LABELS,
+  DAY_OF_WEEK_FULL_LABELS,
+  DAY_OF_WEEK_LABELS,
+  DAY_OF_WEEK_ORDER,
+  DAY_REVIEW_REASON_LABELS,
+  EXPENDITURE_STATUS_LABELS,
+  GOAL_KIND_LABELS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
+  REVIEW_CHOICE_HINTS,
+  REVIEW_CHOICE_LABELS,
+  SAFETY_ADJUSTMENT_LABELS,
+  WEIGHT_SOURCE_LABELS,
+} from "@cubby/schemas/coaching";
 import { MERGE_IMPACT_LABELS } from "@cubby/schemas/entity-integrity";
 import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
 import { NEEDS_YOU_ANOMALY_LABELS } from "@cubby/schemas/needs-you";
@@ -213,12 +237,33 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
           needsYouAnomalyLabels: NEEDS_YOU_ANOMALY_LABELS,
           mergeImpactLabels: MERGE_IMPACT_LABELS,
           entityTimelineKindLabels: ENTITY_TIMELINE_KIND_LABELS,
+          coachingRecommendationLabels: CHECK_IN_RECOMMENDATION_LABELS,
+          coachingCheckInStatusLabels: CHECK_IN_STATUS_LABELS,
+          coachingModeLabels: COACHING_MODE_LABELS,
+          coachingCompletenessLabels: COMPLETENESS_LABELS,
+          coachingConfidenceDetails: CONFIDENCE_DETAILS,
+          coachingConfidenceLabels: CONFIDENCE_LABELS,
+          coachingWeekdayShortLabels: DAY_OF_WEEK_LABELS,
+          coachingDayReviewReasonLabels: DAY_REVIEW_REASON_LABELS,
+          coachingExpenditureStatusLabels: EXPENDITURE_STATUS_LABELS,
+          coachingGoalLabels: GOAL_KIND_LABELS,
+          coachingHoldReasonLabels: HOLD_REASON_LABELS,
+          coachingIntakeSourceLabels: INTAKE_SOURCE_LABELS,
+          coachingReviewHints: REVIEW_CHOICE_HINTS,
+          coachingReviewLabels: REVIEW_CHOICE_LABELS,
+          coachingSafetyAdjustmentLabels: SAFETY_ADJUSTMENT_LABELS,
+          coachingWeightSourceLabels: WEIGHT_SOURCE_LABELS,
         })
           .map(
             ([name, labels]) =>
               `    public static let ${name}: [String: String] = [\n${swiftLabels(labels)}\n    ]\n`,
           )
           .join("") +
+        `    public static let coachingWeekdayNames: [String] = [${DAY_OF_WEEK_ORDER.map((day) => swiftString(DAY_OF_WEEK_FULL_LABELS[day])).join(", ")}]\n` +
+        `    public static let coachingMinCalorieFloorKcal = ${COACHING_MIN_CALORIE_FLOOR_KCAL}\n` +
+        `    public static let coachingMaxCalorieCeilingKcal = ${COACHING_MAX_CALORIE_CEILING_KCAL}\n` +
+        `    public static let coachingMaxLossRatePct: Double = ${COACHING_MAX_LOSS_RATE_PCT}\n` +
+        `    public static let coachingMaxGainRatePct: Double = ${COACHING_MAX_GAIN_RATE_PCT}\n` +
         `    public static let unknownShipmentStatusLabel = ${swiftString(SHIPMENT_STATUS_LABELS.unknown)}\n` +
         `    public static let messageDeliveryCodePatterns: [String] = [${DELIVERY_CODE_PATTERNS.map(swiftString).join(", ")}]\n` +
         `    public static let messageVerificationPatterns: [String] = [${OTP_DENY_PATTERNS.map(swiftString).join(", ")}]\n` +
