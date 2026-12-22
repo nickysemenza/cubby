@@ -109,6 +109,8 @@ export type PageBundle = {
   title: string;
   kind: BundleKind;
   compactText: string;
+  /** The page has more text than `compactText` holds. */
+  textCut?: boolean;
   tables: BundleTable[];
   tableAssets?: {
     table: number;
@@ -794,6 +796,7 @@ export function compactPageBundle(
   const selectedAnchors = new Map<Element, BundleLink>();
   const gallery = new WeakMap<Element, string>();
   const positions: NonNullable<PageBundle["positions"]> = [];
+  let textCut = false;
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
@@ -814,8 +817,9 @@ export function compactPageBundle(
     let current = "";
     const flush = () => {
       const line = clean(current);
-      if (line && length < limits.text) {
-        const bounded = line.slice(0, limits.text - length);
+      const bounded = line.slice(0, Math.max(0, limits.text - length));
+      textCut ||= bounded !== line;
+      if (bounded) {
         lines.push(bounded);
         length += bounded.length + 1;
       }
@@ -838,11 +842,8 @@ export function compactPageBundle(
       lastSection = section;
       lastParent = undefined;
     };
-    for (
-      let node = walker.nextNode();
-      node && length < limits.text;
-      node = walker.nextNode()
-    ) {
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (textCut) break;
       if (node instanceof Element) {
         if (positions.length > 200) continue;
         const anchor = selectedAnchors.get(node);
@@ -3734,6 +3735,7 @@ export function compactPageBundle(
     title,
     kind: pageKind,
     compactText,
+    textCut,
     tables: fullRead ? readTables() : [],
     ...(tableAssets.length ? { tableAssets } : {}),
     jsonLd,

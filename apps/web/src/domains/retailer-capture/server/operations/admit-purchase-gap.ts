@@ -14,7 +14,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/schema";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
-import { busyEvidenceScopes } from "../repo/browser-evidence";
 import { fenceGrant, GrantFenceError } from "../repo/grants";
 import { unattendedEnabled } from "../repo/itemization-switch";
 import { repairableOrders } from "../repo/repair-admission";
@@ -78,11 +77,8 @@ export async function admitPurchaseGap(
             "purchase-gap",
             "household",
           );
-          const busy = await busyEvidenceScopes(tx, grant, now);
-          const digest = candidate.scheduled.admission?.accountIdentityDigest;
           if (
             (await closed(tx, grant, now)) ||
-            (digest && busy.profile(digest)) ||
             (await nextCandidate(tx, grant, histories, now))?.scheduled
               .clientKey !== candidate.scheduled.clientKey
           )

@@ -304,11 +304,9 @@ function unbrokenList(
     .filter(({ kind }) => kind === "order_list")
     .toSorted((a, b) => number(a.finalUrl) - number(b.finalUrl));
   const read = lists.map(({ finalUrl }) => number(finalUrl));
-  // A linked page 1 may be the start or the page after it.
-  const linksFirst = lists.some(({ links }) =>
-    links.some(
-      ({ href }) => isHistoryPage(href, history) && number(href) === 1,
-    ),
+  // Page 1 is the start again, or the page after a start that links to it.
+  const linksFirst = lists[0]?.links.some(
+    ({ href }) => isHistoryPage(href, history) && number(href) === 1,
   );
   const unbroken = read.every((at, i) => {
     const before = read[i - 1] ?? at;

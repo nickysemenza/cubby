@@ -672,11 +672,7 @@ const activeLease = (grant: ActiveGrant, now: Date) =>
     sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
   );
 
-export async function busyEvidenceScopes(
-  tx: Database,
-  grant: ActiveGrant,
-  now: Date,
-) {
+async function busyEvidenceScopes(tx: Database, grant: ActiveGrant, now: Date) {
   const rows = await repositoryQueries(tx)
     .select({
       digest: sql<string | null>`${activeApproval}->>'accountIdentityDigest'`,

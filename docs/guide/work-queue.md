@@ -572,9 +572,11 @@ than a week before the Purchase's date, with no page left out or cut off, and pr
 newer search looks for that Purchase. When exactly one order fits a Purchase and no other, a separate
 repair starts on that order's page, which has to show number, date, total and the card that paid.
 That card may be shared with the member, but not one that another member alone uses.
-A list that shows a number held by another member's account ends the search and
-drops its leads. After that, or after a search that never got to read the list, that browser searches
-no history of this account for 30 days, or until the member starts a repair at that store.
+A list that links to an order whose number another member's account holds ends the search and
+drops its leads. A number that is only printed does not. After that, or after a search that never got
+to read the list or did not finish, that browser searches no history of this account for 30 days, or
+until the member starts a repair at that store. After a search that finished, only the Purchases it
+looked for wait like that.
 Repairs still start there, as each page has to prove itself.
 A member's own Run at the account cancels a search under way there, and a site
 the member blocked is never searched.

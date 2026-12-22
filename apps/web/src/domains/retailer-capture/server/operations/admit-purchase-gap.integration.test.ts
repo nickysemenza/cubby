@@ -297,11 +297,14 @@ describe("a repair Run that Cubby starts by itself", () => {
     const [row] = await q().select().from(run).where(eq(run.shortcode, code));
     return row!;
   };
-  const finish = async (code: RunShortcode | null) => {
+  const finish = async (
+    code: RunShortcode | null,
+    status: "completed" | "failed" | "cancelled" = "completed",
+  ) => {
     const { id } = await load(code);
     await q()
       .update(run)
-      .set({ status: "completed", endedAt: new Date() })
+      .set({ status, endedAt: new Date() })
       .where(eq(run.id, id));
   };
   const repairs = () =>
@@ -3464,6 +3467,17 @@ Visa ending in 4242 $45.00`;
         ["had a page left out", false, [FOUND], [3], linking(2, 3)],
         // Page 1 is the second page of a list that counts from 0.
         ["had its page 1 left out", false, [FOUND], [2], linking(1, 2)],
+        [
+          "links back to its start as page 1",
+          true,
+          [FOUND],
+          [2],
+          // Only the second page links to a third.
+          ({ links }) =>
+            links.some(({ href }) => href === `${LIST}?page=3`)
+              ? { links: [...links, ...more(1)] }
+              : {},
+        ],
         ["had every page read", true, [FOUND], [1, 2], linking(1, 2)],
         [
           "prints the total again",
@@ -3814,14 +3828,27 @@ Visa ending in 5555 $20.00`,
         },
       );
 
-      it.each(["30 days", "its member starts a Run there"])(
-        "searches an account whose list it did not reach again after %s",
-        async (what) => {
+      it.each([
+        ["did not reach its list", "30 days"],
+        ["did not reach its list", "its member starts a Run there"],
+        ["failed", "30 days"],
+        ["failed", "its member starts a Run there"],
+        ["cancelled", "its member starts a Run there"],
+        ["found nothing", "its member starts a Run there"],
+      ])(
+        "searches an account again, where a search %s, after %s",
+        async (ended, what) => {
           const { home, bought, code } = await searching();
-          await readKnown(home.primary, code, { text: "Your account" });
-          await finish(code);
+          if (ended === "did not reach its list")
+            await readKnown(home.primary, code, { text: "Your account" });
+          else await readList(home.primary, code, ["SYN-0900", OLD]);
+          await finish(
+            code,
+            ended === "failed" || ended === "cancelled" ? ended : undefined,
+          );
           await nextDay(29);
-          await unnumbered(home, 3500n);
+          // One that found nothing says nothing of a purchase it did not have.
+          if (ended !== "found nothing") await unnumbered(home, 3500n);
           expect(await home.admit()).toBeNull();
           if (what === "30 days") await nextDay(2);
           else await finish((await startOwn(home)).runShortcode);

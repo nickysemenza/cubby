@@ -3,8 +3,9 @@ import {
   type OrderSearch,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
-import { and, eq, gte, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
@@ -35,11 +36,11 @@ const WAIT_DAYS = 30;
 
 /**
  * A store's order history to search, and the purchases there without an order
- * number that no search was given with these facts. One history is searched
- * once a day at most, and only where the vendor has a bookmark of it and a known
- * order can prove the login first. Where a search of this browser never read
- * the history, or met another member's login, none starts for 30 days or until
- * the member starts a repair at that store.
+ * number. One history is searched once a day at most, and only where the vendor
+ * has a bookmark of it and a known order can prove the login first. What a
+ * search of this browser was given waits 30 days, or until the member starts a
+ * repair at that store. The whole account waits after one that did not finish,
+ * never read the history or met another member's login.
  */
 export async function nextOrderSearch(
   db: Database,
@@ -54,10 +55,11 @@ export async function nextOrderSearch(
       WHERE page."runId" = ${outer(run.id)} AND ${which})`;
   const read = page(sql`page.status = ${browserCommandStatus.enum.completed}
     AND page.url = ${outer(run.input)}->'search'->>'history'`);
-  const failed = sql`${run.input}->>'targetGrantId' = ${grantId}
+  const waits = sql<boolean>`(${run.input}->>'targetGrantId' = ${grantId}
     AND ${gte(run.createdAt, new Date(today.getTime() - WAIT_DAYS * 86_400_000))}
-    AND (NOT ${read} OR ${page(sql`page."errorCode" = ${OTHER_LOGIN}`)})
-    AND NOT ${memberStartedSince(outer(run.createdAt), outer(run.ledgerPartyId), outer(run.vendorId))}`;
+    AND NOT ${memberStartedSince(outer(run.createdAt), outer(run.ledgerPartyId), outer(run.vendorId))})`;
+  const failed = sql`(${ne(run.status, runStatus.enum.completed)} OR NOT ${read}
+    OR ${page(sql`page."errorCode" = ${OTHER_LOGIN}`)})`;
   for (const account of await memberAccounts(db, member)) {
     const start = historyBookmark({
       website: account.website,
@@ -74,9 +76,9 @@ export async function nextOrderSearch(
     const runs = await q
       .select({
         search: sql<OrderSearch | null>`${run.input}->'search'`,
-        read: sql<boolean>`${read}`,
+        waits,
         busy: sql<boolean>`${openRun} OR (${run.input}->'search' IS NOT NULL
-          AND (${gte(run.createdAt, today)} OR (${failed})))`,
+          AND (${gte(run.createdAt, today)} OR (${waits} AND ${failed})))`,
       })
       .from(run)
       .where(
@@ -88,8 +90,8 @@ export async function nextOrderSearch(
     if (runs.some(({ busy }) => busy)) continue;
     const given = new Set(
       runs.flatMap(
-        ({ search, read }) =>
-          (read && search?.wanted.map(({ facts }) => facts)) || [],
+        ({ search, waits }) =>
+          (waits && search?.wanted.map(({ facts }) => facts)) || [],
       ),
     );
     const rows = await purchasesToRepair(
