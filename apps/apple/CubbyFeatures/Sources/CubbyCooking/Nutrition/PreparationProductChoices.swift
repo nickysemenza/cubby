@@ -46,8 +46,7 @@ struct PreparationProductChoices: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
 
             if let loadError {
-                NutritionWarningLine(message: loadError)
-                Button("Retry loading products") { Task { await loadOptions() } }
+                InlineLoadFailure(message: loadError) { await loadOptions() }
             } else if let options {
                 if options.isEmpty {
                     Text("No linked products are available for the ingredient lines editable here.")
@@ -127,8 +126,7 @@ struct PreparationProductChoices: View {
     @ViewBuilder
     private func review(_ selection: Selection) -> some View {
         if let previewError {
-            NutritionWarningLine(message: previewError)
-            Button("Retry estimate") { Task { await loadPreview(selection) } }
+            InlineLoadFailure(message: previewError) { await loadPreview(selection) }
         } else if let preview {
             LabeledContent("Whole batch now", value: nutritionLabel(before))
             LabeledContent("With this choice", value: nutritionLabel(preview))

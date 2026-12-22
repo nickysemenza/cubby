@@ -93,7 +93,7 @@ public final class RelationSectionModel: Identifiable {
             connectionEvidence = evidence
             connectionError = nil
         } catch {
-            connectionError = String(describing: error)
+            connectionError = error.userMessage
         }
     }
 

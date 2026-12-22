@@ -112,7 +112,7 @@ public final class EntityProvenanceModel {
             nextCursor = result.page.nextCursor
         } catch {
             if !Task.isCancelled {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }
@@ -131,7 +131,7 @@ public final class EntityProvenanceModel {
             nextCursor = page.page.nextCursor
         } catch {
             if !Task.isCancelled {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }

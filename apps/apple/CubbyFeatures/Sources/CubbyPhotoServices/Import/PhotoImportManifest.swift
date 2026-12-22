@@ -830,6 +830,7 @@ package final class PhotoImportManifest {
             analysisState = .failed(
                 "Analysis couldn’t finish. Retry, or choose a destination manually.")
             appendAnalysisLog(
+                // device-error-ok: on-device analysis
                 "Analysis failed", detail: error.localizedDescription, kind: .error)
             Diagnostics.report(error, context: "photos.manifest.analysis")
         }
@@ -1359,7 +1360,7 @@ package final class PhotoImportManifest {
                 progress = "Try again"
             }
             if let transaction { await recordPartialCommit(transaction) }
-            errorMessage = failure.localizedDescription
+            errorMessage = failure.userMessage
             appendAnalysisLog(
                 "Commit stopped",
                 detail: Self.importErrorDebugDetail(failure),
@@ -1406,7 +1407,7 @@ package final class PhotoImportManifest {
                 // only way forward.
                 break
             }
-            errorMessage = failure.localizedDescription
+            errorMessage = failure.userMessage
             appendAnalysisLog(
                 "Status check stopped",
                 detail: Self.importErrorDebugDetail(failure),
@@ -1813,7 +1814,7 @@ package final class PhotoImportManifest {
             searchMatches = []
             Diagnostics.report(error, context: "photos.manifest.recordSearch")
             appendAnalysisLog(
-                "Cubby record search failed", detail: error.localizedDescription, kind: .fallback)
+                "Cubby record search failed", detail: error.userMessage, kind: .fallback)
         }
         let (owners, windowed) = await (ownerRows, windowRows)
         guard !Task.isCancelled else { return [] }

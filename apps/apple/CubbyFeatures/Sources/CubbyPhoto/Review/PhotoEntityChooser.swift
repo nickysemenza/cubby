@@ -267,8 +267,7 @@ struct PhotoEntityChooser: View {
             if model.hasDateMatches {
                 Section {
                     if let error = model.dateError {
-                        Text(error).foregroundStyle(.secondary)
-                        Button("Retry date matches") { Task { await model.refresh() } }
+                        InlineLoadFailure(message: error) { await model.refresh() }
                     }
                     ForEach(ordered(model.dateMatches)) { row in destinationRow(row, model: model) }
                     if model.hasMoreDateMatches {
@@ -292,8 +291,7 @@ struct PhotoEntityChooser: View {
             }
             Section {
                 if let error = model.recentError {
-                    Text(error).foregroundStyle(.secondary)
-                    Button("Retry recent records") { Task { await model.refresh() } }
+                    InlineLoadFailure(message: error) { await model.refresh() }
                 }
                 ForEach(ordered(model.recentRows)) { row in destinationRow(row, model: model) }
                 if model.hasMoreRecents {

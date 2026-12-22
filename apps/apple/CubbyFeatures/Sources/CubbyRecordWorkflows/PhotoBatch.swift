@@ -534,7 +534,7 @@ package struct PhotoPreview: View {
             appModel.recordEntityMutation(keys: [entity, .image])
             mutationNotice = mode == .pinned ? "Pinned as cover" : "Cover reset to auto"
         } catch {
-            mutationNotice = error.localizedDescription
+            mutationNotice = error.userMessage
         }
     }
 
@@ -550,7 +550,7 @@ package struct PhotoPreview: View {
             appModel.recordEntityMutation(keys: [entity, .image])
             mutationNotice = "Hidden from this record"
         } catch {
-            mutationNotice = error.localizedDescription
+            mutationNotice = error.userMessage
         }
     }
 
@@ -564,7 +564,7 @@ package struct PhotoPreview: View {
             appModel.recordEntityMutation(keys: [.image])
             mutationNotice = useOriginal ? "Saved: always use original" : "Saved: allow cutout"
         } catch {
-            mutationNotice = error.localizedDescription
+            mutationNotice = error.userMessage
         }
     }
 }

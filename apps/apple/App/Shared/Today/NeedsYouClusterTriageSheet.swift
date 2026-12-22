@@ -114,7 +114,7 @@ final class NeedsYouClusterTriageModel {
         } catch is CancellationError {
             return
         } catch {
-            loadError = error.localizedDescription
+            loadError = error.userMessage
             Diagnostics.report(error, context: "machinery.needsYou.cluster")
         }
     }
@@ -135,7 +135,7 @@ final class NeedsYouClusterTriageModel {
         } catch is CancellationError {
             return
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             Diagnostics.report(error, context: "machinery.decide")
         }
     }
@@ -156,7 +156,7 @@ final class NeedsYouClusterTriageModel {
         } catch is CancellationError {
             return
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             Diagnostics.report(error, context: "machinery.decideCluster")
         }
     }

@@ -460,6 +460,7 @@ final class VoiceDictationController {
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let text = result?.bestTranscription.formattedString
                 let finished = result?.isFinal ?? false
+                // device-error-ok: speech recognition
                 let errMessage = error?.localizedDescription
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -476,6 +477,7 @@ final class VoiceDictationController {
             }
         } catch {
             stop()
+            // device-error-ok: speech recognition
             statusMessage = "Could not start recording: \(error.localizedDescription)"
         }
     }

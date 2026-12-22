@@ -38,7 +38,7 @@ final class StandingRulesModel {
             return
         } catch {
             guard generation == loadGeneration else { return }
-            loadError = error.localizedDescription
+            loadError = error.userMessage
             Diagnostics.report(error, context: "standingRules.list")
         }
     }
@@ -67,7 +67,7 @@ final class StandingRulesModel {
         } catch is CancellationError {
             return
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             Diagnostics.report(error, context: "standingRules.delete")
         }
     }
@@ -95,7 +95,7 @@ final class StandingRulesModel {
         } catch is CancellationError {
             return
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             Diagnostics.report(error, context: context)
         }
     }

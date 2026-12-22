@@ -305,6 +305,7 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
         } else {
             budgetDetails = ""
         }
+        // device-error-ok: the on-device model
         return .model(reason: "\(code): \(error.localizedDescription)\(budgetDetails)", retryable: retryable)
     }
 }

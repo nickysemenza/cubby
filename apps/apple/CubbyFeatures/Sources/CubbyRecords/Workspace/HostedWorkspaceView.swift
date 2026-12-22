@@ -267,7 +267,7 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
     private func fail(_ failure: any Error) {
         readinessTask?.cancel()
         ready = false
-        error = failure.localizedDescription
+        error = failure.userMessage
         Diagnostics.report(failure, context: "nativeWorkspaces.load")
     }
     private func requireUpdate() {

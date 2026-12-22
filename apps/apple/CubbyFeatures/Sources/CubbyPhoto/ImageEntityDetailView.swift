@@ -138,7 +138,7 @@ package struct ImageEntityDetailView: View {
             self.row = resolvedRow
             await analyses
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
             Diagnostics.report(error, context: "photos.imageDetail")
         }
     }

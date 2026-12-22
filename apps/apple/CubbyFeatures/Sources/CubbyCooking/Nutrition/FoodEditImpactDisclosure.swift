@@ -58,8 +58,7 @@ struct FoodEditImpactDisclosure: View {
             }
             .font(.footnote)
         } else if let errorMessage {
-            Text(errorMessage).font(.footnote).foregroundStyle(.secondary)
-            Button("Try again") { revision += 1 }
+            InlineLoadFailure(message: errorMessage) { revision += 1 }
         } else {
             ProgressView("Checking food history")
         }
