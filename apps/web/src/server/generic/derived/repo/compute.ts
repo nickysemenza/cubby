@@ -64,6 +64,18 @@ export type DerivedCompute = {
   readonly preparationBatchSize?: number;
 };
 
+/** What a publisher knows about the records it did not pass. */
+export interface DerivedPublishOptions {
+  /**
+   * The caller visits every live record of the declaration, one page at a
+   * time, so a sink whose records affect each other may publish `ids` alone.
+   * Omitted, the sink must also publish every record `ids` affect: a targeted
+   * refresh has no later page to do it. The daily rebuild omits it too, because
+   * it alone repairs inputs without write capture, such as linked mail.
+   */
+  readonly exhaustivePass?: boolean;
+}
+
 /**
  * An adapter whose output lives in its own table (search documents, recipe
  * totals, conversion coverage) rather than `DerivedValue`. `prepare` runs
@@ -80,6 +92,7 @@ export interface DerivedSink<Prepared = unknown> {
     ids: readonly string[],
     prepared: Prepared,
     followUpLimit?: number,
+    options?: DerivedPublishOptions,
   ): Promise<number | void>;
 }
 
@@ -94,8 +107,8 @@ export const derivedSink = <Prepared>(
     preparationBatchSize: sink.preparationBatchSize,
     prepare: sink.prepare,
     // SAFETY: publish receives this sink's own preparation result for the same page.
-    publish: (tx, ids, prepared, followUpLimit) =>
-      sink.publish(tx, ids, prepared as Prepared, followUpLimit),
+    publish: (tx, ids, prepared, followUpLimit, options) =>
+      sink.publish(tx, ids, prepared as Prepared, followUpLimit, options),
   };
 };
 

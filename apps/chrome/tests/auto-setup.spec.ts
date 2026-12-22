@@ -752,6 +752,51 @@ test("auto-enroll context call sends only the origin and stays quiet for filtere
   }
 });
 
+test("auto-enroll syncs an older config before its context call", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    const orderIds = ["501001", "501002"];
+    const hashes = await orderHashes(STORE_VACCT, orderIds);
+    mock.setConfig((config) => {
+      config.knownIndex = { hashes };
+      config.automaticSetup = { trackingOrigins: [] };
+    });
+    mock.contexts.set(`${STORE_ORIGIN}/`, {
+      vendorAccount: { shortcode: STORE_VACCT, vendorName: STORE_NAME },
+    });
+    await harness.serve(
+      STORE_HISTORY_URL,
+      makeOrderList(orderIds, pathProofNav()),
+    );
+    await connect(harness);
+
+    // Five minutes old: fresh enough to read the page, not to send from it.
+    mock.setConfig((config) => {
+      config.settings.deniedDomains = ["store.example"];
+      config.effectiveDeniedDomains = ["store.example"];
+    });
+    await harness.worker.evaluate(async () => {
+      const { config } = await chrome.storage.local.get("config");
+      await chrome.storage.local.set({
+        config: {
+          ...(config as Record<string, unknown>),
+          syncedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+        },
+      });
+    });
+    const before = mock.callsTo("config").length;
+    await visit(harness, STORE_HISTORY_URL);
+    await expect
+      .poll(() => mock.callsTo("config").length)
+      .toBeGreaterThan(before);
+    await quiet();
+    expect(mock.callsTo("context")).toEqual([]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("tracking host safety blocks denied and unpermitted sites and caps effective origins at 20", async () => {
   const harness = await launch("restricted");
   try {
@@ -1104,6 +1149,71 @@ test("legacy tracking list migration keeps unchecked carriers off, adds new carr
       { grantId: grant3, fedex },
     );
     expect(afterPauseRotate).toEqual([]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("auto-resume syncs an older config before clearing the pause", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    const orderIds = ["601001", "601002"];
+    const hashes = await orderHashes(STORE_VACCT, orderIds);
+    mock.setConfig((config) => {
+      config.knownIndex = { hashes };
+      config.automaticSetup = { trackingOrigins: [] };
+    });
+    await harness.serve(
+      STORE_HISTORY_URL,
+      makeOrderList(orderIds, pathProofNav("customer-42")),
+    );
+    await connect(harness);
+    const grantId = mock.config.grant.id;
+    const digest = await sha256Hex(
+      JSON.stringify([STORE_ORIGIN, "/members/customer-42"]),
+    );
+    const pauseKey = `evidencePause:${grantId}:${digest}`;
+
+    // Five minutes old: fresh enough to read the page, not to resume from it.
+    mock.setConfig((config) => {
+      config.settings.deniedDomains = ["store.example"];
+      config.effectiveDeniedDomains = ["store.example"];
+    });
+    await harness.worker.evaluate(
+      async ({ grantId, digest, pauseKey, profile }) => {
+        const { config } = await chrome.storage.local.get("config");
+        await chrome.storage.local.set({
+          config: {
+            ...(config as Record<string, unknown>),
+            syncedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+          },
+          [`orderHistoryProfiles:${grantId}`]: [profile],
+          [pauseKey]: true,
+          [`evidencePauseAuto:${grantId}:${digest}`]: {
+            reason: "challenge",
+            pausedAt: Date.now(),
+          },
+        });
+      },
+      {
+        grantId,
+        digest,
+        pauseKey,
+        profile: {
+          vendorAccount: STORE_VACCT,
+          historyUrl: STORE_HISTORY_URL,
+          accountIdentityDigest: digest,
+        },
+      },
+    );
+    const before = mock.callsTo("config").length;
+    await visit(harness, STORE_HISTORY_URL);
+    await expect
+      .poll(() => mock.callsTo("config").length)
+      .toBeGreaterThan(before);
+    await quiet();
+    expect(await getStored(harness, pauseKey)).toBe(true);
   } finally {
     await harness.cleanup();
   }

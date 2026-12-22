@@ -1,3 +1,5 @@
+import { is } from "drizzle-orm";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import { previousKey } from "~/server/db/derived-capture";
@@ -6,6 +8,7 @@ import {
   storedDerived,
   type EntityStoredDerivedDeclaration,
 } from "~/server/db/derived-declarations";
+import * as schema from "~/server/db/schema";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 
 import { inputReadsWrite, matchColumns, writtenInputs } from "./write-targets";
@@ -59,6 +62,33 @@ describe("stored derived inputs", () => {
       json: { elements: true },
     });
     expect(previousKey(emailOrderKeyInput!, "orderKeys")).toBe("orderKeys[*]");
+  });
+
+  it("reaches `id` only where it is the primary key, so a limited step needs no DISTINCT", () => {
+    const keyed = new Set(
+      Object.values(schema)
+        .filter((value) => is(value, PgTable))
+        .map(getTableConfig)
+        .filter((config) =>
+          config.columns.some(({ name, primary }) => name === "id" && primary),
+        )
+        .map(({ name }) => name),
+    );
+    const steps = entityStoredDerivedDeclarations().flatMap((entry) => [
+      ...entry.inputs.flatMap(
+        (input) => input.paths?.flat() ?? input.path ?? [],
+      ),
+      ...entry.dependsOn.flatMap(({ path, through }) =>
+        through
+          ? [{ table: through.table, to: through.dependent }]
+          : (path ?? []),
+      ),
+    ]);
+    const tables = steps
+      .filter(({ to }) => to === "id")
+      .map(({ table }) => table);
+    expect(tables).toContain("Email");
+    expect(tables.filter((table) => !keyed.has(table))).toEqual([]);
   });
 
   it("gives every rebuild input a single match pair or a fixed target set", () => {

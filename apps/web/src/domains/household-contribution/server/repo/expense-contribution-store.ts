@@ -12,6 +12,7 @@ import {
 import { and, gte, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
+import { refreshedExpenseIdsSql } from "~/domains/expense/server/repo/expense-share-store";
 import {
   DELETED_PARTY_ALLOCATION_PREFIX,
   expenseAllocationSeedsSql,
@@ -29,7 +30,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, expenseAttribution } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { derivedSink } from "~/server/generic/derived/repo/compute";
+import {
+  derivedSink,
+  type DerivedPublishOptions,
+} from "~/server/generic/derived/repo/compute";
 
 const BROAD_CONTRIBUTION_TABLES = [
   {
@@ -85,13 +89,15 @@ const broadContributionDirtyConditionSql = (): SQL =>
 
 /**
  * Recompute and materialize `"ExpenseContribution"` rows for the given
- * Expenses plus all sibling Expenses sharing their Purchases (because
- * `not_charged` depends on Purchase-wide cancellation integrity). Soft-deleted
- * or unpriced Expenses have their rows removed.
+ * Expenses plus, outside an exhaustive pass, all sibling Expenses sharing
+ * their Purchases (because `not_charged` depends on Purchase-wide cancellation
+ * integrity, which every scope reads in full). Soft-deleted or unpriced
+ * Expenses have their rows removed.
  */
 export async function refreshExpenseContributions(
   db: Database | DrizzleTransaction,
   expenseIds: readonly string[],
+  options: DerivedPublishOptions = {},
 ): Promise<void> {
   const uniqueIds = [...new Set(expenseIds)].map((id) =>
     parseEntityId("expense", id),
@@ -101,21 +107,11 @@ export async function refreshExpenseContributions(
   const q = unwrapDb(db);
   await q.execute(sql`
     DELETE FROM "ExpenseContribution"
-    WHERE "expenseId" = ANY(${uuidArrayParam(uniqueIds)})
-       OR "expenseId" IN (
-         SELECT sibling.id
-         FROM "Expense" sibling
-         WHERE sibling."purchaseId" IN (
-           SELECT DISTINCT target."purchaseId"
-           FROM "Expense" target
-           WHERE target.id = ANY(${uuidArrayParam(uniqueIds)})
-             AND target."purchaseId" IS NOT NULL
-         )
-       )
+    WHERE "expenseId" IN (${refreshedExpenseIdsSql(uniqueIds, options)})
   `);
 
   await q.execute(sql`
-    ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: true, includeFuture: true })},
+    ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: !options.exhaustivePass, includeFuture: true })},
     weighted AS (
       SELECT
         seeded.*,
@@ -726,7 +722,7 @@ export function buildExpenseContributionWeightsSql(params: {
 export const expenseContributionsSink = derivedSink({
   preparationBatchSize: 200,
   prepare: async (_db, ids) => ids,
-  publish: async (tx, ids) => {
-    await refreshExpenseContributions(tx, ids);
+  publish: async (tx, ids, _prepared, _followUpLimit, options) => {
+    await refreshExpenseContributions(tx, ids, options);
   },
 });
