@@ -34,7 +34,7 @@ import { browserHoldSql } from "./purchase-state";
 const log = createLogger("held-receipts");
 
 /**
- * The member's unreleased held observation of this receipt, or null: one held
+ * The member's unreleased held observations of this receipt: those held
  * at the Vendor or any of its sibling retailers under one of the clip's keys,
  * under any durable replay alias the held observation recorded (its page,
  * canonical or locator URL, or an order key; see `replayAliases`), or for the
@@ -45,7 +45,7 @@ const log = createLogger("held-receipts");
  * waits for the member's release however its gates read now: only
  * {@link releaseHeldReceipt} lifts a hold.
  */
-export async function findUnreleasedHold(
+export async function findUnreleasedHolds(
   db: Database,
   member: Pick<CaptureMember, "ledgerPartyId">,
   receipt: {
@@ -57,7 +57,7 @@ export async function findUnreleasedHold(
     /** Holds the caller answers for itself, such as an undone itemization's. */
     exceptIds?: readonly string[];
   },
-): Promise<string | null> {
+): Promise<string[]> {
   const externalKeys = [
     ...new Set(
       [receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])].filter(
@@ -69,10 +69,10 @@ export async function findUnreleasedHold(
   const vendorIds = [...new Set(receipt.vendorIds)].map((id) =>
     parseEntityId("vendor", id),
   );
-  if (!vendorIds.length) return null;
+  if (!vendorIds.length) return [];
   const orderKey = receipt.orderId ? normalizeOrderKey(receipt.orderId) : "";
   const orderSuffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
-  const [row] = await repositoryQueries(db)
+  const rows = await repositoryQueries(db)
     .select({ id: sourceOrderObservation.id })
     .from(sourceOrderObservation)
     .where(
@@ -102,10 +102,13 @@ export async function findUnreleasedHold(
           : undefined,
         browserHoldSql(),
       ),
-    )
-    .limit(1);
-  return row?.id ?? null;
+    );
+  return rows.map((row) => row.id);
 }
+
+export const findUnreleasedHold = async (
+  ...input: Parameters<typeof findUnreleasedHolds>
+): Promise<string | null> => (await findUnreleasedHolds(...input))[0] ?? null;
 
 const MAX_HOLD_ALIASES = 100;
 
@@ -181,7 +184,7 @@ export async function mergeHeldReceiptAliases(
 
 type Observation = typeof sourceOrderObservation.$inferSelect;
 
-async function dropHold(tx: Database, observation: Observation) {
+export async function dropHold(tx: Database, observation: Observation) {
   const extraction = importExtractionOutcome.parse(
     withoutBrowserReviewHold(observation.extraction),
   );
@@ -204,17 +207,16 @@ export async function releaseHold(
   return updated;
 }
 
-/** The order, total and day a copy prints, or null when it lacks one. */
-const printedOrder = ({ extraction: { candidate } }: Observation) =>
-  candidate?.orderId && candidate.orderedAt && candidate.printedGrandTotal
-    ? `${normalizeOrderKey(candidate.orderId)} ${candidate.printedGrandTotal} ${candidate.currency} ${printedOrderDate(candidate.orderedAt)}`
-    : null;
+type Printed = Pick<
+  NonNullable<Observation["extraction"]["candidate"]>,
+  "orderId" | "orderedAt" | "currency" | "printedGrandTotal" | "payments"
+>;
 
-/** Every payment the copy lists is one of the released receipt's, by amount
- * and by the card it names, and none is left over. One that lists none agrees. */
-function hasSamePayments(copy: Observation, released: Observation) {
-  const listed = copy.extraction.candidate?.payments ?? [];
-  const open = [...(released.extraction.candidate?.payments ?? [])];
+/** Every payment the copy lists is one of the order's, by amount and by the
+ * card it names, and none is left over. A copy that lists none agrees. */
+function hasSamePayments(copy: Printed, order: Printed) {
+  const listed = copy.payments;
+  const open = [...order.payments];
   if (!listed.length) return true;
   return (
     listed.length === open.length &&
@@ -229,6 +231,25 @@ function hasSamePayments(copy: Observation, released: Observation) {
   );
 }
 
+/** Which printed facts of a held copy the order lacks or prints otherwise. */
+export function heldCopyDifferences(copy: Observation, order: Printed) {
+  const held = copy.extraction.candidate;
+  if (!held) return ["order"];
+  const facts = (from: Printed) => ({
+    number: normalizeOrderKey(from.orderId ?? ""),
+    total: from.printedGrandTotal,
+    currency: from.currency,
+    day: from.orderedAt && printedOrderDate(from.orderedAt),
+  });
+  const wanted = new Map(Object.entries(facts(order)));
+  return [
+    ...Object.entries(facts(held)).flatMap(([fact, value]) =>
+      value && value === wanted.get(fact) ? [] : [fact],
+    ),
+    ...(hasSamePayments(held, order) ? [] : ["payments"]),
+  ];
+}
+
 /** Every Expense and allocation row's version: any money write changes it. */
 async function moneyVersion(tx: Database) {
   const { rows } = await repositoryQueries(tx).execute<{ version: string }>(sql`
@@ -236,6 +257,35 @@ async function moneyVersion(tx: Database) {
     FROM (SELECT id, ctid FROM ${expense}
       UNION ALL SELECT id, ctid FROM ${financialTransactionAllocation}) money`);
   return rows[0]!.version;
+}
+
+/** Link held copies that agree with a booked order to it, as evidence only: one
+ * that would settle otherwise or move money stays held. Returns the linked. */
+export async function linkHeldCopies(
+  tx: Database,
+  actor: ActorContext,
+  copies: readonly Observation[],
+  purchaseId: string,
+): Promise<Observation[]> {
+  const linked: Observation[] = [];
+  for (const copy of copies)
+    await withTransactionDatabase(tx, async (savepoint) => {
+      // What the copy itself was filed under decides nothing.
+      const freed = await dropHold(savepoint, copy);
+      const money = await moneyVersion(savepoint);
+      const [outcome] = await settleOrderEvidence(savepoint, [freed], {
+        actor,
+      });
+      if (outcome?.status !== "settled" || outcome.purchaseId !== purchaseId)
+        throw new Error(outcome?.error ?? "This copy settles elsewhere.");
+      if (money !== (await moneyVersion(savepoint)))
+        throw new Error("Linking this copy would move money.");
+    }).then(
+      () => linked.push(copy),
+      (error: unknown) =>
+        log.warn("copy stays held", { observationId: copy.id, error }),
+    );
+  return linked;
 }
 
 /**
@@ -275,8 +325,8 @@ export async function releaseHeldReceipt(
   if (!released) return { released: false };
   const [outcome] = await settleOrderEvidence(db, [released], { actor });
   const purchaseId = outcome?.purchaseId ?? null;
-  const printed = printedOrder(released);
-  if (outcome?.status === "settled" && purchaseId && printed)
+  const { candidate } = released.extraction;
+  if (outcome?.status === "settled" && purchaseId && candidate)
     await withMoneyLock(db, async (tx) => {
       const { vendorId } = released;
       const stores = [vendorId, ...(await loadSiblingVendorIds(tx, vendorId))];
@@ -291,24 +341,9 @@ export async function releaseHeldReceipt(
           ),
         );
       const agreeing = held.filter(
-        (row) =>
-          printedOrder(row) === printed && hasSamePayments(row, released),
+        (copy) => !heldCopyDifferences(copy, candidate).length,
       );
-      for (const copy of agreeing)
-        await withTransactionDatabase(tx, async (savepoint) => {
-          // Only evidence: what the copy itself was filed under decides nothing.
-          const freed = await dropHold(savepoint, copy);
-          const money = await moneyVersion(savepoint);
-          const [linked] = await settleOrderEvidence(savepoint, [freed], {
-            actor,
-          });
-          if (linked?.status !== "settled" || linked.purchaseId !== purchaseId)
-            throw new Error(linked?.error ?? "This copy settles elsewhere.");
-          if (money !== (await moneyVersion(savepoint)))
-            throw new Error("Linking this copy would move money.");
-        }).catch((error: unknown) =>
-          log.warn("copy stays held", { observationId: copy.id, error }),
-        );
+      await linkHeldCopies(tx, actor, agreeing, purchaseId);
     });
   return { released: true, purchaseId };
 }

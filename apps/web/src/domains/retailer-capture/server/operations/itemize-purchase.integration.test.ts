@@ -17,7 +17,11 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
+import {
+  importExtractionOutcome,
+  type ImportExtractionOutcome,
+  isBrowserReviewHeld,
+} from "@cubby/schemas/purchase-import";
 import type {
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
@@ -65,6 +69,7 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
+import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
 import {
   loadItemizationGraph,
   partyCents,
@@ -130,6 +135,7 @@ import {
   readBrowserRunStatusForGrant,
   undoBrowserRepairProposal,
 } from "./browser-repair";
+import { replayAliases } from "./clip-handler";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import { linkProducts } from "./link-products";
 import { storeOlderRepair } from "./older-repair.fixtures";
@@ -858,6 +864,208 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     );
     expect(changed).toHaveLength(1);
     expect(changed[0]![1].status).toBe("ready");
+  });
+
+  describe("with a copy of the order held for review", () => {
+    const observations = () =>
+      q()
+        .select()
+        .from(sourceOrderObservation)
+        .orderBy(sourceOrderObservation.id);
+    /** Hold a clip of the Run's page, or of another address of the order. */
+    async function holdCopy(
+      { party, vendor }: Household,
+      change: Partial<Claim> = {},
+      externalKey: string = crypto.randomUUID(),
+      ledgerPartyId = party.id,
+    ) {
+      const { items } = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        ledgerPartyId,
+        captureInputFromExtraction(claimAsExtraction({ ...claim, ...change }), {
+          vendorShortcode: parseShortcodeFor("vendor", vendor.shortcode),
+          vendorName: vendor.name,
+          vendorAccountShortcode: undefined,
+          externalKey,
+        }),
+        {
+          reviewHold: {
+            detail: "Synthetic hold",
+            aliases: await replayAliases([`https://${HOST}/orders/1001`], []),
+          },
+        },
+      );
+      return items[0]!.observationId;
+    }
+    const isHeld = async (id: string) =>
+      isBrowserReviewHeld(
+        (await observations()).find((row) => row.id === id)!.extraction,
+      );
+    const renamed = {
+      lines: [{ ...claim.lines[0]!, title: "Pine mugs" }, claim.lines[1]!],
+    };
+    const pageKey = `clip:${HOST}:${ORDER}`;
+
+    it.each<[string, Partial<Claim>, string | undefined]>([
+      ["from another address", {}, undefined],
+      ["that names no payment", { payments: [] }, pageKey],
+      ["read earlier from this page", renamed, pageKey],
+      ["read alike from this page", {}, pageKey],
+    ])(
+      "settles a copy %s, and undo puts it back exactly",
+      async (_what, change, externalKey) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const copy = await holdCopy(home, change, externalKey);
+        const held = await observations();
+        const before = await stateOf();
+        const { itemize } = await repairRun(home, target);
+
+        const receipt = applied(await itemize());
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect((await stateOf()).allocations).toEqual(before.allocations);
+        expect(await isHeld(copy)).toBe(false);
+
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toMatchObject({
+          purchases: before.purchases,
+          allocations: before.allocations,
+        });
+        expect((await observations()).find(({ id }) => id === copy)).toEqual(
+          held[0],
+        );
+        // The member took these items back: only they settle the copy now.
+        const result = await itemize({ requestKey: "second" });
+        expect(result).toMatchObject({
+          reason: "held",
+          detail: expect.stringContaining("a member took back"),
+        });
+      },
+    );
+
+    it("moves no money when the bank feed repeats after a page replaced its older read", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const copy = await holdCopy(home, renamed, pageKey);
+      const { itemize } = await repairRun(home, target);
+      applied(await itemize());
+      expect(await isHeld(copy)).toBe(false);
+      const settled = await stateOf();
+      const [paid] = await q()
+        .select({ shortcode: financialTransaction.shortcode })
+        .from(financialTransaction);
+      await convergeFinancialEvidence(
+        ctx.db,
+        {
+          transactionId: parseShortcodeFor(
+            "financialTransaction",
+            paid!.shortcode,
+          ),
+        },
+        systemActor(),
+      );
+      expect(await stateOf()).toEqual(settled);
+    });
+
+    it("settles every copy that agrees", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await holdCopy(home);
+      await holdCopy(home);
+      const held = await observations();
+      const { itemize } = await repairRun(home, target);
+      const receipt = applied(await itemize());
+      const settled = await observations();
+      expect(settled.map((row) => row.purchaseId)).toEqual(
+        Array(3).fill(target.id),
+      );
+      expect(settled.some((row) => isBrowserReviewHeld(row.extraction))).toBe(
+        false,
+      );
+      await undo(target.id, receipt.receiptRef);
+      expect(await observations()).toEqual(expect.arrayContaining(held));
+    });
+
+    it.each<[string, Partial<Claim>]>([
+      ["number", { orderId: "TEST-9009" }],
+      ["total", { total: 25 }],
+      ["currency", { currency: "XTS" }],
+      ["day", { orderedAt: "2026-02-04" }],
+      [
+        "payments",
+        { payments: [{ ...claim.payments[0]!, cardLastFour: "8181" }] },
+      ],
+    ])("names the %s when a copy differs in it", async (fact, change) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await holdCopy(home);
+      await holdCopy(home, change);
+      const held = await observations();
+      const { itemize } = await repairRun(home, target);
+      const before = await evidence();
+      expect(await itemize()).toMatchObject({
+        reason: "held",
+        detail: expect.stringMatching(
+          new RegExp(
+            String.raw`since \d{4}-\d\d-\d\d differs from this page in: ${fact}\.`,
+            "u",
+          ),
+        ),
+      });
+      expect(await evidence()).toEqual(before);
+      expect(await observations()).toEqual(held);
+    });
+
+    it("never touches another member's copy", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const other = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Other synthetic member",
+      });
+      await holdCopy(home, {}, undefined, other.id);
+      const held = await observations();
+      const { itemize } = await repairRun(home, target);
+      await itemize();
+      expect(await observations()).toEqual(expect.arrayContaining(held));
+    });
+
+    it.each<[string, string | undefined]>([
+      ["another address", undefined],
+      ["this page", pageKey],
+    ])(
+      "refuses to undo once the copy from %s changed",
+      async (_what, externalKey) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const copy = await holdCopy(home, renamed, pageKey);
+        const other = await holdCopy(home, {}, externalKey);
+        const { itemize } = await repairRun(home, target);
+        const receipt = applied(await itemize());
+        for (const id of [copy, other]) {
+          const [settled] = (await observations()).filter(
+            (row) => row.id === id,
+          );
+          const set = (extraction: ImportExtractionOutcome) =>
+            q()
+              .update(sourceOrderObservation)
+              .set({ extraction })
+              .where(eq(sourceOrderObservation.id, settled!.id));
+          await set({
+            ...settled!.extraction,
+            candidate: { ...settled!.extraction.candidate!, merchant: "Other" },
+          });
+          const changed = [await observations(), await evidence()];
+          await expect(undo(target.id, receipt.receiptRef)).rejects.toThrow(
+            "changed after the itemization",
+          );
+          expect([await observations(), await evidence()]).toEqual(changed);
+          await set(settled!.extraction);
+        }
+        await undo(target.id, receipt.receiptRef);
+      },
+    );
   });
 
   it("fills an empty purchase with a recorded order number, and undoes it", async () => {

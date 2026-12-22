@@ -22,7 +22,10 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
-import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  matchUndoneOrder,
+  releaseUndoneOrder,
+} from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   digestOtherPurchases,
   joinItemizationParts,
@@ -50,6 +53,7 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -59,6 +63,7 @@ import {
   financialTransactionAllocation,
   purchase,
   run as runTable,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
 
@@ -81,7 +86,13 @@ import {
 } from "../policy/printed-order";
 import { isUnattended, loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
-import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
+import {
+  dropHold,
+  findUnreleasedHolds,
+  heldCopyDifferences,
+  linkHeldCopies,
+  releaseHold,
+} from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { isOrderTakenBack } from "../repo/order-number-guard";
 import { mayContinue } from "../repo/repair-admission";
@@ -717,17 +728,18 @@ async function writeItemization(
     );
   const undone = receipts.find((entry) => entry.undone);
   const ownHolds = await ownUndoneHolds(tx, receipts);
-  if (
-    await findUnreleasedHold(tx, member, {
-      vendorIds: vendor.vendorIds,
-      externalKey,
-      alternateExternalKeys,
-      orderId: order.orderId,
-      aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
-      exceptIds: ownHolds,
-    })
-  )
-    refuse("held", "This order is already held for a member's review.");
+  const holds = await findUnreleasedHolds(tx, member, {
+    vendorIds: vendor.vendorIds,
+    externalKey,
+    alternateExternalKeys,
+    orderId: order.orderId,
+    aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
+    exceptIds: ownHolds,
+  });
+  const heldCopies = await agreeingCopies(tx, holds, order, {
+    vendorIds: [...vendor.vendorIds, target.vendorId],
+    ledgerPartyId: member.ledgerPartyId,
+  });
 
   // This explicit request answers the member's earlier undo of this order.
   if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
@@ -748,12 +760,19 @@ async function writeItemization(
       namesAccount,
     });
   let observation = await capture();
-  // The very page an undo held: this request releases that hold, and the
-  // evidence is then filed under the order as any other.
-  if (observation && ownHolds.includes(observation.id)) {
+  // The very page an undo or a member's review held: this request releases
+  // that hold, and the evidence is then filed under the order as any other.
+  // It replaces an older read of the same page, which books nothing.
+  const heldPage = heldCopies.filter(
+    (copy) =>
+      copy.sourceExternalKey === observation?.sourceExternalKey &&
+      copy.createdAt <= observation.createdAt,
+  );
+  if (observation && ownHolds.includes(observation.id))
     await releaseHold(tx, actor, observation);
+  for (const copy of heldPage) await dropHold(tx, copy);
+  if (observation && isBrowserReviewHeld(observation.extraction))
     observation = await capture();
-  }
   if (!observation || isBrowserReviewHeld(observation.extraction))
     return refuse("needs_member", "The order needs a member's review.");
 
@@ -781,6 +800,12 @@ async function writeItemization(
     outcome,
     target.id,
     before.expenses.length === 0,
+  );
+  const linked = await linkHeldCopies(
+    tx,
+    actor,
+    heldCopies.filter((copy) => !heldPage.includes(copy)),
+    target.id,
   );
   const after = await loadItemizationGraph(
     tx,
@@ -810,6 +835,7 @@ async function writeItemization(
     effectiveVendorId: target.vendorId,
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
+    heldCopies: [...heldPage, ...linked],
     orderSubjects,
     before: parts?.before ?? before,
     after,
@@ -825,6 +851,50 @@ async function writeItemization(
     .set({ updated: sql`${runTable.updated} + 1` })
     .where(eq(runTable.id, dispatch.runId));
   return applied(target.shortcode, receipt, false, false);
+}
+
+/** The held copies of this order that its proven page settles. Refuses, naming
+ * the receipt and what differs, when one disagrees or the order was undone. */
+async function agreeingCopies(
+  tx: Database,
+  ids: readonly string[],
+  order: ReturnType<typeof claimAsExtraction>,
+  scope: { vendorIds: readonly string[]; ledgerPartyId: LedgerPartyId },
+) {
+  if (!ids.length) return [];
+  const copies = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(
+      sql`${sourceOrderObservation.id}::text = ANY(${textArrayParam(ids)})`,
+    )
+    .orderBy(sourceOrderObservation.id)
+    .for("update");
+  const candidate = {
+    ...order,
+    printedGrandTotal: order.total,
+    payments: order.payments.flatMap(({ amount, cardLastFour }) =>
+      amount === null
+        ? []
+        : { amount, cardLastFour: cardLastFour ?? undefined },
+    ),
+  };
+  const isUndone = await matchUndoneOrder(tx, {
+    ...scope,
+    candidate,
+    booking: { totalMinor: moneyToMinor(order.total!), date: order.orderedAt },
+    hasMemberTarget: false,
+    linkedPurchaseId: null,
+  });
+  for (const copy of copies) {
+    const differing = heldCopyDifferences(copy, candidate).join(", ");
+    if (isUndone || differing)
+      refuse(
+        "held",
+        `The receipt held for a member's review since ${copy.createdAt.toISOString().slice(0, 10)} ${differing ? `differs from this page in: ${differing}` : "is of an order whose items a member took back"}.`,
+      );
+  }
+  return copies;
 }
 
 const orderKeyAt = (

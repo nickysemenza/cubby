@@ -279,6 +279,20 @@ const receiptSchema = z.object({
   generation: z.string(),
   observationId: z.string(),
   observationWasLinked: z.boolean(),
+  /** The order's held copies this write settled, as they stood before it. */
+  heldCopies: z
+    .array(
+      z.object({
+        id: z.string(),
+        was: z.object({
+          purchaseId: z.string().nullable(),
+          extraction: importExtractionOutcome,
+          factKeys: z.array(z.string()),
+        }),
+        afterDigest: z.string(),
+      }),
+    )
+    .default([]),
   effectiveVendorId: z.string(),
   orderSubjects: z.array(z.string()),
   /** Each order or Email decision the write changed, as it stood before. */
@@ -550,6 +564,20 @@ export async function joinItemizationParts(
   };
 }
 
+type Observation = typeof sourceOrderObservation.$inferSelect;
+const heldCopyState = ({ purchaseId, extraction, factKeys }: Observation) => ({
+  purchaseId,
+  extraction,
+  factKeys,
+});
+const heldCopyDigest = async (tx: Database, id: string) => {
+  const [copy] = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
+  return digestValue({ copy: copy ? heldCopyState(copy) : null });
+};
+
 /**
  * Record the receipt, or return null when the write touched anything its undo
  * could not put back: the caller then rolls the whole write back.
@@ -574,12 +602,13 @@ export async function recordItemization(
     | "joined"
   > & {
     purchaseId: PurchaseId;
+    heldCopies: readonly Observation[];
     orderSubjects: string[];
     before: ItemizationGraph;
     after: ItemizationGraph;
   },
 ): Promise<ItemizationReceipt | null> {
-  const { purchaseId, before: prior, after, ...identity } = input;
+  const { purchaseId, heldCopies, before: prior, after, ...identity } = input;
   const before = withParts(prior);
   const created = new Set(input.createdExpenseIds);
   const kept = new Set(after.expenses.map((line) => line.id));
@@ -590,7 +619,10 @@ export async function recordItemization(
   const createdAliasIds = after.aliases.flatMap((alias) =>
     priorAliases.has(alias.id) ? [] : [alias.id],
   );
-  const own = new Set([input.observationId]);
+  const own = new Set([
+    input.observationId,
+    ...heldCopies.map((copy) => copy.id),
+  ]);
   const fixed = (graph: ItemizationGraph) =>
     Object.entries(graph.purchase).filter(([key]) => !ENRICHED_FIELDS.has(key));
   if (
@@ -636,8 +668,15 @@ export async function recordItemization(
       retired.has(entry.expenseId) ? [entry.id] : [],
     ),
     createdAliasIds,
-    observationWasLinked: before.observations.some((entry) =>
-      own.has(entry.id),
+    observationWasLinked: before.observations.some(
+      (entry) => entry.id === input.observationId,
+    ),
+    heldCopies: await Promise.all(
+      heldCopies.map(async (copy) => ({
+        id: copy.id,
+        was: heldCopyState(copy),
+        afterDigest: await heldCopyDigest(tx, copy.id),
+      })),
     ),
     decisionsBefore: after.decisions.flatMap((state) => {
       const was = decided.get(key(state));
@@ -792,7 +831,13 @@ export async function undoPurchaseItemization(
     const load = () =>
       loadItemizationGraph(tx, purchaseId, receipt.orderSubjects, partIds);
     const current = await load();
-    if (digestValue(current) !== receipt.afterDigest)
+    const copies = await Promise.all(
+      receipt.heldCopies.map(({ id }) => heldCopyDigest(tx, id)),
+    );
+    if (
+      digestValue(current) !== receipt.afterDigest ||
+      receipt.heldCopies.some((copy, at) => copy.afterDigest !== copies[at])
+    )
       return constraintViolation(
         "The purchase, its items, payments or sources changed after the itemization. Undo or review those changes first.",
       );
@@ -883,6 +928,16 @@ export async function undoPurchaseItemization(
         purchaseId: linkedTo,
       });
     }
+    for (const { id, was: held } of receipt.heldCopies)
+      await q
+        .update(sourceOrderObservation)
+        .set({
+          ...held,
+          purchaseId: held.purchaseId
+            ? parseEntityId("purchase", held.purchaseId)
+            : null,
+        })
+        .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
 
     const by = decisionActor(actor);
     await q.insert(decision).values([
