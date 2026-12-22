@@ -14,6 +14,7 @@ import { AppError, createAppError } from "~/server/errors/app-error";
 
 import {
   answerId,
+  markShared,
   readRepairAsks,
   type RepairAsk,
   type RepairChoice,
@@ -46,7 +47,7 @@ export async function answerRepairQuestion(
     repositoryQueries(tx)
       .update(needsYouQuestion)
       .set({
-        metadata: { repairAsks: [...asks.values()] },
+        metadata: { repairAsks: markShared([...asks.values()]) },
         updatedAt: new Date(),
       })
       .where(eq(needsYouQuestion.id, row.id));
@@ -129,6 +130,7 @@ const write = (
   const dispatch = {
     runId: parseEntityId("run", ask.runId),
     generation: ask.generation,
+    shared: ask.shared,
     confirmed,
   };
   const request = {

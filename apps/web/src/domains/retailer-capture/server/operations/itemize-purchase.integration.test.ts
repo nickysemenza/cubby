@@ -3517,6 +3517,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ["beside its own", "Pine mug\nSKU MUG-1 SKU MUG-RED"],
         ["in lower case", "Pine mug\nsku: mug-red"],
         ["above the title", "Oak tray\nSKU MUG-RED\nPine mug\nSKU TRAY-1"],
+        ["on its own line", "Pine mug SKU MUG-RED"],
       ].map(
         ([where, text]): [
           string,
@@ -4189,6 +4190,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     describe("asking the member", () => {
       const TRAY = GOODS[1][2];
+      const OUTLET = "https://outlet.example/oak-tray";
       const questions = async ({ party }: Pick<Household, "party">) =>
         (await readNeedsYouQuestions(ctx.db, { memberPartyId: party.id }))
           .items as Extract<
@@ -4250,6 +4252,19 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           seen: LISTING,
         });
         const namesake = await stocked(item.home, "Oak tray");
+        const [known] = await q()
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.shortcode, namesake));
+        const elsewhere = await insert(ctx.db, "vendor", {
+          name: "Synthetic outlet",
+        });
+        await q().insert(browserProductEvidence).values({
+          ledgerPartyId: item.home.party.id,
+          vendorId: elsewhere.id,
+          productId: known!.id,
+          url: OUTLET,
+        });
         const [mug, tray] = item.codes;
         const asked = [
           { expenseShortcode: mug!, choices: [newMug] },
@@ -4409,6 +4424,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
         await link(asked, "fourth");
         expect(await titles()).toEqual([]);
+        // Nor is what the catalog has by now, or a code a suggestion prints.
+        await stocked(home, "Pine mug");
+        await stocked(home, "Red jar", { sku: "JAR-55" });
+        await reread(
+          active,
+          orderPage(
+            "Pine mug 8 oz\nPine mug 16 oz\nSKU JAR-55\nOak tray\nJar SKU JAR-55",
+          ),
+        );
+        await link(asked, "catalog");
+        expect(await titles()).toEqual([]);
         await reread(active, {
           links: [listed(`${LISTING}-2`), goods.links[1]!],
         });
@@ -4427,6 +4453,66 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               .update(product)
               .set({ name: "Oak tray!" })
               .where(eq(product.shortcode, namesake)),
+        ],
+        [
+          "its Product gets another model",
+          ({ namesake }) =>
+            q()
+              .update(product)
+              .set({ model: "T-2" })
+              .where(eq(product.shortcode, namesake)),
+        ],
+        [
+          "its Product gets another color",
+          ({ namesake }) =>
+            q()
+              .update(product)
+              .set({ color: "Blue" })
+              .where(eq(product.shortcode, namesake)),
+        ],
+        [
+          "its Product gets another brand",
+          async ({ namesake }) => {
+            const { id } = await insert(ctx.db, "vendor", {
+              name: "Synthetic maker",
+            });
+            await q()
+              .update(product)
+              .set({ brandId: id })
+              .where(eq(product.shortcode, namesake));
+          },
+        ],
+        [
+          "its Product's other listing changes",
+          () =>
+            q()
+              .update(browserProductEvidence)
+              .set({ sku: "TRAY-2" })
+              .where(eq(browserProductEvidence.url, OUTLET)),
+        ],
+        [
+          "the item has another link",
+          ({ tray }) =>
+            q()
+              .update(expense)
+              .set({ url: `${TRAY}-2` })
+              .where(eq(expense.shortcode, tray)),
+        ],
+        [
+          "the item has another date",
+          ({ tray }) =>
+            q()
+              .update(expense)
+              .set({ date: "2026-02-04" })
+              .where(eq(expense.shortcode, tray)),
+        ],
+        [
+          "the purchase has another total",
+          ({ target }) =>
+            q()
+              .update(purchase)
+              .set({ statedTotal: 1001n })
+              .where(eq(purchase.id, target.id)),
         ],
         [
           "its Product gets another code",
@@ -4571,6 +4657,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ({ run: active }: Pick<Item, "run">) =>
             reread(active, { finalUrl: `https://${HOST}/another/1001` }),
         ],
+        [
+          "the purchase has another total",
+          () => q().update(purchase).set({ statedTotal: 2100n }),
+        ],
         ["the saved page was removed", () => q().delete(browserOrderLocator)],
         [
           "the saved page lost its purchase",
@@ -4659,6 +4749,148 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await answer(home, question!.id, picks);
         expect(await Promise.all(codes.map(linkOf))).toEqual([cup, cup]);
         expect(await q().$count(browserProductEvidence)).toBe(0);
+      });
+
+      it("states another Product's code when both Products are offered", async () => {
+        const { home, code, link } = await itemized(
+          undefined,
+          mugRow("SKU MUG-RED"),
+        );
+        const holder = await stocked(home, "Blue cup", { seen: LISTING });
+        const coded = await stocked(home, "Red cup", { sku: "MUG-RED" });
+        const choices = [{ existing: holder }, { existing: coded }];
+        await link([{ expenseShortcode: code, choices }]);
+        const [question] = await questions(home);
+        expect(question!.parts).toMatchObject([
+          {
+            reason:
+              "Several Products could be this item. The page prints another Product's code near this item.",
+            choices: [
+              { label: "Use Blue cup" },
+              {
+                label: "Use Red cup. Blue cup already has this item's listing.",
+              },
+              {},
+              {},
+            ],
+          },
+        ]);
+      });
+
+      it.each([
+        ["Use Blue cup", "together"],
+        ["Use Blue cup", "in turn"],
+        ["Add it as a new Product", "in turn"],
+      ])(
+        "teaches no listing two Runs saw on two items (%s, %s)",
+        async (label, order) => {
+          const item = await itemized(["Pine mug", "Oak tray"], {
+            page: orderPage("Pine mug", { links: [listed()] }),
+          });
+          const { home, target } = item;
+          const [mug, tray] = item.codes;
+          const cup = await stocked(home, "Blue cup");
+          const board = await stocked(home, "Red cup");
+          await item.link([
+            { expenseShortcode: mug!, choices: [{ existing: cup }] },
+          ]);
+          await over(item);
+          const later = await repairRun(home, target, {
+            page: orderPage("Oak tray", {
+              links: [listed(LISTING, "Oak tray")],
+            }),
+          });
+          const asked = [
+            { expenseShortcode: tray!, choices: [{ existing: board }] },
+          ];
+          await later.link(asked);
+          const [question] = await questions(home);
+          const picks = [
+            choiceOf(question, "Pine mug", label),
+            choiceOf(question, "Oak tray", "Use Red cup"),
+          ];
+          const turns =
+            order === "together" ? [picks] : picks.map((id) => [id]);
+          for (const [turn, ids] of turns.entries()) {
+            // A Run that asks about the tray again changes nothing.
+            await later.link(asked, `turn ${turn}`);
+            await answer(home, question!.id, ids);
+            expect(await q().$count(browserProductEvidence)).toBe(0);
+          }
+          expect(await linkOf(mug!)).not.toBeNull();
+          expect(await linkOf(tray!)).toBe(board);
+        },
+      );
+
+      it("drops what another read asked once the item is as it was left", async () => {
+        const item = await unsure();
+        const { home, asked, link, run: active } = item;
+        const titles = async () =>
+          (await questions(home)).flatMap(({ parts }) =>
+            parts!.map(({ title }) => title),
+          );
+        const leave = "Leave it without a Product";
+        const [question] = await questions(home);
+        await answer(home, question!.id, [
+          choiceOf(question, "Pine mug", leave),
+        ]);
+        const read = async (href: string, requestKey: string) => {
+          await reread(active, { links: [listed(href), goods.links[1]!] });
+          await link(asked, requestKey);
+          return (await titles()).toSorted();
+        };
+        expect(await read(`${LISTING}-2`, "moved")).toEqual([
+          "Oak tray",
+          "Pine mug",
+        ]);
+        const [reopened] = await questions(home);
+        const old = choiceOf(reopened, "Pine mug", "Add it as a new Product");
+        expect(await read(LISTING, "back")).toEqual(["Oak tray"]);
+        await expect(answer(home, reopened!.id, [old])).rejects.toThrow(
+          "Nothing was saved",
+        );
+
+        // The last part takes the question with it.
+        await answer(home, reopened!.id, [
+          choiceOf(reopened, "Oak tray", leave),
+        ]);
+        expect(await read(`${LISTING}-3`, "moved again")).toEqual(["Pine mug"]);
+        expect(await read(LISTING, "back again")).toEqual([]);
+      });
+
+      it("keeps a listing edited while its undo waited", async () => {
+        const item = await itemized(["Oak tray"]);
+        const { home, target, code, link, run: active } = item;
+        const namesake = await stocked(home, "Oak tray");
+        await link([{ expenseShortcode: code, choices: [newMug] }]);
+        const [question] = await questions(home);
+        await answer(home, question!.id, [
+          choiceOf(question, "Oak tray", "Use Oak tray"),
+        ]);
+        const [write] = await readRunRepairWrites(ctx.db, active.id);
+        let undone: Promise<string> = Promise.resolve("");
+        await withTransactionDatabase(ctx.db, async (tx) => {
+          await repositoryQueries(tx)
+            .update(browserProductEvidence)
+            .set({ sku: "TRAY-2" });
+          undone = undoWrite(home, target.id, write!.receiptRef).then(
+            () => "undone",
+            String,
+          );
+          await vi.waitFor(async () => {
+            const { rows } = await repositoryQueries(tx).execute<{
+              n: number;
+            }>(
+              sql`select count(*)::int as n from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+            );
+            expect(rows[0]!.n).toBeGreaterThan(0);
+          });
+        });
+        expect(await undone).toContain("changed since. Undo is refused.");
+        expect(await linkOf(code)).toBe(namesake);
+        expect(await q().select().from(browserProductEvidence)).toMatchObject([
+          { sku: "TRAY-2" },
+        ]);
       });
 
       it.each([
@@ -4786,7 +5018,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const made = await linkOf(mug);
         expect(made).not.toBeNull();
         // Blue cup keeps the listing to itself.
-        expect(await q().$count(browserProductEvidence)).toBe(1);
+        expect(await q().$count(browserProductEvidence)).toBe(2);
         const [write] = await readRunRepairWrites(ctx.db, active.id);
         await undoWrite(home, target.id, write!.receiptRef);
         const gone = and(eq(product.shortcode, made!), notDeleted(product));

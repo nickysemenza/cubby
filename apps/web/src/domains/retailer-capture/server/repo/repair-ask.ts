@@ -32,6 +32,8 @@ const repairAsk = z.object({
   /** Digest of all the member is shown and what it rests on. An answer counts
    * only while this is still so. */
   shown: z.string(),
+  /** Whether another part linked the same address, also one answered since. */
+  shared: z.boolean(),
   title: z.string(),
   /** Why the Run did not decide it, in plain words. */
   reason: z.string(),
@@ -42,6 +44,7 @@ const repairAsk = z.object({
       id: z.string(),
       shortcode: expenseShortcode,
       choices: z.array(productChoice),
+      listing: z.string().nullable(),
     })
     .optional(),
   /** The order the page shows, and the page and number saved then. */
@@ -71,6 +74,18 @@ export const answerId = ({ slot, shown }: RepairAsk, choice: RepairChoice) =>
         ? choice.existing
         : "create",
   ].join(".");
+
+/** Say of each part whether another links the same address, or did. */
+export const markShared = (asks: readonly RepairAsk[]) =>
+  asks.map((ask) => ({
+    ...ask,
+    shared:
+      !!ask.item?.listing &&
+      asks.some(
+        ({ slot, item, shared }) =>
+          item?.listing === ask.item?.listing && (slot !== ask.slot || shared),
+      ),
+  }));
 
 const stored = z.object({
   repairAsks: z.array(repairAsk),

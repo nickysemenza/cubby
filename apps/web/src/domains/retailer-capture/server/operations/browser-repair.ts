@@ -3318,7 +3318,7 @@ async function supportsAutomaticOrderRepair(
   if (target.orderId && !destination) return true;
   const orderId = target.orderId ?? number;
   if (!orderId || (await isOrderTakenBack(db, target, orderId))) return false;
-  const source = await automaticOrderSource(db, member, {
+  const { source } = await automaticOrderSource(db, member, {
     vendorId: target.vendorId,
     purchaseId: target.id,
     orderId,

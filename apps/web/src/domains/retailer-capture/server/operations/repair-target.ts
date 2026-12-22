@@ -61,21 +61,23 @@ export class RepairDoubt extends RepairRefused {
     readonly scope: RepairScope,
     ask: Omit<
       RepairAsk,
-      "purchaseShortcode" | "runId" | "generation" | "shown"
+      "purchaseShortcode" | "runId" | "generation" | "shown" | "shared"
     >,
     /** What the question rests on besides its own words. */
     facts: unknown,
   ) {
     super("needs_choice", ask.reason);
-    const { target, loaded, generation } = scope;
+    const { target, loaded, generation, shared } = scope;
     const { id, shortcode, vendorId, orderId, date, displayLabel } = target;
-    const bought = { id, vendorId, orderId, date, displayLabel };
+    const total = String(target.statedTotal);
+    const bought = { id, vendorId, orderId, date, displayLabel, total };
     this.ask = {
       ...ask,
       reason: ask.reason || "What made Cubby unsure is gone. Choose again.",
       purchaseShortcode: parseShortcodeFor("purchase", shortcode),
       runId: loaded.run.id,
       generation,
+      shared,
       // Another read of the same page keeps the answers.
       shown: digestValue({ ...ask, pageRef: null, facts, bought }),
     };
@@ -113,6 +115,8 @@ export type RepairDispatch = {
   /** The member answered what this dispatch left open. The Run may be over.
    * Each answer is checked first, which only asks again, and then saved. */
   confirmed?: "check" | "save";
+  /** Another part of the question links the same address. */
+  shared?: boolean;
 };
 /**
  * Authorize the caller's private repair in a transaction and work inside it.
@@ -167,7 +171,7 @@ function targetPurchase(
 export async function lockRepairTarget(
   tx: Database,
   actor: ActorContext,
-  { runId, generation, confirmed }: RepairDispatch,
+  { runId, generation, confirmed, shared = false }: RepairDispatch,
   purchaseShortcode: string,
   {
     capability,
@@ -216,6 +220,7 @@ export async function lockRepairTarget(
     generation,
     target,
     confirmed,
+    shared,
   };
 }
 

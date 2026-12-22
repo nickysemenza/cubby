@@ -414,19 +414,18 @@ Several parts share one save, which writes all of them or none. Parts without
 an answer stay open.
 
 Before anything is written, each answered part is looked at again: the
-Purchase and its date, the item and its amount, the offered Products with
-their codes and listings, the page's address and links, and every reason to
-ask. If any of it changed, also for "leave it", nothing is saved and the part
+Purchase with its date and total, the item, the offered Products with their
+codes and listings, the page's address and links, and every reason to ask. If any of it changed, also for "leave it", nothing is saved and the part
 shows what is true now. A part whose page or item is gone is dropped.
 
 An answer makes the write its Run could not make, with the same checks,
 receipt and undo. When the owner picks an existing Product and no Product has
 the page's listing, Cubby saves the listing on it, so the same item links by
 itself next time. An address the page links from two items of the Purchase
-proves neither, so it always asks and is never saved. Leaving an item as it is
-lasts until its title, its listing or the offered Products change, and leaving
-a page until its address does. Leaving also works while a member has stopped
-these changes.
+proves neither, so it always asks and is never saved. Nor is one that two
+parts of the question link. Leaving an item as it is lasts until its title or
+its listing changes, and leaving a page until its address does. Leaving also
+works while a member has stopped these changes.
 
 Undoing a link clears the Product and restores the item's earlier Product
 and quantity decisions. It refuses if anyone decided the Product or

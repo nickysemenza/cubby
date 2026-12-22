@@ -22,7 +22,6 @@ import {
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
-import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
   withTransaction,
@@ -169,13 +168,12 @@ export async function writeOrderPage(
     purchaseId: target.id,
     orderId,
   };
-  const source = await automaticOrderSource(tx, member, {
+  const { source, row } = await automaticOrderSource(tx, member, {
     ...locator,
     destination: orderUrl,
     requireSavedNumber: fill,
     lock: true,
   });
-  const row = await savedPage(tx, member.ledgerPartyId, target, orderKey);
   const saved = row?.detailUrl ?? null;
   const other = saved !== null && saved !== orderUrl;
   const reason = [
@@ -258,31 +256,6 @@ export async function writeOrderPage(
     },
   });
   return applied(target.shortcode, receipt, false, false);
-}
-
-/** The page saved for an order, which {@link automaticOrderSource} locked. */
-async function savedPage(
-  tx: Database,
-  ledgerPartyId: LedgerPartyId,
-  { vendorId }: Target,
-  orderKey: string,
-) {
-  const [row] = await repositoryQueries(tx)
-    .select({
-      detailUrl: browserOrderLocator.detailUrl,
-      verifiedAt: browserOrderLocator.verifiedAt,
-      purchaseId: browserOrderLocator.purchaseId,
-      orderId: browserOrderLocator.orderId,
-    })
-    .from(browserOrderLocator)
-    .where(
-      and(
-        eq(browserOrderLocator.ledgerPartyId, ledgerPartyId),
-        eq(browserOrderLocator.vendorId, vendorId),
-        eq(browserOrderLocator.orderKey, orderKey),
-      ),
-    );
-  return row ?? null;
 }
 
 const locatorFields = (locator: {
