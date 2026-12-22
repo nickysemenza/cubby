@@ -447,7 +447,7 @@ struct PhotoMatchStoreTests {
         let store = PhotoMatchStore()
         let item = try selection(hash: "0123456789abcdef")
         try await store.check([item], client: client)
-        PhotoMatchTestProtocol.response.withLock { $0 = Data("invalid response".utf8) }
+        Self.respond("invalid response")
         await store.refresh(client: client)
         #expect(store.error != nil)
         #expect(store.hasKnownResult(for: item.id))
@@ -487,12 +487,10 @@ struct PhotoMatchStoreTests {
         let background = Dictionary(uniqueKeysWithValues: (0..<65).map { ("library-\($0)", query) })
         await store.registerBatch(background)
         #expect(background.keys.allSatisfy { !store.storedCandidates(for: $0).isEmpty })
-        PhotoMatchTestProtocol.response.withLock {
-            $0 = Data(
-                """
-                {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":"fedcba9876543210","sourceFingerprint":null,"width":2,"height":2,"directOwnerShortcodes":[]}],"repair":[]}
-                """.utf8)
-        }
+        Self.respond(
+            """
+            {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":"fedcba9876543210","sourceFingerprint":null,"width":2,"height":2,"directOwnerShortcodes":[]}],"repair":[]}
+            """)
         await store.refresh(client: client, priorityIDs: [selected.id])
         #expect(store.storedCandidates(for: selected.id).isEmpty)
         await store.registrationsDrained()
@@ -547,9 +545,7 @@ struct PhotoMatchStoreTests {
         let store = PhotoMatchStore()
         let item = try selection(hash: "0123456789abcdef")
         try await store.check([item], client: client)
-        PhotoMatchTestProtocol.response.withLock {
-            $0 = Data("{\"algorithmRevision\":2,\"items\":[],\"repair\":[]}".utf8)
-        }
+        Self.respond("{\"algorithmRevision\":2,\"items\":[],\"repair\":[]}")
         do {
             try await store.check([item], client: client)
             Issue.record("A cached revision-one index must not approve an incompatible refresh")
@@ -610,17 +606,19 @@ struct PhotoMatchStoreTests {
         #expect(untouchedBox.state == untouchedState)
     }
 
+    private static func respond(_ json: String) {
+        StubURLProtocol<Self>.handler.withLock { $0 = { _ in (200, Data(json.utf8)) } }
+    }
+
     private func client(index: String) throws -> CubbyClient {
-        PhotoMatchTestProtocol.response.withLock { $0 = Data(index.utf8) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [PhotoMatchTestProtocol.self]
+        Self.respond(index)
         let store = InMemorySessionTokenStore()
         try store.save(.bearer("test-photos-token"), for: "photos.example.invalid")
         return CubbyClient(
             baseURL: URL(string: "https://photos.example.invalid")!,
             credentials: CredentialProvider(
                 host: "photos.example.invalid", store: store),
-            session: URLSession(configuration: configuration))
+            session: StubURLProtocol<Self>.session())
     }
 
     private func selection(hash: String) throws -> PhotoSelectionItem {
@@ -654,25 +652,3 @@ struct PhotoMatchStoreTests {
 }
 
 /// The synchronized response belongs only to this serialized suite; it never reaches a network.
-nonisolated private final class PhotoMatchTestProtocol: URLProtocol, @unchecked Sendable {
-    static let response = Mutex(Data())
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: 200, httpVersion: nil,
-            headerFields: ["Content-Type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        // Wrap only valid JSON: malformed-response fixtures must still reach the transport unchanged.
-        let payload = Self.response.withLock { $0 }
-        let data: Data
-        if (try? JSONSerialization.jsonObject(with: payload)) != nil {
-            data = Data(#"{"ok":true,"data":\#(String(decoding: payload, as: UTF8.self))}"#.utf8)
-        } else {
-            data = payload
-        }
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}

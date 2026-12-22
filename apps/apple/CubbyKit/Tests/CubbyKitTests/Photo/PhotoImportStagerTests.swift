@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -8,38 +9,16 @@ import Testing
 
 /// `PhotoImportTransaction` never has two in-flight network calls at once (stage, commit, and
 /// reconcile are each a single sequential `await`), so a FIFO queue of canned responses is enough
-/// to script a whole scenario without routing by path. Unlike `StubNetworking`, this can also
-/// script a transport-level failure (`URLError`), needed for the offline B3 case.
-private final class PhotoImportStagerStub: URLProtocol, @unchecked Sendable {
+/// to script a whole scenario without routing by path. It also scripts a
+/// transport-level failure (`URLError`), needed for the offline B3 case.
+private enum PhotoImportStagerStub {
     typealias Handler = @Sendable (URLRequest) -> Result<(status: Int, data: Data), URLError>
     static let handler = Mutex<Handler?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let handler = Self.handler.withLock({ $0 }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        switch handler(request) {
-        case .success(let (status, data)):
-            let responseData = StubNetworking.operationResponseData(
-                request: request, status: status, data: data)
-            let response = HTTPURLResponse(
-                url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: responseData)
-            client?.urlProtocolDidFinishLoading(self)
-        case .failure(let error):
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-    override func stopLoading() {}
     static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [PhotoImportStagerStub.self]
-        return URLSession(configuration: configuration)
+        StubURLProtocol<PhotoImportStagerTests>.session { request in
+            guard let handler = handler.withLock({ $0 }) else { throw URLError(.badServerResponse) }
+            return .operation(request, try handler(request).get())
+        }
     }
 }
 

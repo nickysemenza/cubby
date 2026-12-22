@@ -328,8 +328,8 @@ targets:
         excludes: ["Photo/Fixtures"]
       - path: App/Tests/Photo/Fixtures
         buildPhase: resources
-      # The one test-double gate, shared with CubbyKit's tests.
-      - path: CubbyKit/Tests/CubbyKitTests/Support/Gate.swift
+      # Compiled in, not linked: a second copy of CubbyKit must not load beside the host app's.
+      - path: CubbyKit/Tests/CubbyTestSupport
       - path: ../../packages/schemas/golden-vectors/health-sync-story.json
         buildPhase: resources
     dependencies:
@@ -367,7 +367,7 @@ targets:
       - path: App/Tests/Photo/PhotoTestStores.swift
       - path: App/Tests/Photo/PhotoMatchExportTests.swift
       - path: App/Tests/AppShell/AppInstallationIDTests.swift
-      - path: CubbyKit/Tests/CubbyKitTests/Support/Gate.swift
+      - path: CubbyKit/Tests/CubbyTestSupport
     dependencies:
       - target: Cubby-macOS
     settings:

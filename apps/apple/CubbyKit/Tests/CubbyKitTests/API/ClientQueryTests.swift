@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -9,17 +10,7 @@ import Testing
 
 /// Captures every request the stub session sees; `CubbyClient` methods make exactly one call
 /// each, so the last-seen request is enough.
-private final class QueryStub: URLProtocol, @unchecked Sendable {
-    static let handler = Mutex<StubNetworking.Handler?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 })
-    }
-    override func stopLoading() {}
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
-}
+private typealias QueryStub = StubURLProtocol<ClientQueryTests>
 
 /// The shared operation route carries every input as JSON in a POST envelope. These pin that
 /// shape through `CubbyClient`'s public surface, so a regression is one a real call site would hit.
@@ -42,7 +33,7 @@ struct ClientQueryTests {
         let seen = Mutex<(URLRequest, Data?)?>(nil)
         QueryStub.handler.withLock { handler in
             handler = { request in
-                seen.withLock { $0 = (request, try? Self.requestBody(request)) }
+                seen.withLock { $0 = (request, try? StubNetworking.requestBody(request)) }
                 return (200, payload)
             }
         }
@@ -53,24 +44,6 @@ struct ClientQueryTests {
         let operation = request.url?.lastPathComponent
         #expect(envelope["operation"]?.stringValue == operation)
         return (request, try #require(envelope["input"]))
-    }
-
-    private static func requestBody(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        let stream = try #require(request.httpBodyStream)
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        // The Darwin transport writes this bound stream asynchronously. Read blocks until
-        // bytes or EOF; `hasBytesAvailable` can still be false before the writer's first chunk.
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
-            if count == 0 { break }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-        return data
     }
 
     /// Adoption must remain one atomic bulk write through the catalog, with duplicate bins
@@ -123,7 +96,7 @@ struct ClientQueryTests {
         QueryStub.handler.withLock { handler in
             handler = { request in
                 let envelope =
-                    (try? Self.requestBody(request)).flatMap {
+                    (try? StubNetworking.requestBody(request)).flatMap {
                         try? JSONDecoder().decode(JSONValue.self, from: $0)
                     }
                     ?? .null
@@ -165,7 +138,7 @@ struct ClientQueryTests {
         QueryStub.handler.withLock { handler in
             handler = { request in
                 let envelope =
-                    (try? Self.requestBody(request)).flatMap {
+                    (try? StubNetworking.requestBody(request)).flatMap {
                         try? JSONDecoder().decode(JSONValue.self, from: $0)
                     }
                     ?? .null
@@ -269,7 +242,7 @@ struct ClientQueryTests {
             handler = { request in
                 do {
                     let envelope = try JSONDecoder().decode(
-                        JSONValue.self, from: Self.requestBody(request))
+                        JSONValue.self, from: StubNetworking.requestBody(request))
                     let fields = try #require(envelope["input"]?.objectValue)
                     seen.withLock { $0.append(fields) }
                 } catch { Issue.record(error) }
@@ -373,7 +346,8 @@ struct ClientQueryTests {
         let seen = Mutex<(path: String, body: [String: JSONValue])?>(nil)
         QueryStub.handler.withLock { handler in
             handler = { request in
-                let envelope = try? JSONDecoder().decode(JSONValue.self, from: Self.requestBody(request))
+                let envelope = try? JSONDecoder().decode(
+                    JSONValue.self, from: StubNetworking.requestBody(request))
                 let fields = envelope?["input"]?.objectValue
                 if let fields {
                     seen.withLock { $0 = (request.url?.path ?? "", fields) }

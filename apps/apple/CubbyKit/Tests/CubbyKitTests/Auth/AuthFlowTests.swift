@@ -1,4 +1,5 @@
 import CryptoKit
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -6,44 +7,19 @@ import Testing
 @testable import CubbyKit
 @testable import CubbyKitCore
 
-/// A `URLProtocol` stub scoped to this file, distinct from `RawClientTests.StubURLProtocol`.
-/// `AuthFlow` needs a response header (`set-auth-token`) that the fixed `Content-Type`-only stub
-/// in `RawClientTests.swift` cannot express, and — as important — Swift Testing schedules
-/// independent `@Suite` types concurrently even when each is individually `.serialized`, so
-/// sharing one static handler across suites (confirmed empirically while writing these tests)
-/// intermittently answers one suite's request with another's stubbed response. A dedicated type
-/// per suite removes the shared mutable state entirely instead of relying on ordering.
-private final class AuthStubURLProtocol: URLProtocol, @unchecked Sendable {
+/// `AuthFlow` reads a response header (`set-auth-token`) and the final URL of a redirect.
+private enum AuthStub {
     typealias Handler = @Sendable (URLRequest) -> (Int, [String: String], Data)
     static let handler = Mutex<Handler?>(nil)
     static let responseURL = Mutex<URL?>(nil)
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler.withLock({ $0 }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        let (status, headers, data) = handler(request)
-        var fields = headers
-        fields["Content-Type"] = fields["Content-Type"] ?? "application/json"
-        let response = HTTPURLResponse(
-            url: Self.responseURL.withLock { $0 } ?? request.url!, statusCode: status,
-            httpVersion: "HTTP/1.1", headerFields: fields
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-
     static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthStubURLProtocol.self]
-        return URLSession(configuration: configuration)
+        StubURLProtocol<AuthFlowTests>.session { request in
+            guard let handler = handler.withLock({ $0 }) else { throw URLError(.badServerResponse) }
+            let (status, headers, data) = handler(request)
+            return StubResponse(
+                status, data, headers: ["Content-Type": "application/json"].merging(headers) { $1 },
+                url: responseURL.withLock { $0 })
+        }
     }
 }
 
@@ -58,20 +34,20 @@ struct AuthFlowTests {
         let flow = AuthFlow(
             baseURL: URL(string: "http://localhost:3000")!,
             credentials: credentials,
-            session: AuthStubURLProtocol.session(), appIdentity: appIdentity
+            session: AuthStub.session(), appIdentity: appIdentity
         )
         return (flow, credentials)
     }
 
     private func resetHandlerAfterTest() {
-        AuthStubURLProtocol.handler.withLock { $0 = nil }
-        AuthStubURLProtocol.responseURL.withLock { $0 = nil }
+        AuthStub.handler.withLock { $0 = nil }
+        AuthStub.responseURL.withLock { $0 = nil }
     }
 
     #if DEBUG
         @Test func developmentSignInStoresOnlyTheSignedCredentialAndSessionCache() async throws {
             defer { resetHandlerAfterTest() }
-            AuthStubURLProtocol.handler.withLock { handler in
+            AuthStub.handler.withLock { handler in
                 handler = { request in
                     #expect(request.httpMethod == "GET")
                     #expect(request.url?.path == "/__dev/login")
@@ -102,7 +78,7 @@ struct AuthFlowTests {
         ])
         func developmentSignInRejectsNonLoopbackServersBeforeAnyRequest(server: String) async throws {
             defer { resetHandlerAfterTest() }
-            AuthStubURLProtocol.handler.withLock { handler in
+            AuthStub.handler.withLock { handler in
                 handler = { _ in
                     Issue.record("Development sign-in must reject this URL before sending a request")
                     return (200, ["set-auth-token": "unexpected"], Data("{}".utf8))
@@ -111,7 +87,7 @@ struct AuthFlowTests {
             let (_, credentials) = try makeFlow()
             let flow = AuthFlow(
                 baseURL: try #require(URL(string: server)), credentials: credentials,
-                session: AuthStubURLProtocol.session())
+                session: AuthStub.session())
             await #expect(throws: AuthError.developmentServerRequired) {
                 _ = try await flow.signInForDevelopment()
             }
@@ -120,10 +96,10 @@ struct AuthFlowTests {
 
         @Test func developmentSignInRejectsAResponseFromOutsideTheLoopbackOrigin() async throws {
             defer { resetHandlerAfterTest() }
-            AuthStubURLProtocol.responseURL.withLock {
+            AuthStub.responseURL.withLock {
                 $0 = URL(string: "https://auth.example.test/__dev/login?native=true")
             }
-            AuthStubURLProtocol.handler.withLock { handler in
+            AuthStub.handler.withLock { handler in
                 handler = { _ in
                     (200, ["set-auth-token": "untrusted-development-session"], Data("{}".utf8))
                 }
@@ -148,24 +124,9 @@ struct AuthFlowTests {
         return try #require(URL(string: "\(scheme)://auth/callback#token=\(token)"))
     }
 
-    private static func requestBody(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        let stream = try #require(request.httpBodyStream)
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
-            if count == 0 { return data }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-    }
-
     @Test func signInStoresTheBearerToken() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { request in
                 #expect(request.url?.path() == "/api/auth/sign-in/email")
                 #expect(request.value(forHTTPHeaderField: "Origin") == "cubby-mobile://")
@@ -180,7 +141,7 @@ struct AuthFlowTests {
 
     @Test func signInStoresTheSignedSessionDataCache() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in
                 (
                     200,
@@ -205,7 +166,7 @@ struct AuthFlowTests {
     @Test func signInEveryRequestCarriesTheOriginHeader() async throws {
         defer { resetHandlerAfterTest() }
         let capturedOrigin = Mutex<String?>(nil)
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { request in
                 capturedOrigin.withLock { $0 = request.value(forHTTPHeaderField: "Origin") }
                 return (200, ["set-auth-token": "tok"], Data("{}".utf8))
@@ -218,7 +179,7 @@ struct AuthFlowTests {
 
     @Test func signInWithoutTokenHeaderThrowsAndStoresNothing() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in (200, [:], Data("{}".utf8)) }
         }
         let (flow, credentials) = try makeFlow()
@@ -230,7 +191,7 @@ struct AuthFlowTests {
 
     @Test func signInWithBadCredentialsThrowsInvalidCredentials() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in (401, [:], Data("{}".utf8)) }
         }
         let (flow, credentials) = try makeFlow()
@@ -242,7 +203,7 @@ struct AuthFlowTests {
 
     @Test func signInRejectedOriginThrowsOriginRejected() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in (403, [:], Data("{}".utf8)) }
         }
         let (flow, _) = try makeFlow()
@@ -253,7 +214,7 @@ struct AuthFlowTests {
 
     @Test func signInRateLimitedThrowsRateLimited() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in (429, [:], Data("{}".utf8)) }
         }
         let (flow, _) = try makeFlow()
@@ -266,13 +227,13 @@ struct AuthFlowTests {
     func googleSignInExchangesPKCETransferForSignedBearer(appIdentity: AppleAppIdentity) async throws {
         defer { resetHandlerAfterTest() }
         let authorizationQuery = Mutex<[String: String]?>(nil)
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { request in
                 #expect(request.url?.path() == "/api/auth/electron/token")
                 #expect(request.httpMethod == "POST")
                 #expect(request.value(forHTTPHeaderField: "Origin") == "cubby-mobile://")
 
-                let body = (try? Self.requestBody(request)).flatMap {
+                let body = (try? StubNetworking.requestBody(request)).flatMap {
                     (try? JSONSerialization.jsonObject(with: $0)) as? [String: String]
                 }
                 #expect(body?["token"] == "transfer-identifier")
@@ -361,7 +322,7 @@ struct AuthFlowTests {
 
     @Test func googleSignInDoesNotRestoreSupersededAuthentication() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in
                 (200, ["set-auth-token": "late-token"], Data(#"{"token":"raw"}"#.utf8))
             }
@@ -397,7 +358,7 @@ struct AuthFlowTests {
 
     @Test func signOutClearsTheCredentialOnSuccess() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { request in
                 #expect(request.url?.path() == "/api/auth/sign-out")
                 #expect(request.value(forHTTPHeaderField: "Origin") == "cubby-mobile://")
@@ -412,7 +373,7 @@ struct AuthFlowTests {
 
     @Test func signOutClearsTheCredentialEvenOnServerError() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in (500, [:], Data("{}".utf8)) }
         }
         let (flow, credentials) = try makeFlow(credential: .bearer("tok"))
@@ -425,7 +386,7 @@ struct AuthFlowTests {
     /// A sign-out that was already under way must not sign out whoever signed in meanwhile.
     @Test func signOutLeavesALaterLoginAlone() async throws {
         defer { resetHandlerAfterTest() }
-        AuthStubURLProtocol.handler.withLock { handler in
+        AuthStub.handler.withLock { handler in
             handler = { _ in
                 Issue.record("A superseded sign-out reached the server")
                 return (200, [:], Data("{}".utf8))

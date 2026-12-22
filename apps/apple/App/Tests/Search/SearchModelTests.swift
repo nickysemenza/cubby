@@ -5,50 +5,7 @@ import Testing
 
 @testable import Cubby
 
-nonisolated private final class SearchModelStub: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) -> (Int, Data)
-    static let handler = Mutex<Handler?>(nil)
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let handler = Self.handler.withLock({ $0 }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        // Off the loading thread, so a handler parked on a Gate cannot stall a later request.
-        let request = request
-        DispatchQueue.global().async {
-            let (status, rawData) = handler(request)
-            var data = rawData
-            if request.url?.path.hasPrefix("/api/operations/") == true,
-                (200..<300).contains(status)
-            {
-                let payload =
-                    (try? JSONSerialization.jsonObject(
-                        with: rawData, options: [.fragmentsAllowed])) ?? NSNull()
-                data =
-                    (try? JSONSerialization.data(
-                        withJSONObject: ["ok": true, "data": payload], options: [.fragmentsAllowed]))
-                    ?? rawData
-            }
-            let response = HTTPURLResponse(
-                url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            self.client?.urlProtocol(self, didLoad: data)
-            self.client?.urlProtocolDidFinishLoading(self)
-        }
-    }
-    override func stopLoading() {}
-
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [self]
-        return URLSession(configuration: configuration)
-    }
-}
+private typealias SearchModelStub = StubURLProtocol<SearchModelTests>
 
 @MainActor
 @Suite("SearchModel", .timeLimit(.minutes(1)), .serialized)
@@ -61,7 +18,7 @@ struct SearchModelTests {
         defer { first.open() }
         SearchModelStub.handler.withLock { handler in
             handler = { request in
-                let query = Self.operationInput(request)["query"]?.stringValue ?? ""
+                let query = StubNetworking.operationFields(of: request)["query"]?.stringValue ?? ""
                 requestedQueries.withLock { $0.append(query) }
                 if query == "first" { first.holdBlocking() }
                 return (200, Self.searchPayload(title: query))
@@ -89,7 +46,8 @@ struct SearchModelTests {
             handler = { request in
                 entityKinds.withLock { values in
                     values =
-                        Self.operationInput(request)["entityKinds"]?.arrayValue?.compactMap(\.stringValue)
+                        StubNetworking.operationFields(of: request)["entityKinds"]?.arrayValue?.compactMap(
+                            \.stringValue)
                         ?? []
                 }
                 return (200, Self.searchPayload(title: "scoped"))
@@ -202,27 +160,8 @@ struct SearchModelTests {
         return CubbyClient(
             baseURL: URL(string: "http://localhost:3000")!,
             credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: SearchModelStub.session()
+            session: SearchModelStub.session(parking: true)
         )
-    }
-
-    nonisolated private static func operationInput(_ request: URLRequest) -> JSONValue {
-        // URLSession supplies a body stream on the simulator as well as inline bodies on host tests.
-        var data = request.httpBody ?? Data()
-        if request.httpBody == nil, let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while true {
-                let count = stream.read(&buffer, maxLength: buffer.count)
-                guard count >= 0 else { return .null }
-                if count == 0 { break }
-                data.append(contentsOf: buffer.prefix(count))
-            }
-        }
-        guard let envelope = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { return .null }
-        return envelope["input"] ?? .null
     }
 
     nonisolated private static func searchPayload(title: String) -> Data {

@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -7,44 +8,23 @@ import Testing
 @testable import CubbyKitPhoto
 @testable import CubbyKitWorkflows
 
-// The per-suite handler is protected by Mutex; URLProtocol owns instance callbacks.
-// This stub needs response headers, which StubNetworking does not model.
-private final class DebugClientStubURLProtocol: URLProtocol, @unchecked Sendable {
+private enum DebugClientStub {
     typealias Handler = @Sendable (URLRequest) -> (Int, [String: String], Data)
     static let handler = Mutex<Handler?>(nil)
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.handler.withLock({ $0 }) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        let (status, headers, data) = handler(request)
-        var responseHeaders = headers
-        responseHeaders["Content-Type"] = responseHeaders["Content-Type"] ?? "application/json"
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: responseHeaders
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-
     static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [DebugClientStubURLProtocol.self]
-        return URLSession(configuration: configuration)
+        StubURLProtocol<DebugClientTests>.session { request in
+            guard let handler = handler.withLock({ $0 }) else { throw URLError(.badServerResponse) }
+            let (status, headers, data) = handler(request)
+            return StubResponse(
+                status, data, headers: ["Content-Type": "application/json"].merging(headers) { $1 })
+        }
     }
 }
 
 @Suite("CubbyDebugClient", .serialized)
 struct DebugClientTests {
     @Test func replaysAndRefreshesTheSignedSessionDataCache() async throws {
-        defer { DebugClientStubURLProtocol.handler.withLock { $0 = nil } }
+        defer { DebugClientStub.handler.withLock { $0 = nil } }
         let store = InMemorySessionTokenStore()
         try store.saveState(
             CubbyAuthState(
@@ -57,9 +37,9 @@ struct DebugClientTests {
         let client = CubbyDebugClient(
             baseURL: URL(string: "https://cubby.example")!,
             credentials: credentials,
-            session: DebugClientStubURLProtocol.session()
+            session: DebugClientStub.session()
         )
-        DebugClientStubURLProtocol.handler.withLock { handler in
+        DebugClientStub.handler.withLock { handler in
             handler = { request in
                 #expect(request.value(forHTTPHeaderField: "Cookie") == "better-auth.session_data=before")
                 return (

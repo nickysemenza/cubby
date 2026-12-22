@@ -1,4 +1,5 @@
 import CubbyKit
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -9,96 +10,67 @@ import Testing
 struct NutritionTrendModelTests {
     @Test(.timeLimit(.minutes(1)))
     func recomputeFinishesAfterRefreshAndIgnoresAResponseFromThePreviousMember() async throws {
-        let (pending, responses) = AsyncStream<@Sendable () -> Void>.makeStream()
-        RecomputeStub.responses.withLock { $0 = responses }
-        RecomputeStub.member.withLock { $0 = "LPT-0001" }
-        defer {
-            RecomputeStub.responses.withLock { $0 = nil }
-            responses.finish()
+        let member = Mutex("LPT-0001")
+        let recomputes = [Gate(), Gate(), Gate()]
+        defer { for gate in recomputes { gate.open() } }
+        let started = Mutex(0)
+        let session = StubURLProtocol<Self>.session { request in
+            switch request.url?.lastPathComponent {
+            case "coaching.getOverview":
+                return .data(Self.overview.replacingOccurrences(of: "LPT-0001", with: member.withLock { $0 }))
+            case "coaching.recompute":
+                let index = started.withLock { started in
+                    defer { started += 1 }
+                    return started
+                }
+                await recomputes[index].hold()
+                return .data(Self.recomputed)
+            default: throw URLError(.resourceUnavailable)
+            }
         }
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecomputeStub.self]
         let store = InMemorySessionTokenStore()
         try store.save(.bearer("synthetic"), for: "example.invalid")
         let client = CubbyClient(
             baseURL: URL(string: "https://example.invalid")!,
             credentials: CredentialProvider(host: "example.invalid", store: store),
-            session: URLSession(configuration: config))
+            session: session)
         let model = NutritionTrendModel(client: client, initialMemberId: "LPT-0001")
         await model.refresh()
         _ = try #require(model.loadedOverview)
 
-        var requests = pending.makeAsyncIterator()
         let first = Task { await model.recomputeHistory() }
-        let firstResponse = try #require(await requests.next())
-        firstResponse()
+        await recomputes[0].arrivals()
+        recomputes[0].open()
         await first.value
         try #require(!model.isRecomputing)
         #expect(model.recomputeNotice?.contains("Recomputed 2 days") == true)
 
         let previous = Task { await model.recomputeHistory() }
-        let previousResponse = try #require(await requests.next())
-        RecomputeStub.member.withLock { $0 = "LPT-0002" }
+        await recomputes[1].arrivals()
+        member.withLock { $0 = "LPT-0002" }
         await model.selectMember("LPT-0002")
         #expect(model.loadedOverview?.member.id == "LPT-0002")
         try #require(!model.isRecomputing)
         let current = Task { await model.recomputeHistory() }
-        let currentResponse = try #require(await requests.next())
-        previousResponse()
+        await recomputes[2].arrivals()
+        recomputes[1].open()
         await previous.value
         #expect(model.isRecomputing)
         #expect(model.recomputeNotice == nil)
         #expect(model.recomputeError == nil)
 
-        currentResponse()
+        recomputes[2].open()
         await current.value
         #expect(!model.isRecomputing)
         #expect(model.recomputeNotice?.contains("Recomputed 2 days") == true)
     }
-}
 
-/// The continuation lets the test decide when to answer each Foundation-owned request.
-nonisolated private final class RecomputeStub: URLProtocol, @unchecked Sendable {
-    static let responses = Mutex<AsyncStream<@Sendable () -> Void>.Continuation?>(nil)
-    static let member = Mutex("LPT-0001")
+    private nonisolated static let recomputed = """
+        {"memberId":"LPT-0001","algorithmVersion":"test","from":"2027-01-01","to":"2027-01-02",
+         "recomputedDays":2}
+        """
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
-
-    override func startLoading() {
-        switch request.url?.lastPathComponent {
-        case "coaching.getOverview":
-            reply(Self.overview.replacingOccurrences(of: "LPT-0001", with: Self.member.withLock { $0 }))
-        case "coaching.recompute":
-            if let continuation = Self.responses.withLock({ $0 }) {
-                continuation.yield { self.answerRecompute() }
-            } else {
-                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            }
-        default:
-            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
-        }
-    }
-
-    private func answerRecompute() {
-        reply(
-            """
-            {"memberId":"LPT-0001","algorithmVersion":"test","from":"2027-01-01","to":"2027-01-02",
-             "recomputedDays":2}
-            """)
-    }
-
-    private func reply(_ data: String) {
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{\"ok\":true,\"data\":\(data)}".utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    private static let overview = """
+    private nonisolated static let overview = """
         {"member":{"id":"LPT-0001","name":"Synthetic member","isOwner":true},
          "asOfDate":"2027-01-03","algorithmVersion":"test","program":null,"todayTarget":null,
          "latestState":null,"series":[],"expenditureStatus":"none","lastExpenditureUpdateDate":null,
@@ -112,4 +84,10 @@ nonisolated private final class RecomputeStub: URLProtocol, @unchecked Sendable 
            "latestDate":null,"dailyIntakeCount":0,"foodEntryCount":0,"bodyMeasurementCount":0,
            "targetSnapshotCount":0,"trendBenchmarkCount":0,"expenditureBenchmarkCount":0},"disclaimer":""}
         """
+}
+
+extension StubResponse {
+    fileprivate nonisolated static func data(_ json: String) -> Self {
+        StubResponse(200, Data("{\"ok\":true,\"data\":\(json)}".utf8))
+    }
 }

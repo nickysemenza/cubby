@@ -1,4 +1,5 @@
 import CubbyHTTP
+import CubbyTestSupport
 import Foundation
 import Network
 import Synchronization
@@ -9,38 +10,15 @@ import Testing
 @testable import CubbyKitPhoto
 @testable import CubbyKitWorkflows
 
-private final class NativeTransportStub: URLProtocol, @unchecked Sendable {
+private enum NativeTransportStub {
     typealias Handler = @Sendable (URLRequest) async throws -> (Int, Data, [String: String])
     static let handler = Mutex<Handler?>(nil)
-    private let loadingTask = Mutex<Task<Void, Never>?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let handler = Self.handler.withLock { $0 }
-        let operation = Task { @Sendable [self] in
-            do {
-                guard let handler else { throw URLError(.badServerResponse) }
-                let (status, data, headers) = try await handler(request)
-                try Task.checkCancellation()
-                let response = HTTPURLResponse(
-                    url: request.url!, statusCode: status,
-                    httpVersion: "HTTP/1.1", headerFields: headers)!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
-            }
-        }
-        loadingTask.withLock { $0 = operation }
-    }
-    override func stopLoading() { loadingTask.withLock { $0?.cancel() } }
     static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [NativeTransportStub.self]
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        return URLSession(configuration: configuration)
+        StubURLProtocol<NativeHTTPTransportTests>.session { request in
+            guard let handler = handler.withLock({ $0 }) else { throw URLError(.badServerResponse) }
+            let (status, data, headers) = try await handler(request)
+            return StubResponse(status, data, headers: headers)
+        }
     }
 }
 

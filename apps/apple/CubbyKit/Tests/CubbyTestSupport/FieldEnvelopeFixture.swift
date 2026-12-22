@@ -1,22 +1,19 @@
-import Foundation
-
-@testable import CubbyKit
-@testable import CubbyKitCore
+import CubbyKit
 
 /// Synthetic canonical field envelopes (`row.fields[key]`) in the server's public wire shape.
-enum FieldEnvelopeFixture {
-    static let record: JSONValue = ["kind": "record"]
-    static let own: JSONValue = ["kind": "own", "ownership": record]
-    static let idle: JSONValue = ["kind": "idle"]
+public nonisolated enum FieldEnvelopeFixture {
+    public static let record: JSONValue = ["kind": "record"]
+    public static let own: JSONValue = ["kind": "own", "ownership": record]
+    public static let idle: JSONValue = ["kind": "idle"]
 
-    static func value(_ value: JSONValue, ownership: JSONValue = record) -> JSONValue {
+    public static func value(_ value: JSONValue, ownership: JSONValue = record) -> JSONValue {
         ["kind": "value", "value": value, "ownership": ownership]
     }
 
-    static let inherit: JSONValue = ["kind": "inherit"]
-    static let none: JSONValue = ["kind": "none"]
+    public static let inherit: JSONValue = ["kind": "inherit"]
+    public static let none: JSONValue = ["kind": "none"]
 
-    static func inherited(_ kind: String, _ id: String, _ name: String? = nil) -> JSONValue {
+    public static func inherited(_ kind: String, _ id: String, _ name: String? = nil) -> JSONValue {
         [
             "kind": "inherited",
             "source": [
@@ -26,9 +23,11 @@ enum FieldEnvelopeFixture {
         ]
     }
 
-    static func readonly(_ reason: String) -> JSONValue { ["kind": "readonly", "reason": .string(reason)] }
+    public static func readonly(_ reason: String) -> JSONValue {
+        ["kind": "readonly", "reason": .string(reason)]
+    }
 
-    static func editable(
+    public static func editable(
         canSetNone: Bool = false, canConfirm: Bool = false, reset: JSONValue = ["kind": "unavailable"]
     ) -> JSONValue {
         [
@@ -37,39 +36,39 @@ enum FieldEnvelopeFixture {
         ]
     }
 
-    static func resetReady(_ result: JSONValue) -> JSONValue {
+    public static func resetReady(_ result: JSONValue) -> JSONValue {
         ["kind": "available", "preview": ["kind": "ready", "result": result]]
     }
 
-    static let resetNotLoaded: JSONValue = ["kind": "available", "preview": ["kind": "not_loaded"]]
+    public static let resetNotLoaded: JSONValue = ["kind": "available", "preview": ["kind": "not_loaded"]]
 
-    static func decision(_ value: JSONValue, provenance: JSONValue = .null) -> JSONValue {
+    public static func decision(_ value: JSONValue, provenance: JSONValue = .null) -> JSONValue {
         ["outcome": ["kind": "value", "value": value], "provenance": provenance]
     }
 
-    static func emptyDecision(_ reason: String, provenance: JSONValue = .null) -> JSONValue {
+    public static func emptyDecision(_ reason: String, provenance: JSONValue = .null) -> JSONValue {
         ["outcome": ["kind": "empty", "reason": .string(reason)], "provenance": provenance]
     }
 
-    static func live(_ decision: JSONValue) -> JSONValue { ["kind": "live", "decision": decision] }
+    public static func live(_ decision: JSONValue) -> JSONValue { ["kind": "live", "decision": decision] }
 
-    static func cached(_ decision: JSONValue, freshness: String) -> JSONValue {
+    public static func cached(_ decision: JSONValue, freshness: String) -> JSONValue {
         [
             "kind": "cached", "decision": decision, "computedAt": "2026-01-01T12:00:00.000Z",
             "freshness": .string(freshness),
         ]
     }
 
-    static let missing: JSONValue = ["kind": "missing"]
+    public static let missing: JSONValue = ["kind": "missing"]
 
-    static func envelope(
+    public static func envelope(
         assignment: JSONValue = .null, controls: JSONValue = readonly("computed"), result: JSONValue
     ) -> JSONValue {
         ["current": ["assignment": assignment, "controls": controls], "result": result]
     }
 
     /// A record whose `fields` hold the given envelopes beside its ordinary keys.
-    static func row(_ ordinary: [String: JSONValue] = [:], fields: [String: JSONValue]) -> JSONValue {
+    public static func row(_ ordinary: [String: JSONValue] = [:], fields: [String: JSONValue]) -> JSONValue {
         var object = ordinary
         object["fields"] = .object(fields)
         return .object(object)

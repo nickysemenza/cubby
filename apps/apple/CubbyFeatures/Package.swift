@@ -225,6 +225,7 @@ let package = Package(
                 "CubbyAppServices",
                 "CubbyPhotoServices",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -245,6 +246,7 @@ let package = Package(
                 "CubbyAppCore",
                 "CubbyRecordWorkflows",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -256,6 +258,7 @@ let package = Package(
                 "CubbyDesignSystem",
                 "CubbyAppCore",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -267,6 +270,7 @@ let package = Package(
                 "CubbyDesignSystem",
                 "CubbyAppCore",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),

@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -6,17 +7,7 @@ import Testing
 @testable import CubbyKitCore
 @testable import CubbyKitWorkflows
 
-private final class CalendarDayStub: URLProtocol, @unchecked Sendable {
-    static let handler = Mutex<StubNetworking.Handler?>(nil)
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        StubNetworking.startLoading(
-            request, client: client, target: self, handler: Self.handler.withLock { $0 })
-    }
-    override func stopLoading() {}
-    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
-}
+private typealias CalendarDayStub = StubURLProtocol<CalendarDayChangeTests>
 
 @Suite("Calendar household day change", .serialized)
 @MainActor
