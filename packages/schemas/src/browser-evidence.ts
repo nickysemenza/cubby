@@ -53,7 +53,6 @@ export const browserHistoryProfile = z.strictObject({
   historyUrl,
   accountIdentityDigest: identityDigest,
 });
-export type BrowserHistoryProfile = z.infer<typeof browserHistoryProfile>;
 
 // The history path can contain private capabilities. Only Chrome knows it.
 const historyBinding = z.strictObject({

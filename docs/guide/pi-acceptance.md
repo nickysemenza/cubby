@@ -259,12 +259,6 @@ destinations. A disposable storefront repeats an order after more than
 100 cards. Capture withholds that pair and URLs shared between orders.
 It keeps a repeated identical pair once. Live history coverage remains open.
 
-The [history reader tests](../../apps/chrome/tests/order-receipt.spec.ts)
-cover a sibling host whose link names an order missing from the card or
-contradicts the printed number. Neither proves a match. A matching number
-in the same region can prove the order appears in history. It cannot
-authorize a visit or supply a receipt.
-
 The [page reader tests](../../apps/chrome/tests/browser-reread.spec.ts)
 check that Pi gets visible table cells, links and image labels without
 building the manual clip document. Compare the order and image pairs
@@ -300,18 +294,18 @@ produce no usage row, and only exact ChatGPT sharing refusals exempt a call
 from the produce ledger. J13 still needs a live outage and recovery observation
 with the deployed routing.
 
-### Selected order history
+### Order history and parcel access
 
-J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)
-exercise explicit pickup and continuation with a synthetic store. The
+J3 and J4 · Capture keeps no store accounts and runs no order-history check of
+its own. A Run reads an order history through its browser commands. The
 [server tests](../../apps/web/src/domains/retailer-capture/server/repo/browser-evidence.integration.test.ts)
-cover origin-bound history discovery, tracking-origin grants, and profile,
-address, and Run transitions independently.
+cover tracking-origin grants and Run transitions, and history checks from
+browsers that still run an earlier release.
 
 J3 · [Capture access tests](../../apps/chrome/tests/browser-evidence.spec.ts)
-verify origin-based tracking grants and local native probes that distinguish a paused account from a denied
-site or missing Chrome permission without returning the account ID, history
-path, or digest. Web pages cannot call the probe.
+verify origin-based tracking grants and local native probes that distinguish a
+paused carrier from a denied site or missing Chrome permission without
+returning tracking numbers. Web pages cannot call the probe.
 
 The initial local checks below ran against the code in `b7ca7e3c4e`.
 

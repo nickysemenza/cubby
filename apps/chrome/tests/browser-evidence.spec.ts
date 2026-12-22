@@ -4,57 +4,17 @@ import {
   dividedParcelDetails,
 } from "./parcel-layout.ts";
 import {
-  BROWSER_EVIDENCE_MAX_PAGE,
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
   verifiedParcelStatus,
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
-  type BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
-import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
 import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
 import { connect, fireAlarm, launch, openSettings } from "./harness.ts";
-
-const orderNumber = "12-34567-89012";
-const STORE_ORIGIN = "https://store.example";
-const STORE_HISTORY_URL = `${STORE_ORIGIN}/orders`;
-const STORE_VENDOR_ACCOUNT = "VACCT-SHP22" as Extract<
-  BrowserEvidenceTarget,
-  { kind: "missing_order" }
->["vendorAccount"];
-const storeNav = (account = "fixture-buyer") =>
-  `<nav aria-label="My account" data-account-id="${account}"><a rel="me" href="/account/${account}">Account</a></nav>`;
-const storeIdentity = (account = "fixture-buyer") =>
-  sha256Hex(JSON.stringify([STORE_ORIGIN, `/account/${account}`]));
-const storeProfile = async (
-  identity?: string,
-  historyUrl = STORE_HISTORY_URL,
-) => ({
-  vendorAccount: STORE_VENDOR_ACCOUNT,
-  historyUrl,
-  accountIdentityDigest: identity ?? (await storeIdentity()),
-});
-const storeOrderTarget = async (
-  overrides: {
-    identity?: string;
-    orderNumber?: string;
-    page?: number;
-  } = {},
-) => ({
-  kind: "missing_order" as const,
-  accountIdentityDigest: overrides.identity ?? (await storeIdentity()),
-  vendorAccount: STORE_VENDOR_ACCOUNT,
-  history: {
-    origin: STORE_ORIGIN,
-    key: await sha256Hex(STORE_HISTORY_URL),
-  },
-  orderNumber: overrides.orderNumber ?? orderNumber,
-  page: overrides.page ?? 1,
-});
 
 const trackingDestination = (origin: string, trackingNumber: string) => ({
   kind: "carrier_tracking" as const,
@@ -69,14 +29,13 @@ const DEFAULT_TRACKING_SITES = [
 ];
 
 async function setup(
-  target: BrowserEvidenceTarget,
+  target: ReturnType<typeof trackingDestination>,
   html: string,
   options: {
     loseReport?: boolean;
     automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
-    enroll?: boolean;
   } = {},
 ) {
   const harness = await launch(options.restricted ? "restricted" : "consented");
@@ -93,44 +52,11 @@ async function setup(
   };
   const grantId = harness.mock.config.grant.id;
   const origin = browserEvidenceDestination(target)!;
-  const expectedOrderUrl =
-    target.kind === "missing_order"
-      ? target.page === 1
-        ? STORE_HISTORY_URL
-        : `${STORE_HISTORY_URL}?page=${target.page}`
-      : undefined;
-  if (target.kind === "carrier_tracking" && options.enroll !== false) {
-    await harness.worker.evaluate(
-      async ([key, siteOrigin]) =>
-        chrome.storage.local.set({ [key]: [siteOrigin] }),
-      [`trackingOrigins:${grantId}`, origin.origin] as const,
-    );
-  }
-  if (target.kind === "missing_order" && options.enroll !== false) {
-    const profile = await storeProfile(target.accountIdentityDigest);
-    const seed: Record<string, unknown> = {
-      [`orderHistoryProfiles:${grantId}`]: [profile],
-    };
-    if (target.page > 1 && expectedOrderUrl) {
-      const fingerprint = await sha256Hex(
-        JSON.stringify([
-          grantId,
-          claim.run,
-          target.vendorAccount,
-          target.orderNumber,
-          target.accountIdentityDigest,
-          target.history.key,
-          target.page,
-          expectedOrderUrl,
-        ]),
-      );
-      seed.observedPages = { [fingerprint]: Date.now() + 60_000 };
-    }
-    await harness.worker.evaluate(
-      async (values) => chrome.storage.local.set(values),
-      seed,
-    );
-  }
+  await harness.worker.evaluate(
+    async ([key, siteOrigin]) =>
+      chrome.storage.local.set({ [key]: [siteOrigin] }),
+    [`trackingOrigins:${grantId}`, origin.origin] as const,
+  );
   const visited: string[] = [];
   let visits = 0;
   await harness.context.route(
@@ -138,9 +64,7 @@ async function setup(
     (route) => {
       visited.push(route.request().url());
       visits += 1;
-      const matched = expectedOrderUrl
-        ? route.request().url() === expectedOrderUrl
-        : browserEvidenceUrlMatches(target, route.request().url());
+      const matched = browserEvidenceUrlMatches(target, route.request().url());
       if (!matched) return route.fulfill({ status: 404 });
       return route.fulfill({ contentType: "text/html", body: html });
     },
@@ -183,13 +107,14 @@ async function setup(
   };
 }
 
-test("a same-address reload invalidates a background order observation", async () => {
-  const target = await storeOrderTarget();
+test("a same-address reload invalidates a background parcel observation", async () => {
+  const target = trackingDestination(
+    "https://www.ups.com",
+    "1Z0000000000000000",
+  );
   const fixture = await setup(
     target,
-    `${storeNav()}
-    <main><h1>Purchase history</h1>
-    <a href="/details?orderId=${orderNumber}">View order details</a></main>`,
+    "<main><p>1Z0000000000000000</p><p>Delivered</p></main>",
     { automatic: true },
   );
   try {
@@ -208,7 +133,7 @@ test("a same-address reload invalidates a background order observation", async (
             first &&
             typeof first === "object" &&
             "kind" in first &&
-            first.kind === "order"
+            first.kind === "parcel_page"
           ) {
             const { tabId } = injection.target;
             const loaded = new Promise<void>((resolve) => {
@@ -232,90 +157,6 @@ test("a same-address reload invalidates a background order observation", async (
     await expect
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "unavailable" }]);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
-for (const reference of ["same-origin", "paired"] as const)
-  test(`bound retailer evidence observes only the exact requested order · ${reference}`, async () => {
-    const target = await storeOrderTarget({ page: 9 });
-    const fixture = await setup(
-      target,
-      `
-    <title>Purchase history</title>
-    ${storeNav()}
-    <main>
-      <h1>Purchase history</h1>
-      ${reference === "same-origin" ? `<a href="/orders/details?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://vod.store.example/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a></section></section>`}
-      <button>Buy this item again</button>
-      <p>Synthetic private detail that should never be uploaded</p>
-    </main>`,
-      { automatic: true },
-    );
-    try {
-      await fixture.harness.worker.evaluate(
-        (key) => chrome.storage.local.set({ [key]: Date.now() }),
-        `lastTracking:${fixture.harness.mock.config.grant.id}`,
-      );
-      await fixture.start();
-      await expect
-        .poll(() => fixture.results)
-        .toEqual([
-          {
-            kind: "missing_order",
-            orderFound: true,
-            accountIdentityDigest: target.accountIdentityDigest,
-            finalUrl: browserEvidenceDestination(target)!.href,
-            hasNextPage: false,
-          },
-        ]);
-      expect(
-        fixture.requests
-          .map((request) => request.action)
-          .filter((action) => action !== "claim"),
-      ).toEqual(["check", "check", "report"]);
-      await expect
-        .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
-        .toBeGreaterThan(1);
-      expect(
-        fixture.requests.filter((r) => r.action === "claim")[1],
-      ).toMatchObject({ pendingOnly: true });
-      expect(fixture.harness.mock.clips).toEqual([]);
-      expect(fixture.harness.mock.uploads.size).toBe(0);
-    } finally {
-      await fixture.harness.cleanup();
-    }
-  });
-
-test("history scan limit leaves the missing order unresolved", async () => {
-  const fixture = await setup(
-    await storeOrderTarget({ page: BROWSER_EVIDENCE_MAX_PAGE }),
-    `${storeNav()}
-     <main><h1>Purchase history</h1>
-       <a href="/details?orderId=12-34567-89013">View order details</a>
-       <a rel="next" href="/orders?page=${BROWSER_EVIDENCE_MAX_PAGE + 1}">Next</a>
-     </main>`,
-    { automatic: true },
-  );
-  try {
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toMatchObject([
-        { kind: "missing_order", orderFound: false, hasNextPage: true },
-      ]);
-    await expect
-      .poll(() =>
-        fixture.harness.worker.evaluate(async () => {
-          const { activity } = await chrome.storage.local.get("activity");
-          return Array.isArray(activity) ? activity[0] : undefined;
-        }),
-      )
-      .toMatchObject({
-        outcome: "needs_human",
-        detail: "History scan limit reached. Order still unresolved.",
-      });
   } finally {
     await fixture.harness.cleanup();
   }
@@ -867,27 +708,6 @@ for (const sameOrigin of [false, true]) {
   });
 }
 
-test("refuses an account switch even when the exact order appears", async () => {
-  const fixture = await setup(
-    await storeOrderTarget(),
-    `
-    <title>Purchase history</title>
-    ${storeNav("someone-else")}
-    <main><h1>Purchase history</h1>
-    <a href="/orders/details?orderId=${orderNumber}">View order details</a></main>`,
-    { automatic: true },
-  );
-  try {
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([{ kind: "refused", reason: "identity" }]);
-    expect(fixture.harness.mock.clips).toEqual([]);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
 for (const route of ["?number=", "/"])
   test(`negotiates the exact saved tracking destination and binds checks and reports (${route})`, async () => {
     const trackingNumber = "1Z0000000000000000";
@@ -1093,37 +913,6 @@ test("revocation after claim blocks the first external request", async () => {
   }
 });
 
-test("an older order enrollment without host access stays local and is not advertised", async () => {
-  const profile = await storeProfile();
-  const fixture = await setup(
-    await storeOrderTarget({ identity: profile.accountIdentityDigest }),
-    "<main>Orders</main>",
-    { restricted: true, automatic: true, enroll: false },
-  );
-  try {
-    const key = "orderHistoryProfiles:" + fixture.harness.mock.config.grant.id;
-    await fixture.harness.worker.evaluate(
-      async (values) => chrome.storage.local.set(values),
-      { [key]: [profile] },
-    );
-    await fixture.start();
-    await expect
-      .poll(() => fixture.requests.some((row) => row.action === "claim"))
-      .toBe(true);
-    const claims = fixture.requests.filter((row) => row.action === "claim");
-    expect(claims.every((row) => !row.histories?.length)).toBe(true);
-    expect(fixture.visits()).toBe(0);
-    expect(
-      await fixture.harness.worker.evaluate(
-        async (key) => (await chrome.storage.local.get(key))[key],
-        key,
-      ),
-    ).toEqual([profile]);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
 test("missing Chrome permission returns a manual fallback without opening the tracker", async () => {
   const fixture = await setup(
     trackingDestination("https://tools.usps.com", "9400000000000000000000"),
@@ -1136,38 +925,6 @@ test("missing Chrome permission returns a manual fallback without opening the tr
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "permission" }]);
     expect(fixture.visits()).toBe(0);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
-test("checks a single store order with an exact signed-in config ID", async () => {
-  const customerId = "A1SYNTHETIC1234";
-  const target = await storeOrderTarget({
-    identity: await sha256Hex(
-      JSON.stringify([STORE_ORIGIN, "config", customerId]),
-    ),
-    orderNumber: "123-1234567-1234567",
-  });
-  const fixture = await setup(
-    target,
-    `<script>window.__cfg = { customerId: "${customerId}" };</script><main><h1>Your Orders</h1><a href="/orders/details?orderId=${target.orderNumber}">Details</a></main>`,
-    { automatic: true },
-  );
-  try {
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([
-        {
-          kind: "missing_order",
-          orderFound: true,
-          accountIdentityDigest: target.accountIdentityDigest,
-          finalUrl: browserEvidenceDestination(target)!.href,
-          hasNextPage: false,
-        },
-      ]);
-    expect(fixture.harness.mock.clips).toEqual([]);
   } finally {
     await fixture.harness.cleanup();
   }
@@ -1746,165 +1503,6 @@ test("tracking controls cannot pull in a private footer", async () => {
   }
 });
 
-test("uses the signed-in order history without another visit or closing the member tab", async () => {
-  const customerId = "A1SYNTHETIC1234";
-  const target = await storeOrderTarget({
-    identity: await sha256Hex(
-      JSON.stringify([STORE_ORIGIN, "config", customerId]),
-    ),
-    orderNumber: "123-1234567-1234567",
-  });
-  const fixture = await setup(
-    target,
-    `<script>window.__cfg = { customerId: "${customerId}" };</script><main><h1>Your Orders</h1><a href="/orders/details?orderId=${target.orderNumber}">Details</a></main>`,
-    { automatic: true },
-  );
-  try {
-    const page = await fixture.harness.context.newPage();
-    await page.goto(STORE_HISTORY_URL);
-    const visits = fixture.visits();
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([
-        {
-          kind: "missing_order",
-          orderFound: true,
-          accountIdentityDigest: target.accountIdentityDigest,
-          finalUrl: browserEvidenceDestination(target)!.href,
-          hasNextPage: false,
-        },
-      ]);
-    expect(page.isClosed()).toBe(false);
-    expect(page.url()).toBe(STORE_HISTORY_URL);
-    expect(fixture.visits()).toBe(visits);
-    for (const suffix of [
-      "?page=2",
-      "?ref_=nav&search=x",
-      "#history",
-      "?ref_=a&ref_=b",
-    ])
-      expect(
-        browserEvidenceUrlMatches(target, STORE_HISTORY_URL + suffix),
-      ).toBe(false);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
-test("an order account mismatch stays paused after report loss", async () => {
-  const profile = await storeProfile();
-  const digest = profile.accountIdentityDigest;
-  const fixture = await setup(
-    await storeOrderTarget({ identity: digest }),
-    `${storeNav("another-buyer")}<main><h1>Purchase history</h1></main>`,
-    { automatic: true, loseReport: true, enroll: false },
-  );
-  try {
-    const grant = fixture.harness.mock.config.grant.id;
-    const key = "orderHistoryProfiles:" + grant;
-    const pause = "evidencePause:" + grant + ":" + digest;
-    await fixture.harness.worker.evaluate(
-      async (values) => chrome.storage.local.set(values),
-      { [key]: [profile] },
-    );
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results, { timeout: 15000 })
-      .toEqual([{ kind: "refused", reason: "identity" }]);
-    const report = fixture.requests.find((r) => r.action === "report");
-    expect(report?.profilePaused).toBe(true);
-    await expect
-      .poll(() =>
-        fixture.harness.worker.evaluate(async () => {
-          const { activity } = await chrome.storage.local.get("activity");
-          return Array.isArray(activity) ? activity[0]?.detail : undefined;
-        }),
-      )
-      .toContain("could not confirm this report");
-    expect(
-      await fixture.harness.worker.evaluate(
-        async (keys) => chrome.storage.local.get(keys),
-        [key, pause],
-      ),
-    ).toEqual({ [key]: [profile], [pause]: true });
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
-test("an automatic history challenge stops further checks on that profile", async () => {
-  const customerId = "A1SYNTHETIC1234";
-  const digest = await sha256Hex(
-    JSON.stringify([STORE_ORIGIN, "config", customerId]),
-  );
-  const profile = await storeProfile(digest);
-  const fixture = await setup(
-    await storeOrderTarget({
-      identity: digest,
-      orderNumber: "123-1234567-1234567",
-    }),
-    "<title>Verify you are human</title>",
-    { automatic: true, enroll: false },
-  );
-  try {
-    const key = "orderHistoryProfiles:00000000-0000-4000-8000-000000000001";
-    const page = await fixture.harness.context.newPage();
-    await page.goto(
-      `chrome-extension://${fixture.harness.extensionId}/options.html`,
-    );
-    await page.evaluate(
-      async ({ key, profile }) =>
-        chrome.storage.local.set({ [key]: [profile] }),
-      { key, profile },
-    );
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([{ kind: "refused", reason: "challenge" }]);
-    expect(fixture.requests.find((r) => r.action === "report")).toMatchObject({
-      profilePaused: true,
-    });
-    await expect
-      .poll(() =>
-        page.evaluate(
-          async (key) => (await chrome.storage.local.get(key))[key],
-          key,
-        ),
-      )
-      .toEqual([profile]);
-    await page.reload();
-    await openSettings(page);
-    await expect(page.locator("#order-history-controls")).toContainText(
-      "Order checks paused",
-    );
-    const handoff = page.locator("#open-handoff button");
-    await expect(handoff).toHaveText("Open store.example");
-    const challenge = fixture.harness.context
-      .pages()
-      .find((p) => p.url().startsWith(STORE_ORIGIN + "/"));
-    expect(challenge).toBeDefined();
-    await handoff.click();
-    await expect
-      .poll(() => challenge?.evaluate(() => document.visibilityState))
-      .toBe("visible");
-    await expect
-      .poll(() =>
-        page.evaluate(
-          async () =>
-            (await chrome.storage.session.get("evidenceHandoff"))
-              .evidenceHandoff,
-        ),
-      )
-      .toEqual([]);
-    await page.reload();
-    await expect(page.locator("#open-handoff button")).toHaveCount(0);
-    expect(fixture.visits()).toBe(1);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
-
 for (const ambiguous of [
   "",
   "multiple",
@@ -2322,22 +1920,6 @@ test("local check diagnostics explain the current grant without leaking parcel d
     await connect(harness);
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
-        "orderHistoryProfiles:00000000-0000-4000-8000-000000000001": [
-          {
-            vendorAccount: "VACCT-SHP22",
-            historyUrl: "https://shop.example/private-history",
-            accountIdentityDigest: "b".repeat(64),
-          },
-        ],
-        ["evidencePause:00000000-0000-4000-8000-000000000001:" +
-        "b".repeat(64)]: true,
-        "orderHistoryProfiles:other": [
-          {
-            vendorAccount: "VACCT-OTH22",
-            historyUrl: "https://other.example/orders",
-            accountIdentityDigest: "d".repeat(64),
-          },
-        ],
         "trackingOrigins:00000000-0000-4000-8000-000000000001": [
           "https://www.ups.com",
           "https://www.fedex.com",
@@ -2354,13 +1936,6 @@ test("local check diagnostics explain the current grant without leaking parcel d
         alarms: { tasks: expect.any(Number), config: expect.any(Number) },
         browserPaused: false,
         quietHours: expect.any(Boolean),
-        orders: [
-          {
-            origin: "https://shop.example",
-            enrollment: "history",
-            status: "verification_paused",
-          },
-        ],
         sites: expect.arrayContaining([
           { origin: "https://www.ups.com", status: "verification_paused" },
           { origin: "https://www.fedex.com", status: "eligible" },

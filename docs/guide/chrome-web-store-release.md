@@ -85,7 +85,7 @@ remove a permission before submitting if nothing uses it.
 
 | Permission           | Justification                                                                                                                                                                |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`            | Keep the installation ID, cached policy and index, enrollment choices, pause state and recent activity.                                                                      |
+| `storage`            | Keep the installation ID, cached policy and index, tracking-site choices, pause state and recent activity.                                                                   |
 | `scripting`          | Read compact page evidence for clips, completed receipts and authorized investigations.                                                                                      |
 | `activeTab`          | Inspect the current page when the member opens Capture.                                                                                                                      |
 | `alarms`             | Refresh policy, report browser availability and check for queued work when the service worker wakes.                                                                         |

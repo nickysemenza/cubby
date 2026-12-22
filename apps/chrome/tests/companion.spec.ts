@@ -5,7 +5,6 @@ import {
   FIRST_ORDER,
   launch,
   LIST_URL,
-  openSettings,
   ORDER_URL,
   PNG,
   popupFor,
@@ -512,15 +511,6 @@ test("an order list starts one check of that store account", async () => {
     const options = await connect(harness);
     const listPage = await visit(harness, LIST_URL);
     await popupFor(options, listPage);
-    await openSettings(options);
-    await options
-      .getByRole("button", { name: "Enable checks for this account" })
-      .click();
-    await expect(options.locator("#order-history-message")).toContainText(
-      "a store account Capture can recognize",
-    );
-    expect(harness.mock.investigations).toHaveLength(0);
-    await options.getByRole("button", { name: "Back to page" }).click();
     await options.getByRole("button", { name: "Check these orders" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
@@ -589,7 +579,6 @@ function pageIndependent(call: Call) {
       parcelLinks: true,
       parcelPaths: true,
       parcelReview: true,
-      profilePause: true,
       skipImages: true,
     },
   });

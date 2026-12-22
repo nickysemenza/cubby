@@ -78,10 +78,7 @@ Review every unmatched row, duplicate and conflicting itemization. eBay seller
 payouts, fees and refunds supply settlement evidence only.
 
 [Chrome Capture](import-journey.md#chrome-capture-and-pi) can review the
-current receipt or check an order history enrolled automatically on a signed-in
-visit or manually in Capture settings. Automatic pauses can resume on a later
-verified visit (at most once per 24 hours), while manual pauses and
-**Stop checking** persist browser-wide. Carrier tracking sites supplied by
+current receipt or, with **Check these orders**, an open order history. Carrier tracking sites supplied by
 automatic setup start on with explicit per-site opt-out.
 If Capture cannot confirm the account, keep the order open until the
 member verifies the account or another authorized source supplies it.

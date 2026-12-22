@@ -8,7 +8,6 @@
  * extension version and the Chrome host permissions this profile actually
  * holds, so Cubby can show policy-versus-Chrome mismatches per browser.
  */
-import type { BrowserHistoryProfile } from "@cubby/schemas/browser-evidence";
 import {
   extractUrlAsin,
   knownIndexHash,
@@ -262,19 +261,6 @@ async function checkAccess(
   return (await evidencePaused(grantId, scope))
     ? "verification_paused"
     : "eligible";
-}
-
-export function orderCheckAccess(
-  grantId: string,
-  state: ExtensionState,
-  entry: BrowserHistoryProfile,
-) {
-  return checkAccess(
-    grantId,
-    state,
-    entry.historyUrl,
-    entry.accountIdentityDigest,
-  );
 }
 
 type ParcelSiteStatus =

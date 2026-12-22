@@ -1945,14 +1945,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
             "activity",
             "packagesPaused",
           ].includes(key) ||
-          key.startsWith("orderHistoryProfiles:") ||
           key.startsWith("trackingOrigins:") ||
           key.startsWith("trackingChoice:") ||
-          key.startsWith("historyOff:") ||
-          key.startsWith("historyPaused:") ||
           key.startsWith("parcelChecksPaused:") ||
-          key.startsWith("evidencePause:") ||
-          key.startsWith("evidencePauseAuto:"),
+          key.startsWith("evidencePause:"),
       )) ||
     (area === "session" && Object.hasOwn(changes, "evidenceHandoff"))
   ) {
