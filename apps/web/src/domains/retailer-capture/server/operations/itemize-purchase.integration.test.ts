@@ -887,10 +887,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     bank?: number;
     reading: Reading;
     wrong: Partial<Claim>;
-    refused: { reason: string; field?: string };
+    refused: { reason: string; field?: string; detail?: unknown };
     honest?: Partial<Claim>;
   };
-  const disagree = (field: string) => ({ reason: "readings_disagree", field });
+  const disagree = (field: string, where?: string) => ({
+    reason: "readings_disagree",
+    field,
+    ...(where && { detail: expect.stringContaining(`agree on ${where}.`) }),
+  });
   const MISREADINGS: Record<string, Misreading> = {
     "an item that was replaced": {
       page: receipt(
@@ -900,7 +904,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       bank: 12,
       reading: { ...PAID_12, lines: [read("Ceramic cup", 12)] },
       wrong: { ...PAID_12, lines: [item("Pine mug", 12)] },
-      refused: disagree("lines"),
+      refused: disagree("lines", "the title of line 1"),
       honest: { ...PAID_12, lines: [item("Ceramic cup", 12)] },
     },
     "a variant as the item's name": {
@@ -925,7 +929,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: receipt("Pine mug\n$20.00\n$12.00\nPine mug\n$8.00"),
       reading: { lines: [read("Pine mug", 12), read("Pine mug", 8)] },
       wrong: ONE_MUG,
-      refused: disagree("lines"),
+      refused: disagree("lines", "how many items there are"),
       honest: { lines: [item("Pine mug", 8), item("Pine mug", 12)] },
     },
     "a charge as an item": {
@@ -945,7 +949,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: receipt("Pine mug 2 $20.00"),
       reading: { lines: [read("Pine mug", 20, 2)] },
       wrong: ONE_MUG,
-      refused: disagree("lines"),
+      refused: disagree("lines", "the count of line 1"),
       honest: { lines: [item("Pine mug", 20, 2)] },
     },
     "a count before its title left out": {

@@ -369,11 +369,15 @@ export function checkReadingsAgree(
   read: BrowserExtractedOrder,
   { lines }: PageFacts,
 ): string[] {
-  const agree = (field: ItemizationField, same: boolean) =>
+  const agree = (
+    field: ItemizationField,
+    same: boolean,
+    where: () => string = () => field,
+  ) =>
     same ||
     refuse(
       "readings_disagree",
-      `A second reading of the stored page does not agree on ${field}. Check it against the page.`,
+      `A second reading of the stored page does not agree on ${where()}. Check it against the page.`,
       field,
     );
   const cents = (left: number | null, right: number | null) =>
@@ -394,17 +398,33 @@ export function checkReadingsAgree(
   // An unprinted count is one. An unprinted weight is unknown.
   const count = (line: BrowserExtractedOrder["lines"][number]) =>
     line.quantity ?? (unit(line.unit) ? null : 1);
+  type Line = BrowserExtractedOrder["lines"][number];
+  // In the order a refusal names them. The title alone finds the other line.
+  const parts: [string, (left: Line, right: Line) => boolean][] = [
+    ["title", (left, right) => sameTitle(lines, left.title, right.title)],
+    ["count", (left, right) => count(left) === count(right)],
+    ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
+    ["price", (left, right) => cents(left.amount, right.amount)],
+  ];
+  // Names the part, never the other reading's value.
+  const lineAtOdds = () => {
+    if (claimed.lines.length !== read.lines.length)
+      return "how many items there are";
+    for (const [index, line] of claimed.lines.entries()) {
+      let left = read.lines;
+      for (const [part, same] of parts) {
+        left = left.filter((other) => same(line, other));
+        if (!left.length) return `the ${part} of line ${index + 1}`;
+      }
+    }
+    return "lines";
+  };
   agree(
     "lines",
-    sameEntries(
-      claimed.lines,
-      read.lines,
-      (left, right) =>
-        sameTitle(lines, left.title, right.title) &&
-        cents(left.amount, right.amount) &&
-        count(left) === count(right) &&
-        unit(left.unit) === unit(right.unit),
+    sameEntries(claimed.lines, read.lines, (left, right) =>
+      parts.every(([, same]) => same(left, right)),
     ),
+    lineAtOdds,
   );
   const charged = ({ charges }: BrowserExtractedOrder) =>
     charges.filter((charge) => toCents(charge.amount) !== 0);
