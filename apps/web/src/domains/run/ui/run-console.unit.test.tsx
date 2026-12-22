@@ -380,6 +380,9 @@ it("renders the run console inside the shared Summary and opens telemetry inside
   expect(
     view.container.querySelectorAll("[data-record-workspace]"),
   ).toHaveLength(1);
+  // React can retry two suspended sections in turn until their reads answer.
+  // The click runs that work inside act(), where no read can answer.
+  await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
   fireEvent.click(screen.getByRole("button", { name: "Overview" }));
   expect(screen.queryByTestId("run-telemetry-deck")).toBeNull();
 });
