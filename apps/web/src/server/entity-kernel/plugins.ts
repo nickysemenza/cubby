@@ -815,28 +815,18 @@ export async function loadPurchaseOrderIdentityGuard() {
 export async function loadShipmentIdentityGuard() {
   const {
     assertMutatedIdsWithinCaptured,
-    assertShipmentIdentities,
-    deferShipmentIdentityCheck,
     finalizeShipmentObservationRowsWriteGuard,
     finalizeShipmentRowsWriteGuard,
     prepareShipmentInsertGuard,
     prepareShipmentObservationRowsWriteGuard,
     prepareShipmentRowsWriteGuard,
-    shipmentObservationPatchTouchesIdentity,
-    shipmentPatchTouchesIdentity,
-    syncShipmentTrackingKeys,
   } = await import("~/domains/shipment/server/repo/shipment-identity-writer");
   return {
     assertMutatedIdsWithinCaptured,
-    assertShipmentIdentities,
-    deferShipmentIdentityCheck,
     finalizeShipmentObservationRowsWriteGuard,
     finalizeShipmentRowsWriteGuard,
     prepareShipmentInsertGuard,
     prepareShipmentObservationRowsWriteGuard,
     prepareShipmentRowsWriteGuard,
-    shipmentObservationPatchTouchesIdentity,
-    shipmentPatchTouchesIdentity,
-    syncShipmentTrackingKeys,
   };
 }

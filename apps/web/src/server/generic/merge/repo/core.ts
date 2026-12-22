@@ -28,6 +28,7 @@ import {
   loadShipmentIdentityGuard,
 } from "~/server/entity-kernel/plugins";
 import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
+import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
@@ -161,82 +162,19 @@ export const repointEdge = async <E extends Entity>(
   if (args.liveOnly) conditions.push(notDeleted(table));
 
   const where = and(...conditions);
-  const tableName = getTableName(table);
   const repointPatch = { [property]: args.to };
-  const shipmentGuard =
-    tableName === "Shipment" || tableName === "ShipmentObservation"
-      ? await loadShipmentIdentityGuard()
-      : null;
-  const preparedShipment =
-    tableName === "Shipment" &&
-    shipmentGuard &&
-    shipmentGuard.shipmentPatchTouchesIdentity(repointPatch)
-      ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
-          op: "update",
-          where,
-          patch: repointPatch,
-        })
-      : null;
-  const preparedObservation =
-    tableName === "ShipmentObservation" &&
-    shipmentGuard &&
-    shipmentGuard.shipmentObservationPatchTouchesIdentity(repointPatch)
-      ? await shipmentGuard.prepareShipmentObservationRowsWriteGuard(tx, {
-          op: "update",
-          where,
-          patch: repointPatch,
-        })
-      : null;
-
-  const guardedCapture = preparedShipment?.guarded
-    ? {
-        tableLabel: "Shipment" as const,
-        capturedIds: preparedShipment.capturedIds,
-      }
-    : preparedObservation?.guarded
-      ? {
-          tableLabel: "ShipmentObservation" as const,
-          capturedIds: preparedObservation.capturedIds,
-        }
-      : null;
-  const effectiveWhere = guardedCapture
-    ? inArray(table.id, guardedCapture.capturedIds)
-    : where;
-  const rows =
-    guardedCapture && guardedCapture.capturedIds.length === 0
-      ? []
-      : await tx
-          .update(table)
-          .set(repointPatch)
-          .where(effectiveWhere)
-          .returning({ id: table.id });
+  const rows = await writeRowsWithIdentityGuard(tx, {
+    table,
+    change: { op: "update", where, patch: repointPatch },
+    loadGuards: loadShipmentIdentityGuard,
+    write: (target) =>
+      tx
+        .update(table)
+        .set(repointPatch)
+        .where(target)
+        .returning({ id: table.id }),
+  });
   const movedIds = rows.map((row) => String(row.id));
-  if (guardedCapture && shipmentGuard) {
-    shipmentGuard.assertMutatedIdsWithinCaptured(
-      guardedCapture.capturedIds,
-      movedIds,
-      guardedCapture.tableLabel,
-    );
-  }
-  if (preparedShipment && shipmentGuard && preparedShipment.changedIds.length) {
-    await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-      changedIds: preparedShipment.changedIds,
-      syncIds: preparedShipment.syncIds,
-      validateIds: preparedShipment.validateIds,
-      syncTrackingKeys: preparedShipment.trackingKeysChanged,
-      validate: true,
-    });
-  }
-  if (
-    preparedObservation &&
-    shipmentGuard &&
-    preparedObservation.affectedShipmentIds.length
-  ) {
-    await shipmentGuard.finalizeShipmentObservationRowsWriteGuard(
-      tx,
-      preparedObservation.affectedShipmentIds,
-    );
-  }
   if (
     getTableName(table) === "Purchase" &&
     movedIds.length > 0 &&
@@ -293,61 +231,27 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   // the tombstones out of gate order.
   await enterRemovalGate(tx);
   const removedAt = new Date();
-  const tableName = getTableName(table);
-  const shipmentGuard =
-    tableName === "Shipment" ? await loadShipmentIdentityGuard() : null;
-  const preparedShipment =
-    tableName === "Shipment" && shipmentGuard
-      ? await shipmentGuard.prepareShipmentRowsWriteGuard(
-          tx,
-          removal === "hard"
-            ? { op: "delete", where: inArray(table.id, ids) }
-            : {
-                op: "update",
-                where: and(inArray(table.id, ids), notDeleted(table)),
-                patch: { deletedAt: removedAt },
-              },
-        )
-      : null;
-  // SAFETY: returning() without a selection yields whole rows of this table.
-  const removedRows = (
-    preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
-      ? []
-      : removal === "hard"
-        ? await tx
-            .delete(table)
-            .where(
-              preparedShipment?.guarded
-                ? inArray(table.id, preparedShipment.capturedIds)
-                : inArray(table.id, ids),
-            )
-            .returning()
+  const removedRows = await writeRowsWithIdentityGuard(tx, {
+    table,
+    change:
+      removal === "hard"
+        ? { op: "delete", where: inArray(table.id, ids) }
+        : {
+            op: "update",
+            where: and(inArray(table.id, ids), notDeleted(table)),
+            patch: { deletedAt: removedAt },
+          },
+    loadGuards: loadShipmentIdentityGuard,
+    // SAFETY: returning() without a selection yields whole rows of this table.
+    write: async (target) =>
+      (removal === "hard"
+        ? await tx.delete(table).where(target).returning()
         : await tx
             .update(table)
             .set({ deletedAt: removedAt })
-            .where(
-              preparedShipment?.guarded
-                ? inArray(table.id, preparedShipment.capturedIds)
-                : and(inArray(table.id, ids), notDeleted(table)),
-            )
-            .returning()
-  ) as Record<string, unknown>[];
-  if (preparedShipment?.guarded && shipmentGuard) {
-    shipmentGuard.assertMutatedIdsWithinCaptured(
-      preparedShipment.capturedIds,
-      removedRows.map((row) => String(row.id)),
-      "Shipment",
-    );
-  }
-  if (preparedShipment && shipmentGuard && preparedShipment.changedIds.length) {
-    await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-      changedIds: preparedShipment.changedIds,
-      syncIds: preparedShipment.syncIds,
-      validateIds: preparedShipment.validateIds,
-      syncTrackingKeys: preparedShipment.trackingKeysChanged,
-      validate: removal !== "hard",
-    });
-  }
+            .where(target)
+            .returning()) as Record<string, unknown>[],
+  });
 
   // Old loser codes keep resolving (to the survivor) for reads; mutations
   // through them are refused. See ADR 0006.

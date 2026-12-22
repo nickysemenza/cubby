@@ -1,6 +1,7 @@
 import { parseEntityId, type ShipmentId } from "@cubby/schemas/identifiers";
 import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
 
 import {
   shipmentIdentityCandidatesSql,
@@ -24,6 +25,10 @@ import {
   insertPayloadWithIdentity,
   type EntityPayloadValues,
 } from "~/server/entity-kernel/repo/entity-identity-writer";
+import {
+  type RowIdentityGuards,
+  writeRowsWithIdentityGuard,
+} from "~/server/entity-kernel/repo/guarded-row-write";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 export type ShipmentIdentityTx =
@@ -789,7 +794,7 @@ export async function syncShipmentTrackingKeys(
  * Uses only inline SQL helpers from `shipment-identity-sql.ts` (zero calls to
  * database-stored `shipment_*` functions).
  */
-export async function assertShipmentIdentities(
+async function assertShipmentIdentities(
   tx: ShipmentIdentityTx,
   shipmentIds: readonly (string | null | undefined)[],
 ): Promise<void> {
@@ -866,7 +871,7 @@ export async function assertShipmentIdentities(
  * Falls back to immediate validation when invoked on a bare transaction outside
  * `withTransaction`.
  */
-export async function deferShipmentIdentityCheck(
+async function deferShipmentIdentityCheck(
   tx: ShipmentIdentityTx,
   shipmentIds: readonly (string | null | undefined)[],
 ): Promise<void> {
@@ -1286,6 +1291,38 @@ export async function finalizeShipmentObservationRowsWriteGuard(
   await deferShipmentIdentityCheck(tx, affectedShipmentIds);
 }
 
+const ROW_GUARDS: RowIdentityGuards = {
+  assertMutatedIdsWithinCaptured,
+  finalizeShipmentObservationRowsWriteGuard,
+  finalizeShipmentRowsWriteGuard,
+  prepareShipmentObservationRowsWriteGuard,
+  prepareShipmentRowsWriteGuard,
+};
+const loadGuards = () => ROW_GUARDS;
+
+/** Patch the matching rows under their identity guard, in the caller's transaction or a new one. */
+async function patchRowsWithIdentity(
+  db: RepositoryQueryInput,
+  table: typeof shipment | typeof shipmentObservation,
+  where: SQL | undefined,
+  patch: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const updateTable: PgTable = table;
+  await inShipmentWriteTransaction(db, (tx) =>
+    writeRowsWithIdentityGuard(tx, {
+      table,
+      change: { op: "update", where, patch },
+      loadGuards,
+      write: (target) =>
+        tx
+          .update(updateTable)
+          .set(patch)
+          .where(target)
+          .returning({ id: table.id }),
+    }),
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /* Owning guarded `"Shipment"` write helpers                                  */
 /* -------------------------------------------------------------------------- */
@@ -1362,41 +1399,17 @@ export async function updateShipmentRowWithIdentity(
   values: Partial<typeof shipment.$inferInsert>,
 ): Promise<typeof shipment.$inferSelect | undefined> {
   return inShipmentWriteTransaction(db, async (tx) => {
-    const shipmentId = parseEntityId("shipment", id);
-    const where = eq(shipment.id, shipmentId);
-    const prepared = await prepareShipmentRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: values,
+    const [row] = await writeRowsWithIdentityGuard(tx, {
+      table: shipment,
+      change: {
+        op: "update",
+        where: eq(shipment.id, parseEntityId("shipment", id)),
+        patch: values,
+      },
+      loadGuards,
+      write: (target) =>
+        tx.update(shipment).set(values).where(target).returning(),
     });
-    if (prepared.guarded && prepared.capturedIds.length === 0) {
-      return undefined;
-    }
-    const targetWhere = prepared.guarded
-      ? inArray(shipment.id, prepared.capturedIds)
-      : where;
-    const written = await tx
-      .update(shipment)
-      .set(values)
-      .where(targetWhere)
-      .returning();
-    if (prepared.guarded) {
-      assertMutatedIdsWithinCaptured(
-        prepared.capturedIds,
-        written.map((row) => row.id),
-        "Shipment",
-      );
-    }
-    const row = written[0];
-    if (row && prepared.changedIds.length > 0) {
-      await finalizeShipmentRowsWriteGuard(tx, {
-        changedIds: prepared.changedIds,
-        syncIds: prepared.syncIds,
-        validateIds: prepared.validateIds,
-        syncTrackingKeys: prepared.trackingKeysChanged,
-        validate: true,
-      });
-    }
     return row;
   });
 }
@@ -1408,39 +1421,12 @@ export async function updateShipmentRowsWithIdentity(
   values: Partial<typeof shipment.$inferInsert>,
 ): Promise<void> {
   if (ids.length === 0) return;
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = sql`${shipment.id} = ANY(${columnArrayParam([...ids])})`;
-    const prepared = await prepareShipmentRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: values,
-    });
-    if (prepared.guarded && prepared.capturedIds.length === 0) return;
-    const targetWhere = prepared.guarded
-      ? sql`${shipment.id} = ANY(${columnArrayParam(prepared.capturedIds)})`
-      : where;
-    const written = await tx
-      .update(shipment)
-      .set(values)
-      .where(targetWhere)
-      .returning({ id: shipment.id });
-    if (prepared.guarded) {
-      assertMutatedIdsWithinCaptured(
-        prepared.capturedIds,
-        written.map((row) => row.id),
-        "Shipment",
-      );
-    }
-    if (prepared.changedIds.length > 0) {
-      await finalizeShipmentRowsWriteGuard(tx, {
-        changedIds: prepared.changedIds,
-        syncIds: prepared.syncIds,
-        validateIds: prepared.validateIds,
-        syncTrackingKeys: prepared.trackingKeysChanged,
-        validate: true,
-      });
-    }
-  });
+  await patchRowsWithIdentity(
+    db,
+    shipment,
+    sql`${shipment.id} = ANY(${columnArrayParam([...ids])})`,
+    values,
+  );
 }
 
 /**
@@ -1529,33 +1515,9 @@ export async function softDeleteShipmentsWithIdentity(
   deletedAt: Date,
 ): Promise<void> {
   if (ids.length === 0) return;
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = inArray(shipment.id, [...ids]);
-    const prepared = await prepareShipmentRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: { deletedAt, updatedAt: deletedAt },
-    });
-    if (prepared.capturedIds.length === 0) return;
-    const written = await tx
-      .update(shipment)
-      .set({ deletedAt, updatedAt: deletedAt })
-      .where(inArray(shipment.id, prepared.capturedIds))
-      .returning({ id: shipment.id });
-    assertMutatedIdsWithinCaptured(
-      prepared.capturedIds,
-      written.map((row) => row.id),
-      "Shipment",
-    );
-    if (prepared.changedIds.length > 0) {
-      await finalizeShipmentRowsWriteGuard(tx, {
-        changedIds: prepared.changedIds,
-        syncIds: prepared.syncIds,
-        validateIds: prepared.validateIds,
-        syncTrackingKeys: prepared.trackingKeysChanged,
-        validate: true,
-      });
-    }
+  await patchRowsWithIdentity(db, shipment, inArray(shipment.id, [...ids]), {
+    deletedAt,
+    updatedAt: deletedAt,
   });
 }
 
@@ -1566,33 +1528,9 @@ export async function restoreShipmentsWithIdentity(
   updatedAt: Date = new Date(),
 ): Promise<void> {
   if (ids.length === 0) return;
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = inArray(shipment.id, [...ids]);
-    const prepared = await prepareShipmentRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: { deletedAt: null, updatedAt },
-    });
-    if (prepared.capturedIds.length === 0) return;
-    const written = await tx
-      .update(shipment)
-      .set({ deletedAt: null, updatedAt })
-      .where(inArray(shipment.id, prepared.capturedIds))
-      .returning({ id: shipment.id });
-    assertMutatedIdsWithinCaptured(
-      prepared.capturedIds,
-      written.map((row) => row.id),
-      "Shipment",
-    );
-    if (prepared.changedIds.length > 0) {
-      await finalizeShipmentRowsWriteGuard(tx, {
-        changedIds: prepared.changedIds,
-        syncIds: prepared.syncIds,
-        validateIds: prepared.validateIds,
-        syncTrackingKeys: prepared.trackingKeysChanged,
-        validate: true,
-      });
-    }
+  await patchRowsWithIdentity(db, shipment, inArray(shipment.id, [...ids]), {
+    deletedAt: null,
+    updatedAt,
   });
 }
 
@@ -1667,29 +1605,12 @@ export async function supersedeShipmentObservationByIdWithIdentity(
   id: string,
   supersededById: string,
 ): Promise<void> {
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = eq(shipmentObservation.id, id);
-    const prepared = await prepareShipmentObservationRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: { supersededById },
-    });
-    if (prepared.capturedIds.length === 0) return;
-    const written = await tx
-      .update(shipmentObservation)
-      .set({ supersededById })
-      .where(inArray(shipmentObservation.id, prepared.capturedIds))
-      .returning({ id: shipmentObservation.id });
-    assertMutatedIdsWithinCaptured(
-      prepared.capturedIds,
-      written.map((row) => row.id),
-      "ShipmentObservation",
-    );
-    await finalizeShipmentObservationRowsWriteGuard(
-      tx,
-      prepared.affectedShipmentIds,
-    );
-  });
+  await patchRowsWithIdentity(
+    db,
+    shipmentObservation,
+    eq(shipmentObservation.id, id),
+    { supersededById },
+  );
 }
 
 /** Supersede all active `"ShipmentObservation"` rows for `(sourcePackageId, occurrenceKey)` except `excludeId`. */
@@ -1702,34 +1623,17 @@ export async function supersedeShipmentObservationsWithIdentity(
     supersededById: string;
   },
 ): Promise<void> {
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = and(
+  await patchRowsWithIdentity(
+    db,
+    shipmentObservation,
+    and(
       eq(shipmentObservation.sourcePackageId, args.sourcePackageId),
       eq(shipmentObservation.occurrenceKey, args.occurrenceKey),
       isNull(shipmentObservation.supersededById),
       ne(shipmentObservation.id, args.excludeId),
-    );
-    const prepared = await prepareShipmentObservationRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: { supersededById: args.supersededById },
-    });
-    if (prepared.capturedIds.length === 0) return;
-    const written = await tx
-      .update(shipmentObservation)
-      .set({ supersededById: args.supersededById })
-      .where(inArray(shipmentObservation.id, prepared.capturedIds))
-      .returning({ id: shipmentObservation.id });
-    assertMutatedIdsWithinCaptured(
-      prepared.capturedIds,
-      written.map((row) => row.id),
-      "ShipmentObservation",
-    );
-    await finalizeShipmentObservationRowsWriteGuard(
-      tx,
-      prepared.affectedShipmentIds,
-    );
-  });
+    ),
+    { supersededById: args.supersededById },
+  );
 }
 
 /** Move all `"ShipmentObservation"` rows from `fromShipmentId` to `toShipmentId`. */
@@ -1738,29 +1642,12 @@ export async function reassignShipmentObservationsByShipmentWithIdentity(
   fromShipmentId: ShipmentId,
   toShipmentId: ShipmentId,
 ): Promise<void> {
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = eq(shipmentObservation.shipmentId, fromShipmentId);
-    const prepared = await prepareShipmentObservationRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: { shipmentId: toShipmentId },
-    });
-    if (prepared.capturedIds.length === 0) return;
-    const written = await tx
-      .update(shipmentObservation)
-      .set({ shipmentId: toShipmentId })
-      .where(inArray(shipmentObservation.id, prepared.capturedIds))
-      .returning({ id: shipmentObservation.id });
-    assertMutatedIdsWithinCaptured(
-      prepared.capturedIds,
-      written.map((row) => row.id),
-      "ShipmentObservation",
-    );
-    await finalizeShipmentObservationRowsWriteGuard(
-      tx,
-      prepared.affectedShipmentIds,
-    );
-  });
+  await patchRowsWithIdentity(
+    db,
+    shipmentObservation,
+    eq(shipmentObservation.shipmentId, fromShipmentId),
+    { shipmentId: toShipmentId },
+  );
 }
 
 /** Move all `"ShipmentObservation"` rows belonging to `sourcePackageId` onto `toShipmentId`. */
@@ -1769,29 +1656,12 @@ export async function reassignShipmentObservationsBySourcePackageWithIdentity(
   sourcePackageId: string,
   toShipmentId: ShipmentId,
 ): Promise<void> {
-  return inShipmentWriteTransaction(db, async (tx) => {
-    const where = eq(shipmentObservation.sourcePackageId, sourcePackageId);
-    const prepared = await prepareShipmentObservationRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: { shipmentId: toShipmentId },
-    });
-    if (prepared.capturedIds.length === 0) return;
-    const written = await tx
-      .update(shipmentObservation)
-      .set({ shipmentId: toShipmentId })
-      .where(inArray(shipmentObservation.id, prepared.capturedIds))
-      .returning({ id: shipmentObservation.id });
-    assertMutatedIdsWithinCaptured(
-      prepared.capturedIds,
-      written.map((row) => row.id),
-      "ShipmentObservation",
-    );
-    await finalizeShipmentObservationRowsWriteGuard(
-      tx,
-      prepared.affectedShipmentIds,
-    );
-  });
+  await patchRowsWithIdentity(
+    db,
+    shipmentObservation,
+    eq(shipmentObservation.sourcePackageId, sourcePackageId),
+    { shipmentId: toShipmentId },
+  );
 }
 
 /** Update a single `"ShipmentObservation"` row with identity lock fencing and deferred validation. */
@@ -1801,34 +1671,17 @@ export async function updateShipmentObservationRowWithIdentity(
   values: Partial<typeof shipmentObservation.$inferInsert>,
 ): Promise<typeof shipmentObservation.$inferSelect | undefined> {
   return inShipmentWriteTransaction(db, async (tx) => {
-    const where = eq(shipmentObservation.id, id);
-    const prepared = await prepareShipmentObservationRowsWriteGuard(tx, {
-      op: "update",
-      where,
-      patch: values,
+    const [row] = await writeRowsWithIdentityGuard(tx, {
+      table: shipmentObservation,
+      change: {
+        op: "update",
+        where: eq(shipmentObservation.id, id),
+        patch: values,
+      },
+      loadGuards,
+      write: (target) =>
+        tx.update(shipmentObservation).set(values).where(target).returning(),
     });
-    if (prepared.guarded && prepared.capturedIds.length === 0) {
-      return undefined;
-    }
-    const targetWhere = prepared.guarded
-      ? inArray(shipmentObservation.id, prepared.capturedIds)
-      : where;
-    const written = await tx
-      .update(shipmentObservation)
-      .set(values)
-      .where(targetWhere)
-      .returning();
-    if (prepared.guarded) {
-      assertMutatedIdsWithinCaptured(
-        prepared.capturedIds,
-        written.map((row) => row.id),
-        "ShipmentObservation",
-      );
-    }
-    await finalizeShipmentObservationRowsWriteGuard(
-      tx,
-      prepared.affectedShipmentIds,
-    );
-    return written[0];
+    return row;
   });
 }
