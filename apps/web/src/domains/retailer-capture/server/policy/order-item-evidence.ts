@@ -19,10 +19,12 @@ const CODE_LABEL =
 const CELL = "\u001F";
 
 /** What a text prints after each label of a store's code, or of a barcode,
- * as whole words, and the first of it, which is one code. */
-export const labelledCodes = (text: string) =>
-  [...text.matchAll(CODE_LABEL)].flatMap(([label], at) => {
-    const [code = ""] = text.split(CODE_LABEL)[at + 1]!.split(CELL);
+ * to the end of its cell or line as whole words, and the first of it. */
+export const labelledCodes = (text: string) => {
+  const printed = text.split(CODE_LABEL);
+  return [...text.matchAll(CODE_LABEL)].flatMap(([label], at) => {
+    const [cell = ""] = printed[at + 1]!.split(CELL);
+    const [code = ""] = cell.trimStart().split("\n");
     const [first = ""] = /[\p{L}\p{N}]\S*/u.exec(code) ?? [];
     // "Item #" and "Item no" are one kind, and so are all barcodes.
     const [word = ""] = label.toLowerCase().split(/[^a-z]/u);
@@ -39,6 +41,17 @@ export const labelledCodes = (text: string) =>
         ]
       : [];
   });
+};
+type LabelledCode = ReturnType<typeof labelledCodes>[number];
+
+/** Whether two codes of one kind differ. A line may go on after its code, so
+ * one that only says more is the same. */
+export const codesDiffer = (one: LabelledCode, other: LabelledCode) =>
+  one.kind === other.kind &&
+  (one.first !== other.first ||
+    (one.kind !== "barcode" &&
+      !one.code.startsWith(other.code) &&
+      !other.code.startsWith(one.code)));
 
 /** An item table's rows as text. Under a header that labels a code each cell
  * is labelled too, so that an empty one states no code. */

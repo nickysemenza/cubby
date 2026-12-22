@@ -4036,6 +4036,58 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).toEqual(["applied"]);
     });
 
+    it.each([
+      ["SKU MUG-BLUE Model # MUG-RED", { sku: "MUG-RED" }],
+      ["GTIN 17036000291452", MUG_GTIN],
+      ["SKU MUG RED\nSKU MUG BLUE", { sku: "MUG RED" }],
+    ] as const)("asks when the page prints %s", async (text, ids) => {
+      const { home, code, link } = await itemized(undefined, {
+        page: orderPage("Pine mug " + text, { links: [listed()] }),
+      });
+      const existing = await stocked(home, "Pine mug", {
+        ...ids,
+        seen: LISTING,
+      });
+      expect(
+        reasons(
+          await link([{ expenseShortcode: code, choices: [{ existing }] }]),
+        ),
+      ).toEqual(["needs_choice"]);
+    });
+
+    it.each([
+      ["8 oz or 16 oz", "Fruit yogurt 8 oz", null],
+      ["Flavor: Strawberry or Blueberry", "Fruit yogurt Strawberry", null],
+      ["16 oz", "Fruit yogurt", "8 oz"],
+    ])("asks when a line says %s of %s", async (cell, productName, size) => {
+      const name = "Fruit yogurt";
+      const { home, code, link } = await itemized(
+        [name],
+        mugRow(cell, LISTING, name),
+      );
+      const existing = await stocked(home, productName, { seen: LISTING });
+      await q()
+        .update(product)
+        .set({ size })
+        .where(eq(product.shortcode, existing));
+      expect(
+        reasons(
+          await link([{ expenseShortcode: code, choices: [{ existing }] }]),
+        ),
+      ).toEqual(["needs_choice"]);
+    });
+
+    it("creates nothing when two reads differ after a code's first word", async () => {
+      const { code, link, run } = await itemized(
+        undefined,
+        mugRow("SKU MUG RED"),
+      );
+      await readAgain(run, mugRow("SKU MUG BLUE").page);
+      expect(
+        reasons(await link([{ expenseShortcode: code, choices: [newMug] }])),
+      ).toEqual(["needs_choice"]);
+    });
+
     it("takes each item once per request", () => {
       const line = {
         expenseShortcode: "EXP-0001",

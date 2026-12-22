@@ -44,6 +44,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { buildCrudServices } from "~/server/http/request-context";
 
 import {
+  codesDiffer,
   codeText,
   foldTitle,
   labelledCodes,
@@ -434,6 +435,7 @@ async function provenListing(
   const { rows } = await repositoryQueries(tx).execute<{
     shortcode: string;
     name: string;
+    size: string | null;
     url: string | null;
     barcode: boolean | null;
     issued: boolean | null;
@@ -459,7 +461,7 @@ async function provenListing(
         regexp_replace(lower(code), '[^[:alnum:]]+', ' ', 'g')), '') AS words
       FROM code
     ), item AS (
-      SELECT item.shortcode, item.name, held.url, held.barcode, held.issued,
+      SELECT item.shortcode, item.name, item.size, held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
         coalesce(strpos(${printed.words}::text, ' ' || held.words || ' ') > 0
           OR (held.barcode AND strpos(${printed.digits}::text, held.digits) > 0),
@@ -501,26 +503,44 @@ async function provenListing(
     const isIts = ({ code, first }: (typeof found)[number]) =>
       (here.length ? here : its).some(({ words, digits }) =>
         isBarcode
-          ? digits !== null && codeText(code).digits.includes(digits)
+          ? first === ` ${digits} `
           : code.startsWith(` ${words} `) &&
             first.length <= ` ${words} `.length,
       );
-    if (its.length && found.length && !found.some(isIts))
+    // A model number that matches does not excuse another SKU.
+    const skus = found.filter(({ kind }) => kind === "sku");
+    if (its.length && found.length && !(skus.length ? skus : found).some(isIts))
       ask("The page prints another code for this item than that Product has.");
   }
   if (
-    codes.some(({ kind, first }) =>
-      codes.some((other) => other.kind === kind && other.first !== first),
-    ) ||
+    codes.some((one) => codes.some((other) => codesDiffer(one, other))) ||
+    lines.some((line) => offersSeveral(line, item.name)) ||
     // A line below the title may need it to say what it is about.
     differ([
       ...lines,
       ...lines.map((line) => `${item.name} ${line}`),
       known[0]?.name ?? item.name,
+      known[0]?.size ?? "",
     ])
   )
     ask("The pages name another code, size or variant for this item.");
   return listing;
+}
+
+/** Whether a line gives several sizes, or variants, that the title does not.
+ * One that agrees with the Product would hide the other. */
+function offersSeveral(line: string, title: string) {
+  const stated = extractNetQuantities([title]);
+  const variants = extractVariantQualifiers([title]);
+  return (
+    [...extractNetQuantities([line])].some(
+      ([kind, sizes]) =>
+        sizes.length > 1 &&
+        sizes.some((size) => !stated.get(kind)?.includes(size)),
+    ) ||
+    [...extractVariantQualifiers([line])].filter((word) => !variants.has(word))
+      .length > 1
+  );
 }
 
 /** Whether two of these statements about one item differ in size or variant. */
