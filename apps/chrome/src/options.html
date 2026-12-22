@@ -9,239 +9,170 @@
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
+    <header class="topbar">
+      <span id="connection-dot" class="status-dot" aria-hidden="true"></span>
+      <h1>Cubby</h1>
+      <span id="connection-status" class="sr-only" role="status"
+        >Checking…</span
+      >
+      <button
+        id="open-panel"
+        class="icon"
+        type="button"
+        aria-label="Open side panel"
+        title="Open side panel"
+        hidden
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="2" y="3" width="12" height="10" rx="2" />
+          <path d="M10 3v10" />
+        </svg>
+      </button>
+      <button
+        id="open-settings"
+        class="icon"
+        type="button"
+        aria-label="Open settings"
+        title="Open settings"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2 5h7M13 5h1M2 11h1M7 11h7" />
+          <circle cx="11" cy="5" r="2" />
+          <circle cx="5" cy="11" r="2" />
+        </svg>
+      </button>
+    </header>
     <main>
-      <header class="topbar">
-        <div class="brand-cluster">
-          <h1><span class="brand-mark" aria-hidden="true">C</span>Cubby</h1>
-          <span
-            id="connection-dot"
-            class="status-dot"
-            aria-hidden="true"
-          ></span>
-          <strong id="connection-status" role="status">Checking…</strong>
-        </div>
-        <div class="top-controls">
-          <label id="pause-row" class="switch compact-switch" hidden>
-            <input
-              type="checkbox"
-              id="pause"
-              role="switch"
-              aria-label="Pause this browser"
-            />
-            <span>Pause browser</span>
-          </label>
-          <a id="manage" target="_blank" rel="noreferrer" hidden>Settings ↗</a>
-        </div>
-      </header>
-
-      <section id="connection" class="connection-meta" aria-label="Connection">
-        <p id="account" hidden></p>
-        <div id="connect-panel" hidden>
-          <div class="actions">
-            <a
-              id="signin-link"
-              class="primary-link"
-              target="_blank"
-              rel="noreferrer"
-              hidden
-              >Sign in to Cubby →</a
-            >
-            <button id="retry-sync" class="secondary" type="button" hidden>
-              Retry sync
-            </button>
-            <button id="reenable-browser" type="button" hidden>
-              Re-enable this browser
-            </button>
-          </div>
-        </div>
-      </section>
       <p id="connect-error" role="alert" hidden></p>
-      <div id="update-banner" class="card update-banner" hidden>
-        <div class="update-banner-row">
-          <span id="update-banner-text"></span>
-          <button id="update-reload" type="button">Reload now</button>
-        </div>
-        <p id="update-banner-msg" class="muted" role="status" hidden></p>
-      </div>
-
       <aside
         id="verification"
-        class="card"
         aria-label="Site verification"
         aria-live="polite"
       >
-        <div id="access-handoff" hidden>
+        <div id="access" class="notice" hidden>
+          <span id="access-text"></span>
+          <button id="grant-access" class="secondary" type="button">
+            Allow on all sites
+          </button>
+        </div>
+        <div id="access-handoff" class="notice" hidden>
           <strong>Finish verification in Chrome</strong>
           <span id="open-handoff" class="actions"></span>
         </div>
         <div id="tracking-pauses" hidden></div>
       </aside>
-      <nav id="panel-nav" class="panel-nav" aria-label="Cubby companion" hidden>
-        <a id="panel-page-link" href="#current">This page</a>
-        <a href="#history">Recent activity</a>
-        <a id="panel-work" target="_blank" rel="noreferrer">All work ↗</a>
-      </nav>
 
-      <section
-        id="current"
-        tabindex="-1"
-        aria-labelledby="current-heading"
-        hidden
-      >
-        <h2 id="current-heading" class="section-heading">This page</h2>
-        <div id="page-shell" class="card page-shell">
-          <div id="page-header" class="page-header" hidden>
-            <span id="clip-image-slot" class="thumb-slot"></span>
-            <div class="page-identity">
-              <h3 id="clip-title" class="page-title"></h3>
-              <div class="page-meta-row">
-                <span id="clip-kind" class="pill"></span>
-                <span id="page-store" class="page-store"></span>
-              </div>
-            </div>
+      <div id="page-view">
+        <section id="answer" aria-labelledby="answer-title">
+          <div role="status">
+            <h2 id="answer-title" tabindex="-1">Checking Cubby…</h2>
+            <p id="answer-detail" hidden></p>
+            <ul id="answer-facts" hidden></ul>
           </div>
+          <div id="answer-actions" class="actions" hidden></div>
+          <p id="answer-note" role="status" hidden></p>
+          <a id="answer-link" target="_blank" rel="noreferrer" hidden></a>
+        </section>
 
-          <p id="page-state" class="page-state" role="status" hidden></p>
-          <div id="memory" hidden></div>
-          <p id="result" role="status"></p>
-
-          <div id="clipper" hidden>
-            <fieldset id="clip-mode" hidden>
-              <legend>Save as</legend>
-              <label
-                ><input type="radio" name="clip-mode" value="product" checked />
-                Create Product</label
-              >
-              <label id="clip-mode-wishlist-label"
-                ><input type="radio" name="clip-mode" value="wishlist" /> Save
-                to Wishlist</label
-              >
-              <label id="clip-mode-project-label"
-                ><input type="radio" name="clip-mode" value="project" /> Attach
-                to Project</label
-              >
-            </fieldset>
-            <div id="clip-picker" class="picker" hidden></div>
-            <label id="clip-note-row" class="field" hidden
-              >Variant or note
-              <input id="clip-note" type="text" maxlength="200" />
-            </label>
-            <label id="clip-tags-row" class="field" hidden
-              >Tags (comma-separated)
+        <section id="question" aria-label="Question from Cubby" hidden>
+          <div id="question-heading">
+            <h2 id="question-prompt"></h2>
+            <p id="question-target" class="muted"></p>
+          </div>
+          <form id="question-form">
+            <button id="question-open" class="secondary" type="button" hidden>
+              Open the site
+            </button>
+            <label id="question-url-row"
+              >Page address
               <input
-                id="clip-tags"
+                id="question-url"
                 type="text"
-                maxlength="200"
-                placeholder="e.g. tools, gift"
+                inputmode="url"
+                placeholder="https://shop.example/orders/1001"
               />
+            </label>
+            <label
+              ><span id="question-text-label">Your answer</span>
+              <input id="question-text" type="text" maxlength="500" />
             </label>
             <div class="actions">
-              <button id="clip-save" type="button"></button>
+              <button class="primary" type="submit">Continue</button>
+              <button id="question-skip" class="secondary" type="button">
+                Skip this question
+              </button>
             </div>
-            <div id="clip-pi" hidden>
-              <button
-                id="clip-investigate"
-                class="secondary"
-                type="button"
-                hidden
-              ></button>
-            </div>
-            <p id="clip-result" role="status" hidden></p>
+            <p id="question-status" role="status" hidden></p>
+          </form>
+        </section>
+
+        <details id="more" hidden>
+          <summary id="more-label">More ways to save</summary>
+          <label
+            ><span id="save-note-label">Note to save with it</span>
+            <input id="save-note" type="text" maxlength="200" />
+          </label>
+          <label id="save-tags-row"
+            >Wishlist tags, separated by commas
+            <input
+              id="save-tags"
+              type="text"
+              maxlength="200"
+              placeholder="tools, gift"
+            />
+          </label>
+          <div id="wishlist-row" class="actions">
+            <label
+              >Wishlist
+              <select id="wishlist-party"></select>
+            </label>
+            <button id="wishlist-save" class="secondary" type="button">
+              Save to wishlist
+            </button>
           </div>
+          <label
+            >Save to a project or task
+            <input
+              id="project-search"
+              type="search"
+              placeholder="Shed shelves"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <div id="project-results" class="actions" role="status"></div>
+          <div id="recent-projects" class="actions"></div>
+        </details>
 
-          <details id="project-save-drawer" class="sub-drawer" hidden>
-            <summary>Save to Project or Task</summary>
-            <div class="sub-drawer-body">
-              <div id="project-save-quick" class="quick-chips"></div>
-              <input
-                id="project-save-search"
-                type="search"
-                placeholder="Search Projects or Tasks…"
-                autocomplete="off"
-                spellcheck="false"
-              />
-              <ul id="project-save-results" class="search-results" hidden></ul>
-              <input
-                id="project-save-note"
-                type="text"
-                maxlength="300"
-                placeholder="Optional note…"
-              />
-              <div class="actions">
-                <button
-                  id="project-save-btn"
-                  type="button"
-                  class="secondary"
-                  disabled
-                >
-                  Pick a Project or Task
-                </button>
-              </div>
-              <p
-                id="project-save-status"
-                class="memory-result"
-                role="status"
-                hidden
-              ></p>
-            </div>
-          </details>
-        </div>
-        <div id="similar" class="card" hidden></div>
-      </section>
-
-      <div id="popup-activity" class="popup-activity" hidden>
-        <p id="latest-activity"></p>
-        <button id="open-panel" class="secondary" type="button" hidden>
-          Open panel
-        </button>
+        <section id="steps-section" aria-labelledby="steps-heading" hidden>
+          <h3 id="steps-heading">What happened</h3>
+          <ol id="steps" class="rows"></ol>
+          <a id="steps-link" target="_blank" rel="noreferrer"
+            >Open the full Run</a
+          >
+        </section>
       </div>
-      <p id="panel-open-message" class="muted" role="status"></p>
 
-      <section id="active-run-section" aria-labelledby="case-heading" hidden>
-        <h2 id="case-heading" class="section-heading">Pi case</h2>
-        <div id="active-run" class="card run-card"></div>
-      </section>
-
-      <section
-        id="history"
-        tabindex="-1"
-        aria-labelledby="history-heading"
-        hidden
-      >
-        <details id="history-drawer">
-          <summary id="history-heading">
-            Recent activity <span id="history-count" class="count-chip">0</span>
-          </summary>
-          <ol id="captures" class="order-list"></ol>
-          <p id="captures-empty">No browser activity yet.</p>
-        </details>
-      </section>
-
-      <section id="search-section" aria-label="Search Cubby" hidden>
-        <div class="search-wrap">
-          <input
-            id="cubby-search"
-            type="search"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Search products, recipes, orders, projects…"
-            aria-label="Search Cubby"
-          />
-          <kbd class="kbd" aria-hidden="true">⌘⇧Y</kbd>
+      <section id="settings" aria-labelledby="settings-heading" hidden>
+        <div class="settings-top">
+          <h2 id="settings-heading">Settings</h2>
+          <button id="close-settings" class="secondary" type="button">
+            Back to page
+          </button>
         </div>
-        <ul id="search-results" class="search-results" hidden></ul>
-      </section>
-
-      <section id="access" aria-labelledby="access-heading" hidden>
-        <details open>
-          <summary id="access-heading">Chrome access</summary>
-          <ul id="access-list" class="card-list"></ul>
-        </details>
-      </section>
-
-      <details id="settings" hidden>
-        <summary>Capture settings</summary>
-        <ul id="permission-settings">
+        <p id="account" class="muted" hidden></p>
+        <ul>
+          <li id="pause-row" hidden>
+            <label class="switch">
+              <input type="checkbox" id="pause" role="switch" />
+              Pause this browser
+            </label>
+          </li>
+          <li>
+            <a id="manage" target="_blank" rel="noreferrer" hidden
+              >Manage blocked sites and browsers in Cubby</a
+            >
+          </li>
           <li id="order-history-profiles" hidden>
             <strong>Order history</strong>
             <p class="muted">
@@ -264,50 +195,55 @@
               <div id="tracking-site-list" class="actions"></div>
             </details>
           </li>
-          <li id="check-now-row" hidden>
+          <li id="check-now-row" class="actions" hidden>
             <button id="check-now" class="secondary" type="button">
               Check now
             </button>
             <span id="check-now-status" class="muted" role="status"></span>
           </li>
-          <li id="updater-check-row" class="updater-row" hidden>
-            <div class="updater-check-controls">
-              <button id="updater-check" class="secondary" type="button">
-                Check for updates
-              </button>
-              <button id="updater-inline-reload" type="button" hidden>
-                Reload now
-              </button>
-              <span id="updater-status-text" class="muted"></span>
-            </div>
-            <p id="updater-inline-msg" class="muted" role="status" hidden></p>
+          <li id="updater-check-row" class="actions" hidden>
+            <button id="updater-check" class="secondary" type="button">
+              Check for updates
+            </button>
+            <button id="updater-reload" class="primary" type="button" hidden>
+              Reload now
+            </button>
+            <span id="updater-status-text" class="muted"></span>
+            <p id="updater-message" class="muted" role="status" hidden></p>
           </li>
-          <li id="updater-dev-row" class="updater-dev-row" hidden>
+          <li id="updater-dev-row" class="actions" hidden>
             <strong id="updater-dev-label">Local build</strong>
             <button id="updater-reset" class="secondary" type="button">
               Reset to release
             </button>
           </li>
-          <li id="dev-origin-row" class="updater-row" hidden>
-            <form id="dev-origin-form" class="updater-check-controls">
+          <li id="dev-origin-row" hidden>
+            <form id="dev-origin-form" class="actions">
               <input
                 id="dev-origin-input"
                 type="url"
                 placeholder="http://localhost:3000"
-                aria-label="Local Cubby origin"
+                aria-label="Cubby server address"
               />
               <button type="submit" class="secondary">Use server</button>
             </form>
           </li>
-          <li>
+          <li id="disconnect-row" hidden>
             <button id="disconnect" class="secondary" type="button">
               Disable this browser
             </button>
           </li>
         </ul>
-      </details>
-      <footer>Build <span id="build">__CUBBY_BUILD__</span></footer>
+        <p class="muted">Build <span id="build">__CUBBY_BUILD__</span></p>
+      </section>
+
+      <section id="history" aria-labelledby="history-heading" hidden>
+        <h3 id="history-heading">Recent activity</h3>
+        <ol id="captures" class="rows"></ol>
+        <p id="captures-empty" class="muted">Nothing saved yet.</p>
+      </section>
     </main>
+    <footer id="latest-activity"></footer>
     <script type="module" src="options.js"></script>
   </body>
 </html>

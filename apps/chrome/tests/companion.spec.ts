@@ -5,6 +5,7 @@ import {
   FIRST_ORDER,
   launch,
   LIST_URL,
+  openSettings,
   ORDER_URL,
   PNG,
   popupFor,
@@ -16,9 +17,8 @@ import {
 import { shopAccount, type Call, type MockContext } from "./mock-cubby.ts";
 
 /**
- * The 0.15.0 companion on any store: config sync, live Cubby memory (exact +
- * Jev fuzzy match with explicit Link vs Save as new), direct Pi investigation
- * launch + live Run strip, the universal clipper, and the deny list.
+ * The companion on any store: config sync, one answer about the open page,
+ * filling in an order, saving a page, and the deny list.
  */
 const SHOP = "https://shop.example";
 const PRODUCT_URL = `${SHOP}/products/synthetic-kettle`;
@@ -144,7 +144,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
   }
 });
 
-test("order page in Cubby shows gaps and launches Pi investigation with a live Run strip", async () => {
+test("an order missing details says so once and one click fills it in", async () => {
   const harness = await launch("consented");
   try {
     harness.mock.contexts.set(ORDER_URL, {
@@ -154,25 +154,20 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
     const options = await connect(harness);
     const order = await visit(harness, ORDER_URL);
     await popupFor(options, order);
-    const memory = options.locator("#memory");
-    await expect(memory).toContainText("PUR-SYN42");
-    await expect(memory).toContainText("Example Shop");
-    await expect(memory).toContainText("$40.10");
-    await expect(memory).toContainText("Quality checks");
-    await expect(memory).toContainText("50% complete");
-    await expect(memory).toContainText("Itemized");
-    await expect(memory.locator(".memory-gaps")).toHaveText([
-      "3 purchase quality gaps",
-      "2 items need Product links · 1 missing photo",
+    const answer = options.locator("#answer");
+    await expect(answer.getByRole("heading")).toHaveText(
+      "This order is missing details",
+    );
+    await expect(options.locator("#answer-detail")).toHaveText("Example Shop");
+    await expect(options.locator("#answer-facts li")).toHaveText([
+      "$40.10",
+      "2 items to match",
     ]);
     await expect(
-      memory.getByRole("link", { name: "Open in Cubby ↗" }),
+      answer.getByRole("link", { name: "Open in Cubby" }),
     ).toHaveAttribute("href", `${harness.mock.origin}/PUR-SYN42`);
-    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
-      "href",
-      "cubby://entity/PUR-SYN42",
-    );
-    await expect(options.locator("#clipper")).toBeHidden();
+    await expect(answer.getByRole("button")).toHaveCount(1);
+    await expect(options.locator("#more")).toBeHidden();
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({
       url: ORDER_URL,
       orderId: FIRST_ORDER,
@@ -180,75 +175,50 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
       title: `Order #${FIRST_ORDER} - Shop Example - Account`,
     });
 
-    await memory.getByRole("button", { name: "Repair with Pi" }).click();
+    await answer.getByRole("button", { name: "Fill in this order" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
       shortcode: "PUR-SYN42",
       url: ORDER_URL,
       mode: "repair",
+      reconciliation: { mode: "fill_gaps" },
     });
-    const runStrip = options.locator("#active-run");
-    await expect(runStrip).toBeVisible();
-    await expect(runStrip).toContainText("Reading store page");
+    await expect(answer.getByRole("heading")).toHaveText(
+      "Cubby is working on this",
+    );
     await expect(
-      runStrip.getByRole("button", { name: "Open Side Panel" }),
-    ).toBeHidden();
-    await expect(runStrip.getByRole("link", { name: "Cubby ↗" })).toBeVisible();
-
-    await runStrip.getByRole("button", { name: "Dismiss" }).click();
-    await expect(options.locator("#active-run-section")).toBeHidden();
+      answer.getByRole("button", { name: "Fill in this order" }),
+    ).toHaveCount(0);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("the order card offers Itemize, Review, and Investigate; Save order when Cubby has no Purchase", async () => {
+test("the answer follows what Cubby knows: complete, held for review, or not saved", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    const memory = options.locator("#memory");
+    const answer = options.locator("#answer");
     const order = await visit(harness, ORDER_URL);
-    const href = `${harness.mock.origin}/PUR-SYN42`;
-
     harness.mock.contexts.set(ORDER_URL, {
       purchase: purchase({
-        stage: "captured",
-        itemized: false,
-        recommendedAction: "itemize",
-        openGapCount: 2,
-        openGaps: ["purchase_itemization", "settlement_reference"],
+        stage: "settled",
+        openGapCount: 0,
         unlinkedItemCount: 0,
         missingCoverCount: 0,
+        recommendedAction: "view",
       }),
-      orderStatus: "unitemized",
+      orderStatus: "complete",
     });
     await popupFor(options, order);
-    await expect(memory.locator(".memory-gaps")).toHaveText([
-      "2 purchase quality gaps: Missing item details, No settlement evidence",
-    ]);
-    await expect(memory.locator(".memory-line-gaps")).toHaveCount(0);
-    await expect(
-      memory.getByRole("link", { name: "Open in Cubby ↗" }),
-    ).toHaveAttribute("href", href);
-    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
-      "href",
-      "cubby://entity/PUR-SYN42",
+    await expect(answer.getByRole("heading")).toHaveText(
+      "This order is complete",
     );
-    await memory.getByRole("button", { name: "Itemize order" }).click();
-    await expect
-      .poll(
-        () =>
-          harness.mock.clips.filter((clip) => clip.intent === "itemize").length,
-      )
-      .toBe(1);
-    const itemized = harness.mock.clips.find(
-      (clip) => clip.intent === "itemize",
-    );
-    expect(itemized).toMatchObject({
-      intent: "itemize",
-      targetPurchaseId: "PUR-SYN42",
-    });
+    await expect(answer).toContainText("Payment matches");
+    // Cubby handled it, so there is nothing to press.
+    await expect(answer.getByRole("button")).toHaveCount(0);
+    await expect(answer.getByRole("link")).toHaveCount(1);
 
     harness.mock.contexts.set(ORDER_URL, {
       purchase: purchase({
@@ -258,170 +228,31 @@ test("the order card offers Itemize, Review, and Investigate; Save order when Cu
       orderStatus: "held",
     });
     await popupFor(options, order);
-    await expect(memory).toContainText("Receipt held for review");
     await expect(
-      memory.getByRole("link", { name: "Review receipt in Cubby ↗" }),
+      answer.getByRole("link", { name: "Review in Cubby" }),
     ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
-    await expect(
-      memory.getByRole("link", { name: "Open in Cubby ↗" }),
-    ).toHaveAttribute("href", href);
 
-    // No Purchase yet: the clipper saves the order.
+    // No Purchase yet: one click saves the order.
     harness.mock.contexts.delete(ORDER_URL);
     await popupFor(options, order);
-    await expect(memory).toBeHidden();
-    await expect(options.locator("#clip-kind")).toHaveText("Order");
     await options.getByRole("button", { name: "Save order" }).click();
-    await expect
-      .poll(
-        () =>
-          harness.mock.clips.filter(
-            (clip) => clip.trigger === "manual" && clip.intent === "save",
-          ).length,
-      )
-      .toBe(1);
-    const manualSave = harness.mock.clips.find(
-      (clip) => clip.trigger === "manual" && clip.intent === "save",
-    );
-    expect(manualSave).toMatchObject({
+    const manualSaves = () =>
+      harness.mock.clips.filter(
+        (clip) => clip.trigger === "manual" && clip.intent === "save",
+      );
+    await expect.poll(() => manualSaves().length).toBe(1);
+    expect(manualSaves()[0]).toMatchObject({
       destination: "order",
       intent: "save",
       orderId: FIRST_ORDER,
     });
-    expect(manualSave!.targetPurchaseId).toBeUndefined();
+    expect(manualSaves()[0]!.targetPurchaseId).toBeUndefined();
   } finally {
     await harness.cleanup();
   }
 });
 
-test("purchase memory shows quality gaps separately from line/photo gaps and never shows 100% when gaps exist", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    const memory = options.locator("#memory");
-    const order = await visit(harness, ORDER_URL);
-    const href = `${harness.mock.origin}/PUR-SYN42`;
-
-    // View-recommended purchase with open quality gaps: shows the reported score,
-    // names known checks with overflow count, and preserves view + App links.
-    harness.mock.contexts.set(ORDER_URL, {
-      purchase: purchase({
-        stage: "itemized",
-        completenessScore: 0.75,
-        openGapCount: 4,
-        openGaps: [
-          "purchase_date",
-          "order_id",
-          "settlement_reference",
-          "stated_total",
-        ],
-        itemized: true,
-        unlinkedItemCount: 0,
-        missingCoverCount: 0,
-        recommendedAction: "view",
-      }),
-      orderStatus: "complete",
-    });
-    await popupFor(options, order);
-    await expect(memory).toContainText("Quality checks");
-    await expect(memory).toContainText("75% complete");
-    await expect(memory).not.toContainText("100% complete");
-    await expect(memory.locator(".meter-fill-warn")).toHaveCount(1);
-    await expect(memory.locator(".meter-fill-pos")).toHaveCount(0);
-    await expect(memory.locator(".memory-gaps")).toHaveText([
-      "4 purchase quality gaps: Missing date, Missing order ID, No settlement evidence, +1 more",
-    ]);
-    await expect(memory.locator(".memory-line-gaps")).toHaveCount(0);
-    await expect(
-      memory.getByRole("link", { name: "Open in Cubby ↗" }),
-    ).toHaveAttribute("href", href);
-    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
-      "href",
-      "cubby://entity/PUR-SYN42",
-    );
-    await expect(
-      memory.getByRole("button", { name: "Check with Pi" }),
-    ).toBeVisible();
-
-    // Unknown check falls back to readable text, line/photo gaps stay separate,
-    // and near-100% scores do not round up to 100% while gaps exist.
-    harness.mock.contexts.set(ORDER_URL, {
-      purchase: purchase({
-        stage: "itemized",
-        completenessScore: 0.996,
-        openGapCount: 1,
-        openGaps: ["future_receipt_check"],
-        itemized: true,
-        unlinkedItemCount: 1,
-        missingCoverCount: 0,
-        recommendedAction: "enrich",
-      }),
-      orderStatus: "needs_enrichment",
-    });
-    await popupFor(options, order);
-    await expect(memory.locator(".meter")).toHaveCount(0);
-    await expect(memory).not.toContainText("100% complete");
-    await expect(memory.locator(".memory-gaps")).toHaveText([
-      "1 purchase quality gap: Future receipt check",
-      "1 item needs a Product link",
-    ]);
-
-    // Line/photo gap alone also prevents showing 100% complete.
-    harness.mock.contexts.set(ORDER_URL, {
-      purchase: purchase({
-        stage: "itemized",
-        completenessScore: 1,
-        openGapCount: 0,
-        openGaps: [],
-        itemized: true,
-        unlinkedItemCount: 1,
-        missingCoverCount: 0,
-        recommendedAction: "enrich",
-      }),
-      orderStatus: "needs_enrichment",
-    });
-    await popupFor(options, order);
-    await expect(memory.locator(".meter")).toHaveCount(0);
-    await expect(memory).not.toContainText("100% complete");
-    await expect(memory.locator(".memory-quality-gaps")).toHaveCount(0);
-    await expect(memory.locator(".memory-line-gaps")).toHaveText(
-      "1 item needs a Product link",
-    );
-
-    // Zero gaps shows 100% complete under Quality checks without implying paid.
-    harness.mock.contexts.set(ORDER_URL, {
-      purchase: purchase({
-        stage: "itemized",
-        completenessScore: 1,
-        openGapCount: 0,
-        openGaps: [],
-        itemized: true,
-        unlinkedItemCount: 0,
-        missingCoverCount: 0,
-        recommendedAction: "view",
-      }),
-      orderStatus: "complete",
-    });
-    await popupFor(options, order);
-    await expect(memory).toContainText("Quality checks");
-    await expect(memory).toContainText("100% complete");
-    await expect(memory).toContainText("Itemized");
-    await expect(memory).not.toContainText("Settled");
-    await expect(memory.locator(".memory-gaps")).toHaveCount(0);
-    await expect(memory.locator(".meter-fill-pos")).toHaveCount(1);
-    await expect(
-      memory.getByRole("link", { name: "Open in Cubby ↗" }),
-    ).toHaveAttribute("href", href);
-    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
-      "href",
-      "cubby://entity/PUR-SYN42",
-    );
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("the popup shows live Cubby memory for a known product and fuzzy match requires explicit choice", async () => {
+test("a known product says so, and a possible match needs an explicit choice", async () => {
   const harness = await launch("consented");
   try {
     await serveFixtures(harness);
@@ -453,13 +284,14 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
     const options = await connect(harness);
     const product = await visit(harness, PRODUCT_URL);
     await popupFor(options, product);
-    const memory = options.locator("#memory");
-    await expect(memory).toContainText("PRD-SYN27");
-    await expect(memory).toContainText("Synthetic Kettle");
-    await expect(memory).toContainText("Bought 2×");
-    await expect(memory).toContainText("$17.99");
-    await expect(memory).toContainText("Pantry (2)");
-    await expect(options.locator("#clipper")).toBeHidden();
+    const answer = options.locator("#answer");
+    await expect(answer).toContainText("This product is in Cubby");
+    await expect(answer).toContainText("Synthetic Kettle");
+    await expect(options.locator("#answer-facts li")).toHaveText([
+      "Bought 2 times",
+      "Last on Jan 15, 2026",
+    ]);
+    await expect(answer.getByRole("button")).toHaveCount(0);
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({
       url: PRODUCT_URL,
       canonicalUrl: PRODUCT_URL,
@@ -470,7 +302,7 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
       ]),
     });
 
-    // Fuzzy Jev match: shows "Looks like [Name]" + explicit Link vs Save as new.
+    // A possible match asks instead of guessing.
     harness.mock.contexts.set(PRODUCT_URL, {
       product: null,
       fuzzyProduct: {
@@ -508,22 +340,17 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
       ],
     });
     await popupFor(options, product);
-    await expect(memory).toContainText("Possible match");
-    await expect(memory).toContainText("Looks like Synthetic Matte Kettle");
-    await expect(options.locator("#similar")).toContainText(
-      "Synthetic Pour-Over Kettle",
-    );
+    await expect(answer).toContainText("Is this a product you already have?");
+    await expect(answer).toContainText("Synthetic Matte Kettle");
 
     // Clicking "Save as new" does NOT auto-bind targetProductId.
-    await memory.getByRole("button", { name: "Save as new" }).click();
+    await answer.getByRole("button", { name: "Save as new product" }).click();
     await expect.poll(() => harness.mock.clips.length).toBe(1);
     expect(harness.mock.clips[0]!.targetProductId).toBeUndefined();
 
-    // Clicking "Link & enrich existing" binds targetProductId explicitly.
+    // Clicking "Link this page" binds targetProductId explicitly.
     await popupFor(options, product);
-    await memory
-      .getByRole("button", { name: "Link & enrich existing" })
-      .click();
+    await answer.getByRole("button", { name: "Link this page" }).click();
     await expect.poll(() => harness.mock.clips.length).toBe(2);
     expect(harness.mock.clips[1]!.targetProductId).toBe("PRD-SYN88");
   } finally {
@@ -538,15 +365,12 @@ test("a recipe saves in one click, with no form values, scripts or tokens", asyn
     const options = await connect(harness);
     const recipe = await visit(harness, RECIPE_URL);
     await popupFor(options, recipe);
-    await expect(options.locator("#clip-kind")).toHaveText("Recipe");
     await options.getByRole("button", { name: "Save recipe" }).click();
-    await expect(options.locator("#clip-result")).toContainText(
+    await expect(options.locator("#answer-note")).toContainText(
       "Saved recipe to Cubby.",
     );
     await expect(
-      options
-        .locator("#clip-result")
-        .getByRole("link", { name: "Open in Cubby ↗" }),
+      options.getByRole("link", { name: "Open in Cubby" }),
     ).toHaveAttribute("href", `${harness.mock.origin}/RCP-SYN22`);
     const [clip] = harness.mock.callsTo("clip");
     const body = clip!.body as Record<string, unknown>;
@@ -569,7 +393,7 @@ test("a recipe saves in one click, with no form values, scripts or tokens", asyn
   }
 });
 
-test("an unseen product attaches to a Project with a note and an order list launches store investigation", async () => {
+test("an unseen page saves to a project or a task in two clicks, with a note", async () => {
   const harness = await launch("consented");
   try {
     await serveFixtures(harness);
@@ -582,17 +406,32 @@ test("an unseen product attaches to a Project with a note and an order list laun
     const options = await connect(harness);
     const product = await visit(harness, PRODUCT_URL);
     await popupFor(options, product);
-    await expect(options.locator("#clip-kind")).toHaveText("Product");
-    await expect(options.locator("#clip-title")).toHaveText("Synthetic Kettle");
-    await options.getByLabel("Attach to Project").check();
-    const save = options.getByRole("button", { name: "Save product" });
-    await expect(save).toBeDisabled();
-    await options.getByLabel("Search destinations").fill("kitchen");
-    await expect(options.locator("#clip-picker li")).toHaveCount(1);
-    await options.getByLabel("Kitchen refresh").check();
+    await expect(options.locator("#answer")).toContainText("Not in Cubby yet");
+    await options.getByText("More ways to save").click();
     await options.getByLabel("Variant or note").fill("Matte black");
-    await save.click();
-    await expect(options.locator("#clip-result")).toContainText(
+    await options.getByRole("button", { name: "Kitchen refresh" }).click();
+    await expect(options.locator("#answer-note")).toContainText(
+      "Saved this page.",
+    );
+    const saved = {
+      action: "save_page_to_project",
+      url: PRODUCT_URL,
+      title: "Synthetic Kettle",
+      note: "Matte black",
+    };
+    expect(harness.mock.callsTo("quick-action").at(-1)!.body).toEqual({
+      ...saved,
+      target: { kind: "project", shortcode: "PRJ-SYN23" },
+    });
+    await options.getByLabel("Save to a project or task").fill("shelves");
+    await options.getByRole("button", { name: "Hang the shelves" }).click();
+    await expect
+      .poll(() => harness.mock.callsTo("quick-action").at(-1)!.body)
+      .toEqual({ ...saved, target: { kind: "task", shortcode: "TSK-SYN25" } });
+
+    // Without a project, the note goes ahead of the page text.
+    await options.getByRole("button", { name: "Save product" }).click();
+    await expect(options.locator("#answer-note")).toContainText(
       "Saved product",
     );
     const body = harness.mock.callsTo("clip")[0]!.body as Record<
@@ -601,7 +440,6 @@ test("an unseen product attaches to a Project with a note and an order list laun
     >;
     expect(body).toMatchObject({
       destination: "product",
-      targetProjectId: "PRJ-SYN23",
       canonicalUrl: PRODUCT_URL,
     });
     expect(body["candidateImageUrls"]).toBeUndefined();
@@ -612,23 +450,60 @@ test("an unseen product attaches to a Project with a note and an order list laun
     const staged = (body["stagedMediaKeys"] ?? []) as string[];
     for (const key of staged)
       expect(harness.mock.uploads.get(key)?.bytes).toBeGreaterThan(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
 
-    // Visiting a store order list offers direct Pi vendor_account investigation.
+test("a plain page offers a project or task, and a bank page offers nothing to save", async () => {
+  const harness = await launch("consented");
+  try {
+    const plain = "https://fixtures.example/reading-list";
+    const bank = "https://fixtures.example/cardmember/recent";
+    await harness.serve(
+      bank,
+      "<title>Recent charges</title><h1>Recent charges</h1>",
+    );
+    await harness.serve(
+      plain,
+      "<title>Synthetic list</title><h1>Synthetic list</h1>",
+    );
+    const options = await connect(harness);
+    await popupFor(options, await visit(harness, plain));
+    await expect(options.getByText("Save this page")).toBeVisible();
+    // Open already, so finding a project is the first step.
+    await options.getByLabel("Save to a project or task").fill("shelves");
+    await options.getByRole("button", { name: "Hang the shelves" }).click();
+    await expect(options.locator("#answer-note")).toContainText(
+      "Saved this page.",
+    );
+    await popupFor(options, await visit(harness, bank));
+    await expect(options.locator("#answer-title")).toHaveText(
+      "Not in Cubby yet",
+    );
+    await expect(options.locator("#answer").getByRole("button")).toHaveCount(0);
+    await expect(options.locator("#more")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("an order list starts one check of that store account", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
     const listPage = await visit(harness, LIST_URL);
     await popupFor(options, listPage);
-    await options.locator("#settings > summary").click();
+    await openSettings(options);
     await options
       .getByRole("button", { name: "Enable checks for this account" })
       .click();
     await expect(options.locator("#order-history-message")).toContainText(
-      "You can still use Ask Pi",
+      "a store account Capture can recognize",
     );
     expect(harness.mock.investigations).toHaveLength(0);
-    await options
-      .getByRole("button", {
-        name: "Review order history",
-      })
-      .click();
+    await options.getByRole("button", { name: "Back to page" }).click();
+    await options.getByRole("button", { name: "Check these orders" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "vendor_account",
@@ -656,17 +531,16 @@ test("an unseen product saves to a chosen member wishlist with a note", async ()
     const options = await connect(harness);
     const product = await visit(harness, PRODUCT_URL);
     await popupFor(options, product);
-    await expect(options.locator("#clip-kind")).toHaveText("Product");
-    await options.getByLabel("Save to Wishlist").check();
-    const save = options.getByRole("button", { name: "Save to wishlist" });
-    await expect(save).toBeEnabled();
-    await options.getByLabel("Jamie").check();
+    await options.getByText("More ways to save").click();
+    const wishlist = options.getByRole("combobox", { name: "Wishlist" });
+    await expect(wishlist).toHaveValue("LPY-SYN2");
+    await wishlist.selectOption("Jamie");
     await options.getByLabel("Variant or note").fill("Sage green, medium");
     await options
-      .getByLabel("Tags (comma-separated)")
+      .getByLabel("Wishlist tags, separated by commas")
       .fill("outerwear, gift idea");
-    await save.click();
-    await expect(options.locator("#clip-result")).toContainText(
+    await options.getByRole("button", { name: "Save to wishlist" }).click();
+    await expect(options.locator("#answer-note")).toContainText(
       "Saved product",
     );
     const body = harness.mock.callsTo("clip")[0]!.body as Record<
@@ -735,8 +609,8 @@ test("the deny list keeps auth and denied pages unread, and the checkout badge s
     for (const page of [auth, blocked]) {
       const sent = harness.mock.calls.length;
       await popupFor(options, page);
-      await expect(options.locator("#result")).toHaveText(
-        "Cubby doesn’t read this page.",
+      await expect(options.locator("#answer-title")).toHaveText(
+        "Cubby doesn’t read this page",
       );
       const clip = await options.evaluate(async (url) => {
         const [tab] = (await chrome.tabs.query({})).filter(

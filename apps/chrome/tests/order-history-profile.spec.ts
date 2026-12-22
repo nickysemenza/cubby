@@ -18,6 +18,7 @@ import {
   popupFor,
   quiet,
   visit,
+  openSettings,
 } from "./harness.ts";
 import { shopAccount } from "./mock-cubby.ts";
 
@@ -47,7 +48,7 @@ test("generic order history requires the original store account to resume", asyn
         key,
       );
     await popupFor(options, history);
-    await options.locator("#settings > summary").click();
+    await openSettings(options);
     const section = options.locator("#order-history-profiles");
     const status = section.getByRole("status");
     const enable = section.getByRole("button", {
@@ -429,22 +430,17 @@ test("a store order grid uses the host and visible order numbers and exposes Rec
       .poll(() => harness.mock.callsTo("context").length)
       .toBeGreaterThanOrEqual(1);
 
-    const current = options.locator("#current");
-    for (const code of [shopAccount.vendorId, shopAccount.vendorAccountId]) {
-      await expect(
-        current.getByRole("link").filter({ hasText: code }),
-      ).toHaveAttribute("href", new RegExp("/" + code + "$", "u"));
-    }
-    const ask = current.getByRole("group", { name: "Ask Pi" });
     await expect(
-      ask.getByRole("combobox", { name: "Reconcile now" }),
-    ).toBeVisible();
-    await expect(
-      ask.getByRole("checkbox", { name: /Attach this page/u }),
-    ).toHaveCount(0);
+      options.getByRole("link", {
+        name: `Open ${shopAccount.vendorName} in Cubby`,
+      }),
+    ).toHaveAttribute(
+      "href",
+      new RegExp("/" + shopAccount.vendorAccountId + "$", "u"),
+    );
     await quiet();
 
-    await options.locator("#settings > summary").click();
+    await openSettings(options);
     const section = options.locator("#order-history-profiles");
     await expect(
       section.getByRole("button", { name: "Enable checks for this account" }),

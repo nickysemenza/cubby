@@ -291,7 +291,9 @@ test("a history with detail buttons cannot be saved as a single receipt", async 
     const options = await connect(harness);
     const tab = await visit(harness, page);
     await popupFor(options, tab);
-    await expect(options.locator("#clip-kind")).toHaveText("Orders");
+    await expect(options.locator("#answer-title")).toContainText(
+      "order history",
+    );
     await expect(options.locator("#clip-save")).toBeHidden();
     expect(passiveClips(harness)).toHaveLength(0);
   } finally {
@@ -315,7 +317,9 @@ test("a filtered history with only one detail control stays out of receipt captu
     const options = await connect(harness);
     const tab = await visit(harness, page);
     await popupFor(options, tab);
-    await expect(options.locator("#clip-kind")).toHaveText("Orders");
+    await expect(options.locator("#answer-title")).toContainText(
+      "order history",
+    );
     await expect(options.locator("#clip-save")).toBeHidden();
     const lookups = harness.mock.calls.filter(
       (call) => call.path === "/api/capture/context",
@@ -323,7 +327,7 @@ test("a filtered history with only one detail control stays out of receipt captu
     expect(lookups.length).toBeGreaterThan(0);
     for (const lookup of lookups)
       expect(lookup.body).toEqual({ url: `${ACCOUNT}/` });
-    await options.getByRole("button", { name: "Review order history" }).click();
+    await options.getByRole("button", { name: "Check these orders" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "vendor_account",
@@ -367,7 +371,9 @@ test("order list cards with #number and card-wrapping links classify as order_li
     await quiet(1_500);
     expect(passiveClips(harness)).toHaveLength(0);
     await popupFor(options, tab);
-    await expect(options.locator("#clip-kind")).toHaveText("Orders");
+    await expect(options.locator("#answer-title")).toContainText(
+      "order history",
+    );
     await expect(options.locator("#clip-save")).toBeHidden();
   } finally {
     await harness.cleanup();

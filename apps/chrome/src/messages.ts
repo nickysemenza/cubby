@@ -1,7 +1,4 @@
-import type {
-  AccountReconciliationRequest,
-  BrowserHistoryProfile,
-} from "@cubby/schemas/browser-repair";
+import type { BrowserHistoryProfile } from "@cubby/schemas/browser-evidence";
 /**
  * Requests the popup sends the worker. Only the extension's own pages may
  * send them; the worker checks the sender before acting.
@@ -13,9 +10,7 @@ import {
   type ContextRequest,
   type ProductIdentifier,
   type QuickActionRequest,
-  type RunDecisionRequest,
   type RunInterventionRequest,
-  type RunUndoRequest,
 } from "./api.ts";
 import type { ClipTargets } from "./clip.ts";
 import type { PageKind, PassiveDecision } from "./inspect.ts";
@@ -34,10 +29,7 @@ export type Detected = {
   orderLocatorUrl: string | null;
   /** Visible order IDs on an order-history page for live reconciliation diff. */
   visibleOrderIds?: string[];
-  /** Comparable offer price detected on a product page. */
-  pagePrice?: number;
-  pageCurrency?: string;
-  /** Deterministic passive eligibility decision from Rust. */
+  /** Whether this page may be saved without a click. */
   passiveDecision?: PassiveDecision;
   /** Short trimmed excerpt of the page body for fuzzy catalog matching (only on product/recipe/order pages). */
   snippet?: string;
@@ -62,71 +54,33 @@ export type WorkerRequest =
       expectedGrantId?: string;
     }
   | { type: "detect"; tabId: number }
-  | {
-      type: "set-tab-badge";
-      tabId: number;
-      badge: "known" | "order" | "clear";
-      title?: string;
-    }
+  | { type: "set-tab-badge"; tabId: number; title: string }
   | {
       type: "investigate";
-      includedOnly?: true;
-      reconciliation?: AccountReconciliationRequest;
-      targetKind: "purchase" | "vendor_account" | "product";
+      targetKind: "purchase" | "vendor_account";
       shortcode: string;
       url?: string;
       tabId?: number;
       focusOrderIds?: string[];
       focusPurchaseShortcodes?: string[];
       targetLabel: string;
-      imageUrl?: string;
       expectedGrantId?: string;
     }
   | { type: "run-status"; runShortcode: string }
-  | {
-      type: "run-decision";
-      runShortcode: string;
-      decision: RunDecisionRequest;
-      expectedGrantId?: string;
-    }
   | {
       type: "run-intervention";
       runShortcode: string;
       intervention: RunInterventionRequest;
       expectedGrantId?: string;
     }
-  | {
-      type: "run-undo";
-      runShortcode: string;
-      undo: RunUndoRequest;
-      expectedGrantId?: string;
-    }
-  | {
-      type: "run-screenshot";
-      runShortcode: string;
-      tabId: number;
-      note?: string;
-      expectedGrantId?: string;
-    }
-  | {
-      type: "search";
-      query: string;
-      limit?: number;
-      kinds?: Array<
-        "product" | "recipe" | "project" | "task" | "location" | "purchase"
-      >;
-      expectedOrigin: string;
-      expectedInstallationId: string;
-      expectedGrantId?: string;
-    }
+  /** Finds the project or task a page belongs to. */
+  | { type: "search"; query: string; expectedGrantId: string }
   | {
       type: "quick-action";
       action: QuickActionRequest;
       expectedGrantId?: string;
     }
   | { type: "open-url-tab"; url: string }
-  | { type: "dismiss-active-run"; runShortcode?: string }
-  | { type: "select-active-run"; runShortcode: string }
   | { type: "sync-config" }
   | {
       type: "check-now";
@@ -189,10 +143,6 @@ export function contextRequest(detected: Detected): ContextRequest {
       : {}),
     ...(title ? { title } : {}),
     ...(snippet ? { snippet } : {}),
-    ...(detected.pagePrice !== undefined
-      ? { pagePrice: detected.pagePrice }
-      : {}),
-    ...(detected.pageCurrency ? { pageCurrency: detected.pageCurrency } : {}),
   };
 }
 
