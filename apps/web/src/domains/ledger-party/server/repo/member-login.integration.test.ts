@@ -3,10 +3,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
-import {
-  listMemberLogins,
-  setMemberLoginParty,
-} from "~/domains/ledger-party/server/repo/member-login";
+import { listMemberLogins } from "~/domains/ledger-party/server/repo/member-login";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { getDb } from "~/server/db/helpers/core";
 import { user } from "~/server/db/schema";
 

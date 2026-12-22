@@ -8,7 +8,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import {
   completeMemberSessionAssignment,
   startMemberSession,

@@ -5,7 +5,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import * as schema from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { account as googleAccount } from "~/server/db/auth.schema";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { resolveDateRange } from "~/lib/date-range-presets";

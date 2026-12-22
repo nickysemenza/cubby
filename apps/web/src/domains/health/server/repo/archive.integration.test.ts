@@ -21,7 +21,7 @@ import { createDefaultCoachingService } from "~/domains/coaching/server/service/
 import { registerDeviceInstall } from "~/domains/device/server/repo/device-participation";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
-import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import {
   commitRecipeTotals,
   markRecipesStale,
