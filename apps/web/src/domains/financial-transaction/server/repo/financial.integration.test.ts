@@ -580,9 +580,8 @@ describe("financial repositories — critical invariants", () => {
       amount: 100,
     });
     const scheduled = await readPurchaseById(ctx.db, schedule.uuid);
-    // The displayed total still carries the whole commitment...
-    expect(scheduled.expenseTotal).toBe(500);
-    // ...but settlement only answers for the $100 actually incurred.
+    // The displayed total and settlement both answer only for the $100 incurred.
+    expect(scheduled.expenseTotal).toBe(100);
     expect(scheduled.financialReconciliation).toMatchObject({
       status: "match",
       delta: 0,
