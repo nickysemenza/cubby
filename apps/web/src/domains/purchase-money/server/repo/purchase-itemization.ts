@@ -29,6 +29,7 @@ import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
+import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import type { Database } from "~/server/db";
@@ -290,6 +291,10 @@ const receiptSchema = z.object({
           factKeys: z.array(z.string()),
         }),
         afterDigest: z.string(),
+        /** The open question this write closed with it. */
+        question: z
+          .object({ id: z.string(), updatedAt: z.iso.datetime() })
+          .nullable(),
       }),
     )
     .default([]),
@@ -602,7 +607,10 @@ export async function recordItemization(
     | "joined"
   > & {
     purchaseId: PurchaseId;
-    heldCopies: readonly Observation[];
+    heldCopies: readonly {
+      copy: Observation;
+      question: ItemizationReceipt["heldCopies"][number]["question"];
+    }[];
     orderSubjects: string[];
     before: ItemizationGraph;
     after: ItemizationGraph;
@@ -621,7 +629,7 @@ export async function recordItemization(
   );
   const own = new Set([
     input.observationId,
-    ...heldCopies.map((copy) => copy.id),
+    ...heldCopies.map(({ copy }) => copy.id),
   ]);
   const fixed = (graph: ItemizationGraph) =>
     Object.entries(graph.purchase).filter(([key]) => !ENRICHED_FIELDS.has(key));
@@ -672,10 +680,11 @@ export async function recordItemization(
       (entry) => entry.id === input.observationId,
     ),
     heldCopies: await Promise.all(
-      heldCopies.map(async (copy) => ({
+      heldCopies.map(async ({ copy, question }) => ({
         id: copy.id,
         was: heldCopyState(copy),
         afterDigest: await heldCopyDigest(tx, copy.id),
+        question,
       })),
     ),
     decisionsBefore: after.decisions.flatMap((state) => {
@@ -928,7 +937,7 @@ export async function undoPurchaseItemization(
         purchaseId: linkedTo,
       });
     }
-    for (const { id, was: held } of receipt.heldCopies)
+    for (const { id, was: held, question } of receipt.heldCopies) {
       await q
         .update(sourceOrderObservation)
         .set({
@@ -938,6 +947,8 @@ export async function undoPurchaseItemization(
             : null,
         })
         .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
+      if (question) await reopenNeedsYouQuestion(tx, question);
+    }
 
     const by = decisionActor(actor);
     await q.insert(decision).values([

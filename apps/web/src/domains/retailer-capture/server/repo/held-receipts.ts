@@ -9,6 +9,7 @@ import { cents } from "@cubby/schemas/values/money";
 import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 import { sortBy } from "es-toolkit";
 
+import { closeNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
 import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import {
@@ -184,7 +185,7 @@ export async function mergeHeldReceiptAliases(
 
 type Observation = typeof sourceOrderObservation.$inferSelect;
 
-export async function dropHold(tx: Database, observation: Observation) {
+async function dropHold(tx: Database, observation: Observation) {
   const extraction = importExtractionOutcome.parse(
     withoutBrowserReviewHold(observation.extraction),
   );
@@ -206,6 +207,41 @@ export async function releaseHold(
   await releaseHeldCaptureDecisions(tx, actor, updated);
   return updated;
 }
+
+const HELD_BY = "Held by the Browser Companion: ";
+export const holdDetail = (reasons: readonly string[]) =>
+  `${HELD_BY}${reasons.join(", ")}.`;
+
+/** What a proven order page answers. Any other reason is the member's. */
+const PAGE_ANSWERS = new Set([
+  "sum_mismatch",
+  "ambiguous_tender",
+  "uncorroborated",
+  "page_conflict_cue",
+  "extraction_warnings",
+]);
+
+/** Why a held copy still needs its member, whatever a page proves. */
+export function memberReasons({ extraction }: Observation) {
+  const detail =
+    extraction.browserReviewHold?.detail ??
+    ("detail" in extraction ? extraction.detail : "");
+  return detail.startsWith(HELD_BY)
+    ? detail
+        .slice(HELD_BY.length, -1)
+        .split(", ")
+        .filter((reason) => !PAGE_ANSWERS.has(reason))
+    : ["another reason"];
+}
+
+/** Settle a copy's hold, and close the question it left open. */
+export async function settleHold(tx: Database, copy: Observation) {
+  const freed = await dropHold(tx, copy);
+  const key = `order:purchase:${copy.id}`;
+  const [question = null] = await closeNeedsYouQuestions(tx, [key]);
+  return { freed, settled: { copy, question } };
+}
+export type SettledCopy = Awaited<ReturnType<typeof settleHold>>["settled"];
 
 type Printed = Pick<
   NonNullable<Observation["extraction"]["candidate"]>,
@@ -266,12 +302,12 @@ export async function linkHeldCopies(
   actor: ActorContext,
   copies: readonly Observation[],
   purchaseId: string,
-): Promise<Observation[]> {
-  const linked: Observation[] = [];
+): Promise<SettledCopy[]> {
+  const linked: SettledCopy[] = [];
   for (const copy of copies)
     await withTransactionDatabase(tx, async (savepoint) => {
       // What the copy itself was filed under decides nothing.
-      const freed = await dropHold(savepoint, copy);
+      const { freed, settled } = await settleHold(savepoint, copy);
       const money = await moneyVersion(savepoint);
       const [outcome] = await settleOrderEvidence(savepoint, [freed], {
         actor,
@@ -280,8 +316,9 @@ export async function linkHeldCopies(
         throw new Error(outcome?.error ?? "This copy settles elsewhere.");
       if (money !== (await moneyVersion(savepoint)))
         throw new Error("Linking this copy would move money.");
+      return settled;
     }).then(
-      () => linked.push(copy),
+      (settled) => linked.push(settled),
       (error: unknown) =>
         log.warn("copy stays held", { observationId: copy.id, error }),
     );
@@ -341,7 +378,9 @@ export async function releaseHeldReceipt(
           ),
         );
       const agreeing = held.filter(
-        (copy) => !heldCopyDifferences(copy, candidate).length,
+        (copy) =>
+          !memberReasons(copy).length &&
+          !heldCopyDifferences(copy, candidate).length,
       );
       await linkHeldCopies(tx, actor, agreeing, purchaseId);
     });

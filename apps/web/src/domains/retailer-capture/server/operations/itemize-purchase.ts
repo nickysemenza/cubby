@@ -87,11 +87,12 @@ import {
 import { isUnattended, loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import {
-  dropHold,
   findUnreleasedHolds,
   heldCopyDifferences,
   linkHeldCopies,
+  memberReasons,
   releaseHold,
+  settleHold,
 } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { isOrderTakenBack } from "../repo/order-number-guard";
@@ -292,17 +293,23 @@ async function recordCapture(
   order: ReturnType<typeof claimAsExtraction>,
   source: { externalKey: string; run: string; namesAccount: boolean },
 ) {
-  const { items } = await ingestRetailerCapture(tx, actor, ledgerPartyId, {
-    ...captureInputFromExtraction(order, {
-      vendorShortcode: binding.vendorShortcode,
-      vendorName: binding.vendorName,
-      vendorAccountShortcode: source.namesAccount
-        ? binding.vendorAccountShortcode
-        : undefined,
-      externalKey: source.externalKey,
-    }),
-    runId: parseShortcodeFor("run", source.run),
-  });
+  const { items } = await ingestRetailerCapture(
+    tx,
+    actor,
+    ledgerPartyId,
+    {
+      ...captureInputFromExtraction(order, {
+        vendorShortcode: binding.vendorShortcode,
+        vendorName: binding.vendorName,
+        vendorAccountShortcode: source.namesAccount
+          ? binding.vendorAccountShortcode
+          : undefined,
+        externalKey: source.externalKey,
+      }),
+      runId: parseShortcodeFor("run", source.run),
+    },
+    { parkNothing: true },
+  );
   const [item] = items;
   return item
     ? readCapturedObservation(tx, {
@@ -736,18 +743,30 @@ async function writeItemization(
     aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
     exceptIds: ownHolds,
   });
-  const heldCopies = await agreeingCopies(tx, holds, order, {
-    vendorIds: [...vendor.vendorIds, target.vendorId],
-    ledgerPartyId: member.ledgerPartyId,
-  });
-
-  // This explicit request answers the member's earlier undo of this order.
-  if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
-  await releaseUndoneOrder(tx, actor, {
+  const undoneScope = {
     vendorIds: [...vendor.vendorIds, target.vendorId],
     ledgerPartyId: member.ledgerPartyId,
     candidate: { orderId: order.orderId },
-  });
+  };
+  // A member may ask again for what they took back. Cubby alone never does.
+  if (
+    (holds.length || isUnattended(loaded.run)) &&
+    (await matchUndoneOrder(tx, {
+      ...undoneScope,
+      booking: { totalMinor, date: order.orderedAt },
+      hasMemberTarget: false,
+      linkedPurchaseId: null,
+    }))
+  )
+    refuse(
+      "held",
+      "This is an order whose items a member took back. Only the member can settle it.",
+    );
+  const heldCopies = await agreeingCopies(tx, holds, order);
+
+  // This explicit request answers the member's earlier undo of this order.
+  if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
+  await releaseUndoneOrder(tx, actor, undoneScope);
 
   let [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id),
@@ -770,7 +789,9 @@ async function writeItemization(
   );
   if (observation && ownHolds.includes(observation.id))
     await releaseHold(tx, actor, observation);
-  for (const copy of heldPage) await dropHold(tx, copy);
+  const settled = await Promise.all(
+    heldPage.map(async (copy) => (await settleHold(tx, copy)).settled),
+  );
   if (observation && isBrowserReviewHeld(observation.extraction))
     observation = await capture();
   if (!observation || isBrowserReviewHeld(observation.extraction))
@@ -835,7 +856,7 @@ async function writeItemization(
     effectiveVendorId: target.vendorId,
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
-    heldCopies: [...heldPage, ...linked],
+    heldCopies: [...settled, ...linked],
     orderSubjects,
     before: parts?.before ?? before,
     after,
@@ -854,12 +875,11 @@ async function writeItemization(
 }
 
 /** The held copies of this order that its proven page settles. Refuses, naming
- * the receipt and what differs, when one disagrees or the order was undone. */
+ * the receipt and why, when one disagrees or is held for its member. */
 async function agreeingCopies(
   tx: Database,
   ids: readonly string[],
   order: ReturnType<typeof claimAsExtraction>,
-  scope: { vendorIds: readonly string[]; ledgerPartyId: LedgerPartyId },
 ) {
   if (!ids.length) return [];
   const copies = await repositoryQueries(tx)
@@ -879,19 +899,13 @@ async function agreeingCopies(
         : { amount, cardLastFour: cardLastFour ?? undefined },
     ),
   };
-  const isUndone = await matchUndoneOrder(tx, {
-    ...scope,
-    candidate,
-    booking: { totalMinor: moneyToMinor(order.total!), date: order.orderedAt },
-    hasMemberTarget: false,
-    linkedPurchaseId: null,
-  });
   for (const copy of copies) {
     const differing = heldCopyDifferences(copy, candidate).join(", ");
-    if (isUndone || differing)
+    const kept = memberReasons(copy).join(", ");
+    if (differing || kept)
       refuse(
         "held",
-        `The receipt held for a member's review since ${copy.createdAt.toISOString().slice(0, 10)} ${differing ? `differs from this page in: ${differing}` : "is of an order whose items a member took back"}.`,
+        `The receipt held for a member's review since ${copy.createdAt.toISOString().slice(0, 10)} ${differing ? `differs from this page in: ${differing}` : `is held for: ${kept}`}.`,
       );
   }
   return copies;

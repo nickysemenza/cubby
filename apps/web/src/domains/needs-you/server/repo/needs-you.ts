@@ -122,6 +122,14 @@ export async function dismissNeedsYouByDedupeKeys(
   db: Database,
   keys: readonly string[],
 ): Promise<number> {
+  return (await closeNeedsYouQuestions(db, keys)).length;
+}
+
+/** Closes the open ones and says which, for {@link reopenNeedsYouQuestion}. */
+export async function closeNeedsYouQuestions(
+  db: Database,
+  keys: readonly string[],
+) {
   const rows = await repositoryQueries(db)
     .update(needsYouQuestion)
     .set({
@@ -134,8 +142,31 @@ export async function dismissNeedsYouByDedupeKeys(
         eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
       ),
     )
-    .returning({ id: needsYouQuestion.id });
-  return rows.length;
+    .returning({
+      id: needsYouQuestion.id,
+      updatedAt: needsYouQuestion.updatedAt,
+    });
+  return rows.map(({ id, updatedAt }) => ({
+    id,
+    updatedAt: updatedAt.toISOString(),
+  }));
+}
+
+/** Undoes that close, unless the question changed since. */
+export async function reopenNeedsYouQuestion(
+  db: Database,
+  closed: { id: string; updatedAt: string },
+) {
+  await repositoryQueries(db)
+    .update(needsYouQuestion)
+    .set({ status: needsYouQuestionStatus.enum.open, updatedAt: new Date() })
+    .where(
+      and(
+        eq(needsYouQuestion.id, closed.id),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.dismissed),
+        eq(needsYouQuestion.updatedAt, new Date(closed.updatedAt)),
+      ),
+    );
 }
 
 /**

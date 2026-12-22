@@ -32,6 +32,7 @@ import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   controlRun,
@@ -67,6 +68,7 @@ import {
   run,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
@@ -2570,6 +2572,53 @@ ${printed}`;
       expect(await home.admit()).toBeNull();
       expect(await repairs()).toBe(1);
     });
+
+    it.each(["this purchase", "another purchase"])(
+      "never itemizes again an order a member took back from %s, with no copy held",
+      async (where) => {
+        const { home, target, itemize } = await readyToItemize();
+        if (where === "this purchase") {
+          const first = await itemize("earlier");
+          if (first.status !== "applied") throw Error("fixture");
+          await undoPurchaseItemization(
+            ctx.db,
+            { ...ctx.actor, writeSource: "repair_undo" },
+            { purchaseId: target.id, receiptRef: first.receiptRef },
+          );
+        } else {
+          const undone = await home.order("SYN-9009");
+          await recordUndoneOrder(
+            ctx.db,
+            ctx.actor,
+            { orderId: "SYN-1001" },
+            {
+              purchaseId: undone.id,
+              receiptRef: "synthetic",
+              vendorId: home.vendor.id,
+              ledgerPartyId: home.party.id,
+              totalMinor: 2000,
+              date: target.date,
+            },
+          );
+        }
+        const decisions = await q().select().from(decision);
+        const outcome = await itemize("later").catch((error: Error) => ({
+          status: "refused",
+          detail: error.message,
+        }));
+        expect(outcome).toMatchObject({
+          status: "refused",
+          detail: expect.stringMatching(/a member took back|no longer active/),
+        });
+        expect(await q().select().from(decision)).toEqual(decisions);
+        expect(
+          await q().$count(
+            expense,
+            and(eq(expense.lineBasis, "item_line"), notDeleted(expense)),
+          ),
+        ).toBe(0);
+      },
+    );
 
     it.each([
       "waived",

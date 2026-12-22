@@ -256,6 +256,8 @@ export async function ingestRetailerCapture(
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
+    /** Park nothing on a held observation: the caller answers for its hold. */
+    parkNothing?: boolean;
     /**
      * Hold every order for review with this detail instead of letting it
      * settle (Browser Companion clips that failed a gate). The hold is
@@ -694,6 +696,7 @@ export async function ingestRetailerCapture(
         );
       }
 
+      if (parkedSubject && deps?.parkNothing) itemDecisions.length = 0;
       decisions.push(...itemDecisions);
 
       items.push({

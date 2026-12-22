@@ -119,6 +119,7 @@ import {
 } from "../repo/grants";
 import {
   findUnreleasedHold,
+  holdDetail,
   mergeHeldReceiptAliases,
 } from "../repo/held-receipts";
 import { buildKnownIndex } from "../repo/known-index";
@@ -874,9 +875,7 @@ function clipPorts(
           };
         }
         const reasons = [...gateReasons];
-        const reviewHold = reasons.length
-          ? `Held by the Browser Companion: ${reasons.join(", ")}.`
-          : null;
+        const reviewHold = reasons.length ? holdDetail(reasons) : null;
         const out = await ingestRetailerCapture(
           tx,
           actor,
