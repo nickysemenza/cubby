@@ -224,6 +224,8 @@ export const productionWorker = defineWorker({
   },
   exports: {
     DurableObjectSql: exports.worker(),
+    // Runs a coordinator's Cubby calls outside its Durable Object (ctx.exports).
+    PurchaseRunServices: exports.worker(),
     // Retired: its storage held only wake deadlines and event history.
     JobSchedulerDurableObject: exports.durableObject({ state: "deleted" }),
     AiGatewayEgressDurableObject: exports.durableObject({

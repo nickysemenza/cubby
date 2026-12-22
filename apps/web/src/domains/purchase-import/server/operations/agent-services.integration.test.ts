@@ -107,6 +107,7 @@ import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/sh
 import * as repairShop from "~/domains/shop/server/operations/repair-shop";
 import { shopOrderFixture } from "~/domains/shop/server/policy/order.fixtures";
 import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
+import * as retry from "~/lib/retry";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as conversion from "~/server/ai/markdown-conversion";
@@ -180,6 +181,9 @@ import {
 } from "./agent-services";
 import { repairSignalKey } from "./repair-signal";
 import { reconcileSettledRun } from "./run-review";
+import { withRemoteRunServices } from "./run-service-client";
+import { executeRunServiceCall } from "./run-service-executor";
+import type { RunServiceCaller, RunServiceRpc } from "./run-service-rpc";
 
 // Integration files share a worker's module graph, and the pricing client
 // caches its first catalog (or a failed fetch, as null) per instance. Load a
@@ -247,6 +251,37 @@ describe("non-agent host service authority", () => {
       host: runServicesFor(env, testExecutionCtx, owned.id),
     };
   }
+  /** `host` as its coordinator sees it: every executor call crosses the RPC boundary. */
+  function coordinatorServices(
+    env: Env,
+    host: ReturnType<typeof runServicesFor>,
+    runId: string,
+    claim: () => { token: string; generation: string } | undefined,
+    link: {
+      arrives?: (caller: RunServiceCaller) => RunServiceCaller;
+      losesAnswer?: () => boolean;
+    } = {},
+  ) {
+    const stub: RunServiceRpc = {
+      call: async (sentTurn, method, args, caller) => {
+        const answer = await executeRunServiceCall(
+          env,
+          testExecutionCtx,
+          structuredClone(sentTurn),
+          method,
+          structuredClone(args),
+          link.arrives?.(caller) ?? caller,
+        );
+        if (link.losesAnswer?.()) throw new Error("Synthetic isolate reset");
+        // workerd passes a Response as itself.
+        return answer.ok && answer.value instanceof Response
+          ? answer
+          : structuredClone(answer);
+      },
+    };
+    return withRemoteRunServices(host, stub, runId, claim, () => true);
+  }
+
   it("rejects broad MCP on a non-agent Run before delegation or endpoint dispatch", async () => {
     const { host } = await services();
     await expect(
@@ -654,7 +689,7 @@ describe("non-agent host service authority", () => {
   });
 
   it("lets a private repair Run make its one write, and only the member undo it", async () => {
-    const { party, owned, host } = await services();
+    const { party, owned, env, host: local } = await services();
     const db = getDb(ctx.db);
     const day = "2026-02-03";
     const url = "https://store.example/orders/1001";
@@ -729,6 +764,20 @@ describe("non-agent host service authority", () => {
       .select({ id: browserCompanionGrant.id })
       .from(browserCompanionGrant);
     const generation = crypto.randomUUID();
+    let turn: string | undefined = generation;
+    let token = "turn";
+    let lostAnswers = 0;
+    let arrives = (caller: RunServiceCaller) => caller;
+    const host = coordinatorServices(
+      env,
+      local,
+      owned.id,
+      () => (turn ? { token, generation: turn } : undefined),
+      {
+        arrives: (caller) => arrives(caller),
+        losesAnswer: () => lostAnswers-- > 0,
+      },
+    );
     const setMode = (mode: "repair" | "investigate") =>
       db
         .update(run)
@@ -817,12 +866,17 @@ describe("non-agent host service authority", () => {
       action: string,
       input: object,
       operationId = `itemize:${++attempt}`,
+      signal?: AbortSignal,
     ) =>
-      invoke("run", {
-        action,
-        input: z.record(z.string(), z.json()).parse(input),
-        _runExecution: { runId: owned.id, generation, operationId },
-      });
+      invoke(
+        "run",
+        {
+          action,
+          input: z.record(z.string(), z.json()).parse(input),
+          _runExecution: { runId: owned.id, generation, operationId },
+        },
+        signal,
+      );
 
     // The second reader answers from the page. No refusal below may ask it.
     using reader = vi
@@ -882,14 +936,102 @@ describe("non-agent host service authority", () => {
       "synthetic-model",
     );
     expect(http.status).toBe(401);
+    // The executing side checks the turn, grant, owner and status itself.
+    const refusedWhile = async (change: object, restore: object) => {
+      if (Object.keys(change).length)
+        await db.update(run).set(change).where(eq(run.id, owned.id));
+      const outcome = await call("itemize_purchase", request).then(
+        (result) => result.isError,
+        (error: Error) => `${error.name}: ${error.message}`,
+      );
+      await db.update(run).set(restore).where(eq(run.id, owned.id));
+      return outcome;
+    };
+    const lapsed = expect.stringMatching(/^ClaimLapsedError: /);
+    expect(
+      await refusedWhile(
+        { dispatchEventId: crypto.randomUUID() },
+        { dispatchEventId: generation },
+      ),
+    ).toEqual(lapsed);
+    expect(
+      await refusedWhile({ status: "failed" }, { status: "running" }),
+    ).toEqual(lapsed);
+    turn = crypto.randomUUID();
+    await expect(call("itemize_purchase", request)).rejects.toMatchObject({
+      name: "ClaimLapsedError",
+    });
+    turn = generation;
+    // The claim ends, is replaced, or cannot be confirmed after the call left.
+    for (const change of [
+      () => void (turn = undefined),
+      () => void (turn = crypto.randomUUID()),
+      () => void (token = "replacement"),
+      () => ({ holds: () => Promise.reject(new Error("Synthetic drop")) }),
+    ]) {
+      arrives = (caller) => ({ ...caller, ...change() });
+      await expect(call("itemize_purchase", request)).rejects.toThrow(
+        "Coordinator has no Pass claim",
+      );
+      turn = generation;
+      token = "turn";
+    }
+    // A coordinator that never answers is refused, unless a cancellation ends the wait.
+    arrives = (caller) => ({ ...caller, holds: () => new Promise(() => {}) });
+    const stop = new AbortController();
+    const stopped = call("itemize_purchase", request, "stopped", stop.signal);
+    const reason = new DOMException("Synthetic stop", "AbortError");
+    setTimeout(() => stop.abort(reason), 50);
+    expect(await stopped.catch(String)).toBe("AbortError: Synthetic stop");
+    {
+      using _sleep = vi.spyOn(retry, "sleep").mockImplementation(async (ms) => {
+        if (ms !== 5_000) await new Promise(() => {});
+      });
+      await expect(call("itemize_purchase", request)).rejects.toThrow(
+        "Coordinator has no Pass claim",
+      );
+    }
+    arrives = (caller) => caller;
+    const stranger = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic stranger",
+      kind: "member",
+    });
+    expect(
+      await refusedWhile(
+        { ledgerPartyId: stranger.id },
+        { ledgerPartyId: party.id },
+      ),
+    ).toBe("Error: Unauthorized repair write");
+    const grants = (revoked: Date | null) =>
+      db
+        .update(oauthRefreshToken)
+        .set({ revoked })
+        .where(eq(oauthRefreshToken.userId, ctx.actor.userId));
+    await grants(new Date());
+    expect(
+      await refusedWhile({}, { status: "running", endedAt: null }),
+    ).toContain("Purchase Agent authorization is required");
+    await grants(null);
     expect((await context()).purchase?.gaps).toContain("missing_items");
     expect(reader).not.toHaveBeenCalled();
 
+    // One lost answer is unknown: never refused, unsaved or read a second time.
+    reader.mockRejectedValueOnce(new Error("Synthetic invalid reading"));
+    lostAnswers = 1;
+    await expect(call("itemize_purchase", request)).rejects.toThrow(
+      "its outcome is unknown",
+    );
+    expect(reader).toHaveBeenCalledTimes(1);
+    reader.mockClear();
+    lostAnswers = 1;
+    await expect(call("itemize_purchase", request)).rejects.toThrow(
+      "its outcome is unknown",
+    );
     const written = await call("itemize_purchase", request, "itemize:kept");
     expect(written.structuredContent).toMatchObject({
       status: "applied",
       purchaseShortcode: target!.shortcode,
-      replayed: false,
+      replayed: true,
     });
     const { receiptRef } = z
       .object({ receiptRef: z.string() })
@@ -897,10 +1039,7 @@ describe("non-agent host service authority", () => {
     expect(
       (await call("itemize_purchase", request, "itemize:kept"))
         .structuredContent,
-    ).toEqual({
-      ...z.record(z.string(), z.json()).parse(written.structuredContent),
-      replayed: true,
-    });
+    ).toEqual(written.structuredContent);
     expect(reader).toHaveBeenCalledTimes(1);
     expect((await context()).purchase?.gaps).not.toContain("missing_items");
 

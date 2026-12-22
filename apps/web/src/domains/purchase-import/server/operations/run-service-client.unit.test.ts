@@ -1,0 +1,89 @@
+/**
+ * Failures: a lost answer reads as a refusal or as "nothing was saved"; a
+ * dead executor isolate counts as a reset of its healthy coordinator; an error
+ * loses the name or code that decides whether Pi retries.
+ */
+import { fromPartial } from "@total-typescript/shoehorn";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import type { RunServices } from "~/domains/purchase-agent/server/service/environment";
+import { isExpectedAppError } from "~/server/errors/app-error";
+import { unreportedReason } from "~/server/errors/unreported-error";
+import { WorkRetryableError } from "~/server/errors/work-errors";
+import { isIsolateMemoryLimitError } from "~/server/workflows/runs/run-step-executor";
+
+import { withRemoteRunServices } from "./run-service-client";
+import type { RunServiceFailure, RunServiceRpc } from "./run-service-rpc";
+
+const reset = () => new Error("Worker exceeded memory limit.");
+
+function coordinator(answer: () => ReturnType<RunServiceRpc["call"]>) {
+  const sent: Parameters<RunServiceRpc["call"]>[] = [];
+  const services = withRemoteRunServices(
+    fromPartial<RunServices>({}),
+    fromPartial({
+      call: (...call: Parameters<RunServiceRpc["call"]>) => {
+        sent.push(call);
+        return answer();
+      },
+    }),
+    "run",
+    () => ({ token: "turn", generation: "dispatch" }),
+    () => true,
+  );
+  const write = () =>
+    services.writeRepair(
+      { requestKey: "first" },
+      "synthetic-model",
+      new AbortController().signal,
+    );
+  return { sent, write };
+}
+
+describe("coordinator service calls", () => {
+  it("reports one lost answer as unknown, not as a coordinator reset", async () => {
+    const { sent, write } = coordinator(() => Promise.reject(reset()));
+    const lost = await write().catch((error: unknown) => error);
+    expect(sent).toHaveLength(1);
+    expect(lost).toBeInstanceOf(WorkRetryableError);
+    expect(String(lost)).toMatch(/outcome is unknown.*same request key/u);
+    expect(isIsolateMemoryLimitError(lost)).toBe(false);
+  });
+
+  it("stops waiting for a call that never answers, and stops vouching for it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sent, write } = coordinator(() => new Promise(() => {}));
+      const lost = write().catch(String);
+      expect(await sent[0]![3].holds()).toBe(true);
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(await lost).toContain("outcome is unknown");
+      expect(await sent[0]![3].holds()).toBe(false);
+      expect(sent).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each<[Partial<RunServiceFailure>, ReturnType<typeof unreportedReason>]>([
+    [{ name: "ClaimLapsedError" }, "superseded"],
+    [{ name: "HouseholdWriteBusyError", retryable: true }, "retryable"],
+    [{ code: "CONFLICT", reason: "SYNTHETIC_REASON" }, "refusal"],
+    [{}, null],
+  ])("keeps what decides a retry for %o", async (failure, reason) => {
+    const { sent, write } = coordinator(async () => ({
+      ok: false,
+      error: {
+        name: "Error",
+        message: "Synthetic failure",
+        retryable: false,
+        ...failure,
+      },
+    }));
+    const error = await write().catch((thrown: unknown) => thrown);
+    expect(sent).toHaveLength(1);
+    expect(error).toMatchObject({ message: "Synthetic failure" });
+    expect(unreportedReason(error)).toBe(reason);
+    expect(isExpectedAppError(error)).toBe(reason === "refusal");
+  });
+});

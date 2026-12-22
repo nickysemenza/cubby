@@ -155,7 +155,7 @@ export interface RunServices {
     signal: AbortSignal,
   ): Promise<unknown>;
   /**
-   * One request to Cubby's MCP server, in process. The host mints a fresh
+   * One request to Cubby's MCP server, inside this Worker. The host mints a fresh
    * run-bound delegation bearer for it; the agent never holds the token.
    */
   mcpFetch(request: Request, model: string): Promise<Response>;
@@ -172,6 +172,10 @@ export interface RunServices {
   reconcileSettledRun(
     input: z.input<typeof reconcileSettledRunInput>,
   ): Promise<{ reconciled: boolean; status: string }>;
+  /** Repair callbacks already settled in Postgres. */
+  settledRepairSignals(): ReturnType<
+    typeof import("~/domains/retailer-capture/server/operations/browser-repair").listSettledPurchaseRepairSignals
+  >;
   /** Public, preview-only evidence for an authorized Product repair target. */
   readonly productResearch?: ProductResearchService;
   enqueueBrowserCommand(
