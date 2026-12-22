@@ -16,3 +16,7 @@ export function resolveEntitySummaryComponent<E extends GenericDetailEntity>(
 /** Whether the domain summary replaces the shared masthead and hero figures. */
 export const entitySummaryHasCover = (entity: GenericDetailEntity): boolean =>
   getEntityWebPlugin(entity)?.detailSummaryCover === true;
+
+/** The header button that opens this kind's summary from Full Record. */
+export const entitySummaryAction = (entity: GenericDetailEntity) =>
+  getEntityWebPlugin(entity)?.detailSummaryAction;

@@ -55,7 +55,8 @@ export function EvidenceSection({
         {outline ? (
           <li>
             Phase totals are an allocation. A phase claims the spend of its
-            trades, by date when several phases share a trade.
+            trades, by date when several phases share a trade. Its hands-off
+            price includes any appliances and furniture at their real cost.
             {report.unphased !== 0
               ? ` ${money(report.unphased)} belongs to no phase.`
               : ""}
@@ -159,6 +160,15 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
               numeric: true,
               cellClassName: "align-top",
               cell: (line) => money(line.likely),
+            },
+            {
+              id: "materials",
+              header: "Of which materials",
+              numeric: true,
+              hidden: estimate.lines.every((line) => line.materials === null),
+              cellClassName: "align-top",
+              cell: (line) =>
+                line.materials === null ? "–" : money(line.materials),
             },
             {
               id: "range",

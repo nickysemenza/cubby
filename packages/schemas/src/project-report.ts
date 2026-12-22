@@ -77,7 +77,16 @@ export const projectReportPhase = z.object({
     .array(z.object({ label: shortText, value: shortText }))
     .max(20)
     .default([])
-    .describe("Measured scope, such as Drywall: 25 sheets"),
+    .describe(
+      "Measured amounts that drive the price, such as Drywall: 25 sheets. Leave out dates, small counts and anything the description says",
+    ),
+  expenseIds: z
+    .array(expenseShortcode)
+    .max(200)
+    .default([])
+    .describe(
+      "Expenses this phase owns whatever their trade or date, for spend the trades and dates would place elsewhere",
+    ),
   imageIds: z.array(imageShortcode).max(12).default([]),
 });
 export type ProjectReportPhase = z.infer<typeof projectReportPhase>;
@@ -125,6 +134,14 @@ export const projectReportOutline = z
     (outline) =>
       outline.phases.every((phase) => phase.startDate <= phase.endDate),
     "A phase ends before it starts",
+  )
+  .refine(
+    (outline) =>
+      uniqueBy(
+        outline.phases.flatMap((phase) => phase.expenseIds),
+        (id) => id,
+      ),
+    "Two phases claim the same expense",
   );
 export type ProjectReportOutline = z.infer<typeof projectReportOutline>;
 
@@ -148,10 +165,20 @@ const projectReportEstimateLine = z
       "Installed price from a contractor, labor and materials, before any general contractor markup",
     ),
     high: positiveMoney,
+    materials: positiveMoney
+      .nullable()
+      .default(null)
+      .describe(
+        "The part of `likely` that is materials at the contractor's price, markup included. The rest is services",
+      ),
     reasoning: z.string().trim().min(1).max(600),
     sourceKeys: z.array(draftKey).max(12).default([]),
   })
   .refine(ordered, "Expected low <= likely <= high")
+  .refine(
+    (line) => line.materials === null || line.materials <= line.likely,
+    "Materials exceed the likely price",
+  )
   .refine(
     (line) => line.trade !== "appliances",
     "Leave appliances and furniture out: the report adds their real cost to both sides",
@@ -215,14 +242,38 @@ const tradeRow = z.object({
 });
 export type ProjectReportTrade = z.infer<typeof tradeRow>;
 
-const phaseRow = z.object({
-  key: draftKey,
+const costSplit = z.object({
+  materials: money,
+  services: money,
+  tools: money,
   net: money,
+});
+export type ProjectReportCostSplit = z.infer<typeof costSplit>;
+
+const phaseRow = costSplit.extend({
+  key: draftKey,
+  /** Who the phase's money went to, largest first; they sum to `net`. */
+  vendors: z.array(
+    costSplit.extend({
+      id: vendorShortcode.nullable(),
+      name: z.string().nullable(),
+    }),
+  ),
   outsideDates: money.describe(
     "The part of `net` dated outside the phase, placed by trade alone",
   ),
-  handsOff: range.nullable(),
+  handsOff: range
+    .nullable()
+    .describe(
+      "The phase's estimate lines, plus its appliances and furniture at their real cost",
+    ),
+  handsOffMaterials: money
+    .nullable()
+    .describe(
+      "Materials within `handsOff.likely`; null when a line does not split them",
+    ),
 });
+export type ProjectReportPhaseSpend = z.infer<typeof phaseRow>;
 
 export const projectReportInput = z.object({ projectId: projectShortcode });
 

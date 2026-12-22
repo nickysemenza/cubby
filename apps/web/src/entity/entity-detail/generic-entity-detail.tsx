@@ -145,6 +145,7 @@ import type {
   FullRecordBridgeItem,
 } from "./summary-contract";
 import {
+  entitySummaryAction,
   entitySummaryHasCover,
   resolveEntitySummaryComponent,
 } from "./summary-registry";
@@ -1203,6 +1204,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
       />
     </span>
   );
+  const summaryAction = entitySummaryAction(entity);
   const plateActions: DetailHeroActions = {
     // Visible text stays "Edit"; the name carries the entity so the
     // control reads "Edit Ingredient" to assistive tech and tests.
@@ -1213,6 +1215,15 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         ) : (
           <span className="record-mobile-lens">{lensToggle}</span>
         )}
+        {summaryAction && !hosted && effectiveLens === "record" ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLens("summary")}
+          >
+            {summaryAction}
+          </Button>
+        ) : null}
         {editable ? (
           <Button
             variant="outline"
