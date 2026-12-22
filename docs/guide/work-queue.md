@@ -493,18 +493,22 @@ an older proposal saved, it names the Run to undo it in. It also refuses once th
 vendor.
 
 The same setting has an `unattended` flag. It is off until a member
-turns it on. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
+turns it on, and covers only that member and their own browsers. The household
+stop stays above it. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
 items. It needs one of two permits, both tied to one browser. Either that
 browser's own history check found the order, or the Purchase has a recorded payment
 and the order page itself shows whose login it is: its number, date, total and
-card must all match before anything is saved. Such a Run makes the same four changes as any other, for that one Purchase alone,
+card must all match before anything is saved. The page has to name one card
+as the payment, and the order's day may be at most a week before the recorded date. If
+others use that card too, the items are filled and the store account stays
+empty. The proof holds for that one dispatch and payment: each later
+read has to show the same total and card. Such a Run makes the same changes as any other except a cover, for that one Purchase alone,
 and asks its owner where only they can decide. The order page must stay
 at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
 its text and tables, and drops any other page unread. It keeps a link only
 when its label is the title of an item already saved on the Purchase, so the
-Run reads the page a second time after it itemized. From there it may open
-the listing of an item whose Product has no cover. Of a listing Cubby keeps
-the title and the photos. Pictures of an order page never leave the browser.
+Run reads the page a second time after it itemized. It opens no item's
+listing, so a missing cover is a finding. Pictures of an order page never leave the browser.
 Capture neither reveals nor uploads them, and a Capture build too old for that is never given any of its pages.
 The order number has to be a part of the address's path. If it is only in the
 query, the vendor needs a saved order list address, which the order page must
@@ -515,7 +519,9 @@ blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
 Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things
 end the stop: a later history check that finds an order there, or an order or
-order list that the same browser reads after it for a Run the member started.
+order list of that store that the same browser reads after it for a Run the member started.
+A history check that meets another person's login also ends these Runs for the
+account. Only a later check that finds an order there ends that stop.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet

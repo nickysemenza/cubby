@@ -17,6 +17,7 @@ import {
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
+import { documentOrder } from "./order-finding";
 
 /**
  * The proof behind an itemization. Text rules only refuse: a page that is not
@@ -95,6 +96,58 @@ const cardEndingsIn = (text: string) =>
   CARD_ENDINGS.flatMap((pattern) =>
     [...text.matchAll(pattern)].map((match) => match[1]!),
   );
+const CARD_NAME =
+  /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)\b/u;
+/** What stands before the digits and says nothing of whose they are. */
+const ENDING_WORDS = /\b(?:ending|ends|last|four|digits|in|with|number)\b/gu;
+const PAYMENT = /\b(?:payment|paid|pay|bill(?:ed|ing)|charged|tender)\b/u;
+const KEPT_CARD = /\b(?:saved|stored|default|on file)\b/u;
+
+/**
+ * The one card the page itself says paid the order, or null when it names
+ * none, several, or prints the digits elsewhere, as of a phone or a saved card.
+ */
+function paidCard(page: BrowserCommandObservation): string | null {
+  const lines = printedLines(page);
+  const [card, ...others] = new Set(cardEndingsIn(lines.join(" ")));
+  const paid = lines.some((line, index) => {
+    const [before, after] = line.split(card ?? "", 2);
+    if (!card || after === undefined) return false;
+    // Its own words since the last figure, then all that leads up to it.
+    const own = before!.split(/\d/u).at(-1)!.replace(ENDING_WORDS, "");
+    const near = [...lines.slice(Math.max(0, index - 3), index), before].join(
+      " ",
+    );
+    return (
+      cardEndingsIn(line).includes(card) &&
+      (CARD_NAME.test(own) || PAYMENT.test(own) || !/\p{L}/u.test(own)) &&
+      PAYMENT.test(near) &&
+      !KEPT_CARD.test(near)
+    );
+  });
+  return paid && !others.length ? card! : null;
+}
+
+/** Whether every read of an order page shows this total paid with the one card. */
+export function samePayment(
+  pages: readonly BrowserCommandObservation[],
+  totalMinor: bigint | null,
+) {
+  const total = Number(totalMinor);
+  const cards = new Set(pages.map(paidCard));
+  return (
+    totalMinor !== null &&
+    cards.size === 1 &&
+    !cards.has(null) &&
+    pages.every((page) => {
+      const stated = documentOrder(page)?.total;
+      return (
+        printedAmounts(printedLines(page).join(" ")).has(total) &&
+        (stated == null || toCents(stated) === total)
+      );
+    })
+  );
+}
 /** Words just before a date that make it the order's day, or another day. */
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
@@ -146,6 +199,32 @@ export type PageFacts = {
   lines: string[];
 };
 
+const printedLines = (page: BrowserCommandObservation) =>
+  [
+    page.title,
+    ...page.headings,
+    page.text,
+    ...page.tables.flatMap((table) => [
+      table.caption ?? "",
+      ...table.rows.map((row) => row.join(" ")),
+    ]),
+  ]
+    .flatMap((text) => text.split("\n"))
+    .map(words)
+    .filter(Boolean);
+
+/** Every amount in the text, in cents. */
+const printedAmounts = (text: string) =>
+  new Set(
+    [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
+      toCents(
+        Number(
+          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
+        ),
+      ),
+    ),
+  );
+
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
@@ -170,16 +249,7 @@ export function checkStoredPage(
     tables: page.tables,
     jsonLd,
   });
-  const lines = [
-    ...printed,
-    ...page.tables.flatMap((table) => [
-      table.caption ?? "",
-      ...table.rows.map((row) => row.join(" ")),
-    ]),
-  ]
-    .flatMap((text) => text.split("\n"))
-    .map(words)
-    .filter(Boolean);
+  const lines = printedLines(page);
   const text = lines.join(" ");
   // The shared cues need a word's end. A page can glue the card's code to it.
   if (cues.length || /\bgift ?card(?!s)|\bstore ?credit/u.test(text))
@@ -205,15 +275,7 @@ export function checkStoredPage(
 
   if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
-  const amounts = new Set(
-    [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
-      toCents(
-        Number(
-          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
-        ),
-      ),
-    ),
-  );
+  const amounts = printedAmounts(text);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)
       if (value && !amounts.has(Math.abs(toCents(value))))
@@ -362,6 +424,23 @@ const endingsOf = ({ label, cardLastFour }: Payment) => [
       .matchAll(/(?<![\d/.,$])\d{4}(?![\d/]|[.,]\d)/gu),
   ].map(([digits]) => digits),
 ];
+
+/** The card that paid, when the page and every payment of each reading give it. */
+export function agreedCard(
+  page: BrowserCommandObservation,
+  readings: readonly BrowserExtractedOrder[],
+) {
+  const card = paidCard(page);
+  const agrees = (payment: Payment) => {
+    const given = endingsOf(payment);
+    return given.length > 0 && given.every((ending) => ending === card);
+  };
+  return readings.every(
+    ({ payments }) => payments.length > 0 && payments.every(agrees),
+  )
+    ? card
+    : null;
+}
 
 /** Refuse unless both readings are one order. Returns the cards they give. */
 export function checkReadingsAgree(

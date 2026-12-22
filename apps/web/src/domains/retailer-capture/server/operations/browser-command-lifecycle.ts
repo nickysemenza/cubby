@@ -66,13 +66,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
-  product,
   purchase,
   run as runTable,
   runOperation,
   vendor,
 } from "~/server/db/schema";
-import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
@@ -82,11 +80,7 @@ import {
   isForbiddenBrowserHost,
 } from "../policy/browser-policy";
 import { foldTitle } from "../policy/order-item-evidence";
-import {
-  isUnattended,
-  unattendedListing,
-  unattendedPage,
-} from "../policy/unattended-repair";
+import { isUnattended, unattendedPage } from "../policy/unattended-repair";
 import {
   type CaptureMember,
   lockLiveGrant,
@@ -438,21 +432,12 @@ async function authorizedVisitKind(
   return null;
 }
 
-/** The items recorded on a Run's one purchase, by their folded title, and
- * whether each has a Product that still lacks a cover. */
+/** The folded titles of the items recorded on a Run's one purchase. */
 async function purchaseItems(db: Database, { input }: BrowserTarget) {
-  if (!("purchaseId" in input)) return new Map<string, boolean>();
+  if (!("purchaseId" in input)) return new Set<string>();
   const rows = await repositoryQueries(db)
-    .select({
-      name: expense.name,
-      lacksCover: sql<boolean>`${product.id} IS NOT NULL
-        AND NOT ${productHasDisplayableImageSql(sql`${product.id}`)}`,
-    })
+    .select({ name: expense.name })
     .from(expense)
-    .leftJoin(
-      product,
-      and(eq(product.id, expense.productId), notDeleted(product)),
-    )
     .where(
       and(
         eq(expense.purchaseId, parseEntityId("purchase", input.purchaseId)),
@@ -461,48 +446,22 @@ async function purchaseItems(db: Database, { input }: BrowserTarget) {
         notDeleted(expense),
       ),
     );
-  return new Map(
-    rows.map(({ name, lacksCover }) => [foldTitle(name), lacksCover]),
-  );
+  return new Set(rows.map(({ name }) => foldTitle(name)));
 }
 
-/** The Run's own order page, and from there the listing of an item whose
- * Product has no cover. Never the store's home page or its order history. */
+/** The Run's own order page, and no other. */
 async function unattendedVisitKind(
   db: Database,
   target: VisitTarget,
-  {
-    runId,
-    generation,
-    kind,
-    preferStart,
-    url,
-  }: Parameters<typeof authorizedVisitKind>[2],
+  { kind, preferStart, url }: Parameters<typeof authorizedVisitKind>[2],
 ): Promise<BrowserVisit["kind"] | null> {
-  if ((await orderBinding(db, target, url)) === false) return null;
-  const { initialUrl } = target.input;
-  if (initialUrl === url && (kind !== "follow" || preferStart))
-    return kind === "follow" ? "read" : kind;
-  if (kind !== "follow" || !initialUrl || initialUrl === url) return null;
-  const orders = await repositoryQueries(db)
-    .select({ observation: browserAgentCommand.observation })
-    .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
-        eq(browserAgentCommand.status, "completed"),
-        eq(browserAgentCommand.url, initialUrl),
-      ),
-    );
-  const titles = orders.flatMap(({ observation }) =>
-    (observation?.links ?? []).flatMap(({ href, label }) =>
-      href === url ? foldTitle(label) : [],
-    ),
-  );
-  if (!titles.length) return null;
-  const items = await purchaseItems(db, target);
-  return titles.some((title) => items.get(title)) ? kind : null;
+  if (
+    target.input.initialUrl !== url ||
+    (kind === "follow" && !preferStart) ||
+    (await orderBinding(db, target, url)) === false
+  )
+    return null;
+  return kind === "follow" ? "read" : kind;
 }
 
 const inQuietHours = (run: VisitTarget["run"], now: Date) =>
@@ -1488,9 +1447,9 @@ export async function claimNextBrowserCommand(
         expectedHost: chosen.command.expectedHost,
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
-        // It follows links only to listings, for a cover.
-        ...(isUnattended({ trigger: chosen.runTrigger }) &&
-          chosen.command.kind !== "follow" && { skipImages: true as const }),
+        ...(isUnattended({ trigger: chosen.runTrigger }) && {
+          skipImages: true as const,
+        }),
       },
       pendingCount: Math.max(0, valid.length - 1),
     };
@@ -1603,14 +1562,12 @@ export async function reportBrowserCommandResult(
         loaded.input.admission;
       const kept =
         admission &&
-        (row.kind === "follow"
-          ? unattendedListing(input.observation, row.url)
-          : unattendedPage(
-              input.observation,
-              row.url,
-              admission.orderNumber,
-              new Set((await purchaseItems(tx, loaded)).keys()),
-            ));
+        unattendedPage(
+          input.observation,
+          row.url,
+          admission.orderNumber,
+          await purchaseItems(tx, loaded),
+        );
       const refusal =
         (kept && !kept.page && kept) ||
         (landed
@@ -1741,20 +1698,12 @@ export async function reportBrowserCommandResult(
       : [];
   if (staged.length) {
     const [owner] = await repositoryQueries(db)
-      .select({
-        trigger: runTable.trigger,
-        kind: browserAgentCommand.kind,
-        status: browserAgentCommand.status,
-      })
+      .select({ trigger: runTable.trigger })
       .from(browserAgentCommand)
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
       .where(eq(browserAgentCommand.id, commandId));
-    // A Run nobody asked for keeps no picture but those of a listing it read.
-    if (
-      owner &&
-      isUnattended(owner) &&
-      !(owner.kind === "follow" && owner.status === "completed")
-    )
+    // A Run nobody asked for keeps no picture.
+    if (owner && isUnattended(owner))
       await releaseUnusedBrowserUploads(
         db,
         { ...grant.member, grantId: grant.grantId },

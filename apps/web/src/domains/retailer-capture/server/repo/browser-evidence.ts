@@ -73,6 +73,10 @@ export const evidenceRuns = and(
   isNull(run.retiredAt),
 );
 
+/** What a history check meets that closes the account to Cubby's own Runs. */
+const { challenge, identity } = browserEvidenceRefusal.enum;
+const stops = { challenge, identity };
+
 /** The account's purchases. While unattended Runs are allowed, also those at
  * its store that name no account. Ownership is checked beside this. An empty
  * account then needs the member's own pin, and only a check that finds the
@@ -84,7 +88,7 @@ const atAccountStore = (account: AccountRow) =>
       parseEntityId("vendorAccount", account.vendorAccountId),
     ),
     and(
-      unattendedSwitchHint,
+      unattendedSwitchHint(account.ledgerPartyId),
       isNull(purchase.vendorAccountId),
       eq(purchase.vendorId, parseEntityId("vendor", account.vendorId)),
     ),
@@ -496,7 +500,7 @@ async function approveBrowserEvidence(
         const { result } = input.data;
         const settled =
           result?.kind === "refused"
-            ? result.reason === browserEvidenceRefusal.enum.challenge
+            ? result.reason in stops
             : result?.kind === "missing_order" && result.orderFound;
         return (
           (again && settled) ||
@@ -829,9 +833,9 @@ async function discoverOrders(
   // A sign-in or a check holds back every Run Cubby would start here. The
   // member's own check may look for an order again to show it is over.
   const again = asked
-    ? sql`(${unattendedSwitchHint} and not (${signedInSince(account)})
+    ? sql`(${unattendedSwitchHint(account.ledgerPartyId)} and not (${signedInSince(account)})
         and coalesce(${run.input}->'result'->>'orderFound' = 'true'
-          or ${run.input}->'result'->>'reason' = ${browserEvidenceRefusal.enum.challenge}, false))`
+          or ${run.input}->'result'->>'reason' in (${stops.challenge}, ${stops.identity}), false))`
     : sql`false`;
   const candidates = await repositoryQueries(tx)
     .select({ id: purchase.id, orderNumber: purchase.orderId })
@@ -1234,14 +1238,15 @@ async function transition(
     if (!row || !parsed.success) return { action, version, accepted: false };
     // Every outcome below keeps it, also a retry or a source that is gone, and
     // also while these Runs are off.
-    const challenged =
+    const stopped =
       action === "report" &&
       request.result.kind === "refused" &&
-      request.result.reason === browserEvidenceRefusal.enum.challenge &&
-      parsed.data.approval.kind === "missing_order";
+      parsed.data.approval.kind === "missing_order" &&
+      request.result.reason;
     const input = {
       ...parsed.data,
-      ...(challenged && { challengedAt: now.toISOString() }),
+      ...(stopped === stops.challenge && { challengedAt: now.toISOString() }),
+      ...(stopped === stops.identity && { otherLoginAt: now.toISOString() }),
     };
 
     if (

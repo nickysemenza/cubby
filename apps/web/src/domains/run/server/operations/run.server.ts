@@ -449,8 +449,8 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   setRepairWrites: async (context, input) => {
     requireMemberControl(context.actorContext);
-    await memberParty(context);
-    return setRepairWritesSwitch(context.db, input);
+    const { id } = await memberParty(context);
+    return setRepairWritesSwitch(context.db, input, id);
   },
   repairImage: async (context, { runId, stagedMediaKeys }) =>
     readRepairImages(() =>

@@ -20,9 +20,9 @@ import {
 
 const LIST_ITEMS = "Review the retained order or add an itemized receipt.";
 /** Cubby would read this order itself, had its store not asked to sign in. */
-const needsSignIn = sql`(${unattendedSwitchHint} AND EXISTS (
+const needsSignIn = sql`EXISTS (
   SELECT 1 FROM work_stopped_accounts stopped
-  WHERE stopped.id = ${purchase.vendorAccountId}
+  WHERE ${unattendedSwitchHint(sql`stopped."ledgerPartyId"`)} AND (stopped.id = ${purchase.vendorAccountId}
     OR (${purchase.vendorAccountId} IS NULL AND stopped."vendorId" = ${purchase.vendorId}
       AND stopped."ledgerPartyId" = ${purchase.purchaserOverrideId})))`;
 

@@ -106,7 +106,7 @@ export async function admitPurchaseGap(
 
 /** The switch and the sample limits. */
 async function closed(db: Database, { member }: ActiveGrant, now: Date) {
-  if (!(await unattendedEnabled(db))) return true;
+  if (!(await unattendedEnabled(db, member.ledgerPartyId))) return true;
   const today = householdDateTime(householdLocalDate(now)).toISOString();
   const [used] = await repositoryQueries(db)
     .select({

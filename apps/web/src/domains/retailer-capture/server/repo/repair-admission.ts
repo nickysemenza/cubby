@@ -17,6 +17,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
+  dateBeforeItemizing,
   itemizationNeverUndone,
   itemizedByRun,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -161,6 +162,10 @@ export async function* repairableOrders(
           AND l."vendorId" = ${outer(purchase.vendorId)} AND l."detailUrl" IS NOT NULL
         ORDER BY l."updatedAt" DESC, l."detailUrl" LIMIT 1)`,
       paid,
+      // The order's day may replace the bank's once this Run itemized it.
+      date: own
+        ? sql<string>`coalesce(${dateBeforeItemizing(purchase.id, own.runId)}, ${purchase.date}::text)`
+        : sql<string>`${purchase.date}::text`,
       open: sql<boolean>`EXISTS (SELECT 1 ${repairs} AND ${openRun} AND ${isNull(run.retiredAt)})`,
       askedAt:
         sql<Date | null>`(SELECT max(coalesce(${run.endedAt}, ${run.updatedAt})) ${repairs}
@@ -189,7 +194,7 @@ export async function* repairableOrders(
             ),
           ),
           and(
-            unattendedSwitchHint,
+            unattendedSwitchHint(member.ledgerPartyId),
             isNull(purchase.vendorAccountId),
             inArray(
               purchase.vendorId,
@@ -244,6 +249,7 @@ export async function* repairableOrders(
         account.vendorId,
         grantId,
         row.id,
+        row.date,
       ];
       admission = {
         vendorAccount: vendorAccountCode,
@@ -319,7 +325,7 @@ export async function mayContinue(
   const { admission, purchaseId, targetGrantId, initialUrl } = input;
   const { vendorAccount: account, accountIdentityDigest, history } = admission;
   return withTransactionDatabase(db, async (tx) => {
-    if (!(await unattendedEnabled(tx))) return false;
+    if (!(await unattendedEnabled(tx, member.ledgerPartyId))) return false;
     const orders = repairableOrders(
       tx,
       { grantId: targetGrantId, member },

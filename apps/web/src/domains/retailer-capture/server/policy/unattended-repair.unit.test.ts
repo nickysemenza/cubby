@@ -3,11 +3,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { expect, it } from "vite-plus/test";
 
-import {
-  namesOrder,
-  unattendedListing,
-  unattendedPage,
-} from "./unattended-repair";
+import { namesOrder, unattendedPage } from "./unattended-repair";
 
 const ORIGIN = "https://store.example";
 const START = `${ORIGIN}/orders/SYN-1001`;
@@ -167,36 +163,6 @@ it("keeps the links of the purchase's own items alone", () => {
   });
   const kept = unattendedPage(page, START, "SYN-1001", new Set(["pine mug"]));
   expect(kept.page?.links).toEqual([own]);
-});
-
-it("keeps a listing's title and photos, and nothing about its reader", () => {
-  const address = `${ORIGIN}/products/MUG-77`;
-  const image = fromPartial<BrowserCommandObservation["images"][number]>({
-    alt: "Mug",
-  });
-  const listing = (change: Partial<BrowserCommandObservation> = {}) =>
-    unattendedListing(
-      fromPartial<BrowserCommandObservation>({
-        kind: "product",
-        finalUrl: address,
-        title: "Pine mug",
-        headings: ["Hello, Sam Sample"],
-        text: "You bought this in order SYN-2002",
-        links: linkTo("/orders/SYN-2002"),
-        images: [image],
-        challenge: { detected: false },
-        ...change,
-      }),
-      address,
-    );
-  const { page } = listing();
-  expect(page).toMatchObject({ title: "Pine mug", images: [image] });
-  expect(JSON.stringify(page)).not.toMatch(/Sam|SYN-2002/u);
-  expect(listing({ kind: "order_list" }).page).toBeNull();
-  expect(listing({ finalUrl: `${ORIGIN}/orders` }).page).toBeNull();
-  expect(
-    listing({ challenge: { detected: true, reason: "captcha" } }),
-  ).toMatchObject({ page: null, errorCode: "captcha" });
 });
 
 const mayStart = async (

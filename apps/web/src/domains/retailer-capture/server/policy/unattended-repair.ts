@@ -12,9 +12,8 @@ import { documentOrder } from "./order-finding";
 import { foldTitle } from "./order-item-evidence";
 
 /**
- * A repair Run nobody asked for. It opens its one order page and the listings
- * of that order's items whose Product has no cover, and changes nothing but its
- * own purchase. The stored trigger is the only mark, so resuming a Run cannot
+ * A repair Run nobody asked for. It opens its one order page, and changes
+ * nothing but its own purchase. The stored trigger is the only mark, so resuming a Run cannot
  * widen it. A member's restart makes a manual Run.
  */
 export const isUnattended = (run: { trigger: string | null }) =>
@@ -157,22 +156,6 @@ const bare = (page: BrowserCommandObservation, address: string) => ({
   truncated: false,
   observedAt: page.observedAt,
 });
-
-/**
- * An item's own listing: its title and its photos, for a cover. The rest can
- * name the member, or an order they placed before.
- */
-export function unattendedListing(
-  page: BrowserCommandObservation,
-  address: string,
-): KeptPage {
-  const refusal = unusable(page, address);
-  if (refusal) return refusal;
-  if (page.incomplete || (page.kind !== "product" && page.kind !== "page"))
-    return refuse("other_page", "The page is not an item's listing.");
-  const { kind, images } = page;
-  return { page: { ...bare(page, address), kind, images } };
-}
 
 /**
  * The order page has to be the one the Run was started for and show that order

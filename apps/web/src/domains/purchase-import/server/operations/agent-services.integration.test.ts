@@ -1217,13 +1217,13 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ replayed: false });
 
     // Runs Cubby starts by itself are off until a member turns them on.
-    expect(await unattendedEnabled(ctx.db)).toBe(false);
+    expect(await unattendedEnabled(ctx.db, party.id)).toBe(false);
     for (const unattended of [true, false]) {
       await member("run", {
         action: "set_repair_writes",
         input: { enabled: true, unattended },
       });
-      expect(await unattendedEnabled(ctx.db)).toBe(unattended);
+      expect(await unattendedEnabled(ctx.db, party.id)).toBe(unattended);
     }
     await member("run", {
       action: "set_repair_writes",

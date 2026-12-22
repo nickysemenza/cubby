@@ -385,6 +385,8 @@ export const browserEvidenceRunInput = z.strictObject({
   retryAfter: z.iso.datetime().nullable(),
   /** The store last asked for a sign-in or a check, whatever came after. */
   challengedAt: z.iso.datetime().optional(),
+  /** The browser last had another person's login, whatever came after. */
+  otherLoginAt: z.iso.datetime().optional(),
   result: retainedResult.nullable(),
 });
 export type BrowserEvidenceRunInput = z.infer<typeof browserEvidenceRunInput>;
