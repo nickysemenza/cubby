@@ -56,6 +56,7 @@ Commands:
                                              Wait until the selector exists and/or page text contains TEXT
   extract <targetId> <page_meta|text_snapshot|next_data|json_ld|order_links>
   eval <targetId> <expression>               Evaluate a read-only expression (promises are awaited)
+  mhtml <targetId> <file.mhtml>              Save the rendered page to a new private file
   close <targetId> [--force]                 Close an owned tab (--force for pre-existing tabs)
   cleanup-owned                              Close every tab this bridge opened
   shutdown                                   Close owned tabs, reply, then stop the daemon
@@ -902,6 +903,17 @@ export async function createBridgeServer({
       );
       return { targetId, extractor: extractorName, origin, value };
     },
+    async mhtml(req, { timeoutMs, allowedOrigins: origins }) {
+      const targetId = req.targetId;
+      if (!targetId) throw new Error("mhtml requires targetId");
+      const origin = assertApprovedOrigin(
+        await getTargetUrl(targetId, timeoutMs),
+        origins,
+      );
+      const sid = await ensureSession(targetId, timeoutMs);
+      const { data } = await send("Page.captureSnapshot", {}, sid, timeoutMs);
+      return { targetId, origin, data };
+    },
     async eval(req, { timeoutMs, allowedOrigins: origins }) {
       let targetId = req.targetId;
       if (!targetId && req.urlMatch) {
@@ -1122,6 +1134,15 @@ async function main() {
       timeoutMs,
       ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
     };
+  } else if (cmd === "mhtml") {
+    if (!positional[2]?.endsWith(".mhtml"))
+      throw new Error("mhtml requires a new .mhtml file path");
+    payload = {
+      action: "mhtml",
+      targetId: positional[1],
+      timeoutMs,
+      ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
+    };
   } else if (cmd === "eval") {
     payload = {
       action: "eval",
@@ -1142,6 +1163,12 @@ async function main() {
   }
 
   const response = await callSocket(socketPath, payload, timeoutMs + 2_000);
+  if (cmd === "mhtml" && response.ok) {
+    const { data, ...rest } = response.result;
+    // Page snapshots are private. Never overwrite an earlier one.
+    fs.writeFileSync(positional[2], data, { flag: "wx", mode: 0o600 });
+    response.result = { ...rest, bytes: Buffer.byteLength(data) };
+  }
   console.log(JSON.stringify(response, null, 2));
   if (!response.ok) process.exit(1);
 }

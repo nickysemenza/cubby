@@ -68,14 +68,7 @@ import {
   waitForStableDom,
   type PageBundle,
 } from "./compact-bundle.ts";
-import { keepArchive, savePageArchive, settleImages } from "./page-archive.ts";
-import {
-  CORPUS_HTML_BUDGET,
-  CORPUS_PATH_PATTERN,
-  corpusPageUrl,
-  readCorpusHtml,
-  type CorpusSnapshot,
-} from "./corpus-snapshot.ts";
+import { loadLinkedPhotos } from "./linked-photos.ts";
 import {
   carrierEligibility,
   orderCheckAccess,
@@ -880,7 +873,6 @@ async function openGuardedBackgroundTab(options: {
   requireSamePath?: boolean;
   allowRootRedirect?: boolean;
   homepageDiscovery?: boolean;
-  pinDocument?: boolean;
   maxWaitMs?: number;
   exactUrl?: (url: string) => boolean;
   allowLoadingParcel?: boolean;
@@ -1017,14 +1009,10 @@ async function openGuardedBackgroundTab(options: {
   const loadedCheck = await checkUrl(loaded.url, tabId);
   if (!loadedCheck.ok) return loadedCheck;
 
-  const pinned = options.pinDocument ? await currentDocument(tabId) : null;
-  if (options.pinDocument && (!pinned || pinned.url !== loaded.url))
-    return { ok: false, tabId, kind: "open_failed" };
   const documentId =
-    pinned?.documentId ??
-    (previous && options.command?.kind === "reread"
+    previous && options.command?.kind === "reread"
       ? previous.documentId
-      : undefined);
+      : undefined;
   const settleStart = performance.now();
   const wait = options.exactUrl
     ? undefined
@@ -1146,7 +1134,6 @@ async function verifyPostReadDocument(options: {
   expectedHost: string;
   settledParsed: URL;
   snapshotUrl?: string;
-  exactDocument?: { id: string; url: string };
 }): Promise<PostReadCheck> {
   const after = await chrome.tabs.get(options.tabId).catch(() => null);
   const postUrls = [after?.url, after?.pendingUrl, options.snapshotUrl].filter(
@@ -1205,16 +1192,6 @@ async function verifyPostReadDocument(options: {
       })());
   if (!liveSameDocument || !snapshotSameDocument)
     return { ok: false, kind: "navigated" };
-  if (options.exactDocument) {
-    const current = await currentDocument(options.tabId);
-    if (
-      after?.url !== options.exactDocument.url ||
-      after.pendingUrl ||
-      current?.documentId !== options.exactDocument.id ||
-      current.url !== options.exactDocument.url
-    )
-      return { ok: false, kind: "navigated" };
-  }
   return { ok: true };
 }
 
@@ -1228,9 +1205,7 @@ export async function inspectUrlInBackground<
 >(
   url: string,
   readDebug: (tabId: number) => Promise<TSnapshot | null>,
-  corpus = false,
-  archive = false,
-): Promise<InspectUrlResult<TSnapshot | CorpusSnapshot>> {
+): Promise<InspectUrlResult<TSnapshot>> {
   const state = await readState();
   if (isCubbyOrigin(url, state.connection))
     return { ok: false, message: "Cubby doesn’t inspect its own pages." };
@@ -1244,7 +1219,7 @@ export async function inspectUrlInBackground<
   return navigator.locks.request(
     RUNNER_LOCK,
     { ifAvailable: true },
-    async (lock): Promise<InspectUrlResult<TSnapshot | CorpusSnapshot>> => {
+    async (lock): Promise<InspectUrlResult<TSnapshot>> => {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
       if (isUpdateActivating())
@@ -1254,8 +1229,6 @@ export async function inspectUrlInBackground<
         };
       const initialState = await readState();
       const initialGrantId = initialState.config?.config.grant.id ?? null;
-      const responseUrl = corpus ? corpusPageUrl : bareUrl;
-      const requestedUrl = corpus ? (corpusPageUrl(url) ?? "") : url;
       let tabId: number | undefined;
       try {
         const guarded = await openGuardedBackgroundTab({
@@ -1263,16 +1236,15 @@ export async function inspectUrlInBackground<
           taskId: "inspect-url",
           grantId: initialGrantId,
           allowRootRedirect: true,
-          pinDocument: corpus,
-          homepageDiscovery: !corpus,
+          homepageDiscovery: true,
         });
         tabId = guarded.tabId;
         if (!guarded.ok) {
           if (guarded.kind === "human") {
             return {
               ok: true,
-              requestedUrl,
-              landedUrl: responseUrl(guarded.url),
+              requestedUrl: url,
+              landedUrl: bareUrl(guarded.url),
               needsHuman: guarded.reason ?? "login_required",
               redirectedToRoot: Boolean(guarded.redirectedToRoot),
               redirectedHost: Boolean(guarded.redirectedHost),
@@ -1282,8 +1254,8 @@ export async function inspectUrlInBackground<
           if (guarded.kind === "host_mismatch") {
             return {
               ok: true,
-              requestedUrl,
-              landedUrl: responseUrl(guarded.url),
+              requestedUrl: url,
+              landedUrl: bareUrl(guarded.url),
               needsHuman: null,
               redirectedToRoot: false,
               redirectedHost: true,
@@ -1302,90 +1274,24 @@ export async function inspectUrlInBackground<
                     : "Couldn’t open background tab.",
           };
         }
-        const timings = corpus
-          ? {}
-          : {
-              loadMs: guarded.loadMs,
-              settleMs: guarded.settleMs,
-              ...(guarded.dom && { dom: guarded.dom }),
-            };
-        let snapshot: TSnapshot | CorpusSnapshot | null;
-        let archiveFile: Awaited<ReturnType<typeof savePageArchive>> = null;
-        let exactDocument: { id: string; url: string } | undefined;
-        let grantAllowsRead: (() => Promise<boolean>) | undefined;
-        if (corpus) {
-          const { documentId, settledTab } = guarded;
-          const href = settledTab.url;
-          const pageUrl = corpusPageUrl(href);
-          if (
-            !documentId ||
-            !href ||
-            !pageUrl ||
-            settledTab.incognito ||
-            settledTab.pendingUrl
-          )
-            return {
-              ok: false,
-              message: "Page is unavailable for corpus capture.",
-            };
-          exactDocument = { id: documentId, url: href };
-          const target = { tabId: guarded.tabId, documentIds: [documentId] };
-          grantAllowsRead = async () => {
-            if (!(await hasHostPermission(href))) return false;
-            const live = await readState();
-            return Boolean(
-              initialGrantId &&
-              live.config?.config.grant.id === initialGrantId &&
-              sameConnection(live.connection, initialState.connection) &&
-              live.connection &&
-              !live.connection.refusedAt &&
-              !live.connection.signedOut &&
-              !isDenied(href, live),
-            );
-          };
-          if (!(await grantAllowsRead()))
-            return { ok: false, message: "Access changed during inspection." };
-          if (archive) {
-            archiveFile = await savePageArchive(
-              guarded.tabId,
-              documentId,
-              href,
-              grantAllowsRead,
-              await permittedGallery(guarded.tabId, documentId, href),
-            );
-            if (!archiveFile)
-              return {
-                ok: false,
-                message: "Chrome could not archive this page.",
-              };
-          }
-          const capture = await readCorpusSnapshot(
-            target,
-            documentId,
-            href,
-            pageUrl,
-            Boolean(archiveFile),
-          );
-          if (!capture.ok) return capture;
-          snapshot = capture.snapshot;
-        } else {
-          snapshot = await readDebug(guarded.tabId);
-        }
+        const timings = {
+          loadMs: guarded.loadMs,
+          settleMs: guarded.settleMs,
+          ...(guarded.dom && { dom: guarded.dom }),
+        };
+        const snapshot = await readDebug(guarded.tabId);
         const post = await verifyPostReadDocument({
           tabId: guarded.tabId,
           expectedHost: guarded.expectedHost,
           settledParsed: guarded.settledParsed,
-          ...(exactDocument ? { exactDocument } : {}),
-          ...(!exactDocument && snapshot?.pageUrl
-            ? { snapshotUrl: snapshot.pageUrl }
-            : {}),
+          ...(snapshot?.pageUrl ? { snapshotUrl: snapshot.pageUrl } : {}),
         });
         if (!post.ok) {
           if (post.kind === "human") {
             return {
               ok: true,
-              requestedUrl,
-              landedUrl: responseUrl(post.url),
+              requestedUrl: url,
+              landedUrl: bareUrl(post.url),
               needsHuman: post.reason ?? "login_required",
               redirectedToRoot: false,
               redirectedHost: Boolean(post.redirectedHost),
@@ -1401,13 +1307,11 @@ export async function inspectUrlInBackground<
                 : "The page navigated away during inspection.",
           };
         }
-        if (grantAllowsRead && !(await grantAllowsRead()))
-          return { ok: false, message: "Access changed during inspection." };
         if (snapshot?.challenge) {
           return {
             ok: true,
-            requestedUrl,
-            landedUrl: responseUrl(snapshot.pageUrl),
+            requestedUrl: url,
+            landedUrl: bareUrl(snapshot.pageUrl),
             needsHuman: "login_required",
             redirectedToRoot: guarded.redirectedToRoot,
             redirectedHost: false,
@@ -1417,21 +1321,12 @@ export async function inspectUrlInBackground<
         }
         return {
           ok: true,
-          requestedUrl,
-          landedUrl: responseUrl(snapshot?.pageUrl ?? guarded.settledTab.url),
+          requestedUrl: url,
+          landedUrl: bareUrl(snapshot?.pageUrl ?? guarded.settledTab.url),
           needsHuman: null,
           redirectedToRoot: guarded.redirectedToRoot,
           redirectedHost: false,
           ...timings,
-          ...(archiveFile && grantAllowsRead
-            ? {
-                archive: {
-                  ...keepArchive(archiveFile.blob, grantAllowsRead),
-                  scale: archiveFile.scale,
-                  images: archiveFile.images,
-                },
-              }
-            : {}),
           snapshot,
         };
       } catch {
@@ -2134,8 +2029,8 @@ async function observeAgentPage(
         await chrome.scripting
           .executeScript({
             target: { tabId: guarded.tabId, documentIds: [documentId] },
-            func: settleImages,
-            args: [guarded.settledTab.url, "linked", permitted],
+            func: loadLinkedPhotos,
+            args: [guarded.settledTab.url, permitted],
           })
           .catch(() => undefined);
     }
@@ -3427,61 +3322,4 @@ function scheduleAgentBurst(
   if (burstTimer !== null) clearTimeout(burstTimer);
   if (poll === "continuation") burstTimer = setTimeout(() => void tick(), 2500);
   else void tick();
-}
-
-async function readCorpusSnapshot(
-  target: { tabId: number; documentIds: string[] },
-  documentId: string,
-  href: string,
-  pageUrl: string,
-  archived: boolean,
-) {
-  const [read] = await chrome.scripting.executeScript({
-    target,
-    func: readCorpusHtml,
-    args: [href, CORPUS_PATH_PATTERN, CORPUS_HTML_BUDGET],
-  });
-  const [challenge] = await chrome.scripting.executeScript({
-    target,
-    func: pageChallenge,
-  });
-  if (
-    read?.documentId !== documentId ||
-    challenge?.documentId !== documentId ||
-    challenge.result?.url !== href
-  ) {
-    return {
-      ok: false as const,
-      message: "The page navigated away during inspection.",
-    };
-  }
-  if (challenge.result.reason) {
-    return {
-      ok: true as const,
-      snapshot: { pageUrl, challenge: true, html: "" },
-    };
-  } else if (
-    archived &&
-    read.result &&
-    "error" in read.result &&
-    read.result.error === "oversize"
-  ) {
-    return {
-      ok: true as const,
-      snapshot: { pageUrl, challenge: false, html: "" },
-    };
-  } else if (read.result && "html" in read.result) {
-    return {
-      ok: true as const,
-      snapshot: { pageUrl, challenge: false, html: read.result.html },
-    };
-  } else {
-    return {
-      ok: false as const,
-      message:
-        read.result?.error === "oversize"
-          ? "Page exceeded the corpus capture size or nesting limit."
-          : "Page is unavailable for corpus capture.",
-    };
-  }
 }

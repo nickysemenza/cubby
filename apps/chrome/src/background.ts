@@ -67,8 +67,6 @@ import {
   disconnectCommandDoorbell,
   syncCommandDoorbell,
 } from "./command-doorbell.ts";
-import { archiveChunk } from "./page-archive.ts";
-import { MAX_NATIVE_FRAME_BYTES } from "./corpus-snapshot.ts";
 import {
   carrierEligibility,
   orderCheckAccess,
@@ -1529,12 +1527,7 @@ async function handleBridgeLocalInspect(
   }
   const url = typeof data["url"] === "string" ? data["url"] : "";
   if (!url) return { ok: false, error: "Missing url." };
-  const result = await inspectUrlInBackground(
-    url,
-    inspectDebug,
-    data["corpus"] === true,
-    data["archive"] === true,
-  );
+  const result = await inspectUrlInBackground(url, inspectDebug);
   return result.ok
     ? { ok: true, data: result }
     : { ok: false, error: result.message };
@@ -1686,12 +1679,6 @@ async function handleBridgeCommand(
       return bridgeCaptureUrl(data);
     }
 
-    case "archiveChunk": {
-      const chunk = senderOrigin === null ? await archiveChunk(data) : null;
-      return chunk
-        ? { ok: true, data: chunk }
-        : { ok: false, error: "Archive unavailable." };
-    }
     case "inspectChecks":
       return inspectChecks(senderOrigin);
 
@@ -1755,24 +1742,7 @@ function connectNativeHost() {
       void handleBridgeCommand(command, msg?.["payload"], null)
         .then((res) => {
           try {
-            const reply = { id, ...res };
-            const payload = msg?.["payload"] as Record<string, unknown> | null;
-            if (
-              command === "inspectUrl" &&
-              payload?.["corpus"] === true &&
-              new TextEncoder().encode(
-                JSON.stringify(reply).replace(/[<>&\u2028\u2029]/gu, "______"),
-              ).length > MAX_NATIVE_FRAME_BYTES
-            ) {
-              port.postMessage({
-                id,
-                ok: false,
-                error:
-                  "Corpus response exceeded the native message size limit.",
-              });
-            } else {
-              port.postMessage(reply);
-            }
+            port.postMessage({ id, ...res });
           } catch {
             // Port closed while processing.
           }
