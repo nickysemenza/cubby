@@ -20,6 +20,7 @@ import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
+import { isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { completedRunPages } from "../repo/repair-receipt";
@@ -130,6 +131,10 @@ export async function lockRepairTarget(
   )
     throw repairUnauthorized("This private repair Run is no longer active.");
   assertRunCapability(loaded.run.purpose, capability);
+  if (isUnattended(loaded.run) && capability !== "itemize_purchase")
+    throw repairUnauthorized(
+      "A Run Cubby started by itself can only itemize its purchase.",
+    );
   if (loaded.input.mode !== "repair")
     throw repairUnauthorized(
       "This Run may only investigate. It cannot change a purchase.",

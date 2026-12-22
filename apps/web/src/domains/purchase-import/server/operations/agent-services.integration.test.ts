@@ -97,6 +97,7 @@ import {
   resolveBrowserInstance,
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
+import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
@@ -940,14 +941,30 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ receiptRef, replayed: false });
     expect((await context()).purchase?.gaps).toContain("missing_items");
 
-    const page = await member("run", {
-      action: "save_order_page",
-      input: { ...orderPage, runId: owned.shortcode },
-    });
-    expect(page.structuredContent).toMatchObject({
+    const savePage = () =>
+      member("run", {
+        action: "save_order_page",
+        input: { ...orderPage, runId: owned.shortcode },
+      });
+    const setTrigger = (trigger: "scheduled" | "manual") =>
+      getDb(ctx.db).update(run).set({ trigger }).where(eq(run.id, owned.id));
+    // A Run nobody asked for saves no page, whoever sends the request.
+    const refusedPage = {
+      isError: true,
+      content: [{ text: expect.stringContaining("can only itemize") }],
+    };
+    await setTrigger("scheduled");
+    expect(await savePage()).toMatchObject(refusedPage);
+    await setTrigger("manual");
+    expect((await savePage()).structuredContent).toMatchObject({
       status: "applied",
       orderUrl: url,
+      replayed: false,
     });
+    // Nor does it get the receipt of a page saved before.
+    await setTrigger("scheduled");
+    expect(await savePage()).toMatchObject(refusedPage);
+    await setTrigger("manual");
     // The Run lists every receipt, so undo needs nothing kept from the write.
     const listed = await member("run_read", {
       action: "work_snapshot",
@@ -972,6 +989,17 @@ describe("non-agent host service authority", () => {
       ).structuredContent,
     ).toMatchObject({ replayed: false });
 
+    // Runs Cubby starts by itself cannot be turned on yet.
+    expect(
+      await member("run", {
+        action: "set_repair_writes",
+        input: { enabled: true, unattended: true },
+      }),
+    ).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("by itself yet") }],
+    });
+    expect(await unattendedEnabled(ctx.db)).toBe(false);
     await member("run", {
       action: "set_repair_writes",
       input: { enabled: false },
