@@ -181,6 +181,7 @@ export function provenCard(
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
   /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
+const DELIVERY_DAY = /\b(?:deliver|ship|dispatch|arriv|pick(?:ed)?[ -]?up)/u;
 /** A labelled size, color or option printed under an item's name. */
 const VARIANT_LINE =
   /^(?:size|colou?r|style|variant|option|material|pack)\s*:/u;
@@ -473,12 +474,13 @@ function claimedDayIsInferred(
       return {
         day: normalizeExtractedDate(`${match[0]}${year}`),
         isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+        isDeliveryDay: DELIVERY_DAY.test(label),
       };
     });
   const dated = days(FULL_DATE);
   if (dated.some(({ day }) => day === orderedAt)) return false;
   const yearless = days(MONTH_DAY, " 2000");
-  if (receivedOn && ![...dated, ...yearless].some((day) => day.isOrderDay)) {
+  if (receivedOn && [...dated, ...yearless].every((day) => day.isDeliveryDay)) {
     if (orderedAt === receivedOn) return true;
     refuse(
       "not_printed",

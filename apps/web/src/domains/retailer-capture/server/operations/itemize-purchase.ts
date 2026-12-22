@@ -19,6 +19,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -191,13 +192,14 @@ async function checkRecordedPayment(
   {
     cardEndings,
     yearInferred,
-    byMail,
+    mailedOn,
     tenderInferred,
     proof,
   }: {
     cardEndings: string[];
     yearInferred: boolean;
-    byMail: boolean;
+    /** The day the mail came, when a mail is the evidence. */
+    mailedOn: string | undefined;
     tenderInferred: boolean;
     proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
@@ -270,6 +272,23 @@ async function checkRecordedPayment(
       "Nothing but this page shows whose login the browser has, and its total, date and card do not all match the recorded payment.",
       "payments",
     );
+  // Anyone can write a mail, and a stated total may come from this very one.
+  // One well before the payment only announces a charge.
+  if (
+    mailedOn &&
+    !(
+      payments.length &&
+      payments.every(
+        ({ paidAt }) =>
+          paidAt &&
+          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
+      )
+    )
+  )
+    refuse(
+      "needs_member",
+      "Cubby has no recorded payment for this mail, or only one from days after it came.",
+    );
   if (
     (yearInferred || tenderInferred) &&
     (!payments.length || paid !== totalMinor)
@@ -281,7 +300,7 @@ async function checkRecordedPayment(
   if (
     yearInferred &&
     !payments.every(
-      ({ paidAt, known }) => near(paidAt) && (byMail || paidByCard(known)),
+      ({ paidAt, known }) => near(paidAt) && (mailedOn || paidByCard(known)),
     )
   )
     refuse(
@@ -584,7 +603,7 @@ async function checkRequest(
 
   const cited = pageRef
     ? null
-    : await citedOrderMail(tx, scope, request, mails);
+    : await citedOrderMail(tx, scope, request, mails, writing);
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
   const facts = checkStoredPage(
@@ -638,11 +657,23 @@ async function checkRequest(
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     mail: cited?.mail ?? null,
+    mailedOn: cited?.receivedOn,
     facts,
     account,
     vendor,
   };
 }
+
+/** The reader leaves out an invoice's number and a day not printed. The
+ * recorded number, and the received day, stand for them. */
+const withMailFacts = (
+  read: BrowserExtractedOrder,
+  known: Pick<BrowserExtractedOrder, "orderId" | "orderedAt">,
+) => ({
+  ...read,
+  orderId: read.orderId ?? known.orderId,
+  orderedAt: read.orderedAt ?? known.orderedAt,
+});
 
 async function writeItemization(
   tx: Database,
@@ -671,6 +702,7 @@ async function writeItemization(
     grantId,
     commandId,
     mail,
+    mailedOn,
     facts,
     account,
     vendor,
@@ -681,15 +713,10 @@ async function writeItemization(
   const order = claimAsExtraction(request.order);
   const read = withWholePayment(
     mail
-      ? {
-          ...reading.order,
-          // The reader leaves out an invoice's number and a day not printed.
-          // The recorded number, and the received day, stand for them.
-          orderId: reading.order.orderId ?? target.orderId,
-          orderedAt:
-            reading.order.orderedAt ??
-            (facts.yearInferred ? order.orderedAt : null),
-        }
+      ? withMailFacts(reading.order, {
+          orderId: target.orderId,
+          orderedAt: facts.yearInferred ? order.orderedAt : null,
+        })
       : reading.order,
   );
   checkReadingsAgree(order, read, facts);
@@ -707,19 +734,13 @@ async function writeItemization(
   let namesAccount = true;
   const checkMoney = async (graph: ItemizationGraph) => {
     const recorded = checkRecordedMoney(graph, totalMinor);
-    // Anyone can write a mail, but not one with an amount only Cubby knows.
-    if (mail && !recorded)
-      refuse(
-        "needs_member",
-        "Cubby has no recorded amount for this purchase to check the mail against.",
-      );
     namesAccount = await checkRecordedPayment(
       tx,
       target,
       {
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
-        byMail: mail !== null,
+        mailedOn,
         tenderInferred: [request.order, reading.order].some(({ payments }) =>
           payments.some((payment) => payment.amount === null),
         ),

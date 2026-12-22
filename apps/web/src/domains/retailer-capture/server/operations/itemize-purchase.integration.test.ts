@@ -22,6 +22,7 @@ import {
   importExtractionOutcome,
   type ImportExtractionOutcome,
   isBrowserReviewHeld,
+  importWriterInput,
 } from "@cubby/schemas/purchase-import";
 import type {
   ItemizePurchaseRequest,
@@ -51,6 +52,7 @@ import {
   type MockInstance,
 } from "vite-plus/test";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -76,6 +78,7 @@ import { reconcileSettledRun } from "~/domains/purchase-import/server/operations
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
+import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
   loadItemizationGraph,
   partyCents,
@@ -84,6 +87,7 @@ import {
   undoPurchaseItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -2302,6 +2306,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       linked?: boolean;
       /** Tells several mails apart. */
       mark?: string;
+      receivedAt?: Date | null;
     };
     const receive = async (
       home: Household,
@@ -2309,20 +2314,28 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       shape: MailShape = {},
     ) => {
       const mark = shape.mark ?? "a";
+      const sender =
+        shape.sender ?? "Synthetic store <orders@mail.store.example>";
       const mail = await syntheticRetainedMail(ctx.db, {
         ledgerPartyId: shape.ledgerPartyId ?? home.party.id,
         vendorId: home.vendor.id,
         mailboxId: "synthetic-mailbox",
         messageId: `synthetic-${mark}`,
-        sender: shape.sender ?? "Synthetic store <orders@mail.store.example>",
+        sender,
         subject: shape.subject ?? "Your order",
-        receivedAt: new Date(`${DAY}T20:00:00Z`),
+        receivedAt:
+          shape.receivedAt === undefined
+            ? new Date(`${DAY}T20:00:00Z`)
+            : shape.receivedAt,
         rawChecksum: mark.repeat(64),
         content: {
           bodyText: shape.html ? null : (shape.text ?? pageText()),
           bodyHtml: shape.html ?? null,
           snippet: null,
-          headers: shape.headers ?? { "authentication-results": PROVEN },
+          headers: {
+            from: sender,
+            ...(shape.headers ?? { "authentication-results": PROVEN }),
+          },
         },
       });
       const [stored] = await q()
@@ -2404,6 +2417,82 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    it("undoes exactly beside what the mail's own import stored", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, { linked: false });
+      // The import read the total and no items.
+      await appendOrderEvidence(ctx.db, [
+        {
+          orderKey: sourceOrderKey({
+            vendorId: home.vendor.id,
+            orderId: ORDER,
+          }),
+          emailId: mail.emailId,
+          input: importWriterInput.parse({
+            ledgerPartyId: home.party.id,
+            vendorId: home.vendor.id,
+            vendorAccountId: null,
+            runId: (await repairRun(home, target)).run.id,
+            source: {
+              kind: "mail_message",
+              externalKey: "gmail:synthetic-mailbox:synthetic-a",
+              checksum: mail.rawChecksum,
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: ORDER,
+                orderedAt: `${DAY}T12:00:00Z`,
+                merchant: home.vendor.name,
+                currency: "USD",
+                printedGrandTotal: 20,
+                lines: [],
+                payments: [{ amount: 20, tender: "card" }],
+              },
+            },
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          }),
+        },
+      ]);
+      await reconcileObservation();
+      await reconcileEmail(ctx.db, mail.emailId);
+      const mailState = async () => ({
+        emails: (
+          await q().execute<{ row: unknown }>(
+            sql`SELECT to_jsonb(t) - '{updatedAt,projectionComputedAt}'::text[] AS row FROM "Email" t ORDER BY t.id`,
+          )
+        ).rows,
+        links: (
+          await q().execute<{ row: unknown }>(
+            sql`SELECT to_jsonb(t) - '{id,updatedAt}'::text[] AS row FROM "EmailPurchaseLink" t ORDER BY t."emailId", t.kind, t."eventId"`,
+          )
+        ).rows,
+        imported: await q()
+          .select()
+          .from(sourceOrderObservation)
+          .where(
+            sql`jsonb_array_length(${sourceOrderObservation.extraction}->'candidate'->'lines') = 0`,
+          ),
+      });
+      const all = async () => ({
+        ...(await stateOf(target.id)),
+        ...(await mailState()),
+      });
+      const before = await all();
+      expect(before).toMatchObject({
+        links: [{}],
+        imported: [{ purchaseId: target.id }],
+      });
+
+      const { itemize } = await repairRun(home, target);
+      const receipt = applied(await itemize(mail.cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      await undo(target.id, receipt.receiptRef);
+      expect(await all()).toEqual(before);
+    });
+
     it("takes a recorded invoice number the reader leaves out, and only that", async () => {
       const home = await household();
       const text = pageText().replace("Order #", "Invoice #");
@@ -2458,6 +2547,41 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       ["wrong_store", "a failed result", headers("mx.google.com; dmarc=fail")],
       [
+        "wrong_store",
+        "a pass for another domain",
+        headers(PROVEN.replace("store", "forged")),
+      ],
+      [
+        "wrong_store",
+        "a store's address in another sender's name",
+        {
+          sender:
+            '"Synthetic store <orders@store.example>" <billing@forged.example>',
+          ...headers(PROVEN.replace("store", "forged")),
+        },
+      ],
+      [
+        "wrong_store",
+        "a stored sender the mail does not name",
+        headers(PROVEN, { from: "billing@forged.example" }),
+      ],
+      ["page_unusable", "a mail without its time", { receivedAt: null }],
+      [
+        "needs_member",
+        "a mail that announces a later charge",
+        { receivedAt: new Date("2026-01-30T20:00:00Z") },
+      ],
+      [
+        "not_printed",
+        "a day the mail prints under another name",
+        {
+          text: pageText().replace(
+            "Order placed February 3, 2026",
+            "Purchase date: February 1, 2026",
+          ),
+        },
+      ],
+      [
         "forwarded_copy",
         "a copy sent on by a mailbox",
         headers(PROVEN, { "x-forwarded-for": "a@example.test" }),
@@ -2502,6 +2626,22 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(() => itemize(mail.cite))).toBe("wrong_store");
     });
 
+    it("refuses a mail through a service many senders share", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const sender = "receipts@mailgun.org";
+      await q()
+        .update(vendorTable)
+        .set({ orderEmailSenders: [sender] })
+        .where(eq(vendorTable.id, home.vendor.id));
+      const mail = await receive(home, target, {
+        sender,
+        ...headers(PROVEN.replace("store.example", "mailgun.org")),
+      });
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("sender_unproven");
+    });
+
     it("refuses another member's mail", async () => {
       const home = await household();
       const target = await bankPurchase(home);
@@ -2534,6 +2674,28 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(() => itemize(mail.cite))).toBe("account_conflict");
     });
 
+    it.each([
+      ["whose stored copy is gone", { contentObjectKey: null }],
+      ["never stored", null],
+    ])("leaves a rival mail %s to the member", async (_what, cleared) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target);
+      const rival = await receive(home, target, { mark: "b", linked: false });
+      if (cleared)
+        await q()
+          .update(orderMail)
+          .set(cleared)
+          .where(eq(orderMail.id, rival.id));
+      else
+        await q()
+          .update(email)
+          .set({ orderMailId: null })
+          .where(eq(email.id, rival.emailId));
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+    });
+
     it("leaves two mails with the same total to the member", async () => {
       const home = await household();
       const target = await bankPurchase(home);
@@ -2547,7 +2709,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
     });
 
-    it("refuses a purchase with no recorded amount", async () => {
+    it.each([
+      ["amount", {}],
+      ["payment", { statedTotal: moneyToMinor(20) }],
+    ])("refuses a purchase with no recorded %s", async (_what, recorded) => {
       const home = await household();
       const [target] = await createPurchaseEventRecords(
         ctx.db,
@@ -2558,6 +2723,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             date: DAY,
             orderId: ORDER,
             purchaserOverrideId: home.party.id,
+            ...recorded,
           },
         ],
         systemActor(),

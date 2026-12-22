@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import {
   hydrateRetainedMailRows,
@@ -25,7 +25,7 @@ import {
   householdLocalDate,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { senderAddress } from "~/lib/vendor/domains";
+import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -49,13 +49,21 @@ const MAX_MAILS = 12;
  */
 async function storeMails(tx: Database, { loaded, target }: Scope) {
   const { member } = loaded;
-  const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member)}) source)`;
+  const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source)`;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
   const near =
     target.orderId === null && target.date
-      ? sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`
+      ? and(
+          sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`,
+          sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
+          unboundReceipt,
+        )
       : sql`false`;
+  const own = and(
+    eq(email.ledgerPartyId, member.ledgerPartyId),
+    notDeleted(email),
+  );
   const vendorIds = [
     target.vendorId,
     ...(await loadSiblingVendorIds(tx, target.vendorId)),
@@ -69,32 +77,26 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
     })
     .from(orderMail)
     .innerJoin(email, retainedMailJoin)
-    .where(
-      and(
-        eq(email.ledgerPartyId, member.ledgerPartyId),
-        notDeleted(email),
-        sql`${orderMail.contentObjectKey} IS NOT NULL`,
-        or(
-          linked,
-          and(
-            near,
-            sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
-            unboundReceipt,
-          ),
-        ),
-      ),
-    )
+    .where(and(own, isNotNull(orderMail.contentObjectKey), or(linked, near)))
     .orderBy(email.id);
+  const unread = await repositoryQueries(tx)
+    .select({ sender: email.sender, orderKeys: email.orderKeys })
+    .from(email)
+    .leftJoin(orderMail, retainedMailJoin)
+    .where(and(own, isNull(orderMail.contentObjectKey), near));
   const senders = await senderProofVendors(
     tx,
-    rows.map(({ sender }) => sender),
+    [...rows, ...unread].map(({ sender }) => sender),
   );
+  const fromStore = ({ sender }: { sender: string | null }) => {
+    const proven = senders.get(senderAddress(sender) ?? "");
+    return !!proven && vendorIds.includes(proven.id);
+  };
   return {
     vendorIds,
-    mails: rows.filter((row) => {
-      const proven = senders.get(senderAddress(row.sender) ?? "");
-      return !!proven && vendorIds.includes(proven.id);
-    }),
+    mails: rows.filter(fromStore),
+    /** Mails that could be its receipt too, but have no stored copy. */
+    unread: unread.filter(fromStore),
   };
 }
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
@@ -117,9 +119,18 @@ export async function citedOrderMail(
   scope: Scope,
   { emailShortcode, order }: ItemizePurchaseRequest,
   loaded: readonly LoadedMail[],
+  writing: boolean,
 ) {
   const { target } = scope;
-  const { mails, vendorIds } = await storeMails(tx, scope);
+  // Email before OrderMail, as mail import and disposal lock them.
+  if (writing)
+    await repositoryQueries(tx)
+      .select({ id: email.id })
+      .from(email)
+      .innerJoin(orderMail, retainedMailJoin)
+      .where(eq(email.shortcode, emailShortcode!))
+      .for("update");
+  const { mails, unread, vendorIds } = await storeMails(tx, scope);
   if (mails.length > MAX_MAILS)
     refuse(
       "several_matches",
@@ -153,7 +164,13 @@ export async function citedOrderMail(
     })
   )
     refuse("forwarded_copy", "This mail is a forwarded copy.");
-  const seen = senderAuthentication(headers);
+  const address = senderAddress(mail.sender)!;
+  if (!distinctSenderDomain(address))
+    refuse(
+      "sender_unproven",
+      "The mail came through a service that many senders share.",
+    );
+  const seen = senderAuthentication(headers, address);
   if (seen === "missing")
     refuse(
       "sender_unproven",
@@ -164,18 +181,23 @@ export async function citedOrderMail(
       "wrong_store",
       "The member's mail provider could not confirm that the store sent this mail.",
     );
+  if (!mail.receivedAt)
+    refuse("page_unusable", "The stored mail does not say when it came.");
+  const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
+    orderKeys?.includes(normalizeOrderKey(order.orderId));
   if (
     target.orderId === null &&
-    loaded.some(
-      (other, index) =>
-        index !== at &&
-        !other.orderKeys?.includes(normalizeOrderKey(order.orderId)) &&
-        (pages[index]!.truncated || printsAmount(pages[index]!, order.total)),
-    )
+    (unread.some((other) => !sameOrder(other)) ||
+      loaded.some(
+        (other, index) =>
+          index !== at &&
+          !sameOrder(other) &&
+          (pages[index]!.truncated || printsAmount(pages[index]!, order.total)),
+      ))
   )
     refuse(
       "several_matches",
-      "Another mail from this store near that day prints the same total, so a member must choose.",
+      "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
     );
   const [store] = await repositoryQueries(tx)
     .select({

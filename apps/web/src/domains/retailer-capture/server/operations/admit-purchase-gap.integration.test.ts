@@ -34,8 +34,8 @@ import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
-import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
+import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   controlRun,
@@ -2201,7 +2201,10 @@ ${printed}`;
             bodyText: text,
             bodyHtml: null,
             snippet: null,
-            headers: { "authentication-results": "mx.google.com; dmarc=pass" },
+            headers: {
+              from: `orders@${HOST}`,
+              "authentication-results": `mx.google.com; dmarc=pass header.from=${HOST}`,
+            },
           },
         });
         const [stored] = await q()
