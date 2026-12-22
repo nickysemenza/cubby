@@ -114,8 +114,6 @@ export type MockCubby = {
       | BrowserEvidenceResponse
       | null
       | Promise<BrowserEvidenceResponse | null>,
-    parcelReview?: boolean,
-    legacy?: boolean,
   ): void;
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
@@ -216,8 +214,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     runCount: 0,
   };
   let origin = "";
-  let parcelReview = false;
-  let legacyEvidence = false;
   const recordingDir = process.env["CUBBY_CAPTURE_RECORD_DIR"];
   const issued = new Map<string, MockCubby["commands"][number]>();
   const commands: MockCubby["commands"] = [];
@@ -563,26 +559,11 @@ export async function startMockCubby(): Promise<MockCubby> {
     }
     if (path === "/api/capture/commands/next") {
       const poll: Record<string, unknown> = body ?? {};
-      const pending = !legacyEvidence && "pendingEvidence" in poll;
-      const evidence = pending
-        ? poll.pendingEvidence
-        : "evidence" in poll
-          ? poll.evidence
-          : undefined;
+      const { evidence } = poll;
       const request =
         evidence === undefined
           ? undefined
-          : accept(
-              path,
-              legacyEvidence
-                ? evidenceClaimRequest.omit({
-                    pendingOnly: true,
-                    checkHistory: true,
-                  })
-                : evidenceClaimRequest,
-              evidence,
-              send,
-            );
+          : accept(path, evidenceClaimRequest, evidence, send);
       if (evidence !== undefined && !request) return;
       const command =
         request &&
@@ -602,40 +583,30 @@ export async function startMockCubby(): Promise<MockCubby> {
       if (!handleEvidence || !request) return send(200, manual);
       const answer = await handleEvidence({
         ...request,
-        ...(pending && { pendingOnly: true }),
-        ...(!legacyEvidence &&
-          poll.parcelLinks === true && {
-            parcelLinks:
-              poll.parcelPaths === true ? ("paths" as const) : (true as const),
-          }),
-        ...(!legacyEvidence &&
-          "histories" in poll && {
-            histories: evidenceClaimRequest.shape.histories.parse(
-              poll.histories,
-            ),
-          }),
-        ...(!legacyEvidence &&
-          "trackingOrigins" in poll && {
-            trackingOrigins: evidenceClaimRequest.shape.trackingOrigins.parse(
-              poll.trackingOrigins,
-            ),
-          }),
+        ...(poll.parcelLinks === true && {
+          parcelLinks:
+            poll.parcelPaths === true ? ("paths" as const) : (true as const),
+        }),
+        ...("histories" in poll && {
+          histories: evidenceClaimRequest.shape.histories.parse(poll.histories),
+        }),
+        ...("trackingOrigins" in poll && {
+          trackingOrigins: evidenceClaimRequest.shape.trackingOrigins.parse(
+            poll.trackingOrigins,
+          ),
+        }),
       });
       return reply(path, browserEvidenceResponse, answer, (_status, result) =>
         send(200, {
           ...manual,
           evidence: result,
-          ...(!legacyEvidence &&
-            "profilePause" in poll &&
-            poll.profilePause === true &&
+          ...(poll.profilePause === true &&
             answer?.action === "claim" &&
             answer.claim?.automatic &&
             answer.claim.target.kind === "missing_order" && {
               profilePause: true,
             }),
-          ...(parcelReview &&
-            "parcelReview" in poll &&
-            poll.parcelReview === true &&
+          ...(poll.parcelReview === true &&
             answer?.action === "claim" &&
             answer.claim?.target.kind === "carrier_tracking" && {
               parcelReview: true,
@@ -900,9 +871,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       state.calls.filter((call) => call.path === "/api/capture/" + path),
     commands,
     results,
-    setEvidence(handler, review = true, legacy = false) {
-      legacyEvidence = legacy;
-      parcelReview = review;
+    setEvidence(handler) {
       handleEvidence = handler;
     },
     get uploads() {

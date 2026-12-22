@@ -36,22 +36,18 @@ test("ungranted tracking destination origin is refused locally before navigation
     };
     const reports: unknown[] = [];
     let sent = false;
-    harness.mock.setEvidence(
-      (request) => {
-        if (request.action === "claim") {
-          const next = sent ? null : claim;
-          sent = true;
-          return { action: "claim", version: 1, claim: next };
-        }
-        if (request.action === "report") {
-          reports.push(request.result);
-          return { action: "report", version: 1, accepted: true };
-        }
-        return { action: "check", version: 1, accepted: true };
-      },
-      false,
-      true,
-    );
+    harness.mock.setEvidence((request) => {
+      if (request.action === "claim") {
+        const next = sent ? null : claim;
+        sent = true;
+        return { action: "claim", version: 1, claim: next };
+      }
+      if (request.action === "report") {
+        reports.push(request.result);
+        return { action: "report", version: 1, accepted: true };
+      }
+      return { action: "check", version: 1, accepted: true };
+    });
 
     const options = await connect(harness);
     const grantId = harness.mock.config.grant.id;
@@ -124,10 +120,7 @@ test("commands/next sends trackingOrigins as an outer field without legacy carri
       )?.body as Record<string, unknown>;
     expect(poll.trackingOrigins).toEqual(["https://carrier.example"]);
     expect(poll.receiptCharges).toBeUndefined();
-    const evidence = (poll.evidence ?? poll.pendingEvidence) as Record<
-      string,
-      unknown
-    >;
+    const evidence = poll.evidence as Record<string, unknown>;
     expect(evidence).toEqual({ version: 1, action: "claim" });
     expect(evidence.carriers).toBeUndefined();
     expect(evidence.amazonProfile).toBeUndefined();

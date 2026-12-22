@@ -1637,8 +1637,6 @@ type ClaimedAgentCommand = NonNullable<BrowserAgentCommandClaimOut["command"]>;
 
 type AgentCommandClaimResponse = BrowserAgentCommandClaimOut & {
   evidence?: unknown;
-  profilePause?: boolean;
-  parcelReview?: boolean;
 };
 
 async function reportAgentCommandResult(
@@ -2440,11 +2438,9 @@ async function executeEvidenceClaim(
   connection: Connection,
   grantId: string,
   claim: BrowserEvidenceClaim,
-  capabilities: AgentCommandClaimResponse,
   slot: EvidenceSlot,
   selectedEvidence: boolean,
 ) {
-  const parcelReview = capabilities.parcelReview === true;
   const destination = browserEvidenceDestination(claim.target);
   if (!destination) return;
   const reportUrl = destination.href;
@@ -2579,9 +2575,7 @@ async function executeEvidenceClaim(
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
-      ...(paused &&
-        order &&
-        capabilities.profilePause === true && { profilePaused: true as const }),
+      ...(paused && order && { profilePaused: true as const }),
       result,
     });
     if (ack?.action !== "report" || !ack.accepted) {
@@ -2741,10 +2735,6 @@ async function executeEvidenceClaim(
     return outcome;
   }
   const reviewingParcel = claim.target.kind === "carrier_tracking";
-  if (reviewingParcel && !parcelReview) {
-    await refuse("unavailable", "Parcel review is unavailable on this server");
-    return outcome;
-  }
   // Only borrow a matching history document. Never navigate, register for
   // crash cleanup or close a member's tab. The reader checks account identity.
   if (order && BROWSER_TARGET === "chrome") {
@@ -3105,7 +3095,6 @@ function dispatchEvidence(
   connection: Connection,
   grantId: string,
   claim: BrowserEvidenceClaim,
-  capabilities: AgentCommandClaimResponse,
   selectedEvidence: boolean,
 ) {
   const origin = browserEvidenceDestination(claim.target)?.origin;
@@ -3121,14 +3110,7 @@ function dispatchEvidence(
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
     .request(evidenceScopeLock(origin, profile), { signal }, () =>
-      executeEvidenceClaim(
-        connection,
-        grantId,
-        claim,
-        capabilities,
-        slot,
-        selectedEvidence,
-      ),
+      executeEvidenceClaim(connection, grantId, claim, slot, selectedEvidence),
     )
     .catch((error: unknown) => {
       if (error !== signal.reason) throw error;
@@ -3169,15 +3151,6 @@ function evidencePoll(
   const authorized =
     !!scope && Boolean(scope.histories.length || scope.trackingOrigins.length);
   const discover = discoveryDue && authorized;
-  const evidenceRequest = {
-    version: BROWSER_EVIDENCE_VERSION,
-    action: "claim",
-    ...(checkHistory
-      ? { checkHistory: { ...checkHistory, resume: resumeHistory } }
-      : resumeParcel
-        ? { resumeParcel }
-        : {}),
-  };
   const pendingOnly =
     !checkHistory && !resumeParcel && !discover && (authorized || draining);
   return {
@@ -3187,7 +3160,6 @@ function evidencePoll(
       parcelPaths: true,
       parcelReview: true,
       profilePause: true,
-      // Older Workers ignore these outer fields without losing Pi commands.
       ...(!checkHistory &&
         !resumeParcel &&
         scope?.histories.length && {
@@ -3197,10 +3169,15 @@ function evidencePoll(
         scope?.trackingOrigins.length && {
           trackingOrigins: scope.trackingOrigins,
         }),
-      // A rolled-back Worker strips pendingEvidence and can still claim Pi commands.
-      ...(pendingOnly
-        ? { pendingEvidence: evidenceRequest }
-        : { evidence: evidenceRequest }),
+      evidence: {
+        version: BROWSER_EVIDENCE_VERSION,
+        action: "claim",
+        ...(checkHistory
+          ? { checkHistory: { ...checkHistory, resume: resumeHistory } }
+          : resumeParcel
+            ? { resumeParcel }
+            : pendingOnly && { pendingOnly }),
+      },
     },
   };
 }
@@ -3353,7 +3330,6 @@ export async function runAgentCommands(
             connection,
             grantId,
             claim,
-            res.body,
             selectedEvidence,
           ).finally(() => busyEvidenceSlots.delete(slot));
           return { kind: "evidence" as const, done, run: claim.run };

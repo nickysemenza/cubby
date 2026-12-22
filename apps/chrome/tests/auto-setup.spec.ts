@@ -445,22 +445,18 @@ test("config-only proof enforces >=2 known orders and guards page-1 miss reports
     };
     const reports: unknown[] = [];
     let claimed = false;
-    harness.mock.setEvidence(
-      (request) => {
-        if (request.action === "claim") {
-          const next = claimed ? null : claim;
-          claimed = true;
-          return { action: "claim", version: 1, claim: next };
-        }
-        if (request.action === "report") {
-          reports.push(request.result);
-          return { action: "report", version: 1, accepted: true };
-        }
-        return { action: "check", version: 1, accepted: true };
-      },
-      false,
-      false,
-    );
+    harness.mock.setEvidence((request) => {
+      if (request.action === "claim") {
+        const next = claimed ? null : claim;
+        claimed = true;
+        return { action: "claim", version: 1, claim: next };
+      }
+      if (request.action === "report") {
+        reports.push(request.result);
+        return { action: "report", version: 1, accepted: true };
+      }
+      return { action: "check", version: 1, accepted: true };
+    });
     await options.close();
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => reports.length).toBe(1);
@@ -524,22 +520,18 @@ test("config-only page-1 miss reports orderFound false when knownIndex lacks acc
     };
     const reports: unknown[] = [];
     let claimed = false;
-    harness.mock.setEvidence(
-      (request) => {
-        if (request.action === "claim") {
-          const next = claimed ? null : claim;
-          claimed = true;
-          return { action: "claim", version: 1, claim: next };
-        }
-        if (request.action === "report") {
-          reports.push(request.result);
-          return { action: "report", version: 1, accepted: true };
-        }
-        return { action: "check", version: 1, accepted: true };
-      },
-      false,
-      false,
-    );
+    harness.mock.setEvidence((request) => {
+      if (request.action === "claim") {
+        const next = claimed ? null : claim;
+        claimed = true;
+        return { action: "claim", version: 1, claim: next };
+      }
+      if (request.action === "report") {
+        reports.push(request.result);
+        return { action: "report", version: 1, accepted: true };
+      }
+      return { action: "check", version: 1, accepted: true };
+    });
     await options.close();
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => reports.length).toBe(1);
