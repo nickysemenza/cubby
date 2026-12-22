@@ -4239,10 +4239,6 @@ export async function readBrowserRunStatusForGrant(
       dispatchError: runTable.dispatchError,
       notes: runTable.notes,
       input: runTable.input,
-      createdAt: runTable.createdAt,
-      actorUserId: runTable.actorUserId,
-      ledgerPartyId: runTable.ledgerPartyId,
-      purpose: runTable.purpose,
     })
     .from(runTable)
     .where(

@@ -777,7 +777,6 @@ type GuardedTabOutcome =
       observed: Awaited<ReturnType<typeof currentDocument>>;
       documentId?: string;
       settledParsed: URL;
-      redirectedToRoot: boolean;
     }
   | {
       ok: false;
@@ -792,8 +791,6 @@ type GuardedTabOutcome =
         | "human";
       url?: string;
       reason?: "captcha" | "login_required";
-      redirectedHost?: boolean;
-      redirectedToRoot?: boolean;
     };
 
 type PostReadCheck =
@@ -803,7 +800,6 @@ type PostReadCheck =
       kind: "denied" | "navigated" | "human";
       url?: string;
       reason?: "captcha" | "login_required";
-      redirectedHost?: boolean;
     };
 
 export async function waitForTabDom(
@@ -855,8 +851,7 @@ async function openGuardedBackgroundTab(options: {
     candidateUrl: string,
     tabId: number,
   ): Promise<
-    | { ok: true; parsed: URL; redirectedToRoot: boolean }
-    | Extract<GuardedTabOutcome, { ok: false }>
+    { ok: true; parsed: URL } | Extract<GuardedTabOutcome, { ok: false }>
   > => {
     const human = humanUrl(candidateUrl);
     if (human) {
@@ -866,8 +861,6 @@ async function openGuardedBackgroundTab(options: {
         kind: "human",
         reason: human,
         url: candidateUrl,
-        redirectedHost:
-          bareHost(hostOf(candidateUrl)) !== bareHost(expectedHost),
       };
     }
     const liveState = await readState();
@@ -888,17 +881,18 @@ async function openGuardedBackgroundTab(options: {
         tabId,
         kind: "host_mismatch",
         url: candidateUrl,
-        redirectedHost: true,
       };
     }
-    const redirectedToRoot = !requestedIsRoot && isPlainHomepageUrl(parsed);
-    if (redirectedToRoot && !options.allowRootRedirect) {
+    if (
+      !options.allowRootRedirect &&
+      !requestedIsRoot &&
+      isPlainHomepageUrl(parsed)
+    ) {
       return {
         ok: false,
         tabId,
         kind: "root_redirect",
         url: candidateUrl,
-        redirectedToRoot: true,
       };
     }
     if (
@@ -908,7 +902,7 @@ async function openGuardedBackgroundTab(options: {
     ) {
       return { ok: false, tabId, kind: "host_mismatch", url: candidateUrl };
     }
-    return { ok: true, parsed, redirectedToRoot };
+    return { ok: true, parsed };
   };
 
   let tabId: number | undefined;
@@ -1012,8 +1006,6 @@ async function openGuardedBackgroundTab(options: {
       kind: "human",
       reason: domHuman,
       url: settled.url,
-      redirectedHost: false,
-      redirectedToRoot: settledCheck.redirectedToRoot,
     };
   }
   return {
@@ -1029,7 +1021,6 @@ async function openGuardedBackgroundTab(options: {
         : null,
     ...(documentId && { documentId }),
     settledParsed: settledCheck.parsed,
-    redirectedToRoot: settledCheck.redirectedToRoot,
   };
 }
 
@@ -1101,8 +1092,6 @@ async function verifyPostReadDocument(options: {
         kind: "human",
         reason: postHuman,
         url: candidate,
-        redirectedHost:
-          bareHost(hostOf(candidate)) !== bareHost(options.expectedHost),
       };
     }
   }
