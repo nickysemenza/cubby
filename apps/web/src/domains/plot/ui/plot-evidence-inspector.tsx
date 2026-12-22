@@ -26,12 +26,10 @@ import {
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
-  type KeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
 
@@ -74,7 +72,6 @@ import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
 import type { PlotInspectTarget } from "./plot-canvas";
 import {
   clipSleepEvidenceSamples,
-  computeEvidencePageSummary,
   describeActiveScopeChips,
   EVIDENCE_PAGE_SIZE,
   extractCoachingEvidenceObservation,
@@ -85,7 +82,6 @@ import {
   selectEvidenceColumns,
   shipmentBasisDisplay,
   SLEEP_EVIDENCE_MAX_PAGES,
-  stepEvidenceRowIndex,
   type EvidencePageSummary,
   type EvidenceScopeChip,
   type PlotEvidencePlan,
@@ -102,6 +98,7 @@ import {
 } from "./plot-format";
 import { formatSeriesSampleCount } from "./plot-layout";
 import { PlotSeriesRoleBadge, seriesDisplayLabel } from "./plot-legend";
+import { useEvidencePaging, useEvidenceSort } from "./use-evidence-paging";
 
 /** One inspected selection: a series, optionally narrowed to one bucket. */
 export interface PlotEvidenceSelection {
@@ -575,78 +572,6 @@ export function PlotEvidenceSlice({
   );
 }
 
-/** Shared keyboard handler for evidence tables: ↑/↓/j/k rows, Enter open, [/]/PgUp/PgDn page. */
-function useEvidenceTableKeyboard({
-  itemCount,
-  hasPrev,
-  hasNext,
-  activeRowIndex,
-  setActiveRowIndex,
-  onPrevPage,
-  onNextPage,
-}: {
-  itemCount: number;
-  hasPrev: boolean;
-  hasNext: boolean;
-  activeRowIndex: number | null;
-  setActiveRowIndex: (index: number | null) => void;
-  onPrevPage: () => void;
-  onNextPage: () => void;
-}) {
-  const rowRefs = useRef<Array<HTMLTableRowElement | null>>([]);
-
-  const handleTableKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTableElement>) => {
-      const target = event.target as HTMLElement | null;
-      if (
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.isContentEditable
-      ) {
-        return;
-      }
-
-      if (event.key === "ArrowDown" || event.key === "j") {
-        event.preventDefault();
-        const next = stepEvidenceRowIndex(activeRowIndex, 1, itemCount);
-        setActiveRowIndex(next);
-        if (next !== null) rowRefs.current[next]?.focus();
-      } else if (event.key === "ArrowUp" || event.key === "k") {
-        event.preventDefault();
-        const next = stepEvidenceRowIndex(activeRowIndex, -1, itemCount);
-        setActiveRowIndex(next);
-        if (next !== null) rowRefs.current[next]?.focus();
-      } else if (event.key === "Enter" && activeRowIndex !== null) {
-        const rowEl = rowRefs.current[activeRowIndex];
-        const link = rowEl?.querySelector<HTMLAnchorElement>("a[href]");
-        if (link && event.target === rowEl) {
-          event.preventDefault();
-          link.click();
-        }
-      } else if ((event.key === "[" || event.key === "PageUp") && hasPrev) {
-        event.preventDefault();
-        onPrevPage();
-        setActiveRowIndex(0);
-      } else if ((event.key === "]" || event.key === "PageDown") && hasNext) {
-        event.preventDefault();
-        onNextPage();
-        setActiveRowIndex(0);
-      }
-    },
-    [
-      activeRowIndex,
-      hasNext,
-      hasPrev,
-      itemCount,
-      onNextPage,
-      onPrevPage,
-      setActiveRowIndex,
-    ],
-  );
-
-  return { rowRefs, handleTableKeyDown };
-}
-
 function EvidencePaginationBar({
   pageSummary,
   totalCount,
@@ -812,13 +737,7 @@ function SleepReadingsEvidence({
   }>(() => ({ planKey, cursors: [undefined] }));
   const cursors =
     cursorState.planKey === planKey ? cursorState.cursors : [undefined];
-  const [localPageIndex, setLocalPageIndex] = useState(0);
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
-
-  useEffect(() => {
-    setLocalPageIndex(0);
-    setActiveRowIndex(null);
-  }, [planKey]);
+  const { pageIndex, view } = useEvidencePaging(planKey);
 
   const pageQueries = useQueries({
     queries: cursors.map((cursor) =>
@@ -875,36 +794,14 @@ function SleepReadingsEvidence({
     plan.sleepWindow,
   ]);
 
-  const sleepPageStart = localPageIndex * EVIDENCE_PAGE_SIZE;
+  const pageStart = pageIndex * EVIDENCE_PAGE_SIZE;
   const visibleSleepRows = resolvedSleepRows.slice(
-    sleepPageStart,
-    sleepPageStart + EVIDENCE_PAGE_SIZE,
+    pageStart,
+    pageStart + EVIDENCE_PAGE_SIZE,
   );
-  const totalCount = resolvedSleepRows.length;
-  const pageSummary: EvidencePageSummary = computeEvidencePageSummary({
-    pageIndex: localPageIndex,
-    pageSize: EVIDENCE_PAGE_SIZE,
+  const table = view({
     itemCount: visibleSleepRows.length,
-    totalCount,
-  });
-
-  const handlePrev = () => {
-    setLocalPageIndex((prev) => Math.max(0, prev - 1));
-  };
-
-  const handleNext = () => {
-    if (!pageSummary.hasNext) return;
-    setLocalPageIndex((prev) => prev + 1);
-  };
-
-  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
-    itemCount: visibleSleepRows.length,
-    hasPrev: pageSummary.hasPrev,
-    hasNext: pageSummary.hasNext,
-    activeRowIndex,
-    setActiveRowIndex,
-    onPrevPage: handlePrev,
-    onNextPage: handleNext,
+    totalCount: resolvedSleepRows.length,
   });
 
   return (
@@ -942,7 +839,7 @@ function SleepReadingsEvidence({
           ) : (
             <>
               <div className="max-h-72 overflow-auto rounded-well border border-hairline">
-                <Table onKeyDown={handleTableKeyDown}>
+                <Table onKeyDown={table.onKeyDown}>
                   <TableHeader>
                     <TableRow>
                       <TableHead className="bg-card">Interval</TableHead>
@@ -954,24 +851,12 @@ function SleepReadingsEvidence({
                   </TableHeader>
                   <TableBody>
                     {visibleSleepRows.map((row, rowIdx) => {
-                      const isActive = activeRowIndex === rowIdx;
                       const sourceLabel =
                         row.sources.length > 0
                           ? row.sources.join(", ")
                           : "HealthKit";
                       return (
-                        <TableRow
-                          key={row.key}
-                          ref={(el) => {
-                            rowRefs.current[rowIdx] = el;
-                          }}
-                          tabIndex={0}
-                          onFocus={() => setActiveRowIndex(rowIdx)}
-                          className={cn(
-                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                            isActive && "bg-well/70",
-                          )}
-                        >
+                        <TableRow key={row.key} {...table.readingRow(rowIdx)}>
                           <TableCell className="font-mono text-2xs tabular-nums">
                             <span>
                               {formatInstant(row.clippedStart, "monthDayTime")}
@@ -1032,11 +917,8 @@ function SleepReadingsEvidence({
                 </Table>
               </div>
               <EvidencePaginationBar
-                pageSummary={pageSummary}
-                totalCount={totalCount}
+                {...table.pagination}
                 noun={series.countNoun}
-                onPrev={handlePrev}
-                onNext={handleNext}
               />
             </>
           )}
@@ -1068,14 +950,8 @@ function StandardHealthReadingsEvidence({
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
     undefined,
   ]);
-  const [pageIndex, setPageIndex] = useState(0);
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
-
-  useEffect(() => {
-    setCursorStack([undefined]);
-    setPageIndex(0);
-    setActiveRowIndex(null);
-  }, [planKey]);
+  const { pageIndex, view } = useEvidencePaging(planKey);
+  useEffect(() => setCursorStack([undefined]), [planKey]);
 
   const currentCursor = cursorStack[pageIndex];
   const query = useQuery({
@@ -1092,37 +968,13 @@ function StandardHealthReadingsEvidence({
     ? null
     : pageIndex * plan.input.limit + rawSamples.length;
 
-  const pageSummary: EvidencePageSummary = computeEvidencePageSummary({
-    pageIndex,
-    pageSize: plan.input.limit,
+  const table = view({
     itemCount: rawSamples.length,
     totalCount,
-  });
-  const hasPrev = pageSummary.hasPrev;
-  const hasNext = Boolean(nextCursor);
-
-  const handlePrev = useCallback(() => {
-    setPageIndex((prev) => Math.max(0, prev - 1));
-  }, []);
-
-  const handleNext = useCallback(() => {
-    if (!nextCursor) return;
-    setCursorStack((prev) => {
-      const next = prev.slice(0, pageIndex + 1);
-      next.push(nextCursor);
-      return next;
-    });
-    setPageIndex((prev) => prev + 1);
-  }, [nextCursor, pageIndex]);
-
-  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
-    itemCount: rawSamples.length,
-    hasPrev,
-    hasNext,
-    activeRowIndex,
-    setActiveRowIndex,
-    onPrevPage: handlePrev,
-    onNextPage: handleNext,
+    pageSize: plan.input.limit,
+    nextCursor,
+    onNextCursor: (cursor, fromPage) =>
+      setCursorStack((prev) => [...prev.slice(0, fromPage + 1), cursor]),
   });
 
   return (
@@ -1152,7 +1004,7 @@ function StandardHealthReadingsEvidence({
           ) : (
             <>
               <div className="max-h-72 overflow-auto rounded-well border border-hairline">
-                <Table onKeyDown={handleTableKeyDown}>
+                <Table onKeyDown={table.onKeyDown}>
                   <TableHeader>
                     <TableRow>
                       <TableHead className="bg-card">Recorded</TableHead>
@@ -1164,19 +1016,10 @@ function StandardHealthReadingsEvidence({
                   </TableHeader>
                   <TableBody>
                     {rawSamples.map((sample, rowIdx) => {
-                      const isActive = activeRowIndex === rowIdx;
                       return (
                         <TableRow
                           key={sample.uuid}
-                          ref={(el) => {
-                            rowRefs.current[rowIdx] = el;
-                          }}
-                          tabIndex={0}
-                          onFocus={() => setActiveRowIndex(rowIdx)}
-                          className={cn(
-                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                            isActive && "bg-well/70",
-                          )}
+                          {...table.readingRow(rowIdx)}
                         >
                           <TableCell className="font-mono text-2xs tabular-nums">
                             {formatInstant(sample.start, "dateShortTime")}
@@ -1201,15 +1044,8 @@ function StandardHealthReadingsEvidence({
                 </Table>
               </div>
               <EvidencePaginationBar
-                pageSummary={{
-                  ...pageSummary,
-                  hasPrev,
-                  hasNext,
-                }}
-                totalCount={totalCount}
+                {...table.pagination}
                 noun={series.countNoun}
-                onPrev={handlePrev}
-                onNext={handleNext}
               />
             </>
           )}
@@ -1275,13 +1111,7 @@ function CoachingDaysEvidence({
   actions?: ReactNode;
 }) {
   const planKey = `${JSON.stringify(plan.input)}:${plan.effectiveRange.start}:${plan.effectiveRange.end}`;
-  const [pageIndex, setPageIndex] = useState(0);
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
-
-  useEffect(() => {
-    setPageIndex(0);
-    setActiveRowIndex(null);
-  }, [planKey]);
+  const { pageIndex, view } = useEvidencePaging(planKey);
 
   const query = useQuery({
     ...coaching.getOverview.queryOptions(plan.input),
@@ -1301,31 +1131,9 @@ function CoachingDaysEvidence({
 
   const pageStart = pageIndex * EVIDENCE_PAGE_SIZE;
   const pageRows = rows.slice(pageStart, pageStart + EVIDENCE_PAGE_SIZE);
-  const pageSummary = computeEvidencePageSummary({
-    pageIndex,
-    pageSize: EVIDENCE_PAGE_SIZE,
+  const table = view({
     itemCount: pageRows.length,
     totalCount: rows.length,
-  });
-
-  const handlePrev = useCallback(() => {
-    setPageIndex((prev) => Math.max(0, prev - 1));
-  }, []);
-
-  const handleNext = useCallback(() => {
-    setPageIndex((prev) =>
-      (prev + 1) * EVIDENCE_PAGE_SIZE < rows.length ? prev + 1 : prev,
-    );
-  }, [rows.length]);
-
-  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
-    itemCount: pageRows.length,
-    hasPrev: pageSummary.hasPrev,
-    hasNext: pageSummary.hasNext,
-    activeRowIndex,
-    setActiveRowIndex,
-    onPrevPage: handlePrev,
-    onNextPage: handleNext,
   });
 
   return (
@@ -1354,7 +1162,7 @@ function CoachingDaysEvidence({
           ) : (
             <>
               <div className="max-h-72 overflow-auto rounded-well border border-hairline">
-                <Table onKeyDown={handleTableKeyDown}>
+                <Table onKeyDown={table.onKeyDown}>
                   <TableHeader>
                     <TableRow>
                       <TableHead className="bg-card">Day</TableHead>
@@ -1370,20 +1178,8 @@ function CoachingDaysEvidence({
                         plan.metric,
                         day,
                       );
-                      const isActive = activeRowIndex === rowIdx;
                       return (
-                        <TableRow
-                          key={day.date}
-                          ref={(el) => {
-                            rowRefs.current[rowIdx] = el;
-                          }}
-                          tabIndex={0}
-                          onFocus={() => setActiveRowIndex(rowIdx)}
-                          className={cn(
-                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                            isActive && "bg-well/70",
-                          )}
-                        >
+                        <TableRow key={day.date} {...table.readingRow(rowIdx)}>
                           <TableCell className="font-mono text-2xs tabular-nums">
                             {formatCalendarDay(day.date, "dateShort")}
                           </TableCell>
@@ -1409,11 +1205,8 @@ function CoachingDaysEvidence({
                 </Table>
               </div>
               <EvidencePaginationBar
-                pageSummary={pageSummary}
-                totalCount={rows.length}
+                {...table.pagination}
                 noun={series.countNoun}
-                onPrev={handlePrev}
-                onNext={handleNext}
               />
             </>
           )}
@@ -1440,29 +1233,24 @@ function ExpenseRowsEvidence({
   actions?: ReactNode;
 }) {
   const [mode, setMode] = useState<PlotExpenseRowsMode>("contributions");
-  const [page, setPage] = useState(1);
-  const [sortBy, setSortBy] = useState<PlotExpenseRowsSortBy>("date");
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
-
   const sliceKey = useMemo(() => JSON.stringify(plan.input), [plan.input]);
-  useEffect(() => {
-    setPage(1);
-    setSortBy("date");
-    setSortDirection("desc");
-    setActiveRowIndex(null);
-  }, [sliceKey]);
+  const { pageIndex, reset, view } = useEvidencePaging(sliceKey);
+  const { sort, onSort } = useEvidenceSort<PlotExpenseRowsSortBy>(sliceKey, {
+    initial: "date",
+    descFirst: (field) => field !== "name",
+    onChange: reset,
+  });
 
   const queryInput: PlotExpenseRowsInput = useMemo(
     () => ({
       ...plan.input,
       mode,
-      page,
+      page: pageIndex + 1,
       pageSize: EVIDENCE_PAGE_SIZE,
-      sortBy,
-      sortDirection,
+      sortBy: sort.key,
+      sortDirection: sort.direction,
     }),
-    [mode, page, plan.input, sortBy, sortDirection],
+    [mode, pageIndex, plan.input, sort],
   );
 
   const query = useQuery({
@@ -1473,48 +1261,9 @@ function ExpenseRowsEvidence({
   const data = query.data;
   const rows = data?.rows;
   const rowList = rows ?? [];
-  const totalRows = data?.totalRows ?? null;
-  const pageSummary = useMemo(
-    () =>
-      computeEvidencePageSummary({
-        pageIndex: page - 1,
-        pageSize: EVIDENCE_PAGE_SIZE,
-        itemCount: rows?.length ?? 0,
-        totalCount: totalRows,
-      }),
-    [page, rows?.length, totalRows],
-  );
-
-  const toggleSort = useCallback((field: PlotExpenseRowsSortBy) => {
-    setPage(1);
-    setActiveRowIndex(null);
-    setSortBy((prev) => {
-      if (prev === field) {
-        setSortDirection((dir) => (dir === "desc" ? "asc" : "desc"));
-        return prev;
-      }
-      setSortDirection(field === "name" ? "asc" : "desc");
-      return field;
-    });
-  }, []);
-
-  const handlePrevPage = useCallback(() => {
-    setPage((p) => Math.max(1, p - 1));
-    setActiveRowIndex(null);
-  }, []);
-  const handleNextPage = useCallback(() => {
-    setPage((p) => p + 1);
-    setActiveRowIndex(null);
-  }, []);
-
-  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
+  const table = view({
     itemCount: rowList.length,
-    hasPrev: pageSummary.hasPrev,
-    hasNext: pageSummary.hasNext,
-    activeRowIndex,
-    setActiveRowIndex,
-    onPrevPage: handlePrevPage,
-    onNextPage: handleNextPage,
+    totalCount: data?.totalRows ?? null,
   });
 
   const showProjectColumn = useMemo(
@@ -1548,8 +1297,7 @@ function ExpenseRowsEvidence({
               onValueChange={(next) => {
                 if (next === "contributions" || next === "expenses") {
                   setMode(next);
-                  setPage(1);
-                  setActiveRowIndex(null);
+                  reset();
                 }
               }}
               options={[
@@ -1651,36 +1399,36 @@ function ExpenseRowsEvidence({
               >
                 <Table
                   aria-label="Contributing expense rows"
-                  onKeyDown={handleTableKeyDown}
+                  onKeyDown={table.onKeyDown}
                 >
                   <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow className="hover:bg-transparent">
                       <SortableHead
                         column="name"
                         label="Expense"
-                        sort={{ key: sortBy, direction: sortDirection }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="sticky top-0 left-0 z-20 border-r border-hairline bg-card"
                       />
                       <SortableHead
                         column="date"
                         label="Date"
-                        sort={{ key: sortBy, direction: sortDirection }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card"
                       />
                       <SortableHead
                         column="allocatedCents"
                         label="Allocated"
-                        sort={{ key: sortBy, direction: sortDirection }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card text-right"
                       />
                       <SortableHead
                         column="receiptCents"
                         label="Receipt"
-                        sort={{ key: sortBy, direction: sortDirection }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card text-right"
                       />
                       <TableHead className="bg-card">Category</TableHead>
@@ -1692,20 +1440,10 @@ function ExpenseRowsEvidence({
                   </TableHeader>
                   <TableBody>
                     {rowList.map((row, idx) => {
-                      const isSelected = activeRowIndex === idx;
+                      const isSelected = table.isActive(idx);
                       const rowKey = `${row.expenseId}:${row.spendingCategoryShortcode ?? ""}:${row.projectShortcode ?? ""}:${row.basis ?? ""}:${idx}`;
                       return (
-                        <TableRow
-                          key={rowKey}
-                          ref={(el) => {
-                            rowRefs.current[idx] = el;
-                          }}
-                          tabIndex={0}
-                          data-state={isSelected ? "selected" : undefined}
-                          onFocus={() => setActiveRowIndex(idx)}
-                          onClick={() => setActiveRowIndex(idx)}
-                          className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                        >
+                        <TableRow key={rowKey} {...table.recordRow(idx)}>
                           <TableCell
                             className={cn(
                               "sticky left-0 z-10 max-w-[180px] border-r border-hairline bg-card group-hover/row:bg-muted/60",
@@ -1833,13 +1571,7 @@ function ExpenseRowsEvidence({
                 </Table>
               </div>
 
-              <EvidencePaginationBar
-                pageSummary={pageSummary}
-                totalCount={totalRows}
-                noun={countNoun}
-                onPrev={handlePrevPage}
-                onNext={handleNextPage}
-              />
+              <EvidencePaginationBar {...table.pagination} noun={countNoun} />
             </>
           )}
         </div>
@@ -1913,19 +1645,16 @@ function ShipmentRowsEvidence({
   const [exclusionReason, setExclusionReason] = useState<
     ShipmentExclusionReason | undefined
   >(undefined);
-  const [sortBy, setSortBy] = useState<ShipmentSortBy>("date");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-  const [page, setPage] = useState(1);
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
-
   const sliceKey = useMemo(() => JSON.stringify(plan.input), [plan.input]);
+  const { pageIndex, reset, view } = useEvidencePaging(sliceKey);
+  const { sort, onSort } = useEvidenceSort<ShipmentSortBy>(sliceKey, {
+    initial: "date",
+    descFirst: (field) => field === "date" || field === "elapsed",
+    onChange: reset,
+  });
   useEffect(() => {
     setInclusion("all");
     setExclusionReason(undefined);
-    setSortBy("date");
-    setSortDir("desc");
-    setPage(1);
-    setActiveRowIndex(null);
   }, [sliceKey]);
 
   const queryInput: PlotShipmentRowsInput = useMemo(
@@ -1933,12 +1662,12 @@ function ShipmentRowsEvidence({
       ...plan.input,
       inclusion,
       ...(exclusionReason ? { exclusionReason } : {}),
-      sortBy,
-      sortDir,
-      page,
+      sortBy: sort.key,
+      sortDir: sort.direction,
+      page: pageIndex + 1,
       pageSize: EVIDENCE_PAGE_SIZE,
     }),
-    [exclusionReason, inclusion, page, plan.input, sortBy, sortDir],
+    [exclusionReason, inclusion, pageIndex, plan.input, sort],
   );
 
   const query = useQuery({
@@ -1948,50 +1677,11 @@ function ShipmentRowsEvidence({
 
   const data = query.data;
   const rows = data?.rows ?? [];
-  const totalCount = data?.filteredTotal ?? null;
   const basisMeta = shipmentBasisDisplay(plan.basis);
 
-  const pageSummary = useMemo(
-    () =>
-      computeEvidencePageSummary({
-        pageIndex: page - 1,
-        pageSize: EVIDENCE_PAGE_SIZE,
-        itemCount: rows.length,
-        totalCount,
-      }),
-    [page, rows.length, totalCount],
-  );
-
-  const toggleSort = useCallback((field: ShipmentSortBy) => {
-    setPage(1);
-    setActiveRowIndex(null);
-    setSortBy((prev) => {
-      if (prev === field) {
-        setSortDir((dir) => (dir === "desc" ? "asc" : "desc"));
-        return prev;
-      }
-      setSortDir(field === "date" || field === "elapsed" ? "desc" : "asc");
-      return field;
-    });
-  }, []);
-
-  const handlePrevPage = useCallback(() => {
-    setPage((p) => Math.max(1, p - 1));
-    setActiveRowIndex(null);
-  }, []);
-  const handleNextPage = useCallback(() => {
-    setPage((p) => p + 1);
-    setActiveRowIndex(null);
-  }, []);
-
-  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
+  const table = view({
     itemCount: rows.length,
-    hasPrev: pageSummary.hasPrev,
-    hasNext: pageSummary.hasNext,
-    activeRowIndex,
-    setActiveRowIndex,
-    onPrevPage: handlePrevPage,
-    onNextPage: handleNextPage,
+    totalCount: data?.filteredTotal ?? null,
   });
 
   const coverageRatio =
@@ -2057,8 +1747,7 @@ function ShipmentRowsEvidence({
                 ) {
                   setInclusion(next);
                   setExclusionReason(undefined);
-                  setPage(1);
-                  setActiveRowIndex(null);
+                  reset();
                 }
               }}
               options={[
@@ -2098,8 +1787,7 @@ function ShipmentRowsEvidence({
                       type="button"
                       aria-pressed={active}
                       onClick={() => {
-                        setPage(1);
-                        setActiveRowIndex(null);
+                        reset();
                         setExclusionReason((prev) =>
                           prev === item.reason ? undefined : item.reason,
                         );
@@ -2146,7 +1834,7 @@ function ShipmentRowsEvidence({
               >
                 <Table
                   aria-label="Contributing shipment rows"
-                  onKeyDown={handleTableKeyDown}
+                  onKeyDown={table.onKeyDown}
                 >
                   <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow className="hover:bg-transparent">
@@ -2156,29 +1844,29 @@ function ShipmentRowsEvidence({
                       <SortableHead
                         column="date"
                         label="Delivered"
-                        sort={{ key: sortBy, direction: sortDir }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card"
                       />
                       <SortableHead
                         column="carrier"
                         label="Carrier"
-                        sort={{ key: sortBy, direction: sortDir }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card"
                       />
                       <SortableHead
                         column="merchant"
                         label="Merchant"
-                        sort={{ key: sortBy, direction: sortDir }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card"
                       />
                       <SortableHead
                         column="status"
                         label="Status"
-                        sort={{ key: sortBy, direction: sortDir }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card"
                       />
                       <TableHead className="bg-card">
@@ -2187,26 +1875,19 @@ function ShipmentRowsEvidence({
                       <SortableHead
                         column="elapsed"
                         label="Elapsed"
-                        sort={{ key: sortBy, direction: sortDir }}
-                        onSort={toggleSort}
+                        sort={sort}
+                        onSort={onSort}
                         className="bg-card text-right"
                       />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {rows.map((row, idx) => {
-                      const isSelected = activeRowIndex === idx;
+                      const isSelected = table.isActive(idx);
                       return (
                         <TableRow
                           key={row.shipmentId}
-                          ref={(el) => {
-                            rowRefs.current[idx] = el;
-                          }}
-                          tabIndex={0}
-                          data-state={isSelected ? "selected" : undefined}
-                          onFocus={() => setActiveRowIndex(idx)}
-                          onClick={() => setActiveRowIndex(idx)}
-                          className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                          {...table.recordRow(idx)}
                         >
                           <TableCell
                             className={cn(
@@ -2289,11 +1970,8 @@ function ShipmentRowsEvidence({
               </div>
 
               <EvidencePaginationBar
-                pageSummary={pageSummary}
-                totalCount={totalCount}
+                {...table.pagination}
                 noun={["shipment", "shipments"]}
-                onPrev={handlePrevPage}
-                onNext={handleNextPage}
               />
             </>
           )}
@@ -2495,9 +2173,7 @@ function DrillRecordTable({
   countNoun: readonly [string, string];
 }) {
   const queryClient = useQueryClient();
-  const [pageIndex, setPageIndex] = useState(0);
   const [sort, setSort] = useState<EvidenceSort | null>(null);
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
 
   // Reset pagination and sort when the inspected slice changes.
   const sliceKey = useMemo(
@@ -2511,11 +2187,8 @@ function DrillRecordTable({
       ]),
     [drill.dateFilterId, drill.filters, entity, range.end, range.start],
   );
-  useEffect(() => {
-    setPageIndex(0);
-    setSort(null);
-    setActiveRowIndex(null);
-  }, [sliceKey]);
+  const { pageIndex, reset, view } = useEvidencePaging(sliceKey);
+  useEffect(() => setSort(null), [sliceKey]);
 
   const activeFilterIds = useMemo(
     () => new Set(drillListFilters(drill, range).map((filter) => filter.id)),
@@ -2558,50 +2231,21 @@ function DrillRecordTable({
   const items = (query.data?.items ?? []) as ReadonlyArray<
     Record<string, unknown> & { id: string; name?: string | null }
   >;
-  const totalCount = query.data?.meta.totalCount ?? null;
-
-  const pageSummary = useMemo(
-    () =>
-      computeEvidencePageSummary({
-        pageIndex,
-        pageSize: EVIDENCE_PAGE_SIZE,
-        itemCount: items.length,
-        totalCount,
-      }),
-    [items.length, pageIndex, totalCount],
-  );
-
-  const toggleColumnSort = useCallback((fieldKey: string) => {
-    setPageIndex(0);
-    setSort((prev) => {
-      if (!prev || prev.orderBy !== fieldKey) {
-        return { orderBy: fieldKey, direction: "desc" };
-      }
-      if (prev.direction === "desc") {
-        return { orderBy: fieldKey, direction: "asc" };
-      }
-      return null;
-    });
-  }, []);
-
-  const handlePrevPage = useCallback(() => {
-    setPageIndex((p) => Math.max(0, p - 1));
-    setActiveRowIndex(null);
-  }, []);
-  const handleNextPage = useCallback(() => {
-    setPageIndex((p) => p + 1);
-    setActiveRowIndex(null);
-  }, []);
-
-  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
+  const table = view({
     itemCount: items.length,
-    hasPrev: pageSummary.hasPrev,
-    hasNext: pageSummary.hasNext,
-    activeRowIndex,
-    setActiveRowIndex,
-    onPrevPage: handlePrevPage,
-    onNextPage: handleNextPage,
+    totalCount: query.data?.meta.totalCount ?? null,
   });
+
+  const toggleColumnSort = (orderBy: string) => {
+    reset();
+    setSort((prev) =>
+      prev?.orderBy !== orderBy
+        ? { orderBy, direction: "desc" }
+        : prev.direction === "desc"
+          ? { orderBy, direction: "asc" }
+          : null,
+    );
+  };
 
   if (query.error) {
     return (
@@ -2630,7 +2274,7 @@ function DrillRecordTable({
           query.isPlaceholderData && "opacity-70 transition-opacity",
         )}
       >
-        <Table aria-label="Matching records" onKeyDown={handleTableKeyDown}>
+        <Table aria-label="Matching records" onKeyDown={table.onKeyDown}>
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow className="hover:bg-transparent">
               <TableHead className="sticky top-0 left-0 z-20 min-w-[140px] border-r border-hairline bg-card">
@@ -2665,19 +2309,9 @@ function DrillRecordTable({
 
           <TableBody>
             {items.map((row, idx) => {
-              const isSelected = activeRowIndex === idx;
+              const isSelected = table.isActive(idx);
               return (
-                <TableRow
-                  key={row.id}
-                  ref={(el) => {
-                    rowRefs.current[idx] = el;
-                  }}
-                  tabIndex={0}
-                  data-state={isSelected ? "selected" : undefined}
-                  onFocus={() => setActiveRowIndex(idx)}
-                  onClick={() => setActiveRowIndex(idx)}
-                  className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                >
+                <TableRow key={row.id} {...table.recordRow(idx)}>
                   <TableCell
                     className={cn(
                       "sticky left-0 z-10 max-w-[180px] border-r border-hairline bg-card group-hover/row:bg-muted/60",
@@ -2720,13 +2354,7 @@ function DrillRecordTable({
         </Table>
       </div>
 
-      <EvidencePaginationBar
-        pageSummary={pageSummary}
-        totalCount={totalCount}
-        noun={countNoun}
-        onPrev={handlePrevPage}
-        onNext={handleNextPage}
-      />
+      <EvidencePaginationBar {...table.pagination} noun={countNoun} />
     </div>
   );
 }
