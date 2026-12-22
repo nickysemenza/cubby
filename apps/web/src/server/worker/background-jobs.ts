@@ -39,6 +39,9 @@ const scheduledJobKeySchema = z.enum([
   "derived-rebuild",
 ] as const satisfies readonly CronGateJobKey[]);
 
+/** A step sent past the queue, which holds its twin. Only the twin retries. */
+export const DIRECT_RUN_STEP_REASON = "member_direct";
+
 const runStepJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("run_step"),
