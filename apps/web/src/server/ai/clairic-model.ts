@@ -16,7 +16,6 @@ import { Effect } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { retryAfterMs } from "~/lib/retry";
 import {
   cachedCall,
   gatewayFetch,
@@ -45,6 +44,7 @@ import {
 import { call, runEffect, Thrown } from "~/server/lib/effect-runtime";
 
 import { aiWorkDeferral } from "./cooperative-work";
+import { decisionRetryDelay } from "./decision-retry";
 import {
   gatewayProviderStop,
   nativeInferenceFunding,
@@ -52,7 +52,6 @@ import {
 } from "./gateway-egress-client";
 import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
 
-const CLAIRIC_MAX_ATTEMPTS = 3;
 const CLAIRIC_MAX_BODY_BYTES = 13 * MIB;
 const DEFAULT_NULL_THRESHOLD = 0.5;
 const DEFAULT_ESCALATION_MIN_CONFIDENCE = 0.7;
@@ -397,20 +396,6 @@ function applyNullThreshold<Fields extends ClairicFieldsSchema>(
   return Object.fromEntries(entries) as ClairicAnswers<Fields>;
 }
 
-function retryDelay(
-  response: Response,
-  attempt: number,
-  elapsedMs: number,
-): number | null {
-  if (response.status !== 429 || attempt >= CLAIRIC_MAX_ATTEMPTS) return null;
-  const backoff = 500 * 2 ** (attempt - 1) * (1 + Math.random());
-  const delayMs = Math.max(
-    backoff,
-    retryAfterMs(response.headers.get("retry-after")) ?? 0,
-  );
-  return elapsedMs + delayMs < DECISION_DEADLINE_MS ? delayMs : null;
-}
-
 export function buildClairicRequest(args: {
   state: string;
   fields: ClairicFieldsSchema;
@@ -539,7 +524,7 @@ async function sendClairicRequest(
           const stopped = gatewayProviderStop(response.status, rawBody);
           if (stopped) return yield* refused(stopped);
           const elapsedMs = performance.now() - startedAt;
-          const delayMs = retryDelay(response, attempt, elapsedMs);
+          const delayMs = decisionRetryDelay(response, attempt, elapsedMs);
           if (delayMs === null) {
             return yield* refused(
               Object.assign(

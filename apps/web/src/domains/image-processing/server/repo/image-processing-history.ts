@@ -379,14 +379,35 @@ export async function readImageSubmissionJobIds(
   ).map((row) => row.id);
 }
 
-const DEFER_GATE_RETRY_DELAYS_MS = [100, 250, 500, 1_000] as const;
+const IMAGE_GATE_RETRY_DELAYS_MS = [100, 250, 500, 1_000] as const;
 
-function isTransientDeferGateError(error: unknown): boolean {
+function isTransientImageGateError(error: unknown): boolean {
   return (
     isHouseholdGateRefusal(error) ||
     findPgError(error)?.code === "55P03" ||
     isPgDeadlock(error)
   );
+}
+
+/**
+ * Re-run an image-job transaction refused by a busy gate or lock. Inside a
+ * caller's transaction it runs once.
+ */
+export async function retryImageGate<T>(
+  db: Database,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (isTransaction(getDb(db))) return run();
+  return retryWithBackoff(run, {
+    delayFor: (result, retryIndex) => {
+      const base = IMAGE_GATE_RETRY_DELAYS_MS[retryIndex];
+      return result.ok ||
+        base === undefined ||
+        !isTransientImageGateError(result.error)
+        ? null
+        : Math.round(base * (0.8 + Math.random() * 0.4));
+    },
+  });
 }
 
 /**
@@ -471,18 +492,7 @@ export async function deferImageProcessingJob(
       });
       return true;
     });
-  if (isTransaction(getDb(db))) return run();
-  return retryWithBackoff(run, {
-    delayFor: (result, retryIndex) => {
-      if (result.ok || !isTransientDeferGateError(result.error)) {
-        return null;
-      }
-      const base = DEFER_GATE_RETRY_DELAYS_MS[retryIndex];
-      return base === undefined
-        ? null
-        : Math.round(base * (0.8 + Math.random() * 0.4));
-    },
-  });
+  return retryImageGate(db, run);
 }
 
 /**

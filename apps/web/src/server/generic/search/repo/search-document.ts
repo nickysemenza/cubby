@@ -31,7 +31,6 @@ import { z } from "zod";
 
 import { listEntities } from "~/entity/model/list-contracts";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { retryWithBackoff } from "~/lib/retry";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import {
   extractKeyFromUrl,
@@ -44,6 +43,7 @@ import {
   isTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
+import { retryTopLevelDeadlock } from "~/server/db/helpers/deadlock-retry";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import {
@@ -56,7 +56,6 @@ import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
 import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
-import { isPgDeadlock } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   publicFieldEnvelopeRows,
@@ -1184,18 +1183,12 @@ export async function refreshSearchDocuments(
   refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
 ): Promise<SearchDocumentRefreshResult[]> {
   if (refs.length === 0) return [];
-  const run = () =>
+  return retryTopLevelDeadlock(db, () =>
     withTransactionOn(db, async (tx) => {
       const prepared = await prepareSearchDocuments(tx, refs);
       return publishPreparedSearchDocuments(tx, prepared);
-    });
-  if (isTransaction(unwrapDb(db))) return run();
-  return retryWithBackoff(run, {
-    delayFor: (result, attempt) =>
-      !result.ok && isPgDeadlock(result.error) && attempt < 3
-        ? 25 + attempt * 50
-        : null,
-  });
+    }),
+  );
 }
 
 export async function getSearchDocumentEmbeddingText(

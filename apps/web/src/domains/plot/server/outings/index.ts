@@ -47,6 +47,7 @@ import {
   splitAdjustmentsByPrincipal,
   type OutingMemberTicketCost,
 } from "~/domains/outing/server/repo/outing-cost";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -90,27 +91,11 @@ function numericToNumber(value: string | number | null): number | null {
 }
 
 /**
- * Runs async tasks with a strict concurrency cap so Cloudflare Worker Postgres
- * socket budgets (1 on MCP, 2 on HTTP/web) are never exceeded.
+ * Caps concurrent reads so Cloudflare Worker Postgres socket budgets (1 on
+ * MCP, 2 on HTTP/web) are never exceeded.
  */
-async function runBounded<T>(
-  tasks: readonly (() => Promise<T>)[],
-  limit: number,
-): Promise<T[]> {
-  const results = Array.from<T>({ length: tasks.length });
-  if (tasks.length === 0) return results;
-  let nextIndex = 0;
-  const worker = async () => {
-    while (nextIndex < tasks.length) {
-      const idx = nextIndex;
-      nextIndex += 1;
-      results[idx] = await tasks[idx]!();
-    }
-  };
-  const workerCount = Math.min(Math.max(1, limit), tasks.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return results;
-}
+const runBounded = (tasks: readonly (() => Promise<void>)[], limit: number) =>
+  mapConcurrently(tasks, limit, (task) => task());
 
 function emptyDataset(
   members: OutingsAnalyticsDataset["members"],
