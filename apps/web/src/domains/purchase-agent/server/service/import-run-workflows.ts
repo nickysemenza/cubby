@@ -202,8 +202,10 @@ save what they prove and report the rest with citations.
    purchase's own order page. Report its missing items as a finding.
 6. Every answer is final. \`applied\` is saved. \`refused\` changed nothing.
    - \`needs_choice\` means Cubby has already asked the member. That item is done.
-   - Never retry a refusal with another page, Product, tool or wording, and never
-     open a listing to argue with one.
+   - Never retry a refusal with another page, Product, photo, tool or wording, and
+     never open a listing to argue with one.
+   - After \`photo_unusable\`, that Product gets no cover in this Run. Send neither
+     the same photo again nor another one, and report it as a finding.
    - Two exceptions, both for \`itemize_purchase\`. For \`readings_disagree\` or
      \`not_printed\`, check the named \`field\` against the page and correct a value
      you misread once under a new \`requestKey\`. For \`reader_unavailable\`, send the
