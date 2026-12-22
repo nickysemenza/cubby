@@ -18,7 +18,6 @@ import {
 import type {
   IngestRetailerCaptureInput,
   IngestRetailerCaptureItemOut,
-  IngestRetailerCaptureOut,
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -219,10 +218,24 @@ type PreparedCaptureOrder = {
   extraction: ImportExtractionOutcome;
 };
 
+/** One recorded capture, before anything settles it. */
+export type RetailerCaptureIntakeItem = Omit<
+  IngestRetailerCaptureItemOut,
+  "settlementStatus" | "settlementReason" | "purchaseId"
+> & { observationId: string };
+
+type RetailerCaptureIntake = {
+  ingestedCount: number;
+  replayedCount: number;
+  recordedDecisionCount: number;
+  items: RetailerCaptureIntakeItem[];
+};
+
 /**
  * Durably record normalized retailer order captures as immutable kernel
- * evidence (`SourceOrderObservation` + `PurchasePaymentEvidence`) and wake the
- * background kernel runner for asynchronous convergence.
+ * evidence (`SourceOrderObservation` + `PurchasePaymentEvidence`). Nothing
+ * settles later on its own: each caller settles what this records, as
+ * `ingestAndSettleRetailerCaptures` does for a batch.
  */
 export async function ingestRetailerCapture(
   db: Database,
@@ -236,7 +249,6 @@ export async function ingestRetailerCapture(
       actor: ActorContext,
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
-    wakeAfterCommit?: (tx: Database) => Promise<void>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
     /**
      * Hold every order for review with this detail instead of letting it
@@ -245,7 +257,7 @@ export async function ingestRetailerCapture(
      */
     reviewHold?: CaptureReviewHold;
   },
-): Promise<IngestRetailerCaptureOut> {
+): Promise<RetailerCaptureIntake> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
   // across the entire batch (O(1) SQL queries regardless of order/line count).
   const vendorCodes = uniq(input.orders.map((order) => order.vendorId));
@@ -557,8 +569,7 @@ export async function ingestRetailerCapture(
     };
 
     const decisions: CaptureDecisionInput[] = [];
-    const allQueuedScopes = new Set<string>();
-    const items: IngestRetailerCaptureItemOut[] = [];
+    const items: RetailerCaptureIntakeItem[] = [];
     let ingestedCount = 0;
     let replayedCount = 0;
 
@@ -650,11 +661,9 @@ export async function ingestRetailerCapture(
       }
 
       decisions.push(...itemDecisions);
-      const queuedForItem =
-        !replayed || itemDecisions.length > 0 ? scopeKeys : [];
-      for (const key of queuedForItem) allQueuedScopes.add(key);
 
       items.push({
+        observationId: observation.id,
         externalKey: item.raw.source.externalKey,
         orderId: item.raw.orderId,
         checksum: item.checksum,
@@ -670,16 +679,11 @@ export async function ingestRetailerCapture(
               ? "unreadable"
               : null,
         recordedDecisionCount: itemDecisions.length,
-        queuedScopeCount: queuedForItem.length,
       });
     }
 
     if (decisions.length) {
       await (deps?.decide ?? insertCaptureDecisions)(tx, actor, decisions);
-    }
-
-    if ((ingestedCount > 0 || decisions.length > 0) && deps?.wakeAfterCommit) {
-      await deps.wakeAfterCommit(tx);
     }
 
     // A capture that already reached a Purchase (a replay of one the kernel
@@ -705,9 +709,6 @@ export async function ingestRetailerCapture(
       ingestedCount,
       replayedCount,
       recordedDecisionCount: decisions.length,
-      queuedScopes: allQueuedScopes.size,
-      reconciledScopes: 0,
-      ledgerChangesApplied: false,
       items,
     };
   });

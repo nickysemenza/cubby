@@ -361,7 +361,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(unknown.retailers[0]?.account).toBeNull();
   });
 
-  it("durably ingests retailer captures without inline settlement and replays idempotently", async () => {
+  it("records retailer captures without settling them and replays idempotently", async () => {
     const member = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic Member",
       kind: "member",
@@ -442,8 +442,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     const q = repositoryQueries(ctx.db);
     expect(await q.select().from(sourceOrderObservation)).toHaveLength(0);
 
-    // First intake: durably appends SourceOrderObservation and enqueues dirty scopes
-    // without synchronously creating or settling a Purchase inline.
+    // The intake only records evidence; its caller settles it.
     const first = await ingestRetailerCapture(
       ctx.db,
       ctx.actor,
@@ -452,7 +451,6 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     );
     expect(first.ingestedCount).toBe(1);
     expect(first.replayedCount).toBe(0);
-    expect(first.queuedScopes).toBeGreaterThanOrEqual(1);
     expect(first.items).toEqual([
       expect.objectContaining({
         externalKey: "synthetic-outdoors:ORD-CAP-7741",
