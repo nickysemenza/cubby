@@ -1,19 +1,25 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { VendorId } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   IngestRetailerCaptureInput,
   IngestRetailerCaptureItemOut,
   IngestRetailerCaptureOut,
 } from "@cubby/schemas/retailer-capture";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import { acceptedOrderLinesForObservationsSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { replayAliases } from "~/domains/retailer-capture/server/operations/clip-handler";
+import { findUnreleasedHold } from "~/domains/retailer-capture/server/repo/held-receipts";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
@@ -31,10 +37,44 @@ type Settlement = {
   purchaseId: string | null;
 };
 
+/** Whether this receipt, however it changed since, waits for a member. */
+const waitsUnderHold = async (
+  tx: Database,
+  ledgerPartyId: LedgerPartyId,
+  receipt: {
+    vendorId: VendorId;
+    externalKey: string;
+    orderId: string | null;
+  },
+) =>
+  (await findUnreleasedHold(
+    tx,
+    { ledgerPartyId },
+    {
+      ...receipt,
+      vendorIds: [
+        receipt.vendorId,
+        ...(await loadSiblingVendorIds(tx, receipt.vendorId)),
+      ],
+      aliases: await replayAliases([], [receipt.orderId]),
+    },
+  )) !== null;
+
+/** Whether a live line of its Purchase was booked from this capture. */
+async function hasBookedLine(tx: Database, observationId: string) {
+  const { rows } = await repositoryQueries(tx).execute<{ booked: number }>(sql`
+    SELECT 1 AS booked FROM ${acceptedOrderLinesForObservationsSql(sql`observation.id = ${observationId}`)} line
+    JOIN "Expense" expense ON expense.id = line."expenseId"
+      AND expense."purchaseId" = line."purchaseId" AND ${notDeleted("expense")}
+    LIMIT 1`);
+  return rows.length > 0;
+}
+
 /** Settle one recorded capture unless it is booked, unready or held. */
 async function settleCapture(
   tx: Database,
   actor: ActorContext,
+  memberPartyId: LedgerPartyId,
   { observationId, extractionReason }: RetailerCaptureIntakeItem,
 ): Promise<Settlement> {
   // Read under the money lock: an earlier order of this batch, or another
@@ -63,7 +103,18 @@ async function settleCapture(
     return untouched("held", "A member must release this capture.");
   if (captured.extraction.status !== "ready")
     return untouched("needs_review", extractionReason);
-  if (captured.purchaseId) return untouched("already_settled", null);
+  // A capture is linked to the Purchase it names before it is booked there.
+  if (captured.purchaseId && (await hasBookedLine(tx, observationId)))
+    return untouched("already_settled", null);
+  // Another writer may have held this order since it was recorded.
+  if (
+    await waitsUnderHold(tx, memberPartyId, {
+      vendorId: captured.vendorId,
+      externalKey: captured.sourceExternalKey,
+      orderId: captured.extraction.candidate.orderId,
+    })
+  )
+    return untouched("held", "A member must release this order's receipt.");
 
   const outcomes = await settleOrderEvidence(tx, [captured], { actor });
   const eventKey = orderEventKey(captured);
@@ -71,7 +122,14 @@ async function settleCapture(
     outcomes.find((entry) => entry.scope.key === eventKey) ?? outcomes[0];
   const purchaseId = await booked((await read()).purchaseId);
   if (outcome?.status === "settled" && purchaseId)
-    return { status: "settled", reason: null, purchaseId };
+    return {
+      status:
+        captured.purchaseId && outcome.result.kind === "noop"
+          ? "already_settled"
+          : "settled",
+      reason: null,
+      purchaseId,
+    };
   return {
     status:
       !outcome || outcome.status === "settled" ? "waiting" : outcome.status,
@@ -94,13 +152,22 @@ export async function ingestAndSettleRetailerCaptures(
   memberPartyId: LedgerPartyId,
   input: IngestRetailerCaptureInput,
 ): Promise<IngestRetailerCaptureOut> {
-  const intake = await ingestRetailerCapture(db, actor, memberPartyId, input);
+  const intake = await withMoneyLock(db, (tx) =>
+    ingestRetailerCapture(tx, actor, memberPartyId, input, {
+      findHold: async (locked, receipt) =>
+        (await waitsUnderHold(locked, memberPartyId, receipt))
+          ? { detail: "Another copy of this receipt waits for its member." }
+          : null,
+    }),
+  );
   const settlements: Settlement[] = [];
   for (const [index, item] of intake.items.entries()) {
     try {
       settlements.push(
         await withTransactionDatabase(db, (savepoint) =>
-          withMoneyLock(savepoint, (tx) => settleCapture(tx, actor, item)),
+          withMoneyLock(savepoint, (tx) =>
+            settleCapture(tx, actor, memberPartyId, item),
+          ),
         ),
       );
     } catch (error) {

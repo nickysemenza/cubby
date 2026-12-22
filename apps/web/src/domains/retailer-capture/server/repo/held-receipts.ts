@@ -35,7 +35,7 @@ import { browserHoldSql } from "./purchase-state";
  */
 export async function findUnreleasedHold(
   db: Database,
-  member: CaptureMember,
+  member: Pick<CaptureMember, "ledgerPartyId">,
   receipt: {
     vendorIds: readonly string[];
     externalKey: string | null;

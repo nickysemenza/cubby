@@ -85,7 +85,13 @@ function buildExtractionOutcome(
   reviewHold?: CaptureReviewHold,
 ): ImportExtractionOutcome {
   const outcome = conservedExtractionOutcome(order, vendorName);
-  if (!reviewHold) return outcome;
+  return reviewHold ? heldOutcome(outcome, reviewHold) : outcome;
+}
+
+function heldOutcome(
+  outcome: ImportExtractionOutcome,
+  reviewHold: CaptureReviewHold,
+): ImportExtractionOutcome {
   // A held capture keeps its candidate for review and never books money,
   // whatever its arithmetic says: the hold is recorded on every status, so an
   // unpriced or foreign order that would otherwise book alone waits too. Its
@@ -256,6 +262,18 @@ export async function ingestRetailerCapture(
      * durable: no later reconcile books it until a member releases it.
      */
     reviewHold?: CaptureReviewHold;
+    /**
+     * The hold a receipt already waits under. A changed copy of it then waits
+     * too, and files nothing for the order. Booked evidence keeps its state.
+     */
+    findHold?: (
+      tx: Database,
+      receipt: {
+        vendorId: VendorId;
+        externalKey: string;
+        orderId: string | null;
+      },
+    ) => Promise<CaptureReviewHold | null>;
   },
 ): Promise<RetailerCaptureIntake> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -466,6 +484,7 @@ export async function ingestRetailerCapture(
         sourceKind: sourceOrderObservation.sourceKind,
         sourceExternalKey: sourceOrderObservation.sourceExternalKey,
         checksum: sourceOrderObservation.checksum,
+        purchaseId: sourceOrderObservation.purchaseId,
       })
       .from(sourceOrderObservation)
       .where(
@@ -478,6 +497,23 @@ export async function ingestRetailerCapture(
         ),
       );
     const existingIds = new Set(existingRows.map((row) => row.id));
+    for (const item of deps?.findHold ? prepared : []) {
+      const { externalKey } = item.raw.source;
+      const linked = existingRows.some(
+        (row) =>
+          row.purchaseId !== null &&
+          row.sourceExternalKey === externalKey &&
+          row.checksum === item.checksum,
+      );
+      const hold = linked
+        ? null
+        : await deps!.findHold!(tx, {
+            vendorId: item.vendorId,
+            externalKey,
+            orderId: item.raw.orderId,
+          });
+      if (hold) item.extraction = heldOutcome(item.extraction, hold);
+    }
 
     const observations = await (
       deps?.appendOrderEvidence ?? appendOrderEvidence

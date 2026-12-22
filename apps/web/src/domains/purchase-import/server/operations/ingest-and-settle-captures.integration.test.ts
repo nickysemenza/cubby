@@ -1,17 +1,27 @@
+import { systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, like, sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { releaseHeldReceipt } from "~/domains/retailer-capture/server/repo/held-receipts";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, purchase, sourceOrderObservation } from "~/server/db/schema";
+import {
+  expense,
+  financialTransactionAllocation,
+  purchase,
+  sourceOrderObservation,
+} from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { systemPrincipal } from "~/server/http/authenticate";
 
 import { importsHandlers } from "./imports.server";
@@ -51,10 +61,11 @@ describe("settling receipts ingested over MCP", () => {
     ],
     payments: [{ amount: 20, tender: "card", cardLastFour: "4242" }],
   });
-  const input = (...orders: ReturnType<typeof order>[]) =>
+  type Order = ReturnType<typeof order> & Record<string, unknown>;
+  const input = (...orders: Order[]) =>
     ingestRetailerCaptureInput.parse({ orders });
 
-  async function ingest(...orders: ReturnType<typeof order>[]) {
+  async function ingest(...orders: Order[]) {
     const result = await importsHandlers.operations.ingestRetailerCapture({
       data: input(...orders),
       request: {
@@ -227,5 +238,212 @@ describe("settling receipts ingested over MCP", () => {
       },
     ]);
     expect((await purchases()).map((row) => row.id)).toEqual([undone.id]);
+  });
+
+  const hold = (home: Household, id: string) =>
+    ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      home.party.id,
+      input(order(home, id)),
+      { reviewHold: { detail: "Synthetic hold" } },
+    );
+
+  it("keeps a changed copy of a held receipt held, and files nothing for its order", async () => {
+    const home = await household();
+    const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
+    await hold(home, "TEST-1");
+    const orderDecisions = () =>
+      q()
+        .select({ subject: decision.subject })
+        .from(decision)
+        .where(like(decision.subject, "purchaseEvent:%"));
+    const before = await orderDecisions();
+    const base = order(home, "#test-1");
+    const { items } = await ingest({
+      ...base,
+      lines: [{ ...base.lines[0]!, title: "Pine mug, glazed" }, base.lines[1]!],
+      productResolutions: [
+        {
+          kind: "existing",
+          lineIndex: 0,
+          productId: parseShortcodeFor("product", item.shortcode),
+        },
+      ],
+    });
+    expect(items).toMatchObject([
+      { status: "ingested", settlementStatus: "held", purchaseId: null },
+    ]);
+    expect(await purchases()).toEqual([]);
+    expect(await orderDecisions()).toEqual(before);
+
+    // Once the member released both copies, the order books once.
+    const member = {
+      ledgerPartyId: home.party.id,
+      userId: userId.parse(ctx.actor.userId),
+    };
+    for (const { id } of await observations())
+      await releaseHeldReceipt(ctx.db, ctx.actor, member, id);
+    expect(await purchases()).toHaveLength(1);
+  });
+
+  it("does not hold a booked receipt over a later held copy", async () => {
+    const home = await household();
+    const first = await ingest(order(home, "TEST-1"));
+    const other = order(home, "TEST-1");
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      home.party.id,
+      input({ ...other, source: { externalKey: "synthetic:other" } }),
+      { reviewHold: { detail: "Synthetic hold" } },
+    );
+    expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
+      {
+        settlementStatus: "already_settled",
+        purchaseId: first.items[0]!.purchaseId,
+      },
+    ]);
+  });
+
+  /** A card charge booked as one unexplained line. */
+  async function bankPurchase({ party, vendor }: Household) {
+    const system = systemActor();
+    const card = await insert(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "cash" },
+      ledgerPartyId: party.id,
+    });
+    const [target] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: DAY,
+          statedTotal: 2000n,
+          purchaserOverrideId: party.id,
+        },
+      ],
+      system,
+    );
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 2000n,
+      transactionDate: DAY,
+      postedDate: DAY,
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: target!.id,
+          name: vendor.name,
+          cost: 2000n,
+          date: DAY,
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "materials",
+          trade: "other",
+          economicRole: "vendor",
+          bookingTransactionCode: charge.shortcode,
+        },
+      ],
+      system,
+    );
+    await q().insert(financialTransactionAllocation).values({
+      transactionId: charge.id,
+      purchaseId: target!.id,
+      amountMinor: 2000n,
+    });
+    return target!;
+  }
+  const costs = async () =>
+    (
+      await q()
+        .select({ cost: expense.cost, basis: expense.lineBasis })
+        .from(expense)
+        .where(notDeleted(expense))
+        .orderBy(asc(expense.cost))
+    ).map(({ cost, basis }) => [cost, basis]);
+
+  it("itemizes the charge a bank booked before the receipt arrived", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { items } = await ingest(order(home, "TEST-1"));
+    expect(items).toMatchObject([
+      { settlementStatus: "settled", purchaseId: target.shortcode },
+    ]);
+    expect(await purchases()).toMatchObject([{ id: target.id }]);
+    expect(await costs()).toEqual([
+      [800n, "item_line"],
+      [1200n, "item_line"],
+    ]);
+    expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
+      { settlementStatus: "already_settled", purchaseId: target.shortcode },
+    ]);
+  });
+
+  it("repeats the conflict of a named purchase it never booked", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const named = {
+      ...order(home, "TEST-1"),
+      targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+    };
+    const first = await ingest(named);
+    expect(first.items).toMatchObject([{ settlementStatus: "conflict" }]);
+    const again = await ingest(named);
+    expect(again.items).toMatchObject([
+      {
+        status: "replayed",
+        settlementStatus: "conflict",
+        settlementReason: first.items[0]!.settlementReason,
+      },
+    ]);
+    expect(await costs()).toEqual([[2000n, "allocation"]]);
+  });
+
+  it("asks a member about an undone order's number on a much later order", async () => {
+    const home = await household();
+    const undone = await insert(ctx.db, "purchase", {
+      vendorId: home.vendor.id,
+      date: DAY,
+    });
+    await recordUndoneOrder(
+      ctx.db,
+      ctx.actor,
+      { orderId: "TEST-1" },
+      {
+        purchaseId: undone.id,
+        receiptRef: "synthetic",
+        vendorId: home.vendor.id,
+        ledgerPartyId: home.party.id,
+        totalMinor: 4500,
+        date: DAY,
+      },
+    );
+    const on = (orderedAt: string) =>
+      ingest({
+        ...order(home, "TEST-1"),
+        source: { externalKey: `synthetic:${orderedAt}` },
+        orderedAt,
+      });
+    expect((await on("2026-04-04")).items).toMatchObject([
+      { settlementStatus: "waiting", settlementReason: "itemization_undone" },
+    ]);
+    const { items } = await on("2026-04-05");
+    expect(items).toMatchObject([
+      {
+        settlementStatus: "conflict",
+        settlementReason: expect.stringMatching(/two orders are distinct/u),
+        purchaseId: null,
+      },
+    ]);
+    expect(await purchases()).toHaveLength(1);
   });
 });
