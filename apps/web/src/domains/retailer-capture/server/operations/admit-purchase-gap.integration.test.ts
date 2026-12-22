@@ -2524,6 +2524,53 @@ ${printed}`;
           expect(await open(ready)).toBe(0);
         });
 
+        it("not by a page whose number this Run saved from it", async () => {
+          const ready = await byMember();
+          const { home, target } = ready;
+          await stoppedBefore(ready, { login: "other" });
+          await q()
+            .update(purchase)
+            .set({ orderId: null })
+            .where(eq(purchase.id, target.id));
+          // A link saved earlier lets the Run fill the number.
+          await q()
+            .insert(browserOrderLocator)
+            .values({
+              ledgerPartyId: home.party.id,
+              vendorId: home.vendor.id,
+              purchaseId: target.id,
+              orderKey: "order:SYN-1001",
+              orderId: "SYN-1001",
+              verifiedAt: new Date(),
+              detailUrl: pageOf("SYN-1001"),
+            });
+          expect(await saveFrom(ready)).toMatchObject({ status: "applied" });
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(0);
+        });
+
+        it("not by a page that shows another order", async () => {
+          const ready = await byMember();
+          await stoppedBefore(ready, { login: "other" });
+          await visit(ready.code, pageOf("SYN-1001"), "reread");
+          const command = await claimed(ready.home.primary);
+          await report(ready.home.primary, command, {
+            text: `${ready.text}\nBuy again from SYN-1002`,
+          });
+          const page = await browserPageReference(command.id);
+          expect(await ready.itemize("first", undefined, page)).toMatchObject({
+            status: "applied",
+          });
+          expect(await open(ready)).toBe(0);
+        });
+
+        it("not by an order whose tip was charged apart", async () => {
+          const ready = await byMember({ tip: 2 });
+          await stoppedBefore(ready, { login: "other" });
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(0);
+        });
+
         it.each([
           ["before the other login", 86_400_000, false],
           ["at the same moment", 0, false],

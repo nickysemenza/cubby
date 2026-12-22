@@ -79,12 +79,17 @@ import {
   readingsGiveCard,
   refuse,
 } from "../policy/printed-order";
-import { isUnattended, loginUnproven } from "../policy/unattended-repair";
+import {
+  isUnattended,
+  loginUnproven,
+  unattendedPage,
+} from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { isOrderTakenBack } from "../repo/order-number-guard";
 import { mayContinue } from "../repo/repair-admission";
+import { findRepairWrites } from "../repo/repair-writes";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
@@ -629,6 +634,18 @@ async function writeItemization(
         ledgerPartyId: member.ledgerPartyId,
       }
     : null;
+  // The page may show whose login the browser has when it is clearly this order
+  // alone, and this Run is not what gave the purchase its order number.
+  const showsLogin =
+    target.orderId !== null &&
+    !!unattendedPage(page, page.finalUrl, target.orderId).page &&
+    !(
+      await findRepairWrites(tx, {
+        runId: dispatch.runId,
+        kind: "save_order_page",
+        purchaseId: target.id,
+      })
+    ).some(({ receipt }) => receipt.undo.before?.orderId === null);
   let namesAccount = true;
   let provesLogin = false;
   const checkMoney = async (graph: ItemizationGraph) => {
@@ -649,11 +666,10 @@ async function writeItemization(
       );
     namesAccount = await checkPayment(unproven ? proof : null);
     // A member's own Run saves without this proof. With it, the page also shows
-    // that whatever stopped this store account is over, unless the page is also
-    // what gave this purchase its order number.
+    // that whatever stopped this store account is over.
     provesLogin =
       !!proof &&
-      target.orderId !== null &&
+      showsLogin &&
       (unproven
         ? namesAccount
         : await checkPayment(proof).catch((error: unknown) => {
@@ -818,7 +834,9 @@ async function writeItemization(
     requestDigest,
     pageRef: request.pageRef,
     commandId,
-    ...(provesLogin ? { provenAccountId: account.vendorAccountId } : {}),
+    ...(provesLogin && !isPart
+      ? { provenAccountId: account.vendorAccountId }
+      : {}),
     claimModel: loaded.run.coordinatorModel,
     readerModel: reading.model,
     readingDigest: digestValue(reading.order),
