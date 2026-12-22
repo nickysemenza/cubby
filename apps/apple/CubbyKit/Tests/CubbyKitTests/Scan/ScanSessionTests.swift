@@ -196,6 +196,24 @@ struct ScanSessionTests {
         #expect(session.strays.isEmpty)
     }
 
+    @Test func aDismissedStrayStaysDismissedAtThisLocation() async throws {
+        let service = StubScanService { _, _ in
+            StubScanService.result(.confirmed, strays: [stray("INV-2345")])
+        }
+        let session = ScanSession(service: service, location: shelf)
+        session.submit("012345678905", at: .now)
+        await session.idle()
+        session.dismissStray(ProductCode("PRD-2345"))
+        session.submit("012345678905", at: .now + 5)
+        await session.idle()
+        #expect(session.strays.isEmpty)
+
+        session.location = LocationCode("LOC-3456")
+        session.submit("012345678905", at: .now + 10)
+        await session.idle()
+        #expect(session.strays.count == 1)
+    }
+
     @Test func failuresMarkTheChipAndKeepTheSessionAlive() async throws {
         let service = StubScanService { _, _ in
             throw CubbyAPIError(status: 500, operationID: "inventory.scanAtLocation", detail: nil)

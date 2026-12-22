@@ -17,6 +17,7 @@ final class StubRecountService: RecountService, Sendable {
     struct State: Sendable {
         var tree: LocationTree
         var rows: [LocationCode: [RecountRow]] = [:]
+        var elsewhere: [LocationCode: [ProductCode: [ScanStrayOut]]] = [:]
         var duplicates: Set<ProductCode> = []
         var staleReconciles = 0
         var scanResult: ScanAtLocationOut = StubScanService.result(
@@ -53,7 +54,8 @@ final class StubRecountService: RecountService, Sendable {
         if let gate = state.withLock({ $0.rowsGate }) { try await gate.pass() }
         return RecountSnapshot(
             rows: state.withLock { $0.rows[location] ?? [] },
-            token: "snapshot-\(location.rawValue)")
+            token: "snapshot-\(location.rawValue)",
+            elsewhere: state.withLock { $0.elsewhere[location] ?? [:] })
     }
 
     func duplicateProductIDs() async throws -> Set<ProductCode> {
@@ -451,6 +453,37 @@ struct RecountSessionTests {
         #expect(session.strays.isEmpty)
         #expect(session.rows.count == 3)
         #expect(service.calls.contains(.resolve(bin1)))
+    }
+
+    /// An expected item still offers to move the copy recorded in another room, with no request,
+    /// and a dismissal holds until the walk leaves the bin.
+    @Test func expectedItemQueuesItsStockElsewhereUntilDismissed() async throws {
+        let (_, service) = try await makeSession()
+        let row: ScanStrayOut = try StubScanService.stray("INV-9999", ambiguous: true).decoded()
+        service.state.withLock { $0.elsewhere[bin1] = [ProductCode("PRD-3456"): [row]] }
+        let session = RecountSession(service: service)
+        await session.loadTree()
+        await session.start(scope: shelf)
+
+        session.submit("PRD-2345")
+        #expect(session.strays.isEmpty)
+        session.submit("PRD-3456")
+        #expect(session.strays.map(\.productID) == [ProductCode("PRD-3456")])
+        #expect(session.rows[1].resolution == .verify)
+        #expect(!service.calls.contains { if case .scan = $0 { true } else { false } })
+
+        session.dismissStray(ProductCode("PRD-3456"))
+        session.submit("PRD-2345", at: .now + 5)
+        session.submit("PRD-3456", at: .now + 10)
+        await session.reload()
+        session.submit("PRD-3456", at: .now + 20)
+        #expect(session.strays.isEmpty)
+
+        await session.skipBin()
+        await session.skipBin()
+        await session.revisitSkipped()
+        session.submit("PRD-3456", at: .now + 30)
+        #expect(session.strays.count == 1)
     }
 
     @Test func staleAnchorScanIsDroppedAfterAdvancing() async throws {
