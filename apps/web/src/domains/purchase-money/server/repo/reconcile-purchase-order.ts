@@ -233,6 +233,7 @@ import {
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { orderObservationsNaming } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/domains/purchase-money/server/repo/payment-match";
+import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
 import {
   loadSiblingVendorIds,
   loadVendorDomains,
@@ -1011,61 +1012,6 @@ async function loadExpenseRevisionProtection(
     }
   }
   return { strictProtectedIds, metadataProtectedIds };
-}
-
-async function hasProtectedRefundExpenseDate(
-  tx: Database,
-  expenseId: ExpenseId,
-): Promise<boolean> {
-  const q = repositoryQueries(tx);
-  const [auditRows, decisionRows, claimRows] = await Promise.all([
-    q
-      .select({ changes: auditLog.changes })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "expense"),
-          eq(auditLog.entityId, expenseId),
-          eq(auditLog.action, "update"),
-        ),
-      ),
-    q
-      .select({ decisionId: decisionCurrentState.decisionId })
-      .from(decisionCurrentState)
-      .where(
-        and(
-          eq(decisionCurrentState.channel, "assignment"),
-          eq(decisionCurrentState.subject, `expense:${expenseId}`),
-          ne(decisionCurrentState.kind, "release"),
-          or(
-            eq(decisionCurrentState.field, "date"),
-            eq(decisionCurrentState.slot, "date"),
-          ),
-        ),
-      )
-      .limit(1),
-    q
-      .select({ id: ledgerSourceClaim.id })
-      .from(ledgerSourceClaim)
-      .where(
-        and(
-          eq(ledgerSourceClaim.expenseId, expenseId),
-          notDeleted(ledgerSourceClaim),
-        ),
-      )
-      .limit(1),
-  ]);
-  if (decisionRows.length > 0 || claimRows.length > 0) return true;
-  return auditRows.some((row) => {
-    if (
-      !row.changes ||
-      typeof row.changes !== "object" ||
-      Array.isArray(row.changes)
-    ) {
-      return true;
-    }
-    return "date" in row.changes;
-  });
 }
 
 async function buildPurchaseCapacities(
