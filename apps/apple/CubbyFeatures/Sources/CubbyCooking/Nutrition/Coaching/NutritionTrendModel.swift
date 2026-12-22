@@ -12,7 +12,6 @@ package final class NutritionTrendModel {
     package private(set) var isLoading = false
     package private(set) var refreshError: String?
     package private(set) var members: [LedgerPartyRefOut] = []
-    package private(set) var healthStatus: HealthStatus?
     package private(set) var programHistory: [CoachingProgramOut] = []
     package private(set) var checkInsHistory: [CoachingCheckInOut] = []
     package var isRecomputing: Bool { recomputeID != nil }
@@ -45,7 +44,6 @@ package final class NutritionTrendModel {
         self.client = client
         selectedMemberId = nil
         members = []
-        healthStatus = nil
         programHistory = []
         checkInsHistory = []
         state = .loading
@@ -62,9 +60,8 @@ package final class NutritionTrendModel {
         request = nil
         generation += 1
         selectedMemberId = memberId
-        // Never display the previous member's health or coaching figures while switching.
+        // Never display the previous member's coaching figures while switching.
         state = .loading
-        healthStatus = nil
         programHistory = []
         checkInsHistory = []
         refreshError = nil
@@ -103,7 +100,6 @@ package final class NutritionTrendModel {
                 try Task.checkCancellation()
                 guard let self, activeGeneration == self.generation else { return }
                 self.state = .loaded(overview)
-                self.healthStatus = health
                 if let health, !health.members.isEmpty {
                     self.members = health.members
                 }

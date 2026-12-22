@@ -142,14 +142,16 @@ export const completenessSourceSchema = z.enum([
 ]);
 export type CompletenessSource = z.infer<typeof completenessSourceSchema>;
 
-const dayReviewReasonSchema = z.enum([
-  "unusually_low_intake",
-  "single_entry_low_intake",
-  "incomplete_food_nutrition",
-  "missing_kcal_data",
-  "no_eaten_foods_with_plans_or_skips",
-  "missing_usual_meal",
-]);
+const dayReviewReasonSchema = z
+  .enum([
+    "unusually_low_intake",
+    "single_entry_low_intake",
+    "incomplete_food_nutrition",
+    "missing_kcal_data",
+    "no_eaten_foods_with_plans_or_skips",
+    "missing_usual_meal",
+  ])
+  .meta({ id: "DayReviewReason" });
 export type DayReviewReason = z.infer<typeof dayReviewReasonSchema>;
 
 export const DAY_REVIEW_REASON_LABELS: Record<DayReviewReason, string> = {

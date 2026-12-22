@@ -9,7 +9,6 @@ import SwiftUI
 /// Never executes a real switch.
 package struct CoachingReplayComparisonView: View {
     package let overview: CoachingOverviewOut
-    package let healthStatus: HealthStatus?
     package let isRecomputing: Bool
     package let recomputeNotice: String?
     package let recomputeError: String?
@@ -17,36 +16,26 @@ package struct CoachingReplayComparisonView: View {
 
     package init(
         overview: CoachingOverviewOut,
-        healthStatus: HealthStatus?,
         isRecomputing: Bool,
         recomputeNotice: String?,
         recomputeError: String?,
         onRecompute: @escaping @MainActor () async -> Void
     ) {
         self.overview = overview
-        self.healthStatus = healthStatus
         self.isRecomputing = isRecomputing
         self.recomputeNotice = recomputeNotice
         self.recomputeError = recomputeError
         self.onRecompute = onRecompute
     }
 
-    private var replay: CoachingReplayComparison {
-        CoachingReplayComparison.compute(from: overview.series)
-    }
-
-    private var readiness: CoachingSwitchReadiness {
-        CoachingSwitchReadiness.evaluate(
-            overview: overview,
-            healthStatus: healthStatus,
-            replay: replay,
-        )
-    }
-
     package var body: some View {
         List {
-            readinessSection
-            comparisonSection
+            if let readiness = overview.readiness {
+                readinessSection(readiness)
+            }
+            if let replay = overview.replaySummary {
+                comparisonSection(replay)
+            }
             historyInventorySection
             if overview.member.isOwner {
                 recomputeSection
@@ -64,7 +53,7 @@ package struct CoachingReplayComparisonView: View {
 
     // MARK: - Independent Switch Readiness
 
-    private var readinessSection: some View {
+    private func readinessSection(_ readiness: CoachingReadiness) -> some View {
         Section {
             WellInset {
                 HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
@@ -87,7 +76,7 @@ package struct CoachingReplayComparisonView: View {
             .accessibilityElement(children: .combine)
             .sunroomRowOnPhone()
 
-            ForEach(readiness.items) { item in
+            ForEach(readiness.items, id: \.key) { item in
                 HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                     Image(item.status.icon)
                         .foregroundStyle(item.status.tone.color)
@@ -95,7 +84,7 @@ package struct CoachingReplayComparisonView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                            Text(item.title)
+                            Text(item.label)
                                 .font(.cubbyTitle)
                                 .foregroundStyle(CubbyTokens.foreground)
                             StatusPill(text: item.status.label, tone: item.status.tone)
@@ -113,7 +102,7 @@ package struct CoachingReplayComparisonView: View {
         } header: {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text("Switch readiness")
-                Text("\(readiness.readyCount) of \(readiness.requiredCount) core ready")
+                Text("\(readiness.readyRequiredCount) of \(readiness.totalRequiredCount) core ready")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -122,7 +111,7 @@ package struct CoachingReplayComparisonView: View {
 
     // MARK: - Imported vs Computed Replay Comparison
 
-    private var comparisonSection: some View {
+    private func comparisonSection(_ replay: CoachingReplaySummary) -> some View {
         Section {
             if !replay.hasAnyComparison {
                 WellInset {
@@ -141,23 +130,23 @@ package struct CoachingReplayComparisonView: View {
                 .accessibilityElement(children: .combine)
                 .sunroomRowOnPhone()
             } else {
-                if let trend = replay.trendWeight {
+                if let trend = replay.trendWeightKg {
                     trendComparisonBlock(trend)
                         .sunroomRowOnPhone()
                 }
-                if let expenditure = replay.expenditure {
+                if let expenditure = replay.expenditureKcal {
                     expenditureComparisonBlock(expenditure)
                         .sunroomRowOnPhone()
                 }
-                if replay.historicalTargetDays > 0 {
+                if replay.targetDays > 0 {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text("Historical target snapshots")
                             .font(.cubbyTitle)
                         LabeledContent("Days with imported target") {
-                            Text("\(replay.historicalTargetDays)")
+                            Text("\(replay.targetDays)")
                                 .font(.cubbyData)
                         }
-                        if let importedKcal = replay.latestHistoricalTargetKcal {
+                        if let importedKcal = replay.latestTargetKcal {
                             LabeledContent("Latest imported target") {
                                 Text(CoachingFormat.kcal(importedKcal))
                                     .font(.cubbyData)
@@ -169,7 +158,7 @@ package struct CoachingReplayComparisonView: View {
                                     .font(.cubbyData)
                             }
                         }
-                        if let source = replay.latestHistoricalTargetSource {
+                        if let source = replay.latestTargetSource {
                             Text("Benchmark source: \(source)")
                                 .font(.caption2)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -188,7 +177,7 @@ package struct CoachingReplayComparisonView: View {
         }
     }
 
-    private func trendComparisonBlock(_ metric: CoachingReplayComparison.MetricComparison) -> some View {
+    private func trendComparisonBlock(_ metric: CoachingReplayMetric) -> some View {
         let pairs: [(id: String, date: Date, computed: Double, imported: Double)] = overview.series.compactMap
         {
             day in
@@ -207,7 +196,7 @@ package struct CoachingReplayComparisonView: View {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text("Trend weight")
                     .font(.cubbyTitle)
-                Text("\(metric.overlapDays) overlapping day\(metric.overlapDays == 1 ? "" : "s")")
+                Text("\(metric.pairedDays) overlapping day\(metric.pairedDays == 1 ? "" : "s")")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -269,7 +258,7 @@ package struct CoachingReplayComparisonView: View {
             LabeledContent("Mean absolute difference") {
                 Text(CoachingFormat.weight(metric.meanAbsoluteDelta)).font(.cubbyData)
             }
-            if let source = metric.source {
+            if let source = metric.latestSource {
                 Text("Benchmark source: \(source)")
                     .font(.caption2)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -278,8 +267,7 @@ package struct CoachingReplayComparisonView: View {
         .padding(.vertical, CubbyTokens.Space.xs)
     }
 
-    private func expenditureComparisonBlock(_ metric: CoachingReplayComparison.MetricComparison) -> some View
-    {
+    private func expenditureComparisonBlock(_ metric: CoachingReplayMetric) -> some View {
         let pairs: [(id: String, date: Date, computed: Double, imported: Double)] = overview.series.compactMap
         {
             day in
@@ -293,7 +281,7 @@ package struct CoachingReplayComparisonView: View {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text("Adaptive expenditure")
                     .font(.cubbyTitle)
-                Text("\(metric.overlapDays) overlapping day\(metric.overlapDays == 1 ? "" : "s")")
+                Text("\(metric.pairedDays) overlapping day\(metric.pairedDays == 1 ? "" : "s")")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -355,7 +343,7 @@ package struct CoachingReplayComparisonView: View {
             LabeledContent("Mean absolute difference") {
                 Text(CoachingFormat.kcal(metric.meanAbsoluteDelta)).font(.cubbyData)
             }
-            if let source = metric.source {
+            if let source = metric.latestSource {
                 Text("Benchmark source: \(source)")
                     .font(.caption2)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -441,6 +429,39 @@ package struct CoachingReplayComparisonView: View {
             Text(
                 "Deterministically rebuilds cached causal trend and expenditure rows from current evidence without changing accepted check-in targets."
             )
+        }
+    }
+}
+
+extension CoachingReplaySummary {
+    var hasAnyComparison: Bool {
+        trendWeightKg != nil || expenditureKcal != nil || targetDays > 0
+    }
+}
+
+extension CoachingReadinessStatus {
+    fileprivate var label: String {
+        switch self {
+        case .ready: "Ready"
+        case .attention: "Needs attention"
+        case .optional: "Optional"
+        case .unrecognized(let value): value.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    fileprivate var tone: StatusPill.Tone {
+        switch self {
+        case .ready: .positive
+        case .attention: .warning
+        case .optional, .unrecognized: .neutral
+        }
+    }
+
+    fileprivate var icon: CubbyIcon {
+        switch self {
+        case .ready: .approve
+        case .attention: .warning
+        case .optional, .unrecognized: .info
         }
     }
 }
