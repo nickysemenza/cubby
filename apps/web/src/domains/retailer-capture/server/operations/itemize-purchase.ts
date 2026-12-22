@@ -541,7 +541,7 @@ async function checkRequest(
     scope,
     request.pageRef,
   );
-  const facts = checkStoredPage(page, request.order);
+  const facts = checkStoredPage(page, request.order, pages);
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -626,7 +626,7 @@ async function writeItemization(
     refuse("page_unusable", "The stored page changed while it was read.");
   const order = claimAsExtraction(request.order);
   const read = withWholePayment(reading.order);
-  const cardEndings = checkReadingsAgree(order, read, facts);
+  checkReadingsAgree(order, read, facts);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -638,7 +638,6 @@ async function writeItemization(
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
   const totalMinor = moneyToMinor(request.order.total);
-  const cards = [...new Set([...facts.cardEndings, ...cardEndings])];
   let namesAccount = true;
   const checkMoney = async (graph: ItemizationGraph) => {
     const recorded = checkRecordedMoney(graph, totalMinor);
@@ -646,7 +645,7 @@ async function writeItemization(
       tx,
       target,
       {
-        cardEndings: cards,
+        cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
         tenderInferred: [request.order, reading.order].some(({ payments }) =>
           payments.some((payment) => payment.amount === null),
@@ -811,7 +810,7 @@ async function writeItemization(
       before,
       orderSubjects,
       amounts,
-      cardLastFour: cards.length === 1 ? cards[0]! : "",
+      cardLastFour: facts.cardEndings.length === 1 ? facts.cardEndings[0]! : "",
     }));
   if (parts && "refused" in parts) return refuse(parts.refused, parts.detail);
   if (parts) {

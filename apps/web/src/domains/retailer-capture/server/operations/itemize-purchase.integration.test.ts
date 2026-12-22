@@ -1300,6 +1300,31 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await refusal(() => itemize())).toBe("needs_member");
   });
 
+  it("refuses an invoice when the Run's other page of the order was cancelled", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize, reads, run } = await repairRun(home, target);
+    const [read] = await q()
+      .select()
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, run.id));
+    await q()
+      .insert(browserAgentCommand)
+      .values({
+        ...read!,
+        id: crypto.randomUUID(),
+        piTaskId: "details",
+        observation: {
+          ...read!.observation!,
+          text: `${pageText()}\nOrder cancelled`,
+        },
+      });
+    const before = await evidence();
+    expect(await refusal(() => itemize())).toBe("order_unclear");
+    expect(reads).toEqual([]);
+    expect(await evidence()).toEqual(before);
+  });
+
   it("refuses a value the stored page does not print without a second reading", async () => {
     const home = await household();
     const target = await bankPurchase(home);
@@ -2821,6 +2846,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "two equal tip charges",
         "several_matches",
         ({ home }) => chargedPart(home, 2),
+      ],
+      [
+        "an equal charge from the day before the order",
+        "several_matches",
+        ({ home }) => chargedPart(home, 2, { date: "2026-02-02" }),
       ],
       [
         "a charge for the whole total",

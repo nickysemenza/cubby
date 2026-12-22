@@ -62,13 +62,14 @@ const tokens = (value: string) =>
     .filter(Boolean)
     .join(" ");
 
-/** `value` stands in `text` on its own, not inside a longer word or number. */
-const prints = (text: string, value: string) =>
-  value !== "" &&
+/** One of `values` on its own, not inside a longer word or number. */
+const standing = (...values: string[]) =>
   new RegExp(
-    `(?<![\\p{L}\\p{N}]|[\\p{L}\\p{N}][-_/.])${escapeRegExp(value)}(?![-_/.]?[\\p{L}\\p{N}])`,
+    `(?<![\\p{L}\\p{N}]|[\\p{L}\\p{N}][-_/.])(${values.map((value) => escapeRegExp(value).replaceAll(" ", "\\s")).join("|")})(?![-_/.]?[\\p{L}\\p{N}])`,
     "u",
-  ).test(text);
+  );
+const prints = (text: string, value: string) =>
+  value !== "" && standing(value).test(text);
 
 const MONEY =
   /(?<![\d.,])(?:\$\s?(\d[\d,]*)(?:\.(\d{1,2}))?|(\d[\d,]*)\.(\d{2}))(?![\d%]|[.,]\d)/gu;
@@ -89,6 +90,8 @@ const OTHER_ORDER =
 const CARD_ENDINGS = [
   /\b(?:ending|ends|last (?:four|4)(?: digits)?)(?: (?:in|with|are|is))?[\s:#([*x\u2022\u00B7.-]*(\d{4})(?!\d)/gu,
   /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?: card)?(?: (?:number|no\.?))?[\s:#([*x\u2022\u00B7.-]*(?<!\d)(\d{4})(?!\d|[-/.,]\d)/gu,
+  // A page can glue the name to the words: "Visaending in 4242".
+  /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)ending in (\d{4})(?![\p{L}\p{N}]|[-/.,]\d)/gu,
   /(?:[*\u2022\u00B7]{2,}|(?<![\p{L}\p{N}])x{3,}|\.{3})[\s-]*(\d{4})(?!\d)/gu,
 ];
 
@@ -101,7 +104,7 @@ const PAYMENT_LABEL =
   /^(?:payments?(?: (?:method|summary|details|information))?|paid with|billed to)(?= |$)/u;
 /** A card's name, a mask, or nothing before the digits but "ending in". */
 const CARD_LINE =
-  /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)\b|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
+  /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?:\b|ending in )|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
 /** Words of a line that is about something else than the card that paid. */
 const NOT_PAID_WITH =
   /\b(?:phone|mobile|tel|contact|cards|methods|saved|stored|default|on file|address|account|member(?:ship)?|loyalty|gift|add|declined|failed|expired)\b/u;
@@ -251,10 +254,92 @@ const printedAmounts = (text: string) =>
     ),
   );
 
+/** Plain nouns and nothing else, as in "Store Credit & Refunds". */
+const MENU_ENTRY =
+  /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
+/** Refuse a page that says more than a plain paid order, menu links aside. */
+function refuseCues(page: BrowserCommandObservation) {
+  const isMenu = (line: string, next = "") => {
+    const own = page.links.filter(({ label }) => words(label) === words(line));
+    return (
+      MENU_ENTRY.test(words(line)) &&
+      own.length > 0 &&
+      own.every(({ href }) => /^\w+:\/\/[^/]+[^?\d]*$/u.test(href)) &&
+      !printedAmounts(next).size
+    );
+  };
+  const body = page.text.split("\n").filter((line) => line.trim());
+  const text = body
+    .filter((line, at) => !isMenu(line, body[at + 1]))
+    .join("\n");
+  const printed = [
+    ...printedLines({ ...page, text }),
+    ...(page.collapsedItems ?? []),
+  ].join("\n");
+  const cues = pageConflictCues({
+    compactText: withoutRefundPolicy(printed),
+    tables: page.tables,
+    jsonLd: documents(page.jsonLdSummary),
+  });
+  // The shared cues need a word's end. A page can glue the card's code to it.
+  if (cues.length || /\bgift\s?card(?!s)|\bstore\s?credit/iu.test(printed))
+    refuse(
+      "order_unclear",
+      "A page of this order mentions a refund, cancellation, stored value or split payment.",
+    );
+}
+
+const orderIdsIn = (text: string) =>
+  [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
+    /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
+  );
+/** What a page says of one order. On a list, its rows up to the next order. */
+function partAbout(page: BrowserCommandObservation, key: string) {
+  const id = words(key);
+  if (page.kind !== "order_list")
+    return prints(
+      words([...printedLines(page), page.jsonLdSummary ?? ""].join(" ")),
+      id,
+    ) ||
+      page.finalUrl
+        .split(/[/?&=#]/u)
+        .some((part) => normalizeOrderKey(part) === key)
+      ? page
+      : null;
+  let own = false;
+  const text = page.text.split("\n").filter((line) => {
+    const others = [
+      ...orderIdsIn(words(line)),
+      ...(page.visibleOrders ?? []).map((entry) => words(entry.orderId)),
+    ];
+    if (prints(words(line), id)) own = true;
+    else if (others.some((other) => prints(words(line), other))) own = false;
+    return own;
+  });
+  const tables = page.tables.map(({ rows }) => ({
+    rows: rows.filter((row) => prints(words(row.join(" ")), id)),
+  }));
+  return {
+    ...page,
+    title: "",
+    headings: [],
+    text: text.join("\n"),
+    tables,
+    collapsedItems: [],
+    jsonLdSummary: undefined,
+  };
+}
+
+/** A weight beside its price per weight. */
+const WEIGHED =
+  /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
+
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
   order: ItemizedOrderClaim,
+  /** Every page the Run read. One of this order can say what this one omits. */
+  pages: readonly BrowserCommandObservation[] = [],
 ): PageFacts {
   if (
     page.challenge.detected ||
@@ -267,31 +352,20 @@ export function checkStoredPage(
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   const jsonLd = documents(page.jsonLdSummary);
-  const printed = [page.title, ...page.headings, page.text];
-  const cues = pageConflictCues({
-    compactText: withoutRefundPolicy(
-      [...printed, ...(page.collapsedItems ?? [])].join("\n"),
-    ),
-    tables: page.tables,
-    jsonLd,
-  });
+  const key = normalizeOrderKey(order.orderId);
+  refuseCues(page);
+  for (const other of pages) {
+    const part = partAbout(other, key);
+    if (part) refuseCues(part);
+  }
   const lines = printedLines(page);
   const text = lines.join(" ");
-  // The shared cues need a word's end. A page can glue the card's code to it.
-  if (cues.length || /\bgift ?card(?!s)|\bstore ?credit/u.test(text))
-    refuse(
-      "order_unclear",
-      "The page mentions a refund, cancellation, stored value or split payment.",
-    );
   if (FOREIGN_CURRENCY.test(text) || !/\$|\busd\b/u.test(text))
     refuse("order_unclear", "The page is not in US dollars.", "currency");
-  const key = normalizeOrderKey(order.orderId);
   const named = [
     ...jsonLdOrderIds(jsonLd),
     ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
-    ...[...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
-      /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
-    ),
+    ...orderIdsIn(text),
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");
@@ -310,6 +384,16 @@ export function checkStoredPage(
   amount("total", order.total);
   amount("subtotal", order.subtotal);
   amount("payments", ...order.payments.map((payment) => payment.amount));
+  // Titles and, after each, what the page prints up to the next one.
+  const rows = lines
+    .join("\n")
+    .split(
+      standing(
+        ...order.lines
+          .map(({ title }) => words(title))
+          .toSorted((a, b) => b.length - a.length),
+      ),
+    );
   for (const line of order.lines) {
     amount("lines", line.amount, line.unitPrice);
     const title = words(line.title);
@@ -318,11 +402,29 @@ export function checkStoredPage(
     if (!prints(text, title)) missing("lines", "one of the stated titles");
     if (line.unit && line.quantity === null)
       missing("lines", "how much of a measured item was bought");
+    const weights = rows.flatMap((row, at) =>
+      words(rows[at - 1] ?? "") === title
+        ? [...row.matchAll(WEIGHED)].map(({ 1: weight, index }) => {
+            const start = row.lastIndexOf("\n", index) + 1;
+            return /^.*(?<!from )\best(?:imated)?\b/u.test(row.slice(start))
+              ? null
+              : Number(weight);
+          })
+        : [],
+    );
+    if (weights.length && !weights.includes(line.quantity ?? Number.NaN))
+      missing("lines", "this quantity as an item's final weight");
   }
   for (const charge of order.charges) {
     amount("charges", charge.amount);
-    if (!prints(text, words(charge.label).replace(/[:*\s]+$/u, "")))
+    const label = words(charge.label).replace(/[:*\s]+$/u, "");
+    if (!prints(text, label) || /\byou(?:'re| are) saving\b/u.test(label))
       missing("charges", "one of the stated charge labels");
+    // "$9.95 $0.00" right after a label strikes the first price out.
+    const struck = `${escapeRegExp(label)}[:*\\s]*(${MONEY.source}) (?:${MONEY.source})`;
+    for (const [, price] of text.matchAll(new RegExp(struck, "gu")))
+      if (printedAmounts(price!).has(Math.abs(toCents(charge.amount))))
+        missing("charges", "one of the stated amounts as a charge");
   }
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
@@ -330,7 +432,7 @@ export function checkStoredPage(
   return {
     lines,
     yearInferred: claimedYearIsInferred(lines.join("\n"), page, order),
-    cardEndings: cardEndingsIn(text),
+    cardEndings: [...new Set(cardEndingsIn(text))],
   };
 }
 
@@ -465,12 +567,12 @@ export const readingsGiveCard = (
       }),
   );
 
-/** Refuse unless both readings are one order. Returns the cards they give. */
+/** Refuse unless both readings are one order, paid with a card on the page. */
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
-  { lines }: PageFacts,
-): string[] {
+  { lines, cardEndings }: PageFacts,
+) {
   const agree = (
     field: ItemizationField,
     same: boolean,
@@ -555,5 +657,7 @@ export function checkReadingsAgree(
           new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
       ),
   );
-  return [...claimed.payments, ...read.payments].flatMap(endingsOf);
+  for (const payment of [...claimed.payments, ...read.payments])
+    if (endingsOf(payment).some((ending) => !cardEndings.includes(ending)))
+      missing("payments", "the stated card's last digits");
 }
