@@ -99,7 +99,7 @@ enum KitchenSinkDataInkSection {
             "plotChart",
             layer: .dataInk,
             title: "PlotChart & PlotLegend",
-            files: ["DataInk/PlotChart.swift", "DataInk/PlotAdapter.swift"],
+            files: ["DataInk/PlotChart.swift", "DataInk/PlotAdapter.swift", "DataInk/ChartAxes.swift"],
             summary:
                 "Multi-series plot.query lanes as bars, stacks, lines, areas or an additive donut, read by bucket through markReading with a ranked legend."
         ) { PlotChartSpecimen(config: $0) },

@@ -131,12 +131,29 @@ package struct CoachingReplayComparisonView: View {
                 .sunroomRowOnPhone()
             } else {
                 if let trend = replay.trendWeightKg {
-                    trendComparisonBlock(trend)
-                        .sunroomRowOnPhone()
+                    comparisonBlock(
+                        trend, title: "Trend weight", chartLabel: "Trend weight replay comparison chart",
+                        values: {
+                            (
+                                $0.trendWeightKg.map(BodyWeight.pounds(fromKg:)),
+                                $0.benchmarks?.trendWeightKg.map(BodyWeight.pounds(fromKg:))
+                            )
+                        },
+                        yDomain: { $0.lowerBound - 1...$0.upperBound + 1 },
+                        format: { CoachingFormat.weight($0) },
+                        signed: { CoachingFormat.signedWeightDelta($0) }
+                    )
+                    .sunroomRowOnPhone()
                 }
                 if let expenditure = replay.expenditureKcal {
-                    expenditureComparisonBlock(expenditure)
-                        .sunroomRowOnPhone()
+                    comparisonBlock(
+                        expenditure, title: "Adaptive expenditure",
+                        chartLabel: "Expenditure replay comparison chart",
+                        values: { ($0.expenditureKcal, $0.benchmarks?.expenditureKcal) },
+                        yDomain: { max(0, $0.lowerBound - 150)...$0.upperBound + 150 },
+                        format: { CoachingFormat.kcal($0) }, signed: { CoachingFormat.signedKcal($0) }
+                    )
+                    .sunroomRowOnPhone()
                 }
                 if replay.targetDays > 0 {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -177,119 +194,32 @@ package struct CoachingReplayComparisonView: View {
         }
     }
 
-    private func trendComparisonBlock(_ metric: CoachingReplayMetric) -> some View {
+    private func comparisonBlock(
+        _ metric: CoachingReplayMetric, title: String, chartLabel: String,
+        values: (CoachingDailyStateOut) -> (computed: Double?, imported: Double?),
+        yDomain: (ClosedRange<Double>) -> ClosedRange<Double>,
+        format: (Double?) -> String, signed: (Double?) -> String
+    ) -> some View {
         let pairs: [(id: String, date: Date, computed: Double, imported: Double)] = overview.series.compactMap
         {
             day in
-            guard let date = HouseholdDay.date(from: day.date.rawValue),
-                let computed = day.trendWeightKg,
-                let imported = day.benchmarks?.trendWeightKg
-            else { return nil }
-            return (
-                day.date.rawValue,
-                date,
-                BodyWeight.pounds(fromKg: computed),
-                BodyWeight.pounds(fromKg: imported)
-            )
-        }
-        return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                Text("Trend weight")
-                    .font(.cubbyTitle)
-                Text("\(metric.pairedDays) overlapping day\(metric.pairedDays == 1 ? "" : "s")")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-
-            if pairs.count >= 2 {
-                let allVals = pairs.flatMap { [$0.computed, $0.imported] }
-                let minV = (allVals.min() ?? 0) - 1.0
-                let maxV = (allVals.max() ?? 100) + 1.0
-                Chart {
-                    ForEach(pairs, id: \.id) { row in
-                        LineMark(
-                            x: .value("Date", row.date),
-                            y: .value("Computed", row.computed),
-                            series: .value("Series", "Cubby computed")
-                        )
-                        .foregroundStyle(CubbyTokens.interaction)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .interpolationMethod(.monotone)
-
-                        LineMark(
-                            x: .value("Date", row.date),
-                            y: .value("Imported", row.imported),
-                            series: .value("Series", "Imported benchmark")
-                        )
-                        .foregroundStyle(CubbyTokens.categoryRamp[1])
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                        .interpolationMethod(.monotone)
-                    }
-                }
-                .chartYScale(domain: minV...maxV)
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 3)) { value in
-                        if let date = value.as(Date.self) {
-                            AxisValueLabel {
-                                Text(DatePresentation.format(date, as: .monthDay))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            }
-                        }
-                    }
-                }
-                .frame(height: 128)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Trend weight replay comparison chart")
-                .accessibilityValue(
-                    "Latest computed \(CoachingFormat.weight(metric.latestComputed)) vs imported \(CoachingFormat.weight(metric.latestImported)), mean absolute difference \(CoachingFormat.weight(metric.meanAbsoluteDelta))."
-                )
-            }
-
-            LabeledContent("Latest computed (\(CoachingFormat.shortDay(metric.latestDate)))") {
-                Text(CoachingFormat.weight(metric.latestComputed)).font(.cubbyData)
-            }
-            LabeledContent("Latest imported") {
-                Text(CoachingFormat.weight(metric.latestImported)).font(.cubbyData)
-            }
-            LabeledContent("Mean difference (computed − imported)") {
-                Text(CoachingFormat.signedWeightDelta(metric.meanDelta)).font(.cubbyData)
-            }
-            LabeledContent("Mean absolute difference") {
-                Text(CoachingFormat.weight(metric.meanAbsoluteDelta)).font(.cubbyData)
-            }
-            if let source = metric.latestSource {
-                Text("Benchmark source: \(source)")
-                    .font(.caption2)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-        }
-        .padding(.vertical, CubbyTokens.Space.xs)
-    }
-
-    private func expenditureComparisonBlock(_ metric: CoachingReplayMetric) -> some View {
-        let pairs: [(id: String, date: Date, computed: Double, imported: Double)] = overview.series.compactMap
-        {
-            day in
-            guard let date = HouseholdDay.date(from: day.date.rawValue),
-                let computed = day.expenditureKcal,
-                let imported = day.benchmarks?.expenditureKcal
+            let found = values(day)
+            guard let date = HouseholdDay.date(from: day.date.rawValue), let computed = found.computed,
+                let imported = found.imported
             else { return nil }
             return (day.date.rawValue, date, computed, imported)
         }
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                Text("Adaptive expenditure")
+                Text(title)
                     .font(.cubbyTitle)
                 Text("\(metric.pairedDays) overlapping day\(metric.pairedDays == 1 ? "" : "s")")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
 
-            if pairs.count >= 2 {
-                let allVals = pairs.flatMap { [$0.computed, $0.imported] }
-                let minV = max(0, (allVals.min() ?? 1000) - 150)
-                let maxV = (allVals.max() ?? 3000) + 150
+            let plotted = pairs.flatMap { [$0.computed, $0.imported] }
+            if pairs.count >= 2, let low = plotted.min(), let high = plotted.max() {
                 Chart {
                     ForEach(pairs, id: \.id) { row in
                         LineMark(
@@ -311,37 +241,27 @@ package struct CoachingReplayComparisonView: View {
                         .interpolationMethod(.monotone)
                     }
                 }
-                .chartYScale(domain: minV...maxV)
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 3)) { value in
-                        if let date = value.as(Date.self) {
-                            AxisValueLabel {
-                                Text(DatePresentation.format(date, as: .monthDay))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            }
-                        }
-                    }
-                }
+                .chartYScale(domain: yDomain(low...high))
+                .dateXAxis(desiredCount: 3, grid: false)
                 .frame(height: 128)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Expenditure replay comparison chart")
+                .accessibilityLabel(chartLabel)
                 .accessibilityValue(
-                    "Latest computed \(CoachingFormat.kcal(metric.latestComputed)) vs imported \(CoachingFormat.kcal(metric.latestImported)), mean absolute difference \(CoachingFormat.kcal(metric.meanAbsoluteDelta))."
+                    "Latest computed \(format(metric.latestComputed)) vs imported \(format(metric.latestImported)), mean absolute difference \(format(metric.meanAbsoluteDelta))."
                 )
             }
 
             LabeledContent("Latest computed (\(CoachingFormat.shortDay(metric.latestDate)))") {
-                Text(CoachingFormat.kcal(metric.latestComputed)).font(.cubbyData)
+                Text(format(metric.latestComputed)).font(.cubbyData)
             }
             LabeledContent("Latest imported") {
-                Text(CoachingFormat.kcal(metric.latestImported)).font(.cubbyData)
+                Text(format(metric.latestImported)).font(.cubbyData)
             }
             LabeledContent("Mean difference (computed − imported)") {
-                Text(CoachingFormat.signedKcal(metric.meanDelta)).font(.cubbyData)
+                Text(signed(metric.meanDelta)).font(.cubbyData)
             }
             LabeledContent("Mean absolute difference") {
-                Text(CoachingFormat.kcal(metric.meanAbsoluteDelta)).font(.cubbyData)
+                Text(format(metric.meanAbsoluteDelta)).font(.cubbyData)
             }
             if let source = metric.latestSource {
                 Text("Benchmark source: \(source)")

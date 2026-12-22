@@ -108,26 +108,12 @@ struct NutrientTrendChart: View {
             AxisMarks(values: labelledDates) { value in
                 if let day = value.as(String.self) {
                     AxisValueLabel {
-                        Text(DatePresentation.format(day: day, as: .monthDay) ?? day)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        AxisText(DatePresentation.format(day: day, as: .monthDay) ?? day)
                     }
                 }
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(CubbyTokens.hairline)
-                if let number = value.as(Double.self) {
-                    AxisValueLabel {
-                        Text(ValueFormat.number(number))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-        }
+        .valueYAxis { ValueFormat.number($0) }
         .frame(height: 184)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: bars.map(\.planned))
         .chartOverlay { proxy in
