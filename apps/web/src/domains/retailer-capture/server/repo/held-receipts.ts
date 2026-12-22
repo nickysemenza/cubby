@@ -167,6 +167,24 @@ export async function mergeHeldReceiptAliases(
     .where(and(eq(sourceOrderObservation.id, row.id), browserHoldSql()));
 }
 
+/** Drop a locked observation's hold and file its parked decisions. */
+export async function releaseHold(
+  tx: Database,
+  actor: ActorContext,
+  observation: typeof sourceOrderObservation.$inferSelect,
+) {
+  const extraction = importExtractionOutcome.parse(
+    withoutBrowserReviewHold(observation.extraction),
+  );
+  const [updated] = await repositoryQueries(tx)
+    .update(sourceOrderObservation)
+    .set({ extraction })
+    .where(eq(sourceOrderObservation.id, observation.id))
+    .returning();
+  await releaseHeldCaptureDecisions(tx, actor, updated!);
+  return updated!;
+}
+
 /**
  * Release one of the member's held Browser Companion receipts, then settle it
  * like any other capture. The only path by which a held receipt books money:
@@ -197,16 +215,7 @@ export async function releaseHeldReceipt(
       )
       .for("update");
     if (!row || !isBrowserReviewHeld(row.extraction)) return null;
-    const extraction = importExtractionOutcome.parse(
-      withoutBrowserReviewHold(row.extraction),
-    );
-    const [updated] = await q
-      .update(sourceOrderObservation)
-      .set({ extraction })
-      .where(eq(sourceOrderObservation.id, row.id))
-      .returning();
-    await releaseHeldCaptureDecisions(tx, actor, updated!);
-    return updated!;
+    return releaseHold(tx, actor, row);
   });
   if (!released) return { released: false };
   const [outcome] = await settleOrderEvidence(db, [released], { actor });

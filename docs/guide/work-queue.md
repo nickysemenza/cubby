@@ -344,15 +344,19 @@ When a Purchase holds only a bank placeholder, its private repair Run can
 replace that line with the items printed on an order page it already read.
 Pi cites the saved page and calls `run.itemize_purchase`, the only write a
 repair Run holds. Cubby checks every stated value against its own copy of
-the page, then books through ordinary settlement. The order must match the
-Run's Purchase, and its total and each person's share must stay the same.
-Otherwise Cubby saves nothing and returns the reason. Investigations and
-scripts cannot use it.
+the page: each beside its own label, and the items and charges adding up to
+the printed total. It then books through ordinary settlement. The order must
+match the Run's Purchase, and its total and each person's share must stay the
+same. Otherwise Cubby saves nothing and returns the reason. If the page
+prints no year or no paid amount, the recorded bank payment must supply it.
+Investigations and scripts cannot use it.
 
 A member can reverse the change with `run.undo_itemize_purchase` and the
 `receiptRef` from the result. Undo restores the placeholder and its links
-exactly, and refuses if anything on the Purchase changed afterwards. It
-holds the page's order so background work cannot apply it again. A member
+exactly, and refuses if anything on the Purchase or its items changed
+afterwards. It also marks that member's order at that store as undone. A
+released receipt or a new email or import of the same order then waits
+instead of booking it. Only a new itemize request lifts the mark. A member
 can stop new itemizing for the whole household with `run.set_itemization`.
 Replays and undo keep working while it is off.
 

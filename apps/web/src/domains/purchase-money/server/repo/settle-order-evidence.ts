@@ -3,6 +3,7 @@ import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import { ITEMIZATION_UNDONE } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   BROWSER_REVIEW_HOLD,
   CANCELLED_ORDER_WITHOUT_PURCHASE,
@@ -125,6 +126,18 @@ function outcomesFromResult(
       };
       break;
     case "noop":
+      if (result.reason === ITEMIZATION_UNDONE) {
+        primary = {
+          scope,
+          observationId: order.id,
+          purchaseId: order.purchaseId ?? null,
+          status: "waiting",
+          gaps: [],
+          error: ITEMIZATION_UNDONE,
+          result,
+        };
+        break;
+      }
       if (result.reason === CANCELLED_ORDER_WITHOUT_PURCHASE) {
         const orderId = order.extraction.candidate?.orderId?.trim() || null;
         primary = {
@@ -221,6 +234,7 @@ export async function settleOrderEvidence(
         !(
           reconciled.kind === "noop" &&
           (reconciled.reason === BROWSER_REVIEW_HOLD ||
+            reconciled.reason === ITEMIZATION_UNDONE ||
             reconciled.reason === CANCELLED_ORDER_WITHOUT_PURCHASE)
         )
       )

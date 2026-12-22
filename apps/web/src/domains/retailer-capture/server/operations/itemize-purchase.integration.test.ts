@@ -7,23 +7,26 @@ import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   userId,
+  type ExpenseId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import type {
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import {
+  readItemizations,
   readRunItemization,
-  setItemizationHold,
   undoPurchaseItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
@@ -39,13 +42,21 @@ import {
   auditLog,
   expense,
   expenseAttribution,
+  externalSource,
   financialTransactionAllocation,
+  ledgerSourceClaim,
+  purchase,
   run,
+  shipmentItem,
   sourceOrderObservation,
+  vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 
+import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
+import { claimAsExtraction } from "../policy/printed-order";
 import { resolveBrowserInstance } from "../repo/grants";
+import { releaseHeldReceipt } from "../repo/held-receipts";
 import { setItemizationSwitch } from "../repo/itemization-switch";
 import { itemizePurchase } from "./itemize-purchase";
 
@@ -443,47 +454,255 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     },
   );
 
-  it("protects the restored placeholder even from released evidence", async () => {
+  /** What the whole household has booked, not only the target. */
+  const booked = async () => ({
+    purchases: await q().$count(purchase, notDeleted(purchase)),
+    expenses: await q().$count(expense, notDeleted(expense)),
+  });
+  /** The same order from a source of its own, settled as every import is. */
+  const importOrder = async (
+    { party, vendor }: Household,
+    order: { orderId?: string | null; orderedAt?: string },
+    externalKey: string = crypto.randomUUID(),
+  ) =>
+    withTransactionDatabase(ctx.db, async (tx) => {
+      const [account] = await repositoryQueries(tx)
+        .select()
+        .from(vendorAccount)
+        .where(eq(vendorAccount.vendorId, vendor.id));
+      const known = await repositoryQueries(tx)
+        .select({ id: sourceOrderObservation.id })
+        .from(sourceOrderObservation);
+      await ingestRetailerCapture(
+        tx,
+        ctx.actor,
+        party.id,
+        captureInputFromExtraction(
+          { ...claimAsExtraction(claim), ...order },
+          {
+            vendorShortcode: parseShortcodeFor("vendor", vendor.shortcode),
+            vendorName: vendor.name,
+            vendorAccountShortcode: parseShortcodeFor(
+              "vendorAccount",
+              account!.shortcode,
+            ),
+            externalKey,
+          },
+        ),
+      );
+      const added = (
+        await repositoryQueries(tx).select().from(sourceOrderObservation)
+      ).filter((row) => !known.some(({ id }) => id === row.id));
+      expect(added).toHaveLength(1);
+      return settleOrderEvidence(tx, added, { actor: systemActor() });
+    });
+  const emptyPurchase = async ({ party, vendor }: Household) =>
+    (
+      await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [
+          {
+            vendorId: vendor.id,
+            date: DAY,
+            orderId: ORDER,
+            purchaserOverrideId: party.id,
+          },
+        ],
+        systemActor(),
+      )
+    )[0]!;
+
+  it.each([
+    ["a bank placeholder", (home: Household) => bankPurchase(home)],
+    [
+      "a numbered bank placeholder",
+      (home: Household) => bankPurchase(home, { orderId: ORDER }),
+    ],
+    ["an empty purchase", emptyPurchase],
+  ])(
+    "books an undone order nowhere until it is asked for again: %s",
+    async (_shape, make) => {
+      const home = await household();
+      const target = await make(home);
+      const { itemize } = await repairRun(home, target);
+      const before = await booked();
+      const receipt = applied(await itemize());
+      await undo(target.id, receipt.receiptRef);
+      expect(await booked()).toEqual(before);
+      const restored = await stateOf();
+
+      // A member's release says the receipt may be read, not booked again.
+      const [stored] = await q().select().from(sourceOrderObservation);
+      await releaseHeldReceipt(
+        ctx.db,
+        ctx.actor,
+        {
+          ledgerPartyId: home.party.id,
+          userId: userId.parse(ctx.actor.userId),
+        },
+        stored!.id,
+      );
+      expect(await booked()).toEqual(before);
+      expect(await importOrder(home, {})).toMatchObject([
+        { status: "waiting", purchaseId: null },
+      ]);
+      await importOrder(home, { orderId: `#${ORDER.toLowerCase()}` });
+      await importOrder(home, { orderId: null });
+      expect(await booked()).toEqual(before);
+      const now = await stateOf();
+      expect(now.purchases).toEqual(restored.purchases);
+      expect(now.expenses).toEqual(restored.expenses);
+      expect(now.allocations).toEqual(restored.allocations);
+
+      // Another order of the same store is not part of that decision.
+      expect(
+        await importOrder(home, {
+          orderId: "TEST-2002",
+          orderedAt: "2026-04-20",
+        }),
+      ).toMatchObject([{ status: "settled" }]);
+      expect((await booked()).purchases).toBe(before.purchases + 1);
+    },
+  );
+
+  it.each([
+    [
+      "an import reference",
+      async (expenseId: ExpenseId) => {
+        const source = "synthetic-itemize-claim";
+        await q()
+          .insert(externalSource)
+          .values({ slug: source, label: "Synthetic claim" })
+          .onConflictDoNothing();
+        await q()
+          .insert(ledgerSourceClaim)
+          .values({
+            expenseId,
+            source,
+            sourceKey: "synthetic-itemize-claim-1",
+            sourceKeyVersion: 1,
+            normalizedEvidence: {
+              amount: 8,
+              occurredOn: DAY,
+              description: "Synthetic claim",
+              context: null,
+              disambiguator: null,
+            },
+            targetAmountMinor: 800n,
+            reconciliationDecision: "amounts_match",
+          });
+      },
+    ],
+    [
+      "a stocked copy",
+      async (expenseId: ExpenseId) => {
+        const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
+        const location = await insert(ctx.db, "location", {
+          name: "Synthetic shelf",
+          type: "room",
+        });
+        await insert(ctx.db, "inventory", {
+          productId: item.id,
+          amountValue: 1,
+          amountUnit: "each",
+          locationId: location.id,
+          sourceExpenseId: expenseId,
+        });
+      },
+    ],
+    [
+      "a parcel item",
+      async (expenseId: ExpenseId) => {
+        const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
+        const parcel = await insert(ctx.db, "shipment", {
+          name: "Synthetic parcel",
+          purpose: "incoming",
+        });
+        await q()
+          .insert(shipmentItem)
+          .values({ shipmentId: parcel.id, productId: item.id, expenseId });
+      },
+    ],
+  ])("refuses to undo once %s hangs off an item", async (_what, attach) => {
     const home = await household();
     const target = await bankPurchase(home);
     const { itemize } = await repairRun(home, target);
     const receipt = applied(await itemize());
-    await undo(target.id, receipt.receiptRef);
-    const restored = await stateOf(target.id);
-    const [stored] = await q().select().from(sourceOrderObservation);
-    await withTransactionDatabase(ctx.db, (tx) =>
-      setItemizationHold(tx, stored!.id, ORDER, false),
+    const [line] = await q()
+      .select({ id: expense.id })
+      .from(expense)
+      .where(eq(expense.shortcode, receipt.expenseShortcodes[0]!));
+    await attach(line!.id);
+    const attached = await evidence();
+    await expect(undo(target.id, receipt.receiptRef)).rejects.toThrow(
+      "changed after the itemization",
     );
-    await reconcileObservation();
-    const { purchases, expenses, allocations } = await stateOf(target.id);
-    expect({ purchases, expenses, allocations }).toEqual({
-      purchases: restored.purchases,
-      expenses: restored.expenses,
-      allocations: restored.allocations,
+    expect(await evidence()).toEqual(attached);
+  });
+
+  const extractions = async () =>
+    new Map(
+      (await q().select().from(sourceOrderObservation)).map((row) => [
+        row.id,
+        row.extraction,
+      ]),
+    );
+
+  it("leaves a hold that is no longer the undo's own", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize } = await repairRun(home, target);
+    await undo(target.id, applied(await itemize()).receiptRef);
+    const [stored] = await q().select().from(sourceOrderObservation);
+    await q()
+      .update(sourceOrderObservation)
+      .set({
+        extraction: importExtractionOutcome.parse({
+          ...stored!.extraction,
+          browserReviewHold: {
+            detail: "Synthetic hold for another reason.",
+            aliases: ["order:other"],
+          },
+        }),
+      })
+      .where(eq(sourceOrderObservation.id, stored!.id));
+    const held = await extractions();
+    expect(await refusal(() => itemize({ requestKey: "second" }))).toBe("held");
+    expect(await extractions()).toEqual(held);
+  });
+
+  it("releases only the hold of the page it books", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const first = await repairRun(home, target);
+    await undo(target.id, applied(await first.itemize()).receiptRef);
+    // Another order's page once explained this purchase too, and was undone.
+    const later = await repairRun(home, target, {
+      page: { text: pageText().replace(ORDER, "TEST-3003") },
     });
+    const order = { ...claim, orderId: "TEST-3003" };
+    await undo(target.id, applied(await later.itemize({ order })).receiptRef);
+    const held = await extractions();
+    expect(held.size).toBe(2);
+    applied(await first.itemize({ requestKey: "second" }));
+    const changed = [...(await extractions())].filter(
+      ([id, extraction]) =>
+        JSON.stringify(extraction) !== JSON.stringify(held.get(id)),
+    );
+    expect(changed).toHaveLength(1);
+    expect(changed[0]![1].status).toBe("ready");
   });
 
   it("fills an empty purchase with a recorded order number, and undoes it", async () => {
     const home = await household();
-    const [target] = await createPurchaseEventRecords(
-      ctx.db,
-      "purchase",
-      [
-        {
-          vendorId: home.vendor.id,
-          date: DAY,
-          orderId: ORDER,
-          purchaserOverrideId: home.party.id,
-        },
-      ],
-      systemActor(),
-    );
-    const { itemize } = await repairRun(home, target!);
-    const before = await stateOf(target!.id);
+    const target = await emptyPurchase(home);
+    const { itemize } = await repairRun(home, target);
+    const before = await stateOf(target.id);
     const receipt = applied(await itemize());
-    expect(await lines(target!.id)).toMatchObject(ITEMS);
-    await undo(target!.id, receipt.receiptRef);
-    expect(await stateOf(target!.id)).toEqual(before);
+    expect(await lines(target.id)).toMatchObject(ITEMS);
+    await undo(target.id, receipt.receiptRef);
+    expect(await stateOf(target.id)).toEqual(before);
   });
 
   /** Refuse, then prove the household is byte for byte what it was. */
@@ -617,6 +836,87 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     ).toBe("account_conflict");
   });
 
+  it("takes the paying card from the page, never from the claim", async () => {
+    const home = await household();
+    // The order number alone names the target, so only the card disagrees.
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: {
+        text: pageText()
+          .replace("4242", "9999")
+          .replace("Pine mug", "SKU 4242\nPine mug"),
+      },
+    });
+    const [payment] = claim.payments;
+    const pay = (change: Partial<typeof payment>) =>
+      refusal(() =>
+        itemize({
+          order: { ...claim, payments: [{ ...payment!, ...change }] },
+        }),
+      );
+    expect(await pay({ label: "Visa" })).toBe("not_printed");
+    expect(await pay({ label: "Visa", cardLastFour: null })).toBe(
+      "account_conflict",
+    );
+  });
+
+  it("accepts a yearless date or unprinted payment only with the bank's support", async () => {
+    const home = await household();
+    const recent = new Date(Date.now() - 20 * 86_400_000);
+    const date = recent.toISOString().slice(0, 10);
+    const day = recent.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+    const text = pageText()
+      .replace("Order placed February 3, 2026", `Confirmed ${day}`)
+      .replace("4242 $20.00", "4242");
+    const order = {
+      ...claim,
+      orderedAt: date,
+      payments: [{ ...claim.payments[0]!, amount: null }],
+    };
+    // Same order number and total, but the bank paid in another season.
+    const far = await bankPurchase(home, {
+      orderId: ORDER,
+      date: "2025-01-15",
+    });
+    const wrong = await repairRun(home, far, { page: { text } });
+    expect(await refusal(() => wrong.itemize({ order }))).toBe("needs_member");
+    await q()
+      .update(purchase)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchase.id, far.id));
+
+    const target = await bankPurchase(home, { date });
+    const { itemize } = await repairRun(home, target, { page: { text } });
+    const receipt = applied(await itemize({ order }));
+    await undo(target.id, receipt.receiptRef);
+    // An empty purchase has no payment that could support either.
+    const unpaid = await repairRun(home, target, { page: { text } });
+    await q()
+      .update(financialTransactionAllocation)
+      .set({ deletedAt: new Date() })
+      .where(eq(financialTransactionAllocation.purchaseId, target.id));
+    expect(await refusal(() => unpaid.itemize({ order }))).toBe("needs_member");
+  });
+
+  it("refuses a Run bound to another store account", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { run: active, itemize } = await repairRun(home, target);
+    const [elsewhere] = await q()
+      .select({ id: vendorAccount.id })
+      .from(vendorAccount)
+      .where(ne(vendorAccount.vendorId, home.vendor.id));
+    await q()
+      .update(run)
+      .set({ vendorAccountId: elsewhere!.id })
+      .where(eq(run.id, active.id));
+    expect(await refusal(() => itemize())).toBe("account_conflict");
+  });
+
   it("refuses the wrong member, dispatch, page, purchase and mode", async () => {
     const home = await household();
     const target = await bankPurchase(home);
@@ -681,6 +981,52 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     ).rejects.toThrow("synthetic failure");
     expect(await evidence()).toEqual(before);
     applied(await itemize());
+  });
+
+  it("rolls back when booking the order would touch another purchase", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const sibling = await bankPurchase(home, { date: "2026-05-20" });
+    const { itemize } = await repairRun(home, target);
+    expect(
+      await refusal(() =>
+        itemize(
+          {},
+          {},
+          {
+            settle: async (tx, ...rest) => {
+              await repositoryQueries(tx)
+                .update(expense)
+                .set({ notes: "Synthetic side effect" })
+                .where(eq(expense.purchaseId, sibling.id));
+              return settleOrderEvidence(tx, ...rest);
+            },
+          },
+        ),
+      ),
+    ).toBe("different_purchase");
+  });
+
+  it("files the evidence under the Run and its receipt under the page read", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { run: active, itemize } = await repairRun(home, target);
+    applied(await itemize());
+    const [command] = await q().select().from(browserAgentCommand);
+    const [entry] = await withTransactionDatabase(ctx.db, (tx) =>
+      readItemizations(tx, target.id),
+    );
+    expect(entry?.receipt).toMatchObject({
+      runId: active.id,
+      commandId: command!.id,
+      pageRef: await browserPageReference(command!.id),
+      generation: command!.generation,
+    });
+    expect(
+      await q()
+        .select({ runId: sourceOrderObservation.runId })
+        .from(sourceOrderObservation),
+    ).toEqual([{ runId: active.id }]);
   });
 
   it("refuses to undo once an item was edited", async () => {

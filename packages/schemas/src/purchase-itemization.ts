@@ -22,7 +22,11 @@ export const itemizedOrderClaim = z.strictObject({
     .min(1)
     .max(100)
     .describe("The printed order number."),
-  orderedAt: z.iso.date().describe("The printed order date as YYYY-MM-DD."),
+  orderedAt: z.iso
+    .date()
+    .describe(
+      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read.",
+    ),
   currency: z
     .string()
     .trim()
@@ -45,7 +49,7 @@ export const itemizedOrderClaim = z.strictObject({
         amount: dollars
           .nullable()
           .describe(
-            "The printed line total. Null when only a count and unit price are printed.",
+            "The price printed under the item, before any discount printed apart from it. Null when only a count and unit price are printed.",
           ),
       }),
     )
@@ -56,7 +60,9 @@ export const itemizedOrderClaim = z.strictObject({
       z.strictObject({
         kind: z.enum(["shipping", "tax", "discount", "fee", "tip"]),
         label: printedText.describe("The charge label as printed."),
-        amount: dollars.describe("Signed. Discounts are negative."),
+        amount: dollars.describe(
+          "Signed. A discount is negative, also when the page prints no minus sign.",
+        ),
       }),
     )
     .max(30)
@@ -74,7 +80,9 @@ export const itemizedOrderClaim = z.strictObject({
           "other",
         ]),
         label: printedText.describe("The payment label as printed."),
-        amount: dollars.nullable(),
+        amount: dollars
+          .nullable()
+          .describe("Null when the page names the payment without an amount."),
         cardLastFour: z
           .string()
           .regex(/^\d{4}$/u)

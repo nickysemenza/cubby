@@ -2,6 +2,7 @@ import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import { browserPageReference } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -9,6 +10,7 @@ import {
   type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationRefusal,
   ItemizePurchaseRequest,
@@ -22,13 +24,14 @@ import { loadExpenseAllocations } from "~/domains/household-contribution/server/
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   digestOtherPurchases,
   loadItemizationGraph,
   readItemizations,
+  ownUndoneHolds,
   recordItemization,
   releaseUndoneItemization,
-  setItemizationHold,
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -37,6 +40,7 @@ import {
 } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
+import { plainDateDaysBetween } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -61,11 +65,11 @@ import {
 } from "../policy/ai-receipt-extraction";
 import {
   claimAsExtraction,
-  printedCardEndings,
-  printedOrderRefusal,
+  provePrintedOrder,
+  type PrintedOrderProof,
 } from "../policy/printed-order";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
-import { findUnreleasedHold } from "../repo/held-receipts";
+import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { itemizationEnabled } from "../repo/itemization-switch";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { completedRunPages } from "../repo/repair-receipt";
@@ -154,7 +158,7 @@ async function readRunPage(
     if ((await browserPageReference(row.id)) !== pageRef) continue;
     const page = await deliverableObservation(tx, row, loaded);
     const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
-    if (page && grantId) return { page, grantId };
+    if (page && grantId) return { page, grantId, commandId: row.id };
   }
   throw unauthorized("This Run has no completed page with that reference.");
 }
@@ -189,49 +193,78 @@ function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
  * A printed card must be one of the paying account's. Without a recorded
  * order number the card is part of the match, so an account whose cards
  * Cubby does not know cannot settle it.
+ *
+ * What the page leaves out, the recorded payment must supply on its own: the
+ * whole total for a payment printed without its amount, and for a date
+ * printed without its year also a day near it on that very card.
  */
-async function checkPayingCard(
+async function checkRecordedPayment(
   tx: Database,
   target: typeof purchase.$inferSelect,
-  printed: readonly string[],
+  { cardEndings, yearInferred, tenderInferred }: PrintedOrderProof,
+  { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
 ) {
-  if (!printed.length) return;
-  const payments = await repositoryQueries(tx)
-    .select({
-      date: financialTransaction.transactionDate,
-      postedDate: financialTransaction.postedDate,
-      cards: financialAccount.cardNumbers,
-    })
-    .from(financialTransactionAllocation)
-    .innerJoin(
-      financialTransaction,
-      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+  const payments = (
+    await repositoryQueries(tx)
+      .select({
+        date: financialTransaction.transactionDate,
+        postedDate: financialTransaction.postedDate,
+        cards: financialAccount.cardNumbers,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        financialTransaction,
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+      )
+      .innerJoin(
+        financialAccount,
+        eq(financialAccount.id, financialTransaction.accountId),
+      )
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, target.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      )
+  ).map(({ cards, date, postedDate, amountMinor }) => {
+    const paidAt = date ?? postedDate;
+    return { paidAt, amountMinor, known: cardLastFoursOn(cards, paidAt) };
+  });
+  const paidByCard = (known: readonly string[]) =>
+    known.some((lastFour) => cardEndings.includes(lastFour));
+  if (
+    cardEndings.length &&
+    payments.some(({ known }) =>
+      known.length ? !paidByCard(known) : target.orderId === null,
     )
-    .innerJoin(
-      financialAccount,
-      eq(financialAccount.id, financialTransaction.accountId),
-    )
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, target.id),
-        notDeleted(financialTransactionAllocation),
-      ),
+  )
+    refuse(
+      "account_conflict",
+      "The card printed on the page is not a known card of the account that paid.",
     );
-  for (const payment of payments) {
-    const known = cardLastFoursOn(
-      payment.cards,
-      payment.date ?? payment.postedDate,
+  if (!yearInferred && !tenderInferred) return;
+  const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
+  if (!payments.length || paid !== totalMinor)
+    refuse(
+      "needs_member",
+      "The page leaves out the year or the paid amount, and no recorded payment of the whole total supports it.",
     );
-    if (
-      known.length
-        ? !known.some((lastFour) => printed.includes(lastFour))
-        : target.orderId === null
-    )
-      refuse(
-        "account_conflict",
-        "The card printed on the page is not a known card of the account that paid.",
-      );
-  }
+  const near = (day: string | null) =>
+    day !== null &&
+    Math.abs(plainDateDaysBetween(day, orderedAt)) <=
+      ORDER_BANK_MATCH_WINDOW_DAYS;
+  if (
+    yearInferred &&
+    !payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
+  )
+    refuse(
+      "needs_member",
+      "The page prints no year, and no recorded payment near that day on the printed card supports it.",
+    );
 }
 
 /** Per-party cents by role, whatever lines carry them. */
@@ -254,6 +287,36 @@ async function partyCents(
       .map(([key, cents]) => `${key}=${cents}`)
       .toSorted(),
   );
+}
+
+/** File the order as this Run's evidence, and read back what was stored. */
+async function recordCapture(
+  tx: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  binding: ReturnType<typeof toBinding>,
+  order: ReturnType<typeof claimAsExtraction>,
+  source: { externalKey: string; run: string },
+) {
+  const { items } = await ingestRetailerCapture(tx, actor, ledgerPartyId, {
+    ...captureInputFromExtraction(order, {
+      vendorShortcode: binding.vendorShortcode,
+      vendorName: binding.vendorName,
+      vendorAccountShortcode: binding.vendorAccountShortcode,
+      externalKey: source.externalKey,
+    }),
+    runId: parseShortcodeFor("run", source.run),
+  });
+  const [item] = items;
+  return item
+    ? readCapturedObservation(tx, {
+        ledgerPartyId,
+        vendorId: binding.vendorId,
+        externalKey: item.externalKey,
+        checksum: item.checksum,
+        orderId: order.orderId!,
+      })
+    : null;
 }
 
 /** The kernel's own answer, accepted only when it itemized the target. */
@@ -369,9 +432,14 @@ async function writeItemization(
   if (!(await itemizationEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
-  const { page, grantId } = await readRunPage(tx, scope, request.pageRef);
-  const unprinted = printedOrderRefusal(page, request.order);
-  if (unprinted) refuse(unprinted.reason, unprinted.detail);
+  const { page, grantId, commandId } = await readRunPage(
+    tx,
+    scope,
+    request.pageRef,
+  );
+  const proven = provePrintedOrder(page, request.order);
+  if (proven.refusal)
+    return refuse(proven.refusal.reason, proven.refusal.detail);
   const order = normalizeCountedLineAmounts(claimAsExtraction(request.order));
   if (
     target.orderId &&
@@ -391,6 +459,8 @@ async function writeItemization(
   const { account, vendor } = store;
   if (
     !account ||
+    (loaded.run.vendorAccountId &&
+      loaded.run.vendorAccountId !== account.vendorAccountId) ||
     (target.vendorAccountId &&
       target.vendorId === vendor.vendorId &&
       target.vendorAccountId !== account.vendorAccountId)
@@ -412,14 +482,10 @@ async function writeItemization(
   const corroborated =
     checkRecordedMoney(before, moneyToMinor(request.order.total)) ||
     target.orderId !== null;
-  await checkPayingCard(tx, target, [
-    ...new Set([
-      ...printedCardEndings(page),
-      ...request.order.payments.flatMap((payment) =>
-        payment.cardLastFour ? [payment.cardLastFour] : [],
-      ),
-    ]),
-  ]);
+  await checkRecordedPayment(tx, target, proven.proof, {
+    orderedAt: request.order.orderedAt,
+    totalMinor: moneyToMinor(request.order.total),
+  });
   const gates = [
     ...previewOnlyReasons(order),
     ...autoSettleDecision({
@@ -473,10 +539,8 @@ async function writeItemization(
       "account_conflict",
       "This order belongs to another member or merchant.",
     );
-  const undone = receipts.filter((entry) => entry.undone);
-  const undoneSources = [
-    ...new Set(undone.map(({ receipt }) => receipt.observationId)),
-  ];
+  const undone = receipts.find((entry) => entry.undone);
+  const ownHolds = await ownUndoneHolds(tx, receipts);
   if (
     await findUnreleasedHold(tx, member, {
       vendorIds: vendor.vendorIds,
@@ -484,48 +548,37 @@ async function writeItemization(
       alternateExternalKeys,
       orderId: order.orderId,
       aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
-      exceptIds: undoneSources,
+      exceptIds: ownHolds,
     })
   )
     refuse("held", "This order is already held for a member's review.");
 
-  // This explicit request answers the member's earlier undo, and only that.
-  for (const { receipt } of undone.slice(0, 1))
-    await releaseUndoneItemization(tx, actor, receipt);
-  for (const id of undoneSources)
-    await setItemizationHold(tx, id, order.orderId, false);
+  // This explicit request answers the member's earlier undo of this order.
+  if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
+  await releaseUndoneOrder(tx, actor, {
+    vendorIds: [...vendor.vendorIds, target.vendorId],
+    ledgerPartyId: member.ledgerPartyId,
+    candidate: { orderId: order.orderId },
+  });
 
   const [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id),
     partyCents(tx, before),
   ]);
-  const { items } = await ingestRetailerCapture(
-    tx,
-    actor,
-    member.ledgerPartyId,
-    captureInputFromExtraction(order, {
-      vendorShortcode: binding.vendorShortcode,
-      vendorName: binding.vendorName,
-      vendorAccountShortcode: binding.vendorAccountShortcode,
+  const capture = () =>
+    recordCapture(tx, actor, member.ledgerPartyId, binding, order, {
       externalKey,
-    }),
-  );
-  const [item] = items;
-  const observation =
-    item?.extractionStatus === "ok"
-      ? await readCapturedObservation(tx, {
-          ledgerPartyId: member.ledgerPartyId,
-          vendorId: binding.vendorId,
-          externalKey: item.externalKey,
-          checksum: item.checksum,
-          orderId: order.orderId!,
-        })
-      : null;
-  if (!observation)
+      run: loaded.run.shortcode,
+    });
+  let observation = await capture();
+  // The very page an undo held: this request releases that hold, and the
+  // evidence is then filed under the order as any other.
+  if (observation && ownHolds.includes(observation.id)) {
+    await releaseHold(tx, actor, observation);
+    observation = await capture();
+  }
+  if (!observation || isBrowserReviewHeld(observation.extraction))
     return refuse("needs_member", "The order needs a member's review.");
-  for (const id of undoneSources)
-    if (id !== observation.id)
-      await setItemizationHold(tx, id, order.orderId, true);
 
   const [outcome] = await settle(tx, [observation], { actor });
   const createdExpenseIds = settledLines(
@@ -546,6 +599,9 @@ async function writeItemization(
     runId: dispatch.runId,
     requestKey: request.requestKey,
     requestDigest,
+    pageRef: request.pageRef,
+    commandId,
+    generation: scope.generation,
     observationId: observation.id,
     effectiveVendorId: target.vendorId,
     createdExpenseIds: [...createdExpenseIds],

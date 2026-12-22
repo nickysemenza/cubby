@@ -10,9 +10,18 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
-  withoutBrowserReviewHold,
+  isBrowserReviewHeld,
+  type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  getColumnTable,
+  getTableColumns,
+  inArray,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -20,6 +29,11 @@ import { digestValue } from "~/domains/financial-transaction/server/policy/booki
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import type { Database } from "~/server/db";
+import {
+  edgeScopeWhere,
+  INCOMING_EDGES,
+  type IncomingEdge,
+} from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -41,6 +55,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { normalizeOrderKey } from "../policy/order-identity";
+import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
   softDeleteEntityRows,
   syncObservationFactKeys,
@@ -61,6 +76,12 @@ const decisionState = z.object({
 });
 type DecisionState = z.output<typeof decisionState>;
 
+const dependent = z.object({
+  relation: z.string(),
+  expenseId: z.string(),
+  digest: z.string(),
+});
+
 const itemizationGraph = z.object({
   purchase: row,
   expenses: z.array(row),
@@ -73,8 +94,40 @@ const itemizationGraph = z.object({
   aliases: z.array(row),
   emailLinks: z.array(z.json()),
   decisions: z.array(decisionState),
+  /** Rows of other tables that refer to one of the lines. */
+  dependents: z.array(dependent),
 });
 export type ItemizationGraph = z.output<typeof itemizationGraph>;
+
+/**
+ * Every live row that refers to one of these Expenses, whichever relation the
+ * Expense deletion policy knows it by: a relation added there is covered here.
+ */
+async function loadExpenseDependents(
+  tx: Database,
+  expenseIds: readonly string[],
+): Promise<z.output<typeof dependent>[]> {
+  if (!expenseIds.length) return [];
+  const relations = Object.entries(INCOMING_EDGES.expense).map(
+    ([relation, edge]: [string, IncomingEdge]) => {
+      const table = getColumnTable(edge.column);
+      const columns = getTableColumns(table);
+      const scope = edgeScopeWhere(edge);
+      return sql`SELECT ${relation}::text AS relation, ${edge.column}::text AS "expenseId",
+          md5((to_jsonb(${table}) - 'updatedAt')::text) AS digest
+        FROM ${table}
+        WHERE ${edge.column}::text = ANY(${textArrayParam(expenseIds)})
+          ${scope ? sql`AND ${scope}` : sql``}
+          ${columns.deletedAt ? sql`AND ${columns.deletedAt} IS NULL` : sql``}`;
+    },
+  );
+  const result = await repositoryQueries(tx).execute<
+    z.output<typeof dependent>
+  >(
+    sql`SELECT * FROM (${sql.join(relations, sql` UNION ALL `)}) t ORDER BY 1, 2, 3`,
+  );
+  return z.array(dependent).parse(result.rows);
+}
 
 /**
  * Everything live that hangs off one Purchase, as plain JSON without its
@@ -117,21 +170,38 @@ export async function loadItemizationGraph(
           OR (t.kind <> ${decisionKind.enum.release} AND t."subjectType" = ${"expense"} AND t."subjectKey" IN (SELECT id::text FROM line)))
       ), '[]'::jsonb)
     ) AS graph`);
-  return itemizationGraph.parse(result.rows[0]?.graph);
+  const graph = itemizationGraph
+    .omit({ dependents: true })
+    .parse(result.rows[0]?.graph);
+  return {
+    ...graph,
+    dependents: await loadExpenseDependents(
+      tx,
+      graph.expenses.map((line) => line.id),
+    ),
+  };
 }
 
-/** One digest of every live Purchase, Expense and allocation but this one's. */
+/**
+ * One digest of every Purchase, Expense and allocation row but this
+ * Purchase's, taken before and after a write in the same transaction. It
+ * reads each row's id and physical version (`ctid`), not its columns: an
+ * insert or delete changes the set, and any update moves the row to a new
+ * version that no open transaction lets Postgres reuse.
+ */
 export async function digestOtherPurchases(
   tx: Database,
   purchaseId: PurchaseId,
 ): Promise<string> {
+  const versions = (from: ReturnType<typeof sql>) =>
+    sql`SELECT count(*) AS n, sum(hashtextextended(t.id::text || t.ctid::text, 0)) AS h FROM ${from}`;
   const result = await repositoryQueries(tx).execute<{ digest: string }>(sql`
-    SELECT md5(coalesce(string_agg(h, '' ORDER BY h), '')) AS digest FROM (
-      SELECT md5(t::text) AS h FROM "Purchase" t WHERE t.id <> ${purchaseId}
+    SELECT string_agg(n || ':' || coalesce(h, 0), ',' ORDER BY part) AS digest FROM (
+      SELECT 1 AS part, p.* FROM (${versions(sql`"Purchase" t WHERE t.id <> ${purchaseId}`)}) p
       UNION ALL
-      SELECT md5(t::text) FROM "Expense" t WHERE t."purchaseId" IS DISTINCT FROM ${purchaseId}
+      SELECT 2, e.* FROM (${versions(sql`"Expense" t WHERE t."purchaseId" IS DISTINCT FROM ${purchaseId}`)}) e
       UNION ALL
-      SELECT md5(t::text) FROM "FinancialTransactionAllocation" t WHERE t."purchaseId" <> ${purchaseId}
+      SELECT 3, a.* FROM (${versions(sql`"FinancialTransactionAllocation" t WHERE t."purchaseId" <> ${purchaseId}`)}) a
     ) other`);
   return result.rows[0]!.digest;
 }
@@ -158,6 +228,10 @@ const receiptSchema = z.object({
   retiredAttributionIds: z.array(z.string()),
   createdExpenseIds: z.array(z.string()),
   createdAliasIds: z.array(z.string()),
+  /** The page the claim was proved against, and the read that stored it. */
+  pageRef: z.string(),
+  commandId: z.string(),
+  generation: z.string(),
   observationId: z.string(),
   observationWasLinked: z.boolean(),
   effectiveVendorId: z.string(),
@@ -176,18 +250,13 @@ type ItemizationReceipt = z.output<typeof receiptSchema>;
 const FIELD = "itemization";
 const subjectOf = (purchaseId: string) => `purchaseItemization:${purchaseId}`;
 
-const actorColumns = (actor: ActorContext) => ({
-  other: null,
-  actorKind:
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const),
-  actorId: actor.agentId ?? actor.userId,
+const undoneValue = z.object({
+  receiptRef: z.string(),
+  /** The hold this undo put on the order's evidence, null when it put none. */
+  holdDigest: z.string().nullable(),
 });
 
-/** Every receipt this Purchase ever had, newest first, and whether it is live. */
+/** Every receipt this Purchase ever had, newest first, and its undo if any. */
 export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
   const rows = await repositoryQueries(tx)
     .select({ kind: decision.kind, value: decision.value })
@@ -200,17 +269,24 @@ export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
       ),
     )
     .orderBy(desc(decision.at), desc(decision.id));
-  const undone = new Set(
-    rows.flatMap((entry) =>
-      entry.kind === "none"
-        ? [z.object({ receiptRef: z.string() }).parse(entry.value).receiptRef]
-        : [],
-    ),
+  const undos = new Map(
+    rows.flatMap((entry) => {
+      if (entry.kind !== "none") return [];
+      const undo = undoneValue.parse(entry.value);
+      return [[undo.receiptRef, undo] as const];
+    }),
   );
   return rows.flatMap((entry) => {
     if (entry.kind !== "set") return [];
     const receipt = receiptSchema.parse(entry.value);
-    return [{ receipt, undone: undone.has(receipt.receiptRef) }];
+    const undo = undos.get(receipt.receiptRef);
+    return [
+      {
+        receipt,
+        undone: undo !== undefined,
+        holdDigest: undo?.holdDigest ?? null,
+      },
+    ];
   });
 }
 
@@ -284,6 +360,9 @@ export async function recordItemization(
     | "runId"
     | "requestKey"
     | "requestDigest"
+    | "pageRef"
+    | "commandId"
+    | "generation"
     | "observationId"
     | "effectiveVendorId"
     | "createdExpenseIds"
@@ -319,6 +398,21 @@ export async function recordItemization(
     !same(before.attachments, after.attachments) ||
     !same(before.aliases, without(after.aliases, new Set(createdAliasIds))) ||
     !same(without(before.observations, own), without(after.observations, own))
+  )
+    return null;
+  // Undo revives the placeholder and its shares, and nothing else that the
+  // kernel detached or retired with it.
+  const lost = (rows: ItemizationGraph["dependents"]) =>
+    rows.filter(
+      (entry) =>
+        retired.has(entry.expenseId) &&
+        entry.relation !== "ExpenseAttribution.expenseId",
+    );
+  if (
+    !same(
+      lost(before.dependents),
+      lost(await loadExpenseDependents(tx, [...retired])),
+    )
   )
     return null;
   const key = (state: DecisionState) => `${state.subject}\0${state.slot}`;
@@ -363,7 +457,7 @@ export async function recordItemization(
       slot: FIELD,
       field: FIELD,
       value: jsonSnapshot.parse(receipt),
-      ...actorColumns(actor),
+      ...decisionActor(actor),
     });
   await logAuditEntry(tx, actor, {
     entityKind: "purchase",
@@ -394,57 +488,80 @@ export async function releaseUndoneItemization(
         slot: FIELD,
         field: FIELD,
         value: null,
-        ...actorColumns(actor),
+        ...decisionActor(actor),
       })),
     );
 }
 
-export async function setItemizationHold(
+const holdDigestOf = (extraction: ImportExtractionOutcome) =>
+  extraction.browserReviewHold
+    ? digestValue(extraction.browserReviewHold)
+    : null;
+
+/** Hold the undone order's evidence, unless something else already does. */
+async function holdUndoneEvidence(
   tx: Database,
-  observationId: string,
-  orderId: string | null | undefined,
-  held: boolean,
+  observation: typeof sourceOrderObservation.$inferSelect,
 ) {
-  const q = repositoryQueries(tx);
-  const [found] = await q
-    .select({ extraction: sourceOrderObservation.extraction })
-    .from(sourceOrderObservation)
-    .where(eq(sourceOrderObservation.id, observationId))
-    .for("update");
-  if (!found) return null;
-  const open = withoutBrowserReviewHold(found.extraction);
-  const key = orderId ? normalizeOrderKey(orderId) : "";
+  const { extraction } = observation;
+  if (isBrowserReviewHeld(extraction)) return { observation, holdDigest: null };
+  const key = normalizeOrderKey(extraction.candidate?.orderId ?? "");
   const detail = "Held because its itemization was undone.";
   const browserReviewHold = {
     detail,
     ...(key ? { aliases: [`order:${key}`] } : {}),
   };
-  const extraction = importExtractionOutcome.parse(
-    !held
-      ? open
-      : open.status === "ready"
-        ? {
-            ...open,
-            status: "needs_review",
-            reason: "browser_review_hold",
-            detail,
-            browserReviewHold,
-          }
-        : { ...open, browserReviewHold },
+  const held = importExtractionOutcome.parse(
+    extraction.status === "ready"
+      ? {
+          ...extraction,
+          status: "needs_review",
+          reason: "browser_review_hold",
+          detail,
+          browserReviewHold,
+        }
+      : { ...extraction, browserReviewHold },
   );
-  const [updated] = await q
+  const [updated] = await repositoryQueries(tx)
     .update(sourceOrderObservation)
-    .set({ extraction })
-    .where(eq(sourceOrderObservation.id, observationId))
+    .set({ extraction: held })
+    .where(eq(sourceOrderObservation.id, observation.id))
     .returning();
-  return updated ?? null;
+  return { observation: updated!, holdDigest: holdDigestOf(held) };
+}
+
+/** The undone receipts' evidence that still carries exactly the undo's hold. */
+export async function ownUndoneHolds(
+  tx: Database,
+  receipts: Awaited<ReturnType<typeof readItemizations>>,
+): Promise<string[]> {
+  const digests = new Map<string, Set<string>>();
+  for (const { receipt, holdDigest } of receipts)
+    if (holdDigest)
+      digests.set(
+        receipt.observationId,
+        (digests.get(receipt.observationId) ?? new Set()).add(holdDigest),
+      );
+  if (!digests.size) return [];
+  const rows = await repositoryQueries(tx)
+    .select({
+      id: sourceOrderObservation.id,
+      extraction: sourceOrderObservation.extraction,
+    })
+    .from(sourceOrderObservation)
+    .where(inArray(sourceOrderObservation.id, [...digests.keys()]))
+    .for("update");
+  return rows.flatMap(({ id, extraction }) => {
+    const digest = holdDigestOf(extraction);
+    return digest && digests.get(id)?.has(digest) ? [id] : [];
+  });
 }
 
 /**
  * Put the placeholder back exactly as it stood. Refuses when anything that
- * hangs off the Purchase changed since. Afterwards the order's evidence is
- * held and the placeholder protected, so neither a replay nor the background
- * reconciler itemizes it again by itself.
+ * hangs off the Purchase changed since. Afterwards the order itself is marked
+ * undone for this member and store, its evidence held and the placeholder
+ * protected: no replay, release or new evidence books it again by itself.
  */
 export async function undoPurchaseItemization(
   db: Database,
@@ -529,6 +646,7 @@ export async function undoPurchaseItemization(
       updatedAt: now,
     });
 
+    let holdDigest: string | null = null;
     const linkedTo = receipt.observationWasLinked ? purchaseId : null;
     const [unbound] = await q
       .update(sourceOrderObservation)
@@ -536,20 +654,27 @@ export async function undoPurchaseItemization(
       .where(eq(sourceOrderObservation.id, receipt.observationId))
       .returning();
     if (unbound) {
-      const observation =
-        (await setItemizationHold(
-          tx,
-          unbound.id,
-          unbound.extraction.candidate?.orderId,
-          true,
-        )) ?? unbound;
+      const heldEvidence = await holdUndoneEvidence(tx, unbound);
+      const { observation } = heldEvidence;
+      ({ holdDigest } = heldEvidence);
+      await recordUndoneOrder(tx, actor, observation.extraction.candidate, {
+        purchaseId,
+        receiptRef: receipt.receiptRef,
+        vendorId: receipt.effectiveVendorId,
+        ledgerPartyId: observation.ledgerPartyId,
+        totalMinor: z
+          .number()
+          .nullable()
+          .parse(current.purchase.statedTotalMinor),
+        date: z.string().nullable().parse(current.purchase.date),
+      });
       await syncObservationFactKeys(tx, observation, {
         effectiveVendorId: parseEntityId("vendor", receipt.effectiveVendorId),
         purchaseId: linkedTo,
       });
     }
 
-    const by = actorColumns(actor);
+    const by = decisionActor(actor);
     await q.insert(decision).values([
       ...receipt.decisionsBefore.map((state) => ({
         channel: "assignment" as const,
@@ -575,7 +700,7 @@ export async function undoPurchaseItemization(
         slot: FIELD,
         field: FIELD,
         kind: "none" as const,
-        value: { receiptRef: receipt.receiptRef },
+        value: { receiptRef: receipt.receiptRef, holdDigest },
         ...by,
       },
     ]);

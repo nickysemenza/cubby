@@ -202,7 +202,12 @@ import {
 } from "~/domains/purchase-money/server/policy/payment-match";
 import { isMoreSpecificSiblingVendor } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
+import {
+  ITEMIZATION_UNDONE,
+  isUndoneOrder,
+} from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadMerchantConfirmationContext,
   resolveAllocationConfirmsMerchant,
@@ -1233,27 +1238,6 @@ async function buildPurchaseCapacities(
     });
   }
   return result;
-}
-
-async function resolveCanonicalEntityId(
-  tx: Database,
-  id: string,
-): Promise<string> {
-  const q = repositoryQueries(tx);
-  let current = id;
-  const seen = new Set<string>([current]);
-  for (let hop = 0; hop < 10; hop++) {
-    const [row] = await q
-      .select({ mergedIntoId: entityIdentity.mergedIntoId })
-      .from(entityIdentity)
-      .where(eq(entityIdentity.id, current))
-      .limit(1);
-    const next = row?.mergedIntoId ?? null;
-    if (!next || seen.has(next)) break;
-    seen.add(next);
-    current = next;
-  }
-  return current;
 }
 
 function merchantNameTokens(value: string): string {
@@ -3965,6 +3949,8 @@ async function tryConvergeUnallocatedBankTxForMultiLegOrder(
   const { purchaseRow, observation } = matchedEntry;
   const ctx = await loadObservationReconcileContext(tx, observation);
   if (ctx.kind !== "ready") {
+    // An undone order explains nothing, so the charge books by its own rules.
+    if (ctx.reason === ITEMIZATION_UNDONE) return null;
     return { kind: "noop", reason: "awaiting_complete_payment_proof" };
   }
   const [survivorExpenses, survivorAllocs] = await Promise.all([
@@ -17360,6 +17346,25 @@ async function loadObservationReconcileContext(
         .for("share")
         .then((rows) => rows[0] ?? null)
     : null;
+
+  // A cancellation books nothing, so it may still reach an undone order.
+  if (
+    candidate.sourceEvent !== mailEvent.enum.cancelled &&
+    (await isUndoneOrder(tx, {
+      vendorIds: [effectiveVendorId, observation.vendorId, ...siblingVendorIds],
+      ledgerPartyId: observation.ledgerPartyId,
+      candidate,
+      booking: orderBookingInput(effectiveObs, {
+        purchaseDate: null,
+        receivedAt: linkedEmail?.receivedAt ?? null,
+      }),
+      hasMemberTarget:
+        scopeDecisions.explicitPurchaseId !== null ||
+        scopeDecisions.explicitPurchaseNone,
+      linkedPurchaseId: observation.purchaseId,
+    }))
+  )
+    return { kind: "noop" as const, reason: ITEMIZATION_UNDONE };
 
   return {
     kind: "ready" as const,
