@@ -179,6 +179,41 @@ public struct PendingPhotoCommitStore: Sendable {
             capturedAt: source.capturedAt)
     }
 
+    /// Moves every job kept under `other` here, all or none, so a job is never kept in two places
+    /// and committed twice. A job already here wins.
+    public func adopt(_ other: PendingPhotoCommitStore) throws {
+        let files = FileManager.default
+        guard other.directory != directory, files.fileExists(atPath: other.directory.path) else { return }
+        guard files.fileExists(atPath: directory.path) else {
+            try files.createDirectory(
+                at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: other.directory, to: directory)
+            return
+        }
+        try files.createDirectory(
+            at: directory.appendingPathComponent("files", isDirectory: true),
+            withIntermediateDirectories: true)
+        var moved: [(from: URL, to: URL)] = []
+        func move(_ from: URL, _ to: URL) throws {
+            guard files.fileExists(atPath: from.path), !files.fileExists(atPath: to.path) else { return }
+            try files.moveItem(at: from, to: to)
+            moved.append((from, to))
+        }
+        let ids = try files.contentsOfDirectory(at: other.directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+        do {
+            for id in ids {
+                try move(other.filesDirectory(for: id), filesDirectory(for: id))
+                try move(other.url(for: id), url(for: id))
+            }
+        } catch {
+            for step in moved.reversed() { try? files.moveItem(at: step.to, to: step.from) }
+            throw error
+        }
+        try? files.removeItem(at: other.directory)
+    }
+
     public func loadAll() -> [PendingPhotoCommitRecord] {
         guard
             let urls = try? FileManager.default.contentsOfDirectory(
@@ -265,7 +300,7 @@ public final class PendingPhotoCommitQueue {
     /// Called when part of a job is confirmed and the rest waits for Continue.
     public var onPartiallyCommitted: (@MainActor (Job, PhotoImportCommitResult) -> Void)?
 
-    private let store: PendingPhotoCommitStore?
+    private var store: PendingPhotoCommitStore?
     private let sleep: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let perform: Perform
@@ -275,6 +310,9 @@ public final class PendingPhotoCommitQueue {
     private var tasks: [String: Task<Void, Never>] = [:]
     private var records: [String: PendingPhotoCommitRecord] = [:]
     private var suspended = false
+    /// Jobs cancelled by `suspend`, which may still write their journal once more.
+    private var stopping: [Task<Void, Never>] = []
+    private var discardedIDs: Set<String> = []
     /// Records this queue's jobs created, by draft, kept after their jobs finish so a later tap
     /// on the same source and day attaches to the record instead of creating another.
     private var createdDrafts: [DraftKey: String] = [:]
@@ -474,14 +512,39 @@ public final class PendingPhotoCommitQueue {
     public func suspend(discardPersisted: Bool = false) {
         suspended = true
         for task in tasks.values { task.cancel() }
+        stopping += tasks.values
         if discardPersisted, let store {
-            for id in records.keys { store.remove(id) }
-            for record in store.loadAll() { store.remove(record.id) }
+            discardedIDs.formUnion(records.keys)
+            discardedIDs.formUnion(store.loadAll().map(\.id))
+            removeDiscarded()
         }
         tasks = [:]
         jobs = []
         records = [:]
         createdDrafts = [:]
+    }
+
+    private func removeDiscarded() {
+        for id in discardedIDs { store?.remove(id) }
+    }
+
+    /// After `suspend`, waits until no cancelled job can write its journal again, so another queue
+    /// may open the same directory. A discarded queue removes what those last writes left.
+    public func waitUntilStopped() async {
+        while let task = stopping.popLast() { await task.value }
+        removeDiscarded()
+    }
+
+    /// Moves this queue's jobs and journals to `destination` and picks up what is already kept
+    /// there. Waits for running jobs first, because each writes to the store it started with.
+    /// Returns `false` when the queue was suspended meanwhile.
+    public func move(to destination: PendingPhotoCommitStore) async throws -> Bool {
+        while !tasks.isEmpty { await waitUntilIdle() }
+        guard !suspended, let store else { return false }
+        try destination.adopt(store)
+        self.store = destination
+        recover()
+        return true
     }
 
     /// Waits for every running job to settle (tests, app suspension).
