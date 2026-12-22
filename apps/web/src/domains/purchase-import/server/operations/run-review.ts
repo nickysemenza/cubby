@@ -192,7 +192,7 @@ async function reconcileSettledRunOnce(
     };
   }
   if (scope.public.purpose === "purchase_repair") {
-    const { closeOpenRepairWork, hasTerminalRepairProposal } =
+    const { closeOpenRepairWork, repairRunFinished } =
       await loadBrowserRepair();
     const outcome = await withTransaction(db, async (tx) => {
       const [locked] = await tx
@@ -225,10 +225,13 @@ async function reconcileSettledRunOnce(
               scope.public.runId,
               input.generation,
             )
-          : await hasTerminalRepairProposal(
+          : await repairRunFinished(
               txDb,
               scope.public.runId,
               input.generation,
+              {
+                stopped: input.detail !== undefined,
+              },
             ));
       await closeOpenRepairWork(tx, scope.public.runId);
       if (terminal) {

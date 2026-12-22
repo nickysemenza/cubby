@@ -94,8 +94,7 @@ export async function saveOrderPage(
       );
     } catch (error) {
       if (!(error instanceof RepairRefused)) throw error;
-      await askAfter(tx, error);
-      return { status: "refused", reason: error.reason, detail: error.detail };
+      return await askAfter(tx, error);
     }
   });
 }
@@ -187,6 +186,9 @@ export async function writeOrderPage(
   ]
     .filter(Boolean)
     .join(" ");
+  // Its question would be closed from the start: see `openRepairAsks`.
+  if (reason && !fill && saved === orderUrl && row?.verifiedAt)
+    refuse("already_saved", "This page is already saved for this order.");
   if (mustAsk(scope, reason))
     throw new RepairDoubt(
       scope,
@@ -233,7 +235,10 @@ export async function writeOrderPage(
     requireMatchingLocator: !scope.confirmed,
   });
   if (!link.written)
-    return refuse("needs_choice", "Another link is saved for this order.");
+    return refuse(
+      "conflict",
+      "Another page was saved for this order meanwhile. Nothing changed.",
+    );
   const receipt = await recordRepairWrite(tx, actor, {
     kind: "save_order_page",
     runId: dispatch.runId,

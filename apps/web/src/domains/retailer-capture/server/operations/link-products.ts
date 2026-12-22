@@ -58,6 +58,7 @@ import {
   printsName,
   type OrderItemEvidence,
 } from "../policy/order-item-evidence";
+import { sharesTitleWord } from "../policy/repair-title-proof";
 import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { recordProductEvidence } from "../repo/product-evidence";
@@ -163,13 +164,13 @@ export async function linkLines(
       return await (isCheck ? write(tx) : withTransactionDatabase(tx, write));
     } catch (error) {
       if (dispatch.confirmed) throw error;
-      const refused = error instanceof RepairRefused;
-      if (!refused && !(error instanceof AppError)) throw error;
-      if (refused) await askAfter(tx, error);
+      if (error instanceof RepairRefused)
+        return { expenseShortcode, ...(await askAfter(tx, error)) };
+      if (!(error instanceof AppError)) throw error;
       return {
         status: "refused",
         expenseShortcode,
-        reason: refused ? error.reason : "failed",
+        reason: "failed",
         detail: error.message,
       };
     }
@@ -661,6 +662,10 @@ async function weighListing(
       ask("More than one Product has this item's listing.");
     else if (holder && holder[0] !== existing)
       ask(`${holder[1]} already has this item's listing.`, holder[0]);
+    else if (holder && !sharesTitleWord(item.name, holder[1]))
+      ask(
+        `${holder[1]} has this item's listing, but their names share no word.`,
+      );
     if (listing && !holder && alike && !(isOffer && alike[0] === existing))
       ask(
         `${alike[1]} looks like the same item, but its store page isn't saved yet.`,

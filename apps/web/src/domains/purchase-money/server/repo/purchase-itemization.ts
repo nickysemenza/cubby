@@ -332,10 +332,12 @@ export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
   });
 }
 
-/** Every itemization a repair Run booked on its target, newest first. */
+/** Every itemization a repair Run, or one dispatch of it, booked on its
+ * target, newest first. */
 export async function readRunItemizations(
   db: Database,
   runId: RunId,
+  generation?: string,
 ): Promise<RunRepairWrite[]> {
   const [target] = await repositoryQueries(db)
     .select({ id: purchase.id, shortcode: purchase.shortcode })
@@ -348,7 +350,8 @@ export async function readRunItemizations(
   if (!target) return [];
   return (await readItemizations(db, target.id)).flatMap(
     ({ receipt, undone }) =>
-      receipt.runId === runId
+      receipt.runId === runId &&
+      (!generation || receipt.generation === generation)
         ? [
             {
               kind: "itemize_purchase" as const,

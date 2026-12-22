@@ -936,8 +936,13 @@ export function runServicesFor(
       );
     },
 
-    saveBrowserRepairProposal: (input) => {
+    saveBrowserRepairProposal: async (input) => {
       const parsed = saveBrowserRepairProposalInput.parse(input);
+      if (parsed.proposal.actions.length)
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          "A repair Run proposes no changes. Save them with their own run action, or report them as findings.",
+        );
       return withBrowserDatabase((db, repair, authorize) =>
         repair.saveBrowserRepairProposal(db, runId, parsed, authorize),
       );

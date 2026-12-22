@@ -1,3 +1,4 @@
+import { browserPageReference } from "@cubby/schemas/browser-repair";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createModels,
@@ -7,6 +8,8 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   createRegistry,
+  defineExtension,
+  defineTool,
   Harness,
   type TaskId,
   type ToolExecutionApi,
@@ -479,12 +482,12 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
   },
 );
 
-it("retries a rejected cover proposal with a new ID and keeps the valid photo", async () => {
+it("reports findings only, and retries a rejected report with a new ID", async () => {
   const models = createModels();
   const faux = fauxProvider();
   models.setProvider(faux.provider);
   const registry = createRegistry();
-  const error = "Staged media IMG-BBBBB: wrong_product";
+  const error = "Finding other references a sourceUrl outside this Purchase";
   const save = vi
     .fn(async ({ proposalId }: { proposalId: string }) => ({
       proposalId,
@@ -494,36 +497,42 @@ it("retries a rejected cover proposal with a new ID and keeps the valid photo", 
     }))
     .mockRejectedValueOnce(new Error(error));
   const checkpoint = vi.fn();
-  registry.install(
-    browserRepairExtension({
-      checkpoint,
-      services: () => fromPartial({ saveBrowserRepairProposal: save }),
-      generationFor: async () => "fixture",
-      loadContext: vi.fn(),
-    }),
-  );
-  const propose = (...codes: string[]) =>
+  const extension = browserRepairExtension({
+    checkpoint,
+    services: () => fromPartial({ saveBrowserRepairProposal: save }),
+    generationFor: async () => "fixture",
+    loadContext: vi.fn(),
+  });
+  registry.install(extension);
+  expect(
+    extension.tools?.find(({ name }) => name === "propose_purchase_repair")
+      ?.parameters,
+  ).toMatchObject({
+    required: ["summary", "findings"],
+    additionalProperties: false,
+  });
+  const finding = (id: string) => ({
+    id,
+    severity: "warning",
+    title: "Another photo",
+    detail: "The listing shows a better photo.",
+  });
+  const propose = (ids: string[], extra = {}) =>
     fauxAssistantMessage(
       fauxToolCall("propose_purchase_repair", {
-        summary: "Review covers",
-        findings: [],
-        actions: codes.map((id) => ({
-          id,
-          kind: "attach_product_cover",
-          label: "Cup",
-          rationale: "Listing",
-          productShortcode: "PRD-" + id,
-          stagedMediaKey: "IMG-" + id,
-        })),
+        summary: "Reviewed",
+        findings: ids.map(finding),
+        ...extra,
       }),
       { stopReason: "toolUse" },
     );
   const feedback = vi.fn();
   faux.setResponses([
-    () => propose("AAAAA", "BBBBB"),
+    () => propose(["own"], { actions: [] }),
+    () => propose(["own", "other"]),
     (req) => {
       feedback(req.messages.at(-1));
-      return propose("AAAAA");
+      return propose(["own"]);
     },
   ]);
   const pi = await Harness.open(
@@ -538,7 +547,7 @@ it("retries a rejected cover proposal with a new ID and keeps the valid photo", 
       context,
     );
     const input = await root.submit(
-      { type: "input", content: "Review covers" },
+      { type: "input", content: "Review" },
       context,
     );
     expect((await input.wait(context)).status).toBe("done");
@@ -557,7 +566,7 @@ it("retries a rejected cover proposal with a new ID and keeps the valid photo", 
       "proposal.committed",
     ]);
     expect(save.mock.calls[1]![0]).toMatchObject({
-      proposal: { actions: [{ stagedMediaKey: "IMG-AAAAA" }] },
+      proposal: { findings: [finding("own")], actions: [] },
     });
   } finally {
     await pi.close(context);
@@ -565,74 +574,52 @@ it("retries a rejected cover proposal with a new ID and keeps the valid photo", 
 });
 
 it.each(["approved", "rejected", "expired"] as const)(
-  "resumes a parked repair from the saved %s decision without asking the model again",
+  "resumes a repair an older version parked, from the saved %s decision",
   async (status) => {
     const models = createModels();
     const faux = fauxProvider();
     models.setProvider(faux.provider);
     const registry = createRegistry();
-    const waiting = Promise.withResolvers<{
-      proposalId: string;
-      piTaskId: string;
-    }>();
+    const proposalId = crypto.randomUUID();
+    const parked = Promise.withResolvers<string>();
     const applyBrowserRepairProposal = vi
       .fn()
       .mockResolvedValue({ status: "applied", summary: { appliedCount: 1 } });
-    const checkpoint = vi.fn();
-    const saveBrowserRepairProposal = vi.fn(
-      async (input: { proposalId: string; piTaskId: string }) => {
-        waiting.resolve(input);
-        return {
-          proposalId: input.proposalId,
-          status: "proposed",
-          approvedActionIds: null,
-          decisionNote: null,
-        };
-      },
-    );
+    const saveBrowserRepairProposal = vi.fn();
     const readBrowserRepairProposal = vi.fn().mockResolvedValue({
       status,
       approvedActionIds: status === "approved" ? ["cups"] : null,
     });
     registry.install(
-      browserRepairExtension({
-        checkpoint,
-        services: () =>
-          fromPartial({
-            saveBrowserRepairProposal,
-            readBrowserRepairProposal,
-            applyBrowserRepairProposal,
+      defineExtension({
+        name: "cubby.browser_repair",
+        tools: [
+          defineTool({
+            name: "propose_purchase_repair",
+            description: "Older version",
+            parameters: { type: "object" },
+            replay: "safe",
+            execute: async (_args, api) => {
+              parked.resolve(String(api.taskId));
+              return {
+                kind: "sleep",
+                signals: [MemberApprovalSignal.key(proposalId)],
+                until: api.now() + 60_000,
+                checkpoint: { proposalId },
+              };
+            },
           }),
-        generationFor: async () => "fixture",
-        loadContext: vi.fn(),
+        ],
       }),
     );
-    const extra = vi.fn(() => {
-      waiting.reject(new Error("Proposal did not park"));
-      return fauxAssistantMessage("Unexpected second turn");
-    });
+    const extra = vi.fn(() => fauxAssistantMessage("Unexpected second turn"));
     faux.setResponses([
       () =>
         fauxAssistantMessage(
           fauxToolCall("propose_purchase_repair", {
             summary: "Check parcel",
             findings: [],
-            actions: [
-              {
-                id: "cups",
-                kind: "attach_parcel_line",
-                label: "Cups",
-                rationale: "Packing slip",
-                purchaseShortcode: "PUR-TEST2",
-                shipmentShortcode: "SHIP-TEST2",
-                expenseShortcode: "EXP-TEST2",
-                productShortcode: "PRD-TEST2",
-                quantity: 2,
-                trackingNumber: "TESTTRACKA",
-                sourceUrl: first,
-                evidenceQuote: "TESTTRACKA: two cups",
-              },
-            ],
+            actions: [{ id: "cups", kind: "attach_parcel_line" }],
           }),
           { stopReason: "toolUse" },
         ),
@@ -653,8 +640,20 @@ it.each(["approved", "rejected", "expired"] as const)(
         { type: "input", content: "Review parcel" },
         context,
       );
-      const { proposalId, piTaskId } = await waiting.promise;
-      expect(applyBrowserRepairProposal).not.toHaveBeenCalled();
+      const piTaskId = await parked.promise;
+      // The new version takes the older one's place while the Run waits.
+      registry.install(
+        browserRepairExtension({
+          services: () =>
+            fromPartial({
+              saveBrowserRepairProposal,
+              readBrowserRepairProposal,
+              applyBrowserRepairProposal,
+            }),
+          generationFor: async () => "fixture",
+          loadContext: vi.fn(),
+        }),
+      );
       // A delayed positive signal must never supersede the recorded decision.
       await pi.commit(
         (tx) =>
@@ -683,12 +682,7 @@ it.each(["approved", "rejected", "expired"] as const)(
           : [],
       );
       expect(extra).not.toHaveBeenCalled();
-      expect(checkpoint.mock.calls).toEqual([
-        ["proposal.save", { actions: 1, findings: 0 }],
-        ["proposal.saved"],
-        ["proposal.committed"],
-      ]);
-      expect(saveBrowserRepairProposal).toHaveBeenCalledOnce();
+      expect(saveBrowserRepairProposal).not.toHaveBeenCalled();
     } finally {
       await pi.close(context);
     }
@@ -933,6 +927,10 @@ it("settles a resumed read and reuses its authorized section without another vis
   );
   expect(detailsSpy).not.toHaveBeenCalled();
   expect(direct).toMatchObject({ details: expectedDetails });
+  // A cover is saved from a listing, so a listing names its stored copy too.
+  expect(JSON.stringify(direct)).toContain(
+    await browserPageReference(commandId),
+  );
 
   const section = (sectionHint?: string) =>
     reread.execute(

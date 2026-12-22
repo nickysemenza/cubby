@@ -2006,20 +2006,17 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
   }
 });
 
-it("advances across saved cover listings only between distinct browser tasks", async () => {
+it("advances across a target Product's listings, never to those of a Purchase", async () => {
   const first = "https://shop.example/items/blue";
   const second = "https://shop.example/items/red";
   const home = "https://shop.example/";
-  const listing = (url: string, hasImage = false) => ({
-    hasImage,
+  const listing = (url: string) => ({
+    hasImage: false,
     identifiers: [{ listing: { url } }],
   });
-  const done = listing("https://shop.example/items/done", true);
-  const loadContext = vi.fn().mockResolvedValue({
-    purchase: {
-      products: [done, listing(first), listing(first), listing(second)],
-    },
-  });
+  const loadContext = vi
+    .fn()
+    .mockResolvedValue({ product: { listingUrls: [first, first, second] } });
   const enqueueBrowserCommand = vi
     .fn()
     .mockResolvedValue({ status: "refused", reason: "fixture" });
@@ -2068,7 +2065,7 @@ it("advances across saved cover listings only between distinct browser tasks", a
     purchase: {
       vendorWebsite: home,
       gaps: ["missing_order_url"],
-      products: [done],
+      products: [listing(second)],
     },
   };
   loadContext.mockResolvedValueOnce(onlineMissingUrl);

@@ -11,7 +11,12 @@ import { decisionCurrentState } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
-import { markShared, readRepairAsks, type RepairAsk } from "./repair-ask";
+import {
+  markShared,
+  readRepairAsks,
+  recordRepairAsk,
+  type RepairAsk,
+} from "./repair-ask";
 
 /** Where a member's "leave it" is kept. On an item it is the same hold that
  * an undone link leaves, so nothing automatic links the item either. */
@@ -42,7 +47,8 @@ export async function leaveAsIs(
  * Ask the purchase's member about one item or order. It joins the one open
  * question the purchase has, in place of what that asked about the same
  * thing. What the member left as it is, on the same evidence, is not asked
- * again, and closes what another page had asked about it.
+ * again, and closes what another page had asked about it. Returns whether it
+ * asked.
  */
 export async function askMember(
   tx: Database,
@@ -76,10 +82,11 @@ export async function askMember(
     open?.memberPartyId === memberPartyId
       ? (readRepairAsks(open.metadata)?.repairAsks ?? [])
       : [];
-  if (held && !older.some(({ slot }) => slot === ask.slot)) return;
+  if (held && !older.some(({ slot }) => slot === ask.slot)) return false;
   const all = markShared([...older, ask]);
   const bySlot = new Map(all.map((one) => [one.slot, one]));
   if (held) bySlot.delete(ask.slot);
+  else await recordRepairAsk(tx, ask);
   await upsertNeedsYouQuestion(tx, {
     dedupeKey: open?.dedupeKey ?? `${clusterKey}:${crypto.randomUUID()}`,
     clusterKey,
@@ -93,4 +100,5 @@ export async function askMember(
     actions: [],
     metadata: { repairAsks: [...bySlot.values()] },
   });
+  return !held;
 }

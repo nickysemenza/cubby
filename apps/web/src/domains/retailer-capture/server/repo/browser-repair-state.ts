@@ -24,6 +24,7 @@ import { image as imageTable, run } from "~/server/db/schema";
 import { browserDisplayLabel } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
+import { readRunAsks } from "./repair-ask";
 import { completedObservations } from "./repair-receipt";
 import { readRunRepairWrites } from "./repair-writes";
 import { checkImportOffers } from "./unassigned-orders";
@@ -42,9 +43,9 @@ export async function overlayLiveBrowserRepairState(
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
-  const [repairWrites, commands, pgProposal, pgScreenshots, liveImageRows] =
+  const [left, commands, pgProposal, pgScreenshots, liveImageRows] =
     await Promise.all([
-      readRunRepairWrites(db, runId),
+      Promise.all([readRunRepairWrites(db, runId), readRunAsks(db, runId)]),
       q
         .select({
           browser: {
@@ -196,10 +197,12 @@ export async function overlayLiveBrowserRepairState(
   }
 
   const { stagedImages: _staleStagedImages, ...restState } = browserState;
-  const changed = repairWritesLabel(repairWrites);
+  const [repairWrites, repairAsked] = left;
+  const changed = repairWritesLabel(repairWrites, repairAsked.length);
   return {
     ...restState,
     ...(repairWrites.length > 0 && { repairWrites }),
+    ...(repairAsked.length > 0 && { repairAsked }),
     // The proposal that ends the Run holds what is left, not what was done.
     ...(changed &&
       restState.stage === "completed" &&

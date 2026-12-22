@@ -100,6 +100,32 @@ export function tokenSetCorroboratesTitle(
   return hasAnchor;
 }
 
+const PACKAGING_OR_UNIT =
+  /^(?:pack(?:age|et)?|piece|bundle|box|carton|case|bag|pouch|bottle|can|jar|tube|roll|pair|set|dozen|(?:milli|centi|kilo|mega|giga|tera)?(?:liter|litre|meter|metre|gram|byte|watt)|ounce|fluid|pound|gallon|quart|pint|inch|feet|foot|yard|small|medium|large)$/u;
+
+/** The words of a title that say what it is: no size, unit, packaging or
+ * number. */
+const titleWords = (title: string) =>
+  extractTitleEvidenceTokens(title.normalize("NFD").replace(/\p{M}/gu, ""))
+    .map((token) =>
+      token
+        .replace(/^[\p{N}.,/]+/u, "")
+        .replace(/(?<=x|[cs]h|ss)es$|(?<!s)s$/u, ""),
+    )
+    .filter(
+      (word) =>
+        /\p{L}{2}/u.test(word) &&
+        !TITLE_STOP_WORDS.has(word) &&
+        !TITLE_UNIT_TOKENS.has(word) &&
+        !PACKAGING_OR_UNIT.test(word),
+    );
+
+/** Whether two names have at least one such word in common. */
+export function sharesTitleWord(title: string, name: string): boolean {
+  const words = new Set(titleWords(name));
+  return titleWords(title).some((word) => words.has(word));
+}
+
 // A base name can occur verbatim inside an accessory or bundle name.
 // Extra descriptive terms on either side require review.
 export function matchesProductTitles(

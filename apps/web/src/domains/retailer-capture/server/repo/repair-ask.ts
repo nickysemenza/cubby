@@ -2,14 +2,19 @@ import {
   expenseShortcode,
   purchaseShortcode,
 } from "@cubby/schemas/identifier-fields";
+import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { productChoice } from "@cubby/schemas/repair-writes";
-import { sql } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { memberClearedProductLink } from "~/domains/expense/server/repo/product-link-hold";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, purchase } from "~/server/db/schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { expense, purchase, runOperation } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import { captureProductExpectedSql } from "./product-link-policy";
@@ -95,6 +100,49 @@ const stored = z.object({
 /** What a question of a repair Run asks, or null for any other question. */
 export const readRepairAsks = (metadata: Record<string, unknown> | null) =>
   metadata?.repairAsks ? stored.parse(metadata) : null;
+
+const ASKED = "browser.repair_ask";
+const askedAbout = repairAsk.pick({
+  slot: true,
+  purchaseShortcode: true,
+  title: true,
+});
+
+/** Keep that a dispatch asked this, whatever becomes of the question. */
+export const recordRepairAsk = (tx: Database, ask: RepairAsk) =>
+  insertOperation(
+    getDb(tx),
+    {
+      runId: parseEntityId("run", ask.runId),
+      operationId: `${ASKED}:${ask.generation}:${ask.purchaseShortcode}:${ask.slot}:${ask.seen}`,
+      kind: ASKED,
+      inputFingerprint: ask.shown,
+      state: "completed",
+      result: askedAbout.parse(ask),
+    },
+    { ifAbsent: true },
+  );
+
+/** Each thing a Run, or one dispatch of it, asked its member. */
+export async function readRunAsks(
+  db: Database,
+  runId: RunId,
+  generation?: string,
+) {
+  const { result, runId: ofRun, operationId } = runOperation;
+  // Another page of the same thing asks about it once more, not anew.
+  const rows = await repositoryQueries(db)
+    .selectDistinct({ asked: result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(ofRun, runId),
+        like(operationId, `${ASKED}:${generation ?? "%"}:%`),
+      ),
+    )
+    .orderBy(result);
+  return rows.map(({ asked }) => askedAbout.parse(asked));
+}
 
 /** A repair question as the member reads it: one part for each open entry. */
 export function repairQuestionView(metadata: Record<string, unknown> | null) {

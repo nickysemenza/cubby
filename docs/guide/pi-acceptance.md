@@ -410,7 +410,7 @@ Run locally with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:pos
 
 J2 and G3 · Local subscription on the review changes based on `b994376a79`. The same two-variant case now exercises the real Pi proposal tool, the saved member decision, the shipment writer, MCP readback and Undo in disposable PostgreSQL. One run took 19.70 seconds across three model turns. Applying the saved decision in the coordinator took 14.06 seconds across two turns, with one context read and one browser read in each run. The browser response and immediate member approval were simulated. The clock stops at tool completion before independent readback and Undo. One pair cannot establish a percentile or an installed speedup.
 
-Reproduce with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel' --silent=false`. Separate durable tests exercise a parked tool with positive wake signals against saved approvals, rejections and expirations. Verify a real installed approval after deployment.
+Pi now reports parcel contents as a finding, so that test is retired. Durable tests still wake a Run that an older version parked, with positive signals against saved approvals, rejections and expirations.
 
 J2 · A seven-case parcel replay initially passed six cases. Pi skipped the
 requested page for a complete packing slip. The fixture had supplied the saved
@@ -425,7 +425,7 @@ decisions took 7.07–8.10 seconds. The timers include simulated approval for
 the two attachments. They exclude the independent readback and Undo checks.
 These local results do not measure installed browser latency.
 
-Run both groups with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel proposal|checks Pi parcel proposals' --silent=false`.
+Run the read-only cases with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'checks Pi parcel proposals' --silent=false`.
 
 ### Order evidence expectations
 
@@ -504,6 +504,21 @@ varied order pages with a real model. Count applied, correctly refused and
 wrongly refused orders, calls and input tokens against the proposal-only
 version. Then verify one installed-browser Run and its undo with independent
 readback. G1, G2, G4 and G7 stay open.
+
+### Saving from the order page · J1, J9 and J12
+
+A repair Run now saves an order's page and number, its Product links and first
+covers itself, next to itemizing. Pi proposes no other change. It reports them
+as findings, so no Run waits 30 minutes for an approval. The prompt
+keeps it on the order page: one Product lookup, one `run.link_products` call for
+all items, and listings only for a missing cover.
+[Postgres tests](../../apps/web/src/domains/purchase-import/server/operations/agent-services.integration.test.ts)
+send these writes through the coordinator's service and try every other
+mutation against the write gate, which refuses it.
+
+**Proof gap.** Correct links, wrong writes, listings opened and time are not
+yet compared with the proposal version on the same pages. A replay has no
+Chrome time, so only live Runs can show the 60-second goal.
 
 ### Worker memory checkpoints
 

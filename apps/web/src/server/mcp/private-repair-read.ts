@@ -1,8 +1,8 @@
 import {
-  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_READ_ACTIONS,
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
+  PURCHASE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
 
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
@@ -25,7 +25,7 @@ const readSource = mcpToolSource(
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_READ_ACTIONS,
 );
-const writeActions = new Set<string>([PURCHASE_REPAIR_ITEMIZE_ACTION]);
+const writeActions = new Set<string>(PURCHASE_REPAIR_WRITES);
 const writeSource = mcpToolSource(PURCHASE_REPAIR_WRITE_TOOL, writeActions);
 const [read] = compiledMcpTools(
   {
@@ -53,7 +53,7 @@ export const readRepair = (
   signal: AbortSignal,
 ) => invokeRepair(read!, PURCHASE_REPAIR_READ_ACTIONS, principal, args, signal);
 
-/** The Run's one write, through the same writer and checks as standard MCP. */
+/** The Run's writes, through the same writer and checks as standard MCP. */
 export const writeRepair = (
   principal: Principal,
   args: unknown,

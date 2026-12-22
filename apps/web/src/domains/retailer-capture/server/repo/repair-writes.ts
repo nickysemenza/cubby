@@ -26,6 +26,8 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
+import { readRunAsks } from "./repair-ask";
+
 /**
  * The receipts of a repair Run's direct writes, except itemizations, which
  * keep their own. One Decision slot holds one receipt: `set` once written,
@@ -104,7 +106,10 @@ export const findRepairWrites = (
     runId,
     ...values
   }: { runId?: RunId } & Partial<
-    Pick<RepairWrite, "kind" | "requestKey" | "purchaseId" | "receiptRef">
+    Pick<
+      RepairWrite,
+      "kind" | "requestKey" | "purchaseId" | "receiptRef" | "generation"
+    >
   > & { undo?: Partial<RepairWrite["undo"]> },
 ) =>
   findRepairWrite(
@@ -151,6 +156,21 @@ export async function readRunRepairWrites(
         : { kind, ...shared, orderId: undo.after?.orderId ?? "" };
     }),
   ];
+}
+
+/** Whether this dispatch of a repair Run saved something or asked its member,
+ * also when either has since been undone or answered. */
+export async function repairLeftWork(
+  tx: Database,
+  runId: RunId,
+  generation: string,
+) {
+  const [items, writes, asked] = await Promise.all([
+    readRunItemizations(tx, runId, generation),
+    findRepairWrites(tx, { runId, generation }),
+    readRunAsks(tx, runId, generation),
+  ]);
+  return items.length + writes.length + asked.length > 0;
 }
 
 export const productOf = ({ undo }: RepairWrite) =>

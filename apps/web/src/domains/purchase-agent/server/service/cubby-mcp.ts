@@ -2,10 +2,10 @@ import {
   type AgentImportRunPurpose,
   EXTRACT_ORDER_TOOL,
   PURCHASE_REPAIR_CONTEXT_ACTION,
-  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
+  PURCHASE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
@@ -192,8 +192,9 @@ export function runMcpClient(
         name !== PURCHASE_REPAIR_READ_TOOL &&
         !(
           name === PURCHASE_REPAIR_WRITE_TOOL &&
-          (args.action === PURCHASE_REPAIR_ITEMIZE_ACTION ||
-            args.action === "describe")
+          ["describe", ...PURCHASE_REPAIR_WRITES].some(
+            (action) => action === args.action,
+          )
         )
       )
         throw new Error("Unknown private repair tool");

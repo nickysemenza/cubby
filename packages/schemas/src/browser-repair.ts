@@ -222,20 +222,33 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
 ]);
 export type RunRepairWrite = z.infer<typeof runRepairWrite>;
 
-/** What a Run's changes amount to now, or null when none of them stands. */
+/** What a Run's changes and questions amount to now, or null when it left
+ * neither. */
 export function repairWritesLabel(
   writes: readonly RunRepairWrite[],
+  asked = 0,
 ): string | null {
-  const counted = (count: number, what: string) =>
-    `${count} ${what}${count === 1 ? "" : "s"}`;
   const live = writes.filter((write) => !write.undone);
-  const items = live.find((write) => write.kind === "itemize_purchase");
-  if (items) return `Added ${counted(items.itemCount, "item")}`;
-  const links = live.filter((write) => write.kind === "link_products").length;
-  if (links) return `Linked ${counted(links, "item")}`;
-  const pages = live.filter((write) => write.kind === "save_order_page").length;
-  if (pages) return `Saved ${counted(pages, "order page")}`;
-  return live.length ? `Added ${counted(live.length, "cover photo")}` : null;
+  const count = (kind: RunRepairWrite["kind"]) =>
+    live.filter((write) => write.kind === kind).length;
+  const items = live.map((write) =>
+    write.kind === "itemize_purchase" ? write.itemCount : 0,
+  );
+  const parts = [
+    ["Added", items.reduce((sum, some) => sum + some, 0), "item"],
+    ["Linked", count("link_products"), "item"],
+    ["Saved", count("save_order_page"), "order page"],
+    ["Added", count("save_product_cover"), "cover photo"],
+    ["Asked you about", asked, "thing"],
+  ] as const;
+  return (
+    parts
+      .filter(([, some]) => some)
+      .map(
+        ([did, some, what]) => `${did} ${some} ${what}${some === 1 ? "" : "s"}`,
+      )
+      .join(" \u00B7 ") || null
+  );
 }
 
 export const browserPageRef = z.string().regex(/^page_[a-f0-9]{32}$/u);
@@ -498,10 +511,16 @@ export type BrowserRepairProposalStatus = z.infer<
   typeof browserRepairProposalStatus
 >;
 
+/** What Pi finishes a repair Run with. It saves changes by their own run
+ * actions, so nothing in its report waits for a member. */
+export const piRepairReport = z.strictObject({
+  summary: z.string().trim().min(1).max(2_000),
+  findings: z.array(browserRepairFinding).max(25),
+});
+
 export const browserRepairProposalPayload = z
   .object({
-    summary: z.string().trim().min(1).max(2_000),
-    findings: z.array(browserRepairFinding).max(25),
+    ...piRepairReport.shape,
     actions: z.array(browserRepairAction).max(25),
     /** Server-populated SHA-256 hex digests of staged media keys bound into proposalHash & approvalHash. */
     stagedMediaDigests: z
@@ -849,6 +868,10 @@ export const browserLiveStateSchema = z.object({
     .nullable(),
   /** What this Run changed directly, read live from the receipts. */
   repairWrites: z.array(runRepairWrite).optional(),
+  /** What the Run asked its member, also when that has been answered. */
+  repairAsked: z
+    .array(z.object({ slot: z.string(), purchaseShortcode, title: z.string() }))
+    .optional(),
   latestProposal: z
     .object({
       proposalId: z.uuid(),

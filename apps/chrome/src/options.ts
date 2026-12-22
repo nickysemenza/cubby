@@ -632,7 +632,9 @@ function isRefreshedProposalStatus(status: string | null | undefined): boolean {
   return (
     status === "applied" ||
     status === "partially_applied" ||
-    status === "reverted"
+    status === "reverted" ||
+    // A repair Run saves as it goes, and ends with its findings.
+    status === "findings_only"
   );
 }
 

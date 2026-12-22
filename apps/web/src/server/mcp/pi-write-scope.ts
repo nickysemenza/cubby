@@ -7,8 +7,8 @@ import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   type AgentToolArguments,
-  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_WRITE_TOOL,
+  PURCHASE_REPAIR_WRITES,
   type scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
 import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
@@ -90,7 +90,9 @@ const requireProof = (ok: boolean, detail?: string) => {
   if (!ok) throw noProof(detail);
 };
 
-const PURCHASE_REPAIR_ITEMIZE = `${PURCHASE_REPAIR_WRITE_TOOL}.${PURCHASE_REPAIR_ITEMIZE_ACTION}`;
+const repairWrites = new Set<string>(
+  PURCHASE_REPAIR_WRITES.map((name) => `${PURCHASE_REPAIR_WRITE_TOOL}.${name}`),
+);
 
 /** Whether `phrase` appears in `text` as a whole, case-insensitive phrase. */
 function printsPhrase(text: string, phrase: string) {
@@ -218,13 +220,12 @@ export async function assertPiWriteScope(
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))
   )
     throw notAssigned("the member's purchase-agent grant is no longer active.");
-  // A private repair holds one write. Its operation rechecks the capability,
-  // the member, the mode, the target and the stop switch in this transaction.
+  // A private repair holds a few writes. Each rechecks the capability, the
+  // member, the mode, the target and the stop switch in its transaction.
   if (owner.purpose === "purchase_repair") {
     requireAssigned(
-      delegation.scope === "purchase_repair" &&
-        action === PURCHASE_REPAIR_ITEMIZE,
-      "a private repair may only itemize its own target purchase.",
+      delegation.scope === "purchase_repair" && repairWrites.has(action),
+      "a private repair may only make the changes of its own workflow.",
     );
     return;
   }

@@ -6,6 +6,7 @@ import {
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
   browserRepairProposalPayload,
+  piRepairReport,
   savedOrderProgress,
   inspectedOrder,
   type BrowserCommandImage,
@@ -435,13 +436,13 @@ function registerPage(
   return pageRef;
 }
 
-/** An order page also carries the reference Cubby knows its stored copy by. */
+/** A page a write can cite carries the reference of Cubby's stored copy. */
 const citablePage = (
   preview: JsonValue,
   { kind }: BrowserCommandObservation,
   savedPageRef: string | undefined,
 ): JsonValue =>
-  (kind === "order" || kind === "page") &&
+  (kind === "order" || kind === "page" || kind === "product") &&
   savedPageRef &&
   typeof preview === "object" &&
   preview !== null &&
@@ -853,7 +854,7 @@ const rereadInput = z.object({
 
 const askMemberInput = z.strictObject({
   kind: browserInterventionKind.describe(
-    "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+    "Why you need the member: sign_in or captcha. Report anything else as a finding.",
   ),
   prompt: z
     .string()
@@ -874,7 +875,7 @@ const askMemberInput = z.strictObject({
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
 
-const proposeRepairSchema = z.toJSONSchema(browserRepairProposalPayload);
+const proposeRepairSchema = z.toJSONSchema(piRepairReport);
 
 const applyRepairSchema = z.toJSONSchema(
   z.object({
@@ -1259,7 +1260,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. For missing photos follow the relevant product link.",
+          "Read an approved HTTPS page through connected Chrome. To read several known pages, send their approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. A Purchase's items are linked from its order page alone. Open their listings only for a missing cover.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
@@ -1288,16 +1289,7 @@ export function browserRepairExtension(input: {
               ctx.vendorAccount?.savedOrderUrls[0];
             let next = primary;
             if (!next) {
-              const listings =
-                ctx.product?.listingUrls ??
-                ctx.purchase?.products.flatMap((product) =>
-                  product.hasImage
-                    ? []
-                    : product.identifiers.flatMap((id) =>
-                        id.listing ? [id.listing.url] : [],
-                      ),
-                ) ??
-                [];
+              const listings = ctx.product?.listingUrls ?? [];
               if (listings.length) {
                 const state = await api.snapshot(
                   BrowserInvestigationDoc,
@@ -1339,7 +1331,7 @@ export function browserRepairExtension(input: {
               ok: false,
               errorCode: "missing_url",
               errorMessage:
-                "Check remaining context pages for saved listing URLs before asking the member for a missing URL.",
+                "No URL is saved for this. Check the remaining context pages for one. If none has it, report that as a finding. Do not ask the member.",
             });
           }
           return executeParkedBrowserCommand({
@@ -1446,7 +1438,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "ask_member",
         description:
-          "Pause for a confirmed sign-in or CAPTCHA challenge, or clarify the target if you cannot proceed. Use missing_url only for an established online source needed to resolve a material question. Never use it for dated account scans or just to confirm a receipt-backed purchase.",
+          "Pause for the member only when a confirmed sign-in or CAPTCHA blocks a page you need. Report a missing URL or anything unclear as a finding instead.",
         parameters: askMemberSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
@@ -1635,11 +1627,10 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "propose_purchase_repair",
         description:
-          "Submit findings and proposed actions. Report what you verified. Only the server result establishes which changes were applied.",
+          "Finish the Run: summarize what was saved, asked and left open, with cited findings.",
         parameters: proposeRepairSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const proposal = browserRepairProposalPayload.parse(rawArgs);
           const generation = await generationFor(api, context);
           if (!generation) {
             return jsonResult(
@@ -1648,6 +1639,7 @@ export function browserRepairExtension(input: {
             );
           }
 
+          // Only a Run that parked on an older proposal still wakes here.
           if (api.wake && api.checkpoint) {
             const checkpoint = z
               .object({ proposalId: z.uuid() })
@@ -1703,6 +1695,10 @@ export function browserRepairExtension(input: {
             );
           }
 
+          const proposal = browserRepairProposalPayload.parse({
+            ...piRepairReport.parse(rawArgs),
+            actions: [],
+          });
           const memo = await api.memo<{ proposalId: string }>(
             "proposal-id",
             { proposalId: crypto.randomUUID() },
@@ -1712,7 +1708,6 @@ export function browserRepairExtension(input: {
 
           // A reset can occur after the SQL write and before Pi records it.
           input.checkpoint?.("proposal.save", {
-            actions: proposal.actions.length,
             findings: proposal.findings.length,
           });
           const saved = await services().saveBrowserRepairProposal({
@@ -1723,10 +1718,6 @@ export function browserRepairExtension(input: {
           });
 
           input.checkpoint?.("proposal.saved");
-          const needsApproval = saved.status === "proposed";
-          const autoAppliedCount = saved.applyResult?.appliedCount ?? 0;
-          const pendingReviewCount = saved.pendingReviewActionIds?.length ?? 0;
-
           await api.commit(async (tx) => {
             const doc = await tx.doc(
               BrowserInvestigationDoc,
@@ -1738,56 +1729,29 @@ export function browserRepairExtension(input: {
               taskId: String(api.taskId),
               status: saved.status,
               proposal,
-              approvedActionIds: saved.approvedActionIds,
-              applyResult: saved.applyResult ?? null,
+              approvedActionIds: null,
+              applyResult: null,
             };
-            doc.stage = needsApproval ? "awaiting_approval" : "completed";
-            doc.stageLabel = needsApproval
-              ? autoAppliedCount > 0
-                ? `Applied ${autoAppliedCount} · Review ${pendingReviewCount} remaining`
-                : `Review ${pendingReviewCount || proposal.actions.length} change${(pendingReviewCount || proposal.actions.length) === 1 ? "" : "s"}`
-              : autoAppliedCount > 0
-                ? `Applied ${autoAppliedCount} change${autoAppliedCount === 1 ? "" : "s"}`
-                : "Investigation complete";
+            doc.stage = "completed";
+            doc.stageLabel = "Investigation complete";
           }, context);
 
+          const findingCount = proposal.findings.length;
           await api.details(
-            {
-              stage: needsApproval ? "awaiting_approval" : "completed",
-              proposalId,
-              actionCount: proposal.actions.length,
-              autoAppliedCount,
-              pendingReviewCount,
-              findingCount: proposal.findings.length,
-            },
+            { stage: "completed", proposalId, findingCount },
             context,
           );
 
           input.checkpoint?.("proposal.committed");
-          if (!needsApproval) {
-            if (saved.status === "approved")
-              return applyApproved(proposalId, generation, api, context);
-            return jsonResult(
-              {
-                proposalId,
-                status: saved.status,
-                summary: proposal.summary,
-                autoAppliedCount,
-                findingCount: proposal.findings.length,
-                ...(saved.applyResult
-                  ? { applyResult: saved.applyResult }
-                  : {}),
-              },
-              { control: { terminate: true } },
-            );
-          }
-
-          return {
-            kind: "sleep",
-            signals: [MemberApprovalSignal.key(proposalId)],
-            until: api.now() + MEMBER_WAIT_PARK_MS,
-            checkpoint: { proposalId },
-          };
+          return jsonResult(
+            {
+              proposalId,
+              status: saved.status,
+              summary: proposal.summary,
+              findingCount,
+            },
+            { control: { terminate: true } },
+          );
         },
       }),
 

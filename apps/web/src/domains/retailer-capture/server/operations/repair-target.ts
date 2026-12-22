@@ -87,11 +87,21 @@ export class RepairDoubt extends RepairRefused {
  * see that what the member was shown is still so. */
 export const mustAsk = ({ confirmed }: RepairScope, reason: string) =>
   confirmed ? confirmed === "check" : reason !== "";
-/** Leave the question of a refused write, which was rolled back. */
+/** Leave the question of a refused write, which was rolled back, and say why
+ * it was refused. */
 export async function askAfter(tx: Database, error: RepairRefused) {
-  if (!(error instanceof RepairDoubt)) return;
-  const { target, loaded } = error.scope;
-  await askMember(tx, target, loaded.member.ledgerPartyId, error.ask);
+  let { reason, detail } = error;
+  if (error instanceof RepairDoubt) {
+    const { target, loaded } = error.scope;
+    const { ledgerPartyId } = loaded.member;
+    if (await askMember(tx, target, ledgerPartyId, error.ask))
+      detail = `${detail} Cubby has asked the member.`;
+    else {
+      reason = "held";
+      detail = "A member chose to leave this as it is, so nobody was asked.";
+    }
+  }
+  return { status: "refused" as const, reason, detail };
 }
 export function refuse(reason: RepairRefusal, detail: string): never {
   throw new RepairRefused(reason, detail);

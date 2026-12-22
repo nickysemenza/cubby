@@ -148,7 +148,7 @@ export interface RunServices {
     model: string,
     signal: AbortSignal,
   ): Promise<unknown>;
-  /** The private repair Run's one write. Every other write goes to a proposal. */
+  /** The private repair Run's writes, listed in `PURCHASE_REPAIR_WRITES`. */
   writeRepair(
     args: unknown,
     model: string,

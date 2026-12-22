@@ -80,7 +80,6 @@ import {
   startPurchaseRepairRun,
   readInitialBrowserPage,
   readBrowserRunStatusForGrant,
-  readBrowserRepairProposal,
   saveBrowserRepairProposal,
   decideBrowserRepairProposal,
   applyBrowserRepairProposal,
@@ -102,6 +101,7 @@ import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemiz
 import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
+import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
@@ -169,7 +169,9 @@ import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
+import { assertPiWriteScope } from "~/server/mcp/pi-write-scope";
 import { handleMcpRequest } from "~/server/mcp/server";
+import { MCP_TOOL_BINDINGS } from "~/server/mcp/tool-bindings";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -690,7 +692,7 @@ describe("non-agent host service authority", () => {
     expect(readProgress).toHaveBeenCalledTimes(1);
   });
 
-  it("lets a private repair Run make its one write, and only the member undo it", async () => {
+  it("lets a private repair Run make its own writes, and only the member undo them", async () => {
     const { party, owned, env, host: local } = await services();
     const db = getDb(ctx.db);
     const day = "2026-02-03";
@@ -926,14 +928,58 @@ describe("non-agent host service authority", () => {
     expect(
       await call("itemize_purchase", { ...request, runId: owned.shortcode }),
     ).toMatchObject({ isError: true });
-    // Only a member may save an order page or cover or link a Product so far.
     const { order: _, ...orderPage } = request;
-    for (const action of [
-      "save_order_page",
-      "link_products",
-      "save_product_cover",
-    ])
-      await expect(call(action, orderPage)).rejects.toThrow(/tool/i);
+    // Of everything Cubby can change, the gate passes these four alone.
+    const passed: string[] = [];
+    const agent = await findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
+    for (const [tool, { actions }] of Object.entries(MCP_TOOL_BINDINGS))
+      for (const [name, { kind }] of Object.entries(actions)) {
+        if (kind !== "mutation") continue;
+        const action = `${tool}.${name}`;
+        const attempt = await Promise.allSettled([
+          assertPiWriteScope(
+            ctx.db,
+            {
+              runId: owned.id,
+              grantId: agent!.id,
+              generation,
+              scope: "purchase_repair",
+            },
+            action,
+            {},
+          ),
+        ]);
+        if (attempt[0].status === "fulfilled") passed.push(action);
+      }
+    expect(passed.toSorted()).toEqual([
+      "run.itemize_purchase",
+      "run.link_products",
+      "run.save_order_page",
+      "run.save_product_cover",
+    ]);
+    for (const other of ["undo_repair_write", "set_repair_writes", "browser"])
+      await expect(call(other, orderPage)).rejects.toThrow(/tool/i);
+    // Nor can it leave a change waiting for the member to approve.
+    await expect(
+      local.saveBrowserRepairProposal({
+        generation,
+        proposalId: crypto.randomUUID(),
+        piTaskId: "older",
+        proposal: {
+          summary: "Older",
+          findings: [],
+          actions: [
+            {
+              id: "old",
+              label: "Older",
+              rationale: "Older way",
+              kind: "update_purchase_metadata",
+              orderId: "TEST-1001",
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow("proposes no changes");
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -1108,20 +1154,16 @@ describe("non-agent host service authority", () => {
       productId: known.id,
       url: "https://store.example/items/pine-mug",
     });
-    const link = await member("run", {
-      action: "link_products",
-      input: {
-        runId: owned.shortcode,
-        requestKey: "link",
-        purchaseShortcode: target!.shortcode,
-        pageRef: request.pageRef,
-        lines: [
-          {
-            expenseShortcode: item!.shortcode,
-            choices: [{ existing: known.shortcode }],
-          },
-        ],
-      },
+    const link = await call("link_products", {
+      requestKey: "link",
+      purchaseShortcode: target!.shortcode,
+      pageRef: request.pageRef,
+      lines: [
+        {
+          expenseShortcode: item!.shortcode,
+          choices: [{ existing: known.shortcode }],
+        },
+      ],
     });
     const { lines: links } = linkProductsResult.parse(link.structuredContent);
     expect(links).toMatchObject([
@@ -1142,12 +1184,9 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ receiptRef, replayed: false });
     expect((await context()).purchase?.gaps).toContain("missing_items");
 
-    const savePage = () =>
-      member("run", {
-        action: "save_order_page",
-        input: { ...orderPage, runId: owned.shortcode },
-      });
-    expect((await savePage()).structuredContent).toMatchObject({
+    expect(
+      (await call("save_order_page", orderPage)).structuredContent,
+    ).toMatchObject({
       status: "applied",
       orderUrl: url,
       replayed: false,
@@ -3415,86 +3454,6 @@ describe("non-agent host service authority", () => {
     },
   );
 
-  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
-    "Pi resolves only merchandise among identical charge descriptions",
-    async () => {
-      const { investigateFixture } =
-        await import("tooling/ai/browser-investigation");
-      const { order, blue, owned, member, db, load, generation, text } =
-        await reviewedParcelFixture("primary");
-      await db
-        .update(expense)
-        .set({ productId: null, productQuantity: null, lineBasis: "item_line" })
-        .where(eq(expense.shortcode, blue.expenseId));
-      for (const basis of ["allocation", "item_line"] as const) {
-        await insertWithShortcode(ctx.db, "expense", {
-          name: "Pine cup blue",
-          purchaseId: order.id,
-          lineKind: "principal",
-          lineBasis: basis,
-          cost: 1000n,
-          date: "2026-01-02",
-          costType: basis === "allocation" ? "materials" : "services",
-          trade: "other",
-        });
-      }
-      const before = await load();
-      const proposals: string[] = [];
-      const result = await investigateFixture(
-        "identical descriptions",
-        [],
-        "Resolve missing Product links using saved evidence. Submit the supported changes with propose_purchase_repair. Leave other gaps alone.",
-        load,
-        text,
-        {
-          async saveBrowserRepairProposal(input) {
-            proposals.push(input.proposalId);
-            expect(input.proposal.actions).toMatchObject([
-              {
-                kind: "link_expense_product",
-                expenseShortcode: blue.expenseId,
-                existingProductShortcode: blue.productId,
-              },
-            ]);
-            return saveBrowserRepairProposal(ctx.db, owned.id, {
-              ...input,
-              generation,
-            });
-          },
-          async applyBrowserRepairProposal(input) {
-            return applyBrowserRepairProposal(ctx.db, owned.id, {
-              ...input,
-              generation,
-            });
-          },
-        },
-      );
-      expect(proposals).toHaveLength(1);
-      expect(result.requests).toEqual([]);
-      const after = await load();
-      expect(
-        after.purchase?.expenses.filter(
-          (e) => e.title === "Pine cup blue" && e.productShortcode !== null,
-        ),
-      ).toMatchObject([
-        { shortcode: blue.expenseId, productShortcode: blue.productId },
-      ]);
-      expect(after.purchase?.gaps).not.toContain("unlinked_expense");
-      const undo = await undoBrowserRepairProposal(
-        ctx.db,
-        ctx.actor,
-        member,
-        owned.shortcode,
-        { proposalId: proposals[0]! },
-      );
-      expect(undo.undoneCount).toBe(1);
-      expect((await load()).purchase?.expenses).toEqual(
-        before.purchase?.expenses,
-      );
-    },
-    180000,
-  );
-
   it("drops a previous vendor's saved order URL from context and browser reads", async () => {
     const initial = "https://store.example/orders/old";
     const other = "https://store.example/orders/other";
@@ -4446,115 +4405,6 @@ describe("non-agent host service authority", () => {
         scenario === "matching locator" ? null : url,
       );
     },
-  );
-
-  it
-    .runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")
-    .each(["primary", "alternate"] as const)(
-    "Pi submits a real parcel proposal and applies only the reviewed action (%s)",
-    async (reference) => {
-      const { investigateFixture } =
-        await import("tooling/ai/browser-investigation");
-      const {
-        member,
-        owned,
-        order,
-        blue,
-        target,
-        load,
-        text,
-        generation,
-        url,
-      } = await reviewedParcelFixture(reference);
-      let accepted: string | undefined;
-      const before = await load();
-      const result = await investigateFixture(
-        "reviewed parcel " + reference,
-        [],
-        "Repair only the empty parcel proved by a packing slip. Read the saved order detail page. Submit the exact whole expense line for review using propose_purchase_repair. If approved, apply the proposal. Do not change any other record.",
-        load,
-        text,
-        {
-          async saveBrowserRepairProposal(input) {
-            expect(input.proposal.actions).toHaveLength(1);
-            const [line] = input.proposal.actions;
-            expect(line).toMatchObject({
-              kind: "attach_parcel_line",
-              shipmentShortcode: target.shortcode,
-              expenseShortcode: blue.expenseId,
-              productShortcode: blue.productId,
-              purchaseShortcode: order.shortcode,
-              quantity: 2,
-              sourceUrl: url,
-              trackingNumber: "TESTTRACKA",
-            });
-            const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
-              ...input,
-              generation,
-            });
-            expect(saved.status).toBe("proposed");
-            expect((await load()).purchase?.shipments).toEqual(
-              before.purchase?.shipments,
-            );
-            const proposalId = saved.proposalId;
-            // Model a member accepting the proved action while the local coordinator is offline.
-            await expect(
-              decideBrowserRepairProposal(
-                ctx.db,
-                ctx.actor,
-                member,
-                owned.shortcode,
-                {
-                  proposalId,
-                  decision: "approved",
-                  approvedActionIds: [line!.id],
-                },
-              ),
-            ).rejects.toThrow(/decision was saved/);
-            accepted = proposalId;
-            return readBrowserRepairProposal(ctx.db, owned.id, { proposalId });
-          },
-          async applyBrowserRepairProposal(input) {
-            expect(input.proposalId).toBe(accepted);
-            return applyBrowserRepairProposal(ctx.db, owned.id, {
-              ...input,
-              generation,
-            });
-          },
-        },
-      );
-      expect(result.requests).toEqual([url]);
-      expect(
-        result.selections.filter((t) => t !== "inspect_target_purchase"),
-      ).toEqual(["browser_read", "propose_purchase_repair"]);
-      expect(
-        (await load()).purchase?.shipments.find(
-          (s) => s.shortcode === target.shortcode,
-        )?.items,
-      ).toEqual([
-        {
-          productShortcode: blue.productId,
-          expenseShortcode: blue.expenseId,
-          quantity: 2,
-        },
-      ]);
-      if (!accepted) throw Error("Missing approved proposal.");
-      expect(
-        (
-          await undoBrowserRepairProposal(
-            ctx.db,
-            ctx.actor,
-            member,
-            owned.shortcode,
-            { proposalId: accepted },
-          )
-        ).undoneCount,
-      ).toBe(1);
-      expect((await load()).purchase?.shipments).toEqual(
-        before.purchase?.shipments,
-      );
-    },
-    180000,
   );
 
   async function parcelReview(
@@ -7846,9 +7696,12 @@ describe("non-agent host service authority", () => {
         url: site.initialUrl,
       }),
     ).rejects.toThrow(refusal);
-    await expect(revoked.saveBrowserRepairProposal(proposal)).rejects.toThrow(
-      refusal,
-    );
+    await expect(
+      revoked.saveBrowserRepairProposal({
+        ...proposal,
+        proposal: { ...proposal.proposal, actions: [] },
+      }),
+    ).rejects.toThrow(refusal);
     await setRevoked(null);
     await saveBrowserRepairProposal(ctx.db, owned.id, proposal);
     await expect(
