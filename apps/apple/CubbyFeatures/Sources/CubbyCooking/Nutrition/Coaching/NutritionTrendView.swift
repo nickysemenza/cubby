@@ -740,17 +740,10 @@ package struct NutritionTrendView: View {
         model: NutritionTrendModel,
         overview: CoachingOverviewOut
     ) -> some View {
-        let replay = CoachingReplayComparison.compute(from: overview.series)
-        let readiness = CoachingSwitchReadiness.evaluate(
-            overview: overview,
-            healthStatus: model.healthStatus,
-            replay: replay,
-        )
-        return Section("Replay & readiness") {
+        Section("Replay & readiness") {
             NavigationLink {
                 CoachingReplayComparisonView(
                     overview: overview,
-                    healthStatus: model.healthStatus,
                     isRecomputing: model.isRecomputing,
                     recomputeNotice: model.recomputeNotice,
                     recomputeError: model.recomputeError
@@ -764,22 +757,32 @@ package struct NutritionTrendView: View {
                             .font(.cubbyTitle)
                             .foregroundStyle(CubbyTokens.foreground)
                         Spacer()
-                        StatusPill(
-                            text: "\(readiness.readyCount)/\(readiness.requiredCount) ready",
-                            tone: readiness.readyCount == readiness.requiredCount ? .positive : .neutral
-                        )
+                        if let readiness = overview.readiness {
+                            StatusPill(
+                                text:
+                                    "\(readiness.readyRequiredCount)/\(readiness.totalRequiredCount) ready",
+                                tone: readiness.overall == .ready ? .positive : .neutral
+                            )
+                        }
                     }
-                    let benchmarkLine =
-                        replay.hasAnyComparison
-                        ? "Imported benchmarks available for side-by-side comparison."
-                        : "Check per-member switch readiness (read-only; no switch performed)."
-                    Text(benchmarkLine)
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    if let benchmarkLine = replayCaption(overview) {
+                        Text(benchmarkLine)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
                 }
                 .padding(.vertical, 2)
             }
             .sunroomRowOnPhone()
+        }
+    }
+
+    private func replayCaption(_ overview: CoachingOverviewOut) -> String? {
+        if overview.replaySummary?.hasAnyComparison == true {
+            return "Imported benchmarks available for side-by-side comparison."
+        }
+        return overview.readiness.map { _ in
+            "Check per-member switch readiness (read-only; no switch performed)."
         }
     }
 

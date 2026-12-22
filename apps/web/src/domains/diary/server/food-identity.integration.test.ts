@@ -1,5 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
-import { diaryFoodHistoryOut } from "@cubby/schemas/diary";
+import { diaryFoodHistoryOut, diaryRecentFoodsOut } from "@cubby/schemas/diary";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   NUTRITION_TOTALS_CALCULATION_VERSION,
@@ -35,6 +35,7 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 import {
   diaryFoodEditImpact,
   diaryFoodHistory,
+  diaryRecentFoods,
   diarySuggestions,
   diaryUsualAmounts,
 } from "./operations.server";
@@ -172,6 +173,90 @@ describe("diary food identity reads", () => {
     const dinner = await read("dinner");
     expect(product(dinner, world.first.code)?.usualAmount?.value).toBe(200);
     expect(product(dinner, world.second.code)?.usualAmount?.value).toBe(35);
+  });
+
+  it("lists the household's recent and frequent foods with one person's portions first", async () => {
+    const world = await setup();
+    await eat(world, "first", 9, 60);
+    await eat(world, "second", 3, 35);
+    await eat(world, "second", 2, 40, { mealType: "dinner" });
+    await eat(world, "first", 1, 500, { intakeIntent: "skipped" });
+    await eat(world, "first", 30, 900);
+    const unslotted = await insertFieldsFixture(ctx.db, "meal", {
+      date: today,
+      mealType: null,
+    });
+    await insertAndReturn(ctx.db, mealFoodEntry, {
+      mealId: unslotted.id,
+      ledgerPartyId: world.first.id,
+      sourceKind: "manual",
+      name: "Synthetic loaf",
+      nutrients: {
+        kcal: 80,
+        usda: {
+          food: {
+            fdcId: 1234,
+            dataType: "branded_food",
+            dataTypeLabel: "Branded",
+            description: "Synthetic loaf",
+          },
+          basis: { value: 100, unit: "g" },
+          nutritionInfo: { nutrientSummary: [], nutrientsPer100: {} },
+          portionDescription: "Thin slice",
+        },
+      },
+      ...amountToColumns({ value: 20.25, unit: "g" }),
+      evidence: { localTime: "08:15", grams: 20 },
+      intakeIntent: "logged",
+    });
+    const dish = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Synthetic stew",
+    });
+    const cooked = await insertFieldsFixture(ctx.db, "meal", {
+      date: daysAgo(5),
+      mealType: "dinner",
+    });
+    await insertAndReturn(ctx.db, mealRecipe, {
+      mealId: cooked.id,
+      recipeId: dish.id,
+    });
+
+    const grain = `product:${world.packCode}`;
+    const loaf = "usda:1234";
+    const stew = `recipe:${dish.shortcode}`;
+    const own = await diaryRecentFoods(context(), {
+      ledgerPartyId: world.first.code,
+    });
+    expect(own.recent.map((item) => item.key)).toEqual([loaf, grain, stew]);
+    expect(own.frequent.map((item) => item.key)).toEqual([grain, loaf, stew]);
+    expect(own.frequent[0]).toMatchObject({
+      amount: { value: 60, unit: "g" },
+      amountLoggedBy: world.first.code,
+      timesLogged: 3,
+      lastLoggedOn: daysAgo(2),
+    });
+    // Logged today, without a slot, and still offered with its portion name.
+    expect(own.recent[0]).toMatchObject({
+      source: {
+        sourceKind: "manual",
+        fdcId: 1234,
+        portionDescription: "Thin slice",
+        nutrients: { kcal: 80 },
+      },
+      amount: { value: 20.25, unit: "g" },
+      evidence: { localTime: "08:15", grams: 20 },
+    });
+
+    const household = await diaryRecentFoods(context(), {});
+    expect(household.frequent[0]).toMatchObject({
+      key: grain,
+      amount: { value: 40, unit: "g" },
+      amountLoggedBy: world.second.code,
+    });
+    const dinner = await diaryRecentFoods(context(), { mealType: "dinner" });
+    expect(dinner.recent.map((item) => item.key)).toEqual([grain, stew]);
+    expect(dinner.recent[0]?.timesLogged).toBe(1);
+    expect(diaryRecentFoodsOut.parse(own)).toEqual(own);
   });
 
   it("suggests repeated recipes with what is left of the newest batch", async () => {

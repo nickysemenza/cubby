@@ -12,6 +12,7 @@ import {
   diaryMacroKeys,
   type DiaryHistorySubject,
   type DiaryPersonHistory,
+  type DiaryRecentFood,
   type DiaryRecipeSuggestion,
   type DiaryTargets,
   type DiaryUsualAmount,
@@ -22,6 +23,7 @@ import type {
   LedgerPartyShortcode,
   ProductShortcode,
   RecipeId,
+  RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type { MealNutritionFood, MealNutritionOut } from "@cubby/schemas/meal";
 import type { MealType } from "@cubby/schemas/meal-classification";
@@ -42,7 +44,10 @@ import {
   type UsualServingRow,
 } from "~/domains/diary/server/repo/reads";
 import type { DiaryRecipeRow } from "~/domains/diary/server/repo/recipe-reads";
-import { draftEvidence } from "~/domains/meal/server/repo/evidence";
+import {
+  draftEvidence,
+  publicEvidence,
+} from "~/domains/meal/server/repo/evidence";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import {
   countsAsActualIntake,
@@ -474,6 +479,107 @@ export function rankRecipeSuggestions(params: {
         },
       };
     });
+}
+
+function recentSourceOf(row: DiaryFoodRow): DiaryRecentFood["source"] | null {
+  if (row.sourceKind !== "manual") return sourceOf(row);
+  if (!row.name.trim() || (!row.nutrients && !row.fdcId)) return null;
+  // An entry without a named portion can still carry one in its evidence.
+  const portionDescription =
+    row.portionDescription ?? row.evidence?.serving?.unit;
+  return {
+    sourceKind: "manual",
+    name: row.name.trim(),
+    nutrients: row.nutrients ?? {},
+    ...(row.fdcId
+      ? {
+          fdcId: row.fdcId,
+          ...(portionDescription ? { portionDescription } : {}),
+        }
+      : {}),
+  };
+}
+
+/**
+ * What the household logged lately, once per food or recipe, in both orders.
+ * One person's own foods and portions lead when given; nothing is dropped for
+ * already being logged. Rows arrive newest first.
+ */
+export function recentFoods(params: {
+  foods: readonly DiaryFoodRow[];
+  recipes: readonly { recipeId: RecipeShortcode; name: string; date: string }[];
+  ledgerPartyId?: LedgerPartyShortcode;
+}): { recent: DiaryRecentFood[]; frequent: DiaryRecentFood[] } {
+  const seen = new Map<string, { item: DiaryRecentFood; own: boolean }>();
+  const add = (item: DiaryRecentFood, own: boolean) => {
+    const prior = seen.get(item.key);
+    if (!prior) {
+      seen.set(item.key, { item, own });
+      return;
+    }
+    seen.set(item.key, {
+      own: prior.own || own,
+      item: {
+        ...(own && !prior.own ? item : prior.item),
+        timesLogged: prior.item.timesLogged + 1,
+        lastLoggedOn: prior.item.lastLoggedOn,
+      },
+    });
+  };
+  for (const row of params.foods) {
+    const source = counted(row) ? recentSourceOf(row) : null;
+    if (!source) continue;
+    add(
+      {
+        key: foodSourceKey(row),
+        name: row.name.trim(),
+        source,
+        amount: row.amount,
+        amountLoggedBy: row.confirmed ? row.eaterId : null,
+        isEstimate: row.isEstimate,
+        evidence: publicEvidence(row.evidence),
+        timesLogged: 1,
+        lastLoggedOn: row.date,
+      },
+      row.eaterId === params.ledgerPartyId,
+    );
+  }
+  for (const { recipeId, name, date } of params.recipes)
+    add(
+      {
+        key: `recipe:${recipeId}`,
+        name,
+        source: { sourceKind: "recipe", recipeId },
+        amount: null,
+        amountLoggedBy: null,
+        isEstimate: false,
+        evidence: null,
+        timesLogged: 1,
+        lastLoggedOn: date,
+      },
+      false,
+    );
+  const byDate = (a: DiaryRecentFood, b: DiaryRecentFood) =>
+    b.lastLoggedOn.localeCompare(a.lastLoggedOn);
+  const all = [...seen.values()];
+  return {
+    recent: all
+      .toSorted(
+        (a, b) =>
+          byDate(a.item, b.item) ||
+          Number(b.own) - Number(a.own) ||
+          b.item.timesLogged - a.item.timesLogged,
+      )
+      .map(({ item }) => item),
+    frequent: all
+      .toSorted(
+        (a, b) =>
+          b.item.timesLogged - a.item.timesLogged ||
+          Number(b.own) - Number(a.own) ||
+          byDate(a.item, b.item),
+      )
+      .map(({ item }) => item),
+  };
 }
 
 const MAX_COMBINATION_FOODS = 8;

@@ -24,7 +24,6 @@ import {
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
-import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 
 import { computeDiaryPersonBudget } from "./diary-model";
@@ -48,7 +47,10 @@ function renderLog(mode: "barcode" | "recent", both = false, data: unknown) {
     client.setQueryData(entityDetailFor("product").queryKey(PRODUCT), data);
   else
     client.setQueryData(
-      meal.getByDateRange.queryKey({ from: "2026-05-25", to: "2026-06-15" }),
+      diary.recentFoods.queryKey({
+        ledgerPartyId: ALEX.id,
+        date: "2026-06-15",
+      }),
       data,
     );
   for (const eater of [ALEX, SAM])
@@ -182,30 +184,24 @@ describe("Quick Log food entry", () => {
   });
 
   it("repeats edited USDA nutrients at the entered amount without carrying over intake evidence", async () => {
-    const recent = [
-      {
-        id: MEAL,
-        date: "2026-06-14",
-        recipes: [],
-        foodEntries: [
-          {
-            sourceKind: "manual",
-            ledgerPartyId: ALEX.id,
-            name: "Synthetic fruit",
-            amount: { value: 80, unit: "g" },
-            nutrients: { kcal: 112, protein: 3.25 },
-            usda: { fdcId: 123456 },
-            isEstimate: true,
-            evidence: {
-              name: "Synthetic fruit",
-              localTime: "12:30",
-              grams: 80,
-            },
-            intakeIntent: "logged",
-          },
-        ],
+    const item = {
+      key: "usda:123456",
+      name: "Synthetic fruit",
+      source: {
+        sourceKind: "manual",
+        name: "Synthetic fruit",
+        fdcId: 123456,
+        portionDescription: "1 cup",
+        nutrients: { kcal: 112, protein: 3.25 },
       },
-    ];
+      amount: { value: 80, unit: "g" },
+      amountLoggedBy: ALEX.id,
+      isEstimate: true,
+      evidence: { name: "Synthetic fruit", localTime: "12:30", grams: 80 },
+      timesLogged: 1,
+      lastLoggedOn: "2026-06-14",
+    };
+    const recent = { recent: [item], frequent: [item] };
     renderLog("recent", false, recent);
 
     fireEvent.click(await screen.findByRole("button", { name: "Repeat" }));

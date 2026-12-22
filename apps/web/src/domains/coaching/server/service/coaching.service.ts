@@ -68,7 +68,12 @@ import {
   type DiaryDayStamp,
 } from "~/domains/coaching/server/repo/diary-evidence";
 import {
+  evaluateReadiness,
+  summarizeReplay,
+} from "~/domains/coaching/server/service/readiness";
+import {
   getHealthWeights,
+  isHealthConnected,
   requireHealthAccess,
 } from "~/domains/health/server/repo/archive";
 import { getNutritionRange } from "~/domains/meal/server/service/meal-nutrition.service";
@@ -111,6 +116,8 @@ export interface CoachingServiceDeps {
     memberId: LedgerPartyId,
     scope: "read" | "history",
   ) => Promise<void>;
+  /** Whether an iPhone currently shares this member's Apple Health data. */
+  isHealthConnected: (memberId: LedgerPartyId) => Promise<boolean>;
   getNutritionRange: (
     from: string,
     to: string,
@@ -1007,7 +1014,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       input: GetCoachingOverviewInput,
     ): Promise<CoachingOverviewOut> {
       const member = await deps.repo.resolveMember(actor, input.memberId);
-      await deps.requireHealthAccess(actor, member.id, "read");
+      const [healthConnected] = await Promise.all([
+        deps.isHealthConnected(member.id),
+        deps.requireHealthAccess(actor, member.id, "read"),
+      ]);
 
       const asOf = getNow();
       const today = householdLocalDate(asOf);
@@ -1199,7 +1209,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const todayTarget =
         activeProgramRow?.activeMacroTargets?.byDay[todayWeekday] ?? null;
 
-      return {
+      const overview = {
         member: {
           id: member.shortcode,
           name: member.name,
@@ -1222,6 +1232,12 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         uncertainDays: computed.nutritionStale ? [] : uncertainDays,
         historySummary: computed.historySummary,
         disclaimer: COACHING_DISCLAIMER,
+      };
+      const replaySummary = summarizeReplay(overview.series);
+      return {
+        ...overview,
+        replaySummary,
+        readiness: evaluateReadiness(overview, replaySummary, healthConnected),
       };
     },
 
@@ -2153,6 +2169,7 @@ export function createDefaultCoachingService(
       getHealthWeights(db, memberId, from, to),
     requireHealthAccess: (actor, memberId, scope) =>
       requireHealthAccess(db, actor, memberId, scope),
+    isHealthConnected: (memberId) => isHealthConnected(db, memberId),
     now: options.now,
     getNutritionRange: (from, to, hydration) =>
       getNutritionRange(db, usdaClient, from, to, hydration),

@@ -1,4 +1,11 @@
 import {
+  COACHING_MODE_LABELS,
+  CONFIDENCE_LABELS,
+  DAY_OF_WEEK_LABELS,
+  GOAL_KIND_LABELS,
+  EXPENDITURE_STATUS_LABELS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
   COACHING_DISCLAIMER,
   DAY_OF_WEEK_ORDER,
   type CoachingOverviewOut,
@@ -21,6 +28,12 @@ import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plainDateDayOfWeek } from "~/lib/coaching-algorithm";
+import {
+  formatKcal,
+  formatWeight,
+  formatResumeCriterion,
+  weekdayLabelFromIndex,
+} from "~/lib/coaching-format";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -56,20 +69,9 @@ import {
   WeightTrendChart,
 } from "./coaching-charts";
 import {
-  COACHING_MODE_LABELS,
-  CONFIDENCE_LABELS,
-  DAY_OF_WEEK_LABELS,
-  GOAL_KIND_LABELS,
-  EXPENDITURE_STATUS_LABELS,
-  HOLD_REASON_LABELS,
-  INTAKE_SOURCE_LABELS,
   formatGrams,
-  formatKcal,
-  formatWeight,
   formatWeightVelocity,
   hasImportedHistoryContext,
-  formatResumeCriterion,
-  weekdayLabelFromIndex,
 } from "./coaching-model";
 import { CoachingProgramEditor } from "./coaching-program-editor";
 import {
@@ -472,11 +474,9 @@ function OverviewSummaryNumbers({
 }
 
 function CoachingMemberContent({
-  healthConnected,
   overview,
   onRefresh,
 }: {
-  healthConnected: boolean | null;
   overview: CoachingOverviewOut;
   onRefresh: () => void;
 }) {
@@ -678,7 +678,6 @@ function CoachingMemberContent({
           <ReplayComparisonSection overview={overview} />
           <SwitchReadinessSection
             overview={overview}
-            healthConnected={healthConnected}
             onEditProgram={isOwner ? () => setEditorOpen(true) : undefined}
           />
         </div>
@@ -838,7 +837,6 @@ export function NutritionTrend({
       ) : (
         <CoachingMemberContent
           key={selectedMember ?? "current"}
-          healthConnected={healthStatus.data?.connected ?? null}
           overview={
             analyticsWindow.isAllTime
               ? trimOverviewForAllTime(overviewQuery.data)

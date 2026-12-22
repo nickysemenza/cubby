@@ -29,7 +29,9 @@ import {
 import { mealTypeSchema } from "./meal-classification";
 import {
   mealEntryEvidenceInput,
+  mealEntryEvidenceOut,
   mealFoodNutrients,
+  mealFoodNutrientValues,
   mealUsdaFoodSelection,
   portionDescription,
 } from "./meal-fields";
@@ -753,6 +755,66 @@ export const diarySuggestionsOut = z
   })
   .meta({ id: "DiarySuggestionsOut" });
 export type DiarySuggestionsOut = z.infer<typeof diarySuggestionsOut>;
+
+// ---------------------------------------------------------------------------
+// diary.recentFoods
+// ---------------------------------------------------------------------------
+
+export const diaryRecentFoodsInput = z.object({
+  ledgerPartyId: ledgerPartyShortcode
+    .optional()
+    .describe(
+      "Lead with this person's foods and portions; household foods stay listed",
+    ),
+  mealType: mealTypeSchema
+    .optional()
+    .describe("Only this slot; omit for every slot and unslotted meals"),
+  date: plainDate
+    .optional()
+    .describe("Last day read; defaults to household today"),
+});
+
+const [productSource, ingredientSource, manualSource] = diaryFoodSource.options;
+const diaryRecentFoodSource = z
+  .discriminatedUnion("sourceKind", [
+    productSource,
+    ingredientSource,
+    // A USDA food can carry no nutrients of its own.
+    manualSource.extend({ nutrients: mealFoodNutrientValues }),
+    z.object({ sourceKind: z.literal("recipe"), recipeId: recipeShortcode }),
+  ])
+  .meta({ id: "DiaryRecentFoodSource" });
+
+const diaryRecentFood = z
+  .object({
+    key: z.string().describe("Stable client key for the food source"),
+    name: z.string(),
+    source: diaryRecentFoodSource,
+    amount: mealFoodAmount
+      .nullable()
+      .describe("Latest portion, this person's own when they have one"),
+    amountLoggedBy: ledgerPartyShortcode
+      .nullable()
+      .describe("Who logged `amount`; null when nobody confirmed eating it"),
+    isEstimate: z.boolean(),
+    evidence: mealEntryEvidenceOut
+      .nullable()
+      .describe("What was originally recorded for `amount`"),
+    timesLogged: z.number().int().positive(),
+    lastLoggedOn: plainDate,
+  })
+  .meta({ id: "DiaryRecentFood" });
+export type DiaryRecentFood = z.infer<typeof diaryRecentFood>;
+
+/** Both lists hold the same foods and recipes in different orders. */
+export const diaryRecentFoodsOut = z
+  .object({
+    windowFrom: plainDate,
+    windowTo: plainDate,
+    recent: z.array(diaryRecentFood),
+    frequent: z.array(diaryRecentFood),
+  })
+  .meta({ id: "DiaryRecentFoodsOut" });
 
 // ---------------------------------------------------------------------------
 // diary.usualAmounts

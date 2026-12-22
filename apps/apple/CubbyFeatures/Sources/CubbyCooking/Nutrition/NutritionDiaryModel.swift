@@ -66,7 +66,6 @@ final class NutritionDiaryModel {
     private(set) var people: [NutritionPersonOption] = []
     private(set) var recentFoods: [RecentFrequentFood] = []
     private(set) var openPreparations: [RecipePreparationCandidate] = []
-    private(set) var recentMeals: [EntityRow] = []
     private(set) var isMutating = false
     private(set) var bannerMessage: String?
 
@@ -233,6 +232,8 @@ final class NutritionDiaryModel {
         foodMarks.merge(marks) { _, new in new }
     }
 
+    func applyRecentFoods(_ foods: [RecentFrequentFood]) { recentFoods = foods }
+
     func applySuggestions(
         key: String?, foods: [DiaryFoodSuggestionItem], combinations: [DiaryCombinationItem],
         recipes: [DiaryRecipeSuggestion] = [], error: String?
@@ -369,8 +370,6 @@ final class NutritionDiaryModel {
                 filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
             try Task.checkCancellation()
             guard expectedGeneration == generation else { return }
-            recentMeals = page.items
-            recentFoods = MealHistoryExtractor.recentAndFrequentFoods(from: page.items)
             let leftoverCutoff = NutritionFormat.shiftDay(anchorDay, by: -7) ?? fromDay
             let leftoverRows = page.items.filter { row in
                 (row.raw.recordValue("date")?.stringValue ?? "") >= leftoverCutoff

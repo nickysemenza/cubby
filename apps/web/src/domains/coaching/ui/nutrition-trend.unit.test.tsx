@@ -263,6 +263,33 @@ describe("NutritionTrend", () => {
         partialOrUncertainDays: 3,
         fastingDays: 1,
       },
+      replaySummary: {
+        trendWeightKg: null,
+        expenditureKcal: null,
+        targetDays: 2,
+        latestTargetKcal: 2120,
+        latestTargetSource: "prior_tracker_quick",
+        sources: ["prior_tracker_quick"],
+      },
+      readiness: {
+        overall: "in_progress",
+        readyRequiredCount: 1,
+        totalRequiredCount: 2,
+        items: [
+          {
+            key: "program",
+            label: "Synthetic program check",
+            detail: "Configured.",
+            status: "ready",
+          },
+          {
+            key: "uncertain_days",
+            label: "Synthetic review check",
+            detail: "1 uncertain day needs owner classification.",
+            status: "attention",
+          },
+        ],
+      },
       projectedWeightPoints: [
         { date: "2026-04-15", projectedWeightKg: 75.25 },
         { date: "2026-04-16", projectedWeightKg: 75.2 },
@@ -609,6 +636,8 @@ describe("NutritionTrend", () => {
       screen.getByText("Replay comparison (imported vs computed)"),
     ).toBeTruthy();
     expect(screen.getByText("Independent switch readiness")).toBeTruthy();
+    expect(screen.getByText("Synthetic review check")).toBeTruthy();
+    expect(screen.getByText("Building coverage")).toBeTruthy();
     expect(screen.getAllByText(/prior_tracker_quick/).length).toBeGreaterThan(
       0,
     );

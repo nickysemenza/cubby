@@ -54,6 +54,7 @@ const MAX_DIARY_ROWS = 4000;
 
 /** One direct food entry addressed to a person, resolved at one clock. */
 export interface DiaryFoodRow {
+  eaterId: LedgerPartyShortcode;
   mealId: MealShortcode;
   date: string;
   mealType: MealType | null;
@@ -67,15 +68,19 @@ export interface DiaryFoodRow {
   amount: MealFoodAmount | null;
   isEstimate: boolean;
   evidence: StoredMealEntryEvidence | null;
+  /** The eater said they ate it, rather than time passing. */
+  confirmed: boolean;
   intakeState: MealIntakeState;
   createdAt: Date;
 }
 
-/** A person's live direct food entries on meals dated `[from, to]`, newest first. */
-export async function readPersonFoodRows(
+/** Live direct food entries on meals dated `[from, to]`, newest first. */
+export async function readDiaryFoodRows(
   db: Database,
   params: {
-    ledgerPartyId: LedgerPartyId;
+    /** Omit for everyone in the household. */
+    ledgerPartyId?: LedgerPartyId;
+    mealType?: MealType;
     from: string;
     to: string;
     clock: IntakeClock;
@@ -84,6 +89,7 @@ export async function readPersonFoodRows(
   const rows = await getDb(db)
     .select({
       entry: mealFoodEntry,
+      eaterShortcode: ledgerParty.shortcode,
       mealShortcode: meal.shortcode,
       date: meal.date,
       mealType: meal.mealType,
@@ -100,8 +106,10 @@ export async function readPersonFoodRows(
         notDeleted(meal),
         gte(meal.date, params.from),
         lte(meal.date, params.to),
+        params.mealType ? eq(meal.mealType, params.mealType) : undefined,
       ),
     )
+    .innerJoin(ledgerParty, eq(mealFoodEntry.ledgerPartyId, ledgerParty.id))
     // Suggestions only offer sources that can still be logged.
     .leftJoin(
       product,
@@ -116,7 +124,9 @@ export async function readPersonFoodRows(
     )
     .where(
       and(
-        eq(mealFoodEntry.ledgerPartyId, params.ledgerPartyId),
+        params.ledgerPartyId
+          ? eq(mealFoodEntry.ledgerPartyId, params.ledgerPartyId)
+          : undefined,
         notDeleted(mealFoodEntry),
       ),
     )
@@ -137,6 +147,7 @@ export async function readPersonFoodRows(
     });
     return [
       {
+        eaterId: parseShortcodeFor("ledgerParty", row.eaterShortcode),
         mealId: parseShortcodeFor("meal", row.mealShortcode),
         date: row.date,
         mealType: row.mealType,
@@ -168,6 +179,7 @@ export async function readPersonFoodRows(
         amount: optionalAmountFromColumns(entry),
         isEstimate: entry.isEstimate,
         evidence: entry.evidence,
+        confirmed: entry.intakeIntent === "logged",
         intakeState: resolved.state,
         createdAt: entry.createdAt,
       },
