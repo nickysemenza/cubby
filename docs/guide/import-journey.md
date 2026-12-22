@@ -263,7 +263,9 @@ supply the active private Run shortcode. Each page checks the order selection,
 current link, ownership and retained checksum. If the classifier could not
 verify a quote, Pi can still read the completed Email through a current
 order or parcel link. That exception cannot start a browser visit or
-change the Email’s classification. The response contains compact
+change the Email’s classification. A Run on one purchase can also read the
+store's unlinked Emails that carry its order number or, without one, came near
+its date. Its context lists them as `unlinked`. The response contains compact
 text and a continuation for longer messages. Existing Run transcripts and tool traces
 can retain returned text after the source is cleared. Clearing a receipt
 blocks new reads. A missing or truncated receipt

@@ -8,6 +8,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   userId,
+  type EmailId,
   type EntityId,
   type ExpenseId,
   type FinancialTransactionId,
@@ -124,6 +125,7 @@ import {
   product,
   purchase,
   run,
+  runOperation,
   shipmentItem,
   sourceOrderObservation,
   spendingCategory,
@@ -142,11 +144,14 @@ import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
 import * as writesSwitch from "../repo/itemization-switch";
+import { offeredMails } from "../repo/order-mail";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { readRunAsks } from "../repo/repair-ask";
+import { repairReceiptSource } from "../repo/repair-receipt";
 import { readRunRepairWrites } from "../repo/repair-writes";
 import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
+import { loadRepairRun } from "./browser-command-lifecycle";
 import {
   loadPurchaseRepairContext,
   readBrowserRunStatusForGrant,
@@ -2831,6 +2836,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       headers?: Record<string, string>;
       ledgerPartyId?: Household["party"]["id"];
       linked?: boolean;
+      decision?: "linked" | "dismissed" | "distinct";
+      stored?: Partial<typeof email.$inferInsert>;
       /** Tells several mails apart. */
       mark?: string;
       receivedAt?: Date | null;
@@ -2867,7 +2874,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       const [stored] = await q()
         .update(email)
-        .set({ classification: "related", status: "completed" })
+        .set({
+          classification: "related",
+          status: "completed",
+          ...shape.stored,
+        })
         .where(eq(email.id, mail.emailId))
         .returning({ shortcode: email.shortcode });
       if (shape.linked ?? true) {
@@ -2883,7 +2894,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await seedEmailLinkDecision(ctx.db, {
           eventId: event!.id,
           purchaseId: target.id,
-          decision: "linked",
+          decision: shape.decision ?? "linked",
           evidenceChecksum: mark.repeat(64),
           decidedByUserId: ctx.actor.userId,
           proposedBy: "member",
@@ -2897,6 +2908,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       };
     };
+
+    const mailState = async () => ({
+      emails: (
+        await q().execute<{ row: unknown }>(
+          sql`SELECT to_jsonb(t) - '{updatedAt,projectionComputedAt}'::text[] AS row FROM "Email" t ORDER BY t.id`,
+        )
+      ).rows,
+      links: (
+        await q().execute<{ row: unknown }>(
+          sql`SELECT to_jsonb(t) - '{id,updatedAt}'::text[] AS row FROM "EmailPurchaseLink" t ORDER BY t."emailId", t.kind, t."eventId"`,
+        )
+      ).rows,
+      imported: await q()
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          sql`jsonb_array_length(${sourceOrderObservation.extraction}->'candidate'->'lines') = 0`,
+        ),
+    });
 
     it.each([
       ["without an order number", undefined],
@@ -2985,24 +3015,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ]);
       await reconcileObservation();
       await reconcileEmail(ctx.db, mail.emailId);
-      const mailState = async () => ({
-        emails: (
-          await q().execute<{ row: unknown }>(
-            sql`SELECT to_jsonb(t) - '{updatedAt,projectionComputedAt}'::text[] AS row FROM "Email" t ORDER BY t.id`,
-          )
-        ).rows,
-        links: (
-          await q().execute<{ row: unknown }>(
-            sql`SELECT to_jsonb(t) - '{id,updatedAt}'::text[] AS row FROM "EmailPurchaseLink" t ORDER BY t."emailId", t.kind, t."eventId"`,
-          )
-        ).rows,
-        imported: await q()
-          .select()
-          .from(sourceOrderObservation)
-          .where(
-            sql`jsonb_array_length(${sourceOrderObservation.extraction}->'candidate'->'lines') = 0`,
-          ),
-      });
       const all = async () => ({
         ...(await stateOf(target.id)),
         ...(await mailState()),
@@ -3036,6 +3048,193 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "readings_disagree",
       );
     });
+
+    /** The mail import gave up on this one: it found no order in it. */
+    const GIVEN_UP = {
+      linked: false,
+      stored: {
+        status: "unsettled",
+        orderKeys: [ORDER],
+        mailKeysChecksum: "a".repeat(64),
+        importAttempts: { revision: "a".repeat(64), count: 2 },
+      },
+    } satisfies MailShape;
+    const giveUp = async (home: Household, emailId: EmailId) => {
+      const importer = await insert(ctx.db, "run", {
+        purpose: "mail_import",
+        status: "completed",
+        trigger: "manual",
+        ledgerPartyId: home.party.id,
+        actorName: home.party.name,
+        actorEmail: "member@example.test",
+        actorLedgerPartyShortcode: home.party.shortcode,
+        actorLedgerPartyName: home.party.name,
+        actorLedgerPartyKind: home.party.kind,
+        actorUserId: ctx.actor.userId,
+      });
+      await q()
+        .insert(runOperation)
+        .values({
+          runId: importer.id,
+          operationId: `synthetic-mail-outcome:${emailId}`,
+          kind: "target_outcome",
+          state: "completed",
+          inputFingerprint: "synthetic",
+          completedAt: new Date(),
+          result: {
+            target: { entityKind: "email", entityId: emailId },
+            mailOutcome: {
+              checksum: "a".repeat(64),
+              judgment: {
+                kind: "unresolved",
+                reason: "No order in this mail.",
+                category: "unknown",
+              },
+            },
+          },
+        });
+      await reconcileEmail(ctx.db, emailId);
+    };
+
+    it.each([
+      ["without an order number", undefined],
+      ["with its number in the mail", ORDER],
+    ])(
+      "takes an unlinked receipt for a purchase %s, and undo gives the mail back",
+      async (_shape, orderId) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        const mail = await receive(home, target, GIVEN_UP);
+        await giveUp(home, mail.emailId);
+        const before = await mailState();
+        expect(before.emails).toMatchObject([
+          {
+            row: { status: "unsettled", latestOutcome: "unresolved_exhausted" },
+          },
+        ]);
+        const { itemize } = await repairRun(home, target);
+        const receipt = applied(await itemize(mail.cite));
+        expect(await mailState()).toMatchObject({
+          emails: [{ row: { linkState: "linked", latestOutcome: "imported" } }],
+          links: [{ row: { purchaseId: target.id, kind: "accepted" } }],
+        });
+        await undo(target.id, receipt.receiptRef);
+        expect(await mailState()).toEqual(before);
+      },
+    );
+
+    it("lists the unlinked receipts of a Run's purchase, and lets it read only those", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, GIVEN_UP);
+      const forged = await receive(home, target, {
+        ...GIVEN_UP,
+        mark: "b",
+        sender: "orders@forged.example",
+      });
+      const { run: active } = await repairRun(home, target);
+      const listed = async () =>
+        (await loadPurchaseRepairContext(ctx.db, active.id)).purchase!.emails;
+      expect(await listed()).toEqual([
+        {
+          shortcode: mail.cite.emailShortcode,
+          subject: "Your order",
+          receiptAvailable: true,
+          unlinked: true,
+        },
+      ]);
+      const read = async (emailShortcode: typeof mail.cite.emailShortcode) => {
+        const loaded = await loadRepairRun(ctx.db, active.id);
+        if (!loaded || !("purchaseId" in loaded.input))
+          throw new Error("target");
+        return repairReceiptSource(
+          ctx.db,
+          loaded.member,
+          loaded.input,
+          {
+            purchaseShortcode: loaded.input.purchaseShortcode,
+            emailShortcode,
+          },
+          active.id,
+          active.dispatchEventId!,
+          "before",
+          (purchaseId) => offeredMails(ctx.db, loaded, purchaseId),
+        );
+      };
+      expect(await read(mail.cite.emailShortcode)).toMatchObject({
+        emailId: mail.emailId,
+      });
+      await expect(read(forged.cite.emailShortcode)).rejects.toThrow(
+        "This receipt is unavailable",
+      );
+      // A Run Cubby starts itself must find the order's own page instead.
+      await q()
+        .update(run)
+        .set({ trigger: "scheduled" })
+        .where(eq(run.id, active.id));
+      expect(await listed()).toEqual([]);
+      await expect(read(mail.cite.emailShortcode)).rejects.toThrow(
+        "This receipt is unavailable",
+      );
+    });
+
+    const paid = (
+      amount: number,
+      rest: Partial<Claim["payments"][number]> = {},
+    ) => ({ ...claim.payments[0]!, amount, ...rest });
+    it.each<[string, string, Reading]>([
+      ["applied", "one payment of the whole order", {}],
+      ["readings_disagree", "a partial payment", { payments: [paid(12)] }],
+      [
+        "readings_disagree",
+        "a gift card and a card",
+        {
+          payments: [
+            paid(8, {
+              tender: "gift_card",
+              label: "Gift card",
+              cardLastFour: null,
+            }),
+            paid(12),
+          ],
+        },
+      ],
+      [
+        "readings_disagree",
+        "a payment without an amount",
+        { payments: [paid(20, {})].map((p) => ({ ...p, amount: null })) },
+      ],
+      [
+        "order_unclear",
+        "another doubt",
+        { warnings: ["Grand total missing", "Order pending"] },
+      ],
+      [
+        "order_unclear",
+        "a doubt about what the total covers",
+        { warnings: ["An item is missing from the total"] },
+      ],
+    ])(
+      "answers %s for a mail without a grand total, with %s",
+      async (answer, _what, reading) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          text: pageText().replace("Grand total", "Subtotal"),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: {
+            total: null,
+            confidence: "low",
+            warnings: ["Grand total is missing"],
+            tender: "not_printed",
+            ...reading,
+          },
+        });
+        const result = await itemize(mail.cite);
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
 
     it("dates an order without a printed day by the day its mail came", async () => {
       const home = await household();
@@ -3157,7 +3356,29 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       ["wrong_store", "another sender", { sender: "orders@forged.example" }],
-      ["wrong_store", "a mail not linked to it", { linked: false }],
+      ["wrong_store", "a mail a member dismissed", { decision: "dismissed" }],
+      ["wrong_store", "a mail marked distinct", { decision: "distinct" }],
+      [
+        "wrong_store",
+        "an unrelated mail",
+        { linked: false, stored: { classification: "unrelated" } },
+      ],
+      [
+        "wrong_store",
+        "a mail Cubby is unsure about",
+        { linked: false, stored: { classification: "uncertain" } },
+      ],
+      [
+        "wrong_store",
+        "a mail still being imported",
+        { linked: false, stored: { status: "researching" } },
+      ],
+      [
+        "wrong_store",
+        "an unlinked mail without the recorded number",
+        { linked: false, stored: { orderKeys: ["TEST-1002"] } },
+        { orderId: ORDER },
+      ],
       ["page_unusable", "a mail without text", { text: " " }],
       ["not_printed", "another printed total", { text: pageText("21.00") }],
       ["total_differs", "another recorded amount", {}, { amount: 21 }],

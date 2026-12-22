@@ -46,6 +46,7 @@ import { saveProductCover } from "~/domains/retailer-capture/server/operations/s
 import { isUnattended } from "~/domains/retailer-capture/server/policy/unattended-repair";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { offeredMails } from "~/domains/retailer-capture/server/repo/order-mail";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -542,6 +543,7 @@ export const runHandlers = implementOperationDomain(runContract, {
               id,
               dispatch,
               phase,
+              (purchaseId) => offeredMails(tx, active, purchaseId),
             )),
           };
         }),

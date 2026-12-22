@@ -1,6 +1,6 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   mailboxClassification,
   type RetainedMailContent,
@@ -28,37 +28,54 @@ import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { email, orderMail, vendor, vendorAccount } from "~/server/db/schema";
+import {
+  email,
+  orderMail,
+  purchase,
+  vendor,
+  vendorAccount,
+} from "~/server/db/schema";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderAuthentication } from "../policy/mail-authentication";
 import { printsAmount, refuse } from "../policy/printed-order";
-import { repairReceiptSourcesSql, unboundReceipt } from "./repair-receipt";
+import { isUnattended } from "../policy/unattended-repair";
+import { memberOwnsPurchase } from "./purchase-scope";
+import {
+  repairReceiptSourcesSql,
+  settledReceipt,
+  unboundReceipt,
+} from "./repair-receipt";
 
 /** A receipt mail as the evidence for an itemization, in place of a page. */
 
-type Scope = Pick<RepairScope, "loaded" | "target">;
+type Scope = Pick<RepairScope, "target"> & {
+  loaded: Pick<RepairScope["loaded"], "member">;
+};
 
 /** More mails than this near a purchase are too many to tell apart. */
 const MAX_MAILS = 12;
 
 /**
- * The mails linked to a purchase and, when it has no order number, the store's
- * other mails near its date, any of which could be its receipt instead.
+ * The mails linked to a purchase, and the store's mails nothing is linked to
+ * that could be its receipt: those with its order number or, when it has none,
+ * those near its date.
  */
 async function storeMails(tx: Database, { loaded, target }: Scope) {
   const { member } = loaded;
   const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source)`;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
-  const near =
-    target.orderId === null && target.date
-      ? and(
-          sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`,
-          sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
-          unboundReceipt,
-        )
+  const near = target.orderId
+    ? sql`${email.mailKeysChecksum} = ${email.checksum} AND jsonb_typeof(${email.orderKeys}) = 'array' AND ${email.orderKeys} ? ${normalizeOrderKey(target.orderId)}`
+    : target.date
+      ? sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`
       : sql`false`;
+  const unbound = and(
+    near,
+    sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
+    unboundReceipt,
+  );
   const own = and(
     eq(email.ledgerPartyId, member.ledgerPartyId),
     notDeleted(email),
@@ -78,13 +95,18 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
       receivedAt: email.receivedAt,
       shortcode: email.shortcode,
       orderKeys: email.orderKeys,
+      status: email.status,
       linked,
+      /** Fit to be cited though nothing links it. Others are only rivals. */
+      offered: sql<
+        boolean | null
+      >`${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
       stored: orderMail,
     })
     .from(email)
     .leftJoin(orderMail, retainedMailJoin)
     .where(
-      and(own, or(and(linked, isNotNull(orderMail.contentObjectKey)), near)),
+      and(own, or(and(linked, isNotNull(orderMail.contentObjectKey)), unbound)),
     )
     .orderBy(email.id);
   const senders = await senderProofVendors(
@@ -98,7 +120,9 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
   return {
     vendorIds,
     mails: sent.flatMap(({ stored, ...mail }) =>
-      stored?.contentObjectKey ? [{ ...stored, ...mail }] : [],
+      stored?.contentObjectKey
+        ? [{ ...stored, ...mail, contentObjectKey: stored.contentObjectKey }]
+        : [],
     ),
     /** Mails that could be its receipt too, but have no stored copy. */
     unread: sent.filter(({ stored }) => !stored?.contentObjectKey),
@@ -106,6 +130,38 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
 }
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
 export type LoadedMail = StoreMail & { content: RetainedMailContent };
+
+/**
+ * The mails a Run may read and cite though nothing links them to its purchase.
+ * A Run Cubby starts itself needs the order's own page while the purchase has
+ * no number, so it is offered none.
+ */
+export async function offeredMails(
+  db: Database,
+  { member, run }: Pick<RepairScope["loaded"], "member" | "run">,
+  purchaseId: string,
+) {
+  const [target] = await repositoryQueries(db)
+    .select()
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", purchaseId)),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      ),
+    );
+  if (!target || (!target.orderId && isUnattended(run))) return [];
+  const { mails } = await storeMails(db, { loaded: { member }, target });
+  if (mails.length > MAX_MAILS) return [];
+  return mails
+    .filter(({ linked, offered }) => offered && !linked)
+    .map(({ id: orderMailId, rawChecksum: checksum, ...mail }) => ({
+      ...mail,
+      orderMailId,
+      checksum,
+    }));
+}
 
 /** Read the mails a request needs. Runs outside every transaction and lock. */
 export async function loadOrderMails(
@@ -147,13 +203,14 @@ export async function citedOrderMail(
   )
     refuse("page_unusable", "The purchase's mails changed while being read.");
   const at = mails.findIndex(
-    ({ shortcode, linked }) => linked && shortcode === emailShortcode,
+    ({ shortcode, linked, offered }) =>
+      (linked || offered) && shortcode === emailShortcode,
   );
   const mail = loaded[at];
   if (!mail)
     return refuse(
       "wrong_store",
-      "This is not a receipt mail linked to this purchase that its store is proven to have sent.",
+      "This is not a receipt mail of this purchase that its store is proven to have sent.",
     );
   const pages = loaded.map((entry) => mailPage(entry));
   const page = pages[at]!;
@@ -231,6 +288,7 @@ export async function citedOrderMail(
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,
+      status: mail.status,
       externalKey: `${mail.provider}:${mail.mailboxId}:${mail.messageId}`,
     },
     vendor: {

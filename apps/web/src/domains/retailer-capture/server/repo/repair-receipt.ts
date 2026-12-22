@@ -56,6 +56,7 @@ import { observedParcelOrders } from "../policy/order-finding";
 import { receiptOrderDestination } from "../policy/receipt-order-page";
 import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
+import type { offeredMails } from "./order-mail";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
 const noReceiptExclusion = sql`
@@ -68,6 +69,12 @@ export const unboundReceipt = sql`
  NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
  AND NOT EXISTS (${emailAcceptedEvidenceSql(true, "ignore")})
  AND ${noReceiptExclusion}
+`;
+
+/** The import is done with this mail, and its text is still there to read. */
+export const settledReceipt = sql`
+ "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
+ AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
 `;
 
 // A failed model quote cannot undo a current source link. It cannot
@@ -124,8 +131,7 @@ export const repairReceiptSourcesSql = (
  WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId}
  AND ("Email".classification=${mailboxClassification.enum.related}
       ${purpose === "read" ? sql`OR (${linkedProofFailure})` : sql``})
- AND "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
- AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
+ AND ${settledReceipt}
  AND (m."vendorId" IS NULL OR m."vendorId"=p."vendorId") AND m."contentObjectKey" IS NOT NULL
 `;
 
@@ -299,6 +305,8 @@ export async function repairReceiptSource(
   runId: RunId,
   generation: string,
   phase: "before" | "after",
+  /** The unlinked mails the Run was told of, which it may read as well. */
+  offered: (purchaseId: string) => ReturnType<typeof offeredMails>,
 ): Promise<RepairReceiptSource> {
   const { purchaseShortcode, emailShortcode, continuation, pdfChecksum } =
     request;
@@ -335,7 +343,7 @@ export async function repairReceiptSource(
   const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.shortcode}=${purchaseShortcode} AND ${scope} AND ${memberOwnsPurchase(member)} AND ${notDeleted(purchase)}`;
   // A shortcode alone never selects a blob. Recheck the current link and
   // both sides of the retained Mail pointer on every continuation.
-  const row = (
+  const [linked] = (
     await repositoryQueries(db).execute<{
       emailId: string;
       orderMailId: string;
@@ -346,7 +354,15 @@ export async function repairReceiptSource(
  FROM (${repairReceiptSourcesSql(requested, member)}) receipt
  WHERE receipt.shortcode=${emailShortcode}
  `)
-  ).rows[0];
+  ).rows;
+  const row =
+    linked ??
+    (target.targetKind !== "vendor_account" &&
+    target.purchaseShortcode === purchaseShortcode
+      ? (await offered(target.purchaseId)).find(
+          ({ shortcode }) => shortcode === emailShortcode,
+        )
+      : undefined);
   if (!row || (continuation && continuation.checksum !== row.checksum))
     throw createAppError(
       "RUN_CONTROL_REFUSED",

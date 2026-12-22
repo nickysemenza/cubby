@@ -431,6 +431,7 @@ const repairPurchaseSnapshot = z.object({
       shortcode: z.string(),
       subject: z.string().nullable(),
       receiptAvailable: z.boolean(),
+      unlinked: z.literal(true).optional().describe("May be another order's."),
     }),
   ),
   shopOrders: z.array(

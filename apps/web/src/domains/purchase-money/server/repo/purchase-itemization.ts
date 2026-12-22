@@ -12,6 +12,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   holdForReview,
@@ -50,6 +51,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  email,
   entityExternalId,
   expense,
   expenseAttribution,
@@ -292,7 +294,11 @@ const receiptSchema = z.object({
   commandId: z.string().nullable(),
   /** The mail it was proved against instead, as it was then. */
   mail: z
-    .object({ emailId: z.string(), checksum: z.string() })
+    .object({
+      emailId: z.string(),
+      checksum: z.string(),
+      status: emailStatus.optional(),
+    })
     .nullable()
     .default(null),
   /** The model behind the claim, the one behind the blind reading, and that
@@ -1005,6 +1011,18 @@ export async function undoPurchaseItemization(
       ),
     );
     if (receipt.mail) emailIds.add(receipt.mail.emailId);
+    // Booking it settled a mail the import still had open. Open it again.
+    if (receipt.mail?.status === emailStatus.enum.unsettled)
+      await q
+        .update(email)
+        .set({ status: receipt.mail.status, updatedAt: now })
+        .where(
+          and(
+            eq(email.id, parseEntityId("email", receipt.mail.emailId)),
+            eq(email.checksum, receipt.mail.checksum),
+            eq(email.status, emailStatus.enum.completed),
+          ),
+        );
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
 
     if (
