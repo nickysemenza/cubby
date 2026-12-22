@@ -1,4 +1,5 @@
 import {
+  browserEvidenceRefusal,
   browserEvidenceRunInput,
   historyOrderNumber,
   type RepairAdmission,
@@ -78,10 +79,23 @@ type Browser = { grantId: string; member: CaptureMember };
 
 /** This browser's own history checks that found their order, while it is
  * still connected. A later check of an order takes over its client key. The
- * binding names the account, login, history and purchase each was made for. */
+ * binding names the account, login, history and purchase each was made for.
+ * One from before this browser met another login there is stale, whatever ended
+ * that stop: it says nothing now, but its order was looked for already. */
 async function foundChecks(db: Database, { grantId, member }: Browser) {
   const rows = await repositoryQueries(db)
-    .select({ input: run.input, endedAt: run.endedAt })
+    .select({
+      input: run.input,
+      endedAt: run.endedAt,
+      stale: sql<boolean>`EXISTS (SELECT 1 FROM ${run} other
+        WHERE ${notDeleted("other")} AND other."ledgerPartyId" = ${member.ledgerPartyId}
+          AND other.input->>'grantId' = ${grantId}
+          AND other.input->'approval'->>'vendorAccount' = ${run.input}->'approval'->>'vendorAccount'
+          AND (other.input->>'otherLoginAt' IS NOT NULL
+            OR other.input->'result'->>'reason' = ${browserEvidenceRefusal.enum.identity})
+          AND coalesce((other.input->>'otherLoginAt')::timestamptz AT TIME ZONE 'UTC',
+            other."endedAt") >= ${run.endedAt})`,
+    })
     .from(run)
     .innerJoin(
       browserCompanionGrant,
@@ -105,13 +119,13 @@ async function foundChecks(db: Database, { grantId, member }: Browser) {
     )
     .orderBy(asc(run.endedAt), asc(run.id));
   return new Map(
-    rows.flatMap(({ input, endedAt }) => {
+    rows.flatMap(({ input, endedAt, stale }) => {
       const check = browserEvidenceRunInput.safeParse(input).data;
       return check?.approval.kind === "missing_order"
         ? [
             [
               check.binding,
-              { orderNumber: check.approval.orderNumber, endedAt },
+              { orderNumber: check.approval.orderNumber, endedAt, stale },
             ] as const,
           ]
         : [];
@@ -233,6 +247,7 @@ export async function* repairableOrders(
     const check = checked ? checks.get(checked) : undefined;
     const found =
       check && normalizeOrderKey(check.orderNumber) === key ? check : undefined;
+    if (found?.stale) continue;
     let admission: RepairAdmission;
     if (found && checked)
       admission = {

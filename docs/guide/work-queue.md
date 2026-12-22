@@ -545,8 +545,10 @@ Runs for that account, and Work says "Needs sign-in" on its Purchases. Two thing
 end the stop: a later history check that finds an order there, or an order or
 order list of that store that the same browser reads after it for a Run the member started.
 A history check that meets another person's login also ends these Runs for the
-account. Only a later check by the same browser that finds an order there ends
-that stop.
+account. A later check by the same browser that finds an order there ends
+that stop, and so does a repair the member starts at that store. Their start also ends a
+stop by a browser that is disconnected. It proves no login, so a Run Cubby starts there
+still has to show whose login it is before it saves anything.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet

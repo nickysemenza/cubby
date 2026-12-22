@@ -3,10 +3,13 @@ import {
   browserCommandStatus,
   browserEvidenceRefusal,
 } from "@cubby/schemas/browser-repair";
-import { runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
-import { browserAgentCommand } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
 
@@ -31,6 +34,10 @@ const asksMember = sql.join(
  * one. That takes a later history check that finds an order, after another
  * login by the same browser. After a sign-in or a check, an order or order list
  * of that store does too, once that browser read it for a Run its member started.
+ *
+ * A stop for another login, or by a browser that is gone, also ends when the
+ * member starts a repair at that store. That proves no login: a Run Cubby
+ * starts there still has to, before it saves anything.
  */
 export const stoppedAccounts = sql`(
   SELECT account.id, account."vendorId", account."ledgerPartyId"
@@ -73,4 +80,12 @@ export const stoppedAccounts = sql`(
         AND page.status = ${browserCommandStatus.enum.completed} AND page."completedAt" > stop.at
         AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`)}
         AND page.observation->>'kind' IN (${kind.enum.order}, ${kind.enum.order_list})
-        AND page.observation->'challenge'->>'detected' = 'false'))`;
+        AND page.observation->'challenge'->>'detected' = 'false')
+    AND NOT EXISTS (SELECT 1 FROM ${run} own
+      WHERE ${notDeleted("own")} AND own.purpose = ${runPurpose.enum.purchase_repair}
+        AND own.trigger = ${runTrigger.enum.manual}
+        AND own.input->>'productId' IS NULL
+        AND own."ledgerPartyId" = account."ledgerPartyId"
+        AND own."vendorId" = account."vendorId" AND own."createdAt" > stop.at
+        AND (stop.other_login OR NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} met
+          WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL))))`;

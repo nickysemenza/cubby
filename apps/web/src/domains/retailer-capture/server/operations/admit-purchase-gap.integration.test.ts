@@ -49,6 +49,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
+  browserCompanionGrant,
   browserOrderLocator,
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
@@ -1266,11 +1267,6 @@ describe("a repair Run that Cubby starts by itself", () => {
         const { home, code } = await started();
         await historyChallenge(home, { reason: "identity", paused: true });
         await finish(code);
-        const { runShortcode } = await repairAsMember(home, code);
-        await visit(runShortcode, pageOf("SYN-1001"));
-        await report(home.primary, await claimed(home.primary), {
-          text: "Order SYN-1001",
-        });
         const open = () =>
           q().$count(
             vendorAccount,
@@ -1979,28 +1975,12 @@ describe("a repair Run that Cubby starts by itself", () => {
       }
     }
 
-    /** A Run that has read its page, up to the write. */
-    async function readyToItemize({
-      checked = true,
-      ending = "4242",
-      /** Charged apart from the rest of the order. */
-      tip = 0,
-      printed = `Visa${ending && ` ending in ${ending}`} $${20 + tip}.00`,
-      /** Days from the order to the date Cubby recorded. */
-      lag = 0,
-      ...change
-    }: {
-      checked?: boolean;
-      ending?: string;
-      tip?: number;
-      printed?: string;
-      lag?: number;
-      account?: "none";
-      pinned?: boolean;
-    } = {}) {
-      const home = await household();
-      const target = await home.order("SYN-1001", change);
-      const day = shiftPlainDate(target.date!, -lag);
+    /** Its bank placeholder, paid in full by its member's own card. */
+    async function pay(
+      home: Awaited<ReturnType<typeof household>>,
+      target: { id: PurchaseId; date: string | null },
+      day = target.date!,
+    ) {
       const card = await insert(ctx.db, "financialAccount", {
         name: "Synthetic card",
         identity: { kind: "cash" },
@@ -2044,6 +2024,32 @@ describe("a repair Run that Cubby starts by itself", () => {
         purchaseId: target.id,
         amountMinor: 2000n,
       });
+      return { card, charge };
+    }
+
+    /** A Run that has read its page, up to the write. */
+    async function readyToItemize({
+      checked = true,
+      ending = "4242",
+      /** Charged apart from the rest of the order. */
+      tip = 0,
+      printed = `Visa${ending && ` ending in ${ending}`} $${20 + tip}.00`,
+      /** Days from the order to the date Cubby recorded. */
+      lag = 0,
+      ...change
+    }: {
+      checked?: boolean;
+      ending?: string;
+      tip?: number;
+      printed?: string;
+      lag?: number;
+      account?: "none";
+      pinned?: boolean;
+    } = {}) {
+      const home = await household();
+      const target = await home.order("SYN-1001", change);
+      const day = shiftPlainDate(target.date!, -lag);
+      const { card, charge } = await pay(home, target, day);
       if (tip) await chargedApart(home, target, charge, tip);
       if (checked) await home.check();
       const code = await home.admit();
@@ -2373,6 +2379,119 @@ ${printed}`;
           expect(await lines()).toBe(0);
         },
       );
+
+      describe("a stop of the store account", () => {
+        /** A browser that is gone by now met a stop there, a day ago unless
+         * the test says when. */
+        async function stoppedBefore(
+          { home }: { home: Awaited<ReturnType<typeof household>> },
+          change: { login?: "other"; at?: Date; grant?: ActiveGrant } = {},
+        ) {
+          const met = change.grant ?? (await browser(ctx.actor.userId));
+          const at = change.at ?? new Date(Date.now() - 86_400_000);
+          const reason = change.login ? "identity" : "challenge";
+          const check = await insert(ctx.db, "run", {
+            actorUserId: ctx.actor.userId,
+            ledgerPartyId: home.party.id,
+            actorName: "Synthetic member",
+            actorEmail: "",
+            purpose: "background",
+            status: "failed",
+            trigger: "scheduled",
+          });
+          const input = {
+            kind: "browser_evidence",
+            grantId: met.grantId,
+            approval: { vendorAccount: home.profile.vendorAccount },
+            result: { kind: "refused", reason },
+            [change.login ? "otherLoginAt" : "challengedAt"]: at.toISOString(),
+          };
+          await q()
+            .update(run)
+            .set({ endedAt: at, input: sql`${JSON.stringify(input)}::jsonb` })
+            .where(eq(run.id, check.id));
+          if (change.grant) return;
+          await q()
+            .update(browserCompanionGrant)
+            .set({ revokedAt: new Date() })
+            .where(eq(browserCompanionGrant.id, met.grantId));
+        }
+        const ended = ({ account }: Awaited<ReturnType<typeof household>>) =>
+          q().$count(
+            vendorAccount,
+            signedInSince({ vendorAccountId: account.id }),
+          );
+
+        it.each([
+          ["of another login", { login: "other" as const }],
+          ["by a browser that is gone", {}],
+        ])(
+          "%s ends once its member starts a Run there",
+          async (_what, stop) => {
+            const home = await household();
+            await home.order("SYN-1001");
+            await home.check();
+            const code = await home.admit();
+            await finish(code);
+            await finish((await repairAsMember(home, code)).runShortcode);
+            // The check, and the member's own earlier Run, came before the stop.
+            const before = new Date(Date.now() - 2 * 86_400_000);
+            await q().update(run).set({ createdAt: before, endedAt: before });
+            await stoppedBefore({ home }, stop);
+            expect(await ended(home)).toBe(0);
+            const { runShortcode } = await repairAsMember(home, code);
+            expect(await ended(home)).toBe(1);
+            const own = eq(run.shortcode, runShortcode);
+            await q().update(run).set({ trigger: "scheduled" }).where(own);
+            expect(await ended(home)).toBe(0);
+            // One about a product opens nobody's orders.
+            await q()
+              .update(run)
+              .set({
+                trigger: "manual",
+                input: sql`${run.input} || '{"productId":"any"}'::jsonb`,
+              })
+              .where(own);
+            expect(await ended(home)).toBe(0);
+          },
+        );
+
+        it.each([
+          ["before the other login", 86_400_000, false],
+          ["at the same moment", 0, false],
+          ["before it, for a paid order", 86_400_000, true],
+        ])(
+          "ended by a later check, starts nothing from one made %s",
+          async (_when, earlier, paid) => {
+            const home = await household();
+            const stale = await home.order("SYN-1002");
+            await home.order("SYN-1003", { daysAgo: 5 });
+            expect((await home.check()).toSorted()).toEqual([
+              "SYN-1002",
+              "SYN-1003",
+            ]);
+            if (paid) await pay(home, stale);
+            // The later check of the other order is what ended this stop.
+            const at = new Date(Date.now() - 86_400_000);
+            await stoppedBefore(
+              { home },
+              { login: "other", at, grant: home.primary },
+            );
+            await q()
+              .update(run)
+              .set({ endedAt: new Date(at.getTime() - earlier) })
+              .where(
+                sql`${run.input}->'approval'->>'orderNumber' = 'SYN-1002'`,
+              );
+            const code = await home.admit();
+            expect((await load(code)).input).toMatchObject({
+              initialUrl: pageOf("SYN-1003"),
+            });
+            await finish(code);
+            expect(await home.admit()).toBeNull();
+          },
+        );
+      });
 
       it("keeps the proof to the dispatch that gave it", async () => {
         const ready = await readyToItemize({ checked: false });
