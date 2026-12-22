@@ -939,7 +939,8 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
      * relation path: `count` of the related records, or `sum`/`min`/`max` of
      * the path's terminal stored field (`"expenses.cost"`). Every step reads
      * live rows; `absent` keeps only related rows whose listed stored fields
-     * are NULL (an unpriced line count). The repository passes no SQL.
+     * are NULL (an unpriced line count), and `unset` those whose listed
+     * boolean fields are false (`future`). The repository passes no SQL.
      */
     z.strictObject({
       // Literals, not z.enum: aggregate names are SQL words, not schema
@@ -953,6 +954,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       via: nonEmptyString(),
       icon: enumIconSchema.optional(),
       absent: z.array(nonEmptyString()).min(1).optional(),
+      unset: z.array(nonEmptyString()).min(1).optional(),
       stored: derivedStoreSchema.optional(),
     }),
     z.strictObject({

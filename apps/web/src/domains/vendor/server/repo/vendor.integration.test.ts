@@ -464,6 +464,17 @@ describe("vendor repository — spend rollup", () => {
       purchaseId: charge.id,
     });
 
+    // A planned line is not spend yet.
+    await createRepoEntity(ctx, "expense", {
+      date: "2027-01-15",
+      name: "planned line",
+      trade: "other",
+      costType: "materials",
+      cost: 400,
+      future: true,
+      purchaseId: charge.id,
+    });
+
     const row = await readVendorById(ctx.db, vendorId);
     expect(row.spend).toBe(75);
     expect(row.spend).not.toBe(charge.statedTotal);

@@ -1,6 +1,7 @@
 import {
   refreshNegativeAdjustmentShares,
   refreshPlannedLineTotals,
+  refreshSearchedSpend,
   refreshShipmentActivity,
 } from "./db-migrate";
 import { spendingCategoryAllocationSchema } from "@cubby/schemas/spending-classification";
@@ -222,6 +223,69 @@ it("recomputes stored Purchase totals that still count a planned line", async ()
   await refreshPlannedLineTotals(db);
   const again = await db.execute<{ entityId: string }>(
     sql`SELECT "entityId" FROM "DerivedDirtyTarget" WHERE compute = 'table:Purchase' AND "entityId" = ${order.id}`,
+  );
+  expect(again.rows).toEqual([]);
+});
+
+it("shows incurred totals in search after a line edit and after a deploy", async () => {
+  const db = getDb(ctx.db);
+  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Searched spend fixture",
+  });
+  const product = await insertFieldsFixture(ctx.db, "product", {
+    name: "Searched spend item",
+    brandId: vendor.id,
+  });
+  const order = await createPurchaseEventRecord(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-09-01",
+    defaultTrade: "other",
+  });
+  const line = (cost: number, future: boolean) =>
+    createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic line",
+      cost: nullableWholeCentToMinor(cost),
+      date: "2026-09-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      future,
+      productId: product.id,
+      purchaseId: order.id,
+    });
+  const totals = async () => {
+    await drainStoredDerived(ctx.db);
+    const { rows } = await db.execute<Record<string, number>>(sql`
+      SELECT
+        (SELECT ("fieldFacts" #>> '{fields,expenseTotal,result,decision,outcome,value}')::float8
+          FROM "SearchDocument" WHERE "entityId" = ${order.id}) AS purchase,
+        (SELECT ("fieldFacts" #>> '{fields,spend,result,decision,outcome,value}')::float8
+          FROM "SearchDocument" WHERE "entityId" = ${vendor.id}) AS seller,
+        (SELECT "brandSpendCents"::float8 / 100
+          FROM "VendorReadSnapshot" WHERE "vendorId" = ${vendor.id}) AS brand`);
+    return rows[0];
+  };
+  const paid = await line(100, false);
+  expect(await totals()).toEqual({ purchase: 100, seller: 100, brand: 100 });
+  await line(30, true);
+  await db.execute(
+    sql`UPDATE "Expense" SET "costMinor" = 12000 WHERE id = ${paid.id}`,
+  );
+  expect(await totals()).toEqual({ purchase: 120, seller: 120, brand: 120 });
+
+  // What the previous Worker stored.
+  await db.execute(sql`UPDATE "SearchDocument"
+    SET "fieldFacts" = replace("fieldFacts"::text, '"value": 120', '"value": 150')::jsonb
+    WHERE "entityId" IN (${order.id}, ${vendor.id})`);
+  await db.execute(
+    sql`UPDATE "VendorReadSnapshot" SET "brandSpendCents" = 15000 WHERE "vendorId" = ${vendor.id}`,
+  );
+  await refreshSearchedSpend(db);
+  expect(await totals()).toEqual({ purchase: 120, seller: 120, brand: 120 });
+
+  await refreshSearchedSpend(db);
+  const again = await db.execute<{ entityId: string }>(
+    sql`SELECT "entityId" FROM "DerivedDirtyTarget" WHERE "entityId" IN (${order.id}, ${vendor.id})`,
   );
   expect(again.rows).toEqual([]);
 });

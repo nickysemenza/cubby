@@ -1255,7 +1255,7 @@ const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "vendor.brandSpend",
           description:
-            "Sum of live Expense.cost linked to live products carrying this brand through live purchases, across all sellers, including refunds. Expenses without a linked product cannot be attributed to a brand. This can overlap seller spend and is not additive with it.",
+            "Sum of live Expense.cost linked to live products carrying this brand through live purchases, across all sellers, including refunds. Planned lines are left out. Expenses without a linked product cannot be attributed to a brand. This can overlap seller spend and is not additive with it.",
           readPath: "brandSpend",
         },
         validation: readOnly(money),
@@ -1392,7 +1392,7 @@ const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "vendor.spend",
           description:
-            "Vendor spend is the sum of cost across live expenses whose purchase belongs to this vendor, including refunds.",
+            "Vendor spend is the sum of cost across live expenses whose purchase belongs to this vendor, including refunds. Planned lines are left out.",
           readPath: "spend",
           sourceDependencies: [
             { path: "purchaseCount", label: "Live purchase count" },
@@ -1482,7 +1482,8 @@ const { definition, readSchemas } = defineEntityModel({
 
     derived: {
       role: { type: "enum", options: ["seller", "brand", "both", "unused"] },
-      spend: { rollup: "sum", via: "expenses.cost" },
+      // Incurred lines only, as a Purchase's own total counts them.
+      spend: { rollup: "sum", via: "expenses.cost", unset: ["future"] },
       purchaseCount: { rollup: "count", via: "purchases" },
       brandedProductCount: { rollup: "count", via: "branded-products" },
       brandCategoryCount: { type: "number" },
@@ -1536,7 +1537,13 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "Expense",
             match: { productId: "id" },
-            columns: ["productId", "purchaseId", "cost", "deletedAt"],
+            columns: [
+              "productId",
+              "purchaseId",
+              "costMinor",
+              "future",
+              "deletedAt",
+            ],
             path: [{ table: "Product", from: "id", to: "brandId" }],
           },
           {
@@ -1973,7 +1980,24 @@ const { definition, readSchemas } = defineEntityModel({
     ],
   },
 
-  search: { mode: "semantic", inputs: [...imageDescriptionInputs("vendor")] },
+  search: {
+    mode: "semantic",
+    inputs: [
+      ...imageDescriptionInputs("vendor"),
+      // Hits show the seller's Purchase count and spend.
+      {
+        table: "Purchase",
+        match: { vendorId: "id" },
+        columns: ["vendorId", "deletedAt"],
+      },
+      {
+        table: "Expense",
+        match: { purchaseId: "id" },
+        columns: ["purchaseId", "costMinor", "future", "deletedAt"],
+        path: [{ table: "Purchase", from: "id", to: "vendorId" }],
+      },
+    ],
+  },
   capabilities: {
     suggestions: [],
     images: {

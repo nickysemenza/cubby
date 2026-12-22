@@ -1850,6 +1850,12 @@ const { definition, readSchemas } = defineEntityModel({
     inputs: [
       ...imageDescriptionInputs("purchase"),
       { table: "Vendor", match: { id: "vendorId" } },
+      // Hits show the Purchase's total.
+      {
+        table: "Expense",
+        match: { purchaseId: "id" },
+        columns: ["purchaseId", "costMinor", "future", "deletedAt"],
+      },
     ],
   },
   capabilities: {

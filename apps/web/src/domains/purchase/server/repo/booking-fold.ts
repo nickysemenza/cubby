@@ -141,6 +141,10 @@ export async function readPurchaseBookings(
 export const bookingSum = (lines: BookingLine[]): bigint =>
   lines.reduce((sum, line) => sum + (line.cost ?? 0n), 0n);
 
+/** What the lines add to spend: planned ones add nothing. */
+export const incurredSum = (lines: BookingLine[]): bigint =>
+  bookingSum(lines.filter((line) => !line.future));
+
 const differs = <T>(a: T | null, b: T | null) =>
   a !== null && b !== null && a !== b;
 
@@ -451,8 +455,7 @@ export function planFold(
     (sum, amount) => sum + amount,
     0n,
   );
-  const charge =
-    statedTotal ?? bookingSum(lines.filter((line) => !line.future));
+  const charge = statedTotal ?? incurredSum(lines);
   const abs = (amount: bigint) => (amount < 0n ? -amount : amount);
   if (abs(allocated) > abs(charge))
     reasons.push("The combined bank allocations exceed the retained charge.");

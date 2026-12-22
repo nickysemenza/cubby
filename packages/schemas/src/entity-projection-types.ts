@@ -156,6 +156,7 @@ type GeneratedRollup<E extends string = Entity> = {
   readonly target: E;
   readonly column: string | null;
   readonly absent: readonly string[];
+  readonly unset: readonly string[];
 };
 
 /**

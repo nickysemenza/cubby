@@ -11,7 +11,7 @@ import {
   derivedWriteOpSchema,
 } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
@@ -51,7 +51,7 @@ function computeVendorReadSnapshotRowsSql(vendorIdsSql?: SQL): SQL {
       SELECT
         bp.vendor_id,
         bp.product_id,
-        sum(e."costMinor")::bigint AS spend_cents
+        coalesce(sum(e."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("e"))}), 0)::bigint AS spend_cents
       FROM brand_products bp
       JOIN "Expense" e
         ON e."productId" = bp.product_id AND ${notDeleted("e")}

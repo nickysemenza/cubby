@@ -3,7 +3,7 @@ import {
   type VendorCreateInput,
   type VendorUpdateData,
 } from "@cubby/schemas/entities/vendor";
-/** Vendor spend is derived only from `SUM(Expense.cost)` through live purchases. */
+/** Vendor spend is `SUM(Expense.cost)` of incurred lines through live purchases. */
 import {
   vendorRawOut as rawVendorOut,
   type VendorRawOut as RawVendorOut,
@@ -69,6 +69,7 @@ import {
   assertBookingFolds,
   bookingFoldBlockers,
   bookingSum,
+  incurredSum,
   planFold,
   readPurchaseBookings,
   type BookingFold,
@@ -110,6 +111,7 @@ import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import {
   getDb,
@@ -297,6 +299,7 @@ const vendorPurchasedBrandProductCount = vendorBrandedProducts()
 const vendorBrandSpend = vendorBrandedProducts()
   .join(expense, (e, g) => eq(e.productId, g.id))
   .where((e) => related(purchase, (p) => eq(p.id, e.purchaseId)).exists())
+  .where((e) => actualExpense(e.future))
   .sum((e) => sql`${e.cost}::numeric / 100`);
 
 const vendorDocumentedPurchaseCount = sql<number>`(SELECT count(*)::int FROM "Purchase" vp
@@ -1654,7 +1657,7 @@ export async function previewVendorMerge(
         if (booking)
           spend.set(
             vendorId,
-            (spend.get(vendorId) ?? 0n) + bookingSum(booking.lines),
+            (spend.get(vendorId) ?? 0n) + incurredSum(booking.lines),
           );
       }
       const dollars = (minor: bigint) => Number(minor) / 100;
@@ -1680,9 +1683,9 @@ export async function previewVendorMerge(
           booking.rule === "c"
             ? total
             : total +
-              bookingSum(booking.survivor.lines) +
-              bookingSum(booking.absorbed.lines) -
-              bookingSum(booking.after.lines),
+              incurredSum(booking.survivor.lines) +
+              incurredSum(booking.absorbed.lines) -
+              incurredSum(booking.after.lines),
         0n,
       );
       const describe = (booking: BookingFold["survivor"]) => ({
