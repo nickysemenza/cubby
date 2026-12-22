@@ -20,6 +20,18 @@ import { foldTitle } from "./order-item-evidence";
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;
 
+/** Nothing has shown yet whose login the browser has. Only an order page that
+ * matches the recorded payment in full does, so nothing is saved before. */
+export const loginUnproven = ({
+  run,
+  input,
+}: {
+  run: Parameters<typeof isUnattended>[0];
+  input: { admission?: RepairAdmission } | object;
+}) =>
+  isUnattended(run) &&
+  !("admission" in input && input.admission?.accountIdentityDigest);
+
 /** An address in one spelling, or null when its encoding could be read in
  * more than one way. */
 function plainAddress(url: URL) {
@@ -68,14 +80,14 @@ export async function namesOrder(
   const digests = spelled.map((own) => sha256Hex(url.origin + own));
   if (
     listed?.toLowerCase() === path.toLowerCase() ||
-    (await Promise.all(digests)).includes(history.key)
+    (history && (await Promise.all(digests)).includes(history.key))
   )
     return false;
   return (
     address.parts.some(named) ||
     (address.query.some(([, value]) => named(value)) &&
       index?.origin === url.origin &&
-      (await sha256Hex(index.origin + index.pathname)) === history.key)
+      (await sha256Hex(index.origin + index.pathname)) === history?.key)
   );
 }
 

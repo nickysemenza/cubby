@@ -59,6 +59,8 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorAccount } from "~/server/db/schema";
 import {
   expense,
+  financialAccount,
+  financialTransaction,
   financialTransactionAllocation,
   image,
   purchase,
@@ -1663,7 +1665,7 @@ describe("a repair Run that Cubby starts by itself", () => {
     });
 
     /** A Run that has read its page, up to the write. */
-    async function readyToItemize() {
+    async function readyToItemize({ checked = true, ending = "4242" } = {}) {
       const home = await household();
       const target = await home.order("SYN-1001");
       const day = target.date!;
@@ -1710,7 +1712,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         purchaseId: target.id,
         amountMinor: 2000n,
       });
-      await home.check();
+      if (checked) await home.check();
       const code = await home.admit();
       const active = await load(code);
       await visit(code, pageOf("SYN-1001"));
@@ -1725,7 +1727,7 @@ Qty: 1
 $8.00
 Grand total $20.00
 Payment method
-Visa ending in 4242 $20.00`;
+Visa${ending && ` ending in ${ending}`} $20.00`;
       await report(home.primary, command, { text });
       const claim = {
         orderId: "SYN-1001",
@@ -1746,9 +1748,9 @@ Visa ending in 4242 $20.00`;
         payments: [
           {
             tender: "card" as const,
-            label: "Visa ending in 4242",
+            label: ending ? `Visa ending in ${ending}` : "Visa",
             amount: 20,
-            cardLastFour: "4242",
+            cardLastFour: ending || null,
           },
         ],
         refunds: [],
@@ -1787,8 +1789,62 @@ Visa ending in 4242 $20.00`;
             ),
           },
         );
-      return { home, target, code, itemize, enter, pageRef, text };
+      return { home, target, code, charge, itemize, enter, pageRef, text };
     }
+
+    describe("without a history check", () => {
+      const lines = () =>
+        q().$count(expense, eq(expense.lineBasis, "item_line"));
+
+      it("saves nothing before the order page matches the payment in full", async () => {
+        const ready = await readyToItemize({ checked: false });
+        const { target, code, itemize, enter, pageRef } = ready;
+        const { input } = await load(code);
+        expect(input).toMatchObject({ admission: { orderNumber: "SYN-1001" } });
+        expect(input).not.toHaveProperty("admission.accountIdentityDigest");
+        const save = () =>
+          saveOrderPage(
+            ctx.db,
+            { ...ctx.actor, writeSource: "pi_repair" },
+            enter,
+            {
+              requestKey: "page",
+              purchaseShortcode: parseShortcodeFor(
+                "purchase",
+                target.shortcode,
+              ),
+              pageRef,
+              orderId: "SYN-1001",
+            },
+          );
+        await expect(save()).rejects.toThrow(/Itemize this purchase first/);
+        expect(await itemize()).toMatchObject({ status: "applied" });
+        expect(await save()).toMatchObject({ status: "applied" });
+      });
+
+      it.each(["no printed card", "unknown card", "another day"] as const)(
+        "changes nothing for %s",
+        async (gap) => {
+          const { itemize, charge } = await readyToItemize({
+            checked: false,
+            ...(gap === "no printed card" && { ending: "" }),
+          });
+          if (gap === "unknown card")
+            await q().update(financialAccount).set({ cardNumbers: [] });
+          if (gap === "another day")
+            await q()
+              .update(financialTransaction)
+              .set({ transactionDate: shiftPlainDate(today(), -25) })
+              .where(eq(financialTransaction.id, charge.id));
+          expect(await itemize()).toMatchObject({
+            status: "refused",
+            reason: "needs_member",
+            field: "payments",
+          });
+          expect(await lines()).toBe(0);
+        },
+      );
+    });
 
     it("asks only what its member has to decide", async () => {
       const { home, target, pageRef, enter } = await readyToItemize();

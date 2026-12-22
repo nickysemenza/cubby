@@ -493,9 +493,11 @@ an older proposal saved, it names the Run to undo it in. It also refuses once th
 vendor.
 
 The same setting has an `unattended` flag. It is off until a member
-turns it on. With it on, Cubby starts a repair by itself for a recent Purchase that lacks its
-items, but only in the browser whose own history check found that order. Such
-a Run makes the same four changes as any other, for that one Purchase alone,
+turns it on. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
+items. It needs one of two permits, both tied to one browser. Either that
+browser's own history check found the order, or the Purchase has a recorded payment
+and the order page itself shows whose login it is: its number, date, total and
+card must all match before anything is saved. Such a Run makes the same four changes as any other, for that one Purchase alone,
 and asks its owner where only they can decide. The order page must stay
 at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
 its text and tables, and drops any other page unread. It keeps a link only
@@ -505,10 +507,10 @@ the listing of an item whose Product has no cover. Of a listing Cubby keeps
 the title and the photos. Pictures of an order page never leave the browser.
 Capture neither reveals nor uploads them, and a Capture build too old for that is never given any of its pages.
 The order number has to be a part of the address's path. If it is only in the
-query, the vendor's saved order list address must be the history page the
-browser checks, and the order page another one. Any other store waits for a
+query, the vendor needs a saved order list address, which the order page must
+differ from. After a history check it must also be the page that was checked. Any other store waits for a
 member. Everything the Run started on is checked again before each page, model
-request and write: the flag, the newest check of that order, the member's
+request and write: the flag, the permit, the member's
 blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
 Runs for that account until a later history check finds an order there. The

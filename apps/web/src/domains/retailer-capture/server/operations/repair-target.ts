@@ -14,6 +14,10 @@ import { and, eq, ne, or, type SQL } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
+  itemizationNeverUndone,
+  itemizedByRun,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
+import {
   assertRunCapability,
   type RunCapability,
 } from "~/domains/run/server/repo/purpose-policy-rules";
@@ -26,6 +30,7 @@ import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
+import { loginUnproven } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
@@ -223,6 +228,22 @@ export async function lockRepairTarget(
   if (!target)
     throw repairUnauthorized(
       "The purchase is no longer available to this member.",
+    );
+  if (
+    !confirmed &&
+    capability !== "itemize_purchase" &&
+    loginUnproven(loaded) &&
+    !(await q.$count(
+      purchase,
+      and(
+        eq(purchase.id, target.id),
+        itemizedByRun(purchase.id, runId),
+        itemizationNeverUndone(purchase.id),
+      ),
+    ))
+  )
+    throw repairUnauthorized(
+      "Itemize this purchase first. Until then nothing shows whose login the browser has.",
     );
   return {
     loaded,

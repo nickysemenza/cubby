@@ -359,8 +359,10 @@ export type BrowserEvidenceResponse = z.infer<typeof browserEvidenceResponse>;
  * ties it to one purchase, account, login and history. */
 export const repairAdmission = z.strictObject({
   vendorAccount: vendorAccountShortcode,
-  accountIdentityDigest: identityDigest,
-  history: historyBinding,
+  /** The login a history check found the order in. Without one, the order page
+   * has to show whose login it is. */
+  accountIdentityDigest: identityDigest.optional(),
+  history: historyBinding.optional(),
   orderNumber: historyOrderNumber,
   binding: identityDigest,
 });

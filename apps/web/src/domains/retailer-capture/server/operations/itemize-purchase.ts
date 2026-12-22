@@ -73,6 +73,7 @@ import {
   ItemizationRefused,
   refuse,
 } from "../policy/printed-order";
+import { loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
@@ -137,7 +138,8 @@ function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount, and for a date
- * printed without its year also a day near it on that very card.
+ * printed without its year also a day near it on that very card. Where the
+ * page alone shows whose login it is, it needs all three.
  */
 async function checkRecordedPayment(
   tx: Database,
@@ -146,7 +148,13 @@ async function checkRecordedPayment(
     cardEndings,
     yearInferred,
     tenderInferred,
-  }: { cardEndings: string[]; yearInferred: boolean; tenderInferred: boolean },
+    provesLogin,
+  }: {
+    cardEndings: string[];
+    yearInferred: boolean;
+    tenderInferred: boolean;
+    provesLogin: boolean;
+  },
   { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
 ) {
   const payments = (
@@ -193,17 +201,30 @@ async function checkRecordedPayment(
       "A card printed on the page is not a known card of the account that paid.",
       "payments",
     );
-  if (!yearInferred && !tenderInferred) return;
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
+  const near = (day: string | null) =>
+    day !== null &&
+    Math.abs(plainDateDaysBetween(day, orderedAt)) <=
+      ORDER_BANK_MATCH_WINDOW_DAYS;
+  if (
+    provesLogin &&
+    !(
+      payments.length &&
+      paid === totalMinor &&
+      payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
+    )
+  )
+    refuse(
+      "needs_member",
+      "Nothing but this page shows whose login the browser has, and its total, date and card do not all match the recorded payment.",
+      "payments",
+    );
+  if (!yearInferred && !tenderInferred) return;
   if (!payments.length || paid !== totalMinor)
     refuse(
       "needs_member",
       "The page leaves out the year or the paid amount, and no recorded payment of the whole total supports it.",
     );
-  const near = (day: string | null) =>
-    day !== null &&
-    Math.abs(plainDateDaysBetween(day, orderedAt)) <=
-      ORDER_BANK_MATCH_WINDOW_DAYS;
   if (
     yearInferred &&
     !payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
@@ -559,6 +580,7 @@ async function writeItemization(
       tenderInferred: [request.order, reading.order].some(({ payments }) =>
         payments.some((payment) => payment.amount === null),
       ),
+      provesLogin: loginUnproven(loaded),
     },
     {
       orderedAt: request.order.orderedAt,

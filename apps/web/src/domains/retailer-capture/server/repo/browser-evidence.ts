@@ -90,7 +90,7 @@ export const evidenceRuns = and(
  * its store that name no account. Ownership is checked beside this. An empty
  * account then needs the member's own pin, and only a check that finds the
  * order shows whose login it is. */
-export const atAccountStore = (account: AccountRow) =>
+const atAccountStore = (account: AccountRow) =>
   or(
     eq(
       purchase.vendorAccountId,
