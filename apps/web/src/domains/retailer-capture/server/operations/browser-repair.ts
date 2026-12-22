@@ -3694,6 +3694,7 @@ export async function saveBrowserRepairProposal(
   db: Database,
   runId: RunId,
   rawInput: z.input<typeof saveBrowserRepairProposalInput>,
+  authorize?: (tx: Database) => Promise<void>,
 ) {
   memoryCheckpoint("proposal.writer", {}, runId);
   const input = saveBrowserRepairProposalInput.parse(rawInput);
@@ -3979,6 +3980,7 @@ export async function saveBrowserRepairProposal(
           "Run is no longer active for this generation.",
         );
       }
+      await authorize?.(txDb);
 
       if (listing)
         await stageListingReview(txDb, listing.shortcode, listing.label);
@@ -6935,6 +6937,7 @@ export async function applyBrowserRepairProposal(
   db: Database,
   runId: RunId,
   rawInput: z.input<typeof applyBrowserRepairProposalInput>,
+  authorize?: (tx: Database) => Promise<void>,
 ) {
   const input = applyBrowserRepairProposalInput.parse(rawInput);
   const loaded = await loadActivePurchaseRepairRun(db, runId);
@@ -7036,6 +7039,7 @@ export async function applyBrowserRepairProposal(
           "Run is no longer active for this generation.",
         );
       }
+      await authorize?.(txDb);
       const parsedRunInput = purchaseRepairRunInput.safeParse(lockedRun.input);
       if (!parsedRunInput.success || parsedRunInput.data.mode !== "repair") {
         throw createAppError(

@@ -694,6 +694,8 @@ export async function enqueueBrowserCommand(
   db: Database,
   runId: RunId,
   rawInput: z.input<typeof enqueueBrowserCommandInput>,
+  /** Pi's grant check. A member's own request needs none. */
+  authorize?: (tx: Database) => Promise<void>,
 ) {
   const input = enqueueBrowserCommandInput.parse(rawInput);
   const loaded = await loadActivePurchaseRepairRun(db, runId);
@@ -767,6 +769,7 @@ export async function enqueueBrowserCommand(
         status: "refused" as const,
         reason: "Run generation is no longer active.",
       };
+    await authorize?.(databaseForTransaction(tx));
     if (
       loaded.input.targetGrantId &&
       (await lockLiveGrant(

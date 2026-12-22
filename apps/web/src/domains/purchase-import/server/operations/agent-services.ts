@@ -62,6 +62,7 @@ import { db, withInvocationDb } from "~/server/db";
 import { warmCaptureCommands } from "~/server/db/freshness/client";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { createAppError } from "~/server/errors/app-error";
 import {
   findPgError,
   isTransientConnectionError,
@@ -455,9 +456,12 @@ export function runServicesFor(
   ): Promise<T> =>
     withHostDatabase(env, ctx, async (db, service, operation) => {
       // Retry only the reads before the effect. Recheck ownership on every attempt.
+      // The fence passes only on the caller's own dispatch, so fencing after the
+      // read proves the scope names that dispatch and not a successor's.
       const scope = await retryTransientHostRead(async () => {
+        const read = await requireAgentScope(db, service);
         await fence?.(db);
-        return requireAgentScope(db, service);
+        return read;
       });
       return fn(db, service, operation, scope);
     });
@@ -465,6 +469,8 @@ export function runServicesFor(
     fn: (
       db: Database,
       repair: Awaited<ReturnType<typeof loadBrowserRepair>>,
+      /** Each effect calls this in its own transaction. */
+      authorize: (tx: Database) => Promise<void>,
     ) => Promise<T>,
   ) =>
     withAgentDatabase(async (db, _service, _operation, scope) => {
@@ -472,7 +478,14 @@ export function runServicesFor(
         throw new Error("This Run is scoped to public product research.");
       return withExternalOAuthMember(
         async () => scope.ledgerPartyId,
-        async () => fn(db, await loadBrowserRepair()),
+        async () =>
+          fn(db, await loadBrowserRepair(), async (tx) => {
+            if (!(await findActivePurchaseAgentGrant(tx, scope.actorUserId)))
+              throw createAppError(
+                "RUN_CONTROL_REFUSED",
+                "Purchase Agent authorization is required",
+              );
+          }),
       );
     });
   const productResearch = publicProductResearchService({
@@ -840,7 +853,7 @@ export function runServicesFor(
 
     stopForReview: (input) => {
       const payload = { runId, ...stopForReviewInput.parse(input) };
-      return withAgentDatabase((db, _service, operation) =>
+      return withAgentDatabase((db, _service, operation, scope) =>
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
@@ -855,6 +868,7 @@ export function runServicesFor(
                   ? "expected_order_not_found"
                   : "other",
               summary: payload.detail ?? payload.reason.replaceAll("_", " "),
+              dispatchEventId: scope.public.dispatchEventId,
             });
           },
         ),
@@ -888,8 +902,8 @@ export function runServicesFor(
 
     enqueueBrowserCommand: (input) => {
       const parsed = enqueueBrowserCommandInput.parse(input);
-      return withBrowserDatabase((db, repair) =>
-        repair.enqueueBrowserCommand(db, runId, parsed),
+      return withBrowserDatabase((db, repair, authorize) =>
+        repair.enqueueBrowserCommand(db, runId, parsed, authorize),
       );
     },
 
@@ -902,8 +916,8 @@ export function runServicesFor(
 
     saveBrowserRepairProposal: (input) => {
       const parsed = saveBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db, repair) =>
-        repair.saveBrowserRepairProposal(db, runId, parsed),
+      return withBrowserDatabase((db, repair, authorize) =>
+        repair.saveBrowserRepairProposal(db, runId, parsed, authorize),
       );
     },
 
@@ -916,8 +930,8 @@ export function runServicesFor(
 
     applyBrowserRepairProposal: (input) => {
       const parsed = applyBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db, repair) =>
-        repair.applyBrowserRepairProposal(db, runId, parsed),
+      return withBrowserDatabase((db, repair, authorize) =>
+        repair.applyBrowserRepairProposal(db, runId, parsed, authorize),
       );
     },
   };
