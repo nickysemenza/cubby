@@ -71,6 +71,7 @@ import {
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import * as mediaStore from "~/server/clients/s3";
@@ -2150,14 +2151,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const receipt = applied(await itemize());
       await undo(order.id, receipt.receiptRef);
       await reconcileObservation();
-      for (const change of [{}, { orderId: null }])
-        await importOrder(home, { ...claimAsExtraction(tipped), ...change });
+      await importOrder(home, claimAsExtraction(tipped));
       expect(await liveBooks()).toEqual(before);
 
       const again = applied(await itemize({ requestKey: "second" }));
       expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
       await undo(order.id, again.receiptRef);
       expect(await liveBooks()).toEqual(before);
+
+      // Without its number, the same order could be another one with this tip.
+      await importOrder(home, { ...claimAsExtraction(tipped), orderId: null });
+      expect(await liveBooks()).toEqual(before);
+      expect(await refusal(() => itemize({ requestKey: "third" }))).toBe(
+        "several_matches",
+      );
     });
 
     it("joins them from the tip's purchase", async () => {
@@ -2292,6 +2299,83 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     });
 
     type Tipped = Awaited<ReturnType<typeof tippedOrder>>;
+    /** Move a part's charge to another account with this card number. */
+    async function moveToCard(
+      { party }: Household,
+      { transactionId }: Tipped["tip"],
+      last4: string,
+    ) {
+      const { id } = await insert(ctx.db, "financialAccount", {
+        name: "Other synthetic card",
+        identity: { kind: "cash" },
+        ledgerPartyId: party.id,
+        cardNumbers: [
+          {
+            last4,
+            kind: "primary",
+            validFrom: null,
+            validTo: null,
+            note: null,
+          },
+        ],
+      });
+      await q()
+        .update(financialTransaction)
+        .set({ accountId: id })
+        .where(eq(financialTransaction.id, transactionId));
+    }
+    /** Another order of the store that prints a tip and one payment. */
+    const otherOrder = (
+      home: Household,
+      total: number,
+      tip: number,
+      { orderedAt = DAY, card = "4242" } = {},
+    ) =>
+      importOrder(
+        home,
+        claimAsExtraction({
+          ...tipped,
+          orderId: "TEST-2002",
+          orderedAt,
+          total,
+          lines: [{ ...claim.lines[0]!, amount: total - tip }],
+          charges: [{ ...TIP, amount: tip }],
+          payments: [
+            { ...claim.payments[0]!, amount: total, cardLastFour: card },
+          ],
+        }),
+      );
+    it.each<[string, (made: Tipped) => Promise<unknown>]>([
+      ["another tip", ({ home }) => otherOrder(home, 33, 3)],
+      [
+        "the same tip on another card",
+        ({ home }) => otherOrder(home, 32, 2, { card: "7777" }),
+      ],
+      [
+        "the same tip months later",
+        ({ home }) => otherOrder(home, 32, 2, { orderedAt: "2026-05-20" }),
+      ],
+      [
+        "a void charge of the whole total",
+        ({ home }) =>
+          seedBankTransaction(ctx.db, {
+            accountId: home.card.id,
+            kind: "purchase",
+            status: "void",
+            amount: 2200n,
+            transactionDate: DAY,
+            postedDate: DAY,
+            merchant: home.vendor.name,
+          }),
+      ],
+    ])("still joins beside %s", async (_what, change) => {
+      const made = await tippedOrder();
+      await change(made);
+      const before = await liveBooks();
+      const receipt = applied(await made.itemize());
+      await undo(made.order.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
     const placeholderOf = async ({ id }: { id: PurchaseId }) =>
       (await lines(id))[0]!.shortcode;
     it.each<[string, string, (made: Tipped) => Promise<unknown>]>([
@@ -2332,24 +2416,69 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "a tip on another card",
         "total_differs",
         async ({ home, tip }) => {
-          const card = await insert(ctx.db, "financialAccount", {
-            name: "Other synthetic card",
-            identity: { kind: "cash" },
-            ledgerPartyId: home.party.id,
-            cardNumbers: [
-              {
-                last4: "7777",
-                kind: "primary",
-                validFrom: null,
-                validTo: null,
-                note: null,
-              },
-            ],
+          await moveToCard(home, tip, "7777");
+        },
+      ],
+      [
+        "a tip on another account of the same card",
+        "needs_member",
+        ({ home, tip }) => moveToCard(home, tip, "4242"),
+      ],
+      ...(
+        [
+          ["order that prints this tip", 32, 2],
+          ["order whose rest is this charge", 23, 3],
+        ] as const
+      ).map(
+        ([what, total, amount]): [
+          string,
+          string,
+          (made: Tipped) => Promise<unknown>,
+        ] => [
+          `another ${what}`,
+          "several_matches",
+          ({ home }) => otherOrder(home, total, amount),
+        ],
+      ),
+      [
+        "a tip a member said is not this order",
+        "needs_member",
+        ({ tip }) =>
+          q()
+            .insert(decision)
+            .values({
+              subject: `repairLine:${tip.id}`,
+              slot: "orderId",
+              field: "repairLine",
+              channel: "assignment",
+              kind: "none",
+              value: { orderKey: `order:${ORDER}` },
+              actorKind: "member",
+              actorId: ctx.actor.userId,
+            }),
+      ],
+      [
+        "a tip linked to a Product",
+        "needs_member",
+        async ({ tip }) => {
+          const { shortcode } = await insert(ctx.db, "product", {
+            name: "Synthetic apron",
           });
+          await confirmPurchaseAcquisition(ctx.db, {
+            purchaseId: parseShortcodeFor("purchase", tip.shortcode),
+            productId: parseShortcodeFor("product", shortcode),
+          });
+        },
+      ],
+      [
+        "a tip another purchase was merged into",
+        "needs_member",
+        async ({ home, tip }) => {
+          const { id } = await bankPurchase(home, { amount: 9 });
           await q()
-            .update(financialTransaction)
-            .set({ accountId: card.id })
-            .where(eq(financialTransaction.id, tip.transactionId));
+            .update(entityIdentity)
+            .set({ mergedIntoId: tip.id, deletedAt: new Date() })
+            .where(eq(entityIdentity.id, id));
         },
       ],
       [

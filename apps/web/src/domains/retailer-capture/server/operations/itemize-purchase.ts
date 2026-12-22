@@ -479,6 +479,9 @@ type Plan =
       beforeSend: () => Promise<void>;
     };
 
+const TAKEN_BACK =
+  "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.";
+
 /** Everything that can be settled without the second reading. */
 async function checkRequest(
   tx: Database,
@@ -533,10 +536,7 @@ async function checkRequest(
     !target.orderId &&
     (await isOrderTakenBack(tx, target, request.order.orderId))
   )
-    refuse(
-      "needs_member",
-      "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.",
-    );
+    refuse("needs_member", TAKEN_BACK);
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 
@@ -766,6 +766,9 @@ async function writeItemization(
     await checkMoney(await loadItemizationGraph(tx, target.id, orderSubjects));
   }
   const partIds = parts?.purchaseIds ?? [];
+  for (const id of partIds)
+    if (await isOrderTakenBack(tx, { id, orderId: null }, order.orderId))
+      refuse("needs_member", TAKEN_BACK);
 
   const [outcome] = await settle(tx, [observation], { actor });
   const createdExpenseIds = settledLines(

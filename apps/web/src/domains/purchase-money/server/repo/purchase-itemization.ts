@@ -44,7 +44,6 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
-  entityIdentity,
   expense,
   expenseAttribution,
   purchase,
@@ -300,10 +299,6 @@ const receiptSchema = z.object({
       allocations: z.array(
         z.object({ allocationId: z.string(), purchaseId: z.string() }),
       ),
-      /** Merge redirects that already pointed at a part. */
-      redirects: z.array(
-        z.object({ entityId: z.string(), priorMergedIntoId: z.string() }),
-      ),
     })
     .nullable()
     .default(null),
@@ -516,16 +511,9 @@ export async function joinItemizationParts(
     input.orderSubjects,
     purchaseIds,
   );
-  const [others, parties, redirects] = await Promise.all([
+  const [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id, ...purchaseIds),
     partyCents(tx, withParts(joint)),
-    repositoryQueries(tx)
-      .select({
-        entityId: entityIdentity.id,
-        priorMergedIntoId: sql<string>`${entityIdentity.mergedIntoId}`,
-      })
-      .from(entityIdentity)
-      .where(inArray(entityIdentity.mergedIntoId, purchaseIds)),
   ]);
   const [placeholder] = before.expenses;
   await joinOrderParts(
@@ -558,7 +546,6 @@ export async function joinItemizationParts(
           purchaseId: part.purchase.id,
         })),
       ),
-      redirects,
     },
   };
 }
@@ -825,7 +812,7 @@ export async function undoPurchaseItemization(
     }
     await restoreFoldedPurchases(tx, {
       purchaseIds: partIds,
-      redirects: joined?.redirects ?? [],
+      redirects: [],
       expenseIds: retired,
       now,
     });

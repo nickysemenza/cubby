@@ -5041,11 +5041,11 @@ async function computeGroupedReconcileUndoDigest(
   );
 }
 
-async function assertNoUnsupportedDonorDependencies(
+async function hasUnsupportedDonorDependencies(
   tx: Database,
   lumpIds: readonly PurchaseId[],
   lumpExpenseIds: readonly ExpenseId[],
-): Promise<void> {
+): Promise<boolean> {
   const q = repositoryQueries(tx);
   const [
     donorShipments,
@@ -5150,7 +5150,7 @@ async function assertNoUnsupportedDonorDependencies(
       )
       .limit(1),
   ]);
-  if (
+  return (
     donorShipments.length > 0 ||
     donorShopOrders.length > 0 ||
     donorImportOrders.length > 0 ||
@@ -5160,12 +5160,7 @@ async function assertNoUnsupportedDonorDependencies(
     donorEntityLinks.length > 0 ||
     donorExternalIds.length > 0 ||
     donorPaymentEvidence.length > 0
-  ) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "One or more candidate bank lumps carry unsupported linked dependencies and cannot be folded here.",
-    );
-  }
+  );
 }
 
 /**
@@ -5482,11 +5477,17 @@ export async function applyGroupedDuplicateSettlementReconcile(
     // notes, linked documents (`entityAttachment`), `emailPurchaseLink`,
     // `ExpenseAttribution`, and transitive merge redirects ARE preserved and
     // reversed cleanly on undo.
-    await assertNoUnsupportedDonorDependencies(
-      tx,
-      lumpIds,
-      lumpExpenses.map((row) => row.id),
-    );
+    if (
+      await hasUnsupportedDonorDependencies(
+        tx,
+        lumpIds,
+        lumpExpenses.map((row) => row.id),
+      )
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "One or more candidate bank lumps carry unsupported linked dependencies and cannot be folded here.",
+      );
 
     const validatedDonors: {
       lumpRow: typeof purchase.$inferSelect;
@@ -9153,6 +9154,35 @@ async function loadOrderSettlementCandidates(
   };
 }
 
+/** Whether a charge could be the tip this order prints, or the rest of it. */
+function couldBePartOf(
+  order: NonNullable<
+    (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
+  >,
+  charge: ChargeMatchRead,
+) {
+  const total = moneyToMinor(order.printedGrandTotal ?? 0);
+  const day = order.orderedAt?.slice(0, 10);
+  const cards = order.payments.map((payment) => payment.cardLastFour ?? null);
+  return order.lines
+    .filter((line) => line.lineKind === "tip")
+    .map((line) => moneyToMinor(line.amount ?? 0))
+    .flatMap((tip) => [tip, total - tip])
+    .some((amountMinor) =>
+      (cards.length ? cards : [null]).some((cardLastFour) =>
+        matchesPaymentCharge(
+          {
+            amountMinor,
+            chargedAt: day ? new Date(`${day}T12:00:00.000Z`) : null,
+            cardLastFour,
+            tender: "unknown",
+          },
+          charge,
+        ),
+      ),
+    );
+}
+
 async function findCompetingOrdersForCharges(
   tx: Database,
   input: {
@@ -9162,6 +9192,8 @@ async function findCompetingOrdersForCharges(
     purchaseId: PurchaseId | null;
     purchaserId: LedgerPartyId | null;
     charges: readonly ChargeMatchRead[];
+    /** Whether an order's tip may be a charge of its own. */
+    inParts?: boolean;
   },
 ): Promise<Map<string, string[]>> {
   const {
@@ -9298,7 +9330,11 @@ async function findCompetingOrdersForCharges(
           },
           charge,
         );
-      if (matchesPaymentLeg || matchesSameVendorTotal) {
+      const matchesPart =
+        input.inParts &&
+        other.vendorId === effectiveVendorId &&
+        couldBePartOf(otherCand, charge);
+      if (matchesPaymentLeg || matchesSameVendorTotal || matchesPart) {
         contenderKeys.push(otherKey);
       }
     }
@@ -10996,29 +11032,20 @@ async function applyBankOrderFold(
   };
 }
 
-/** Live rows of one account and amount within the posting window of a day. */
-const chargesNear = (
+/** Live charges of one account and amount within the posting window of a day. */
+const chargesNear = async (
   tx: Database,
   accountId: string,
   amountMinor: bigint,
-  day: string,
+  date: string,
 ) => {
-  const paidOn = sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`;
-  return repositoryQueries(tx)
-    .select({
-      shortcode: financialTransaction.shortcode,
-      status: financialTransaction.status,
-    })
-    .from(financialTransaction)
-    .where(
-      and(
-        sql`${financialTransaction.accountId} = ${accountId}`,
-        eq(financialTransaction.amount, amountMinor),
-        gte(paidOn, shiftPlainDate(day, -POSTING_WINDOW_DAYS)),
-        lte(paidOn, shiftPlainDate(day, POSTING_WINDOW_DAYS)),
-        notDeleted(financialTransaction),
-      ),
-    );
+  const read = { chargedAt: null, cardLastFour: null, tender: "card" } as const;
+  const rows = await loadPostingWindowTransactions(tx, {
+    paymentReads: [{ amountMinor, ...read }],
+    date,
+    kinds: ["purchase"],
+  });
+  return rows.filter((row) => row.accountId === accountId);
 };
 
 const OBSERVED_SETTLED_DAYS = 14;
@@ -11268,6 +11295,7 @@ async function evaluateOrderSettlementSetForObservation(
           purchaseId: existingSurvivor?.row.id ?? null,
           purchaserId,
           charges: loaded.candidates,
+          inParts: input.joinInto !== undefined,
         })
       : new Map<string, string[]>();
 
@@ -19147,8 +19175,11 @@ export async function planOrderParts(
           "The page prints a tip. Its charge or the one for the rest has not settled at the bank, or belongs to another purchase.",
         )
       : other;
+  const [accountId, ...accounts] = new Set(
+    plan.legs.map((leg) => loaded.txById.get(leg.transactionId)!.accountId),
+  );
+  if (!accountId || accounts.length) return other;
   // One charge of the whole total says the order was not billed in parts.
-  const { accountId } = loaded.txById.get(plan.legs[0]!.transactionId)!;
   const total = sumMinor([...amounts]);
   const whole = await chargesNear(tx, accountId, total, orderDate!);
   if (whole.length) return several(whole.map(({ shortcode }) => shortcode));
@@ -19160,7 +19191,26 @@ export async function planOrderParts(
     !purchaseIds.includes(target.id)
   )
     return other;
-  return { purchaseIds: purchaseIds.filter((id) => id !== target.id) };
+  const parts = purchaseIds.filter((id) => id !== target.id);
+  // Undo could not put back what else hangs on a part, or was merged into it.
+  if (
+    (await repositoryQueries(tx).$count(
+      entityIdentity,
+      inArray(entityIdentity.mergedIntoId, parts),
+    )) ||
+    (await hasUnsupportedDonorDependencies(
+      tx,
+      parts,
+      plan.bankLumpsToFold
+        .filter((lump) => lump.purchaseId !== target.id)
+        .map((lump) => parseEntityId("expense", lump.lumpExpenseId)),
+    ))
+  )
+    return unproved(
+      "needs_member",
+      "The purchase of the order's other charge has links, stock or merged purchases of its own, so a member must combine them.",
+    );
+  return { purchaseIds: parts };
 }
 
 /**
