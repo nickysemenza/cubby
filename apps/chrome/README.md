@@ -33,8 +33,6 @@ itemize or enrich it where offered. Clips use `POST /api/capture/clip`.
 The page reader collects bounded text and tables, selected metadata, links
 and image candidates. It excludes form values, cookies and arbitrary script
 state. Images can be staged through `/api/capture/media-upload`.
-The statement comparison action compares visible transactions with a
-selected Cubby account. It is read-only and follows the same deny policy.
 
 With a connected, unpaused browser and host access, passive capture probes
 settled pages locally. It requires a coherent receipt for a single order

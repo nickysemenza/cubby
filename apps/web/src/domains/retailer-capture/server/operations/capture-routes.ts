@@ -184,7 +184,6 @@ import {
   matchProduct,
 } from "./context-lookup";
 import { enrichOrderLines, matchesOrderVariant } from "./order-enrichment";
-import { compareStatementTransactionsForMember } from "./statement-diff";
 
 const gapLog = createLogger("purchase-gap");
 
@@ -2024,8 +2023,6 @@ export function captureDepsForDatabase(
       ),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),
-    statementDiff: (grant, input) =>
-      compareStatementTransactionsForMember(db, grant.member, input),
   };
 }
 
