@@ -211,3 +211,49 @@ it.each(["provider_capacity", "rate_limit"] as const)(
     }
   },
 );
+
+it.each([
+  'event: error\ndata: {"type":"error","message":"overloaded"}',
+  'data: {"type":"response.failed","response":{"error":{"message":"overloaded"}}}',
+  'data: {"error":{"message":"overloaded"}}',
+  'data: {"sequence_number":3,"type":"response.failed","response":{}}',
+  `data: {"type":"response.failed","response":{"instructions":"${"x".repeat(20_000)}"}}`,
+])("sends the turn again after a 200 whose stream says %j", async (failure) => {
+  const stored: unknown[] = [];
+  const directAnswerSpy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input) => {
+      if (stored.length) return spec.output.parse(stored[0]);
+      const { output } = await spec.produce(spec.input.parse(input), {
+        runId: null,
+        attributedRunId: null,
+      });
+      stored.push(output);
+      return spec.output.parse(output);
+    });
+  const overloaded = `event: response.created\ndata: {}\n\n${failure}\n\n`;
+  // The model may quote such a line, also after U+2028, which JSON leaves as it is.
+  const answer = `data: ${JSON.stringify({ type: "response.output_text.done", text: `\u2028${failure}` })}\n\n`;
+  const send = vi
+    .fn<() => Promise<Response>>()
+    .mockResolvedValueOnce(new Response(overloaded))
+    .mockResolvedValueOnce(new Response(answer));
+  const runId = crypto.randomUUID();
+  const turn = async () =>
+    (
+      await runAgentTurn(
+        {} as Database,
+        { runId, generation: "gen-1", request: { body: "{}" } },
+        send,
+        async () => {},
+      )
+    ).text();
+  try {
+    expect(await turn()).toBe(overloaded);
+    expect(await turn()).toBe(answer);
+    expect(await turn()).toBe(answer);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    directAnswerSpy.mockRestore();
+  }
+});
