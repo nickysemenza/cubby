@@ -134,6 +134,64 @@ struct NativeWorkspaceTests {
         #expect(policy.isWorkspaceEntry(url, surface: surface))
     }
 
+    @Test func recordsWorkspaceHostsOnlyTheProductListAndRecords() throws {
+        let policy = NativeWorkspacePolicy(baseURL: base)
+        let record = try #require(HostedRecordPath(entity: .product, id: "PRD-4K7M"))
+        let surface = NativeWorkspaceSurface.records(record)
+        #expect(
+            policy.workspaceURL(surface).absoluteString
+                == "https://example.invalid/products/PRD-4K7M?nativeWorkspace=records")
+        for page in [
+            "/products?nativeWorkspace=records", "/products?q=oil&nativeWorkspace=records",
+            "/products/PRD-7M4K?nativeWorkspace=records#photos",
+        ] {
+            #expect(policy.isWorkspaceEntry(URL(string: "https://example.invalid\(page)")!, surface: surface))
+        }
+        for page in [
+            "https://example.invalid/products", "https://example.invalid/products?nativeWorkspace=work",
+            "https://example.invalid/products?nativeWorkspace=records&nativeWorkspace=records",
+            "https://example.invalid/products/TSK-4K7M?nativeWorkspace=records",
+            "https://example.invalid/products/PRD-4K7M/edit?nativeWorkspace=records",
+            "https://example.invalid/productsale?nativeWorkspace=records",
+            "https://example.invalid/tasks?nativeWorkspace=records",
+            "https://evil.test/products?nativeWorkspace=records",
+        ] {
+            #expect(!policy.isWorkspaceDocument(URL(string: page)!, surface: surface), "\(page)")
+        }
+        #expect(HostedRecordPath(entity: .task) == nil)
+        #expect(HostedRecordPath(entity: .product, id: "../settings") == nil)
+    }
+
+    @Test func recordsMessagesDecodeAndRejectMalformedPayloads() throws {
+        func decode(_ body: [String: Any]) throws -> NativeWorkspaceMessage {
+            try .decode(body.merging(["version": 1]) { $1 })
+        }
+        let page = try decode([
+            "type": "page", "path": "/products/PRD-4K7M", "title": "Olive oil", "entity": "product",
+            "id": "PRD-4K7M",
+        ]).page
+        #expect(page?.path == .record(.product, id: "PRD-4K7M"))
+        #expect(page?.title == "Olive oil")
+        #expect(try decode(["type": "draft", "dirty": true]).dirty)
+        #expect(
+            try decode(["type": "pickPhotos", "entity": "product", "id": "PRD-4K7M"]).record?.id
+                == "PRD-4K7M")
+        #expect(try decode(["type": "changed", "entities": ["product"]]).entities == [.product])
+        #expect(try decode(["type": "close"]).kind == .close)
+        #expect(try decode(["type": "changed"]).entities == nil)
+        // A newer web build's entity widens the refresh instead of failing the page.
+        #expect(try decode(["type": "changed", "entities": ["product", "future-kind"]]).entities == nil)
+        for body: [String: Any] in [
+            ["type": "page", "path": "/settings", "title": "Settings"],
+            ["type": "page", "path": "/products"],
+            ["type": "draft"],
+            ["type": "pickPhotos", "entity": "task", "id": "TSK-4K7M"],
+            ["type": "pickPhotos", "entity": "product", "id": "TSK-4K7M"],
+        ] {
+            #expect(throws: (any Error).self) { try decode(body) }
+        }
+    }
+
     @Test func credentialRevisionDetectsLogoutAndSameTokenSignIn() async throws {
         let provider = CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore())
         try await provider.set(.bearer("synthetic"))

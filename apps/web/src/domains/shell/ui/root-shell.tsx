@@ -16,14 +16,15 @@ import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider"
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
+import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { authClient } from "~/lib/auth-client";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
 import { useDebug } from "~/lib/hooks/use-debug";
+import { useAppViewportBounds } from "~/lib/hooks/use-virtual-keyboard";
 import {
-  isNativeConnections,
-  isNativeRunEvidence,
-  isNativeWork,
+  isNativeWorkspacePage,
   NativeWorkspaceBridge,
+  useHostedRecordsPage,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import {
@@ -80,10 +81,7 @@ export function RootComponent() {
   const nativeAuth =
     Boolean(nativeWorkspaceParam) && pathname.startsWith("/auth/");
   const nativeWorkspace =
-    nativeAuth ||
-    isNativeRunEvidence(pathname, nativeWorkspaceParam) ||
-    isNativeConnections(pathname, nativeWorkspaceParam) ||
-    isNativeWork(pathname, nativeWorkspaceParam);
+    nativeAuth || isNativeWorkspacePage(pathname, nativeWorkspaceParam);
   const buildMetadata = rootRoute.useLoaderData();
   const { queryClient, sessionSeed } = rootRoute.useRouteContext();
   // Render precedes the session atom's mount, which issues the first read.
@@ -162,9 +160,14 @@ export function RootComponent() {
               id={mainContentId}
               tabIndex={-1}
               data-native-workspace
-              className="w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
+              className={
+                nativeWorkspaceParam === "records"
+                  ? "min-h-dvh w-full min-w-0 bg-canvas pt-(--app-chrome-top) pr-[env(safe-area-inset-right)] pb-[calc(var(--app-chrome-bottom)+1rem)] pl-[env(safe-area-inset-left)] [--app-chrome-bottom:env(safe-area-inset-bottom)] [--app-chrome-top:env(safe-area-inset-top)] md:pb-(--app-chrome-bottom)"
+                  : "w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
+              }
             >
               <NativeWorkspaceBridge />
+              {nativeWorkspaceParam === "records" && <HostedRecordsPage />}
               {!nativeAuth && routeContent}
             </main>
           ) : authed && isWorkspaceRoute ? (
@@ -203,6 +206,15 @@ export function RootComponent() {
       </Provider>
     </TooltipProvider>
   );
+}
+
+/** The ordinary shell's sheet bounds above the keyboard and live household
+ * changes, plus the page opens and reports native relies on. */
+function HostedRecordsPage() {
+  useAppViewportBounds();
+  useDatabaseChanges();
+  useHostedRecordsPage();
+  return null;
 }
 
 type CommandMenuHandle = { open: () => void };

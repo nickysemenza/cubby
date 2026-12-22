@@ -6,6 +6,53 @@ public enum NativeWorkspaceSurface: Sendable {
     case runEvidence(String)
     case connections(entity: String?, id: String?)
     case work(cluster: String?, question: UUID? = nil)
+    /// The ordinary web screens for a list or record. One web view may move between any of them,
+    /// so the path is where it starts, not a limit.
+    case records(HostedRecordPath)
+}
+
+/// A web list or record page the app hosts in place of its native screen.
+public enum HostedRecordPath: Hashable, Sendable {
+    case list(EntityKey)
+    case record(EntityKey, id: String)
+
+    /// Every hosted entity and its web base path. Mirrors `hostedRecordEntities` on the web.
+    private static let basePaths: [EntityKey: String] = [.product: "/products"]
+
+    /// Nil when Cubby does not host this entity, or `id` is not one of its codes.
+    public init?(entity: EntityKey, id: String? = nil) {
+        guard Self.basePaths[entity] != nil else { return nil }
+        guard let id else { self = .list(entity); return }
+        guard NativeWorkspaceMessage.validRecord(entity: entity, id: id) else { return nil }
+        self = .record(entity, id: id)
+    }
+
+    public init?(path: String) {
+        for (entity, base) in Self.basePaths {
+            if path == base { self = .list(entity); return }
+            if path.hasPrefix(base + "/") {
+                self.init(entity: entity, id: String(path.dropFirst(base.count + 1)))
+                return
+            }
+        }
+        return nil
+    }
+
+    public var entity: EntityKey {
+        switch self {
+        case .list(let entity), .record(let entity, _): entity
+        }
+    }
+
+    public var id: String? {
+        if case .record(_, let id) = self { return id }
+        return nil
+    }
+
+    public var path: String {
+        let base = Self.basePaths[entity] ?? ""
+        return id.map { "\(base)/\($0)" } ?? base
+    }
 }
 
 /// Only the selected server may authenticate or command the native record navigator.
@@ -35,6 +82,11 @@ public struct NativeWorkspacePolicy: Sendable {
             }
             parts.queryItems = query
             return parts.url!
+        case .records(let path):
+            var parts = URLComponents(
+                url: baseURL.appending(path: path.path), resolvingAgainstBaseURL: false)!
+            parts.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "records")]
+            return parts.url!
         }
     }
 
@@ -55,13 +107,20 @@ public struct NativeWorkspacePolicy: Sendable {
             return query.filter { $0.name == "nativeWorkspace" } == [
                 URLQueryItem(name: "nativeWorkspace", value: "connections")
             ]
+        case .records:
+            guard trusts(url), HostedRecordPath(path: url.path) != nil,
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            else { return false }
+            return query.filter { $0.name == "nativeWorkspace" } == [
+                URLQueryItem(name: "nativeWorkspace", value: "records")
+            ]
         }
     }
 
     public func isWorkspaceEntry(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
         case .runEvidence(let id): return isEvidence(url, id: id)
-        case .connections, .work: return isWorkspaceDocument(url, surface: surface)
+        case .connections, .work, .records: return isWorkspaceDocument(url, surface: surface)
         }
     }
 
@@ -107,11 +166,22 @@ public struct NativeWorkspaceMessage: Sendable {
         public let entity: EntityKey
         public let id: String
     }
-    public enum Kind: String, Sendable { case ready, navigate, changed, authRequired, updateRequired }
+    public struct Page: Sendable, Equatable {
+        public let path: HostedRecordPath
+        public let title: String
+    }
+    public enum Kind: String, Sendable {
+        case ready, navigate, changed, authRequired, updateRequired
+        // Hosted records only.
+        case page, draft, pickPhotos, close
+    }
     public let kind: Kind
     public let record: Record?
     public let replace: Bool
+    /// What a `changed` write affected; nil when unknown, which means everything.
     public let entities: Set<EntityKey>?
+    public let page: Page?
+    public let dirty: Bool
 
     public static func decode(_ body: [String: Any]) throws -> Self {
         guard let number = body["version"] as? NSNumber,
@@ -124,24 +194,40 @@ public struct NativeWorkspaceMessage: Sendable {
             throw NativeWorkspaceError.invalidMessage
         }
         var record: Record?
-        if kind == .navigate {
+        if kind == .navigate || kind == .pickPhotos {
             guard let raw = body["entity"] as? String, let key = EntityKey(rawValue: raw),
                 let id = body["id"] as? String, validRecord(entity: key, id: id)
             else { throw NativeWorkspaceError.invalidMessage }
+            if kind == .pickPhotos, HostedRecordPath(entity: key, id: id) == nil {
+                throw NativeWorkspaceError.invalidMessage
+            }
             record = Record(entity: key, id: id)
+        }
+        var page: Page?
+        if kind == .page {
+            guard let path = (body["path"] as? String).flatMap(HostedRecordPath.init(path:)),
+                let title = body["title"] as? String
+            else { throw NativeWorkspaceError.invalidMessage }
+            page = Page(path: path, title: title)
+        }
+        var dirty = false
+        if kind == .draft {
+            guard let value = body["dirty"] as? Bool else { throw NativeWorkspaceError.invalidMessage }
+            dirty = value
         }
         var entities: Set<EntityKey>?
         if let values = body["entities"] {
             guard let values = values as? [String] else { throw NativeWorkspaceError.invalidMessage }
             let keys = values.compactMap(EntityKey.init(rawValue:))
-            guard keys.count == values.count else { throw NativeWorkspaceError.invalidMessage }
-            entities = Set(keys)
+            // A newer web build may name an entity this app predates: refresh everything instead.
+            entities = keys.count == values.count ? Set(keys) : nil
         }
         return Self(
-            kind: kind, record: record, replace: body["replace"] as? Bool ?? false, entities: entities)
+            kind: kind, record: record, replace: body["replace"] as? Bool ?? false, entities: entities,
+            page: page, dirty: dirty)
     }
 
-    private static func validRecord(entity: EntityKey, id: String) -> Bool {
+    fileprivate static func validRecord(entity: EntityKey, id: String) -> Bool {
         if entity == .usdaFood {
             return !id.isEmpty && id.allSatisfy { $0.isASCII && $0.isNumber }
         }

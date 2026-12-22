@@ -84,15 +84,19 @@ function loadReceiptReconciliation() {
   return receiptReconciliationPromise;
 }
 
-const productionMutationSuccessRuntime: RootMutationSuccessRuntime = {
-  registeredInvalidations: async (operation, variables) => {
+/** The tags an operation declares when its mutation meta cannot name them. */
+export const registeredInvalidations: RootMutationSuccessRuntime["registeredInvalidations"] =
+  async (operation, variables) => {
     if (!operation) return EMPTY_INVALIDATION_TAG_SET;
     const { operationInvalidationTags } = await loadOperationCatalog();
     return (
       operationInvalidationTags(operation, variables) ??
       EMPTY_INVALIDATION_TAG_SET
     );
-  },
+  };
+
+const productionMutationSuccessRuntime: RootMutationSuccessRuntime = {
+  registeredInvalidations,
   afterSuccess: async ({ queryClient, result, invalidations }) => {
     // Retire reads begun before the receipt before publishing confirmed values.
     await cancelQueriesByTags(queryClient, invalidations);
