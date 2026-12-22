@@ -3728,7 +3728,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "already_linked",
         "already has",
         async ({ home, code }) => {
-          const known = await stocked(home, "Pine mug");
+          const known = await stocked(home, "Pine mug", { seen: LISTING });
           await updateExpense(ctx.db, code, { productId: known }, ctx.actor);
           return [{ existing: known }];
         },
@@ -3747,6 +3747,95 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await everything()).toEqual(before);
       },
     );
+
+    describe("on an item that has its Product", () => {
+      const SKU = mugRow("SKU MUG-1");
+      const linkedMug = async (
+        options = SKU,
+        has: Parameters<typeof stocked>[2] = {},
+      ) => {
+        const item = await itemized(["Pine mug"], options);
+        const existing = await stocked(item.home, "Pine mug", has);
+        await updateExpense(
+          ctx.db,
+          item.code,
+          { productId: existing },
+          ctx.actor,
+        );
+        const fill = (requestKey = "link") =>
+          item.link(
+            [{ expenseShortcode: item.code, choices: [{ existing }] }],
+            requestKey,
+          );
+        return { ...item, existing, fill };
+      };
+      const pages = () =>
+        q()
+          .select({ url: browserProductEvidence.url })
+          .from(browserProductEvidence);
+
+      it("adds the store page it lacks, and undo takes back only those", async () => {
+        const { target, existing, fill, ...item } = await linkedMug();
+        const before = await graph(target.id);
+        const receipt = linked(await fill());
+        expect(receipt).toMatchObject({
+          productShortcode: existing,
+          created: false,
+        });
+        expect(await pages()).toEqual([{ url: LISTING }]);
+        expect(await graph(target.id)).toEqual(before);
+        await undoWrite(item.home, target.id, receipt.receiptRef);
+        expect(await pages()).toEqual([]);
+        expect((await mugOf(target.id)).productId).not.toBeNull();
+        expect(reasons(await fill("again"))).toEqual(["held"]);
+        expect(await readRunAsks(ctx.db, item.run.id)).toEqual([]);
+      });
+
+      it.each<
+        [
+          string,
+          Parameters<typeof linkedMug>,
+          ((home: Household) => Promise<unknown>)?,
+        ]
+      >([
+        ["it has a page at this store", [SKU, { seen: `${LISTING}-old` }]],
+        ["it has another code", [SKU, { sku: "MUG-2" }]],
+        ["the page links no listing", [{ page: orderPage("Pine mug") }]],
+        ["the page shows two codes", [mugRow("SKU MUG-1 SKU MUG-2")]],
+        [
+          "another Product has the listing",
+          [],
+          (home) => stocked(home, "Pine cup", { seen: LISTING }),
+        ],
+        [
+          "another Product has the code",
+          [],
+          (home) => stocked(home, "Pine cup", { sku: "MUG-1" }),
+        ],
+        [
+          "its name shares no word with the item",
+          [],
+          () => q().update(product).set({ name: "Steel ladder" }),
+        ],
+        [
+          "it has another color",
+          [mugRow("Color: Blue")],
+          () => q().update(product).set({ color: "red" }),
+        ],
+        [
+          "it has another size",
+          [mugRow("16 oz")],
+          () => q().update(product).set({ size: "12 oz" }),
+        ],
+      ])("adds nothing when %s, and does not ask", async (_, args, arrange) => {
+        const { home, run: active, fill } = await linkedMug(...args);
+        await arrange?.(home);
+        const before = await everything();
+        expect(reasons(await fill())).toEqual(["already_linked"]);
+        expect(await everything()).toEqual(before);
+        expect(await readRunAsks(ctx.db, active.id)).toEqual([]);
+      });
+    });
 
     it("keeps the other lines when one fails, and finishes it on retry", async () => {
       const {

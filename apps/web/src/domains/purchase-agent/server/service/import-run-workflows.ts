@@ -195,6 +195,9 @@ save what they prove and report the rest with citations.
         unclear items too. Cubby asks the member about those.
       - A Product of another size, count or version is not a match, however close
         its name. Offer \`create\` and leave that Product out.
+      - Also send each linked item whose Product shows no \`listing\` here, with
+        that Product as its one choice. Cubby adds the store page if it has none.
+        \`already_linked\` means nothing was missing. Do not report it.
    d. Covers. Only for a Product on this purchase that has no cover, also one you
       just created. Open their listings together, up to ${BROWSER_READ_BATCH_SIZE} in one
       \`browser_follow\` and more in further batches. Then call \`save_product_cover\` once per Product, with that listing's

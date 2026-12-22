@@ -383,6 +383,11 @@ to several places, the result is `needs_choice`.
   call the code the item's, or have it in the address exactly where another
   saved listing of the store has its code. The link then saves the listing. A matching name or barcode is
   not enough.
+- An item that already has its Product can be sent with that Product. If the
+  Product has no page at the store, its name shares a word with the item's
+  title, and nothing on the page speaks against it, Cubby saves the listing on
+  it. Otherwise the result is `already_linked`, and
+  nobody is asked. Undo takes back only the listing, and no Run adds it again.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
   never gets a store code.
