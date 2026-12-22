@@ -174,6 +174,7 @@ export async function checkLinkExpensesFor(
           .select({
             id: expense.shortcode,
             cost: expenseCostDollarsSql(),
+            future: expense.future,
             purchaseId: purchase.shortcode,
           })
           .from(expense)
@@ -193,6 +194,7 @@ export async function checkLinkExpensesFor(
     rows.map((row) => ({
       id: parseShortcodeFor("expense", row.id),
       cost: row.cost,
+      future: row.future,
       purchaseId: row.purchaseId
         ? parseShortcodeFor("purchase", row.purchaseId)
         : null,

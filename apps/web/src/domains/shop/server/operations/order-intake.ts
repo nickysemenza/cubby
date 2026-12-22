@@ -47,7 +47,6 @@ import {
 import { resolveImportVendor } from "~/domains/purchase-import/server/repo/import-vendor";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
-  dirtyEmailStatesForFulfillmentLink,
   findPurchaseForShopOrderViaShipment,
   purchaseOwnerMatchesPartySql,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
@@ -1188,14 +1187,6 @@ export function intakeShopOrder(
             ]
           : []),
       ]);
-    if (
-      shipmentPurchaseId &&
-      shipmentPurchaseId !== previous?.linkedPurchaseId
-    ) {
-      await dirtyEmailStatesForFulfillmentLink(tx, {
-        shopOrderIds: [saved.id],
-      });
-    }
     await auditShopOrderIntake(
       tx,
       actorInRun(actor, runId),
@@ -1425,9 +1416,6 @@ export async function linkShopOrderPurchase(
           updatedAt: new Date(),
         })
         .where(eq(shopOrder.id, order.id));
-      await dirtyEmailStatesForFulfillmentLink(tx, {
-        shopOrderIds: [order.id],
-      });
       await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     }
     return {
@@ -1545,16 +1533,10 @@ export async function relinkUnlinkedShopOrdersPage(
       if (retainAliases) {
         await retainOrderAliases(tx, resolvedPurchaseId, candidateAliases);
       }
-      const updated = await q
+      await q
         .update(shopOrder)
         .set({ linkedPurchaseId: resolvedPurchaseId, vendorId })
-        .where(and(eq(shopOrder.id, order.id), shopOrderNeedsRelink()))
-        .returning({ id: shopOrder.id });
-      if (updated.length > 0) {
-        await dirtyEmailStatesForFulfillmentLink(tx, {
-          shopOrderIds: [order.id],
-        });
-      }
+        .where(and(eq(shopOrder.id, order.id), shopOrderNeedsRelink()));
       await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     });
     lastProcessedId = order.id;

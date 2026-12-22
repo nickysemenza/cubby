@@ -16,10 +16,20 @@ describe("checkLinkExpenses", () => {
     unpricedExpenseCount: 0,
   };
   const lines = [
-    { id: exp("EXP-AAAA"), cost: 12.5, purchaseId: null },
-    { id: exp("EXP-BBBB"), cost: 0.1, purchaseId: pur("PUR-ZZZZ") },
-    { id: exp("EXP-CCCC"), cost: 0.2, purchaseId: pur("PUR-ZZZZ") },
-    { id: exp("EXP-DDDD"), cost: null, purchaseId: null },
+    { id: exp("EXP-AAAA"), cost: 12.5, future: false, purchaseId: null },
+    {
+      id: exp("EXP-BBBB"),
+      cost: 0.1,
+      future: false,
+      purchaseId: pur("PUR-ZZZZ"),
+    },
+    {
+      id: exp("EXP-CCCC"),
+      cost: 0.2,
+      future: false,
+      purchaseId: pur("PUR-ZZZZ"),
+    },
+    { id: exp("EXP-DDDD"), cost: null, future: false, purchaseId: null },
   ];
 
   it("refuses an empty selection without a total", () => {
@@ -43,6 +53,22 @@ describe("checkLinkExpenses", () => {
       exp("EXP-DDDD"),
     ]);
     expect(result.selectedTotal).toBe(12.5);
+  });
+
+  it("adds nothing to the purchase's total for a planned expense", () => {
+    const planned = {
+      id: exp("EXP-EEEE"),
+      cost: 40,
+      future: true,
+      purchaseId: null,
+    };
+    const result = checkLinkExpenses(
+      purchase,
+      [...lines, planned],
+      [exp("EXP-AAAA"), planned.id],
+    );
+    expect(result.selectedTotal).toBe(52.5);
+    expect(result.resultingTotal).toBe(112.5);
   });
 
   it("refuses an expense that is gone", () => {

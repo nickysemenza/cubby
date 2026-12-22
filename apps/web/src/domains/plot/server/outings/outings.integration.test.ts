@@ -689,6 +689,26 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
         }),
       ]);
 
+    // On the same Purchase but linked to an outing no report below reads, so
+    // none of it may land on the ticket.
+    const earlierShow = await insertFieldsFixture(ctx.db, "outing", {
+      name: "Synthetic Earlier Concert",
+      kind: "concert",
+      startDate: "2024-03-02",
+      placeId: venue.id,
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic Earlier Fee",
+      date: "2025-09-01",
+      cost: 900n,
+      costType: "services",
+      future: false,
+      lineKind: "fee",
+      trade: null,
+      purchaseId: inheritedPurchase.id,
+      outingId: earlierShow.id,
+    });
+
     await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
       {
         expenseId: principalTicket.id,

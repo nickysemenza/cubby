@@ -330,7 +330,7 @@ import {
   undoManualCancellation,
 } from "./purchase-cancellation-undo";
 
-/** Actual spend is always `SUM(Expense.cost)`, never `statedTotal`. */
+/** Actual spend is always `SUM(Expense.cost)` over incurred lines, never `statedTotal`. */
 const purchaseExpenses = () =>
   related(expense, (e) => eq(e.purchaseId, outer(purchase.id)));
 const purchaseId = outer(purchase.id);
@@ -342,17 +342,12 @@ const purchaseExpenseCount = declaredRollup(
   purchase,
 );
 
-const purchaseExpenseTotal = declaredRollup(
-  "purchase",
-  "expenseTotal",
-  purchase,
-);
-
 const purchaseUnpricedExpenseCount = purchaseExpenses()
   .where((e) => isNull(e.cost))
   .count();
 
-// Settlement compares only incurred spend; future rows cannot have settled.
+// Incurred spend only, for the total shown and for settlement: a planned
+// (`future`) line has not been spent and cannot have settled.
 const purchaseSettleableExpenseTotal = settleableExpenseTotal(purchaseId);
 
 const purchaseSettleableUnpricedExpenseCount =
@@ -1047,7 +1042,7 @@ const loadPurchaseHydrationRows = async (
             coverage: purchaseCoverageSql("Purchase"),
             expenseCount: purchaseExpenseCount,
             unpricedExpenseCount: purchaseUnpricedExpenseCount,
-            expenseTotal: purchaseExpenseTotal,
+            expenseTotal: purchaseSettleableExpenseTotal,
             vendorExpenseTotal: sql<number>`coalesce(paperwork."vendorTotal", 0)`,
             vendorGrossExpenseTotal: sql<number>`coalesce(paperwork."vendorGrossTotal", 0)`,
             vendorRefundExpenseCount: sql<number>`coalesce(paperwork."vendorRefundCount", 0)`,
@@ -1314,6 +1309,7 @@ const helperText = z.string().nullable();
 export const purchaseScaffold = listScaffold("purchase", purchase, {
   readSchema: purchaseRepositoryReadSchema,
   derived: {
+    expenseTotal: purchaseSettleableExpenseTotal,
     reconciliationGap: purchaseSnapshotOrLiveSql(
       purchaseId,
       sql`(prs."reconciliationGapCents"::numeric / 100)`,
@@ -1324,7 +1320,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     pricedExpenseTotal: purchaseSnapshotOrLiveSql(
       purchaseId,
       sql`CASE WHEN prs."expenseCount" > prs."unpricedExpenseCount" THEN (prs."pricedExpenseTotalCents"::numeric / 100) END`,
-      sql`CASE WHEN ${purchaseExpenseCount} > ${purchaseUnpricedExpenseCount} THEN ${purchaseExpenseTotal} END`,
+      sql`CASE WHEN ${purchaseExpenseCount} > ${purchaseUnpricedExpenseCount} THEN ${purchaseSettleableExpenseTotal} END`,
     ),
     expenseStatus: purchaseSnapshotOrLiveSql(
       purchaseId,

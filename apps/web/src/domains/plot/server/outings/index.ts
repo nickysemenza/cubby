@@ -339,11 +339,12 @@ async function loadEntertainmentSpendingData(args: {
           );
       },
       async () => {
-        // An adjustment in scope on its own is already one of the rows above.
+        // An adjustment in scope on its own is already one of the rows above,
+        // and one with its own outing belongs to that outing, read or not.
         adjustments = await loadPurchaseAdjustments(
           queryDb,
           principalPurchaseIds,
-          sql`adj."id" != ALL(${uuidArrayParam(expenseIds)})`,
+          sql`adj."outingId" IS NULL AND adj."id" != ALL(${uuidArrayParam(expenseIds)})`,
         );
       },
     ],

@@ -17,14 +17,16 @@ struct CodeModePanel: View {
                     submit: camera.submitCodeEntry)
                 if camera.codes.resolving {
                     LoadingIndicator(label: "Resolving code").frame(maxWidth: .infinity)
-                } else if let outcome = camera.codes.outcome {
-                    result(outcome)
-                } else if let error = camera.codes.error {
-                    DiagnosticMessage(message: error)
-                        .font(.cubbyBody)
-                        .foregroundStyle(CubbyTokens.destructive)
                 } else {
-                    note("Reading a code writes nothing.")
+                    if let outcome = camera.codes.outcome { result(outcome) }
+                    // Beside the result: creating its product can fail while it stays up.
+                    if let error = camera.codes.error {
+                        DiagnosticMessage(message: error)
+                            .font(.cubbyBody)
+                            .foregroundStyle(CubbyTokens.destructive)
+                    } else if camera.codes.outcome == nil {
+                        note("Reading a code writes nothing.")
+                    }
                 }
             }
             .padding(.horizontal, CubbyTokens.Space.md)

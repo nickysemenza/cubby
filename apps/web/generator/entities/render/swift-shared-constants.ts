@@ -62,7 +62,11 @@ import {
   APPLE_DEVELOPMENT_TEAM,
   APPLE_E2E_BUNDLE_IDENTIFIER,
 } from "@cubby/schemas/values/apple-app-identity";
-import { IMPORT_REPORT_RUN_PURPOSES } from "@cubby/schemas/compiler/activity-fields";
+import {
+  IMPORT_REPORT_RUN_PURPOSES,
+  OWNED_AI_WORK_PURPOSES,
+  STEP_RUN_PURPOSES,
+} from "@cubby/schemas/compiler/activity-fields";
 import { identifierKindPresentation } from "@cubby/schemas/external-id";
 import {
   WAYFINDING_DOMAINS,
@@ -285,6 +289,10 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let taskBoardUntitledProjectLabel = ${swiftString(TASK_BOARD_UNTITLED_PROJECT_LABEL)}\n` +
         "    /// Run purposes with import report presentation (`IMPORT_REPORT_RUN_PURPOSES`).\n" +
         `    public static let importReportRunPurposes: [String] = [${IMPORT_REPORT_RUN_PURPOSES.map(swiftString).join(", ")}]\n` +
+        "    /// Run purposes whose AI evaluations the Run owns (`OWNED_AI_WORK_PURPOSES`).\n" +
+        `    public static let ownedAiWorkRunPurposes: [String] = [${OWNED_AI_WORK_PURPOSES.map(swiftString).join(", ")}]\n` +
+        "    /// Run purposes that page an ordered step ledger (`STEP_RUN_PURPOSES`).\n" +
+        `    public static let stepRunPurposes: [String] = [${STEP_RUN_PURPOSES.map(swiftString).join(", ")}]\n` +
         "    /// Run statuses in which a run is still moving (`ACTIVE_RUN_STATUSES`).\n" +
         `    public static let activeRunStatuses: [String] = [${ACTIVE_RUN_STATUSES.map(swiftString).join(", ")}]\n` +
         "    /// The most photos one photo-inventory Run holds (`PHOTO_RUN_IMAGE_LIMIT`).\n" +

@@ -157,6 +157,13 @@ enum DetailSlotRegistry {
             return row.raw["purpose"]?.stringValue == "photo_inventory" ? handoff : nil
         case "run.browser-repair":
             return row.raw["purpose"]?.stringValue == "purchase_repair" ? handoff : nil
+        // Only Runs that own AI evaluations, and only step Runs publish decisions.
+        case "run.evaluations":
+            return SharedConstants.ownedAiWorkRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
+                ? handoff : nil
+        case "run.decisions":
+            return SharedConstants.stepRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
+                ? handoff : nil
         default:
             return handoff
         }

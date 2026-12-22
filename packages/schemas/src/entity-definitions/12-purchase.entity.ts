@@ -1260,7 +1260,7 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.number().int()),
       },
       {
-        // `SUM(cost)` over this purchase's live expenses. THIS is the purchase's
+        // `SUM(cost)` over this purchase's incurred expenses. THIS is the purchase's
         // spend; `statedTotal` is only what the paperwork claimed. They may
         // legitimately disagree — see the reconciliation note on `statedTotal`.
         key: "expenseTotal",
@@ -1286,7 +1286,7 @@ const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "purchase.expense-total",
           description:
-            "Expense total is the sum of cost across this purchase's live expense lines, including refunds.",
+            "Expense total is the sum of cost across this purchase's incurred expense lines, including refunds. Planned lines are left out.",
           readPath: "expenseTotal",
           sourceDependencies: [
             { path: "expenseCount", label: "Live expense count" },
@@ -1700,7 +1700,8 @@ const { definition, readSchemas } = defineEntityModel({
       // The live vendor's name.
       vendorId: { type: "text" },
       expenseCount: { rollup: "count", via: "expenses" },
-      expenseTotal: { rollup: "sum", via: "expenses.cost" },
+      // Incurred lines only, so the repository supplies it, not a rollup.
+      expenseTotal: { type: "number" },
       documentCount: { rollup: "count", via: "images" },
       // The expense total of a purchase with at least one priced line.
       pricedExpenseTotal: { type: "number" },

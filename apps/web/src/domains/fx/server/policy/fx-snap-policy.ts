@@ -175,7 +175,9 @@ const usdNativeFeeOf = (rows: readonly FxSnapExpense[]) =>
 /**
  * Split vendor Expenses into charge-side and refund-side while preserving
  * input order. Delegates to `classifyPurchaseExpenseSides` so FX snap,
- * Calendar, and SQL aggregates share one side-classification policy.
+ * Calendar, and SQL aggregates share one side-classification policy. Planned
+ * lines stay in here, unlike those callers: the stated foreign total can cover
+ * them, and dropping them would put their share of it on the incurred lines.
  */
 export function partitionExpensesBySide(
   purchase: FxSnapPurchase,

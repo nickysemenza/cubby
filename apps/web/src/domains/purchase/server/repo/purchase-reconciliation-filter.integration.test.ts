@@ -427,6 +427,60 @@ describe("vendor paperwork and household reimbursements", () => {
       "paperwork_mismatch",
     );
   });
+  it("leaves planned lines out of the total and the paperwork comparison", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Planned line fixture",
+    });
+    const order = (statedTotal: number) =>
+      createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        date: "2026-09-01",
+        statedTotal: moneyToMinor(statedTotal),
+        defaultTrade: "other",
+      });
+    const line = (
+      purchaseId: Awaited<ReturnType<typeof order>>["id"],
+      cost: number,
+      future: boolean,
+    ) =>
+      createPurchaseEventRecord(ctx.db, "expense", {
+        lineKind: "principal",
+        purchaseId,
+        name: "Synthetic line",
+        cost: nullableWholeCentToMinor(cost),
+        date: "2026-09-01",
+        economicRole: "vendor",
+        costType: "services",
+        trade: "other",
+        future,
+      });
+    const mixed = await order(100);
+    await line(mixed.id, 100, false);
+    await line(mixed.id, 30, true);
+    const plannedOnly = await order(50);
+    await line(plannedOnly.id, 40, true);
+
+    expect(await readPurchaseById(ctx.db, mixed.id)).toMatchObject({
+      expenseTotal: 100,
+      expenseCount: 2,
+      reconciliation: "match",
+    });
+    expect(await readPurchaseById(ctx.db, plannedOnly.id)).toMatchObject({
+      expenseTotal: 0,
+      expenseCount: 1,
+      reconciliation: "unknown",
+    });
+    const quality = await loadDataQualities(ctx.db, "purchase", [
+      mixed.id,
+      plannedOnly.id,
+    ]);
+    expect(quality.get(mixed.id)?.gaps.map((gap) => gap.check)).not.toContain(
+      "paperwork_mismatch",
+    );
+    expect(
+      quality.get(plannedOnly.id)?.gaps.map((gap) => gap.check),
+    ).not.toContain("empty_expenses");
+  });
   it("preserves reimbursement classification, category override and booking lineage when split", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: "Split reimbursement category",

@@ -38,7 +38,6 @@ import { assertMailRunMembership } from "~/domains/purchase-import/server/repo/m
 import { assertMailSourceIdentityReady } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { ORDER_SOURCE_DESCRIPTORS } from "~/domains/purchase-money/server/policy/order-source-descriptors";
 import {
-  dirtyEmailStatesForFulfillmentLink,
   propagateShipmentPurchaseToShopOrders,
   purchaseOwnerMatchesParty,
   resolveShipmentPurchaseFromSources,
@@ -2615,12 +2614,7 @@ export async function linkShipmentFromSources(
     ),
   );
   if (!updated.length) return null;
-  const { linkedShopOrderIds } = await propagateShipmentPurchaseToShopOrders(
-    tdb,
-    row.id,
-  );
-  if (!linkedShopOrderIds.length)
-    await dirtyEmailStatesForFulfillmentLink(tdb, { shipmentIds: [row.id] });
+  await propagateShipmentPurchaseToShopOrders(tdb, row.id);
   return resolved.purchaseId;
 }
 
@@ -2639,15 +2633,7 @@ async function convergeShipmentAfterObservations(
     await linkShipmentFromSources(tdb, row, extraOrderIds);
     return;
   }
-  const { linkedShopOrderIds } = await propagateShipmentPurchaseToShopOrders(
-    tdb,
-    row.id,
-  );
-  if (
-    linkedShopOrderIds.length === 0 &&
-    (context.purchaseId !== null || context.capture.emailId !== null)
-  )
-    await dirtyEmailStatesForFulfillmentLink(tdb, { shipmentIds: [row.id] });
+  await propagateShipmentPurchaseToShopOrders(tdb, row.id);
 }
 
 export async function processShipmentPacket(

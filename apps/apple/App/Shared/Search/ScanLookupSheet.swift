@@ -44,13 +44,15 @@ import SwiftUI
                     manualEntryField
                     if codes.resolving {
                         LoadingIndicator(label: "Resolving code").frame(maxWidth: .infinity)
-                    } else if let outcome = codes.outcome {
-                        outcomePanel(outcome)
-                    } else if let error = codes.error {
-                        SheetCard {
-                            Text(error)
-                                .font(.cubbyBody)
-                                .foregroundStyle(CubbyTokens.destructive)
+                    } else {
+                        if let outcome = codes.outcome { outcomePanel(outcome) }
+                        // Beside the result: creating its product can fail while it stays up.
+                        if let error = codes.error {
+                            SheetCard {
+                                Text(error)
+                                    .font(.cubbyBody)
+                                    .foregroundStyle(CubbyTokens.destructive)
+                            }
                         }
                     }
                 }

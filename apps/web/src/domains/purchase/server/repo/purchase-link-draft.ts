@@ -149,6 +149,8 @@ export function checkLinkExpenses(
   lines: readonly {
     id: ExpenseShortcode;
     cost: number | null;
+    /** Planned lines attach but add nothing to the purchase's incurred total. */
+    future: boolean;
     purchaseId: PurchaseShortcode | null;
   }[],
   requested: readonly ExpenseShortcode[],
@@ -184,6 +186,12 @@ export function checkLinkExpenses(
     (sum, line) => sum + (line.cost === null ? 0 : cents(line.cost)),
     0,
   );
+  const incurredCents = present.reduce(
+    (sum, line) =>
+      sum + (line.cost === null || line.future ? 0 : cents(line.cost)),
+    0,
+  );
+  const resultingTotal = dollars(cents(purchase.expenseTotal) + incurredCents);
   const unpriced = present.filter((line) => line.cost === null).length;
   const movedCount = present.filter((line) => line.purchaseId !== null).length;
   const selectedTotal = totalCents / 100;
@@ -191,7 +199,7 @@ export function checkLinkExpenses(
     expenseIds: ids,
     selectedCount: ids.length,
     selectedTotal,
-    resultingTotal: dollars(cents(purchase.expenseTotal) + totalCents),
+    resultingTotal,
     movedCount,
     reason: null,
     note: `${countLabel(ids.length, "expense")} selected · ${formatCurrency(selectedTotal)}${
@@ -200,7 +208,7 @@ export function checkLinkExpenses(
       purchase.unpricedExpenseCount > 0
         ? ` · ${purchase.unpricedExpenseCount} already on this purchase without a cost`
         : ""
-    }. Purchase expense total would go to ${formatCurrency(dollars(cents(purchase.expenseTotal) + totalCents))}.`,
+    }. Purchase expense total would go to ${formatCurrency(resultingTotal)}.`,
     confirm:
       movedCount > 0
         ? `Attaching moves ${countLabel(movedCount, "expense")} off ${movedCount === 1 ? "its" : "their"} current purchase.`

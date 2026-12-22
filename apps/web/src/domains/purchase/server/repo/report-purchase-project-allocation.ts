@@ -15,7 +15,7 @@ const MAX_PROJECT_GROUPS = 100;
 /**
  * Spend on this purchase's lines, rolled up by the project they belong to. Tax, shipping, fees and
  * discounts follow the item project shares, so the groups add up to the purchase's expense total
- * (`SUM(Expense.cost)`); the figures here are that same total attributed, never a second source of
+ * (`SUM(Expense.cost)` over incurred lines); the figures here are that same total attributed, never a second source of
  * spend. Reading only: moving a line to another project is an Expense edit.
  */
 const composeProjectAllocationSection = (
