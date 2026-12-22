@@ -14,7 +14,7 @@ import { meal, mealFoodEntry } from "~/server/db/schema";
 
 import { rankFoodSuggestions } from "../service/diary.service";
 import { logDiaryFoodsTx } from "./move";
-import { readPersonFoodRows } from "./reads";
+import { readDiaryFoodRows } from "./reads";
 
 describe("logging in a meal slot", () => {
   const ctx = withTestDb();
@@ -173,7 +173,7 @@ describe("logging in a meal slot", () => {
         .where(eq(mealFoodEntry.id, existing.id));
       expect(saved!.nutrients).toEqual(existing.nutrients);
       expect(saved!.amountValue).toBe(existing.amountValue);
-      const history = await readPersonFoodRows(ctx.db, {
+      const history = await readDiaryFoodRows(ctx.db, {
         ledgerPartyId: first.id,
         from: input.date,
         to: input.date,

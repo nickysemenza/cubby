@@ -1,6 +1,7 @@
 import type {
   DiaryFoodDraft,
   DiaryLogInput,
+  DiaryRecentFood,
   DiaryRecipeSuggestion,
 } from "@cubby/schemas/diary";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -97,7 +98,6 @@ import {
   defaultSlotForHour,
   deltaFromTotals,
   pointDelta,
-  extractRecentAndFrequentFoods,
   impliedMacroKcal,
   mealChoiceLabel,
   parseVoiceOrTextFoodEstimate,
@@ -107,7 +107,6 @@ import {
   type BudgetDelta,
   type DiaryPersonBudget,
   type ParsedFoodDraft,
-  type RecentFoodItem,
 } from "./diary-model";
 import { DiaryRecipeSuggestions, DiarySuggestions } from "./diary-suggestions";
 import {
@@ -298,7 +297,7 @@ function FastLogSheetContent({
       from: shiftPlainDate(date, -21),
       to: date,
     }),
-    enabled: mode === "recent" || mode === "leftovers",
+    enabled: mode === "leftovers",
   });
 
   const saveFood = useMutation(meal.saveFoods.mutationOptions());
@@ -310,7 +309,11 @@ function FastLogSheetContent({
     return match ? [match] : budgets.slice(0, 1);
   }, [who, budgets]);
 
-  const primaryEaterId = who === "both" ? (budgets[0]?.eater.id ?? null) : who;
+  const primaryEaterId = who === "both" ? budgets[0]?.eater.id : who;
+  const recentFoodsQuery = useQuery({
+    ...diary.recentFoods.queryOptions({ ledgerPartyId: primaryEaterId, date }),
+    enabled: mode === "recent",
+  });
 
   const selectedMeal = sortedDayMeals.find(
     (entry) => entry.id === selectedMealId,
@@ -664,9 +667,8 @@ function FastLogSheetContent({
         {/* Mode panel body */}
         <div hidden={mode !== "recent"}>
           <RecentAndSearchPanel
-            recentMeals={recentWindowQuery.data}
-            isLoading={recentWindowQuery.isLoading}
-            preferredEaterId={primaryEaterId}
+            recentFoods={recentFoodsQuery.data}
+            isLoading={recentFoodsQuery.isLoading}
             eaters={targetBudgets.map(({ eater }) => eater)}
             mealType={suggestionSlot ?? undefined}
             isSubmitting={isSubmitting}
@@ -752,7 +754,7 @@ function FastLogSheetContent({
                 name,
               )
             }
-            onRepeatManual={(item, amounts) =>
+            onRepeatManual={(item, source, amounts) =>
               saveForSelectedEaters((eaterId) => {
                 const amount = amounts.get(eaterId) ?? null;
                 const scale =
@@ -766,12 +768,12 @@ function FastLogSheetContent({
                   sourceKind: "manual",
                   ledgerPartyId: eaterId,
                   name: item.name,
-                  fdcId: item.fdcId,
+                  fdcId: source.fdcId,
                   portionDescription: sameAmount
-                    ? item.portionDescription
+                    ? source.portionDescription
                     : undefined,
                   amount,
-                  nutrients: scaleFoodNutrients(item.nutrients, scale),
+                  nutrients: scaleFoodNutrients(source.nutrients, scale),
                   evidence: repeatFoodEvidence(item.evidence, sameAmount),
                   isEstimate: item.isEstimate,
                 };
@@ -1280,10 +1282,14 @@ function CatalogFoodAmounts({
   );
 }
 
+type ManualFoodSource = Extract<
+  DiaryRecentFood["source"],
+  { sourceKind: "manual" }
+>;
+
 function RecentAndSearchPanel({
-  recentMeals,
+  recentFoods,
   isLoading,
-  preferredEaterId,
   eaters,
   mealType,
   isSubmitting,
@@ -1296,9 +1302,10 @@ function RecentAndSearchPanel({
   onPickRecipe,
   onPickUsda,
 }: {
-  recentMeals: ListRowOf<"meal">[] | undefined;
+  recentFoods:
+    | { recent: DiaryRecentFood[]; frequent: DiaryRecentFood[] }
+    | undefined;
   isLoading: boolean;
-  preferredEaterId: LedgerPartyShortcode | null;
   eaters: readonly { id: LedgerPartyShortcode; name: string }[];
   mealType?: MealType;
   isSubmitting: boolean;
@@ -1306,14 +1313,15 @@ function RecentAndSearchPanel({
   suggestedRecipes: ReadonlyMap<RecipeShortcode, DiaryRecipeSuggestion>;
   foodCues: ReadonlyMap<string, string>;
   onRepeatManual: (
-    item: Extract<RecentFoodItem, { sourceKind: "manual" }>,
+    item: DiaryRecentFood,
+    source: ManualFoodSource,
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount | null>,
   ) => Promise<boolean>;
   onPickProduct: (
     productId: ProductShortcode,
     name: string,
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
-    repeat?: Extract<RecentFoodItem, { sourceKind: "product" | "ingredient" }>,
+    repeat?: DiaryRecentFood,
   ) => Promise<boolean>;
   onPickIngredient: (
     ingredientId: Parameters<typeof saveMealFoodInput.parse>[0] extends never
@@ -1324,7 +1332,7 @@ function RecentAndSearchPanel({
         >["ingredientId"],
     name: string,
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
-    repeat?: Extract<RecentFoodItem, { sourceKind: "product" | "ingredient" }>,
+    repeat?: DiaryRecentFood,
   ) => Promise<boolean>;
   onPickUsda: (food: UsdaLogFood, name: string) => Promise<boolean>;
   onPickRecipe: (recipeId: RecipeShortcode, name: string) => void;
@@ -1347,18 +1355,14 @@ function RecentAndSearchPanel({
     name: string;
   } | null>(null);
 
-  const { recent, frequent } = useMemo(
-    () => extractRecentAndFrequentFoods(recentMeals ?? [], preferredEaterId),
-    [recentMeals, preferredEaterId],
-  );
-
   const items = useMemo(
     () =>
-      (listMode === "frequent" ? frequent : recent).filter(
-        (item) =>
-          item.sourceKind !== "recipe" || !suggestedRecipes.has(item.recipeId),
+      (recentFoods?.[listMode] ?? []).filter(
+        ({ source }) =>
+          source.sourceKind !== "recipe" ||
+          !suggestedRecipes.has(source.recipeId),
       ),
-    [listMode, frequent, recent, suggestedRecipes],
+    [listMode, recentFoods, suggestedRecipes],
   );
   const filtered = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -1575,121 +1579,126 @@ function RecentAndSearchPanel({
           </Panel>
         ) : (
           <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
-            {filtered.map((item) => (
-              <li key={item.key} className="px-3 py-2">
-                <Row align="center" justify="between" gap="sm">
-                  <div className="min-w-0 flex-1">
-                    <Row align="center" gap="xs" wrap>
-                      <span className="truncate text-sm font-medium text-foreground-strong">
-                        {item.name}
-                      </span>
-                      <Badge variant="secondary" size="xs">
-                        {item.sourceKind === "manual"
-                          ? item.fdcId == null
-                            ? "Quick Add"
-                            : "USDA"
-                          : item.sourceKind === "recipe"
-                            ? "Recipe"
-                            : item.sourceKind === "product"
-                              ? "Product"
-                              : "Ingredient"}
-                      </Badge>
-                      {item.count > 1 ? (
-                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                          {item.count}×
+            {filtered.map((item) => {
+              const { source } = item;
+              return (
+                <li key={item.key} className="px-3 py-2">
+                  <Row align="center" justify="between" gap="sm">
+                    <div className="min-w-0 flex-1">
+                      <Row align="center" gap="xs" wrap>
+                        <span className="truncate text-sm font-medium text-foreground-strong">
+                          {item.name}
                         </span>
-                      ) : null}
-                    </Row>
-                    <div className="mt-0.5 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
-                      {item.sourceKind !== "recipe" && item.amount ? (
-                        <span className="font-mono tabular-nums">
-                          {formatFoodAmount(item.amount)}
+                        <Badge variant="secondary" size="xs">
+                          {source.sourceKind === "manual"
+                            ? source.fdcId == null
+                              ? "Quick Add"
+                              : "USDA"
+                            : source.sourceKind === "recipe"
+                              ? "Recipe"
+                              : source.sourceKind === "product"
+                                ? "Product"
+                                : "Ingredient"}
+                        </Badge>
+                        {item.timesLogged > 1 ? (
+                          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                            {item.timesLogged}×
+                          </span>
+                        ) : null}
+                      </Row>
+                      <div className="mt-0.5 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
+                        {item.amount ? (
+                          <span className="font-mono tabular-nums">
+                            {formatFoodAmount(item.amount)}
+                          </span>
+                        ) : null}
+                        {source.sourceKind === "manual" &&
+                        source.nutrients.kcal != null ? (
+                          <span className="font-mono tabular-nums">
+                            {formatCount(Math.round(source.nutrients.kcal), 0)}{" "}
+                            kcal
+                            {source.nutrients.protein != null
+                              ? ` · P ${formatCount(Math.round(source.nutrients.protein), 0)}g`
+                              : ""}
+                          </span>
+                        ) : null}
+                        <span>
+                          Last{" "}
+                          {formatCalendarDay(item.lastLoggedOn, "monthDay")}
                         </span>
-                      ) : null}
-                      {item.sourceKind === "manual" &&
-                      item.nutrients.kcal != null ? (
-                        <span className="font-mono tabular-nums">
-                          {formatCount(Math.round(item.nutrients.kcal), 0)} kcal
-                          {item.nutrients.protein != null
-                            ? ` · P ${formatCount(Math.round(item.nutrients.protein), 0)}g`
-                            : ""}
-                        </span>
-                      ) : null}
-                      <span>
-                        Last {formatCalendarDay(item.lastDate, "monthDay")}
-                      </span>
+                      </div>
                     </div>
-                  </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={isSubmitting}
-                    aria-expanded={
-                      item.sourceKind === "recipe"
-                        ? undefined
-                        : repeatKey === item.key
-                    }
-                    onClick={() => {
-                      if (item.sourceKind === "recipe")
-                        onPickRecipe(item.recipeId, item.name);
-                      else
-                        setRepeatKey((current) =>
-                          current === item.key ? null : item.key,
-                        );
-                    }}
-                  >
-                    <AddIcon className="size-3" />
-                    {item.sourceKind === "recipe" ? "Portion" : "Repeat"}
-                  </Button>
-                </Row>
-                {repeatKey === item.key && item.sourceKind !== "recipe" && (
-                  <div className="mt-2">
-                    {item.sourceKind === "manual" ? (
-                      <ManualRepeatAmounts
-                        item={item}
-                        eaters={eaters}
-                        isSubmitting={isSubmitting}
-                        onSubmit={async (amounts) => {
-                          if (await onRepeatManual(item, amounts))
-                            setRepeatKey(null);
-                        }}
-                      />
-                    ) : (
-                      <CatalogFoodAmounts
-                        food={
-                          item.sourceKind === "product"
-                            ? { kind: "product", id: item.productId }
-                            : { kind: "ingredient", id: item.ingredientId }
-                        }
-                        eaters={eaters}
-                        mealType={mealType}
-                        repeatAmount={item.amount}
-                        isSubmitting={isSubmitting}
-                        submitLabel="Log repeat"
-                        onSubmit={async (amounts) => {
-                          const saved =
-                            item.sourceKind === "product"
-                              ? await onPickProduct(
-                                  item.productId,
-                                  item.name,
-                                  amounts,
-                                  item,
-                                )
-                              : await onPickIngredient(
-                                  item.ingredientId,
-                                  item.name,
-                                  amounts,
-                                  item,
-                                );
-                          if (saved) setRepeatKey(null);
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
-              </li>
-            ))}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={isSubmitting}
+                      aria-expanded={
+                        source.sourceKind === "recipe"
+                          ? undefined
+                          : repeatKey === item.key
+                      }
+                      onClick={() => {
+                        if (source.sourceKind === "recipe")
+                          onPickRecipe(source.recipeId, item.name);
+                        else
+                          setRepeatKey((current) =>
+                            current === item.key ? null : item.key,
+                          );
+                      }}
+                    >
+                      <AddIcon className="size-3" />
+                      {source.sourceKind === "recipe" ? "Portion" : "Repeat"}
+                    </Button>
+                  </Row>
+                  {repeatKey === item.key && source.sourceKind !== "recipe" && (
+                    <div className="mt-2">
+                      {source.sourceKind === "manual" ? (
+                        <ManualRepeatAmounts
+                          item={item}
+                          eaters={eaters}
+                          isSubmitting={isSubmitting}
+                          onSubmit={async (amounts) => {
+                            if (await onRepeatManual(item, source, amounts))
+                              setRepeatKey(null);
+                          }}
+                        />
+                      ) : (
+                        <CatalogFoodAmounts
+                          food={
+                            source.sourceKind === "product"
+                              ? { kind: "product", id: source.productId }
+                              : { kind: "ingredient", id: source.ingredientId }
+                          }
+                          eaters={eaters}
+                          mealType={mealType}
+                          repeatAmount={item.amount}
+                          isSubmitting={isSubmitting}
+                          submitLabel="Log repeat"
+                          onSubmit={async (amounts) => {
+                            const saved =
+                              source.sourceKind === "product"
+                                ? await onPickProduct(
+                                    source.productId,
+                                    item.name,
+                                    amounts,
+                                    item,
+                                  )
+                                : await onPickIngredient(
+                                    source.ingredientId,
+                                    item.name,
+                                    amounts,
+                                    item,
+                                  );
+                            if (saved) setRepeatKey(null);
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Stack>
@@ -1703,7 +1712,7 @@ function ManualRepeatAmounts({
   isSubmitting,
   onSubmit,
 }: {
-  item: Extract<RecentFoodItem, { sourceKind: "manual" }>;
+  item: DiaryRecentFood;
   eaters: readonly { id: LedgerPartyShortcode; name: string }[];
   isSubmitting: boolean;
   onSubmit: (

@@ -15,7 +15,6 @@ import {
   deltaFromTotals,
   pointDelta,
   computeDiaryPersonBudget,
-  extractRecentAndFrequentFoods,
   impliedMacroKcal,
   parseVoiceOrTextFoodEstimate,
   suggestBalancedPortionGrams,
@@ -111,8 +110,6 @@ function makeMealRef(
 
 const MFE_2 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000002");
 const MFE_3 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000003");
-const MFE_4 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000004");
-const MFE_5 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000005");
 const MR_2 = mealRecipeId.parse("00000000-0000-4000-8000-000000000102");
 
 describe("diary-model", () => {
@@ -343,72 +340,6 @@ describe("diary-model", () => {
       fullySupported: false,
       supportedLower: null,
     });
-  });
-
-  it("extracts recent and frequent foods deduplicated across meals", () => {
-    const { recent, frequent } = extractRecentAndFrequentFoods(
-      [
-        {
-          id: MEAL_LUNCH,
-          date: "2026-06-14",
-          recipes: [],
-          foodEntries: [
-            {
-              id: MFE_4,
-              mealId: MEAL_LUNCH,
-              intakeIntent: null,
-              intakeUpdatedAt: null,
-              sourceKind: "product",
-              ledgerPartyId: ALEX.id,
-              eater: ALEX,
-              productId: PROD_YOGURT,
-              ingredientId: null,
-              name: "Plain Greek Yogurt",
-              amount: { value: 170, unit: "g" },
-              nutrients: null,
-              isEstimate: false,
-              createdAt: new Date("2026-06-14T12:00:00Z"),
-              updatedAt: new Date("2026-06-14T12:00:00Z"),
-            },
-          ],
-        },
-        {
-          id: MEAL_DINNER,
-          date: "2026-06-15",
-          recipes: [],
-          foodEntries: [
-            {
-              id: MFE_5,
-              mealId: MEAL_DINNER,
-              intakeIntent: null,
-              intakeUpdatedAt: null,
-              sourceKind: "product",
-              ledgerPartyId: ALEX.id,
-              eater: ALEX,
-              productId: PROD_YOGURT,
-              ingredientId: null,
-              name: "Plain Greek Yogurt",
-              amount: { value: 200, unit: "g" },
-              nutrients: null,
-              isEstimate: false,
-              createdAt: new Date("2026-06-15T12:00:00Z"),
-              updatedAt: new Date("2026-06-15T12:00:00Z"),
-            },
-          ],
-        },
-      ],
-      ALEX.id,
-    );
-
-    expect(frequent).toHaveLength(1);
-    expect(frequent[0]).toMatchObject({
-      sourceKind: "product",
-      name: "Plain Greek Yogurt",
-      count: 2,
-      lastDate: "2026-06-15",
-      amount: { value: 200, unit: "g" },
-    });
-    expect(recent[0]?.key).toBe(frequent[0]?.key);
   });
 
   it("computes macro-implied calories accurately", () => {

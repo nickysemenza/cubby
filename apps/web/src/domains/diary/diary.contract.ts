@@ -86,6 +86,16 @@ export const diaryContract = defineContract(
         tags: [["diary", "suggestions"], ...DIARY_TAGS, ["inventory"]],
       },
     }),
+    recentFoods: query({
+      native: {
+        method: "diaryRecentFoods",
+        doc: "Foods and recipes the household logged over the last three weeks, by recency and by frequency, with the latest portion of each. Includes foods already logged that day.",
+      },
+      note: "Repeat list in the food logger; agents read daily_intake",
+      input: schemas.diaryRecentFoodsInput,
+      output: schemas.diaryRecentFoodsOut,
+      cache: { tags: [["diary", "recentFoods"], ...DIARY_TAGS] },
+    }),
     usualAmounts: query({
       native: {
         method: "diaryUsualAmounts",
