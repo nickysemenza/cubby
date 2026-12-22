@@ -239,8 +239,8 @@ struct CalendarEntryRow: View {
                         )
                         .foregroundStyle(CubbyTokens.urgency)
                     } else {
-                        (gapText(card.gap) + Text(card.gap != nil && card.detail != nil ? " · " : "")
-                            + Text(card.detail ?? ""))
+                        let separator = card.gap != nil && card.detail != nil ? " · " : ""
+                        Text("\(gapText(card.gap))\(separator)\(Text(card.detail ?? ""))")
                     }
                 }
                 .lineLimit(1)

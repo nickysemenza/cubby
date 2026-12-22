@@ -448,7 +448,7 @@ final class VoiceDictationController {
 
             // Install audio tap via a nonisolated helper so Swift 6 concurrency never asserts
             // MainActor isolation on the realtime CoreAudio thread.
-            Self.installTap(on: inputNode, format: format, request: request)
+            try Self.installTap(on: inputNode, format: format, request: request)
 
             engine.prepare()
             try engine.start()
@@ -497,9 +497,9 @@ final class VoiceDictationController {
         on node: AVAudioInputNode,
         format: AVAudioFormat,
         request: SFSpeechAudioBufferRecognitionRequest
-    ) {
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
+    ) throws {
+        try node.installAudioTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(AVAudioPCMBuffer(copying: buffer))
         }
     }
 }
