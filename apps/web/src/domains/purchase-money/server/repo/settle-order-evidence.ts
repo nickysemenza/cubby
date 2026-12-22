@@ -1,4 +1,3 @@
-import type { ActorContext } from "@cubby/schemas/context";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
@@ -10,6 +9,7 @@ import {
   reconcilePurchaseOrder,
   type OrderReconcileGap,
   type OrderRelatedPaymentOutcome,
+  type ReconcilePurchaseOrderOptions,
   type ReconcilePurchaseOrderResult,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db";
@@ -204,7 +204,8 @@ const ENRICHABLE_RESULTS = new Set<ReconcilePurchaseOrderResult["kind"]>([
 export async function settleOrderEvidence(
   db: Database,
   orders: readonly (typeof sourceOrderObservation.$inferSelect)[],
-  options?: { actor?: ActorContext },
+  /** `placeholderId` counts only for a single order. */
+  options?: Pick<ReconcilePurchaseOrderOptions, "actor" | "placeholderId">,
 ): Promise<SettleOrderOutcome[]> {
   if (!orders.length) return [];
   const outcomes: SettleOrderOutcome[] = [];
@@ -227,7 +228,7 @@ export async function settleOrderEvidence(
       const reconciled = await reconcilePurchaseOrder(
         tx,
         { kind: "order", observationId: order.id },
-        { actor: options?.actor },
+        orders.length === 1 ? options : { actor: options?.actor },
       );
       if (
         ENRICHABLE_RESULTS.has(reconciled.kind) &&

@@ -54,6 +54,7 @@ import {
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
+import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -125,6 +126,7 @@ import {
   run,
   shipmentItem,
   sourceOrderObservation,
+  spendingCategory,
   vendor as vendorTable,
   vendorAccount,
   email,
@@ -639,6 +641,283 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     },
   );
 
+  describe("with a placeholder a member edited", () => {
+    const TAXED = pageText("22.00").replace("Grand", "Sales tax $2.00\nGrand");
+    const taxed: Claim = {
+      ...claim,
+      total: 22,
+      charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+      payments: [{ ...claim.payments[0]!, amount: 22 }],
+    };
+    const chosen = (shortcode: string) => ({
+      spendingCategoryId: parseShortcodeFor("spendingCategory", shortcode),
+    });
+    const supplies = (extra = {}) =>
+      insert(ctx.db, "spendingCategory", {
+        name: "Synthetic supplies",
+        ...extra,
+      });
+    async function edited(
+      data: Parameters<typeof updateExpense>[2],
+      {
+        orderId,
+        by = ctx.actor,
+        settle,
+        order = taxed,
+      }: {
+        order?: Claim;
+        orderId?: string;
+        by?: ActorContext;
+        settle?: typeof settleOrderEvidence;
+      } = {},
+    ) {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId, amount: 22 });
+      const [line] = await lines(target.id);
+      if (Object.keys(data).length)
+        await updateExpense(ctx.db, line!.shortcode, data, by);
+      const { itemize, run } = await repairRun(home, target, {
+        page: {
+          text: TAXED.replace("Sales tax", order.charges[0]!.label).replace(
+            "Qty: 2",
+            `Qty: ${order.lines[0]!.quantity}`,
+          ),
+        },
+        reading: claimAsExtraction(order),
+      });
+      const pi: ActorContext = { ...ctx.actor, channel: "mcp", runId: run.id };
+      return {
+        home,
+        target,
+        line: line!,
+        before: await stateOf(target.id),
+        itemize: () => itemize({ order }, { actor: pi }, { settle }),
+      };
+    }
+    /** Each item's own category, and the one it is counted under. */
+    const filed = async (purchaseId: PurchaseId) =>
+      (
+        await q().execute<{ name: string; own: string; counted: string }>(
+          sql`SELECT e.name, e."spendingCategoryId" AS own, ${effectiveExpenseSpendingCategorySql("e")} AS counted
+            FROM "Expense" e WHERE e."purchaseId" = ${purchaseId} AND ${notDeleted("e")} ORDER BY e.name`,
+        )
+      ).rows;
+    const purchaseCategory = async (purchaseId: PurchaseId) =>
+      (
+        await q()
+          .select({
+            id: purchase.spendingCategoryId,
+            origin: purchase.spendingCategoryOrigin,
+          })
+          .from(purchase)
+          .where(eq(purchase.id, purchaseId))
+      )[0];
+
+    it.each([
+      ["without an order number", undefined],
+      ["with an order number", ORDER],
+    ])(
+      "moves its category to the purchase %s, and undoes it exactly",
+      async (_shape, orderId) => {
+        const { id, shortcode } = await supplies();
+        const { home, target, before, itemize } = await edited(
+          { name: "Synthetic studio order", ...chosen(shortcode) },
+          { orderId },
+        );
+        const receipt = applied(await itemize());
+        expect(await purchaseCategory(target.id)).toEqual({
+          id,
+          origin: "manual",
+        });
+        expect(await filed(target.id)).toMatchObject([
+          { name: "Oak tray", own: null, counted: id },
+          { name: "Pine mug", own: null, counted: id },
+          { name: "Sales tax", own: null },
+        ]);
+
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toEqual(before);
+        const left = await q()
+          .select({ kind: decisionCurrentState.kind })
+          .from(decisionCurrentState)
+          .where(eq(decisionCurrentState.subject, `purchase:${target.id}`));
+        expect(left.filter(({ kind }) => kind !== "release")).toEqual([]);
+        await importOrder(home, claimAsExtraction(taxed));
+        expect((await stateOf(target.id)).expenses).toEqual(before.expenses);
+      },
+    );
+
+    it("lets a later export of the order refine the items", async () => {
+      const { id, shortcode } = await supplies();
+      // A lump charge ranks the page below an export that names the charge.
+      const exported: Claim = {
+        ...taxed,
+        lines: taxed.lines.map((line) => ({ ...line, quantity: 1 })),
+      };
+      const lump: Claim = {
+        ...exported,
+        charges: [
+          {
+            kind: "other_adjustment" as "fee",
+            label: "Tax and fees",
+            amount: 2,
+          },
+        ],
+      };
+      const { home, target, itemize } = await edited(chosen(shortcode), {
+        order: lump,
+      });
+      applied(await itemize());
+      const [outcome] = await importOrder(
+        home,
+        claimAsExtraction(exported),
+        undefined,
+        "vendor_export",
+      );
+      expect(outcome!.result).toMatchObject({
+        reason: "refined_breakdown_applied",
+      });
+      expect(await filed(target.id)).toMatchObject([
+        { name: "Oak tray", counted: id },
+        { name: "Pine mug", counted: id },
+        { name: "Sales tax" },
+      ]);
+    });
+
+    it("accepts the same category on the purchase, not another", async () => {
+      const mine = await supplies();
+      const other = await supplies({ name: "Synthetic gifts" });
+      const { target, itemize } = await edited(chosen(mine.shortcode));
+      const file = async ({ shortcode }: { shortcode: string }) => {
+        await updatePurchase(
+          ctx.db,
+          parseShortcodeFor("purchase", target.shortcode),
+          chosen(shortcode),
+          ctx.actor,
+        );
+        return stateOf(target.id);
+      };
+      const differing = await file(other);
+      expect(await refusal(itemize)).toBe("needs_member");
+      expect(await stateOf(target.id)).toEqual(differing);
+
+      const same = await file(mine);
+      const receipt = applied(await itemize());
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(same);
+    });
+
+    it.each([
+      ["was deleted since", { deletedAt: new Date() }],
+      ["became a group", { groupOnly: true }],
+      ["allows no Product on a linked item", undefined],
+    ])("refuses when its category %s", async (_why, since) => {
+      const { id, shortcode } = await supplies(
+        since ? {} : { productExpectation: "not_allowed" },
+      );
+      const mug = await insert(ctx.db, "product", { name: "Synthetic mug" });
+      const { itemize } = await edited(chosen(shortcode), {
+        settle: async (tx, ...rest) => {
+          const outcomes = await settleOrderEvidence(tx, ...rest);
+          if (!since)
+            await repositoryQueries(tx)
+              .update(expense)
+              .set({ productId: mug.id })
+              .where(eq(expense.name, "Pine mug"));
+          return outcomes;
+        },
+      });
+      if (since)
+        await q()
+          .update(spendingCategory)
+          .set(since)
+          .where(eq(spendingCategory.id, id));
+      const before = await evidence();
+      expect(await refusal(itemize)).toBe("needs_member");
+      expect(await evidence()).toEqual(before);
+    });
+
+    it("leaves out a category Cubby gave it when it was booked", async () => {
+      const { id } = await supplies();
+      const { target, line, itemize } = await edited({});
+      await q()
+        .update(expense)
+        .set({ spendingCategoryId: id })
+        .where(eq(expense.shortcode, line.shortcode));
+      applied(await itemize());
+      expect(await purchaseCategory(target.id)).toMatchObject({ id: null });
+    });
+
+    it("refuses a category Cubby's own Run gave it later", async () => {
+      const { shortcode } = await supplies();
+      const { itemize } = await edited(chosen(shortcode), {
+        by: systemActor(),
+      });
+      expect(await refusal(itemize)).toBe("needs_member");
+    });
+
+    it("counts a line kind sent as it already was as no edit", async () => {
+      const { target, itemize } = await edited(
+        { name: "Synthetic studio order", lineKind: "principal" },
+        { by: { ...ctx.actor, channel: "mcp" } },
+      );
+      const traces = await q()
+        .select({ changes: auditLog.changes })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityKind, "expense"),
+            eq(auditLog.action, "update"),
+          ),
+        );
+      expect(traces.map(({ changes }) => Object.keys(changes ?? {}))).toEqual([
+        ["name"],
+      ]);
+      const slots = await q()
+        .select({ slot: decisionCurrentState.slot })
+        .from(decisionCurrentState)
+        .where(eq(decisionCurrentState.actorKind, "member"))
+        .orderBy(asc(decisionCurrentState.slot));
+      expect(slots).toEqual([{ slot: "lineKind" }, { slot: "name" }]);
+      applied(await itemize());
+      expect(await filed(target.id)).toHaveLength(3);
+    });
+
+    it("takes the printed names over a member's", async () => {
+      const { target, before, itemize } = await edited({
+        name: "Synthetic studio order",
+      });
+      const receipt = applied(await itemize());
+      expect((await filed(target.id)).map(({ name }) => name)).toEqual([
+        "Oak tray",
+        "Pine mug",
+        "Sales tax",
+      ]);
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    it.each([
+      ["notes", { notes: "Synthetic note" }],
+      ["trade", { trade: "electrical" as const }],
+      ["cost type", { costType: "services" as const }],
+      ["name and date", { name: "Synthetic gift", date: "2026-02-04" }],
+    ])("refuses one with another %s", async (_what, data) => {
+      const { itemize } = await edited(data);
+      const before = await evidence();
+      expect(await refusal(itemize)).toBe("needs_member");
+      expect(await evidence()).toEqual(before);
+    });
+
+    it("leaves it to the member when the order arrives by import", async () => {
+      const { home, target, before } = await edited({
+        name: "Synthetic studio order",
+      });
+      await importOrder(home, claimAsExtraction(taxed));
+      expect((await stateOf(target.id)).expenses).toEqual(before.expenses);
+    });
+  });
+
   /** What the whole household has booked, not only the target. */
   const booked = async () => ({
     purchases: await q().$count(purchase, notDeleted(purchase)),
@@ -649,6 +928,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     { party, vendor }: Household,
     order: Reading,
     externalKey: string = crypto.randomUUID(),
+    sourceKind?: "vendor_export",
   ) =>
     withTransactionDatabase(ctx.db, async (tx) => {
       const [account] = await repositoryQueries(tx)
@@ -677,8 +957,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
       const added = (
         await repositoryQueries(tx).select().from(sourceOrderObservation)
-      ).filter((row) => !known.some(({ id }) => id === row.id));
+      )
+        .filter((row) => !known.some(({ id }) => id === row.id))
+        .map((row) => ({ ...row, sourceKind: sourceKind ?? row.sourceKind }));
       expect(added).toHaveLength(1);
+      if (sourceKind)
+        await repositoryQueries(tx)
+          .update(sourceOrderObservation)
+          .set({ sourceKind })
+          .where(eq(sourceOrderObservation.id, added[0]!.id));
       return settleOrderEvidence(tx, added, { actor: systemActor() });
     });
   const emptyPurchase = async ({ party, vendor }: Household) =>
@@ -1243,7 +1530,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     await updateExpense(
       ctx.db,
       line!.shortcode,
-      { name: "Synthetic gift set" },
+      { name: "Synthetic gift set", notes: "Synthetic note" },
       ctx.actor,
     );
     const { itemize } = await repairRun(home, target);

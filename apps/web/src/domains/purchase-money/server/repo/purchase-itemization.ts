@@ -8,6 +8,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   holdForReview,
   importExtractionOutcome,
@@ -256,6 +257,9 @@ const purchaseBefore = z.object({
   date: z.string().nullable(),
   purchaserOverrideId: z.string().nullable(),
   notes: z.string().nullable(),
+  // Absent from receipts older than the move of a member's category.
+  spendingCategoryId: z.string().nullable().optional(),
+  spendingCategoryOrigin: purchaseSpendingCategoryOrigin.optional(),
 });
 const ENRICHED_FIELDS = new Set(Object.keys(purchaseBefore.shape));
 
@@ -672,6 +676,14 @@ export async function recordItemization(
     return null;
   const key = (state: DecisionState) => `${state.subject}\0${state.slot}`;
   const decided = new Map(before.decisions.map((state) => [key(state), state]));
+  const categorized = ["spendingCategoryId", "spendingCategoryOrigin"]
+    .filter((slot) => !same(before.purchase[slot], after.purchase[slot]))
+    .map((slot) => ({
+      subject: `purchase:${purchaseId}`,
+      slot,
+      kind: "set" as const,
+      value: null,
+    }));
   const receipt: ItemizationReceipt = {
     ...identity,
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
@@ -695,7 +707,7 @@ export async function recordItemization(
         question,
       })),
     ),
-    decisionsBefore: after.decisions.flatMap((state) => {
+    decisionsBefore: [...after.decisions, ...categorized].flatMap((state) => {
       const was = decided.get(key(state));
       return state.subject.startsWith("expense:") || same(was, state)
         ? []
@@ -903,6 +915,11 @@ export async function undoPurchaseItemization(
         ? parseEntityId("ledgerParty", was.purchaserOverrideId)
         : null,
       notes: was.notes,
+      spendingCategoryId:
+        was.spendingCategoryId == null
+          ? was.spendingCategoryId
+          : parseEntityId("spendingCategory", was.spendingCategoryId),
+      spendingCategoryOrigin: was.spendingCategoryOrigin,
       updatedAt: now,
     });
 
