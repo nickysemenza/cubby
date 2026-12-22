@@ -363,7 +363,8 @@ near the order date, on an otherwise untouched Purchase of the same store and
 buyer. A charge without a bank status counts as settled after 14 days, unless a
 posted one could be the same. The parts may share a category, trade, project or
 purchaser. Cubby refuses when several charges fit, naming them, or when one
-charge paid the whole total. The items take the order's date, and each bank
+charge paid the whole total. The Purchase that joins the other may already have
+this order's number, unless another live Purchase has it too. The items take the order's date, and each bank
 charge keeps its own.
 
 Each page is read a second time once per Run, before any lock is taken. A

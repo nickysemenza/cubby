@@ -8602,10 +8602,11 @@ async function loadCandidateBankLumpGraphs(
     lumpAllocsById.set(alloc.purchaseId, list);
   }
 
-  const joinedLine = joinInto && lumpExpensesById.get(joinInto.id)?.[0];
+  const targetId = joinInto?.id;
+  const joinedLine = targetId && lumpExpensesById.get(targetId)?.[0];
   for (const row of lumpPurchases) {
     lumpRowById.set(row.id, row);
-    if (row.orderId !== null) continue;
+    if (row.orderId !== null && row.id !== targetId) continue;
     const pExpenses = lumpExpensesById.get(row.id) ?? [];
     const pAllocs = lumpAllocsById.get(row.id) ?? [];
     if (pExpenses.some((e) => e.lineBasis === "item_line")) continue;
@@ -8654,7 +8655,8 @@ async function loadCandidateBankLumpGraphs(
       purchaseId: row.id,
       shortcode: row.shortcode,
       vendorId: row.vendorId,
-      orderId: row.orderId,
+      // Only the Purchase the others join may have a number: this order's own.
+      orderId: null,
       purchaserId: lumpPurchaserId,
       lifecycleDisposition: row.lifecycleDisposition,
       isReplaceableBankLump: replaceable,
@@ -8667,7 +8669,7 @@ async function loadCandidateBankLumpGraphs(
       hasCompetingClaim,
       // The Purchase the others join keeps its own facts, as in any itemization.
       hasUnexpectedDependencies:
-        hasUnexpectedDependencies && row.id !== joinInto?.id,
+        hasUnexpectedDependencies && row.id !== targetId,
     });
   }
 
@@ -19085,6 +19087,21 @@ export async function planOrderParts(
     "needs_member",
     "The page prints a tip, but these bank charges and purchases are not provably this order and its tip.",
   );
+  if (target.orderId !== null) {
+    const twins = await repositoryQueries(tx).$count(
+      purchase,
+      and(
+        ne(purchase.id, target.id),
+        notDeleted(purchase),
+        matchingOrderIdSql(purchase.orderId, sql`${target.orderId}::text`),
+      ),
+    );
+    if (twins)
+      return unproved(
+        "needs_member",
+        "Another purchase has this order number too, so a member must say which one is the order.",
+      );
+  }
   const ctx = await loadObservationReconcileContext(tx, observation);
   if (ctx.kind !== "ready") return other;
   const { plan, loaded, orderDate } =

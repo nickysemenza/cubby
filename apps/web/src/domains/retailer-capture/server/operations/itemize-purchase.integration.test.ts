@@ -2170,6 +2170,41 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await liveBooks()).toEqual(before);
     });
 
+    it("joins the tip of an order whose number is already saved", async () => {
+      const { order, itemize } = await tippedOrder({ orderId: ORDER });
+      const before = await liveBooks();
+      const receipt = applied(await itemize());
+      expect(await booked()).toEqual({ purchases: 1, expenses: 3 });
+      await undo(order.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    it.each([
+      ["Synthetic ceramics", "needs_member"],
+      ["Other synthetic store", "account_conflict"],
+    ])(
+      "joins nothing while a purchase at %s has the number too",
+      async (store, reason) => {
+        const { home, itemize } = await tippedOrder({ orderId: ORDER });
+        const [vendor] = await q()
+          .select()
+          .from(vendorTable)
+          .where(eq(vendorTable.name, store));
+        const twin = await insert(ctx.db, "purchase", {
+          vendorId: vendor!.id,
+          date: DAY,
+          purchaserOverrideId: home.party.id,
+        });
+        const rewrite = (change: Partial<typeof purchase.$inferInsert>) =>
+          q().update(purchase).set(change).where(eq(purchase.id, twin.id));
+        // Past the writer, which allows one per store.
+        await rewrite({ orderId: `#${ORDER.toLowerCase()}` });
+        expect(await refusal(() => itemize())).toBe(reason);
+        await rewrite({ deletedAt: new Date() });
+        applied(await itemize());
+      },
+    );
+
     it("saves the order page once the parts are one, and unwinds both", async () => {
       const { home, order, savePage, itemize } = await tippedOrder();
       const before = await liveBooks();
