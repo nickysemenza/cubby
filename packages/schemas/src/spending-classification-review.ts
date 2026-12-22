@@ -230,6 +230,7 @@ const unconfirmedSeller = z.object({
     z.object({
       spendingCategoryId: spendingCategoryShortcode,
       name: z.string(),
+      emoji: z.string().nullable(),
       expenseCount: z.number().int().positive(),
     }),
   ),
@@ -271,6 +272,7 @@ export const unconfirmedExpensesInput = z.strictObject({
 const suggestedCategory = z.object({
   spendingCategoryId: spendingCategoryShortcode,
   name: z.string(),
+  emoji: z.string().nullable(),
   probability: z.number().nullable(),
 });
 const ledgerPartyRef = z.object({
