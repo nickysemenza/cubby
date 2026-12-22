@@ -229,10 +229,7 @@ export async function investigateFixture(
     selection: typeof repairContextSelection._input,
   ) => Promise<typeof purchaseRepairContextMcpResult._output>,
   orderPage?: string | { url: string; text: string },
-  repair?: Pick<
-    RunServices,
-    "saveBrowserRepairProposal" | "applyBrowserRepairProposal"
-  >,
+  repair?: Pick<RunServices, "saveBrowserRepairProposal">,
   expectedReads = 1,
   mcp?: {
     codeMode: boolean;

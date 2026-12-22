@@ -149,7 +149,6 @@ import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   attachBrowserRunScreenshotForGrant,
   claimNextBrowserCommand,
-  decideBrowserRunProposalForGrant,
   readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
   respondBrowserInterventionForGrant,
@@ -1531,8 +1530,6 @@ export function captureDepsForDatabase(
       startBrowserInvestigateFromGrant(db, grant, input),
     runStatus: (grant, shortcode) =>
       readBrowserRunStatusForGrant(db, grant, shortcode),
-    runDecision: (grant, shortcode, input) =>
-      decideBrowserRunProposalForGrant(db, grant, shortcode, input),
     runIntervention: (grant, shortcode, input) =>
       respondBrowserInterventionForGrant(db, grant, shortcode, input),
     runUndo: (grant, shortcode, input) =>

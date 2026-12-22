@@ -53,7 +53,7 @@ Follow the same Run through these stages. A reset can interrupt any step.
 | `proposal.saved`     | The service returned a new or existing proposal.                  |
 | `proposal.committed` | Pi committed the conversation document and recorded tool details. |
 
-A retry can return an existing proposal before `proposal.checked`. Verify the stored proposal ID and creation time before counting a second write. Resuming a parked approval reads the decision and skips the save path.
+A retry can return an existing proposal before `proposal.checked`. Verify the stored proposal ID and creation time before counting a second write. A Run that an older version parked on an approval applies nothing when it wakes. Pi reports again, which starts at `proposal.save`.
 
 A progress read can share a trace with model work. For successful reads taking over 500 ms, `repair.progress` records total wall time and the portion spent checking whether the Run was retired (`fenceMs`). The trace's CPU time can include other work. Compare invocation IDs and timestamps before attributing a delay to the read.
 

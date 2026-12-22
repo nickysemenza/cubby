@@ -72,18 +72,6 @@ function derivedRunBadge(
   const left = repairWritesLabel(writes, browserState.repairAsked?.length);
   const proposal = browserState.latestProposal;
   if (proposal) {
-    const pendingIds =
-      proposal.applyResult?.pendingReviewActionIds ??
-      (proposal.status === "proposed"
-        ? proposal.proposal.actions.map((a) => a.id)
-        : []);
-    if (proposal.status === "proposed" && pendingIds.length > 0) {
-      return {
-        label: `Review ${pendingIds.length} change${pendingIds.length === 1 ? "" : "s"}`,
-        variant: "warning",
-        working: false,
-      };
-    }
     if (proposal.status === "applied") {
       if (proposal.proposal.actions.length === 0) {
         return {
@@ -102,7 +90,12 @@ function derivedRunBadge(
         working: false,
       };
     }
-    if (proposal.status === "expired") {
+    // Older Runs could wait for an approval that can never come now.
+    if (
+      proposal.status === "expired" ||
+      proposal.status === "proposed" ||
+      proposal.status === "approved"
+    ) {
       return { label: "Expired", variant: "secondary", working: false };
     }
     if (proposal.status === "partially_applied") {
@@ -120,9 +113,6 @@ function derivedRunBadge(
     }
     if (proposal.status === "rejected") {
       return { label: "Rejected", variant: "secondary", working: false };
-    }
-    if (proposal.status === "approved") {
-      return { label: "Applying…", variant: "info", working: true };
     }
   }
   if (run.status === "failed" || run.status === "dispatch_failed") {
@@ -146,9 +136,6 @@ function derivedRunBadge(
   }
   if (browserState.stage === "waiting_for_chrome") {
     return { label: "Reading page", variant: "info", working: true };
-  }
-  if (browserState.stage === "applying_repair") {
-    return { label: "Applying…", variant: "info", working: true };
   }
   return { label: "Investigating", variant: "info", working: true };
 }
@@ -266,28 +253,22 @@ function ChangeRowItem({
   action,
   outcome,
   effectiveStatus,
-  isPendingReview,
-  checked,
   canUndo,
   undoingKey,
   stagedImages,
   highlighted,
   onHoverEntityIds,
-  onToggle,
   onUndo,
 }: {
   runPublicId: string;
   action: BrowserRepairAction;
   outcome: BrowserRepairActionOutcome | undefined;
   effectiveStatus: BrowserRepairActionOutcome["status"] | null;
-  isPendingReview: boolean;
-  checked: boolean;
   canUndo: boolean;
   undoingKey: string | null;
   stagedImages: BrowserLiveState["stagedImages"];
   highlighted?: boolean;
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
-  onToggle: (id: string) => void;
   onUndo: (ids: string[]) => void;
 }) {
   const prefix = useRunAnchorPrefix();
@@ -326,20 +307,9 @@ function ChangeRowItem({
       }
       className={`flex items-center gap-2.5 px-3 py-2 text-xs transition-colors ${highlighted ? "bg-row-selected/60" : ""}`}
     >
-      {isPendingReview ? (
-        <input
-          id={`${prefix}repair-action-${action.id}`}
-          type="checkbox"
-          aria-label={action.label}
-          checked={checked}
-          onChange={() => onToggle(action.id)}
-          className="size-3.5 shrink-0"
-        />
-      ) : (
-        <span aria-hidden="true" className={statusCls}>
-          {statusGlyph}
-        </span>
-      )}
+      <span aria-hidden="true" className={statusCls}>
+        {statusGlyph}
+      </span>
 
       {mediaKey && stagedImages?.[mediaKey] ? (
         <RunMediaThumb
@@ -981,66 +951,6 @@ function InterventionBanner({
   );
 }
 
-function ProposalActionFooter({
-  showPendingControls,
-  isAutoApplied,
-  reversibleCount,
-  selectedCount,
-  submitting,
-  onApprove,
-  onReject,
-}: {
-  showPendingControls: boolean;
-  isAutoApplied: boolean;
-  reversibleCount: number;
-  selectedCount: number;
-  submitting: boolean;
-  onApprove: () => void;
-  onReject: () => void;
-}) {
-  if (showPendingControls) {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-3 py-2">
-        <Row gap="xs" wrap>
-          <Button
-            type="button"
-            size="sm"
-            disabled={submitting || selectedCount === 0}
-            onClick={onApprove}
-          >
-            {submitting ? <Spinner className="mr-1" /> : null}
-            Approve & apply ({selectedCount})
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={submitting}
-            onClick={onReject}
-          >
-            Reject
-          </Button>
-        </Row>
-        {isAutoApplied ? (
-          <span className="text-2xs text-muted-foreground">
-            Safe items auto-applied · remaining held for review
-          </span>
-        ) : null}
-      </div>
-    );
-  }
-  if (isAutoApplied && reversibleCount > 0) {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
-        <span>
-          Auto-applied (exact match · no money edits) · reversible anytime
-        </span>
-      </div>
-    );
-  }
-  return null;
-}
-
 // The bridge also returns success for opening a tab and for holding a receipt.
 const orderCaptureReply = z.union([
   z.object({
@@ -1115,12 +1025,6 @@ function deriveBrowserRepairModel(
   const proposal = browserState.latestProposal ?? null;
   const outcomes = proposal?.applyResult?.outcomes ?? [];
   const outcomeByActionId = new Map(outcomes.map((o) => [o.actionId, o]));
-  const pendingReviewActionIds =
-    proposal?.applyResult?.pendingReviewActionIds ??
-    (proposal?.status === "proposed"
-      ? proposal.proposal.actions.map((a) => a.id)
-      : []);
-  const pendingReviewSet = new Set(pendingReviewActionIds);
   const reversibleActionIds = outcomes
     .filter(
       (o) =>
@@ -1154,8 +1058,6 @@ function deriveBrowserRepairModel(
     badge: derivedRunBadge(run, browserState),
     wallMs,
     outcomeByActionId,
-    pendingReviewActionIds,
-    pendingReviewSet,
     reversibleActionIds,
     stagedEntries,
     findings,
@@ -1190,9 +1092,6 @@ export function BrowserRepairRunView({
   const [importingFindingId, setImportingFindingId] = useState<string | null>(
     null,
   );
-  const [selectedActionIds, setSelectedActionIds] = useState<string[] | null>(
-    null,
-  );
   const [localOutcomesOverride, setLocalOutcomesOverride] = useState<
     Map<string, BrowserRepairActionOutcome["status"]>
   >(() => new Map());
@@ -1212,16 +1111,7 @@ export function BrowserRepairRunView({
   ]);
   const stage = browserState?.stage;
 
-  const pendingReviewActionIds =
-    proposal?.applyResult?.pendingReviewActionIds ??
-    (proposal?.status === "proposed"
-      ? proposal.proposal.actions.map((a) => a.id)
-      : []);
-
-  const effectiveSelectedIds = selectedActionIds ?? [...pendingReviewActionIds];
-
   useEffect(() => {
-    setSelectedActionIds(null);
     setLocalOutcomesOverride(new Map());
   }, [proposal?.proposalId]);
 
@@ -1249,15 +1139,6 @@ export function BrowserRepairRunView({
     chromeStatus.version &&
     compareSemver(chromeStatus.version, "0.14.1") >= 0,
   );
-
-  const toggleAction = (id: string) => {
-    setSelectedActionIds((prev) => {
-      const current = prev ?? [...pendingReviewActionIds];
-      return current.includes(id)
-        ? current.filter((item) => item !== id)
-        : [...current, id];
-    });
-  };
 
   const handleOpenInChrome = async (url: string) => {
     const res = await captureUrlWithChrome({
@@ -1288,55 +1169,6 @@ export function BrowserRepairRunView({
       }
     } finally {
       setImportingFindingId(null);
-    }
-  };
-
-  const handleProposalDecision = async (decision: "approved" | "rejected") => {
-    if (!proposal) return;
-    setSubmitting(true);
-    try {
-      const response = await fetch(
-        `/api/import/runs/${encodeURIComponent(run.publicId)}/browser-decision`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            kind: "approval",
-            payload: {
-              proposalId: proposal.proposalId,
-              decision,
-              ...(decision === "approved"
-                ? { approvedActionIds: effectiveSelectedIds }
-                : {}),
-            },
-          }),
-        },
-      );
-      if (!response.ok) {
-        const err = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        toast.error(err?.error ?? "Could not record proposal decision.");
-        return;
-      }
-      const data = (await response.json().catch(() => null)) as {
-        status?: string;
-      } | null;
-      toast.success(
-        decision === "rejected"
-          ? "Proposal rejected."
-          : data?.status === "applied"
-            ? "Repairs applied."
-            : "Approved — applying selected repairs…",
-      );
-      void invalidateOperationTags(
-        queryClient,
-        rippleFor(["purchase", "product", "expense", "image"]),
-      );
-      onRefresh?.();
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -1483,11 +1315,7 @@ export function BrowserRepairRunView({
               model.outcomeByActionId.get(action.id)?.status;
             return [
               ACTION_KIND_LABELS[action.kind],
-              status ??
-                (model.pendingReviewSet.has(action.id) &&
-                proposal?.status === "proposed"
-                  ? "Needs review"
-                  : "Suggested"),
+              status ?? "Suggested",
             ].join(" · ");
           }}
         />
@@ -1497,10 +1325,6 @@ export function BrowserRepairRunView({
               const outcome = model.outcomeByActionId.get(action.id);
               const effectiveStatus =
                 localOutcomesOverride.get(action.id) ?? outcome?.status ?? null;
-              const isPendingReview =
-                proposal?.status === "proposed" &&
-                model.pendingReviewSet.has(action.id) &&
-                effectiveStatus === null;
               const canUndo =
                 effectiveStatus === "applied" &&
                 Boolean(outcome?.undo?.reversible && !outcome.undo.undoneAt);
@@ -1517,14 +1341,11 @@ export function BrowserRepairRunView({
                   action={action}
                   outcome={outcome}
                   effectiveStatus={effectiveStatus}
-                  isPendingReview={isPendingReview}
-                  checked={effectiveSelectedIds.includes(action.id)}
                   canUndo={canUndo}
                   undoingKey={undoingKey}
                   stagedImages={browserState.stagedImages}
                   highlighted={rowHighlighted}
                   onHoverEntityIds={onHoverEntityIds}
-                  onToggle={toggleAction}
                   onUndo={(ids) => void handleUndo(ids)}
                 />
               );
@@ -1532,18 +1353,11 @@ export function BrowserRepairRunView({
           </div>
         ) : null}
 
-        <ProposalActionFooter
-          showPendingControls={
-            proposal?.status === "proposed" &&
-            model.pendingReviewActionIds.length > 0
-          }
-          isAutoApplied={model.isAutoApplied}
-          reversibleCount={model.reversibleActionIds.length}
-          selectedCount={effectiveSelectedIds.length}
-          submitting={submitting}
-          onApprove={() => void handleProposalDecision("approved")}
-          onReject={() => void handleProposalDecision("rejected")}
-        />
+        {model.isAutoApplied && model.reversibleActionIds.length > 0 ? (
+          <div className="border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
+            Auto-applied (exact match · no money edits) · reversible anytime
+          </div>
+        ) : null}
       </div>
 
       {/* Collapsed Evidence drawer: visited pages, staged photos, findings */}

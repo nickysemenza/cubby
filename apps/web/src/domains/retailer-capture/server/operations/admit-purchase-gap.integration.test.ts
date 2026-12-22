@@ -1126,7 +1126,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       await expect(late).rejects.toThrow(/no longer active/);
     });
 
-    const proposal = (code: RunShortcode | null, actions: "note" | "none") =>
+    const saveReport = (code: RunShortcode | null) =>
       load(code).then(async (row) =>
         saveBrowserRepairProposal(ctx.db, row.id, {
           generation: row.dispatchEventId!,
@@ -1134,18 +1134,6 @@ describe("a repair Run that Cubby starts by itself", () => {
           piTaskId: "synthetic",
           proposal: {
             summary: "Review",
-            actions:
-              actions === "note"
-                ? [
-                    {
-                      id: "note",
-                      kind: "update_purchase_metadata",
-                      label: "Save a note",
-                      rationale: "Order read",
-                      notes: "Order read",
-                    },
-                  ]
-                : [],
             findings: [
               {
                 id: "info",
@@ -1160,17 +1148,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         }),
       );
 
-    it("keeps a proposal as findings, and none after a stop", async () => {
-      const { code, target } = await readyToItemize();
-      const saved = await proposal(code, "note");
-      expect(saved.applyResult?.appliedCount ?? 0).toBe(0);
-      const [row] = await q()
-        .select({ notes: purchase.notes })
-        .from(purchase)
-        .where(eq(purchase.id, target.id));
-      expect(row?.notes).toBeNull();
+    it("keeps a report, and none after a stop", async () => {
+      const { code } = await readyToItemize();
+      expect(await saveReport(code)).toMatchObject({ status: "findings_only" });
       await endings.switch();
-      await expect(proposal(code, "none")).rejects.toThrow(/no longer active/);
+      await expect(saveReport(code)).rejects.toThrow(/no longer active/);
       expect(await q().$count(browserRepairProposal)).toBe(1);
     });
 
