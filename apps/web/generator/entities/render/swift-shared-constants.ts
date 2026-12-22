@@ -1,5 +1,21 @@
+import { MERGE_IMPACT_LABELS } from "@cubby/schemas/entity-integrity";
+import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
+import { NEEDS_YOU_ANOMALY_LABELS } from "@cubby/schemas/needs-you";
+import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
+import {
+  LATE_LOGGING_SLOT,
+  MEAL_SLOTS,
+  mealTypeValues,
+} from "@cubby/schemas/meal-classification";
+import {
+  NUTRIENT_CATALOG,
+  NUTRIENT_GROUP_LABELS,
+} from "@cubby/schemas/usda-food";
 import { swiftCaseName } from "./swift-catalog.ts";
-import { DELIVERY_CODE_PATTERNS, OTP_DENY_PATTERNS } from "@cubby/schemas/message-intake";
+import {
+  DELIVERY_CODE_PATTERNS,
+  OTP_DENY_PATTERNS,
+} from "@cubby/schemas/message-intake";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import {
   ACTIVE_RUN_STATUSES,
@@ -36,6 +52,13 @@ import { generatedHeader } from "../../artifacts.ts";
 import type { EntityArtifacts } from "../declarations.ts";
 
 const swiftString = (value: string): string => JSON.stringify(value);
+
+const swiftLabels = (labels: Record<string, string>): string =>
+  Object.entries(labels)
+    .map(
+      ([key, label]) => `        ${swiftString(key)}: ${swiftString(label)},`,
+    )
+    .join("\n");
 
 /**
  * Renders the constants and vocabulary the native app must not restate: the
@@ -185,6 +208,18 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "/// Constants declared once in TypeScript (`packages/schemas/src/values/client-constants.ts`,\n" +
         "/// `apps/web/cloudflare.config.ts`) and shared with the web client.\n" +
         "public enum SharedConstants {\n" +
+        Object.entries({
+          shipmentStatusLabels: SHIPMENT_STATUS_LABELS,
+          needsYouAnomalyLabels: NEEDS_YOU_ANOMALY_LABELS,
+          mergeImpactLabels: MERGE_IMPACT_LABELS,
+          entityTimelineKindLabels: ENTITY_TIMELINE_KIND_LABELS,
+        })
+          .map(
+            ([name, labels]) =>
+              `    public static let ${name}: [String: String] = [\n${swiftLabels(labels)}\n    ]\n`,
+          )
+          .join("") +
+        `    public static let unknownShipmentStatusLabel = ${swiftString(SHIPMENT_STATUS_LABELS.unknown)}\n` +
         `    public static let messageDeliveryCodePatterns: [String] = [${DELIVERY_CODE_PATTERNS.map(swiftString).join(", ")}]\n` +
         `    public static let messageVerificationPatterns: [String] = [${OTP_DENY_PATTERNS.map(swiftString).join(", ")}]\n` +
         "    /// Cloudflare image-transform rungs (`IMAGE_WIDTHS`).\n" +
@@ -216,6 +251,50 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "    /// How often an idle companion refreshes its Device row (`COMPANION_DEVICE_SYNC_MS`).\n" +
         `    public static let companionDeviceSyncMilliseconds = ${COMPANION_DEVICE_SYNC_MS}\n` +
         "}\n\n" +
+        `public struct MealSlotPresentation: Sendable {
+    public let id: String
+    public let label: String
+    public let startMinutes: Int
+    public let logBeforeHour: Int?
+
+    public static let all: [Self] = [
+${mealTypeValues
+  .map((id) => {
+    const slot = MEAL_SLOTS[id];
+    return `        Self(id: ${swiftString(id)}, label: ${swiftString(slot.label)}, startMinutes: ${slot.startMinutes}, logBeforeHour: ${slot.logBeforeHour ?? "nil"}),`;
+  })
+  .join("\n")}
+    ]
+    public static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+
+    public static func defaultForLogging(hour: Int) -> String {
+        all.first { slot in slot.logBeforeHour.map { hour < $0 } ?? false }?.id ?? ${swiftString(LATE_LOGGING_SLOT)}
+    }
+}
+
+public struct NutrientCatalogItem: Identifiable, Hashable, Sendable {
+    public enum Group: String, CaseIterable, Identifiable, Sendable {
+${Object.entries(NUTRIENT_GROUP_LABELS)
+  .map(([group, label]) => `        case ${group} = ${swiftString(label)}`)
+  .join("\n")}
+
+        public var id: String { rawValue }
+    }
+
+    public var id: String { key }
+    public let key: String
+    public let label: String
+    public let unit: String
+    public let dailyValue: Double?
+    public let group: Group
+    public var isCalories: Bool { key == "kcal" }
+
+    public static let all: [Self] = [
+${NUTRIENT_CATALOG.map((item) => `        Self(key: ${swiftString(item.key)}, label: ${swiftString(item.label)}, unit: ${swiftString(item.unit)}, dailyValue: ${item.dailyValue ?? "nil"}, group: .${item.group}),`).join("\n")}
+    ]
+}
+
+` +
         "extension WayfindingDomain {\n" +
         "    /// The line's name (`WAYFINDING_DOMAIN_PRESENTATION.label`).\n" +
         "    public var title: String {\n" +

@@ -2,6 +2,10 @@ import Foundation
 import Security
 import Synchronization
 
+#if SWIFT_PACKAGE
+    import CubbyKitCore
+#endif
+
 // Foundation-only on purpose: the iOS widget extension compiles this file directly (project.yml)
 // instead of linking CubbyKit, whose Rust FFI, GRDB and manifests do not fit a widget's memory
 // budget. The `HouseholdPulse` mapping lives in HouseholdPulseRefresh.swift.
@@ -198,20 +202,10 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         /// Human-readable status label matching web Today's Arriving list.
         public var statusDisplayLabel: String {
-            if delivered { return "Delivered" }
-            if delayed { return "Delayed" }
-            if outForDelivery { return "Out for delivery" }
-            return switch status {
-            case "out_for_delivery": "Out for delivery"
-            case "in_transit": "In transit"
-            case "carrier_possession": "With carrier"
-            case "vendor_shipped": "Shipped"
-            case "label_created": "Label created"
-            case "delivery_attempt": "Delivery attempt"
-            case "delayed": "Delayed"
-            case "delivered": "Delivered"
-            default: "In transit"
-            }
+            let displayStatus =
+                delivered ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : status
+            return SharedConstants.shipmentStatusLabels[displayStatus]
+                ?? SharedConstants.unknownShipmentStatusLabel
         }
 
         /// Stable cache key combining shipment identity and current cover URL so cover edits

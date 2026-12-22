@@ -217,17 +217,8 @@ struct EntityMergeSheet: View {
 
     /// Web's impact-preview wording for the server's disposition effect.
     private func dispositionPhrase(_ effect: OperationEffect?) -> String {
-        switch effect {
-        case .repoint?: "Moves to \(survivorName)"
-        case .moveDedupe?: "Merged into the matching record"
-        case .preserve?: "Stays on the merged record"
-        case .softDelete?: "Deleted with it"
-        case .hardDelete?: "Permanently removed"
-        case .detach?: "Link is cleared"
-        case .block?: "Blocks the merge"
-        case .unrecognized(let raw)?: raw
-        case nil: "No impact recorded"
-        }
+        guard let key = effect?.rawValue else { return "No impact recorded" }
+        return SharedConstants.mergeImpactLabels[key] ?? key
     }
 
     private func candidateCaption(_ candidate: EntityMergeCandidate, suggested: Bool) -> String {

@@ -1,5 +1,8 @@
 import type { EntityConnectionGroup } from "@cubby/schemas/entity-connections";
-import type { OperationEffect } from "@cubby/schemas/entity-integrity";
+import {
+  MERGE_IMPACT_LABELS,
+  type OperationEffect,
+} from "@cubby/schemas/entity-integrity";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import type { ReactNode } from "react";
@@ -18,22 +21,9 @@ function dispositionPhrase(
   effect: OperationEffect,
   operation: "delete" | "merge",
 ): string {
-  switch (effect) {
-    case "block":
-      return `Blocks the ${operation}`;
-    case "soft-delete":
-      return "Deleted with it";
-    case "hard-delete":
-      return "Permanently removed with it";
-    case "detach":
-      return "Link is cleared";
-    case "repoint":
-      return "Moves to the survivor";
-    case "move-dedupe":
-      return "Merged into the matching record";
-    case "preserve":
-      return "Kept as history";
-  }
+  return effect === "block" && operation === "delete"
+    ? "Blocks the delete"
+    : MERGE_IMPACT_LABELS[effect];
 }
 
 /** Test-injectable seam for the `connections` query; defaults to production. */

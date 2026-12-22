@@ -1,4 +1,8 @@
 import { expenseShortcode, productShortcode } from "@cubby/schemas/identifiers";
+import {
+  SHIPMENT_STATUS_LABELS,
+  shipmentStatusLabel,
+} from "@cubby/schemas/shipment-fields";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useState } from "react";
@@ -28,17 +32,6 @@ const EVIDENCE_CHIPS = [
   { key: "hasShop", label: "Shop", Icon: PurchasesIcon },
   { key: "hasCharge", label: "Charge", Icon: FinanceIcon },
 ] as const;
-
-const STATUS_LABELS: Record<string, string> = {
-  out_for_delivery: "Out for delivery",
-  in_transit: "In transit",
-  carrier_possession: "With carrier",
-  vendor_shipped: "Shipped",
-  label_created: "Label created",
-  delivery_attempt: "Delivery attempt",
-  delayed: "Delayed",
-  delivered: "Delivered",
-};
 
 const STALE_AFTER_DAYS = 7;
 
@@ -93,10 +86,11 @@ function arrivalStatusBadge(
   referenceDay: string,
 ): { label: string; tone: "live" | "warn" | "neutral" | "done" } {
   if (arrival.convergence.delivered)
-    return { label: "Delivered", tone: "done" };
-  if (arrival.delayed) return { label: "Delayed", tone: "warn" };
+    return { label: SHIPMENT_STATUS_LABELS.delivered, tone: "done" };
+  if (arrival.delayed)
+    return { label: SHIPMENT_STATUS_LABELS.delayed, tone: "warn" };
   if (arrival.outForDelivery) {
-    return { label: "Out for delivery", tone: "live" };
+    return { label: SHIPMENT_STATUS_LABELS.out_for_delivery, tone: "live" };
   }
   if (arrival.statusDay) {
     const quietDays = daysBetweenCalendarDates(arrival.statusDay, referenceDay);
@@ -104,7 +98,7 @@ function arrivalStatusBadge(
       return { label: `Quiet ${formatCount(quietDays)}d`, tone: "warn" };
     }
   }
-  const label = STATUS_LABELS[arrival.status] ?? "In transit";
+  const label = shipmentStatusLabel(arrival.status);
   const tone =
     arrival.status === "delivery_attempt" || arrival.status === "delayed"
       ? "warn"

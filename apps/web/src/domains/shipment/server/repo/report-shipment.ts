@@ -7,6 +7,7 @@ import {
   datedShipmentEventTime,
   type ShipmentObservationInput,
 } from "@cubby/schemas/shipment-evidence";
+import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
 import { inArray } from "drizzle-orm";
 
 import { readShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
@@ -28,19 +29,13 @@ const forecastDetail = (event: ShipmentObservationInput) =>
     ? formatDeliveryEstimateBounds(event.estimateBounds)
     : null;
 
+// Observation copy describes the evidence for a stage, rather than the shipment's current state.
 const eventLabels = {
-  label_created: "Label created",
+  ...SHIPMENT_STATUS_LABELS,
   vendor_shipped: "Seller reported shipped",
   carrier_possession: "Carrier possession",
-  in_transit: "In transit",
-  out_for_delivery: "Out for delivery",
   delivery_attempt: "Delivery attempted",
-  delayed: "Delayed",
-  delivered: "Delivered",
   exception: "Exception",
-  returned: "Returned",
-  cancelled: "Cancelled",
-  unknown: "Unknown",
 } satisfies Record<ShipmentObservationInput["kind"], string>;
 
 const observationLabel = (event: ShipmentObservationInput) =>

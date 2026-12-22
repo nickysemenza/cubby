@@ -125,6 +125,32 @@ export const shipmentStatusSchema = z.enum([
   "created",
 ]);
 
+export const SHIPMENT_STATUS_LABELS = {
+  label_created: "Label created",
+  vendor_shipped: "Shipped",
+  carrier_possession: "With carrier",
+  in_transit: "In transit",
+  out_for_delivery: "Out for delivery",
+  delivery_attempt: "Delivery attempt",
+  delayed: "Delayed",
+  delivered: "Delivered",
+  exception: "Delivery exception",
+  returned: "Returned",
+  cancelled: "Cancelled",
+  unknown: "Unknown",
+  created: "Created",
+  pending: "Label created",
+} as const satisfies Record<
+  z.infer<typeof shipmentStatusSchema> | "pending",
+  string
+>;
+
+export function shipmentStatusLabel(status: string): string {
+  return Object.hasOwn(SHIPMENT_STATUS_LABELS, status)
+    ? SHIPMENT_STATUS_LABELS[status as keyof typeof SHIPMENT_STATUS_LABELS]
+    : SHIPMENT_STATUS_LABELS.unknown;
+}
+
 /** Reconciled event facts are published as one revision for all list projections. */
 export const shipmentEventSummarySchema = z.object({
   firstEventDate: z.string().nullable(),

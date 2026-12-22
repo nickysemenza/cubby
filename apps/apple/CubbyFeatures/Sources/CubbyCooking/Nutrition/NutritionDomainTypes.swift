@@ -60,16 +60,12 @@ package enum DiaryMealSlot: String, CaseIterable, Identifiable, Hashable, Sendab
     /// The four everyday diary sections always shown so logging takes one tap.
     static let primarySlots: [DiaryMealSlot] = [.breakfast, .lunch, .snack, .dinner]
 
+    package static var allCases: [Self] {
+        MealSlotPresentation.all.compactMap { Self(rawValue: $0.id) } + [.unslotted]
+    }
+
     package var title: String {
-        switch self {
-        case .breakfast: "Breakfast"
-        case .brunch: "Brunch"
-        case .lunch: "Lunch"
-        case .snack: "Snack"
-        case .dinner: "Dinner"
-        case .dessert: "Dessert"
-        case .unslotted: "Other meals"
-        }
+        MealSlotPresentation.byID[rawValue]?.label ?? "Other meals"
     }
 
     package var icon: CubbyIcon {
@@ -86,15 +82,7 @@ package enum DiaryMealSlot: String, CaseIterable, Identifiable, Hashable, Sendab
 
     /// Canonical wall-clock start in minutes from household midnight (`MEAL_TYPE_START_MINUTES`).
     package var startMinutes: Int? {
-        switch self {
-        case .breakfast: 9 * 60
-        case .brunch: 11 * 60
-        case .lunch: 12 * 60
-        case .snack: 15 * 60
-        case .dinner: 19 * 60
-        case .dessert: 20 * 60
-        case .unslotted: nil
-        }
+        MealSlotPresentation.byID[rawValue]?.startMinutes
     }
 
     /// `mealType` wire value when creating a new `Meal` record (`nil` for unslotted).
@@ -117,12 +105,7 @@ package enum DiaryMealSlot: String, CaseIterable, Identifiable, Hashable, Sendab
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = HouseholdDay.timeZone
         let hour = calendar.component(.hour, from: now)
-        switch hour {
-        case 0..<11: return .breakfast
-        case 11..<15: return .lunch
-        case 15..<18: return .snack
-        default: return .dinner
-        }
+        return from(mealType: MealSlotPresentation.defaultForLogging(hour: hour))
     }
 }
 
@@ -839,86 +822,6 @@ enum MealHistoryExtractor {
             return lhs.recipeName.localizedCaseInsensitiveCompare(rhs.recipeName) == .orderedAscending
         }
     }
-}
-
-// MARK: - 22-Nutrient Catalog (mirrors packages/schemas/src/usda-food.ts)
-
-struct NutrientCatalogItem: Identifiable, Hashable, Sendable {
-    enum Group: String, CaseIterable, Identifiable, Sendable {
-        case macros = "Macros & Fiber"
-        case minerals = "Minerals"
-        case vitamins = "Vitamins"
-        case fats = "Fats & Cholesterol"
-
-        var id: String { rawValue }
-    }
-
-    var id: String { key }
-    let key: String
-    let label: String
-    let unit: String
-    let dailyValue: Double?
-    let group: Group
-    let isCalories: Bool
-
-    static let all: [NutrientCatalogItem] = [
-        .init(
-            key: "kcal", label: "Calories", unit: "kcal", dailyValue: nil, group: .macros, isCalories: true),
-        .init(key: "protein", label: "Protein", unit: "g", dailyValue: 50, group: .macros, isCalories: false),
-        .init(
-            key: "carbs", label: "Carbohydrates", unit: "g", dailyValue: 275, group: .macros,
-            isCalories: false),
-        .init(key: "fat", label: "Total Fat", unit: "g", dailyValue: 78, group: .macros, isCalories: false),
-        .init(key: "fiber", label: "Fiber", unit: "g", dailyValue: 28, group: .macros, isCalories: false),
-
-        .init(
-            key: "sodium", label: "Sodium", unit: "mg", dailyValue: 2300, group: .minerals, isCalories: false),
-        .init(
-            key: "potassium", label: "Potassium", unit: "mg", dailyValue: 4700, group: .minerals,
-            isCalories: false),
-        .init(
-            key: "calcium", label: "Calcium", unit: "mg", dailyValue: 1300, group: .minerals,
-            isCalories: false),
-        .init(key: "iron", label: "Iron", unit: "mg", dailyValue: 18, group: .minerals, isCalories: false),
-        .init(
-            key: "magnesium", label: "Magnesium", unit: "mg", dailyValue: 420, group: .minerals,
-            isCalories: false),
-        .init(key: "zinc", label: "Zinc", unit: "mg", dailyValue: 11, group: .minerals, isCalories: false),
-        .init(
-            key: "selenium", label: "Selenium", unit: "µg", dailyValue: 55, group: .minerals,
-            isCalories: false),
-
-        .init(
-            key: "vitamin_a", label: "Vitamin A", unit: "µg", dailyValue: 900, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "vitamin_c", label: "Vitamin C", unit: "mg", dailyValue: 90, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "vitamin_d", label: "Vitamin D", unit: "µg", dailyValue: 20, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "vitamin_e", label: "Vitamin E", unit: "mg", dailyValue: 15, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "vitamin_k", label: "Vitamin K", unit: "µg", dailyValue: 120, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "vitamin_b6", label: "Vitamin B6", unit: "mg", dailyValue: 1.7, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "vitamin_b12", label: "Vitamin B12", unit: "µg", dailyValue: 2.4, group: .vitamins,
-            isCalories: false),
-        .init(
-            key: "folate", label: "Folate", unit: "µg", dailyValue: 400, group: .vitamins, isCalories: false),
-
-        .init(
-            key: "saturated_fat", label: "Saturated Fat", unit: "g", dailyValue: 20, group: .fats,
-            isCalories: false),
-        .init(
-            key: "cholesterol", label: "Cholesterol", unit: "mg", dailyValue: 300, group: .fats,
-            isCalories: false),
-    ]
 }
 
 // MARK: - Formatting Helpers

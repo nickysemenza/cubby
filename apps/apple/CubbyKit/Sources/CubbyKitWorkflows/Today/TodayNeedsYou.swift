@@ -307,14 +307,7 @@ extension NeedsYouAnomaly {
 
     /// A short human name for what looked wrong.
     public var codeLabel: String {
-        switch code {
-        case .unrecognizedNewMerchant: "New merchant"
-        case .cardinalityInvariantViolation: "Count mismatch"
-        case .merchantDoubleBill: "Double bill"
-        case .recurringPriceJump: "Price jump"
-        case .largeAssumedCharge: "Large unexplained charge"
-        case .unrecognized: "Anomaly"
-        }
+        SharedConstants.needsYouAnomalyLabels[code.rawValue] ?? "Anomaly"
     }
 }
 

@@ -102,6 +102,15 @@ export const needsYouAnomalySchema = z.strictObject({
 });
 export type NeedsYouAnomaly = z.infer<typeof needsYouAnomalySchema>;
 
+export const NEEDS_YOU_ANOMALY_LABELS: Record<NeedsYouAnomaly["code"], string> =
+  {
+    unrecognized_new_merchant: "New merchant",
+    cardinality_invariant_violation: "Count mismatch",
+    merchant_double_bill: "Double bill",
+    recurring_price_jump: "Price jump",
+    large_assumed_charge: "Large assumed",
+  };
+
 /** One thing a repair Run could not decide, on a question that asks several. */
 const needsYouPartSchema = z
   .strictObject({
