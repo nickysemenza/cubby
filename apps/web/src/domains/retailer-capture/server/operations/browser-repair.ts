@@ -3942,6 +3942,11 @@ export async function saveBrowserRepairProposal(
         };
       }
 
+      await lockMoneyForActions(
+        txDb,
+        boundProposal.actions,
+        partition.autoActionIds,
+      );
       // Transactionally lock and revalidate the Run before performing any
       // automatic Tier 1-2 repairs or persisting the proposal.
       const [lockedRun] = await tx
@@ -6648,6 +6653,27 @@ async function verifyUnchangedMonetaryInTx(
   }
 }
 
+/**
+ * Brand resolution and parcel writes need the exclusive money lock. Take it
+ * before the Run, any other row or individual Product scope: a direct repair
+ * write locks in that order, and a later action cannot upgrade a scoped lock
+ * or extend it to a second Product.
+ */
+async function lockMoneyForActions(
+  txDb: Database,
+  actions: readonly BrowserRepairAction[],
+  selectedActionIds: readonly string[],
+) {
+  if (
+    actions.some(
+      (action) =>
+        action.kind !== "record_browser_evidence" &&
+        selectedActionIds.includes(action.id),
+    )
+  )
+    await repositoryAcquireExclusiveMoneyLock(txDb);
+}
+
 async function executeProposalActionsInTx(opts: {
   txDb: Database;
   runId: RunId;
@@ -6686,17 +6712,6 @@ async function executeProposalActionsInTx(opts: {
     pendingReviewActionIds,
   } = opts;
 
-  // Brand resolution and parcel writes need the exclusive lock. Take it
-  // before any row or individual Product scope, since a later action cannot
-  // upgrade a scoped lock or extend it to a second Product.
-  if (
-    actions.some(
-      (action) =>
-        action.kind !== "record_browser_evidence" &&
-        selectedActionIds.includes(action.id),
-    )
-  )
-    await repositoryAcquireExclusiveMoneyLock(txDb);
   const { purchaseStates, productOnlyAllowed, productOnlyVendorId } =
     await loadApplyTargetStatesInTx(
       txDb,
@@ -6991,6 +7006,11 @@ export async function applyBrowserRepairProposal(
       await runAfterCommit(txDb, async () => {
         dbCommitted = true;
       });
+      await lockMoneyForActions(
+        txDb,
+        previewRow.proposal.actions,
+        previewRow.approvedActionIds ?? [],
+      );
       const [lockedRun] = await tx
         .select()
         .from(runTable)

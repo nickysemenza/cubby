@@ -2513,6 +2513,55 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         };
       };
 
+      it("undoes an itemization only after a proposal's link on its number", async () => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const active = await repairRun(home, target);
+        const items = applied(await active.itemize());
+        const later = await propose(home, active.run, target, {
+          orderLocatorUrl: PAGE,
+        });
+        expect(later.result.autoApprovedActionIds).toEqual(["fill"]);
+        await expect(
+          undoWrite(home, target.id, items.receiptRef),
+        ).rejects.toThrow(`order link saved in ${active.run.shortcode}`);
+        expect(await later.back()).toMatchObject({ undoneCount: 1 });
+        expect(await links()).toEqual([]);
+        await undoWrite(home, target.id, items.receiptRef);
+        expect(await stateOf(target.id)).toMatchObject({
+          purchases: [{ orderId: null }],
+        });
+      });
+
+      it("does not cover an undo with an approval given while it waited", async () => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const active = await repairRun(home, target);
+        const older = await propose(home, active.run, target, {
+          orderId: ORDER,
+        });
+        await saveLink(home, target.id);
+        const page = saved(await active.savePage());
+        let waiting: Promise<unknown> = Promise.resolve();
+        await withMoneyLock(ctx.db, async (tx) => {
+          waiting = undoWrite(home, target.id, page.receiptRef);
+          await vi.waitFor(async () => {
+            const { rows } = await repositoryQueries(tx).execute<{
+              n: number;
+            }>(
+              sql`select count(*)::int as n from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+            );
+            expect(rows[0]!.n).toBeGreaterThan(0);
+          });
+          await older.approve();
+        });
+        await waiting;
+        expect((await older.apply()).summary.appliedCount).toBe(0);
+        expect(await stateOf(target.id)).toMatchObject({
+          purchases: [{ orderId: null }],
+        });
+      });
+
       it.each([false, true])(
         "undoes its number only after the page that needs it (itemized: %s)",
         async (itemized) => {

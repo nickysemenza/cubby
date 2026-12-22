@@ -390,8 +390,8 @@ Replays and undo keep working while it is off.
 
 Every undo that takes back an order number or link, those of older proposals
 and receipt-number corrections included, refuses if a later order page or
-itemization was saved on it, and names the receipt to undo first. It also
-refuses once the number or link changed or the Purchase moved to another
+itemization was saved on it, and names the receipt to undo first. For a link
+an older proposal saved, it names the Run to undo it in. It also refuses once the number or link changed or the Purchase moved to another
 vendor.
 
 In **Reconcile now**, **Use included credits and plan only** limits a single

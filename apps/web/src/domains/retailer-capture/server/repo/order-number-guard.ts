@@ -4,8 +4,12 @@ import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
+import {
+  browserOrderLocator,
+  browserRepairProposal,
+} from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { auditLog } from "~/server/db/schema";
+import { auditLog, run } from "~/server/db/schema";
 import { constraintViolation } from "~/server/errors/app-error";
 
 import { orderMemoryKey } from "./order-memory";
@@ -50,6 +54,49 @@ export async function isOrderTakenBack(
   return undone.some(
     ({ at }) => !answers.some((answer) => answer && answer > at),
   );
+}
+
+/**
+ * The Run whose applied proposal saved the link this order number has now,
+ * unless the receipt being undone saved it. A link changed since then is no
+ * longer the proposal's to undo, so it does not count.
+ */
+async function proposalLinkOn(
+  tx: Database,
+  orderId: string,
+  ownVerifiedAt: string | null | undefined,
+) {
+  const orderKey = orderMemoryKey(orderId);
+  if (!orderKey) return undefined;
+  const links = await repositoryQueries(tx)
+    .select({
+      ledgerPartyId: browserOrderLocator.ledgerPartyId,
+      verifiedAt: browserOrderLocator.verifiedAt,
+    })
+    .from(browserOrderLocator)
+    .where(eq(browserOrderLocator.orderKey, orderKey));
+  for (const { ledgerPartyId, verifiedAt } of links) {
+    const locatorVerifiedAt = verifiedAt?.toISOString();
+    if (!locatorVerifiedAt || locatorVerifiedAt === ownVerifiedAt) continue;
+    const saved = {
+      outcomes: [
+        { status: "applied", undo: { orderKey, after: { locatorVerifiedAt } } },
+      ],
+    };
+    const [proposal] = await repositoryQueries(tx)
+      .select({ run: run.shortcode })
+      .from(browserRepairProposal)
+      .innerJoin(run, eq(run.id, browserRepairProposal.runId))
+      .where(
+        and(
+          eq(browserRepairProposal.ledgerPartyId, ledgerPartyId),
+          sql`${browserRepairProposal.applyResult} @> ${JSON.stringify(saved)}::jsonb`,
+        ),
+      )
+      .limit(1);
+    if (proposal) return `the order link saved in ${proposal.run}`;
+  }
+  return undefined;
 }
 
 /**
@@ -102,9 +149,11 @@ export async function refuseUnderLaterReceipt(
         ({ undone, receipt }) => !undone && receipt.receiptRef !== own,
       )
     : undefined;
-  const later = page ?? items;
+  const later =
+    (page ?? items)?.receipt.receiptRef ??
+    (number && (await proposalLinkOn(tx, number, after?.locatorVerifiedAt)));
   if (later)
     constraintViolation(
-      `A later change was saved on this order number or link. Undo ${later.receipt.receiptRef} first.`,
+      `A later change was saved on this order number or link. Undo ${later} first.`,
     );
 }

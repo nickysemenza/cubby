@@ -135,6 +135,8 @@ async function fileReceipt(
       slot: `${receipt.requestKey}:${receipt.purchaseId}`,
       field: SUBJECT,
       value: jsonSnapshot.parse(receipt),
+      // Not when the transaction began: it may have waited for the money lock.
+      at: sql`clock_timestamp()`,
       ...decisionActor(actor),
     });
   await logAuditEntry(tx, actor, {
