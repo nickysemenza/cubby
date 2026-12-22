@@ -15,6 +15,7 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
@@ -79,7 +80,7 @@ function RepeatDiaryContent({
         onOpenChange(false);
       },
       onError: (error) => {
-        toast.error(getErrorMessage(error) || "Failed to copy day");
+        showErrorToast(error);
       },
     }),
   );
@@ -94,7 +95,7 @@ function RepeatDiaryContent({
         setCopyingMealId(null);
       },
       onError: (error) => {
-        toast.error(getErrorMessage(error) || "Failed to repeat meal");
+        showErrorToast(error);
         setCopyingMealId(null);
       },
     }),

@@ -85,6 +85,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -456,7 +457,7 @@ function FastLogSheetContent({
         );
         return true;
       } catch (error) {
-        toast.error(getErrorMessage(error) || "Could not save food entry");
+        showErrorToast(error);
         return false;
       } finally {
         pendingSave.current = false;
@@ -2071,7 +2072,7 @@ function BarcodeLogPanel({
         );
       },
       onError: (error) => {
-        toast.error(getErrorMessage(error) || "Could not create product");
+        showErrorToast(error);
       },
     }),
   );

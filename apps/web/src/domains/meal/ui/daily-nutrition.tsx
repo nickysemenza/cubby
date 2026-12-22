@@ -50,6 +50,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
@@ -278,7 +279,7 @@ function Diary({
         toast.success("Food removed");
       },
       onError: (error) => {
-        toast.error(getErrorMessage(error) || "Could not remove food");
+        showErrorToast(error);
       },
     }),
   );
@@ -290,7 +291,7 @@ function Diary({
         toast.success("Logged for partner too");
       },
       onError: (error) => {
-        toast.error(getErrorMessage(error) || "Could not copy food");
+        showErrorToast(error);
       },
     }),
   );

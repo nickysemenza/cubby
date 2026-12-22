@@ -1,5 +1,4 @@
 import type { ExpenseShortcode } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -16,6 +15,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -38,7 +38,7 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
       toast.success("Outing expenses updated");
     },
     onError: (error) => {
-      toast.error(getErrorMessage(error));
+      showErrorToast(error);
     },
   });
 

@@ -10,7 +10,6 @@ import {
   type OutingSetOut,
   type OutingSetType,
 } from "@cubby/schemas/outing-fields";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -33,6 +32,7 @@ import { EditIcon } from "~/ui/icons/edit.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import { Panel } from "~/ui/surfaces/panel";
@@ -126,7 +126,7 @@ function SetRatingInlineForm({
       onDone();
     },
     onError: (error) => {
-      toast.error(getErrorMessage(error));
+      showErrorToast(error);
     },
   });
 
@@ -221,7 +221,7 @@ export function OutingLineup({
       setArtistPickerValue(null);
     },
     onError: (error) => {
-      toast.error(getErrorMessage(error));
+      showErrorToast(error);
     },
   });
 
@@ -231,7 +231,7 @@ export function OutingLineup({
       toast.success("Set removed");
     },
     onError: (error) => {
-      toast.error(getErrorMessage(error));
+      showErrorToast(error);
     },
   });
 
