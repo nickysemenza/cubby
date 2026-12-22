@@ -5,7 +5,9 @@ import {
   isBrowserReviewHeld,
   withoutBrowserReviewHold,
 } from "@cubby/schemas/purchase-import";
+import { cents } from "@cubby/schemas/values/money";
 import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
+import { sortBy } from "es-toolkit";
 
 import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
 import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
@@ -19,7 +21,11 @@ import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
+import {
+  expense,
+  financialTransactionAllocation,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
 
 import type { CaptureMember } from "./grants";
@@ -204,6 +210,34 @@ const printedOrder = ({ extraction: { candidate } }: Observation) =>
     ? `${normalizeOrderKey(candidate.orderId)} ${candidate.printedGrandTotal} ${candidate.currency} ${printedOrderDate(candidate.orderedAt)}`
     : null;
 
+/** Every payment the copy lists is one of the released receipt's, by amount
+ * and by the card it names, and none is left over. One that lists none agrees. */
+function hasSamePayments(copy: Observation, released: Observation) {
+  const listed = copy.extraction.candidate?.payments ?? [];
+  const open = [...(released.extraction.candidate?.payments ?? [])];
+  if (!listed.length) return true;
+  return (
+    listed.length === open.length &&
+    sortBy(listed, [(payment) => !payment.cardLastFour]).every((payment) => {
+      const match = open.findIndex(
+        (paid) =>
+          cents(paid.amount) === cents(payment.amount) &&
+          (!payment.cardLastFour || paid.cardLastFour === payment.cardLastFour),
+      );
+      return match >= 0 && open.splice(match, 1).length === 1;
+    })
+  );
+}
+
+/** Every Expense and allocation row's version: any money write changes it. */
+async function moneyVersion(tx: Database) {
+  const { rows } = await repositoryQueries(tx).execute<{ version: string }>(sql`
+    SELECT count(*) || ':' || coalesce(sum(hashtextextended(id::text || ctid::text, 0)), 0) AS version
+    FROM (SELECT id, ctid FROM ${expense}
+      UNION ALL SELECT id, ctid FROM ${financialTransactionAllocation}) money`);
+  return rows[0]!.version;
+}
+
 /**
  * Release one of the member's held Browser Companion receipts, then settle it
  * like any other capture. The only path by which a held receipt books money:
@@ -212,8 +246,8 @@ const printedOrder = ({ extraction: { candidate } }: Observation) =>
  * arithmetic reason stays) and records the decisions, its VendorAccount
  * among them, the capture parked while held. The release speaks for the
  * order: once it books, the member's other held copies that print the same
- * total and day are linked to it. False when the observation is not the
- * member's or is not held.
+ * total, day and payments are linked to it, which moves no money. False when
+ * the observation is not the member's or is not held.
  */
 export async function releaseHeldReceipt(
   db: Database,
@@ -256,15 +290,22 @@ export async function releaseHeldReceipt(
             browserHoldSql(),
           ),
         );
-      for (const copy of held.filter((row) => printedOrder(row) === printed))
+      const agreeing = held.filter(
+        (row) =>
+          printedOrder(row) === printed && hasSamePayments(row, released),
+      );
+      for (const copy of agreeing)
         await withTransactionDatabase(tx, async (savepoint) => {
           // Only evidence: what the copy itself was filed under decides nothing.
           const freed = await dropHold(savepoint, copy);
+          const money = await moneyVersion(savepoint);
           const [linked] = await settleOrderEvidence(savepoint, [freed], {
             actor,
           });
-          if (linked?.purchaseId !== purchaseId)
+          if (linked?.status !== "settled" || linked.purchaseId !== purchaseId)
             throw new Error(linked?.error ?? "This copy settles elsewhere.");
+          if (money !== (await moneyVersion(savepoint)))
+            throw new Error("Linking this copy would move money.");
         }).catch((error: unknown) =>
           log.warn("copy stays held", { observationId: copy.id, error }),
         );

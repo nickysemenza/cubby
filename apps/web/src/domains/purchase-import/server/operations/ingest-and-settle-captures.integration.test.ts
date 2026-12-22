@@ -1,7 +1,12 @@
 import { systemActor } from "@cubby/schemas/context";
-import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  userId,
+} from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, eq, like, sql } from "drizzle-orm";
 import { omit } from "es-toolkit";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -24,6 +29,7 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  externalSource,
   financialTransactionAllocation,
   needsYouQuestion,
   purchase,
@@ -67,7 +73,11 @@ describe("settling receipts ingested over MCP", () => {
       { title: `Pine mug ${orderId}`, amount: 12, lineKind: "principal" },
       { title: `Oak tray ${orderId}`, amount: 8, lineKind: "principal" },
     ],
-    payments: [{ amount: 20, tender: "card", cardLastFour: "4242" }],
+    payments: [{ amount: 20, tender: "card", cardLastFour: "4242" }] as {
+      amount: number;
+      tender: string;
+      cardLastFour?: string;
+    }[],
   });
   type Order = ReturnType<typeof order> & Record<string, unknown>;
   const input = (...orders: Order[]) =>
@@ -687,6 +697,158 @@ describe("settling receipts ingested over MCP", () => {
         expect(await costs()).toEqual(lines);
       },
     );
+
+    /** Unallocated charges on a card of the member. */
+    const chargesOn = async (
+      home: Household,
+      last4: string,
+      amounts: number[],
+      date = DAY,
+    ) => {
+      const card = await insert(ctx.db, "financialAccount", {
+        name: `Synthetic card ${last4}`,
+        identity: { kind: "cash" },
+        ledgerPartyId: home.party.id,
+        cardNumbers: [
+          {
+            last4,
+            kind: "primary",
+            validFrom: null,
+            validTo: null,
+            note: null,
+          },
+        ],
+      });
+      await q()
+        .insert(externalSource)
+        .values({ slug: "monarch", label: "Synthetic bank feed" })
+        .onConflictDoNothing();
+      const batch = await insert(ctx.db, "transactionImport", {
+        source: "monarch",
+        label: "Synthetic statement",
+        fingerprint: crypto.randomUUID(),
+      });
+      for (const amount of amounts) {
+        const charge = await seedBankTransaction(ctx.db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(amount),
+          transactionDate: date,
+          postedDate: date,
+          merchant: home.vendor.name,
+        });
+        // Only charges a bank import vouches for settle as a set.
+        const id = parseEntityId(
+          "sourceTransactionRecord",
+          crypto.randomUUID(),
+        );
+        await insert(ctx.db, "sourceTransactionRecord", {
+          id,
+          eventId: id,
+          source: "monarch",
+          batchId: batch.id,
+          identityScope: `monarch:${card.id}`,
+          identityKind: "provider",
+          providerIdentity: id,
+          providerTransactionId: id,
+          accountId: card.id,
+          accountDescriptor: home.vendor.name,
+          statementDate: date,
+          amount: moneyToMinor(amount),
+          providerAmount: moneyToMinor(amount),
+          rawDescription: home.vendor.name,
+          providerStatus: "posted",
+          factFingerprint: id,
+          acceptedTransactionId: charge.id,
+        });
+      }
+    };
+    const allocated = () =>
+      q().$count(
+        financialTransactionAllocation,
+        notDeleted(financialTransactionAllocation),
+      );
+
+    const dated = { chargedAt: `${DAY}T12:00:00Z` };
+    it.each<[string, number[], { chargedAt?: string }]>([
+      ["another card, with charge dates", [20], dated],
+      ["another card, without charge dates", [20], {}],
+      ["no payments, with charge dates", [], dated],
+      ["no payments, without charge dates", [], {}],
+    ])(
+      "keeps a copy held whose payments differ from %s",
+      async (_what, released, date) => {
+        const home = await household();
+        await chargesOn(home, "4242", [10, 8, 2]);
+        await chargesOn(home, "8181", []);
+        const hold = async (cardLastFour: string, amounts: number[]) => {
+          const { items } = await holdCopy(home, {
+            payments: amounts.map((amount) => ({
+              amount,
+              tender: "card",
+              cardLastFour,
+              ...date,
+            })),
+          });
+          return items[0]!.observationId;
+        };
+        const booking = await hold("8181", released);
+        const split = await hold("4242", [10, 8, 2]);
+        expect(await release(home, booking)).toMatchObject({ released: true });
+        expect(await purchases()).toHaveLength(1);
+        expect(await allocated()).toBe(0);
+        expect(await isHeld(split)).toBe(true);
+      },
+    );
+
+    const fewer: [string, Partial<Order>][] = [
+      ["no payments", { payments: [] }],
+      ["no card", { payments: [{ amount: 20, tender: "card" }] }],
+    ];
+    it.each(fewer)("links a copy that names %s", async (_what, change) => {
+      const home = await household();
+      // An order in a currency Cubby has no rate for settles on its items.
+      const { items } = await holdCopy(home, { currency: "XTS" });
+      const other = await holdCopy(home, { currency: "XTS", ...change });
+      await release(home, items[0]!.observationId);
+      expect(await purchases()).toHaveLength(1);
+      expect(await isHeld(other.items[0]!.observationId)).toBe(false);
+    });
+
+    it.each(fewer)(
+      "keeps a copy that names %s held when linking it leaves a question",
+      async (_what, change) => {
+        const home = await household();
+        const { first, other } = await copies(home, change);
+        await release(home, first);
+        expect(await purchases()).toHaveLength(1);
+        expect(await isHeld(other)).toBe(true);
+      },
+    );
+
+    it("never pays the order through a copy that agrees", async () => {
+      const home = await household();
+      const later = "2026-04-20";
+      await chargesOn(home, "4242", [10, 8, 2], later);
+      const hold = async (date: { chargedAt?: string }) => {
+        const { items } = await holdCopy(home, {
+          payments: [10, 8, 2].map((amount) => ({
+            amount,
+            tender: "card",
+            cardLastFour: "4242",
+            ...date,
+          })),
+        });
+        return items[0]!.observationId;
+      };
+      const undated = await hold({});
+      const paid = await hold({ chargedAt: `${later}T12:00:00Z` });
+      await release(home, undated);
+      expect(await purchases()).toHaveLength(1);
+      expect(await allocated()).toBe(0);
+      expect(await isHeld(paid)).toBe(true);
+    });
 
     it("leaves the other copies alone when the released one does not book", async () => {
       const home = await household();
