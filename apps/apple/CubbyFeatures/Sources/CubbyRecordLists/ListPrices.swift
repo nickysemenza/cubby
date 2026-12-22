@@ -35,8 +35,7 @@ final class ListPrices {
                 try Task.checkCancellation()
                 let groups = Dictionary(grouping: results, by: { $0.productId.rawValue })
                 for id in slice {
-                    rows[id] = Dictionary(grouping: groups[id] ?? [], by: \.date)
-                        .compactMap { PaidDay(day: $0.key, lines: $0.value) }.sorted { $0.date < $1.date }
+                    rows[id] = PaidDay.days(groups[id] ?? [])
                 }
             }
         } catch {

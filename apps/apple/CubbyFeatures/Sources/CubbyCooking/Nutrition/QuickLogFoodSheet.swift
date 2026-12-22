@@ -511,18 +511,10 @@ struct QuickLogFoodSheet: View {
 
     private var mealAndPeopleSection: some View {
         Section("Meal & diner") {
-            Picker("Meal", selection: $selectedSlot) {
-                ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { slot in
-                    Label(slot.title, icon: slot.icon).tag(slot)
-                }
-            }
-            .disabled(editingEntryID != nil)
+            MealSlotPicker(selection: $selectedSlot)
+                .disabled(editingEntryID != nil)
             if !model.people.isEmpty {
-                Picker("For", selection: $selectedPersonID) {
-                    ForEach(model.people) { person in
-                        Text(person.name).tag(person.id)
-                    }
-                }
+                DinerPicker(people: model.people, selection: $selectedPersonID)
             }
             if editing == nil, let other = otherPerson {
                 Toggle("Also log for \(other.name)", isOn: $logForBoth)

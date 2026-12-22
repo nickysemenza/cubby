@@ -104,6 +104,7 @@ extension NutrientCatalogItem {
 struct NutrientGrid: View {
     let facts: [NutrientFact]
     var prominent = false
+    var showsIcons = false
 
     private var pairs: [[NutrientFact]] {
         stride(from: 0, to: facts.count, by: 2).map { Array(facts[$0..<min($0 + 2, facts.count)]) }
@@ -133,11 +134,18 @@ struct NutrientGrid: View {
         }
     }
 
+    private func icon(_ fact: NutrientFact) -> CubbyIcon? {
+        fact.id == "cost" ? .money : DiaryNutrient.allCases.first { $0.manualKey == fact.id }?.icon
+    }
+
     private func cell(_ fact: NutrientFact, wrapping: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(fact.label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                if showsIcons, let icon = icon(fact) { NutritionMetricIcon(icon: icon) }
+                Text(fact.label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(fact.value)
                     .font(

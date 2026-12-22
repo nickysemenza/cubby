@@ -203,11 +203,7 @@ struct DiaryMoveCopySheet: View {
 
     private var destinationSection: some View {
         Section("To") {
-            Picker("Meal", selection: $targetSlot) {
-                ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { slot in
-                    Label(slot.title, icon: slot.icon).tag(slot)
-                }
-            }
+            MealSlotPicker(selection: $targetSlot)
             if choices.count > 1 {
                 Picker("Destination", selection: $destinationID) {
                     Text("Choose a meal").tag(String?.none)

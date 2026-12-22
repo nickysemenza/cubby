@@ -113,17 +113,9 @@ struct PhotoVoiceEstimateSheet: View {
                 }
 
                 Section("Meal & diner") {
-                    Picker("Meal", selection: $selectedSlot) {
-                        ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { slot in
-                            Label(slot.title, icon: slot.icon).tag(slot)
-                        }
-                    }
+                    MealSlotPicker(selection: $selectedSlot)
                     if !model.people.isEmpty {
-                        Picker("For", selection: $selectedPersonID) {
-                            ForEach(model.people) { person in
-                                Text(person.name).tag(person.id)
-                            }
-                        }
+                        DinerPicker(people: model.people, selection: $selectedPersonID)
                     }
                     if let other = otherPerson {
                         Toggle("Also log for \(other.name)", isOn: $logForBoth)
@@ -387,6 +379,7 @@ struct PhotoVoiceEstimateSheet: View {
             selectedCGImage = cgImage
             await estimateFromSelectedPhoto()
         } catch {
+            // device-error-ok: the on-device model
             errorMessage = error.localizedDescription
         }
     }
@@ -401,6 +394,7 @@ struct PhotoVoiceEstimateSheet: View {
             items = result.items
             estimateNote = result.summaryNote ?? "Review each estimated food and tweak portions or macros."
         } catch {
+            // device-error-ok: the on-device model
             estimateNote = error.localizedDescription
             if items.isEmpty {
                 items = [

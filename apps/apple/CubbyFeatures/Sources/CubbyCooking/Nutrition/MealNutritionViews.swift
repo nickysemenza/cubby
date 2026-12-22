@@ -246,11 +246,7 @@ private struct MacroGrid: View {
                 fact(.calories, totals.calories), fact(.protein, totals.protein), fact(.carbs, totals.carbs),
                 fact(.fat, totals.fat),
             ] + costFact
-        if showsIcons {
-            MacroSummaryGrid(facts: facts, prominent: prominent)
-        } else {
-            NutrientGrid(facts: facts, prominent: prominent)
-        }
+        NutrientGrid(facts: facts, prominent: prominent, showsIcons: showsIcons)
     }
 
     private var costFact: [NutrientFact] {
@@ -263,65 +259,5 @@ private struct MacroGrid: View {
         NutrientFact(
             id: nutrient.manualKey, label: nutrient.label, amount: MeasuredAmount(estimate),
             style: nutrient.style, estimated: estimated)
-    }
-}
-
-/// The lead macro figures on meal and recipe summaries.
-struct MacroSummaryGrid: View {
-    let facts: [NutrientFact]
-    var prominent = false
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                ForEach(facts) { cell($0) }
-            }
-            Grid(
-                alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
-                verticalSpacing: CubbyTokens.Space.sm
-            ) {
-                ForEach(Array(stride(from: 0, to: facts.count, by: 2)), id: \.self) { start in
-                    GridRow {
-                        ForEach(facts[start..<min(start + 2, facts.count)]) { cell($0) }
-                    }
-                }
-            }
-            column(wrapping: false)
-            column(wrapping: true)
-        }
-    }
-
-    private func column(wrapping: Bool) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            ForEach(facts) { cell($0, wrapping: wrapping) }
-        }
-    }
-
-    private func cell(_ fact: NutrientFact, wrapping: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                if let nutrient = DiaryNutrient.allCases.first(where: { $0.manualKey == fact.id }) {
-                    NutritionMetricIcon(icon: nutrient.icon)
-                } else if fact.id == "cost" {
-                    NutritionMetricIcon(icon: .money)
-                }
-                Text(fact.label).font(.caption).foregroundStyle(.secondary)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(fact.value)
-                    .font(
-                        prominent ? .title3.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
-                if let unit = fact.unit {
-                    Text(unit).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(wrapping ? nil : 1)
-            .fixedSize(horizontal: !wrapping, vertical: true)
-            if let note = fact.note {
-                Text(note).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(fact.label): \(fact.spoken)")
     }
 }
