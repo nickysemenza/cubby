@@ -256,7 +256,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         })
           .map(
             ([name, labels]) =>
-              `    public static let ${name}: [String: String] = [\n${swiftLabels(labels)}\n    ]\n`,
+              `    public nonisolated static let ${name}: [String: String] = [\n${swiftLabels(labels)}\n    ]\n`,
           )
           .join("") +
         `    public static let coachingWeekdayNames: [String] = [${DAY_OF_WEEK_ORDER.map((day) => swiftString(DAY_OF_WEEK_FULL_LABELS[day])).join(", ")}]\n` +
@@ -264,7 +264,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let coachingMaxCalorieCeilingKcal = ${COACHING_MAX_CALORIE_CEILING_KCAL}\n` +
         `    public static let coachingMaxLossRatePct: Double = ${COACHING_MAX_LOSS_RATE_PCT}\n` +
         `    public static let coachingMaxGainRatePct: Double = ${COACHING_MAX_GAIN_RATE_PCT}\n` +
-        `    public static let unknownShipmentStatusLabel = ${swiftString(SHIPMENT_STATUS_LABELS.unknown)}\n` +
+        `    public nonisolated static let unknownShipmentStatusLabel = ${swiftString(SHIPMENT_STATUS_LABELS.unknown)}\n` +
         `    public static let messageDeliveryCodePatterns: [String] = [${DELIVERY_CODE_PATTERNS.map(swiftString).join(", ")}]\n` +
         `    public static let messageVerificationPatterns: [String] = [${OTP_DENY_PATTERNS.map(swiftString).join(", ")}]\n` +
         "    /// Cloudflare image-transform rungs (`IMAGE_WIDTHS`).\n" +
