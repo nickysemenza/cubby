@@ -108,7 +108,7 @@ export const NEEDS_YOU_ANOMALY_LABELS: Record<NeedsYouAnomaly["code"], string> =
     cardinality_invariant_violation: "Count mismatch",
     merchant_double_bill: "Double bill",
     recurring_price_jump: "Price jump",
-    large_assumed_charge: "Large assumed",
+    large_assumed_charge: "Large unexplained charge",
   };
 
 /** One thing a repair Run could not decide, on a question that asks several. */
