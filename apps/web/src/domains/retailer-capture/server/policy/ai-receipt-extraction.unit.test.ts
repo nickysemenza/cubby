@@ -254,6 +254,25 @@ describe("counted line amount normalization", () => {
     expect(conservationRefusal(normalized)).toBeNull();
   });
 
+  it.each([
+    ["the price of one", 32, [24, 8]],
+    ["the line total", 20, [12, 8]],
+    ["the price of one when neither reading adds up", 25, [24, 8]],
+    ["the price of one without a subtotal", null, [24, 8]],
+  ])("reads a price beside a count as %s", (_what, subtotal, amounts) => {
+    const base = orderFromJsonLd([order("Visa")])!;
+    const [line] = base.lines;
+    const { lines } = normalizeCountedLineAmounts({
+      ...base,
+      subtotal,
+      lines: [
+        { ...line!, quantity: 2, unitPrice: 12, amount: null },
+        { ...line!, quantity: 1, unitPrice: null, amount: 8 },
+      ],
+    });
+    expect(lines.map(({ amount }) => amount)).toEqual(amounts);
+  });
+
   it("never overwrites printed amounts or infers weighed/fractional-cent lines", () => {
     const base = orderFromJsonLd([order("Visa")])!;
     const raw = {

@@ -654,6 +654,10 @@ const exactWholeCents = (value: number) =>
  * overwrites a printed `amount`, never infers weighed/measured lines
  * (`unit !== null`), and leaves non-whole-cent, unsafe-integer, or negative
  * values untouched so downstream conservation still fails closed.
+ *
+ * A page can print the line total beside a count, where a reader takes it for
+ * the price of one. When the prices as printed add up to the printed subtotal
+ * and the multiplied ones do not, they are the line totals.
  */
 export function normalizeCountedLineAmounts(
   order: BrowserExtractedOrder,
@@ -676,7 +680,21 @@ export function normalizeCountedLineAmounts(
     changed = true;
     return { ...line, amount: totalCents / 100 };
   });
-  return changed ? { ...order, lines } : order;
+  if (!changed) return order;
+  const addsUp = (rows: typeof lines) =>
+    order.subtotal !== null &&
+    rows.every(({ amount }) => amount !== null) &&
+    rows.reduce((sum, { amount }) => sum + cents(amount!), 0) ===
+      cents(order.subtotal);
+  const asPrinted = order.lines.map((line, index) =>
+    line === lines[index]
+      ? line
+      : { ...line, unitPrice: null, amount: line.unitPrice },
+  );
+  return {
+    ...order,
+    lines: !addsUp(lines) && addsUp(asPrinted) ? asPrinted : lines,
+  };
 }
 
 export type ConservationRefusal =
