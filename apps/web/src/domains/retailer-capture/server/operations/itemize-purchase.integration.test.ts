@@ -8,6 +8,7 @@ import {
   parseShortcodeFor,
   userId,
   type ExpenseId,
+  type ProductId,
   type PurchaseId,
   type RunId,
   type VendorId,
@@ -3097,11 +3098,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { existing: await stocked(home, ...ids) },
       ];
     const fresh = async (): Promise<Choices> => [newMug];
-    const HAS_CODE = [
-      "the printed SKU",
-      "the printed barcode",
-      "a SKU in the address",
-    ];
     const OTHER = "another Product's code";
     const ALIKE = "looks like the same item";
     /** One item's row and its link, as the order page prints them. */
@@ -3247,12 +3243,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         [
           ["only the same name", {}, "Blue"],
           ["another listing", { seen: `${LISTING}-blue` }, "Blue"],
-          ["the printed SKU", { sku: "MUG-1" }, "SKU MUG-1"],
           ["the printed barcode", MUG_GTIN, "UPC 0 36000 29145 2"],
           ["a barcode inside a word", MUG_GTIN, "REF036000291452BLUE"],
           ["a barcode inside a number", MUG_GTIN, "123-036000291452-7"],
           ["a SKU inside a longer code", { sku: "MUG-1" }, "KIT/MUG-1/RED"],
-          ["a SKU in the address", { sku: "items" }, "Blue"],
           [
             "a SKU like a parameter's name",
             { sku: "variant" },
@@ -3276,7 +3270,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ] => [
           `a Product with ${key}`,
           "needs_choice",
-          HAS_CODE.includes(key) ? ALIKE : "does not have the listing",
+          key === "the printed barcode" ? ALIKE : "does not have the listing",
           existing("Pine mug", ids),
           [undefined, mugRow(cell, href)],
         ],
@@ -3364,10 +3358,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         [["Pine syrup 8 oz"], mugRow("Qty: 1", LISTING, "Pine syrup 8 oz")],
       ],
       // Two values of one kind on any page ask, even when one is the Product's.
+      // The title gives no size, so one that is not the Product's asks too.
       ...(
         [
           ["SKU", "SKU MUG-RED", "SKU MUG-BLUE", "two codes"],
-          ["size", "8 oz", "16 oz", "two sizes"],
+          ["size", "8 oz", "16 oz", "another size than"],
           ["listing", "Blue", "Blue", "more than one listing"],
         ] as const
       ).map(
@@ -3508,11 +3503,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ],
       ),
       ...(
-        [
-          ["sizes", "Pine mug 8 oz", "Pine mug 16 oz"],
-          ["sizes below the title", "Pine mug\n8 oz", "Pine mug\n16 oz"],
-          ["SKUs", "Pine mug SKU MUG-RED", "Pine mug SKU MUG-BLUE"],
-        ] as const
+        [["SKUs", "Pine mug SKU MUG-RED", "Pine mug SKU MUG-BLUE"]] as const
       ).map(
         ([what, first, second]): [
           string,
@@ -4211,6 +4202,166 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).toEqual(["needs_choice"]);
     });
 
+    // A repeat purchase: the Product has the store's code, but no saved page.
+    it.each([
+      ["prints", "SKU MUG-1", LISTING],
+      ["has in the item's address", "Blue", `https://${HOST}/items/MUG-1`],
+    ])(
+      "links the one Product with the code the page %s, and undo forgets the page",
+      async (_, cell, href) => {
+        const { home, target, code, link } = await itemized(
+          undefined,
+          mugRow(cell, href),
+        );
+        const existing = await stocked(home, "Pine mug", { sku: "MUG-1" });
+        const before = await q().select().from(entityExternalId);
+        const receipt = linked(
+          await link([{ expenseShortcode: code, choices: [{ existing }] }]),
+        );
+        expect(receipt.productShortcode).toBe(existing);
+        const seen = () =>
+          q()
+            .select({ url: browserProductEvidence.url })
+            .from(browserProductEvidence);
+        expect(await seen()).toEqual([{ url: href }]);
+        await undoWrite(home, target.id, receipt.receiptRef);
+        expect(await seen()).toEqual([]);
+        expect(await q().select().from(entityExternalId)).toEqual(before);
+        const again = await link(
+          [{ expenseShortcode: code, choices: [{ existing }] }],
+          "again",
+        );
+        expect(reasons(again)).not.toContain("applied");
+      },
+    );
+
+    it.each<
+      [string, string, string, (item: Item, id: ProductId) => Promise<unknown>]
+    >([
+      [
+        "size",
+        "Pine syrup 8 oz",
+        "SKU MUG-1",
+        (_, id) =>
+          q().update(product).set({ size: "16 oz" }).where(eq(product.id, id)),
+      ],
+      [
+        "version beside the title",
+        "Fruit yogurt",
+        "SKU MUG-1 Blueberry",
+        (_, id) =>
+          q()
+            .update(product)
+            .set({ size: "Strawberry" })
+            .where(eq(product.id, id)),
+      ],
+      [
+        "brand",
+        "Zeta pine mug",
+        "SKU MUG-1",
+        async (_, id) => {
+          const [acme, zeta] = [
+            await insert(ctx.db, "vendor", { name: "Acme" }),
+            await insert(ctx.db, "vendor", { name: "Zeta" }),
+          ];
+          await insert(ctx.db, "product", { name: "Cup", brandId: zeta.id });
+          await q()
+            .update(product)
+            .set({ brandId: acme.id })
+            .where(eq(product.id, id));
+        },
+      ],
+      [
+        "name",
+        "Pine mug",
+        "SKU MUG-1",
+        (_, id) =>
+          q()
+            .update(product)
+            .set({ name: "Pine mug, boxed" })
+            .where(eq(product.id, id)),
+      ],
+      [
+        "holder of the code",
+        "Pine mug",
+        "SKU MUG-1",
+        async ({ home }) => {
+          await stocked(home, "Red cup", { seen: `${LISTING}-red` });
+          await q().update(browserProductEvidence).set({ sku: "MUG-1" });
+        },
+      ],
+    ])(
+      "asks when a repeat purchase has another %s",
+      async (_, name, cell, change) => {
+        const item = await itemized([name], mugRow(cell, LISTING, name));
+        const existing = await stocked(item.home, name, { sku: "MUG-1" });
+        const [known] = await q()
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.shortcode, existing));
+        await change(item, known!.id);
+        const asked = [
+          { expenseShortcode: item.code, choices: [{ existing }] },
+        ];
+        expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+      },
+    );
+
+    // What the title says stands. A neighbour's size says nothing about it.
+    it.each<[string, string, string[], number | null]>([
+      ["its own size", "Pine syrup 8 oz", ["Pine syrup 8 oz"], 0],
+      ["no size in Cubby", "Pine syrup", ["Pine syrup"], 0],
+      ["no Product yet", "Pine syrup 8 oz", [], 0],
+      [
+        "one Product of its size",
+        "Pine syrup 8 oz",
+        ["Pine syrup 16 oz", "Pine syrup 8 oz"],
+        1,
+      ],
+      [
+        "two Products of its size",
+        "Pine syrup 8 oz",
+        ["Oak syrup 8 oz", "Pine syrup 8 oz"],
+        null,
+      ],
+      [
+        "a weight its title leaves out",
+        "Pine syrup 2 pack",
+        ["Pine syrup 2 pack 8 oz"],
+        null,
+      ],
+    ])(
+      "settles %s beside other sizes",
+      async (_, name, candidates, expected) => {
+        const { home, code, link } = await itemized([name], {
+          page: orderPage(`${name}\nJar 16 oz\nJar 32 oz`, {
+            links: [listed(LISTING, name)],
+          }),
+        });
+        const known: Awaited<ReturnType<typeof stocked>>[] = [];
+        for (const [at, one] of candidates.entries())
+          known.push(
+            await stocked(
+              home,
+              one,
+              at === candidates.length - 1 ? { seen: LISTING } : {},
+            ),
+          );
+        const choices = known.length
+          ? known.map((existing) => ({ existing }))
+          : [newMug];
+        const result = await link([{ expenseShortcode: code, choices }]);
+        expect(reasons(result)).toEqual([
+          expected === null ? "needs_choice" : "applied",
+        ]);
+        expect(result.lines).toMatchObject([
+          expected === null || !known.length
+            ? {}
+            : { productShortcode: known[expected] },
+        ]);
+      },
+    );
+
     it.each([
       ["8 oz or 16 oz", "Fruit yogurt 8 oz", null],
       ["Flavor: Strawberry or Blueberry", "Fruit yogurt Strawberry", null],
@@ -4345,8 +4496,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           .where(eq(browserAgentCommand.runId, id));
       const over = ({ run: { id } }: Pick<Item, "run">) =>
         q().update(run).set({ status: "completed" }).where(eq(run.id, id));
-      /** Two items a Run could not decide: a mug of two sizes, whose listing
-       * one Product has, and a tray that shares a Product's name. */
+      /** Two items a Run could not decide: a mug whose listing one Product
+       * has, and a tray that shares a Product's name. */
       async function unsure() {
         const item = await itemized(["Pine mug", "Oak tray"], {
           page: orderPage("Pine mug 8 oz\nPine mug 16 oz\nOak tray", {
@@ -4394,8 +4545,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           parts: [
             {
               title: "Pine mug",
-              reason:
-                "Blue mug already has this item's listing. The page shows two sizes near this item.",
+              reason: "Blue mug already has this item's listing.",
               choices: [
                 { label: "Use Blue mug", product: { id: listedMug } },
                 { label: "Add it as a new Product" },
@@ -4545,13 +4695,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
       });
 
-      it("says why when the page shows two sizes", async () => {
+      it("says why when the page shows another size", async () => {
         const { home, code, link } = await itemized(["Pine mug"], {
           page: orderPage("Pine mug 8 oz\nPine mug 16 oz", {
             links: [listed()],
           }),
         });
-        const known = await stocked(home, "Blue mug", { seen: LISTING });
+        const known = await stocked(home, "Pine mug 8 oz", { seen: LISTING });
         const choices = [{ existing: known }];
         await link([{ expenseShortcode: code, choices }]);
         const [question] = await questions(home);
@@ -4559,8 +4709,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           prompt: "Which Product is \u201CPine mug\u201D?",
           parts: [
             {
-              reason: "The page shows two sizes near this item.",
-              choices: [{ label: "Use Blue mug" }, {}, {}],
+              reason:
+                "Near this item, the page shows another size than Pine mug 8 oz has.",
+              choices: [{ label: "Use Pine mug 8 oz" }, {}, {}],
             },
           ],
         });
@@ -4827,9 +4978,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
 
       it("says with each other answer what speaks against it", async () => {
-        const { home, code, link } = await itemized(["Pine syrup 8 oz"], {
-          page: mugRow("Qty: 1", LISTING, "Pine syrup 8 oz").page,
-        });
+        const { home, code, link } = await itemized(
+          ["Pine syrup"],
+          mugRow("8 oz", LISTING, "Pine syrup"),
+        );
         const big = await stocked(home, "Pine syrup 16 oz");
         await link([
           { expenseShortcode: code, choices: [newMug, { existing: big }] },
@@ -5365,7 +5517,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const [question] = await questions(home);
         const [part] = question!.parts!;
         expect(part!.reason).toBe(
-          "Pine mug, boxed looks like the same item, but its store page isn't saved yet. The page shows two sizes near this item.",
+          "Pine mug, boxed looks like the same item, but its store page isn't saved yet.",
         );
         expect(part!.choices.map(({ product: one }) => one?.id)).toEqual([
           coded,

@@ -377,17 +377,24 @@ links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
 - An existing Product must already have exactly that listing, and be the only
-  one that does. A matching name, SKU or barcode is not enough.
+  one that does. While no Product has it, the one Product with the store's code
+  for the item links too, if it has the item's exact title and nothing in that
+  title denies its size, version or brand. The link then saves the listing. A
+  matching name or barcode is not enough.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
   never gets a store code.
 - Codes and sizes can only stop a link. Cubby takes everything the pages the
   Run read print with the item, also from before a restart. It gives
-  `needs_choice` for two codes of one kind, two sizes or two variants, for one
-  that is not the chosen Product's, and for another Product's code. A code
+  `needs_choice` for two codes of one kind, for a code, size or variant that is
+  not the chosen Product's, and for another Product's code. A size or variant in
+  the item's title stands, whatever is printed around it. The lines around it
+  count only for what the title leaves out and the Product has. A code
   between two items could be either's, so both ask. When the Product has a
   code on this listing, that is the one the page must match. A Product whose
   own code is just not printed still links.
+- Of several choices Cubby takes the one that is left when the title denies the
+  size, version or brand of every other.
 
 Two unlinked items with one title also give `needs_choice`. An item a member
 left without a Product stays that way. Each item is written or refused by
