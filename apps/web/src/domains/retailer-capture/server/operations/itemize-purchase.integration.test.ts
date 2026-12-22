@@ -10,6 +10,7 @@ import {
   userId,
   type EntityId,
   type ExpenseId,
+  type FinancialTransactionId,
   type ProductId,
   type PurchaseId,
   type RunId,
@@ -2376,7 +2377,37 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         actorId: ctx.actor.userId,
       });
     };
+    const takenOff = (
+      transactionId: FinancialTransactionId,
+      purchaseId: PurchaseId,
+    ) =>
+      q().insert(financialTransactionAllocation).values({
+        transactionId,
+        purchaseId,
+        amountMinor: 200n,
+        deletedAt: new Date(),
+      });
+    const savedAsAnother = (home: Tipped["home"], purchaseId: PurchaseId) =>
+      q()
+        .insert(browserOrderLocator)
+        .values({
+          ledgerPartyId: home.party.id,
+          vendorId: home.vendor.id,
+          orderKey: "order:TEST-2002",
+          orderId: "TEST-2002",
+          purchaseId,
+          detailUrl: `https://${HOST}/orders/2002`,
+          verifiedAt: new Date(),
+        });
     it.each<[string, (made: Tipped) => Promise<unknown>]>([
+      [
+        "a charge moved between purchases since merged",
+        async ({ home, order }) => {
+          const { id } = await bankPurchase(home, { amount: 9 });
+          await takenOff(order.transactionId, id);
+          await mergedInto(id, order.id);
+        },
+      ],
       ["another tip", ({ home }) => otherOrder(home, 33, 3)],
       [
         "a purchase the tip is kept apart from",
@@ -2524,25 +2555,63 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             await mergedInto(id, order.id);
             await keptApart(`purchase:${tip.id}`, `purchase:${id}`);
           },
+        "a duplicate of the tip charge kept apart from the order's purchase":
+          async ({ home, order, tip }) => {
+            const { id: transactionId } = await seedBankTransaction(ctx.db, {
+              accountId: home.card.id,
+              kind: "purchase",
+              status: "posted",
+              amount: 900n,
+              transactionDate: DAY,
+            });
+            await mergedInto(transactionId, tip.transactionId);
+            await keptApart(
+              `financialTransaction:${transactionId}`,
+              `purchase:${order.id}`,
+            );
+          },
+        "a duplicate of the tip charge booked as not the order's": async ({
+          home,
+          order,
+          tip,
+        }) => {
+          const { id: transactionId } = await seedBankTransaction(ctx.db, {
+            accountId: home.card.id,
+            kind: "purchase",
+            status: "posted",
+            amount: 900n,
+            transactionDate: DAY,
+          });
+          await mergedInto(transactionId, tip.transactionId);
+          await keptApart(
+            `purchaseEvent:${transactionId}`,
+            `purchase:${order.id}`,
+          );
+        },
         "a tip charge once taken off the order's purchase": ({ order, tip }) =>
-          q().insert(financialTransactionAllocation).values({
-            transactionId: tip.transactionId,
-            purchaseId: order.id,
-            amountMinor: 200n,
-            deletedAt: new Date(),
-          }),
+          takenOff(tip.transactionId, order.id),
+        "a tip charge once taken off a purchase since merged into the order's":
+          async ({ home, order, tip }) => {
+            const { id } = await bankPurchase(home, { amount: 9 });
+            await takenOff(tip.transactionId, id);
+            await mergedInto(id, order.id);
+          },
+        "a duplicate of the tip charge once taken off the order's purchase":
+          async ({ home, order, tip }) => {
+            const { id: transactionId } = await seedBankTransaction(ctx.db, {
+              accountId: home.card.id,
+              kind: "purchase",
+              status: "posted",
+              amount: 900n,
+              transactionDate: DAY,
+            });
+            await takenOff(transactionId, order.id);
+            await mergedInto(transactionId, tip.transactionId);
+          },
+        "an order whose purchase has another order's page": ({ home, order }) =>
+          savedAsAnother(home, order.id),
         "a tip whose page was saved as another order's": ({ home, tip }) =>
-          q()
-            .insert(browserOrderLocator)
-            .values({
-              ledgerPartyId: home.party.id,
-              vendorId: home.vendor.id,
-              orderKey: "order:TEST-2002",
-              orderId: "TEST-2002",
-              purchaseId: tip.id,
-              detailUrl: `https://${HOST}/orders/2002`,
-              verifiedAt: new Date(),
-            }),
+          savedAsAnother(home, tip.id),
       } satisfies Record<string, (made: Tipped) => Promise<unknown>>).map(
         ([what, change]): [
           string,
@@ -2595,6 +2664,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               status: "unreadable",
               detail: "Synthetic gap",
               candidate: { ...candidate!, printedGrandTotal: null },
+            },
+          })),
+        "that kept only its tip and one payment": () =>
+          rewriteOther(({ extraction: { candidate } }) => ({
+            extraction: {
+              status: "unreadable",
+              detail: "Synthetic gap",
+              candidate: {
+                ...candidate!,
+                printedGrandTotal: null,
+                // The tip is neither charge, but the rest of the payment is one.
+                lines: candidate!.lines
+                  .filter(({ lineKind }) => lineKind === "tip")
+                  .map((line) => ({ ...line, amount: 3 })),
+                payments: candidate!.payments.map((payment) => ({
+                  ...payment,
+                  amount: 23,
+                })),
+              },
             },
           })),
         "whose tip has no price": () =>

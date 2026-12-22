@@ -2232,22 +2232,17 @@ ${printed}`;
         expect(await lines()).toBe(0);
       });
 
-      it.each([
-        [true, { status: "applied" }, 3],
-        [
-          false,
-          { status: "refused", reason: "needs_member", field: "payments" },
-          0,
-        ],
-      ])(
-        "joins a tip charged apart only once a history check knew the login: %s",
-        async (checked, result, count) => {
+      it.each([true, false])(
+        "joins no tip charged apart, also when a history check knew the login: %s",
+        async (checked) => {
           const { itemize } = await readyToItemize({ checked, tip: 2 });
-          expect(await itemize()).toMatchObject(result);
-          expect(await lines()).toBe(count);
-          expect(await q().$count(purchase, notDeleted(purchase))).toBe(
-            checked ? 1 : 2,
-          );
+          expect(await itemize()).toMatchObject({
+            status: "refused",
+            reason: "needs_member",
+            field: "payments",
+          });
+          expect(await lines()).toBe(0);
+          expect(await q().$count(purchase, notDeleted(purchase))).toBe(2);
         },
       );
 

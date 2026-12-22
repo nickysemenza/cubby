@@ -19070,11 +19070,13 @@ function couldCharge(order: ExtractedOrderCandidate, charge: ChargeMatchRead) {
   const amounts = [
     cents(order.printedGrandTotal),
     sumMinor(order.lines.map(({ amount }) => cents(amount))),
-  ].flatMap((total) => [total, ...tips, ...tips.map((tip) => total - tip)]);
+  ];
   return (order.payments.length ? order.payments : [null]).some((paid) =>
     [order.orderedAt, paid?.chargedAt ?? order.orderedAt].some(
       (day) =>
-        [...amounts, cents(paid?.amount)].includes(amountMinor) &&
+        [...amounts, cents(paid?.amount)]
+          .flatMap((all) => [all, ...tips, ...tips.map((tip) => all - tip)])
+          .includes(amountMinor) &&
         matchesPaymentCharge(
           {
             amountMinor,
@@ -19213,16 +19215,17 @@ export async function planOrderParts(
     );
   const parts = purchaseIds.filter((id) => id !== target.id);
   // Two of these, or what was merged into them, were said not to be the same, a
-  // charge was taken off the other Purchase, or a part saved as another order's.
+  // charge was taken off the other Purchase, or one has another order's page.
   const apart = await repositoryQueries(tx).$count(sql`(
-    WITH known AS (SELECT id::text FROM ${entityIdentity}
-      WHERE id = ANY(${uuidArrayParam([...purchaseIds, ...legIds])}) OR "mergedIntoId" = ANY(${uuidArrayParam(purchaseIds)}))
+    WITH known AS (SELECT id, COALESCE("mergedIntoId", id) AS "keptId" FROM ${entityIdentity}
+      WHERE id = ANY(${uuidArrayParam([...purchaseIds, ...legIds])}) OR "mergedIntoId" = ANY(${uuidArrayParam([...purchaseIds, ...legIds])}))
     SELECT 1 FROM ${decisionCurrentState} WHERE ${eq(decisionCurrentState.kind, "distinct")}
-      AND "subjectKey" IN (TABLE known) AND split_part(other, ':', 2) IN (TABLE known)
-    UNION ALL SELECT 1 FROM ${financialTransactionAllocation} gone JOIN ${financialTransactionAllocation} kept USING ("transactionId")
-      WHERE gone."deletedAt" IS NOT NULL AND ${notDeleted("kept")} AND gone."purchaseId" <> kept."purchaseId"
-        AND gone."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND kept."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
-    UNION ALL SELECT 1 FROM ${browserOrderLocator} WHERE "purchaseId" = ANY(${uuidArrayParam(parts)})
+      AND "subjectKey" IN (SELECT id::text FROM known) AND split_part(other, ':', 2) IN (SELECT id::text FROM known)
+    UNION ALL SELECT 1 FROM ${financialTransactionAllocation} gone
+      JOIN known charge ON charge.id = gone."transactionId" JOIN known was ON was.id = gone."purchaseId"
+      JOIN ${financialTransactionAllocation} kept ON kept."transactionId" = charge."keptId" AND kept."purchaseId" <> was."keptId"
+      WHERE gone."deletedAt" IS NOT NULL AND ${notDeleted("kept")}
+    UNION ALL SELECT 1 FROM ${browserOrderLocator} WHERE "purchaseId" IN (SELECT id FROM known)
       AND "orderKey" LIKE 'order:%' AND "orderKey" <> ${`order:${normalizeOrderKey(ctx.candidate.orderId ?? "")}`}
     UNION ALL SELECT 1 FROM ${entityIdentity} WHERE "mergedIntoId" = ANY(${uuidArrayParam(parts)})) apart`);
   // Undo could not put back what else hangs on a part, or was merged into it.
@@ -19238,7 +19241,7 @@ export async function planOrderParts(
   )
     return unproved(
       "needs_member",
-      "The order's other charge was kept apart before, or its purchase has links, stock or merged purchases of its own, so a member must combine them.",
+      "These charges were kept apart before, one of their purchases has another order's page, or the other one has links, stock or merged purchases of its own, so a member must combine them.",
     );
   return { purchaseIds: parts };
 }

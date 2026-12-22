@@ -368,10 +368,10 @@ store, even one held, cancelled or unreadable, could be one of these charges by
 its total, tip or payment. A member combines the two when the other Purchase
 has Product links, stock or merged Purchases of its own, when a member said it
 or its charge is not this order, when a charge was once taken off either one,
-or when its page was saved as another order's. A Run whose login only the order page can
-prove joins nothing. The Purchase that joins the other may already have
-this order's number, unless another live Purchase has it too. The items take the order's date, and each bank
-charge keeps its own.
+or when either has a page saved as another order's. A Run that Cubby started
+by itself joins nothing. The Purchase that joins the other may already have
+this order's number, unless another live Purchase has it too. The items take
+the order's date, and each bank charge keeps its own.
 
 Each page is read a second time once per Run, before any lock is taken. A
 corrected request is compared with that same reading. If the reader is

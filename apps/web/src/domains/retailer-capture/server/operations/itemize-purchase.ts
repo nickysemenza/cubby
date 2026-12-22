@@ -79,7 +79,7 @@ import {
   readingsGiveCard,
   refuse,
 } from "../policy/printed-order";
-import { loginUnproven } from "../policy/unattended-repair";
+import { isUnattended, loginUnproven } from "../policy/unattended-repair";
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
@@ -651,10 +651,10 @@ async function writeItemization(
   const [line, ...more] = before.expenses.map((e) => String(e.costMinor));
   const split = tipAndRest(request.order);
   const isPart = !more.length && split.some((part) => String(part) === line);
-  if (isPart && card)
+  if (isPart && isUnattended(loaded.run))
     refuse(
       "needs_member",
-      "Nothing but this page shows whose login the browser has, and no one recorded payment of its whole total supports it.",
+      "The store charged this order's tip apart, and Cubby started this Run by itself, so a member must ask for it.",
       "payments",
     );
   const amounts = isPart ? split : null;
