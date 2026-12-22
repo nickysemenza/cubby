@@ -21,28 +21,33 @@ import { derivedSink } from "~/server/generic/derived/repo/compute";
 
 const BROAD_SHARE_TABLES = [
   {
-    compute: "table:ProductCategory",
-    columns: [
-      "parentId",
-      "spendingCategoryMode",
-      "spendingCategoryId",
-      "feature",
-      "deletedAt",
-    ],
-  },
-  {
-    compute: "table:Vendor",
-    columns: ["spendingProfile", "defaultSpendingCategoryId", "deletedAt"],
-  },
-  {
     compute: "table:Project",
     columns: ["parentProjectId", "defaultTrade", "deletedAt"],
+    insertBroad: true,
   },
   {
     compute: "table:SpendingCategory",
     columns: ["deletedAt", "groupOnly"],
+    insertBroad: false,
   },
 ] as const;
+
+const SHARE_VENDOR_COLUMNS = [
+  "spendingProfile",
+  "defaultSpendingCategoryId",
+  "deletedAt",
+] as const;
+
+const SHARE_PRODUCT_CATEGORY_COLUMNS = [
+  "parentId",
+  "spendingCategoryMode",
+  "spendingCategoryId",
+  "feature",
+  "deletedAt",
+] as const;
+
+/** Matches `packages/schemas/src/entity-definitions/16-expense.entity.ts` (`recursive: { maxDepth: 4 }`). */
+const SHARE_PRODUCT_CATEGORY_MAX_DEPTH = 4;
 
 const SHARE_EXPENSE_COLUMNS = [
   "purchaseId",
@@ -75,14 +80,23 @@ const dirtyMatchesColumns = (
   return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
 };
 
+const dirtyMatchesNarrowWrite = (
+  alias: string,
+  columns: readonly string[],
+): SQL => {
+  const a = sql.identifier(alias);
+  return sql`(${a}.op = ${sqlEnumConstant(derivedWriteOpSchema, "delete")} OR (${a}.op = ${sqlEnumConstant(derivedWriteOpSchema, "update")} AND (${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))))`;
+};
+
 const broadShareDirtyConditionSql = (): SQL =>
   sql.join(
     [
       sql`d.compute = 'sweep:expense.shares'`,
-      sql`(d.compute IN ('table:Expense', 'table:Purchase', 'table:Product') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      sql`(d.compute IN ('table:Expense', 'table:Purchase', 'table:Product', 'table:Vendor', 'table:ProductCategory') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      sql`(d.compute IN ('table:Vendor', 'table:ProductCategory') AND d.op = ${sqlEnumConstant(derivedWriteOpSchema, "delete")})`,
       ...BROAD_SHARE_TABLES.map(
         (entry) =>
-          sql`(d.compute = ${entry.compute} AND ${dirtyMatchesColumns("d", entry.columns)})`,
+          sql`(d.compute = ${entry.compute} AND ${(entry.insertBroad ? dirtyMatchesColumns : dirtyMatchesNarrowWrite)("d", entry.columns)})`,
       ),
     ],
     sql` OR `,
@@ -243,11 +257,23 @@ export function expenseSharesStoredOrLiveSql(
     : sql``;
 
   return sql`
-    WITH ${requestedCte} dirty_broad AS MATERIALIZED (
+    WITH RECURSIVE ${requestedCte} dirty_broad AS MATERIALIZED (
       SELECT EXISTS (
         SELECT 1 FROM "DerivedDirtyTarget" d
         WHERE ${broadShareDirtyConditionSql()}
       ) AS is_broad
+    ), dirty_product_categories AS MATERIALIZED (
+      SELECT d."entityId" AS id, 0 AS depth
+      FROM "DerivedDirtyTarget" d
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ProductCategory'
+        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
+        AND ${dirtyMatchesColumns("d", SHARE_PRODUCT_CATEGORY_COLUMNS)}
+      UNION
+      SELECT pc.id, dpc.depth + 1
+      FROM dirty_product_categories dpc
+      JOIN "ProductCategory" pc ON pc."parentId" = dpc.id
+      WHERE dpc.depth < ${sql.raw(String(SHARE_PRODUCT_CATEGORY_MAX_DEPTH))}
     ), dirty_direct_expenses AS MATERIALIZED (
       SELECT e.id
       FROM "Expense" e
@@ -283,6 +309,20 @@ export function expenseSharesStoredOrLiveSql(
       WHERE NOT (SELECT is_broad FROM dirty_broad)
         AND d.compute = 'table:Product'
         AND ${dirtyMatchesColumns("d", SHARE_PRODUCT_COLUMNS)}
+      UNION
+      SELECT e.id
+      FROM "DerivedDirtyTarget" d
+      JOIN "Purchase" p ON p."vendorId" = d."entityId"
+      JOIN "Expense" e ON e."purchaseId" = p.id
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Vendor'
+        AND ${dirtyMatchesColumns("d", SHARE_VENDOR_COLUMNS)}
+      UNION
+      SELECT e.id
+      FROM dirty_product_categories dpc
+      JOIN "Product" pr ON pr."categoryId" = dpc.id
+      JOIN "Expense" e ON e."productId" = pr.id
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
     ), dirty_purchases AS MATERIALIZED (
       SELECT DISTINCT e."purchaseId"
       FROM dirty_direct_expenses de
