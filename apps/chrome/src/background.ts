@@ -33,6 +33,7 @@ import {
   releaseFinishedRun,
   hasBusyEvidenceSlots,
   isEvidenceRunnerTab,
+  openForMember,
   runAgentCommands,
   wakeAgentCommandsBurst,
   waitForTabDom,
@@ -1381,7 +1382,7 @@ async function handle(
         onCubby(request.url, bound.connection.origin)
       )
         return false;
-      await chrome.tabs.create({ url: request.url, active: true });
+      await openForMember(request.url);
       return true;
     }
     case "check-now":

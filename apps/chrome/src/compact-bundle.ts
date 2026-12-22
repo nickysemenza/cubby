@@ -1210,7 +1210,9 @@ export function compactPageBundle(
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
     const sources = new WeakMap<BundleLink, Element>();
-    const menus = new Map<Element, BundleLink[]>();
+    // Links to the account and its orders come first, as one landmark.
+    const ACCOUNT = /(account|(order|purchase)(s|-?history))\/?$/iu;
+    const menus = new Map<Element, BundleLink[]>([[document.body, []]]);
     const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
     const details = new Map<string, BundleLink>();
@@ -1241,6 +1243,9 @@ export function compactPageBundle(
       }
     };
     const here = safeUrl(location.href);
+    const anchors = [
+      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ];
     const atCapacity = (
       anchor: HTMLAnchorElement,
       room: boolean,
@@ -1275,7 +1280,19 @@ export function compactPageBundle(
       if (navigation.has(href)) return null;
       const path = linkPath(parsed, anchor);
       if (!path) return null;
-      const printed = clean(walkText(anchor, false, navigationVisible));
+      const words = (link: HTMLAnchorElement) =>
+        clean(walkText(link, false, navigationVisible));
+      // An address names an icon, unless a link to it has a name of its own.
+      const named = (link: HTMLAnchorElement) =>
+        link.href === anchor.href &&
+        navigationVisible(link) &&
+        (link.ariaLabel ||
+          link.querySelector("img[alt]:not([alt=''])") ||
+          words(link));
+      const address = decodeURI(parsed.pathname).split("/").findLast(Boolean);
+      let printed = words(anchor);
+      if (!printed && path === "index" && !anchors.some(named))
+        printed = address?.replaceAll("-", " ") ?? "";
       const referenced =
         parsed.origin !== location.origin ||
         (historyChild(parsed) && pairedDetails.has(href))
@@ -1286,9 +1303,7 @@ export function compactPageBundle(
       return { href, parsed, path, printed: printed || referenced };
     };
 
-    for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
-      "a[href]",
-    )) {
+    for (const anchor of anchors) {
       if (
         sectionStart &&
         !(
@@ -1304,7 +1319,9 @@ export function compactPageBundle(
       // Some storefronts render account shortcuts directly in the content.
       // Give those plain index links one slot per round alongside menus.
       const menu = anchor.closest(
-        "nav,[role=navigation],header,[role=banner],[role=menu],main,[role=main]",
+        ACCOUNT.test(anchor.pathname)
+          ? "body"
+          : "nav,[role=navigation],header,[role=banner],[role=menu],main,[role=main]",
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size < 10);

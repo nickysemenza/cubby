@@ -190,6 +190,11 @@ only a revision. Capture checks for commands with its existing grant, even
 during quiet hours for a manual Run. The signal never starts a parcel check. If the connection drops, Capture checks for a missed signal
 on reconnect and keeps its regular minute alarm outside quiet hours.
 
+When a store asks a Run for a sign-in or a check, Capture leaves that page open
+in the background, one per site, and stops using the tab. **Open the site**
+shows it. Sign in there, then choose **Continue**. Once the tab moves to another
+page, **Open the site** opens a new one.
+
 ## Diagnostics and recovery
 
 - With the Chrome native host installed, run

@@ -610,6 +610,42 @@ test("a repeated order must have one unambiguous destination in either direction
   }
 });
 
+test("an icon-only account link is named by its address and outranks a crowded page", async ({
+  page,
+}) => {
+  const many = (path: string) =>
+    Array.from(
+      { length: 60 },
+      (_, i) => `<a href="/${path}/item-${i}">Item ${i}</a>`,
+    ).join("");
+  const icon = (href: string) => `<a href="${href}"><svg></svg></a>`;
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>${many("product")}</main>
+      <nav>${"abcdefghijkl".replace(/./gu, '<a href="/shop/$&">Shop $&</a>')}
+      ${["/myaccount", "/orders", "/wish-list", "/sign-out", "/cart/remove", "/k/AbCdEfGh1234567890AbCdEfGh", "/me@fixture.test", "https://other.test/account"].map(icon).join("")}
+      <a href="/orders">Your orders</a></nav>`,
+    }),
+  );
+  await page.goto("https://fixture.test/");
+  const { links } = await page.evaluate(compactPageBundle, {
+    text: 900,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  const found = links.map((link) => [new URL(link.href).pathname, link.text]);
+  expect(found.slice(0, 4)).toEqual(
+    expect.arrayContaining([
+      ["/myaccount", "myaccount"],
+      ["/orders", "Your orders"],
+    ]),
+  );
+  expect(found.filter(([path]) => path === "/orders")).toHaveLength(1);
+  expect(JSON.stringify(found)).not.toMatch(/sign|remove|AbCd|fixture|other/u);
+});
+
 test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
@@ -2916,6 +2952,79 @@ test("query order numbers require a complete printed identifier", async ({
     { value: "SYN-103", shown: false },
     { value: "SYN-104", shown: false },
   ]);
+});
+
+test("a sign-in page stays open for the member, one per site", async () => {
+  const harness = await launch("consented");
+  const { mock, worker } = harness;
+  const shop = "https://shop.example.com";
+  const openTabs = () =>
+    worker.evaluate(async () =>
+      (await chrome.tabs.query({}))
+        .filter((tab) => tab.url?.startsWith("https://shop.example.com/"))
+        .map(({ url, active }) => ({ url, active })),
+    );
+  const read = async (path: string) => {
+    const done = mock.results.length;
+    queueRead(mock, shop + path, "shop.example.com");
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => mock.results.length).toBe(done + 1);
+    // The next claim waits for the runner, so this one has let go of its tab.
+    await expect
+      .poll(() =>
+        worker.evaluate(async () =>
+          Object.keys(await chrome.storage.session.get("runner")),
+        ),
+      )
+      .toEqual([]);
+    expect(mock.results[done]).toMatchObject({ errorCode: "login_required" });
+  };
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    for (const path of ["/orders/1", "/orders/2", "/orders/3"])
+      await harness.serve(
+        shop + path,
+        `<main><h1>Sign in</h1><p>${"Sign in to see your orders. ".repeat(30)}</p><input type="password"></main>`,
+      );
+    const popup = await connect(harness);
+    await read("/orders/1");
+    const waiting = [{ url: shop + "/orders/1", active: false }];
+    await expect.poll(openTabs).toEqual(waiting);
+
+    // A second Run at the same site leaves only the first tab.
+    await read("/orders/2");
+    await expect.poll(openTabs).toEqual(waiting);
+
+    // Opening the site from the question shows that tab.
+    const open = () =>
+      popup.evaluate(
+        (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
+        shop + "/orders/2",
+      );
+    expect(await open()).toBe(true);
+    expect(await openTabs()).toEqual([{ ...waiting[0], active: true }]);
+
+    // Once the member moves on, that tab is theirs and the site opens anew.
+    const tab = harness.context
+      .pages()
+      .find((page) => page.url() === shop + "/orders/1");
+    await tab!.evaluate(() => history.pushState(null, "", "/account"));
+    const urls = async () => new Set((await openTabs()).map(({ url }) => url));
+    expect(await open()).toBe(true);
+    await expect
+      .poll(urls)
+      .toEqual(new Set([shop + "/account", shop + "/orders/2"]));
+    await read("/orders/3");
+    await expect
+      .poll(urls)
+      .toEqual(
+        new Set([shop + "/account", shop + "/orders/2", shop + "/orders/3"]),
+      );
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 test("a challenge probe and the full read agree on visible gates", async ({

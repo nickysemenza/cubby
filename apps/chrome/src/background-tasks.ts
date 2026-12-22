@@ -479,6 +479,30 @@ async function keepAgentTab(
   scheduleRunCheck(runPage);
 }
 
+/** The tab left at a site's sign-in page. `leave` hands over the agent tab. */
+async function signInTab(site: string, leave = false) {
+  const key = "signInTab:" + displayDomain(site);
+  const { [key]: saved } = await chrome.storage.session.get(key);
+  const [id, page] = (saved ?? []) as [number, string] | [];
+  const at = async (tabId: number) => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    return tab?.url && sha256Hex(tab.url.replace(/[?#].*/u, ""));
+  };
+  if (id !== undefined && (await at(id)) === page) return id;
+  if (!leave || agentTab === undefined) return;
+  await chrome.storage.session.set({ [key]: [agentTab, await at(agentTab)] });
+  agentTab = undefined;
+}
+
+/** Shows the member the tab waiting at this site, or opens the page. */
+export async function openForMember(url: string) {
+  const id = await signInTab(url);
+  if (id === undefined) return chrome.tabs.create({ url, active: true });
+  const { windowId } = await chrome.tabs.update(id, { active: true });
+  if (windowId === undefined) return;
+  return chrome.windows.update(windowId, { focused: true });
+}
+
 async function finishAgentTab(tabId?: number) {
   if (tabId !== undefined && runPage?.tabId === tabId) return;
   if (
@@ -712,7 +736,6 @@ export type DirectCaptureResult =
   | {
       ok: true;
       opened?: true;
-      tabId?: number;
       shortcode?: string | null;
       stage?: string;
       summary?: string;
@@ -1161,12 +1184,8 @@ export async function captureUrlInBackground(options: {
   if (!isHttpsUrl(options.url) || isDenied(options.url, state))
     return { ok: false, message: "Cubby doesn’t read this address." };
   if (options.openVisible) {
-    const tab = await chrome.tabs.create({ url: options.url, active: true });
-    return {
-      ok: true,
-      opened: true,
-      ...(tab.id !== undefined ? { tabId: tab.id } : {}),
-    };
+    await openForMember(options.url);
+    return { ok: true, opened: true };
   }
   if (!(await hasHostPermission(options.url)))
     return {
@@ -1693,8 +1712,10 @@ async function observeAgentPage(
   initiatingGrantId: string,
 ) {
   const { claimToken } = command;
-  const fail = (kind: keyof typeof pageFailures, url?: string) => {
+  const fail = async (kind: keyof typeof pageFailures, url?: string) => {
     const [errorCode, errorMessage] = pageFailures[kind];
+    if (errorCode === "captcha" || errorCode === "login_required")
+      await signInTab(command.url, true);
     const observedUrl = sanitizeObservedUrl(url);
     return reportAgentCommandResult(
       connection,
