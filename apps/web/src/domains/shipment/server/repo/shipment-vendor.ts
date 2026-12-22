@@ -67,15 +67,25 @@ const vendorTokens = (vAlias: string) =>
 const relayHaystack = (searchText: SQL, subject: SQL) =>
   sql`(${searchText} || ' ' || upper(regexp_replace(coalesce(${subject}, ''), '\\s', '', 'g')))`;
 
-const singleTrackingCapturesCte = sql`
-  SELECT oc2."captureId" AS capture_id
+/**
+ * Captures whose live observations all cite one tracking number, plus any
+ * aggregate `columns`. `captures` narrows which captures are grouped; the
+ * tracking count always spans every Shipment those captures touch.
+ */
+const singleTrackingCapturesSql = ({
+  columns = sql``,
+  captures,
+}: { columns?: SQL; captures?: SQL } = {}) => sql`
+  SELECT oc2."captureId" AS capture_id${columns}
   FROM "ShipmentObservationCapture" oc2
   JOIN "ShipmentObservation" o2
     ON o2.id = oc2."observationId" AND o2."supersededById" IS NULL
   JOIN "Shipment" s2 ON s2.id = o2."shipmentId"
+  ${captures ? sql`WHERE oc2."captureId" IN (${captures})` : sql``}
   GROUP BY oc2."captureId"
   HAVING count(DISTINCT s2."trackingNumber") = 1
 `;
+const singleTrackingCapturesCte = singleTrackingCapturesSql();
 
 const singleTrackingCapturesMapSql = sql`coalesce(
   (SELECT jsonb_object_agg(capture_id::text, true) FROM (${singleTrackingCapturesCte}) stc),
@@ -636,10 +646,33 @@ export const shipmentSingleMerchantIdSql = sql<string | null>`(
   FROM (${shipmentMerchantEvidenceSql}) m
 )`;
 
+/**
+ * Purchased Shipments of each single-tracking capture. `shipment_ids` keeps
+ * every lookup on a primary key: joining back through
+ * `ShipmentObservationCapture` has no index on `captureId` and rescans the
+ * table per capture.
+ */
+const learnedCaptureShipmentsSql = sql`single_tracking_captures stc
+      JOIN "ShipmentSourceCapture" c ON c.id = stc.capture_id
+      CROSS JOIN LATERAL unnest(stc.shipment_ids) AS link(shipment_id)
+      JOIN "Shipment" sh ON sh.id = link.shipment_id
+      JOIN "Purchase" p ON p.id = sh."purchaseId" AND ${notDeleted("p")}`;
+
 function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
   const scopeFilter = shipmentIds
     ? sql`AND s.id = ANY(${uuidArrayParam(shipmentIds)})`
     : sql``;
+  const batchSingleTrackingCaptures = shipmentIds
+    ? singleTrackingCapturesSql({
+        captures: sql`
+        SELECT oc."captureId"
+        FROM scoped s
+        JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
+        JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
+        WHERE s."purchaseId" IS NULL AND s.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
+      `,
+      })
+    : sql`SELECT capture_id FROM single_tracking_captures`;
   return sql`
     WITH scoped AS MATERIALIZED (
       SELECT s.id, s."purchaseId", s.purpose, s."carrierId", s."trackingNumber", s."orderId"
@@ -647,8 +680,13 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE ${notDeleted("s")}
         ${scopeFilter}
     ),
+    -- Whole-table: the learned SMS and relay rules read Shipments outside the
+    -- batch. Postgres evaluates it only when one of those rules is needed.
     single_tracking_captures AS MATERIALIZED (
-      ${singleTrackingCapturesCte}
+      ${singleTrackingCapturesSql({ columns: sql`, array_agg(DISTINCT s2.id) AS shipment_ids` })}
+    ),
+    batch_single_tracking_captures AS MATERIALIZED (
+      ${batchSingleTrackingCaptures}
     ),
     batch_captures AS MATERIALIZED (
       SELECT
@@ -708,7 +746,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
       JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
       JOIN "ShipmentSourceCapture" c ON c.id = oc."captureId"
-      LEFT JOIN single_tracking_captures stc ON stc.capture_id = c.id
+      LEFT JOIN batch_single_tracking_captures stc ON stc.capture_id = c.id
       LEFT JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")}
       LEFT JOIN "Email" e ON e.id = c."emailId" AND ${notDeleted("e")}
       WHERE s."purchaseId" IS NULL
@@ -837,12 +875,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
         p."vendorId" AS seller,
         sh."carrierId" AS carrier_id,
         c."searchText" AS search_text
-      FROM "Shipment" sh
-      JOIN "Purchase" p ON p.id = sh."purchaseId" AND ${notDeleted("p")}
-      JOIN "ShipmentObservation" o ON o."shipmentId" = sh.id AND o."supersededById" IS NULL
-      JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
-      JOIN single_tracking_captures stc ON stc.capture_id = oc."captureId"
-      JOIN "ShipmentSourceCapture" c ON c.id = oc."captureId"
+      FROM ${learnedCaptureShipmentsSql}
       WHERE EXISTS (SELECT 1 FROM needed_sms_senders)
         AND ${notDeleted("sh")}
         AND sh.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
@@ -883,12 +916,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
         p."vendorId" AS seller,
         sh."carrierId" AS carrier_id,
         ${relayHaystack(sql`c."searchText"`, sql`e.subject`)} AS relay_haystack
-      FROM "Shipment" sh
-      JOIN "Purchase" p ON p.id = sh."purchaseId" AND ${notDeleted("p")}
-      JOIN "ShipmentObservation" o ON o."shipmentId" = sh.id AND o."supersededById" IS NULL
-      JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
-      JOIN single_tracking_captures stc ON stc.capture_id = oc."captureId"
-      JOIN "ShipmentSourceCapture" c ON c.id = oc."captureId"
+      FROM ${learnedCaptureShipmentsSql}
       JOIN "Email" e ON e.id = c."emailId" AND ${notDeleted("e")}
       WHERE EXISTS (SELECT 1 FROM needed_relay_senders)
         AND ${notDeleted("sh")}

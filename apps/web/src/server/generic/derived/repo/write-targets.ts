@@ -106,11 +106,23 @@ async function distinctValues(db: Database, query: SQL): Promise<string[]> {
 const jsonUuids = async (values: Promise<string[]>) =>
   canonicalUuids(await values);
 
-/** Values one path step reaches from `values`, following JSON keys when declared. */
+/** Every character `String.prototype.trim` strips; SQL `btrim` defaults to spaces. */
+const TRIMMED =
+  "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
+/**
+ * Values one path step reaches from `values`, following JSON keys when declared.
+ * Past `limit` it returns `limit + 1` of them, enough for the caller to see the
+ * step is broad. The query drops NULL and blank values before counting, as
+ * {@link distinctValues} does after. JSON-key steps ignore `limit`, because
+ * malformed UUIDs only drop out after the fetch. Recursive steps must not pass
+ * it: they subtract values already seen.
+ */
 async function hop(
   db: Database,
   step: StoredPathStep,
   values: readonly string[],
+  limit?: number,
 ) {
   const from = step.fromJsonKey
     ? sql`${column("hop", step.from)} ->> ${step.fromJsonKey} = ANY(${textArrayParam(values)})`
@@ -118,10 +130,19 @@ async function hop(
   const to = step.jsonKey
     ? sql`${column("hop", step.to)} ->> ${step.jsonKey}`
     : sql`${column("hop", step.to)}::text`;
+  const bounded = limit !== undefined && !step.jsonKey;
+  // `id` is the primary key, so without DISTINCT the scan stops at the limit
+  // instead of reading and deduplicating every match first.
+  const select =
+    bounded && step.to === "id" ? sql`SELECT` : sql`SELECT DISTINCT`;
   const reached = distinctValues(
     db,
-    sql`SELECT DISTINCT ${to} AS value FROM ${sql.identifier(step.table)} hop
-      WHERE ${from}${and([...equalities("hop", step.where), ...prefixes("hop", step.prefix)])}`,
+    sql`${select} ${to} AS value FROM ${sql.identifier(step.table)} hop
+      WHERE ${from}${and([
+        ...equalities("hop", step.where),
+        ...prefixes("hop", step.prefix),
+        ...(bounded ? [sql`btrim(${to}, ${TRIMMED}) <> ''`] : []),
+      ])}${bounded ? sql` LIMIT ${limit + 1}` : sql``}`,
   );
   return step.jsonKey ? jsonUuids(reached) : reached;
 }
@@ -224,7 +245,7 @@ export async function resolveDependentTargets(
     let values = ids;
     for (const step of steps ?? []) {
       if (!values.length) return [];
-      values = await hop(db, step, values);
+      values = await hop(db, step, values, limit);
       if (values.length > limit)
         throw new BroadDerivedWrite(declaration.target);
     }
@@ -331,7 +352,7 @@ export async function resolveInputTargets(
         }
         values = [...all];
       } else {
-        values = bounded(await hop(db, step, values));
+        values = bounded(await hop(db, step, values, limit));
       }
     }
     for (const value of values) reached.add(value);
