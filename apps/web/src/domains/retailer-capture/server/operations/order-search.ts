@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/schemas/values/money";
-import { and, eq, gte, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
@@ -15,7 +15,7 @@ import { createLogger } from "~/server/observability/log";
 
 import { isAllowedBrowserHost } from "../policy/browser-policy";
 import { memberAccounts } from "../repo/grants";
-import { otherLogins, provingOrder, searchFacts } from "../repo/history-walk";
+import { OTHER_LOGIN, provingOrder, searchFacts } from "../repo/history-walk";
 import { onAnothersCard, recordedPayments } from "../repo/recorded-payments";
 import {
   CANDIDATE_LIMIT,
@@ -27,16 +27,19 @@ import {
 } from "../repo/repair-admission";
 import { readMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
+import { memberStartedSince } from "../repo/store-stops";
 import { historyBookmark } from "./browser-command-lifecycle";
 
 const logger = createLogger("order-search");
+const WAIT_DAYS = 30;
 
 /**
  * A store's order history to search, and the purchases there without an order
  * number that no search was given with these facts. One history is searched
  * once a day at most, and only where the vendor has a bookmark of it and a known
- * order can prove the login first, and not where this browser met another
- * member's login. One that never read the history counts for that day only.
+ * order can prove the login first. Where a search of this browser never read
+ * the history, or met another member's login, none starts for 30 days or until
+ * the member starts a repair at that store.
  */
 export async function nextOrderSearch(
   db: Database,
@@ -46,9 +49,16 @@ export async function nextOrderSearch(
   const { grantId, member } = browser;
   const settings = await readMemberSettings(db, member);
   const q = repositoryQueries(db);
-  const accounts = await memberAccounts(db, member);
-  const others = await otherLogins(db, grantId, accounts);
-  for (const account of accounts) {
+  const page = (which: SQL) =>
+    sql`EXISTS (SELECT 1 FROM ${browserAgentCommand} page
+      WHERE page."runId" = ${outer(run.id)} AND ${which})`;
+  const read = page(sql`page.status = ${browserCommandStatus.enum.completed}
+    AND page.url = ${outer(run.input)}->'search'->>'history'`);
+  const failed = sql`${run.input}->>'targetGrantId' = ${grantId}
+    AND ${gte(run.createdAt, new Date(today.getTime() - WAIT_DAYS * 86_400_000))}
+    AND (NOT ${read} OR ${page(sql`page."errorCode" = ${OTHER_LOGIN}`)})
+    AND NOT ${memberStartedSince(outer(run.createdAt), outer(run.ledgerPartyId), outer(run.vendorId))}`;
+  for (const account of await memberAccounts(db, member)) {
     const start = historyBookmark({
       website: account.website,
       history: account.historyBookmark,
@@ -56,7 +66,6 @@ export async function nextOrderSearch(
     const host = start && new URL(start).hostname;
     if (
       !host ||
-      others.has(account.vendorAccountId) ||
       !isAllowedBrowserHost(host, settings) ||
       !(await mayOpen(db, browser, account))
     )
@@ -65,10 +74,9 @@ export async function nextOrderSearch(
     const runs = await q
       .select({
         search: sql<OrderSearch | null>`${run.input}->'search'`,
-        read: sql<boolean>`EXISTS (SELECT 1 FROM ${browserAgentCommand} page
-          WHERE page."runId" = ${outer(run.id)} AND page.status = ${browserCommandStatus.enum.completed}
-            AND page.url = ${outer(run.input)}->'search'->>'history')`,
-        busy: sql<boolean>`${openRun} OR (${run.input}->'search' IS NOT NULL AND ${gte(run.createdAt, today)})`,
+        read: sql<boolean>`${read}`,
+        busy: sql<boolean>`${openRun} OR (${run.input}->'search' IS NOT NULL
+          AND (${gte(run.createdAt, today)} OR (${failed})))`,
       })
       .from(run)
       .where(
@@ -103,7 +111,12 @@ export async function nextOrderSearch(
       );
       if (open || askedAt || !date || given.has(facts)) continue;
       const payments = await recordedPayments(db, id);
-      if (await onAnothersCard(db, payments, member.ledgerPartyId)) continue;
+      // Without its day a payment proves no order, nor who used the card.
+      if (
+        payments.some(({ paidAt }) => !paidAt) ||
+        (await onAnothersCard(db, payments, member.ledgerPartyId))
+      )
+        continue;
       wanted.push({
         purchaseShortcode: parseShortcodeFor("purchase", shortcode),
         date,

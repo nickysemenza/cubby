@@ -245,14 +245,25 @@ const printedLines = (page: BrowserCommandObservation) =>
     .filter(Boolean);
 
 /** Every amount in the text, in cents. */
-const printedAmounts = (text: string) =>
-  new Set(
-    [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
-      toCents(
-        Number(
-          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
-        ),
+const amountsIn = (text: string) =>
+  [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
+    toCents(
+      Number(
+        `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
       ),
+    ),
+  );
+const printedAmounts = (text: string) => new Set(amountsIn(text));
+
+/** How often a page prints a total. Its tables can repeat its text. */
+export const timesPrinted = (page: BrowserCommandObservation, total: number) =>
+  Math.max(
+    ...[
+      page.text,
+      page.tables.flatMap(({ rows }) => rows.flat()).join("\n"),
+    ].map(
+      (text) =>
+        amountsIn(text).filter((amount) => amount === toCents(total)).length,
     ),
   );
 

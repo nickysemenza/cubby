@@ -3095,7 +3095,9 @@ Visa ending in 4242 $45.00`;
         const command = await claimed(grant);
         expect(command.skipImages).toBe(true);
         const shown = {
-          text: orders.map((id) => `Order ${id}\n$20.00`).join("\n"),
+          text: orders
+            .map((id) => `Order ${id}\n$${id === "SYN-1001" ? 20 : 99}.00`)
+            .join("\n"),
           links: [
             ...orders.map((id) => ({
               ref: id,
@@ -3171,16 +3173,37 @@ Visa ending in 4242 $45.00`;
           proposal.leads?.map(({ orderId }) => orderId),
         );
       /** The next day, as a history is searched once a day. */
-      const nextDay = () =>
+      const nextDay = (days = 1) =>
         q()
           .update(run)
           .set({
-            createdAt: sql`${run.createdAt} - interval '1 day'`,
+            createdAt: sql`${run.createdAt} - ${days}::int * interval '1 day'`,
             // The key of a search names its day.
             clientKey: sql`${run.clientKey} ||
               CASE WHEN ${run.input}->'search' IS NULL THEN '' ELSE '-earlier' END`,
           })
           .where(eq(run.trigger, "scheduled"));
+
+      /** The member starts a Run at the account. */
+      const startOwn = (
+        home: Awaited<ReturnType<typeof household>>,
+        mode: "investigate" | "repair" = "investigate",
+      ) =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+          {
+            ...home.party,
+            shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+          },
+          {
+            vendorAccountShortcode: parseShortcodeFor(
+              "vendorAccount",
+              home.account.shortcode,
+            ),
+            mode,
+          },
+        );
 
       it("reads the history's own pages, and starts a repair on the order it found", async () => {
         const { home, bought, code } = await searching();
@@ -3363,11 +3386,44 @@ Visa ending in 4242 $45.00`;
         });
         await finish(repair);
         expect(await home.admit()).toBeNull();
+        await nextDay(30);
+        expect((await load(await home.admit())).input).toHaveProperty("search");
+      });
+
+      it("drops what it found before it met another member's login", async () => {
+        const { home, bought, code } = await searching();
+        const partner = await partnerOf(home);
+        await insert(ctx.db, "purchase", {
+          date: today(),
+          displayLabel: "Synthetic order",
+          vendorId: home.vendor.id,
+          vendorAccountId: partner.account.id,
+          orderId: "SYN-2002",
+          itemizationExpectation: "required",
+        });
+        await readList(home.primary, code, ["SYN-1001", OLD]);
+        await lead(code, [{ purchaseShortcode: bought, orderId: "SYN-1001" }]);
+        await finish(code);
+        const total = (statedTotal: bigint) =>
+          q()
+            .update(purchase)
+            .set({ statedTotal })
+            .where(eq(purchase.shortcode, bought));
+        // The lead waits while the purchase has another total.
+        await total(2100n);
+        await nextDay();
+        const next = await home.admit();
+        await readList(home.primary, next, ["SYN-2002"]);
+        await finish(next);
+        await total(2000n);
+        expect(await home.admit()).toBeNull();
         await q()
           .update(browserAgentCommand)
-          .set({ completedAt: new Date(Date.now() - 31 * 86_400_000) })
+          .set({ errorCode: null })
           .where(eq(browserAgentCommand.errorCode, "other_login"));
-        expect((await load(await home.admit())).input).toHaveProperty("search");
+        expect((await load(await home.admit())).input).toMatchObject({
+          initialUrl: pageOf("SYN-1001"),
+        });
       });
 
       it("starts nothing on a number a list shows, without a payment", async () => {
@@ -3385,70 +3441,74 @@ Visa ending in 4242 $45.00`;
           href: `${LIST}?page=${n}`,
           kind: "other" as const,
         }));
-      const orderLinks = (page: Pick<BrowserCommandObservation, "links">) =>
-        page.links.filter(({ kind }) => kind === "order");
-      it.each<
+      type Change = NonNullable<Parameters<typeof readList>[5]>;
+      const linking =
+        (...pages: number[]): Change =>
+        (page) => ({
+          links: [
+            ...page.links.filter(({ kind }) => kind === "order"),
+            ...more(...pages),
+          ],
+        });
+      const pricing =
+        (from: string, to: string): Change =>
+        (page) => ({ text: page.text.replaceAll(from, to) });
+      const FOUND = "SYN-1001";
+      it.each<[string, boolean, string[], number[], Change?]>([
+        ["reaches an older order", true, [FOUND, OLD], []],
+        ["reaches one on its second page", true, [FOUND], [2]],
+        ["has no further page", false, [FOUND], [], linking()],
+        ["ends before the purchase's dates", false, [FOUND], []],
+        ["shows an older order only above it", false, [OLD, FOUND], []],
+        ["is cut off", false, [FOUND, OLD], [], () => ({ truncated: true })],
+        ["had a page left out", false, [FOUND], [3], linking(2, 3)],
+        // Page 1 is the second page of a list that counts from 0.
+        ["had its page 1 left out", false, [FOUND], [2], linking(1, 2)],
+        ["had every page read", true, [FOUND], [1, 2], linking(1, 2)],
         [
-          string,
-          boolean,
-          { orders?: string[]; second?: number },
-          Parameters<typeof readList>[5],
-        ]
-      >([
-        ["reaches an older order", true, { orders: [OLD] }, (page) => page],
+          "prints the total again",
+          false,
+          [FOUND, "SYN-1002", OLD],
+          [],
+          pricing("99", "20"),
+        ],
         [
-          "has no further page",
+          "prints the total again on another page",
+          false,
+          [FOUND],
+          [2],
+          pricing("99", "20"),
+        ],
+        [
+          "does not print the total",
+          false,
+          [FOUND, OLD],
+          [],
+          pricing("20", "21"),
+        ],
+        [
+          "has the same total in a table",
           true,
-          {},
-          (page) => ({ links: orderLinks(page) }),
-        ],
-        ["ends before the purchase's dates", false, {}, (page) => page],
-        [
-          "is cut off",
-          false,
-          { orders: [OLD] },
-          (page) => ({ links: orderLinks(page), truncated: true }),
-        ],
-        [
-          "goes on without a page to open",
-          false,
-          {},
-          (page) => ({
-            links: orderLinks(page),
-            text: `${page.text}\nLoad more`,
-          }),
-        ],
-        [
-          "had a page left out",
-          false,
-          { second: 3 },
-          (page) => ({ links: [...orderLinks(page), ...more(1, 2, 3)] }),
-        ],
-        [
-          "had every page read",
-          true,
-          { second: 2 },
-          (page) => ({ links: [...orderLinks(page), ...more(1, 2)] }),
+          [FOUND, OLD],
+          [],
+          () => ({ tables: [{ rows: [[FOUND, "$20.00"]] }] }),
         ],
       ])(
-        "takes a lead only from a list that covers the purchase: it %s",
-        async (_name, kept, { orders = [], second }, change) => {
+        "takes a lead only from a list that settles it: it %s",
+        async (_name, kept, orders, pages, change) => {
           const { home, bought, code } = await searching();
-          const shown = ["SYN-1001", ...orders];
-          await readList(home.primary, code, shown, LIST, pageOf, change);
-          if (second)
+          await readList(home.primary, code, orders, LIST, pageOf, change);
+          for (const n of pages)
             await readList(
               home.primary,
               code,
-              [OLD],
-              `${LIST}?page=${second}`,
+              n === 1 ? orders : [OLD],
+              `${LIST}?page=${n}`,
               pageOf,
               change,
             );
-          await lead(code, [
-            { purchaseShortcode: bought, orderId: "SYN-1001" },
-          ]);
-          expect(await savedLeads()).toEqual([kept ? ["SYN-1001"] : []]);
+          await lead(code, [{ purchaseShortcode: bought, orderId: FOUND }]);
+          expect(await savedLeads()).toEqual([kept ? [FOUND] : []]);
         },
       );
 
@@ -3634,6 +3694,14 @@ Visa ending in 5555 $20.00`,
         await pin(partner.party.id);
         expect(await home.admit()).toBeNull();
         await pin(null);
+        const dated = (day: string | null) =>
+          q()
+            .update(financialTransaction)
+            .set({ status: "pending", transactionDate: day, postedDate: null })
+            .where(eq(financialTransaction.accountId, card.id));
+        await dated(null);
+        expect(await home.admit()).toBeNull();
+        await dated(shiftPlainDate(today(), -1));
         expect((await load(await home.admit())).input).toHaveProperty("search");
         expect(code).not.toBeNull();
       });
@@ -3657,23 +3725,7 @@ Visa ending in 5555 $20.00`,
         const { home, code } = await searching();
         await visit(code, pageOf(KNOWN));
         const open = await claimed(home.primary);
-        const start = (mode: "investigate" | "repair") =>
-          startPurchaseRepairRun(
-            ctx.db,
-            { userId: ctx.actor.userId, name: "Synthetic member", email: null },
-            {
-              ...home.party,
-              shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
-            },
-            {
-              vendorAccountShortcode: parseShortcodeFor(
-                "vendorAccount",
-                home.account.shortcode,
-              ),
-              mode,
-            },
-          );
-        const own = await start("investigate");
+        const own = await startOwn(home);
         expect(await load(own.runShortcode)).toMatchObject({
           status: "running",
           trigger: "manual",
@@ -3688,7 +3740,9 @@ Visa ending in 5555 $20.00`,
           .where(eq(browserAgentCommand.id, open.id));
         expect(late?.observation).toBeNull();
         // Only a search gives way.
-        await expect(start("repair")).rejects.toThrow(/Another Run is active/u);
+        await expect(startOwn(home, "repair")).rejects.toThrow(
+          /Another Run is active/u,
+        );
       });
 
       it("searches nothing without a saved history", async () => {
@@ -3735,7 +3789,7 @@ Visa ending in 5555 $20.00`,
       ])(
         "reads no order history when the known order shows %s",
         async (_name, page) => {
-          const { home, bought, code } = await searching();
+          const { home, code } = await searching();
           expect(await readKnown(home.primary, code, page)).toMatchObject({
             status: "failed",
             errorCode: "login_unproven",
@@ -3743,7 +3797,7 @@ Visa ending in 5555 $20.00`,
           });
           expect(await visit(code, LIST)).toMatchObject({ status: "refused" });
           await finish(code);
-          // It is searched again the next day, and stops nothing else.
+          // It stops nothing else.
           expect(await home.admit()).toBeNull();
           const numbered = await unnumbered(home, 3500n);
           await q()
@@ -3755,10 +3809,28 @@ Visa ending in 5555 $20.00`,
             purchaseShortcode: numbered,
           });
           await finish(repair);
-          const tomorrow = new Date(`${shiftPlainDate(today(), 1)}T20:00:00Z`);
-          const again = await home.admit(home.primary, home.profile, tomorrow);
-          expect((await load(again)).input).toMatchObject({
-            search: { wanted: [{ purchaseShortcode: bought }] },
+          await nextDay();
+          expect(await home.admit()).toBeNull();
+        },
+      );
+
+      it.each(["30 days", "its member starts a Run there"])(
+        "searches an account whose list it did not reach again after %s",
+        async (what) => {
+          const { home, bought, code } = await searching();
+          await readKnown(home.primary, code, { text: "Your account" });
+          await finish(code);
+          await nextDay(29);
+          await unnumbered(home, 3500n);
+          expect(await home.admit()).toBeNull();
+          if (what === "30 days") await nextDay(2);
+          else await finish((await startOwn(home)).runShortcode);
+          expect((await load(await home.admit())).input).toMatchObject({
+            search: {
+              wanted: expect.arrayContaining([
+                expect.objectContaining({ purchaseShortcode: bought }),
+              ]),
+            },
           });
         },
       );
@@ -3905,16 +3977,17 @@ Visa ending in 5555 $20.00`,
             [pageOf(KNOWN)]: { text: provingText() },
             [LIST]: {
               kind: "order_list" as const,
-              text: "Order SYN-1001\n$20.00",
-              visibleOrders: [{ orderId: "SYN-1001", linkRef: "o1" }],
-              links: [
-                {
-                  ref: "o1",
-                  label: "SYN-1001",
-                  href: pageOf("SYN-1001"),
-                  kind: "order" as const,
-                },
-              ],
+              text: `Order SYN-1001\n$20.00\nOrder ${OLD}\n$99.00`,
+              visibleOrders: ["SYN-1001", OLD].map((orderId) => ({
+                orderId,
+                linkRef: orderId,
+              })),
+              links: ["SYN-1001", OLD].map((id) => ({
+                ref: id,
+                label: id,
+                href: pageOf(id),
+                kind: "order" as const,
+              })),
             },
           };
           for (const [url, page] of Object.entries(pages)) {

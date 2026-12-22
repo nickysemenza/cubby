@@ -1,3 +1,4 @@
+import { PROOF_LAG_DAYS } from "@cubby/schemas/browser-repair";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
@@ -92,9 +93,6 @@ export async function onAnothersCard(
     );
   });
 }
-
-/** The bank may record an order some days late, and never early. */
-export const PROOF_LAG_DAYS = 7;
 
 /**
  * Every card the page or either reading gives must be one of the paying

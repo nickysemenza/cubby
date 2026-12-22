@@ -2,8 +2,8 @@ import {
   ACCOUNT_RECONCILIATION_PAGE_LIMIT,
   BROWSER_READ_BATCH_SIZE,
   ORDER_SEARCH_PAGE_LIMIT,
+  PROOF_LAG_DAYS,
 } from "@cubby/schemas/browser-repair";
-import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   type AgentImportRunPurpose,
   PURCHASE_REPAIR_CONTEXT_ACTION,
@@ -290,8 +290,8 @@ const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answe
 - If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.
 - A \`vendor_account\` target with \`wanted\` is a search instead, and only this item applies. Those purchases have no order number yet.
   - Call \`browser_read\` without a URL first. It reads a known order's page, which has to show whose login this is. If that fails, report it and stop.
-  - Then call \`browser_read\` with the \`history\` URL. Follow that page's links to its other pages while a wanted date may still be on them, up to ${ORDER_SEARCH_PAGE_LIMIT} pages in all. Open no other order and reread nothing.
-  - An order fits a wanted purchase when its total is the same and its date is at most ${ORDER_BANK_MATCH_WINDOW_DAYS} days from the purchase's. When the row prints a card, it has to be one of \`cards\`.
+  - Then call \`browser_read\` with the \`history\` URL. Follow that page's links to its other pages in order, leaving none out, until one lists an order from more than ${PROOF_LAG_DAYS} days before every wanted date, up to ${ORDER_SEARCH_PAGE_LIMIT} pages in all. Open no other order and reread nothing.
+  - An order fits a wanted purchase when its total is the same and it was placed on the purchase's date or at most ${PROOF_LAG_DAYS} days before. When the row prints a card, it has to be one of \`cards\`.
   - Finish with \`propose_purchase_repair\`. Put every order that fits in \`leads\` with the wanted \`purchaseShortcode\` and the printed \`orderId\`, also when several fit one purchase. Report orders that only add up to a purchase together as a finding, not a lead. Name the wanted purchases nothing fits in one finding.
   - If Cubby ends the search, report its reason and stop.`;
 

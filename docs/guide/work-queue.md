@@ -560,20 +560,21 @@ When nothing else is left to start, Cubby may search a store's order history for
 Purchases with a recorded payment and no order number. It first opens an order
 of that account whose saved page already matched its payment in full. The page
 has to match again: number, date, total and a card only this member uses. If it does
-not, Cubby keeps nothing of it, reads no order list and may try again the next day. Without such an order it
+not, Cubby keeps nothing of it and reads no order list. Without such an order it
 does not search. In the same browser it then opens the
 vendor's saved order list address and at most five of that history's own
 pages, reached by links that differ only in `page`. The page's text and rows
 go to the coordinator, without pictures. One search answers for up to 50 Purchases at that store
 and account, runs at most once a day, and leaves leads in its report. It leaves out
-a Purchase recorded as another member's or paid with a card that another member alone uses.
-A lead changes nothing. It counts only when the pages list every order from the week before the
-Purchase's date on: none of them is cut off, and they reach an older order Cubby knows or the end of the list. It ends when the Purchase's date or payment changes, or when a
+a Purchase recorded as another member's, paid with a card that another member alone uses, or with a payment that has no date.
+A lead changes nothing. It counts only when the list goes on below its order to one Cubby knows from more
+than a week before the Purchase's date, with no page left out or cut off, and prints the Purchase's total exactly once. It ends when the Purchase's date or payment changes, or when a
 newer search looks for that Purchase. When exactly one order fits a Purchase and no other, a separate
 repair starts on that order's page, which has to show number, date, total and the card that paid.
 That card may be shared with the member, but not one that another member alone uses.
 A list that shows a number held by another member's account ends the search and
-drops its leads. That browser then searches no history of this account for 30 days.
+drops its leads. After that, or after a search that never got to read the list, that browser searches
+no history of this account for 30 days, or until the member starts a repair at that store.
 Repairs still start there, as each page has to prove itself.
 A member's own Run at the account cancels a search under way there, and a site
 the member blocked is never searched.

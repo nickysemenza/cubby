@@ -1,12 +1,14 @@
-import type {
-  BrowserCommandObservation,
-  OrderLead,
-  OrderSearch,
-  PurchaseRepairRunInput,
+import {
+  type BrowserCommandObservation,
+  type OrderLead,
+  type OrderSearch,
+  PROOF_LAG_DAYS,
+  type PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, desc, eq, gte, inArray, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { sumBy, uniqBy } from "es-toolkit";
 
 import {
   normalizeOrderKey,
@@ -20,6 +22,7 @@ import {
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run, vendorAccount } from "~/server/db/schema";
 
@@ -28,6 +31,7 @@ import {
   claimedDayIsInferred,
   ItemizationRefused,
   provenCard,
+  timesPrinted,
 } from "../policy/printed-order";
 import {
   isHistoryPage,
@@ -37,16 +41,10 @@ import {
 } from "../policy/unattended-repair";
 import type { AccountRow, CaptureMember } from "./grants";
 import { purchaseOrderKey } from "./purchase-scope";
-import {
-  checkRecordedPayment,
-  PROOF_LAG_DAYS,
-  recordedPayments,
-} from "./recorded-payments";
+import { checkRecordedPayment, recordedPayments } from "./recorded-payments";
 
 /** A search's history page showed an order of another member's account. */
-const OTHER_LOGIN = "other_login";
-/** How long no search starts there in that browser. */
-const OTHER_LOGIN_DAYS = 30;
+export const OTHER_LOGIN = "other_login";
 /** Raise it to search again for every purchase already searched for. */
 const SEARCH_VERSION = 1;
 
@@ -94,62 +92,6 @@ const heldNumbers = (db: Database, vendorId: string, keys: string[]) =>
         vendorOrderIdsSql(purchase.orderId, keys),
       ),
     );
-
-/** Whether a history page shows a number that another member's account holds,
- * linked or only printed. A short number could be a year or a price. */
-async function showsOtherLogin(
-  db: Database,
-  { vendorId }: NonNullable<ReturnType<typeof searchInput>>,
-  { ledgerPartyId }: CaptureMember,
-  page: BrowserCommandObservation,
-) {
-  const printed = [page.text, ...page.tables.flatMap(({ rows }) => rows.flat())]
-    .join("\n")
-    .toUpperCase()
-    .split(/[^A-Z0-9_.-]+/u)
-    .filter((token) => token.length > 5 && /\d/u.test(token));
-  const linked = (page.visibleOrders ?? []).map(({ orderId }) =>
-    normalizeOrderKey(orderId),
-  );
-  const held = await heldNumbers(db, vendorId, [
-    ...new Set([...linked, ...printed]),
-  ]);
-  return held.some(({ owner }) => owner !== null && owner !== ledgerPartyId);
-}
-
-/** When a search in this browser last met another member's login at each of
- * these accounts, if it did. */
-export async function otherLogins(
-  db: Database,
-  grantId: string,
-  accounts: readonly AccountRow[],
-) {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: run.vendorAccountId,
-      at: max(browserAgentCommand.completedAt),
-    })
-    .from(browserAgentCommand)
-    .innerJoin(run, eq(run.id, browserAgentCommand.runId))
-    .where(
-      and(
-        inArray(
-          run.vendorAccountId,
-          accounts.map(({ vendorAccountId }) =>
-            parseEntityId("vendorAccount", vendorAccountId),
-          ),
-        ),
-        eq(browserAgentCommand.errorCode, OTHER_LOGIN),
-        eq(browserAgentCommand.targetGrantId, grantId),
-        gte(
-          browserAgentCommand.completedAt,
-          new Date(Date.now() - OTHER_LOGIN_DAYS * 86_400_000),
-        ),
-      ),
-    )
-    .groupBy(run.vendorAccountId);
-  return new Map(rows.map(({ id, at }) => [String(id), at]));
-}
 
 /**
  * The page of a known order of this account, if it proves by itself whose login
@@ -223,7 +165,14 @@ export async function searchedPage(
         };
   }
   const list = unattendedList(observed, url);
-  return list.page && (await showsOtherLogin(db, walk, member, observed))
+  const held = await heldNumbers(
+    db,
+    walk.vendorId,
+    (list.page?.visibleOrders ?? []).map(({ orderId }) =>
+      normalizeOrderKey(orderId),
+    ),
+  );
+  return held.some(({ owner }) => owner && owner !== member.ledgerPartyId)
     ? {
         page: null,
         errorCode: OTHER_LOGIN,
@@ -281,21 +230,20 @@ export const searchFacts = (
   sha256Hex(JSON.stringify([SEARCH_VERSION, history, ...facts]));
 
 /** The orders this browser's searches found, by purchase. A newer search of a
- * purchase replaces what an older one said, also when it found none. Only one
- * that fits no other purchase is the purchase's `sole` lead. */
+ * purchase replaces what an older one said, also when it found none. What was
+ * found before this browser met another member's login there says nothing. Only
+ * one that fits no other purchase is the purchase's `sole` lead. */
 export async function orderLeads(
   db: Database,
   grantId: string,
   accounts: readonly AccountRow[],
 ) {
-  const others = await otherLogins(db, grantId, accounts);
   const rows = accounts.length
     ? await repositoryQueries(db)
         .select({
           accountId: run.vendorAccountId,
           search: sql<OrderSearch>`${run.input}->'search'`,
           proposal: browserRepairProposal.proposal,
-          at: browserRepairProposal.createdAt,
         })
         .from(browserRepairProposal)
         .innerJoin(run, eq(run.id, browserRepairProposal.runId))
@@ -309,6 +257,11 @@ export async function orderLeads(
             ),
             sql`${run.input}->'search' IS NOT NULL`,
             sql`${run.input}->>'targetGrantId' = ${grantId}`,
+            sql`NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} met
+              JOIN ${run} other ON other.id = met."runId" AND ${notDeleted("other")}
+              WHERE met."errorCode" = ${OTHER_LOGIN} AND met."targetGrantId" = ${grantId}
+                AND other."vendorAccountId" = ${outer(run.vendorAccountId)}
+                AND met."completedAt" >= ${outer(browserRepairProposal.createdAt)})`,
           ),
         )
         .orderBy(asc(browserRepairProposal.createdAt))
@@ -317,9 +270,7 @@ export async function orderLeads(
     string,
     { orders: (OrderLead & { fits: string })[]; history: string; facts: string }
   >();
-  for (const { accountId, search, proposal, at } of rows) {
-    const otherAt = others.get(String(accountId));
-    if (otherAt && otherAt >= at) continue;
+  for (const { accountId, search, proposal } of rows)
     for (const { purchaseShortcode: code, facts } of search.wanted)
       found.set(code, {
         history: search.history,
@@ -329,7 +280,6 @@ export async function orderLeads(
           // An order is one however its page is addressed.
           .map((lead) => ({ ...lead, fits: `${accountId} ${lead.orderId}` })),
       });
-  }
   const all = [...found.values()].flatMap(({ orders }) => orders);
   return new Map(
     [...found].flatMap(([code, { orders, ...given }]) => {
@@ -343,48 +293,36 @@ export async function orderLeads(
   );
 }
 
-/** A list that goes on without a link to its next page. */
-const GOES_ON =
-  /^(?:next|older|(?:load|show|view|see) (?:more|older))\b.{0,20}$/imu;
-
-/**
- * The day since when these pages surely list every order, or null. A list runs
- * from new to old, so it is the day of the oldest order there that Cubby knows.
- * Once no page is left to read, it is any day, which is "".
- */
-function listedSince(
+/** The history's pages from its start on, or none if one between them was not
+ * read or one is cut off. */
+function unbrokenList(
   history: string,
   pages: readonly BrowserCommandObservation[],
-  known: readonly (string | null)[],
 ) {
-  const lists = pages.filter(({ kind }) => kind === "order_list");
-  if (lists.some(({ truncated }) => truncated)) return null;
   const number = (url: string) => Number(new URL(url).searchParams.get("page"));
-  const linked = lists
-    .flatMap(({ links }) => links.map(({ href }) => href))
-    .filter((href) => isHistoryPage(href, history));
-  // The start of the list has a number too.
-  const first = linked.some((href) => number(href) === 0) ? 0 : 1;
-  const unread = linked.filter(
-    (href) =>
-      number(href) !== first && !lists.some((page) => page.finalUrl === href),
+  const lists = pages
+    .filter(({ kind }) => kind === "order_list")
+    .toSorted((a, b) => number(a.finalUrl) - number(b.finalUrl));
+  const read = lists.map(({ finalUrl }) => number(finalUrl));
+  // A linked page 1 may be the start or the page after it.
+  const linksFirst = lists.some(({ links }) =>
+    links.some(
+      ({ href }) => isHistoryPage(href, history) && number(href) === 1,
+    ),
   );
-  if (
-    !unread.length &&
-    (linked.length || !lists.some(({ text }) => GOES_ON.test(text)))
-  )
-    return "";
-  const last = Math.max(...lists.map(({ finalUrl }) => number(finalUrl)));
-  if (!unread.length || !unread.every((href) => number(href) > last))
-    return null;
-  return known.filter((day) => day !== null).toSorted()[0] ?? null;
+  const unbroken = read.every((at, i) => {
+    const before = read[i - 1] ?? at;
+    return at - before <= 1 || (at === 2 && before === 0 && !linksFirst);
+  });
+  return unbroken && !lists.some(({ truncated }) => truncated) ? lists : [];
 }
 
 /**
  * The leads a search may leave: a wanted purchase, and an order its pages list
- * by number and link that Cubby does not hold yet. The pages have to cover the
- * days that order can be of, or another one there might fit as well. Seeing
- * another member's order drops them all.
+ * by number and link that Cubby does not hold yet. Another order there might
+ * fit as well, so the list has to go on to a known order from before the days
+ * that order can be of, and print the purchase's total once. Seeing another
+ * member's order drops all leads.
  */
 export async function provenLeads(
   db: Database,
@@ -396,7 +334,8 @@ export async function provenLeads(
   if (!walk) return undefined;
   if (!leads.length || (await searchStopped(db, id))) return [];
   const { history, wanted } = walk.search;
-  const listed = pages.flatMap((page) =>
+  const lists = unbrokenList(history, pages);
+  const listed = lists.flatMap((page) =>
     (page.visibleOrders ?? []).flatMap(({ orderId, linkRef }) => {
       const link = page.links.find(({ ref }) => ref === linkRef);
       return link ? [{ key: normalizeOrderKey(orderId), url: link.href }] : [];
@@ -407,24 +346,31 @@ export async function provenLeads(
     walk.vendorId,
     listed.map(({ key }) => key),
   );
-  const since = listedSince(
-    history,
-    pages,
-    held.map(({ date }) => date),
+  // The start of a history can have a second address with the same orders.
+  const distinct = uniqBy(
+    lists,
+    ({ visibleOrders, finalUrl }) =>
+      visibleOrders?.map(({ orderId }) => orderId).join() || finalUrl,
   );
   const dropped = new Set(held.map(({ key }) => key));
   const kept = new Map<string, OrderLead>();
   for (const { purchaseShortcode, orderId } of leads) {
     const key = normalizeOrderKey(orderId);
-    const url = listed.find((order) => order.key === key)?.url;
-    const date = wanted.find(
-      (one) => one.purchaseShortcode === purchaseShortcode,
-    )?.date;
-    if (!date) continue;
+    const at = listed.findLastIndex((order) => order.key === key);
+    const one = wanted.find(
+      (given) => given.purchaseShortcode === purchaseShortcode,
+    );
+    const url = listed[at]?.url;
+    if (!one || !url) continue;
+    const since = shiftPlainDate(one.date, -PROOF_LAG_DAYS);
+    const older = held.filter(({ date }) => date !== null && date < since);
     // It may be this purchase's order, so it is no other's either.
-    if (since === null || since >= shiftPlainDate(date, -PROOF_LAG_DAYS))
+    if (!listed.slice(at).some((row) => older.some((o) => o.key === row.key)))
       dropped.add(key);
-    else if (url && supportsOrderFinding(pages, url, { orderId }))
+    else if (
+      sumBy(distinct, (page) => timesPrinted(page, one.total)) === 1 &&
+      supportsOrderFinding(pages, url, { orderId })
+    )
       kept.set(`${purchaseShortcode} ${key}`, {
         purchaseShortcode,
         orderId: key,

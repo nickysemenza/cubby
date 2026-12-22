@@ -75,7 +75,6 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
-import { refusedQueryNames } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
@@ -482,21 +481,6 @@ function validateResearch(
   return publicResearch;
 }
 
-/** The address a caller asked to start at. One Cubby does not open refuses the
- * start, as another page would answer another question. */
-function requestedStart(raw: string | null | undefined) {
-  if (!raw) return null;
-  const url = parseVerifiedBrowserUrl(raw);
-  if (url) return url;
-  const names = refusedQueryNames(raw).map((name) => `"${name}"`);
-  throw createAppError(
-    "RUN_CONTROL_REFUSED",
-    names.length
-      ? `Cubby does not open an address with ${names.join(", ")} in its query. Leave that part out.`
-      : "Cubby does not open this address. Use the page's plain HTTPS address.",
-  );
-}
-
 async function planAccountRepair(
   db: Database,
   member: CaptureMember,
@@ -582,7 +566,7 @@ async function planAccountRepair(
   });
   const website = parseVerifiedBrowserUrl(vendorRow?.website);
   const initialParsed =
-    requestedStart(input.url) ?? website ?? pages[0] ?? null;
+    parseVerifiedBrowserUrl(input.url) ?? website ?? pages[0] ?? null;
   const allowedOrigins = collectOrigins([
     initialParsed?.hostname,
     website?.hostname,
@@ -790,7 +774,7 @@ export async function startPurchaseRepairRun(
       ? [[], []]
       : await repairProductSources(db, party.id, productRow.id);
     const initialParsed =
-      requestedStart(input.url) ??
+      parseVerifiedBrowserUrl(input.url) ??
       extRows
         .map((r) => parseVerifiedBrowserUrl(r.url))
         .find((u): u is URL => Boolean(u)) ??
@@ -860,7 +844,7 @@ export async function startPurchaseRepairRun(
 
     const pages = await repairOrderPages(db, member, [target.id]);
     const saved = parseVerifiedBrowserUrl(pages.get(target.id));
-    const initialParsed = requestedStart(input.url) ?? saved;
+    const initialParsed = parseVerifiedBrowserUrl(input.url) ?? saved;
 
     const allowedOrigins = collectOrigins([
       initialParsed?.hostname,
