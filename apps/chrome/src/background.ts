@@ -1852,6 +1852,7 @@ async function handle(
     case "open-url-tab": {
       const state = await readState();
       if (
+        state.paused ||
         !isHttpsUrl(request.url) ||
         isDenied(request.url, state) ||
         (state.connection && onCubby(request.url, state.connection.origin))

@@ -382,3 +382,140 @@ test("panel never sends a rejected member URL when skipping a wait", async () =>
     await harness.cleanup();
   }
 });
+
+/** Holds matching requests back, from the pages and the worker alike. */
+const hold = async (harness: Harness, path: RegExp) => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held = 0;
+  await harness.context.route(path, async (route) => {
+    held += 1;
+    await gate;
+    await route.continue();
+  });
+  return { held: () => held, release: () => release() };
+};
+
+test("a Run that ends as another account signs in never sends it the open page", async () => {
+  const harness = await launch("consented");
+  try {
+    await knowOrder(harness);
+    const popup = await connect(harness);
+    const order = await visit(harness, ORDER_URL);
+    await popupFor(popup, order);
+    await popup.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
+    );
+    const other = structuredClone(harness.mock.config);
+    other.grant.id = crypto.randomUUID();
+    other.member.name = "Another member";
+    // The account changes just as the Run's answer arrives, and each redraw
+    // is slower than the last to notice.
+    await popup.evaluate(async (config) => {
+      const { local, session } = chrome.storage;
+      const { config: cached } = await local.get("config");
+      const get = session.get.bind(session);
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      let delay = 0;
+      Object.defineProperty(chrome.runtime, "sendMessage", {
+        configurable: true,
+        value: async (message: { type: string }) => {
+          const answer = (await send(message)) as { status?: string } | null;
+          if (
+            message.type === "run-status" &&
+            answer?.status === "completed" &&
+            !delay
+          ) {
+            delay = 500;
+            void local.set({ config: Object.assign({}, cached, { config }) });
+          }
+          return answer;
+        },
+      });
+      Object.defineProperty(session, "get", {
+        configurable: true,
+        value: async (keys: string[]) => {
+          if (delay && keys.includes("activeRuns")) {
+            const wait = delay;
+            delay += 500;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+          }
+          return get(keys);
+        },
+      });
+    }, other);
+    const sent: string[] = [];
+    popup.on("request", (request) =>
+      sent.push(new URL(request.url()).pathname),
+    );
+    status.status = "completed";
+    status.stage = "completed";
+    await expect(popup.locator("#account")).toContainText("Another member");
+    await quiet(3_000);
+    expect(sent).toEqual([]);
+    await expect(popup.locator("#question")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a second click sends nothing while a save or an answer is finishing", async () => {
+  const harness = await launch("consented");
+  try {
+    await knowOrder(harness);
+    await harness.serve(
+      OTHER_URL,
+      "<title>Synthetic reading list</title><h1>Reading list</h1>",
+    );
+    harness.mock.contexts.set(OTHER_URL, {
+      recentProjects: [{ shortcode: "PRJ-SYN2", name: "Garden shed" }],
+    });
+    const popup = await connect(harness);
+    await popupFor(popup, await visit(harness, OTHER_URL));
+    const save = popup.getByRole("button", { name: "Garden shed" });
+    await expect(save).toBeEnabled();
+    const context = await hold(harness, /\/api\/capture\/context$/u);
+    await save.click();
+    await expect.poll(context.held).toBe(1);
+    await expect(save).toHaveAttribute("aria-disabled", "true");
+    await save.dispatchEvent("click");
+    context.release();
+    await expect(save).toBeEnabled();
+    expect(harness.mock.callsTo("quick-action")).toHaveLength(1);
+
+    await popupFor(popup, await visit(harness, ORDER_URL));
+    await popup.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
+    status.pendingIntervention = {
+      interventionId: "first",
+      taskId: "1",
+      kind: "clarification",
+      prompt: "Which lamp?",
+      openUrl: null,
+    };
+    await popup.getByLabel("Your answer").fill("The desk lamp");
+    const answer = popup.getByRole("button", { name: "Continue" });
+    const calls = () =>
+      harness.mock.callsTo("runs/" + status.runShortcode + "/intervention");
+    const runs = await hold(harness, /\/api\/capture\/runs\/[^/]+$/u);
+    await answer.click();
+    await expect.poll(() => calls().length).toBe(1);
+    await expect.poll(runs.held).toBeGreaterThan(0);
+    await expect(answer).toHaveAttribute("aria-disabled", "true");
+    await answer.dispatchEvent("click");
+    await popup.getByLabel("Your answer").press("Enter");
+    await quiet(500);
+    expect(calls()).toHaveLength(1);
+    status.pendingIntervention = null;
+    runs.release();
+    // The form is gone, so focus moves to the answer.
+    await expect(popup.locator("#question")).toBeHidden();
+    await expect(popup.locator("#answer-title")).toBeFocused();
+  } finally {
+    await harness.cleanup();
+  }
+});

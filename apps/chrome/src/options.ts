@@ -382,8 +382,16 @@ async function refreshCurrentPageAfterMutation() {
   ) {
     return;
   }
-  const pinnedTab = { id: page.tab.id, url: page.url, rev: pageRevision };
-  await loadPage(await readState(), { pinnedTab });
+  await readAgain(page);
+}
+
+/** Reads `info`'s page again, for the account that asked and no other. */
+async function readAgain(info: PageInfo, rev = pageRevision) {
+  const state = await stateFor(info, rev);
+  if (state)
+    await loadPage(state, {
+      pinnedTab: { id: info.tab.id!, url: info.url, rev },
+    });
 }
 
 const runStatuses = new Map<string, RunStatusResponse>();
@@ -402,7 +410,9 @@ const runEnded = (run: ActiveRun) => {
 async function pollRuns() {
   if (runPollTimer !== null) clearTimeout(runPollTimer);
   runPollTimer = null;
+  const key = connKey;
   const { activeRuns } = await readSession();
+  if (!key || key !== connKey) return;
   const codes = new Set(activeRuns.map((run) => run.runShortcode));
   for (const code of runStatuses.keys())
     if (!codes.has(code)) runStatuses.delete(code);
@@ -420,6 +430,7 @@ async function pollRuns() {
       }).catch(() => null),
     ),
   );
+  if (key !== connKey) return;
   let running = false;
   let failed = false;
   let changed = false;
@@ -439,6 +450,7 @@ async function pollRuns() {
   }
   runPollFailures = !running && failed ? runPollFailures + 1 : 0;
   await render();
+  if (key !== connKey) return;
   if (changed) void refreshCurrentPageAfterMutation();
   if (runPollTimer !== null || (!running && !failed) || runPollFailures > 5)
     return;
@@ -450,6 +462,7 @@ async function pollRuns() {
 
 /** Forgets everything read for the previous account. */
 function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
+  busy = null;
   resetAction();
   questionKey = "";
   questionNote = null;
@@ -457,6 +470,9 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   runStatuses.clear();
   watchedRuns.clear();
   runPollFailures = 0;
+  if (runPollTimer !== null) clearTimeout(runPollTimer);
+  runPollTimer = null;
+  if (currentConnKey) void pollRuns();
   if (localPage && localPage.connKey !== currentConnKey) localPage = null;
   if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
     ++pageRevision;
@@ -504,11 +520,13 @@ async function render() {
   byId("connection-status").textContent = connectionStatusText(state);
   renderView();
   renderConnectionSettings(state);
-  const question = questionRun(session);
+  const question =
+    ready && !page?.denied && !localPage?.denied ? questionRun(session) : null;
   paint(answerFor(state, session, question));
   renderQuestion(question);
   renderSteps(state, session);
   renderMore(state);
+  renderBusy();
   renderRecent(state, session);
   evidenceControls.abort();
   evidenceControls = new AbortController();
@@ -557,7 +575,7 @@ let painted = "";
 let paintedPage: PageInfo | null = null;
 /** Draws the answer, only when it changed, without losing keyboard focus. */
 function paint(answer: Answer) {
-  const next = JSON.stringify([connKey, busy, answer]);
+  const next = JSON.stringify([connKey, answer]);
   if (next === painted && paintedPage === page) return;
   painted = next;
   paintedPage = page;
@@ -585,10 +603,8 @@ function paint(answer: Answer) {
       const node =
         typeof go === "string"
           ? link(go, label, `button ${className}`)
-          : button(label, () => busy || go(), className);
+          : button(label, go, className);
       node.id = id;
-      // A disabled button drops focus, so a busy one only ignores clicks.
-      if (busy) node.setAttribute("aria-disabled", "true");
       return node;
     }),
   );
@@ -619,18 +635,23 @@ function pageRun(session: SessionState): ActiveRun | undefined {
     (run) => run.targetShortcode === record?.shortcode,
   );
 }
+const isSettled = ({ contextState }: PageInfo) =>
+  contextState === "matched" || contextState === "unmatched";
 const isOrderList = () =>
   Boolean(page) && effectivePageKind(page!) === "order_list";
 
 function questionRun(session: SessionState) {
   const own = pageRun(session);
-  const run = [own, ...session.activeRuns].find(
-    (entry) =>
+  const askOf = (entry: ActiveRun | undefined) => {
+    const ask =
       isRunning(entry) &&
-      runStatuses.get(entry.runShortcode)?.pendingIntervention,
-  );
-  const ask = run && runStatuses.get(run.runShortcode)?.pendingIntervention;
-  return run && ask && connKey ? { run, ask, own: run === own } : null;
+      runStatuses.get(entry.runShortcode)?.pendingIntervention;
+    return ask && ask.interventionId !== answeredId ? ask : null;
+  };
+  const run = [own, ...session.activeRuns].find(askOf);
+  const ask = askOf(run);
+  // On its own page the question is the answer, once that page is read.
+  return run && ask ? { run, ask, own: run === own && isSettled(page!) } : null;
 }
 type Question = ReturnType<typeof questionRun>;
 
@@ -660,9 +681,7 @@ function answerFor(
   if (!info) return waitingAnswer(state, hint);
   const answer = pageAnswer(origin, info, hint?.known ?? false);
   const run = pageRun(session);
-  const settled =
-    info.contextState === "matched" || info.contextState === "unmatched";
-  if (!run || !settled) return { ...answer, note: actionNote(info) };
+  if (!run || !isSettled(info)) return { ...answer, note: actionNote(info) };
   const status = runStatuses.get(run.runShortcode);
   const runLink = (text: string) => ({
     href: new URL(status?.runUrl ?? run.runUrl, origin).href,
@@ -739,12 +758,16 @@ function accountAnswer(state: ExtensionState): Answer | null {
       title: "Cubby is off in this browser",
       detail: "Nothing on this browser is read or sent.",
       actions: [
-        primary("reenable-browser", "Turn Cubby back on", () => {
-          showError(null);
-          void sendToWorker<boolean>({ type: "re-enable-browser" })
-            .catch(() => false)
-            .then(start);
-        }),
+        primary("reenable-browser", "Turn Cubby back on", () =>
+          once(null, async () => {
+            showError(null);
+            await start(
+              await sendToWorker<boolean>({ type: "re-enable-browser" }).catch(
+                () => false,
+              ),
+            );
+          }),
+        ),
       ],
     };
   if (connection.signedOut)
@@ -1148,16 +1171,57 @@ function newPageAnswer(info: PageInfo, open: Open): Answer {
 }
 
 async function checkPage(info: PageInfo) {
-  const { connection } = await readState();
-  if (!connection || connection.refusedAt || info.tab.id === undefined) return;
-  const pinnedTab = { id: info.tab.id, url: info.url, rev: pageRevision };
-  if (await ensureFreshConfig(connection))
-    await loadPage(await readState(), { pinnedTab }).catch(() => {});
+  const rev = pageRevision;
+  const state = await stateFor(info, rev);
+  if (state && (await ensureFreshConfig(state.connection)))
+    await readAgain(info, rev).catch(() => {});
   await render();
 }
 
-let busy: string | null = null;
-let actionSeq = 0;
+/** The one action under way, and the page it is for, if any. */
+let busy: { info: PageInfo | null } | null = null;
+
+/**
+ * Runs one member action at a time. Buttons stay busy until `work` has also
+ * read back what it changed, so a second click never sends twice. Once the
+ * action's page or account is gone, `live` turns false.
+ */
+function once(
+  info: PageInfo | null,
+  work: (live: () => boolean) => Promise<void>,
+) {
+  if (busy) return;
+  const own = { info };
+  busy = own;
+  const live = () => busy === own;
+  renderBusy();
+  void work(live)
+    .catch(() => {})
+    .then(() => {
+      if (!live()) return;
+      busy = null;
+      return render();
+    });
+}
+
+/** A disabled button drops focus, so a busy one only ignores clicks. */
+function renderBusy() {
+  for (const node of document.querySelectorAll(
+    "#answer-actions button, #question button, #more button",
+  ))
+    if (busy) node.setAttribute("aria-disabled", "true");
+    else node.removeAttribute("aria-disabled");
+}
+document.addEventListener(
+  "click",
+  (event) => {
+    if (!(event.target as Element).closest('[aria-disabled="true"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+  },
+  { capture: true },
+);
+
 /** What the member's last action on a page did. */
 let note:
   | (Note & {
@@ -1169,10 +1233,11 @@ let note:
 const actionNote = (info: PageInfo): Note | null =>
   note?.url === info.url && note.connKey === info.connKey ? note : null;
 
+/** Lets go of what the last page was doing. */
 function resetAction() {
-  ++actionSeq;
-  busy = null;
+  if (busy?.info) busy = null;
   note = null;
+  refreshWhenLoaded = false;
 }
 
 /** Runs one member action for `info`; late answers never touch another page. */
@@ -1184,27 +1249,24 @@ function act(
   >,
 ) {
   if (busy || page !== info) return;
-  const seq = ++actionSeq;
   const at = { url: info.url, connKey: info.connKey };
-  busy = text;
   note = { ...at, text };
-  void render();
-  void work()
-    .catch(() => null)
-    .then(async (done) => {
-      if (seq !== actionSeq) return;
-      busy = null;
-      note = {
-        ...at,
-        ...(done ?? {
-          text: "Couldn’t reach Cubby. Check your connection and try again.",
-          problem: true,
-        }),
-      };
-      if (!note.text) note = null;
-      if (done?.saved && page === info) await loadContext(info);
-      await render();
-    });
+  once(info, async (live) => {
+    void render();
+    const done = await work().catch(() => null);
+    if (!live()) return;
+    note = {
+      ...at,
+      ...(done ?? {
+        text: "Couldn’t reach Cubby. Check your connection and try again.",
+        problem: true,
+      }),
+    };
+    if (!note.text) note = null;
+    if (!done?.saved || page !== info) return;
+    void render();
+    await loadContext(info);
+  });
 }
 
 /** Asks Cubby to fill in a record, starting from the page in view. */
@@ -1469,12 +1531,14 @@ projectSearch.addEventListener("input", () => {
               }),
             ]),
       );
+      renderBusy();
     })();
   }, 180);
 });
 
 let questionKey = "";
-let questionBusy = false;
+/** The last question Cubby took an answer to; its Run can lag behind. */
+let answeredId: string | null = null;
 let questionNote: Note | null = null;
 let shownQuestion: Question = null;
 const questionUrl = byId<HTMLInputElement>("question-url");
@@ -1484,22 +1548,24 @@ const questionText = byId<HTMLInputElement>("question-text");
 function renderQuestion(question: Question) {
   shownQuestion = question;
   const section = byId("question");
-  section.hidden = !question || settingsOpen;
-  const key = question
-    ? JSON.stringify([
-        grantId,
-        question.run.runShortcode,
-        question.ask.taskId,
-        question.ask.interventionId,
-      ])
-    : "";
+  const focused = section.contains(document.activeElement);
+  section.hidden = !question;
+  if (!question) {
+    if (focused) byId("answer-title").focus({ preventScroll: true });
+    return;
+  }
+  const key = JSON.stringify([
+    grantId,
+    question.run.runShortcode,
+    question.ask.taskId,
+    question.ask.interventionId,
+  ]);
   if (key !== questionKey) {
     questionKey = key;
     questionNote = null;
     questionUrl.value = "";
     questionText.value = "";
   }
-  if (!question) return;
   const { ask, run, own } = question;
   byId("question-heading").hidden = own;
   byId("question-prompt").textContent = ask.prompt;
@@ -1519,13 +1585,7 @@ function answerQuestion(action: "continue" | "cancel") {
   const key = questionKey;
   const expectedGrantId = grantId;
   const { interventionId, taskId, kind } = question?.ask ?? {};
-  if (
-    !question ||
-    !interventionId ||
-    !taskId ||
-    questionBusy ||
-    !expectedGrantId
-  )
+  if (!question || !interventionId || !taskId || busy || !expectedGrantId)
     return;
   const url =
     action === "continue" && kind === "missing_url"
@@ -1541,43 +1601,37 @@ function answerQuestion(action: "continue" | "cancel") {
     questionUrl.focus();
     return;
   }
-  questionBusy = true;
   questionNote = { text: "Sending…" };
-  void render();
-  void sendToWorker<
-    | { ok: true; result: RunInterventionResponse }
-    | { ok: false; message: string }
-    | null
-  >({
-    type: "run-intervention",
-    runShortcode: question.run.runShortcode,
-    expectedGrantId,
-    intervention: {
-      interventionId,
-      taskId,
-      action,
-      ...(url ? { url } : {}),
-      ...(text ? { note: text } : {}),
-    },
-  })
-    .catch(() => null)
-    .then((res) => {
-      questionBusy = false;
-      if (key === questionKey) {
-        const accepted =
-          res?.ok && res.result.accepted && res.result.action === action;
-        questionNote = accepted
-          ? { text: "Cubby is carrying on." }
-          : {
-              text:
-                res && !res.ok
-                  ? res.message
-                  : "Couldn’t confirm your answer. Try again.",
-              problem: true,
-            };
-      }
-      return pollRuns();
-    });
+  once(null, async () => {
+    void render();
+    const res = await sendToWorker<
+      | { ok: true; result: RunInterventionResponse }
+      | { ok: false; message: string }
+      | null
+    >({
+      type: "run-intervention",
+      runShortcode: question.run.runShortcode,
+      expectedGrantId,
+      intervention: {
+        interventionId,
+        taskId,
+        action,
+        ...(url ? { url } : {}),
+        ...(text ? { note: text } : {}),
+      },
+    }).catch(() => null);
+    if (res?.ok && res.result.accepted && res.result.action === action)
+      answeredId = interventionId;
+    else if (key === questionKey)
+      questionNote = {
+        text:
+          res && !res.ok
+            ? res.message
+            : "Couldn’t confirm your answer. Try again.",
+        problem: true,
+      };
+    await pollRuns();
+  });
 }
 
 byId("question-form").addEventListener("submit", (event) => {
@@ -1988,7 +2042,8 @@ async function start(synced = false) {
   void refreshUpdaterStatus();
   const { connection } = state;
   if (connection && !connection.refusedAt) {
-    void pollRuns();
+    // A new account starts its own polling; this restarts one that gave up.
+    if (runPollFailures) void pollRuns();
     if (synced) configSyncFailed = false;
     const fresh = synced || (await ensureFreshConfig(connection));
     if (fresh && rev === pageRevision) {
@@ -2007,6 +2062,7 @@ initSettings({
   page: () => page,
   pageRevision: () => pageRevision,
   offline: () => configSyncFailed,
+  close: () => showSettings(false),
   render,
   reload: start,
 });

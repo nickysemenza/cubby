@@ -64,6 +64,8 @@ type SettingsHost = {
   /** Changes whenever the described page does. */
   pageRevision: () => number;
   offline: () => boolean;
+  /** Leaves the settings for the answer. */
+  close: () => void;
   render: () => Promise<void>;
   /** Reads the account and the page again. */
   reload: (synced?: boolean) => Promise<void>;
@@ -838,8 +840,8 @@ async function disconnect() {
       },
       { onlyForGrantId: grantId },
     ));
-  if (!wrote)
-    showError("Signed-in Cubby account changed; sync before disabling.");
+  if (wrote) host.close();
+  else showError("Signed-in Cubby account changed; sync before disabling.");
   await host.render();
 }
 

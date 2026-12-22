@@ -257,6 +257,10 @@ test("a known product says so, and a possible match needs an explicit choice", a
   try {
     await serveFixtures(harness);
     harness.mock.contexts.set(PRODUCT_URL, {
+      wishlistParties: [
+        { shortcode: "LPY-SYN2", name: "Alex Example" },
+        { shortcode: "LPY-SYN3", name: "Sam Example" },
+      ],
       product: {
         shortcode: "PRD-SYN27",
         name: "Synthetic Kettle",
@@ -301,6 +305,20 @@ test("a known product says so, and a possible match needs an explicit choice", a
         { kind: "isbn", value: "9780000000002" },
       ]),
     });
+
+    await options.getByText("More ways to save").click();
+    await options.locator("#wishlist-party").selectOption("Sam Example");
+    await options.getByRole("button", { name: "Save to wishlist" }).click();
+    await expect
+      .poll(() => harness.mock.callsTo("quick-action").map((c) => c.body))
+      .toEqual([
+        {
+          action: "save_product_to_wishlist",
+          productShortcode: "PRD-SYN27",
+          ledgerPartyId: "LPY-SYN3",
+        },
+      ]);
+    expect(harness.mock.clips).toHaveLength(0);
 
     // A possible match asks instead of guessing.
     harness.mock.contexts.set(PRODUCT_URL, {
