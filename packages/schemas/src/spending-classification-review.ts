@@ -213,6 +213,8 @@ export const spendingClassificationReviewResult = z.object({
 });
 
 export const UNCONFIRMED_PAGE_SIZE = 50;
+/** From here a guess is worth confirming at a glance; below it is a question. */
+export const SURE_SUGGESTION_PROBABILITY = 0.7;
 /** What guessed a category: AI, or past orders at the same seller. */
 export const categorySuggestionSource = z.enum(["model", "history"]);
 
@@ -226,6 +228,8 @@ const unconfirmedSeller = z.object({
   /** Refunds and other money in, as a positive amount. */
   back: z.number().nonnegative(),
   unsuggestedCount: z.number().int().nonnegative(),
+  /** Suggestions at or above `SURE_SUGGESTION_PROBABILITY`. */
+  sureCount: z.number().int().nonnegative(),
   suggestions: z.array(
     z.object({
       spendingCategoryId: spendingCategoryShortcode,

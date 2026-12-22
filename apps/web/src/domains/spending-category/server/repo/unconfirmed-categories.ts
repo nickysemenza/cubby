@@ -9,6 +9,7 @@ import { contributionRole } from "@cubby/schemas/ledger-party";
 import {
   categorySuggestionSource,
   SUGGESTED_REVIEW_LIMIT,
+  SURE_SUGGESTION_PROBABILITY,
   UNCONFIRMED_PAGE_SIZE,
   unconfirmedExpensesInput,
   unconfirmedExpensesOut,
@@ -47,6 +48,9 @@ const principal = sqlEnumConstant(
 const soldBy = (vendorIds: readonly VendorShortcode[]) =>
   sql`v.id IN (SELECT COALESCE("mergedIntoId", id) FROM "Entity" WHERE shortcode = ANY(${textArrayParam(vendorIds)}))`;
 const largestFirst = sql`abs(line."costMinor") DESC NULLS LAST, line.date DESC NULLS LAST, line.id`;
+const sureSql = sql`COALESCE(line."suggestionConfidence" >= ${SURE_SUGGESTION_PROBABILITY}, false)`;
+/** The guesses worth confirming come first, so they never wait on a later page. */
+const sureFirst = sql`${sureSql} DESC, ${largestFirst}`;
 const sourceSql = sql`CASE WHEN line."suggestionProducer" = ${sqlEnumConstant(answerProducer, answerProducer.enum.source)}
     THEN ${sqlEnumConstant(categorySuggestionSource, categorySuggestionSource.enum.history)}
     ELSE ${sqlEnumConstant(categorySuggestionSource, categorySuggestionSource.enum.model)} END`;
@@ -85,11 +89,12 @@ const unconfirmedLinesSql = (where: SQL): SQL => sql`candidate AS MATERIALIZED (
  */
 const sellersSql = sql`by_category AS (
     SELECT "vendorId", "suggestedCategoryId", count(*)::int AS "expenseCount",
+      count(*) FILTER (WHERE ${sureSql})::int AS sure,
       COALESCE(sum(abs("costMinor")), 0) AS minor,
       COALESCE(sum("costMinor") FILTER (WHERE "costMinor" > 0), 0) AS spent
     FROM line GROUP BY "vendorId", "suggestedCategoryId"
   ), seller AS (
-    SELECT g."vendorId", sum(g."expenseCount")::int AS "expenseCount", sum(g.minor) AS minor, sum(g.spent) AS spent,
+    SELECT g."vendorId", sum(g."expenseCount")::int AS "expenseCount", sum(g.minor) AS minor, sum(g.spent) AS spent, sum(g.sure)::int AS "sureCount",
       COALESCE(sum(g."expenseCount") FILTER (WHERE c.id IS NULL), 0)::int AS "unsuggestedCount",
       COALESCE(jsonb_agg(jsonb_build_object(
         'spendingCategoryId', c.shortcode, 'name', c.name, 'emoji', c.emoji, 'expenseCount', g."expenseCount")
@@ -114,7 +119,7 @@ const sellersSql = sql`by_category AS (
 const sellerJsonSql = sql`jsonb_build_object(
     'vendor', CASE WHEN v.id IS NOT NULL THEN jsonb_build_object('id', v.shortcode, 'name', v.name) END,
     'expenseCount', seller."expenseCount", 'spent', seller.spent / 100.0, 'back', (seller.minor - seller.spent) / 100.0,
-    'unsuggestedCount', seller."unsuggestedCount", 'suggestions', seller.suggestions, 'acceptAll', agreed."acceptAll")`;
+    'unsuggestedCount', seller."unsuggestedCount", 'sureCount', seller."sureCount", 'suggestions', seller.suggestions, 'acceptAll', agreed."acceptAll")`;
 const sellerDetailsSql = sql`LEFT JOIN "Vendor" v ON v.id = seller."vendorId"
     LEFT JOIN agreed ON agreed."vendorId" = seller."vendorId"`;
 
@@ -178,7 +183,7 @@ export const unconfirmedExpensesSql = (
   offset: number,
 ): SQL => sql`
   WITH ${unconfirmedLinesSql(sql`${booked} AND ${vendorId === null ? sql`v.id IS NULL` : soldBy([vendorId])}`)}, ${sellersSql}, page AS (
-    SELECT * FROM line ORDER BY ${largestFirst} LIMIT ${UNCONFIRMED_PAGE_SIZE} OFFSET ${offset}
+    SELECT * FROM line ORDER BY ${sureFirst} LIMIT ${UNCONFIRMED_PAGE_SIZE} OFFSET ${offset}
   ), answered AS MATERIALIZED (
     ${savedCategorySuggestionsSql(sql`SELECT id AS "expenseId" FROM page`, { runnerUp: true })}
   ), purchaser AS MATERIALIZED (
@@ -204,7 +209,7 @@ export const unconfirmedExpensesSql = (
           'probability', line."suggestionConfidence",
           'runnerUp', CASE WHEN second.id IS NOT NULL THEN jsonb_build_object(
             'spendingCategoryId', second.shortcode, 'name', second.name, 'emoji', second.emoji,
-            'probability', answered."runnerUpConfidence") END) END) ORDER BY ${largestFirst}), '[]'::jsonb)
+            'probability', answered."runnerUpConfidence") END) END) ORDER BY ${sureFirst}), '[]'::jsonb)
       FROM page line JOIN "Expense" e ON e.id = line.id
       LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN purchaser ON purchaser.id = p.id
