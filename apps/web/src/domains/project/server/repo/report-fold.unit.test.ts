@@ -17,6 +17,9 @@ const cell = (input: {
   date?: string | null;
   costType?: string;
   planned?: boolean;
+  expenseId?: string;
+  vendorId?: string;
+  vendorName?: string;
 }) =>
   projectReportCell.parse({
     expenseId: `EXP-AAA${CODES[next++ % CODES.length]}`,
@@ -53,6 +56,7 @@ const line = (
   trade: string,
   likely: number,
   phaseKey: string | null = null,
+  materials: number | null = null,
 ) => ({
   trade,
   phaseKey,
@@ -60,6 +64,7 @@ const line = (
   low: likely / 2,
   likely,
   high: likely * 2,
+  materials,
   reasoning: "Synthetic",
 });
 const estimateOf = (lines: ReturnType<typeof line>[]) => ({
@@ -137,6 +142,66 @@ describe("project report folds", () => {
       { key: "finish", outsideDates: 200.2, handsOff: null },
     ]);
     expect(report.unphasedHandsOff).toMatchObject({ likely: 400 });
+  });
+
+  it("splits each phase by vendor and type, and prices it on the same scope", () => {
+    const [rough, finish] = foldProjectReport(
+      [
+        cell({
+          trade: "plumbing",
+          net: 900,
+          costType: "services",
+          vendorId: "VEN-AAAA",
+          vendorName: "Synthetic Plumbing",
+        }),
+        cell({
+          trade: "plumbing",
+          net: 300,
+          vendorId: "VEN-AAAA",
+          vendorName: "Synthetic Plumbing",
+        }),
+        cell({ trade: "plumbing", net: 40, costType: "tools" }),
+        cell({ trade: "drywall", net: 25, expenseId: "EXP-BBBB" }),
+        cell({ trade: "appliances", net: 500, expenseId: "EXP-CCCC" }),
+      ],
+      projectReportOutline.parse({
+        ...outline,
+        phases: outline.phases.map((row) =>
+          row.key === "finish"
+            ? { ...row, expenseIds: ["EXP-BBBB", "EXP-CCCC"] }
+            : row,
+        ),
+      }),
+      projectReportEstimate.parse(
+        estimateOf([
+          line("plumbing", 1000, "rough", 350),
+          line("electrical", 600, "finish"),
+        ]),
+      ),
+    ).phases;
+    expect(rough).toMatchObject({
+      net: 1240,
+      services: 900,
+      materials: 300,
+      tools: 40,
+      handsOff: { low: 500, likely: 1000, high: 2000 },
+      handsOffMaterials: 350,
+      vendors: [
+        {
+          name: "Synthetic Plumbing",
+          services: 900,
+          materials: 300,
+          net: 1200,
+        },
+        { id: null, tools: 40, net: 40 },
+      ],
+    });
+    // Claimed by id across trades; the appliance counts on both sides.
+    expect(finish).toMatchObject({
+      net: 525,
+      handsOff: { low: 800, likely: 1100, high: 1700 },
+      handsOffMaterials: null,
+    });
   });
 
   it("prices a trade with no recorded spend", () => {

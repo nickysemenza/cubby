@@ -5,11 +5,9 @@ import type {
   ProjectReportTrade,
 } from "@cubby/schemas/project-report";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -18,7 +16,12 @@ import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
 
 import { bucketSums, comparedRange, type ReportBucket } from "./report-figures";
-import { money, moneyRange, WorkedByLabel } from "./report-parts";
+import {
+  heatCellClass,
+  money,
+  moneyRange,
+  WorkedByLabel,
+} from "./report-parts";
 import { photosOf, type PhotoById } from "./report-photos";
 
 type MatrixView = "time" | "costType" | "handsOff";
@@ -120,12 +123,7 @@ function matrixColumns(
         report.trades.reduce((total, row) => total + value(row), 0),
       ),
       cellProps: (row) => ({
-        className: cn(
-          "rounded-chip [print-color-adjust:exact]",
-          HEAT_CLASSES[heatBucket(value(row), max)],
-          // A net refund is outlined, never a paler shade of spend.
-          value(row) < 0 && "ring-1 ring-border ring-inset",
-        ),
+        className: heatCellClass(value(row), max),
       }),
       cell: (row) =>
         Math.round(value(row)) === 0 ? (

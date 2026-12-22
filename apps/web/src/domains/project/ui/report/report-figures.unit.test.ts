@@ -2,8 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   axisPosition,
-  bridgeSteps,
   bucketSums,
+  hireOutRows,
   reportBuckets,
 } from "./report-figures";
 
@@ -41,7 +41,7 @@ describe("report time axis", () => {
   });
 });
 
-it("ends the bridge on the compared totals", () => {
+it("adds the hired-out rows up to the compared totals", () => {
   const range = (likely: number) => ({ low: likely, likely, high: likely });
   const trade = (label: string, net: number, likely: number) => ({
     trade: null,
@@ -55,25 +55,30 @@ it("ends the bridge on the compared totals", () => {
     topVendor: null,
     handsOff: range(likely),
   });
-  const steps = bridgeSteps({
-    trades: Array.from({ length: 7 }, (_, at) => trade(`T${at}`, 10, 20 + at)),
+  const rows = hireOutRows({
+    trades: Array.from({ length: 8 }, (_, at) => trade(`T${at}`, 10, 20 + at)),
     comparison: {
-      lines: range(161),
+      lines: range(188),
       passThrough: 50,
       tools: 0,
-      paid: 120,
-      direct: range(211),
+      paid: 130,
+      direct: range(238),
       gcMarkup: range(30),
-      withGc: range(241),
-      savedAfterTools: range(91),
-      savedBeforeTools: range(91),
+      withGc: range(268),
+      savedAfterTools: range(108),
+      savedBeforeTools: range(108),
       uncovered: [],
     },
   });
-  const breaks = steps.filter(
-    (step, at) => step.kind === "gap" && step.from !== steps[at - 1]?.to,
-  );
-  expect(breaks).toEqual([]);
-  expect(steps.find(({ key }) => key === "direct")?.to).toBe(211);
-  expect(steps.at(-1)?.to).toBe(241);
+  expect(rows.map(({ label }) => label)).toEqual([
+    "T7",
+    "T6",
+    "T5",
+    "T4",
+    "T3",
+    "T2",
+    "Everything else",
+  ]);
+  expect(rows.reduce((sum, { paid }) => sum + paid, 0)).toBe(130);
+  expect(rows.reduce((sum, { hired }) => sum + hired, 0)).toBe(238);
 });

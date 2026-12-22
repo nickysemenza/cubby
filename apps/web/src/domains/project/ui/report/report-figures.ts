@@ -146,80 +146,51 @@ export const comparedRange = (
   return row.handsOff;
 };
 
-export interface BridgeStep {
+/** One trade on the paid against hired-out chart, or every trade left over. */
+export interface HireOutRow {
   key: string;
   label: string;
-  from: number;
-  to: number;
-  kind: "paid" | "gap" | "estimate";
+  paid: number;
+  hired: number;
 }
 
-const BRIDGE_TRADES = 5;
+const HIRE_OUT_TRADES = 6;
 
 /**
- * From what was paid to what hiring it out would have cost: the largest
- * trade gaps, the rest as one step, then general contractor markup. The rest
- * is the remainder, so the steps always end on the compared totals.
+ * The trades whose hired-out price is furthest from what was paid, largest
+ * difference first. "Everything else" is the remainder, so the rows always
+ * add up to the compared totals.
  */
-export function bridgeSteps(
+export function hireOutRows(
   report: Pick<ProjectReportOut, "trades" | "comparison">,
-): BridgeStep[] {
+): HireOutRow[] {
   const { comparison, trades } = report;
   if (!comparison) return [];
-  const gaps = trades
+  const rows = trades
     .flatMap((row) =>
       row.handsOff
         ? [
             {
               key: row.trade ?? "none",
               label: row.label,
-              gap: row.handsOff.likely - row.net,
+              paid: row.net,
+              hired: row.handsOff.likely,
             },
           ]
         : [],
     )
-    .sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap))
-    .slice(0, BRIDGE_TRADES);
-  let running = comparison.paid;
-  const steps: BridgeStep[] = [
-    { key: "paid", label: "You paid", from: 0, to: running, kind: "paid" },
-  ];
-  for (const { key, label, gap } of gaps) {
-    steps.push({ key, label, from: running, to: running + gap, kind: "gap" });
-    running += gap;
-  }
-  const direct = comparison.direct.likely;
-  if (Math.abs(direct - running) >= 0.5)
-    steps.push({
-      key: "rest",
-      label: "Everything else",
-      from: running,
-      to: direct,
-      kind: "gap",
-    });
-  const withGc = comparison.withGc.likely;
-  return [
-    ...steps,
-    {
-      key: "direct",
-      label: "Hiring each trade",
-      from: 0,
-      to: direct,
-      kind: "estimate",
-    },
-    {
-      key: "markup",
-      label: "General contractor",
-      from: direct,
-      to: withGc,
-      kind: "gap",
-    },
-    {
-      key: "with-gc",
-      label: "With a contractor",
-      from: 0,
-      to: withGc,
-      kind: "estimate",
-    },
-  ];
+    .filter(({ paid, hired }) => Math.abs(hired - paid) >= 0.5)
+    .sort((a, b) => Math.abs(b.hired - b.paid) - Math.abs(a.hired - a.paid))
+    .slice(0, HIRE_OUT_TRADES);
+  const rest = {
+    key: "rest",
+    label: "Everything else",
+    paid: comparison.paid - rows.reduce((sum, { paid }) => sum + paid, 0),
+    hired:
+      comparison.direct.likely -
+      rows.reduce((sum, { hired }) => sum + hired, 0),
+  };
+  return Math.abs(rest.paid) >= 0.5 || Math.abs(rest.hired) >= 0.5
+    ? [...rows, rest]
+    : rows;
 }

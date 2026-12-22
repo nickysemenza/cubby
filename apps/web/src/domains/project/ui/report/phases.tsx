@@ -3,6 +3,7 @@ import type {
   ProjectReportOut,
   ProjectReportOutline,
   ProjectReportPhase,
+  ProjectReportPhaseSpend,
 } from "@cubby/schemas/project-report";
 import {
   projectReportPhase,
@@ -17,7 +18,8 @@ import {
 } from "@cubby/schemas/task-fields";
 import { useId, useState } from "react";
 
-import { formatDateSpan } from "~/lib/date-span";
+import { dateSpanParts } from "~/lib/date-span";
+import { householdLocalDate } from "~/lib/household-date";
 import { DateSpanInput } from "~/ui/data-ink/date-span-input";
 import { Image } from "~/ui/domain/image";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -27,17 +29,9 @@ import { Input } from "~/ui/primitives/input";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-import {
-  Bar,
-  ESTIMATE_COLOR,
-  money,
-  moneyRange,
-  PAID_COLOR,
-  WorkedByLabel,
-} from "./report-parts";
+import { PhaseCosts } from "./phase-costs";
+import { WorkedByLabel } from "./report-parts";
 import { photosOf, type PhotoById } from "./report-photos";
-
-type Allocation = ProjectReportOut["phases"][number];
 
 export function PhaseGrid({
   report,
@@ -79,31 +73,12 @@ function PhaseCard({
   onEdit,
 }: {
   phase: ProjectReportPhase;
-  allocation: Allocation | undefined;
+  allocation: ProjectReportPhaseSpend | undefined;
   scale: number;
   photos: PhotoById;
   onEdit: () => void;
 }) {
   const [lead, ...more] = photosOf(photos, phase.imageIds);
-  const bars = [
-    {
-      key: "paid",
-      label: "Paid",
-      value: allocation?.net ?? 0,
-      color: PAID_COLOR,
-    },
-    ...(allocation?.handsOff
-      ? [
-          {
-            key: "hands-off",
-            label: "Hands-off",
-            value: allocation.handsOff.likely,
-            color: ESTIMATE_COLOR,
-            pattern: "dots" as const,
-          },
-        ]
-      : []),
-  ];
   return (
     <article
       data-report-phase={phase.key}
@@ -151,53 +126,28 @@ function PhaseCard({
         </div>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <WorkedByLabel value={phase.workedBy} />
-          <span>{formatDateSpan(phase.startDate, phase.endDate)}</span>
+          <span>
+            {
+              dateSpanParts(
+                phase.startDate,
+                phase.endDate,
+                householdLocalDate(),
+              ).label
+            }
+          </span>
         </p>
       </div>
       <p className="max-w-[60ch] text-base text-pretty text-foreground-secondary">
         {phase.description}
       </p>
       {phase.quantities.length > 0 ? (
-        <dl className="m-0 flex flex-wrap gap-x-5 gap-y-2">
-          {phase.quantities.map((row) => (
-            <div key={row.label} className="flex flex-col">
-              <dt className="text-2xs text-muted-foreground">{row.label}</dt>
-              <dd className="font-mono text-sm tabular-nums">{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-      <div className="flex flex-col gap-1">
-        {bars.map((bar) => (
-          <div
-            key={bar.key}
-            className="grid grid-cols-[4.5rem_minmax(0,1fr)_5rem] items-center gap-3 text-xs"
-          >
-            <span className="text-muted-foreground">{bar.label}</span>
-            <span className="relative h-2.5">
-              <Bar
-                to={Math.max(0, bar.value)}
-                scale={scale}
-                color={bar.color}
-                pattern={"pattern" in bar ? bar.pattern : undefined}
-              />
-            </span>
-            <span className="text-right font-mono tabular-nums">
-              {money(bar.value)}
-            </span>
-          </div>
-        ))}
-      </div>
-      {allocation?.handsOff || allocation?.outsideDates ? (
-        <p className="text-xs text-pretty text-muted-foreground">
-          {allocation.handsOff
-            ? `The estimate runs ${moneyRange(allocation.handsOff)}. `
-            : null}
-          {allocation.outsideDates
-            ? `${money(allocation.outsideDates)} of the paid amount is undated or dated outside this phase.`
-            : null}
+        <p className="max-w-[60ch] text-sm text-pretty text-muted-foreground">
+          {phase.quantities
+            .map((row) => `${row.label}: ${row.value}`)
+            .join("; ")}
         </p>
       ) : null}
+      {allocation ? <PhaseCosts allocation={allocation} scale={scale} /> : null}
     </article>
   );
 }

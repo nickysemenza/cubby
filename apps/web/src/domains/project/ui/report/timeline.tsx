@@ -96,7 +96,7 @@ export function ReportTimeline({
                     className={cn(
                       "font-mono text-2xs tabular-nums",
                       value < 0 && "text-positive",
-                      buckets.length > 9 && "max-@2xl:sr-only",
+                      buckets.length > 9 && "@max-2xl:sr-only",
                     )}
                   >
                     <span className="sr-only">{bucket.label} </span>
@@ -159,7 +159,7 @@ function TimelineRowView({
           displayWidth={96}
           preview={false}
           fit="cover"
-          className="max-@2xl:hidden size-10 shrink-0 rounded-well"
+          className="size-10 shrink-0 rounded-well @max-2xl:hidden"
         />
       ) : null}
       <span className="min-w-0 text-sm font-medium text-pretty">

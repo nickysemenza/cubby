@@ -1,15 +1,17 @@
 import type {
   ProjectReportCell,
+  ProjectReportCostSplit,
   ProjectReportEstimate,
   ProjectReportOut,
   ProjectReportOutline,
   ProjectReportPhase,
+  ProjectReportPhaseSpend,
   ProjectReportRange,
   ProjectReportTrade,
 } from "@cubby/schemas/project-report";
 import { TRADE_LABELS, type Trade } from "@cubby/schemas/task-fields";
 import { cents, dollars } from "@cubby/schemas/values/money";
-import { partition, sumBy } from "es-toolkit";
+import { groupBy, partition, sumBy } from "es-toolkit";
 
 /**
  * The project report's arithmetic. Every figure folds from one list of ledger
@@ -61,16 +63,19 @@ export function monthSpan(first: string, last: string): string[] {
 const dayOf = (value: string) => Date.parse(`${value}T00:00:00Z`) / 86_400_000;
 
 /**
- * The phase a cell belongs to: among phases listing its trade, the one whose
- * window holds its date, else the nearest. Overlapping windows and equal
+ * The phase a cell belongs to: the one that claims the expense by id, else
+ * among phases listing its trade, the one whose window holds its date, else
+ * the nearest. Overlapping windows and equal
  * distances go to the phase that starts first. Undated spend is placed only
  * when a single phase lists the trade.
  */
 export function phaseOfCell(
   phases: readonly ProjectReportPhase[],
-  cell: Pick<ProjectReportCell, "trade" | "date">,
+  cell: Pick<ProjectReportCell, "expenseId" | "trade" | "date">,
 ): string | null {
-  const { trade, date } = cell;
+  const { expenseId, trade, date } = cell;
+  const claimed = phases.find((phase) => phase.expenseIds.includes(expenseId));
+  if (claimed) return claimed.key;
   if (trade === null) return null;
   const candidates = phases.filter((phase) => phase.trades.includes(trade));
   const [only] = candidates;
@@ -99,6 +104,63 @@ function sumLines<K>(
     );
   }
   return totals;
+}
+
+function costSplit(
+  cells: readonly ProjectReportCell[],
+): ProjectReportCostSplit {
+  const of = (rows: readonly ProjectReportCell[]) =>
+    dollars(sumBy(rows, (row) => cents(row.net)));
+  const byType = groupBy(cells, (row) => row.costType ?? "none");
+  return {
+    materials: of(byType["materials"] ?? []),
+    services: of(byType["services"] ?? []),
+    tools: of(byType["tools"] ?? []),
+    net: of(cells),
+  };
+}
+
+const vendorSplits = (cells: readonly ProjectReportCell[]) =>
+  Object.values(groupBy(cells, (row) => row.vendorId ?? "none"))
+    .map((rows) => ({
+      id: rows[0]!.vendorId,
+      name: rows[0]!.vendorName,
+      ...costSplit(rows),
+    }))
+    .filter(
+      (row) =>
+        row.net !== 0 ||
+        row.materials !== 0 ||
+        row.services !== 0 ||
+        row.tools !== 0,
+    )
+    .sort((a, b) => b.net - a.net);
+
+/** Appliances and furniture cost the same whoever does the work; tools do not. */
+const isPassThrough = (cell: ProjectReportCell) =>
+  cell.trade === "appliances" && cell.costType !== "tools";
+
+function phaseHandsOff(
+  key: string,
+  cells: readonly ProjectReportCell[],
+  estimate: ProjectReportEstimate | null,
+): Pick<ProjectReportPhaseSpend, "handsOff" | "handsOffMaterials"> {
+  const lines = estimate?.lines.filter((line) => line.phaseKey === key) ?? [];
+  const passThrough = estimate
+    ? sumBy(cells.filter(isPassThrough), (row) => cents(row.net))
+    : 0;
+  if (lines.length === 0 && passThrough === 0)
+    return { handsOff: null, handsOffMaterials: null };
+  const total = lines.reduce(
+    (sum, line) => addRange(sum, mapRange(line, cents)),
+    mapRange(NO_RANGE, () => passThrough),
+  );
+  return {
+    handsOff: dollarRange(total),
+    handsOffMaterials: lines.some((line) => line.materials === null)
+      ? null
+      : dollars(passThrough + sumBy(lines, (line) => cents(line.materials!))),
+  };
 }
 
 function tradeRows(
@@ -184,7 +246,7 @@ function comparison(
     }
     paid += value;
     if (cell.costType === "tools") tools += value;
-    else if (appliance) passThrough += value;
+    else if (isPassThrough(cell)) passThrough += value;
   }
   const lines = sumLines(estimate, () => "all").get("all") ?? NO_RANGE;
   const markup: CentRange = {
@@ -223,7 +285,7 @@ export function foldProjectReport(
     ? monthSpan(dates[0]!.slice(0, 7), dates.at(-1)!.slice(0, 7))
     : [];
   const byMonth = new Map<string, number>();
-  const byPhase = new Map<string | null, number>();
+  const byPhase = new Map<string | null, ProjectReportCell[]>();
   const outsideDates = new Map<string, number>();
   let net = 0;
   let undated = 0;
@@ -234,7 +296,7 @@ export function foldProjectReport(
     else undated += value;
     if (!outline) continue;
     const key = phaseOfCell(outline.phases, cell);
-    add(byPhase, key, value);
+    byPhase.set(key, [...(byPhase.get(key) ?? []), cell]);
     const phase = outline.phases.find((row) => row.key === key);
     if (
       phase &&
@@ -243,10 +305,9 @@ export function foldProjectReport(
       add(outsideDates, phase.key, value);
   }
   const known = new Set(outline?.phases.map((phase) => phase.key));
-  const phaseHandsOff = sumLines(estimate, ({ phaseKey }) =>
+  const unphasedHandsOff = sumLines(estimate, ({ phaseKey }) =>
     phaseKey !== null && known.has(phaseKey) ? phaseKey : null,
-  );
-  const unphasedHandsOff = phaseHandsOff.get(null);
+  ).get(null);
   return {
     net: dollars(net),
     committed: dollars(sumBy(plannedCells, (cell) => cents(cell.net))),
@@ -255,15 +316,16 @@ export function foldProjectReport(
     undated: dollars(undated),
     trades: tradeRows(cells, months, estimate),
     phases: (outline?.phases ?? []).map(({ key }) => {
-      const handsOff = phaseHandsOff.get(key);
+      const claimed = byPhase.get(key) ?? [];
       return {
         key,
-        net: dollars(byPhase.get(key) ?? 0),
+        ...costSplit(claimed),
+        vendors: vendorSplits(claimed),
         outsideDates: dollars(outsideDates.get(key) ?? 0),
-        handsOff: handsOff ? dollarRange(handsOff) : null,
+        ...phaseHandsOff(key, claimed, estimate),
       };
     }),
-    unphased: dollars(byPhase.get(null) ?? 0),
+    unphased: costSplit(byPhase.get(null) ?? []).net,
     unphasedHandsOff: unphasedHandsOff ? dollarRange(unphasedHandsOff) : null,
     comparison: estimate ? comparison(cells, estimate) : null,
   };

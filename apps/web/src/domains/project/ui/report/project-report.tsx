@@ -8,37 +8,31 @@ import type {
 } from "@cubby/schemas/project-report";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { MarkdownText } from "~/entity/prose/markdown";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Image } from "~/ui/domain/image";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import type { parseProjectNotes } from "../project-notes-parser";
+import { CostStatement } from "./cost-statement";
 import { ReportCover, type CoverFigure } from "./cover";
 import { EvidenceSection } from "./evidence";
+import { HireOutCost, hireOutLead } from "./hire-out-cost";
 import { MoneyMatrix } from "./money-matrix";
 import { PhaseEditor, PhaseGrid } from "./phases";
-import { bridgeSteps, comparedRange, reportBuckets } from "./report-figures";
-import {
-  Bar,
-  ESTIMATE_COLOR,
-  money,
-  moneyRange,
-  PAID_COLOR,
-  ReportSection,
-} from "./report-parts";
+import { reportBuckets } from "./report-figures";
+import { money, moneyRange, ReportSection } from "./report-parts";
 import { photosOf, type ReportPhoto } from "./report-photos";
 import { ReportTimeline, type TimelineRow } from "./timeline";
 
 /** Budget facts the project's own report blocks already state. */
-interface ReportBudget {
+export interface ReportBudget {
   estimate: number | null;
   estimateUpper: number | null;
   actual: number;
@@ -186,9 +180,9 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "worth",
-            title: "What the work was worth",
-            lead: `Each step adds what a contractor would likely have charged beyond what you paid. Dotted bars are estimates.`,
-            body: <WorthBridge report={report} />,
+            title: "Cost of hiring it out",
+            lead: hireOutLead(comparison),
+            body: <HireOutCost report={report} />,
           },
         ]
       : []),
@@ -196,9 +190,9 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "timeline",
-            title: "How it unfolded",
+            title: "Timeline",
             lead: outline
-              ? "Pick a phase to read about it. Phase costs are allocated from trades and dates."
+              ? "Select a phase to go to it. Cubby assigns costs to phases by trade and date."
               : undefined,
             body: (
               <ReportTimeline report={report} buckets={buckets} rows={rows} />
@@ -210,8 +204,8 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "money",
-            title: "Where the money went",
-            lead: "US dollars paid, net of credits. Outlined cells are net refunds.",
+            title: "Spend by trade",
+            lead: "US dollars paid, after credits. An outlined cell is a net refund.",
             body: (
               <MoneyMatrix
                 report={report}
@@ -226,7 +220,7 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "phases",
-            title: "Phase by phase",
+            title: "Phases",
             body: (
               <PhaseGrid
                 report={report}
@@ -248,14 +242,14 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "paid",
-            title: "Who was paid",
+            title: "Vendors",
             body: (
               <div className="grid min-w-0 gap-8 @4xl:grid-cols-[3fr_2fr]">
                 <div className="min-w-0">{props.vendors}</div>
                 {props.funding ? (
                   <div className="flex min-w-0 flex-col gap-3">
                     <h4 className="font-editorial text-xl font-medium">
-                      Who funded it
+                      Funding
                     </h4>
                     {props.funding}
                   </div>
@@ -278,9 +272,9 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "costs",
-            title: "Statement of costs",
+            title: "Cost statement",
             body: (
-              <StatementOfCosts
+              <CostStatement
                 report={report}
                 budget={budget}
                 notes={props.budgetNotes}
@@ -292,7 +286,7 @@ export function ProjectReport(props: ProjectReportProps) {
     outline || report.estimate
       ? {
           id: "evidence",
-          title: "Evidence and method",
+          title: "Sources and method",
           body: (
             <EvidenceSection
               report={report}
@@ -309,8 +303,8 @@ export function ProjectReport(props: ProjectReportProps) {
         }
       : {
           id: "story",
-          title: "Add the story",
-          lead: "Copy this project for Claude or ChatGPT. It can draft the phases, then research what contractors would have charged, and save both here.",
+          title: "Add phases and an estimate",
+          lead: "Copy this project into Claude or ChatGPT. It can draft the phases and research contractor prices. It needs Cubby access to save them here.",
           body: (
             <div className="flex flex-wrap gap-2 print:hidden">{actions}</div>
           ),
@@ -529,11 +523,11 @@ function beforeAfterChapter(
   return [
     {
       id: "photos",
-      title: outline ? "From this, to this" : "Photos",
+      title: outline ? "Before and after" : "Photos",
       aside: more,
       body: (
         <div
-          className="max-@2xl:grid-cols-1! grid gap-1.5"
+          className="grid gap-1.5 @max-2xl:grid-cols-1!"
           style={{
             gridTemplateColumns: `repeat(${chosen.length}, minmax(0, 1fr))`,
           }}
@@ -559,71 +553,6 @@ function beforeAfterChapter(
       ),
     },
   ];
-}
-
-function WorthBridge({ report }: { report: ProjectReportOut }) {
-  const steps = bridgeSteps(report);
-  const comparison = report.comparison!;
-  const labor = report.outline?.content.labor;
-  const ends = steps.flatMap(({ from, to }) => [from, to]);
-  const scale = Math.max(1, ...ends);
-  const floor = Math.min(0, ...ends);
-  const saved = comparison.savedAfterTools;
-  const unpriced = report.net - comparison.paid;
-  const hourly =
-    labor && labor.hoursLow > 0 && saved.likely > 0
-      ? `, or ${money(saved.likely / labor.hoursHigh)} to ${money(saved.likely / labor.hoursLow)} for each of your estimated ${formatCount(labor.hoursLow)} to ${formatCount(labor.hoursHigh)} hours`
-      : "";
-  return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <ol className="m-0 flex list-none flex-col gap-1 p-0">
-        {steps.map((step) => {
-          const total = step.kind !== "gap";
-          const change = step.to - step.from;
-          return (
-            <li
-              key={step.key}
-              className="grid break-inside-avoid grid-cols-[7.5rem_minmax(0,1fr)_5.5rem] items-center gap-3 text-sm @2xl:grid-cols-[11rem_minmax(0,1fr)_6.5rem]"
-            >
-              <span className={total ? "font-medium" : undefined}>
-                {step.label}
-              </span>
-              <span className="relative h-6">
-                <Bar
-                  from={step.from}
-                  to={step.to}
-                  scale={scale}
-                  floor={floor}
-                  color={step.kind === "paid" ? PAID_COLOR : ESTIMATE_COLOR}
-                  pattern={step.kind === "paid" ? undefined : "dots"}
-                />
-              </span>
-              <span className="text-right font-mono tabular-nums">
-                {total ? "" : change > 0 ? "+" : ""}
-                {money(total ? step.to : change)}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-      <p className="max-w-[64ch] text-base text-pretty">
-        Doing it yourself likely saved {money(saved.likely)} against hiring each
-        trade{hourly}.{" "}
-        <span className="text-foreground-secondary">
-          The range is {moneyRange(saved)}.
-          {comparison.tools > 0
-            ? ` That is after ${money(comparison.tools)} of tools you kept; without them it is ${money(comparison.savedBeforeTools.likely)}.`
-            : ""}
-          {Math.abs(unpriced) >= 1
-            ? ` ${money(unpriced)} you paid is left out because nobody priced that work.`
-            : ""}
-          {report.committed > 0
-            ? ` ${money(report.committed)} of planned spend is not in it yet.`
-            : ""}
-        </span>
-      </p>
-    </div>
-  );
 }
 
 function Notes({
@@ -660,107 +589,6 @@ function Notes({
           ))}
         </ol>
       ) : null}
-    </div>
-  );
-}
-
-function StatementOfCosts({
-  report,
-  budget,
-  notes,
-}: {
-  report: ProjectReportOut;
-  budget: ReportBudget | null;
-  notes: ReactNode;
-}) {
-  const sum = (key: "materials" | "services" | "tools") => {
-    const total = report.trades.reduce((value, row) => value + row[key], 0);
-    return total === 0 ? "–" : money(total);
-  };
-  const { comparison } = report;
-  const facts = [
-    ...(budget
-      ? [
-          ["Recorded charges", money(budget.actual)],
-          ...(budget.credits > 0
-            ? [["Credits and refunds", money(-budget.credits)]]
-            : []),
-        ]
-      : []),
-    ["Spent, net of credits", money(report.net)],
-    ...(report.committed > 0
-      ? [["Planned, not in any total", money(report.committed)]]
-      : []),
-  ];
-  return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <StaticTable
-        aria-label="Costs by trade"
-        className="text-sm"
-        rows={report.trades}
-        rowKey={(row) => row.trade ?? "none"}
-        stickyFirstColumn
-        footerClassName="border-t border-foreground font-semibold"
-        columns={[
-          {
-            id: "trade",
-            header: "Trade",
-            rowHeader: true,
-            cell: (row) => row.label,
-            footer: "Total",
-          },
-          ...(["materials", "services", "tools"] as const).map((key) => ({
-            id: key,
-            header: {
-              materials: "Materials",
-              services: "Services",
-              tools: "Tools",
-            }[key],
-            numeric: true,
-            cell: (row: ProjectReportOut["trades"][number]) =>
-              row[key] === 0 ? (
-                <span className="text-muted-foreground">–</span>
-              ) : (
-                money(row[key])
-              ),
-            footer: sum(key),
-          })),
-          {
-            id: "net",
-            header: "Paid",
-            numeric: true,
-            cell: (row) => money(row.net),
-            footer: money(report.net),
-          },
-          ...(comparison
-            ? [
-                {
-                  id: "handsOff",
-                  header: "Hands-off, estimated",
-                  numeric: true,
-                  cell: (row: ProjectReportOut["trades"][number]) => {
-                    const value = comparedRange(row, comparison)?.likely;
-                    return value ? (
-                      money(value)
-                    ) : (
-                      <span className="text-muted-foreground">–</span>
-                    );
-                  },
-                  footer: money(comparison.direct.likely),
-                },
-              ]
-            : []),
-        ]}
-      />
-      <dl className="m-0 grid max-w-md grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-1 text-sm">
-        {facts.map(([label, value]) => (
-          <Fragment key={label}>
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="text-right font-mono tabular-nums">{value}</dd>
-          </Fragment>
-        ))}
-      </dl>
-      {notes}
     </div>
   );
 }
