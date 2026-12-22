@@ -23,6 +23,8 @@ import {
 } from "~/lib/operation-result";
 import { recordResponse } from "~/lib/request-id";
 
+import { claimEarlyRead } from "./early-list-read";
+
 type DispatchItem = {
   operation: OperationId;
   input: OperationWireValue;
@@ -43,7 +45,8 @@ export type OperationFetch = (
   init: RequestInit,
 ) => Promise<Response>;
 
-const browserFetch: OperationFetch = (url, init) => fetch(url, init);
+const browserFetch: OperationFetch = (url, init) =>
+  claimEarlyRead(url, init) ?? fetch(url, init);
 
 // One page can flush reads in separate tasks or header groups. Every query
 // HTTP request, including singletons and fallback, shares the same budget.

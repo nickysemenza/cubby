@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { RouteErrorComponent, RouteNotFound } from "#web/route-chrome";
 import { RootComponent } from "#web/route-page/shell/ui/root-shell";
+import { earlyListReadScript } from "~/integrations/tanstack-query/early-list-read";
 import { getClientAuthed, getGuardSession } from "~/lib/auth-guard";
 import {
   buildMetadataQueryOptions,
@@ -139,6 +140,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: appearanceScript }} />
+        <script dangerouslySetInnerHTML={{ __html: earlyListReadScript }} />
         <HeadContent />
       </head>
       <body>

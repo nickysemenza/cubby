@@ -69,14 +69,18 @@ const renderIndexPageImpl = (entity: RoutedEntity): string => {
   );
 };
 
-/** Lists whose server render the light-page cookie can turn off, on trial. */
-const LIGHT_PAGE_TRIAL: ReadonlySet<string> = new Set(["product"]);
+/**
+ * Lists the browser renders. Rendering one on the server fills the isolate's
+ * 128 MB, and production then spends most of the request collecting garbage.
+ * The server still gates sign-in and sends the shell and title. A list added
+ * here also needs its opening read in `early-list-read.ts`.
+ */
+const BROWSER_RENDERED_LISTS: ReadonlySet<string> = new Set(["product"]);
 
 const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
   const { stem, basePath } = browserRoutes(entity);
   const page = `${pascalCase(basePath)}Page`;
   const plural = entity.inspector.plural ?? entity.inspector.singular;
-  const lightPageTrial = listed && LIGHT_PAGE_TRIAL.has(entity.key);
   const imports = [
     'import { createFileRoute, stripSearchParams } from "@tanstack/react-router";',
     "",
@@ -84,11 +88,6 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
     'import { ensureEntityMetadata } from "~/entity/metadata";',
     ...(listed && entity.route.listReadProjection
       ? [importLine(entity.route.listReadProjection)]
-      : []),
-    ...(lightPageTrial
-      ? [
-          'import { lightListPageSsr } from "~/entity/entity-list/light-list-page";',
-        ]
       : []),
     ...(listed
       ? [
@@ -106,7 +105,7 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
       ? `const ${page}Loader = entityListLoader(${JSON.stringify(entity.key)}${entity.route.listReadProjection ? `, ${entity.route.listReadProjection.export}` : ""});\n\n`
       : "") +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/`)})({\n` +
-    (lightPageTrial ? "  ssr: lightListPageSsr,\n" : "") +
+    (BROWSER_RENDERED_LISTS.has(entity.key) ? "  ssr: false,\n" : "") +
     `  beforeLoad: ({ context }) => ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}).then(() => undefined),\n` +
     `  validateSearch: entitySearch.validate,\n` +
     `  search: { middlewares: [stripSearchParams(entitySearch.defaults)] },\n` +

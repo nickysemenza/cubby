@@ -1,0 +1,112 @@
+import { browserOperationPath } from "~/lib/browser-operation-path";
+import { operationTraceHeaders } from "~/lib/operation-observability";
+import { STRONG_READ_HEADER } from "~/lib/read-consistency";
+
+/**
+ * The first read of each browser-rendered list at its plain URL, exactly as the
+ * route loader sends it. `early-list-read.unit.test.ts` holds the two together.
+ */
+export const EARLY_LIST_READS = {
+  "/products": {
+    operation: "entity.list",
+    input: {
+      filters: {},
+      sort: [{ orderBy: "createdAt", direction: "desc" }],
+      pagination: { pageIndex: 0, pageSize: 100 },
+      includeCount: false,
+      fields: [
+        "brandId",
+        "brandName",
+        "category",
+        "categoryId",
+        "classificationEvidence",
+        "componentCount",
+        "cost",
+        "dataQuality",
+        "displayCover",
+        "expenseCount",
+        "id",
+        "ingredient",
+        "inventoryEntry",
+        "machinery",
+        "model",
+        "name",
+        "notes",
+        "owners",
+        "price",
+        "primaryGtin",
+        "primaryPlacement",
+        "purchaseDate",
+        "stockStatus",
+        "unitPrice",
+        "unitPriceLabel",
+      ],
+      entity: "product",
+    },
+  },
+} as const;
+
+type EarlyRead = {
+  url: string;
+  body: string;
+  at: number;
+  response: Promise<Response>;
+};
+
+declare global {
+  interface Window {
+    __cubbyEarlyRead?: EarlyRead;
+  }
+}
+
+const requests = Object.fromEntries(
+  Object.entries(EARLY_LIST_READS).map(([path, read]) => [
+    path,
+    {
+      url: browserOperationPath(read.operation),
+      body: JSON.stringify(read),
+      headers: {
+        ...operationTraceHeaders({
+          operation: read.operation,
+          kind: "query",
+          entity: read.input.entity,
+        }),
+        "content-type": "application/json",
+        "x-cubby-surface": "browser",
+      },
+    },
+  ]),
+);
+
+/**
+ * Inlined into <head> so a list's rows are on their way while the browser
+ * still loads the code that would ask for them. A URL with any search or
+ * filter reads the ordinary way.
+ */
+export const earlyListReadScript = `(function(){if(location.search)return;var r=${JSON.stringify(requests)}[location.pathname];if(!r)return;var p=fetch(r.url,{method:"POST",headers:r.headers,body:r.body});p.catch(function(){});window.__cubbyEarlyRead={url:r.url,body:r.body,at:performance.now(),response:p}})()`;
+
+const EARLY_READ_MAX_AGE_MS = 30_000;
+
+/**
+ * Hand the document's early read to the first identical request, once. A
+ * refetch after a write is never answered by it, and a failed early read is
+ * simply sent again.
+ */
+export function claimEarlyRead(
+  url: string,
+  init: RequestInit,
+): Promise<Response> | undefined {
+  if (typeof window === "undefined") return undefined;
+  const early = window.__cubbyEarlyRead;
+  if (!early || early.url !== url || early.body !== init.body) return undefined;
+  delete window.__cubbyEarlyRead;
+  if (
+    performance.now() - early.at > EARLY_READ_MAX_AGE_MS ||
+    new Headers(init.headers).has(STRONG_READ_HEADER)
+  )
+    return undefined;
+  return early.response.then(
+    (response) => (response.ok ? response : fetch(url, init)),
+    () => fetch(url, init),
+  );
+}
