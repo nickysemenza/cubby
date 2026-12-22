@@ -1179,7 +1179,8 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   useEffect(() => {
     if (!isHostedRecords() || !editable || EditOverride) return;
     const request = editRequestFor<E>(queryClient, entity, record);
-    if (readHostedDraft(hostedDraftKey(request))) setEditing(true);
+    const draftKey = hostedDraftKey(request);
+    if (draftKey && readHostedDraft(draftKey, {})) setEditing(true);
     // oxlint-disable-next-line react/exhaustive-deps -- only a newly opened record restores; the page is keyed by record.
   }, []);
 

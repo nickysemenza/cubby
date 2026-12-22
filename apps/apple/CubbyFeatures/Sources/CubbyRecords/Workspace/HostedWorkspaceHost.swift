@@ -160,8 +160,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         isSpare = false
         opening = (.now, true)
         guard current, bridgeReady, error == nil else { return retry() }
-        flushRefresh()
         let attempt = beginAttempt()
+        // Writes the spare slept through. A refresh belongs to the attempt it starts in.
+        flushRefresh()
         Task { [weak self] in
             guard let self, await authorized(attempt) else { return }
             do {
@@ -170,7 +171,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
                 if await authorized(attempt) { retry() }
             }
         }
-        expectReady(within: .seconds(5), attempt: attempt) { $0.retry() }
+        // The page reports a slow read as it stands after 8 seconds; reloading sooner restarts it.
+        expectReady(within: .seconds(10), attempt: attempt) { $0.retry() }
     }
 
     private func beginAttempt() -> UUID {
@@ -291,8 +293,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     }
 
     /// A hidden page waits until it is seen, so one write does not make every retained page refetch.
+    /// A spare waits for `open`.
     private func flushRefresh() {
-        guard isVisible, bridgeReady, !pendingRefresh.isEmpty else { return }
+        guard isVisible, !isSpare, bridgeReady, !pendingRefresh.isEmpty else { return }
         let keys = pendingRefresh
         pendingRefresh = []
         // Only hosted records understand a narrower refresh.

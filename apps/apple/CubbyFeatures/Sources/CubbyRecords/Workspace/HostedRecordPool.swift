@@ -65,11 +65,14 @@ package final class HostedRecordPool<Host: HostedRecordRetaining> {
     }
 
     /// `owner`'s screen is covered, or its tab is hidden. It keeps its web view while there is room.
-    package func hide(owner: UUID) {
-        guard let index = entries.firstIndex(where: { $0.owner == owner }) else { return }
+    @discardableResult
+    package func hide(owner: UUID) -> Host? {
+        guard let index = entries.firstIndex(where: { $0.owner == owner }) else { return nil }
+        let host = entries[index].host
         entries[index].isVisible = false
-        entries[index].host.setVisible(false)
+        host.setVisible(false)
         trim()
+        return host
     }
 
     /// `owner`'s screen is gone. Only an unsaved draft outlives it.

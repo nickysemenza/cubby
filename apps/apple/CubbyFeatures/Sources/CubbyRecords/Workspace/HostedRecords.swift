@@ -67,7 +67,9 @@ package final class HostedRecords {
         return host
     }
 
-    func hide(owner: UUID) { pool.hide(owner: owner) }
+    /// The handlers hold the screen, whose end is what releases its web view, so a hidden page keeps
+    /// none. `show` installs them again.
+    func hide(owner: UUID) { pool.hide(owner: owner)?.handlers = .init() }
     func release(owner: UUID) { pool.release(owner: owner) }
 
     /// Loads the spare when there is none and room for it.

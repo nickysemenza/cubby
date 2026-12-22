@@ -62,8 +62,14 @@ package struct HostedRecordView: View {
             .refreshControl { slot.host?.refreshAll() }
         #endif
         .toolbar { toolbar }
-        .onAppear { show() }
-        .onDisappear { HostedRecords.shared.hide(owner: slot.id) }
+        .onAppear {
+            slot.isOnScreen = true
+            show()
+        }
+        .onDisappear {
+            slot.isOnScreen = false
+            HostedRecords.shared.hide(owner: slot.id)
+        }
         .onChange(of: model.nativeWorkspaces.identityGeneration) { _, _ in show() }
         .onChange(of: shown) { _, _ in show() }
         .navigationDestination(item: $opened) { record in
@@ -93,7 +99,8 @@ package struct HostedRecordView: View {
     }
 
     private func show() {
-        guard model.phase == .signedIn else { return }
+        // A covered screen can still see changes; it opens its page when it returns.
+        guard slot.isOnScreen, model.phase == .signedIn else { return }
         slot.host = HostedRecords.shared.show(
             shown, owner: slot.id, model: model,
             handlers: .init(
@@ -146,6 +153,7 @@ package struct HostedRecordView: View {
 @Observable
 private final class HostedRecordSlot {
     @ObservationIgnored let id = UUID()
+    @ObservationIgnored var isOnScreen = false
     var host: HostedWorkspaceHost?
 
     isolated deinit { HostedRecords.shared.release(owner: id) }

@@ -496,33 +496,39 @@ test("Hosted records open, edit and restore Products without leaving the page", 
   ).toBeVisible();
   await expect(page.locator("[data-record-stepper]")).toHaveCount(0);
 
-  const draftKeys = () =>
-    page.evaluate(() =>
-      Object.keys(localStorage).filter((key) => key.includes("hosted-draft")),
-    );
+  // A filtered list is not the way back to this record's own list.
+  await page.evaluate(() => {
+    const link = document.createElement("a");
+    link.href = "/products?searchQuery=kettle";
+    link.id = "filtered-list";
+    document.querySelector("main")?.append(link);
+    link.click();
+    link.remove();
+  });
+  await expect(
+    page.getByText("Open this page from Cubby's navigation."),
+  ).toBeVisible();
+  expect(await workspaceMessages(page)).not.toContainEqual({
+    version: 1,
+    type: "close",
+  });
+
+  // Another client changes the very field a killed page was editing.
   await page.getByRole("button", { name: "Edit Product" }).click();
-  await notes.fill("Draft of a deleted kettle");
-  await expect.poll(async () => (await draftKeys()).length).toBe(1);
-  // Reusing the view keeps the draft; deleting its record drops it.
-  await open(lanternPath);
+  await notes.fill("Third kettle note");
+  await expect(unsaved).toHaveText("Unsaved · Notes");
+  const contested = await entityApi(page.request).update("product", kettle.id, {
+    notes: "Their kettle note",
+  });
+  expect(contested.ok(), await contested.text()).toBeTruthy();
+  await page.reload();
+  await expect(notes).toHaveValue("Third kettle note");
   await expect(
-    page.getByRole("heading", { level: 1, name: "Woven lantern" }),
+    page.getByText(/^Notes changed since you started this edit/u),
   ).toBeVisible();
+  await editor.getByRole("button", { name: "Save" }).click();
   await expect(editor).toHaveCount(0);
-  const [savedKey] = await draftKeys();
-  const savedDraft = await page.evaluate(
-    (key) => localStorage.getItem(key!),
-    savedKey,
-  );
-  await page.evaluate((key) => localStorage.removeItem(key!), savedKey);
-  await open(kettlePath);
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Copper kettle three" }),
-  ).toBeVisible();
-  await page.evaluate(([key, draft]) => localStorage.setItem(key!, draft!), [
-    savedKey,
-    savedDraft,
-  ] as const);
+
   const recordURL = page.url();
   await page.getByRole("button", { name: "More actions" }).first().click();
   await page
@@ -538,7 +544,6 @@ test("Hosted records open, edit and restore Products without leaving the page", 
     .poll(() => workspaceMessages(page))
     .toContainEqual({ version: 1, type: "close" });
   expect(page.url()).toBe(recordURL);
-  expect(await draftKeys()).toEqual([]);
 
   // An empty list and a failed read both still report.
   await page.goto("/products?nativeWorkspace=records&searchQuery=zzqxnomatch");

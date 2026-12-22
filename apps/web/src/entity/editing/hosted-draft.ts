@@ -1,6 +1,7 @@
 import { isEqual } from "es-toolkit";
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import type { FieldValues, UseFormReturn } from "react-hook-form";
+import { toast } from "sonner";
 import { z } from "zod";
 
 import {
@@ -18,13 +19,27 @@ import {
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** JSON has no Date or undefined; an entry with neither key is a cleared field. */
+const storedValue = z.object({
+  json: z.json().optional(),
+  date: z.iso.datetime().optional(),
+});
+type StoredValue = z.infer<typeof storedValue>;
+/** `base` is what the record held when the edit began. */
 const storedDraft = z.object({
   savedAt: z.number(),
   values: z.record(
     z.string(),
-    z.object({ json: z.json().optional(), date: z.iso.datetime().optional() }),
+    z.object({ value: storedValue, base: storedValue }),
   ),
 });
+
+/** Null for a File or Blob, which is outside the editor's value schema. */
+function toStored(value: unknown) {
+  const parsed = entityEditValueBagSchema.safeParse({ value });
+  if (!parsed.success) return null;
+  const kept = parsed.data.value;
+  return kept instanceof Date ? { date: kept } : { json: kept };
+}
 
 type DraftRequest = {
   entity: string;
@@ -47,44 +62,19 @@ export function hostedDraftKey(request: DraftRequest): string | null {
   const user = getMutationAttemptActorScope();
   const record = recordId.safeParse(request.record);
   if (!isKnownActorScope(user) || !record.success) return null;
-  return `${recordPrefix(user, request.entity, record.data.id)}${request.intent}`;
+  return `cubby.hosted-draft:${user}:${request.entity}:${record.data.id}:${request.intent}`;
 }
 
-const recordPrefix = (user: string, entity: string, id: string) =>
-  `cubby.hosted-draft:${user}:${entity}:${id}:`;
+type HostedDraft = {
+  values: EntityEditValueBag;
+  /** What each edit was based on, where the record has since changed. */
+  outdated: Map<string, StoredValue>;
+};
 
-const deletion = z.object({
-  deletedReferences: z.array(z.object({ entity: z.string(), id: z.string() })),
-});
-/** Editor commands and generated mutations wrap the same delete result. */
-const deletionResult = z.union([
-  deletion,
-  z.object({ result: deletion }).transform(({ result }) => result),
-  z.object({ receipt: deletion }).transform(({ receipt }) => receipt),
-]);
-
-/** A deleted record's drafts go with it, whichever surface deleted it. */
-export function clearDeletedDrafts(result: unknown) {
-  const deleted = deletionResult.safeParse(result);
-  if (!deleted.success) return;
-  const user = getMutationAttemptActorScope();
-  const prefixes = deleted.data.deletedReferences.map(({ entity, id }) =>
-    recordPrefix(user, entity, id),
-  );
-  try {
-    const keys = Array.from({ length: localStorage.length }, (_, index) =>
-      localStorage.key(index),
-    );
-    for (const key of keys)
-      if (key && prefixes.some((prefix) => key.startsWith(prefix)))
-        localStorage.removeItem(key);
-  } catch {
-    // SILENT: blocked storage holds no draft.
-  }
-}
-
-export function readHostedDraft(key: string | null): EntityEditValueBag | null {
-  if (key === null) return null;
+export function readHostedDraft(
+  key: string,
+  baseline: FieldValues,
+): HostedDraft | null {
   try {
     const raw = localStorage.getItem(key);
     if (raw === null) return null;
@@ -93,12 +83,23 @@ export function readHostedDraft(key: string | null): EntityEditValueBag | null {
       localStorage.removeItem(key);
       return null;
     }
-    return Object.fromEntries(
-      Object.entries(draft.data.values).map(([field, { json, date }]) => [
-        field,
-        date === undefined ? json : new Date(date),
-      ]),
-    );
+    const fields = Object.entries(draft.data.values);
+    return {
+      values: Object.fromEntries(
+        fields.map(([field, { value }]) => [
+          field,
+          value.date === undefined ? value.json : new Date(value.date),
+        ]),
+      ),
+      outdated: new Map(
+        fields.flatMap(([field, { base }]) =>
+          JSON.stringify(base) ===
+          JSON.stringify(toStored(baseline[field]) ?? {})
+            ? []
+            : [[field, base]],
+        ),
+      ),
+    };
   } catch {
     // SILENT: blocked or corrupt storage behaves as no draft.
     return null;
@@ -106,18 +107,19 @@ export function readHostedDraft(key: string | null): EntityEditValueBag | null {
 }
 
 /** Keeps the values that differ from the baseline; none left removes the draft.
- * A File or Blob is outside the editor's value schema, so it is never stored. */
+ * An outdated field keeps its older base, so every restore warns again. */
 export function saveHostedDraft(
   key: string,
   values: FieldValues,
   baseline: FieldValues,
+  outdated?: HostedDraft["outdated"],
 ) {
   const dirty = Object.entries(values).flatMap(([field, value]) => {
     if (isEqual(value, baseline[field])) return [];
-    const parsed = entityEditValueBagSchema.safeParse({ [field]: value });
-    if (!parsed.success) return [];
-    const kept = parsed.data[field];
-    return [[field, kept instanceof Date ? { date: kept } : { json: kept }]];
+    const stored = toStored(value);
+    if (stored === null) return [];
+    const base = outdated?.get(field) ?? toStored(baseline[field]) ?? {};
+    return [[field, { value: stored, base }]];
   });
   try {
     if (dirty.length === 0) localStorage.removeItem(key);
@@ -145,12 +147,20 @@ export function useHostedDraft({
   dirty,
   request,
   form,
+  fieldLabel,
 }: {
   open: boolean;
   dirty: boolean;
   request: DraftRequest;
   form: UseFormReturn<FieldValues>;
+  fieldLabel: (field: string) => string;
 }) {
+  const warnOutdated = useEffectEvent((fields: string[]) => {
+    toast.warning(
+      `${fields.map(fieldLabel).join(", ")} changed since you started this edit. Saving replaces the newer value.`,
+      { duration: Number.POSITIVE_INFINITY },
+    );
+  });
   const unsaved = open && dirty;
   useEffect(() => {
     if (!unsaved || !isHostedRecords()) return;
@@ -166,12 +176,20 @@ export function useHostedDraft({
   useEffect(() => {
     if (key === null) return;
     const baseline = form.formState.defaultValues ?? {};
-    for (const [field, value] of Object.entries(readHostedDraft(key) ?? {}))
+    const draft = readHostedDraft(key, baseline);
+    const outdated = draft?.outdated ?? new Map<string, StoredValue>();
+    for (const [field, value] of Object.entries(draft?.values ?? {}))
       if (field in baseline) form.setValue(field, value, { shouldDirty: true });
+    // Both sides may have made the same edit, which leaves nothing to replace.
+    for (const field of outdated.keys())
+      if (!form.getFieldState(field).isDirty) outdated.delete(field);
+    if (outdated.size > 0) warnOutdated([...outdated.keys()]);
     // A save or confirmed discard resets the form, which empties the draft.
     // Mounting a structured control can normalize a value nobody edited, so
     // the form's own dirty state decides what is kept.
-    const subscription = form.watch((values) =>
+    const subscription = form.watch((values) => {
+      for (const field of outdated.keys())
+        if (!form.getFieldState(field).isDirty) outdated.delete(field);
       saveHostedDraft(
         key,
         Object.fromEntries(
@@ -180,8 +198,9 @@ export function useHostedDraft({
           ),
         ),
         form.formState.defaultValues ?? {},
-      ),
-    );
+        outdated,
+      );
+    });
     return () => subscription.unsubscribe();
   }, [key, form]);
 }

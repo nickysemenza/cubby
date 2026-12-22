@@ -16,6 +16,7 @@ import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider"
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
+import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { authClient } from "~/lib/auth-client";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
 import { useDebug } from "~/lib/hooks/use-debug";
@@ -207,10 +208,11 @@ export function RootComponent() {
   );
 }
 
-/** The ordinary shell's sheet bounds above the keyboard, plus the page opens
- * and reports native relies on. */
+/** The ordinary shell's sheet bounds above the keyboard and live household
+ * changes, plus the page opens and reports native relies on. */
 function HostedRecordsPage() {
   useAppViewportBounds();
+  useDatabaseChanges();
   useHostedRecordsPage();
   return null;
 }

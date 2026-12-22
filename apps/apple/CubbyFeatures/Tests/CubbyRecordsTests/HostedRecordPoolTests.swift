@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyKit
 import Foundation
 import Testing
@@ -139,6 +140,26 @@ struct HostedRecordPoolTests {
         pool.dropClean()
         #expect(!visible.stopped && !draft.stopped)
         #expect(clean.stopped && spare.stopped)
+    }
+
+    /// A popped screen releases its page by going away, so its page must not keep it.
+    @Test func aHiddenPageLetsGoOfItsScreen() {
+        final class Screen {}
+        let model = AppModel.preview(signedIn: true)
+        model.nativeWorkspaces.bootstrap = { _, _, _, _ in throw URLError(.notConnectedToInternet) }
+        let owner = UUID()
+        weak var held: Screen?
+        do {
+            let screen = Screen()
+            held = screen
+            _ = HostedRecords.shared.show(
+                path("PRD-A"), owner: owner, model: model,
+                handlers: .init(close: { withExtendedLifetime(screen) {} }))
+        }
+        #expect(held != nil)
+        HostedRecords.shared.hide(owner: owner)
+        #expect(held == nil)
+        HostedRecords.shared.release(owner: owner)
     }
 
     @Test func signedOutPagesAreReplaced() {

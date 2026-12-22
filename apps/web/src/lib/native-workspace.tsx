@@ -10,7 +10,6 @@ import { postNativeWorkspaceMessage } from "./native-workspace/bridge";
 import { isHostedRecords } from "./native-workspace/records";
 export type { NativeWorkspaceMessage } from "./native-workspace/contract";
 
-import { clearDeletedDrafts } from "~/entity/editing/hosted-draft";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import {
@@ -208,13 +207,15 @@ export function useHostedRecordsPage() {
   }, [settledPath, opened]);
 }
 
-/** A hosted record leaving for its own list: native owns that way back. */
+/** A hosted record leaving for its own list: native owns that way back. A
+ * filtered list is another page, not the way back. */
 function returnsToList(current: URL, next: URL) {
   const record = isHostedRecords() ? recordShortcode(current.pathname) : null;
   return (
     record !== null &&
     next.origin === current.origin &&
-    next.pathname === generatedBrowserRoutes[record.type]?.routes.list
+    next.pathname === generatedBrowserRoutes[record.type]?.routes.list &&
+    [...next.searchParams.keys()].every((key) => key === "nativeWorkspace")
   );
 }
 
@@ -310,9 +311,10 @@ export function NativeWorkspaceBridge() {
     const unsubscribe = queryClient.getMutationCache().subscribe((event) => {
       if (event.type === "updated" && event.action.type === "success") {
         if (isHostedRecords()) {
-          const { data, variables } = event.mutation.state;
-          clearDeletedDrafts(data);
-          void postHostedChange(event.mutation.meta, variables);
+          void postHostedChange(
+            event.mutation.meta,
+            event.mutation.state.variables,
+          );
         } else postNativeWorkspaceMessage({ type: "changed" });
       }
     });

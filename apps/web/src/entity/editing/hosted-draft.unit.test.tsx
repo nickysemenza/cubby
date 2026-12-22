@@ -10,7 +10,6 @@ import {
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 
 import {
-  clearDeletedDrafts,
   hostedDraftKey,
   readHostedDraft,
   saveHostedDraft,
@@ -70,25 +69,31 @@ describe("hosted draft", () => {
       },
       { name: "Example", notes: "Old", brand: "Example Co" },
     );
-    const draft = readHostedDraft(key);
+    const draft = readHostedDraft(key, {})?.values;
     expect(draft).toEqual({ notes: "New", brand: undefined, day });
     expect(Object.keys(draft ?? {})).toContain("brand");
   });
 
-  it("removes only a deleted record's drafts", () => {
+  it("names a restored field the record has since changed", () => {
     const key = draftKey();
-    const other = hostedDraftKey({ ...request, record: { id: "PRD-9K7M" } });
-    if (other === null) throw new Error("Hosted draft key missing");
-    saveHostedDraft(key, { name: "B" }, { name: "A" });
-    saveHostedDraft(other, { name: "B" }, { name: "A" });
-    clearDeletedDrafts({ operation: "update", id: "PRD-4K7M" });
-    expect(readHostedDraft(key)).not.toBeNull();
-    clearDeletedDrafts({
-      operation: "delete",
-      result: { deletedReferences: [{ entity: "product", id: "PRD-4K7M" }] },
-    });
-    expect(readHostedDraft(key)).toBeNull();
-    expect(readHostedDraft(other)).not.toBeNull();
+    const started = { name: "A", notes: "Old" };
+    const now = { name: "A", notes: "Theirs" };
+    const edited = { name: "B", notes: "Mine" };
+    saveHostedDraft(key, edited, started);
+    expect(readHostedDraft(key, started)?.outdated.size).toBe(0);
+    const draft = readHostedDraft(key, now);
+    expect(draft?.values).toEqual(edited);
+    expect([...(draft?.outdated.keys() ?? [])]).toEqual(["notes"]);
+    // Typing on after the restore must not make the newer value the base.
+    saveHostedDraft(
+      key,
+      { ...edited, notes: "Mine too" },
+      now,
+      draft?.outdated,
+    );
+    expect([...(readHostedDraft(key, now)?.outdated.keys() ?? [])]).toEqual([
+      "notes",
+    ]);
   });
 
   it("removes a draft once nothing differs or it is a week old", () => {
@@ -100,7 +105,7 @@ describe("hosted draft", () => {
     vi.useFakeTimers({ now: new Date("2026-09-01T00:00:00Z") });
     saveHostedDraft(key, { name: "B" }, { name: "A" });
     vi.setSystemTime(new Date("2026-09-08T00:00:01Z"));
-    expect(readHostedDraft(key)).toBeNull();
+    expect(readHostedDraft(key, {})).toBeNull();
     expect(localStorage.getItem(key)).toBeNull();
   });
 });
