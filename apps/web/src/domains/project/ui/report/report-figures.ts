@@ -194,3 +194,26 @@ export function hireOutRows(
     ? [...rows, rest]
     : rows;
 }
+
+/**
+ * The contractor price without design, drawings and permits, for someone who
+ * brings their own. Their markup comes off too, and so does what the household
+ * paid for the same work. Null when the estimate prices no planning.
+ */
+export function withoutPlanning(
+  report: Pick<ProjectReportOut, "trades" | "comparison" | "estimate">,
+) {
+  const { comparison } = report;
+  const planning = report.trades.find(({ trade }) => trade === "planning");
+  const markup = report.estimate?.content.gcMarkup;
+  if (!comparison || !markup || !planning?.handsOff) return null;
+  const { withGc } = comparison;
+  const { handsOff } = planning;
+  const less = (bound: "low" | "likely" | "high") =>
+    withGc[bound] - handsOff[bound] * (1 + markup[bound] / 100);
+  return {
+    price: { low: less("low"), likely: less("likely"), high: less("high") },
+    planningPaid: planning.net,
+    paid: comparison.paid - planning.net,
+  };
+}

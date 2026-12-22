@@ -26,7 +26,7 @@ import { EvidenceSection } from "./evidence";
 import { HireOutCost } from "./hire-out-cost";
 import { MoneyMatrix } from "./money-matrix";
 import { PhaseEditor, PhaseGrid } from "./phases";
-import { reportBuckets } from "./report-figures";
+import { reportBuckets, withoutPlanning } from "./report-figures";
 import { money, moneyRange, ReportSection } from "./report-parts";
 import { photosOf, type ReportPhoto } from "./report-photos";
 import { Takeaway } from "./takeaway";
@@ -138,6 +138,7 @@ export function ProjectReport(props: ProjectReportProps) {
       }))
     : recorded;
   const paidLabel = report.committed > 0 ? "Spent so far" : "Spent";
+  const ownPlans = withoutPlanning(report);
   const figures: CoverFigure[] = [
     {
       key: "spent",
@@ -151,16 +152,28 @@ export function ProjectReport(props: ProjectReportProps) {
     ...(comparison
       ? [
           {
+            key: "gc",
+            label: ownPlans
+              ? "General contractor with design, estimated"
+              : "With a general contractor, estimated",
+            value: money(comparison.withGc.likely),
+            hint: moneyRange(comparison.withGc),
+          },
+          ...(ownPlans
+            ? [
+                {
+                  key: "gc-own-plans",
+                  label: "General contractor without design, estimated",
+                  value: money(ownPlans.price.likely),
+                  hint: moneyRange(ownPlans.price),
+                },
+              ]
+            : []),
+          {
             key: "direct",
             label: "Hiring each trade, estimated",
             value: money(comparison.direct.likely),
             hint: moneyRange(comparison.direct),
-          },
-          {
-            key: "gc",
-            label: "With a general contractor, estimated",
-            value: money(comparison.withGc.likely),
-            hint: moneyRange(comparison.withGc),
           },
         ]
       : []),
