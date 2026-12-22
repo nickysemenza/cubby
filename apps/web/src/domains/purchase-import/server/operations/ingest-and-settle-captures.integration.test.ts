@@ -489,6 +489,31 @@ describe("settling receipts ingested over MCP", () => {
       expect(await costs()).toHaveLength(2);
       expect(await purchases()).toHaveLength(1);
     });
+
+    it("says when the order itself names no owner", async () => {
+      const { parent, child } = await siblings();
+      await ingest(order(parent, "TEST-1"));
+      await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        child.party.id,
+        input(order(child, "TEST-1")),
+      );
+      const [unowned] = await q()
+        .update(sourceOrderObservation)
+        .set({ ledgerPartyId: null })
+        .where(eq(sourceOrderObservation.vendorId, child.vendor.id))
+        .returning();
+      const settle = () =>
+        settleOrderEvidence(ctx.db, [unowned!], { actor: ctx.actor });
+      expect(await settle()).toMatchObject([
+        {
+          status: "conflict",
+          error: expect.stringMatching(/^This order has no owner/u),
+        },
+      ]);
+      expect(await purchases()).toHaveLength(1);
+    });
   });
 
   it("answers which purchase an order is only once its held copy is released", async () => {
