@@ -23,6 +23,7 @@ import {
   repairReceiptResult,
   type repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
+import { linkProductsResult } from "@cubby/schemas/repair-writes";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -122,6 +123,7 @@ import {
   databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   device as deviceTable,
   email as emailTable,
@@ -136,9 +138,9 @@ import {
   aiUsage,
   browserAgentCommand,
   browserCompanionGrant,
+  browserProductEvidence,
   browserMediaReservation,
   browserOrderLocator,
-  browserProductEvidence,
   browserRepairProposal,
   entityAttachment,
   auditLog,
@@ -820,7 +822,14 @@ describe("non-agent host service authority", () => {
           text: "Order # TEST-1001\nOrder placed February 3, 2026\nPine mug\nQty: 2\n$12.00\nOak tray\nQty: 1\n$8.00\nGrand total $20.00\nVisa ending in 4242 $20.00",
           tables: [],
           identifiers: {},
-          links: [],
+          links: [
+            {
+              ref: "l1",
+              href: "https://store.example/items/pine-mug",
+              label: "Pine mug",
+              kind: "product",
+            },
+          ],
           images: [],
           challenge: { detected: false },
           truncated: false,
@@ -917,9 +926,10 @@ describe("non-agent host service authority", () => {
     expect(
       await call("itemize_purchase", { ...request, runId: owned.shortcode }),
     ).toMatchObject({ isError: true });
-    // Only a member may save an order page so far.
+    // Only a member may save an order page or link a Product so far.
     const { order: _, ...orderPage } = request;
-    await expect(call("save_order_page", orderPage)).rejects.toThrow(/tool/i);
+    for (const action of ["save_order_page", "link_products"])
+      await expect(call(action, orderPage)).rejects.toThrow(/tool/i);
     const http = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -1074,6 +1084,54 @@ describe("non-agent host service authority", () => {
         })
       ).structuredContent,
     ).toMatchObject({ repairWrites: [{ receiptRef, undone: false }] });
+
+    const [item] = await getDb(ctx.db)
+      .select({ shortcode: expense.shortcode })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, target!.id),
+          eq(expense.name, "Pine mug"),
+          notDeleted(expense),
+        ),
+      );
+    const known = await insertWithShortcode(ctx.db, "product", {
+      name: "Pine mug",
+    });
+    await getDb(ctx.db).insert(browserProductEvidence).values({
+      ledgerPartyId: party.id,
+      vendorId: store.id,
+      productId: known.id,
+      url: "https://store.example/items/pine-mug",
+    });
+    const link = await member("run", {
+      action: "link_products",
+      input: {
+        runId: owned.shortcode,
+        requestKey: "link",
+        purchaseShortcode: target!.shortcode,
+        pageRef: request.pageRef,
+        lines: [
+          {
+            expenseShortcode: item!.shortcode,
+            choices: [{ existing: known.shortcode }],
+          },
+        ],
+      },
+    });
+    const { lines: links } = linkProductsResult.parse(link.structuredContent);
+    expect(links).toMatchObject([
+      { status: "applied", productShortcode: known.shortcode, created: false },
+    ]);
+    const linkRef = z.object({ receiptRef: z.string() }).parse(links[0]);
+    expect(
+      (
+        await member("run", {
+          action: "undo_repair_write",
+          input: { ...undo, ...linkRef },
+        })
+      ).structuredContent,
+    ).toMatchObject({ replayed: false });
     expect(
       (await member("run", { action: "undo_repair_write", input: undo }))
         .structuredContent,
@@ -1115,6 +1173,7 @@ describe("non-agent host service authority", () => {
     expect(repairWrites).toMatchObject([
       { kind: "itemize_purchase", undone: true },
       { kind: "save_order_page", orderId: "TEST-1001", undone: false },
+      { kind: "link_products", productShortcode: known.shortcode },
     ]);
     expect(
       (

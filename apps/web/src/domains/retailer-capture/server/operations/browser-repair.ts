@@ -7349,10 +7349,13 @@ export async function undoPurchaseMetadataInTx(
   }
 }
 
-async function undoLinkExpenseProductInTx(
+export async function undoLinkExpenseProductInTx(
   txDb: Database,
   kernelCtx: UndoKernelCtx,
   undo: BrowserRepairUndoRecord,
+  /** Rows written with the Product, which are no use of it. The caller then
+   * vouches that nobody edited the Product. */
+  createdRows?: readonly string[],
 ) {
   if (!undo.expenseShortcode) return;
   const expUuid = await resolveLiveShortcode(
@@ -7424,9 +7427,9 @@ async function undoLinkExpenseProductInTx(
         : attachments.length === 0;
       createdProdUntouched = Boolean(
         prodRow &&
-        undo.createdProductUpdatedAt &&
-        prodRow.updatedAt.getTime() ===
-          Date.parse(undo.createdProductUpdatedAt) &&
+        (createdRows ??
+          prodRow.updatedAt.getTime() ===
+            Date.parse(undo.createdProductUpdatedAt ?? "")) &&
         attachmentsUnchanged,
       );
     }
@@ -7478,7 +7481,9 @@ async function undoLinkExpenseProductInTx(
     }),
   );
   if (undo.createdProductShortcode && createdProdId && createdProdUntouched) {
-    if (!(await hasRepairProductDependencies(txDb, createdProdId))) {
+    if (
+      !(await hasRepairProductDependencies(txDb, createdProdId, createdRows))
+    ) {
       await executeEntity(
         kernelCtx,
         entityBrowserMutationCommandSchema.parse({

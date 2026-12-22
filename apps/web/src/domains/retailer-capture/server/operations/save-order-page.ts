@@ -53,8 +53,10 @@ import {
   type RepairWrite,
 } from "../repo/repair-writes";
 import { undoPurchaseMetadataInTx } from "./browser-repair";
+import { undoProductLink } from "./link-products";
 import {
   assertSameRequest,
+  enterToWrite,
   lockRepairTarget,
   readOrderPage,
   refuse,
@@ -78,13 +80,8 @@ export async function saveOrderPage(
   request: SaveOrderPageRequest,
 ): Promise<SaveOrderPageResult> {
   try {
-    return await withMoneyLock(
-      db,
-      (locked) =>
-        enter(locked, (tx, dispatch) =>
-          writeOrderPage(tx, actor, dispatch, request),
-        ),
-      { limits: "queued" },
+    return await enterToWrite(db, enter, (tx, dispatch) =>
+      writeOrderPage(tx, actor, dispatch, request),
     );
   } catch (error) {
     if (!(error instanceof RepairRefused)) throw error;
@@ -330,21 +327,24 @@ export async function undoRepairWrite(
     if (!found)
       return constraintViolation("This purchase has no such repair change.");
     if (found.undone) return { replayed: true };
-    const { undo } = found.receipt;
-    if (target.orderId !== undo.after?.orderId)
+    const { kind, undo } = found.receipt;
+    if (kind === "save_order_page" && target.orderId !== undo.after?.orderId)
       constraintViolation(
         "The order number was changed after this page was saved.",
       );
     await refuseUnderLaterReceipt(locked, target, undo, receiptRef);
     await withTransaction(locked, async (tx) => {
       const txDb = databaseForTransaction(tx);
-      await undoPurchaseMetadataInTx(
-        tx,
-        txDb,
-        { ...buildCrudServices(txDb), db: txDb, actorContext: actor },
-        ledgerPartyId,
-        undo,
-      );
+      const { line } = found.receipt;
+      if (line) await undoProductLink(txDb, actor, found.receipt, line);
+      else
+        await undoPurchaseMetadataInTx(
+          tx,
+          txDb,
+          { ...buildCrudServices(txDb), db: txDb, actorContext: actor },
+          ledgerPartyId,
+          undo,
+        );
       await recordRepairUndo(txDb, actor, found.receipt);
     });
     return { replayed: false };
