@@ -155,6 +155,8 @@ enum DetailSlotRegistry {
         // Photo Runs only; the Run console keeps their processing and recovery native.
         case "run.photo-batch":
             return row.raw["purpose"]?.stringValue == "photo_inventory" ? handoff : nil
+        case "run.browser-repair":
+            return row.raw["purpose"]?.stringValue == "purchase_repair" ? handoff : nil
         default:
             return handoff
         }
