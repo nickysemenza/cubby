@@ -505,6 +505,20 @@ wrongly refused orders, calls and input tokens against the proposal-only
 version. Then verify one installed-browser Run and its undo with independent
 readback. G1, G2, G4 and G7 stay open.
 
+### Saving from the order page · J1, J9 and J12
+
+A repair Run now saves an order's page and number, its Product links and first
+covers itself, next to itemizing. Pi cannot propose these. The prompt
+keeps it on the order page: one Product lookup, one `run.link_products` call for
+all items, and listings only for a missing cover.
+[Postgres tests](../../apps/web/src/domains/purchase-import/server/operations/agent-services.integration.test.ts)
+send these writes through the coordinator's service and try every other
+mutation against the write gate, which refuses it.
+
+**Proof gap.** Correct links, wrong writes, listings opened and time are not
+yet compared with the proposal version on the same pages. A replay has no
+Chrome time, so only live Runs can show the 60-second goal.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

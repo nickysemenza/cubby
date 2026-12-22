@@ -5,7 +5,7 @@ import {
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
-  browserRepairProposalPayload,
+  piRepairProposal,
   savedOrderProgress,
   inspectedOrder,
   type BrowserCommandImage,
@@ -435,13 +435,13 @@ function registerPage(
   return pageRef;
 }
 
-/** An order page also carries the reference Cubby knows its stored copy by. */
+/** A page a write can cite carries the reference of Cubby's stored copy. */
 const citablePage = (
   preview: JsonValue,
   { kind }: BrowserCommandObservation,
   savedPageRef: string | undefined,
 ): JsonValue =>
-  (kind === "order" || kind === "page") &&
+  (kind === "order" || kind === "page" || kind === "product") &&
   savedPageRef &&
   typeof preview === "object" &&
   preview !== null &&
@@ -874,7 +874,7 @@ const askMemberInput = z.strictObject({
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
 
-const proposeRepairSchema = z.toJSONSchema(browserRepairProposalPayload);
+const proposeRepairSchema = z.toJSONSchema(piRepairProposal);
 
 const applyRepairSchema = z.toJSONSchema(
   z.object({
@@ -1259,7 +1259,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. For missing photos follow the relevant product link.",
+          "Read an approved HTTPS page through connected Chrome. To read several known pages, send their approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. A Purchase's items are linked from its order page alone. Open their listings only for a missing cover.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
@@ -1288,16 +1288,7 @@ export function browserRepairExtension(input: {
               ctx.vendorAccount?.savedOrderUrls[0];
             let next = primary;
             if (!next) {
-              const listings =
-                ctx.product?.listingUrls ??
-                ctx.purchase?.products.flatMap((product) =>
-                  product.hasImage
-                    ? []
-                    : product.identifiers.flatMap((id) =>
-                        id.listing ? [id.listing.url] : [],
-                      ),
-                ) ??
-                [];
+              const listings = ctx.product?.listingUrls ?? [];
               if (listings.length) {
                 const state = await api.snapshot(
                   BrowserInvestigationDoc,
@@ -1635,11 +1626,11 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "propose_purchase_repair",
         description:
-          "Submit findings and proposed actions. Report what you verified. Only the server result establishes which changes were applied.",
+          "Finish the Run: summarize what was saved, asked and left open, with cited findings and any remaining proposed actions.",
         parameters: proposeRepairSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const proposal = browserRepairProposalPayload.parse(rawArgs);
+          const proposal = piRepairProposal.parse(rawArgs);
           const generation = await generationFor(api, context);
           if (!generation) {
             return jsonResult(

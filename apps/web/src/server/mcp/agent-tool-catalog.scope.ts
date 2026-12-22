@@ -1,10 +1,10 @@
 import {
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_IMAGE_ACTION,
-  PURCHASE_REPAIR_ITEMIZE_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
+  PURCHASE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
 import {
   REPAIR_EVIDENCE_GUIDANCE,
@@ -17,6 +17,11 @@ import {
   searchRepairProductCandidatesInput,
 } from "@cubby/schemas/purchase-agent-services";
 import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import {
+  linkProductsRequest,
+  saveOrderPageRequest,
+  saveProductCoverRequest,
+} from "@cubby/schemas/repair-writes";
 
 import type { McpToolBindings } from "./tools/tool-registration";
 
@@ -71,27 +76,34 @@ export function purchaseRepairReadBinding(
   };
 }
 
-/** The one write a private repair Run is offered, without the member's runId. */
+const repairWriteRequests = {
+  itemize_purchase: itemizePurchaseRequest,
+  save_order_page: saveOrderPageRequest,
+  link_products: linkProductsRequest,
+  save_product_cover: saveProductCoverRequest,
+};
+/** What the public descriptions say to members only. */
+const forMembers =
+  /Members supply runId\. Delegated repairs omit it\. | (?:The|Each) receipt can be undone with undo_repair_write\./gu;
+
+/** The writes a private repair Run is offered, without the member's runId. */
 export function purchaseRepairWriteBinding(
   binding: McpToolBindings[string],
 ): McpToolBindings[string] {
-  const action = binding.actions[PURCHASE_REPAIR_ITEMIZE_ACTION];
-  if (action?.kind !== "mutation" || action.spec.openWorld)
-    throw new Error("The private repair write is missing from Cubby MCP");
-  return {
-    readOnly: false,
-    destructive: false,
-    openWorld: false,
-    actions: {
-      [PURCHASE_REPAIR_ITEMIZE_ACTION]: {
-        ...action,
-        spec: {
-          ...action.spec,
-          input: itemizePurchaseRequest,
-          description:
-            "Replace the bank placeholder on this Run's target purchase with the item lines printed on a page this Run already read. Repair mode only. Copy every value as printed. A second reader that never sees your values must read the same order from the stored page. Cubby then matches the order itself. A refusal changes nothing and names a reason and, when known, the field. Fix a misread value under a new requestKey, or leave the gap for the member.",
-        },
+  const actions: Record<string, McpToolBindings[string]["actions"][string]> =
+    {};
+  for (const name of PURCHASE_REPAIR_WRITES) {
+    const action = binding.actions[name];
+    if (action?.kind !== "mutation" || action.spec.openWorld)
+      throw new Error("A private repair write is missing from Cubby MCP");
+    actions[name] = {
+      ...action,
+      spec: {
+        ...action.spec,
+        input: repairWriteRequests[name],
+        description: action.spec.description.replaceAll(forMembers, ""),
       },
-    },
-  };
+    };
+  }
+  return { readOnly: false, destructive: false, openWorld: false, actions };
 }

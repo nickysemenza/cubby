@@ -16,7 +16,7 @@ import {
 
 /** The direct writes of a private repair Run, and their one undo and stop. */
 
-const saveOrderPageRequest = z.strictObject({
+export const saveOrderPageRequest = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
   pageRef: browserPageRef.describe(
@@ -90,7 +90,7 @@ export const productChoice = z.union([
       .describe("A new Product, named by the item's title."),
   }),
 ]);
-const linkProductsRequest = z.strictObject({
+export const linkProductsRequest = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
   pageRef: browserPageRef.describe(
@@ -146,7 +146,7 @@ export const linkProductsResult = z.object({
 });
 export type LinkProductsResult = z.infer<typeof linkProductsResult>;
 
-const saveProductCoverRequest = z.strictObject({
+export const saveProductCoverRequest = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
   productShortcode: productShortcode.describe(

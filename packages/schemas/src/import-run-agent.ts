@@ -66,9 +66,15 @@ export const PURCHASE_REPAIR_READ_ACTIONS = new Set<string>([
   PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
 ]);
-/** The one write a private repair Run may make, beside its scoped reads. */
+/** Every write a private repair Run may make, beside its scoped reads. Its
+ * catalog, client, gate and Run policy all read this one list. */
 export const PURCHASE_REPAIR_WRITE_TOOL = "run";
-export const PURCHASE_REPAIR_ITEMIZE_ACTION = "itemize_purchase";
+export const PURCHASE_REPAIR_WRITES = [
+  "itemize_purchase",
+  "save_order_page",
+  "link_products",
+  "save_product_cover",
+] as const;
 /** Hosted web search for Vendor and Product identity, capped per Email. */
 const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =

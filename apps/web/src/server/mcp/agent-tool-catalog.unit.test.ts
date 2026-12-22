@@ -1,3 +1,4 @@
+import { PURCHASE_REPAIR_WRITES } from "@cubby/schemas/import-run-agent";
 import {
   CUBBY_MCP_MUTATION_ACTIONS,
   CUBBY_MCP_SCRIPT_READS,
@@ -85,11 +86,7 @@ describe("agent tool catalog", () => {
     expect(instructions).toMatch(
       /refresh_all, read every linked receipt with receiptAvailable=true/,
     );
-    expect(instructions).toContain("refresh_all, read every distinct listing");
-    expect(instructions).toContain("even when `productExpected` is false");
-    expect(instructions).toContain(
-      "Propose Product links only when `productExpected` is true",
-    );
+    expect(instructions).toContain("Link only when `productExpected` is true");
     expect(instructions).toContain("compact settlementStatus coverage");
     expect(instructions).toContain(
       "grouped by verdict for distinct in-scope Purchases reviewed",
@@ -105,7 +102,7 @@ describe("agent tool catalog", () => {
     expect(instructions).toContain("Never infer who paid");
     expect(instructions).toContain("Report unmatched orders separately");
     expect(instructions).toContain(
-      "Never claim a proposed change was saved or applied",
+      "Only call something saved when its result said `applied`",
     );
     expect(instructions).not.toContain("apply automatically");
   });
@@ -113,7 +110,11 @@ describe("agent tool catalog", () => {
   it("requires verified covers only in private repair", () => {
     const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
     expect(instructions).not.toContain("verify_staged_image");
-    expect(instructions).toContain("The server verifies each image");
+    expect(instructions).toContain("Do not open a listing to link an item");
+    // What Pi saves itself is not offered as a proposal beside it.
+    expect(instructions).not.toMatch(
+      /link_expense_product|createProduct|update_purchase_metadata/,
+    );
     expect(
       workflowForRun("purchase_repair", "RUN-TEST", {
         publicProductResearch: true,
@@ -168,15 +169,9 @@ describe("agent tool catalog", () => {
     ).toBe(false);
   });
 
-  it("offers a repair Run exactly one write, and never to a script", () => {
+  it("offers a repair Run exactly four writes, and never to a script", () => {
     const write = purchaseAgentToolCatalog("purchase_repair").find(
       ({ name }) => name === "run",
-    );
-    expect(write?.inputSchema).toMatchObject({
-      properties: { action: { enum: ["itemize_purchase", "describe"] } },
-    });
-    expect(JSON.stringify(write)).not.toMatch(
-      /lifecycle|start_repair|undo_repair_write|set_repair_writes|save_order_page|link_products|save_product_cover/,
     );
     const writes = [
       "itemize_purchase",
@@ -184,6 +179,13 @@ describe("agent tool catalog", () => {
       "link_products",
       "save_product_cover",
     ] as const;
+    expect(PURCHASE_REPAIR_WRITES).toEqual(writes);
+    expect(write?.inputSchema).toMatchObject({
+      properties: { action: { enum: [...writes, "describe"] } },
+    });
+    expect(write?.description).not.toMatch(
+      /lifecycle|start_repair|undo_repair_write|set_repair_writes|runId/,
+    );
     expect([...runPurposePolicy("purchase_repair").capabilities]).toEqual(
       writes,
     );
@@ -196,13 +198,10 @@ describe("agent tool catalog", () => {
       expect(JSON.stringify(purchaseAgentToolCatalog(purpose))).not.toContain(
         "- itemize_purchase:",
       );
-    expect(
-      scriptActionDisposition(
-        "mcp__cubby__run",
-        "itemize_purchase",
-        "purchase_repair",
-      ),
-    ).toBe("refused");
+    for (const action of writes)
+      expect(
+        scriptActionDisposition("mcp__cubby__run", action, "purchase_repair"),
+      ).toBe("refused");
     for (const action of ["undo_repair_write", "set_repair_writes"])
       expect(requiresMemberSession(`run.${action}`)).toBe(true);
   });

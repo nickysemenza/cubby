@@ -1,3 +1,4 @@
+import { PURCHASE_REPAIR_WRITES } from "@cubby/schemas/import-run-agent";
 import type { RunPurpose } from "@cubby/schemas/run-fields";
 
 /** Domain writer contracts, independent of the caller's tool catalog. */
@@ -5,10 +6,7 @@ export type RunCapability =
   | "prepare"
   | "commit_purchase_import"
   | "photo_commit"
-  | "itemize_purchase"
-  | "save_order_page"
-  | "link_products"
-  | "save_product_cover";
+  | (typeof PURCHASE_REPAIR_WRITES)[number];
 
 /**
  * Everything generic Run code needs to know about one purpose. Code outside
@@ -51,14 +49,8 @@ const RUN_PURPOSE_POLICY = {
     mailSources: null,
     successorKeepsParent: false,
   },
-  // Its direct writes. Everything else a repair changes goes through a proposal.
   purchase_repair: {
-    capabilities: new Set([
-      "itemize_purchase",
-      "save_order_page",
-      "link_products",
-      "save_product_cover",
-    ]),
+    capabilities: new Set(PURCHASE_REPAIR_WRITES),
     control: "owner",
     mailSources: null,
     successorKeepsParent: false,

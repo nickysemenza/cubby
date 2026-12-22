@@ -156,7 +156,10 @@ export function compileAgentToolCatalog() {
       },
       {
         ...MCP_TOOL_DECLARATIONS,
-        run: { description: "Itemize this repair Run's target purchase." },
+        run: {
+          description:
+            "Save what a page this repair Run read proves about its purchases.",
+        },
       },
     ),
   );

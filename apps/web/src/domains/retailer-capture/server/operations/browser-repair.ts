@@ -268,6 +268,7 @@ import {
   observedReceiptSources,
   receiptStart,
 } from "../repo/repair-receipt";
+import { repairLeftWork } from "../repo/repair-writes";
 import { readMemberSettings } from "../repo/settings";
 import {
   unassignedOrders,
@@ -7926,10 +7927,13 @@ async function restoreProductEvidenceInTx(
 
 // ---- RunPurposeLifecycle & reconciliation helpers ------------------------
 
-export async function hasTerminalRepairProposal(
+/** Whether this dispatch reported its findings or, when nothing stopped it,
+ * ended without a summary but saved something or asked its member. */
+export async function repairRunFinished(
   db: Database,
   runId: RunId,
   generation: string,
+  { stopped }: { stopped: boolean },
 ): Promise<boolean> {
   const [row] = await repositoryQueries(db)
     .select({ id: browserRepairProposal.id })
@@ -7950,7 +7954,9 @@ export async function hasTerminalRepairProposal(
       ),
     )
     .limit(1);
-  return Boolean(row);
+  return (
+    Boolean(row) || (!stopped && (await repairLeftWork(db, runId, generation)))
+  );
 }
 
 export async function closeOpenRepairWork(

@@ -342,9 +342,8 @@ change to the underlying evidence blocks undo.
 
 When a Purchase holds only a bank placeholder, its private repair Run can
 replace that line with the items printed on an order page it already read.
-Pi cites the saved page and calls `run.itemize_purchase`, the only write a
-repair Run holds. Cubby refuses at once when its own copy of the page is
-incomplete, shows a refund or a second order, or lacks a stated value. A
+Pi cites the saved page and calls `run.itemize_purchase`. Cubby refuses at
+once when its own copy of the page is incomplete, shows a refund or a second order, or lacks a stated value. A
 second reader then extracts the order from that copy without seeing Pi's
 values. Both must agree on the order number, date, currency, total, items,
 charges and payment. Cubby books Pi's values or nothing, never a mix.
@@ -362,18 +361,16 @@ unavailable or over budget, retry the same request later. Two readers can
 still make the same mistake, so undo remains the last safeguard.
 Investigations and scripts cannot itemize.
 
-A member can also save an order page the Run already read as the page of its
+The Run can also save an order page it already read as the page of its
 Purchase, with `run.save_order_page`. The link is the page's own address. A
 missing order number is added only when a link saved earlier for this
 Purchase already has that number, and only when no retained mail carries it.
 Without that link the result is `needs_choice` and nothing is saved. No Run
 replaces an existing number or link by itself. The page must be on the Purchase's
 store and the member's one account there, as for itemizing. An account Run
-may do this for any Purchase of its account inside its dates. Pi cannot call
-it yet.
+may do this for any Purchase of its account inside its dates.
 
-A member can link items of the Purchase to Products with
-`run.link_products`. The request names the Purchase's complete order page,
+The Run links items of the Purchase to Products with `run.link_products`. The request names the Purchase's complete order page,
 and one choice for each item: an existing Product, or a new one named by the
 item's title. The proof is one listing at the Purchase's store that the page
 links from the item's exact title. If the pages the Run read link that title
@@ -394,11 +391,9 @@ to several places, the result is `needs_choice`.
 
 Two unlinked items with one title also give `needs_choice`. An item a member
 left without a Product stays that way. Each item is written or refused by
-itself and has its own receipt. No amount or share changes. Pi cannot call it
-yet.
+itself and has its own receipt. No amount or share changes.
 
-A member can give a Product its first cover with `run.save_product_cover`:
-one photo from a page the Run read. The Product must be on an item of the
+The Run gives a Product its first cover with `run.save_product_cover`: one photo from a page the Run read. The Product must be on an item of the
 Purchase and have no cover. The page must be the listing saved on this Product
 and on no other. For a Product without a listing at the store, the request
 names the Purchase's complete order page, which must link the item, and no
@@ -410,7 +405,7 @@ A model must then recognize the Product in the photo. Cubby attaches only the
 bytes the model saw, and only after it has checked everything again under the
 lock. A refusal attaches nothing and keeps the photo for another try. It never
 asks the member. Undo removes the cover unless it changed since, and a cover
-that was undone is not added again. Pi cannot call it yet.
+that was undone is not added again.
 
 A `needs_choice` result also asks the Purchase's owner, in Needs you on Work
 and Today. Only the owner sees the question and can answer it. A Purchase has
@@ -418,6 +413,12 @@ one open question at most, with one part for each item and one for the order
 page. A later Run updates the part it asks about again. The Run does not wait
 for the answer. A part closes by itself once the item has a Product, the page
 is saved, or the Purchase stops needing it.
+
+These four are every change a repair Run makes by itself. A member can make
+each of them for the Run too. The list is `PURCHASE_REPAIR_WRITES`. The Run's
+catalog, its client, the write gate and the Run's capabilities all read it.
+Pi cannot propose what they save. A Run that saved or asked something and then
+stopped without its summary still completes, marked "No summary".
 
 Each part gives the reason and its answers. For an item these are the likely
 Products, first the one that has the page's listing or else the item's store

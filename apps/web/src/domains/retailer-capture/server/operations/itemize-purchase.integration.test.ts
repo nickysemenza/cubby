@@ -56,6 +56,7 @@ import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import { ingestAndSettleRetailerCaptures } from "~/domains/purchase-import/server/operations/ingest-and-settle-captures";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
@@ -111,6 +112,7 @@ import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
+import { countRepairAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
 import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
@@ -4449,6 +4451,42 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await trayListings()).toBe(0);
         expect(await linkOf(mug)).toBeNull();
         expect(await linkOf(tray)).toBeNull();
+      });
+
+      it("completes a Run that asked something but gave no summary", async () => {
+        const settle = (active: Item["run"], detail?: string) =>
+          reconcileSettledRun(ctx.db, {
+            runId: active.id,
+            operationId: "settled",
+            generation: active.dispatchEventId,
+            ...(detail && { detail }),
+          });
+        const asked = await unsure();
+        expect(await countRepairAsks(ctx.db, asked.run.id)).toBe(2);
+        expect(await settle(asked.run)).toMatchObject({ status: "completed" });
+
+        const { home } = asked;
+        const linked = await itemized(["Pine mug"], {
+          home,
+          orderId: "TEST-1002",
+        });
+        expect(
+          reasons(
+            await linked.link([
+              { expenseShortcode: linked.code, choices: [newMug] },
+            ]),
+          ),
+        ).toEqual(["needs_choice"]);
+        // Nothing here ended by itself.
+        expect(await settle(linked.run, "Page allowance used")).toMatchObject({
+          status: "failed",
+        });
+
+        const idle = await itemized(["Pine mug"], {
+          home,
+          orderId: "TEST-1003",
+        });
+        expect(await settle(idle.run)).toMatchObject({ status: "failed" });
       });
 
       it("says why when the page shows two sizes", async () => {

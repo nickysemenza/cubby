@@ -222,10 +222,20 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
 ]);
 export type RunRepairWrite = z.infer<typeof runRepairWrite>;
 
-/** What a Run's changes amount to now, or null when none of them stands. */
+/** What a Run's changes and questions amount to now, or null when it left
+ * neither. */
 export function repairWritesLabel(
   writes: readonly RunRepairWrite[],
+  asked = 0,
 ): string | null {
+  const parts = [
+    savedLabel(writes),
+    asked && `Asked you about ${asked} thing${asked === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return parts.join(" \u00B7 ") || null;
+}
+
+function savedLabel(writes: readonly RunRepairWrite[]): string | null {
   const counted = (count: number, what: string) =>
     `${count} ${what}${count === 1 ? "" : "s"}`;
   const live = writes.filter((write) => !write.undone);
@@ -535,6 +545,29 @@ export const browserRepairProposalPayload = z
 export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
 >;
+
+/** What Pi may still propose. A Product link and an order's number or page it
+ * saves itself, so that no Run has two ways to write one thing. */
+export const piRepairProposal = browserRepairProposalPayload.superRefine(
+  ({ actions }, ctx) => {
+    for (const [index, action] of actions.entries()) {
+      const write =
+        action.kind === "link_expense_product"
+          ? "link_products"
+          : (action.kind === "update_purchase_metadata" &&
+                (action.orderId || action.orderLocatorUrl)) ||
+              (action.kind === "record_browser_evidence" && action.detailUrl)
+            ? "save_order_page"
+            : null;
+      if (write)
+        ctx.addIssue({
+          code: "custom",
+          path: ["actions", index],
+          message: `Save this with run action ${write}. It cannot be proposed.`,
+        });
+    }
+  },
+);
 
 export const browserRepairUndoRecord = z.object({
   reversible: z.boolean(),
@@ -849,6 +882,8 @@ export const browserLiveStateSchema = z.object({
     .nullable(),
   /** What this Run changed directly, read live from the receipts. */
   repairWrites: z.array(runRepairWrite).optional(),
+  /** How many things the Run asked its member. */
+  repairAsked: z.number().int().positive().optional(),
   latestProposal: z
     .object({
       proposalId: z.uuid(),

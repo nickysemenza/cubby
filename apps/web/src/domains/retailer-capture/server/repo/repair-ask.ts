@@ -2,13 +2,16 @@ import {
   expenseShortcode,
   purchaseShortcode,
 } from "@cubby/schemas/identifier-fields";
+import type { RunId } from "@cubby/schemas/identifiers";
 import { productChoice } from "@cubby/schemas/repair-writes";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { memberClearedProductLink } from "~/domains/expense/server/repo/product-link-hold";
+import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, purchase } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
@@ -95,6 +98,26 @@ const stored = z.object({
 /** What a question of a repair Run asks, or null for any other question. */
 export const readRepairAsks = (metadata: Record<string, unknown> | null) =>
   metadata?.repairAsks ? stored.parse(metadata) : null;
+
+/** How many things a Run, or one dispatch of it, asked its member. */
+export async function countRepairAsks(
+  db: Database,
+  runId: RunId,
+  generation?: string,
+) {
+  const by = { runId, ...(generation && { generation }) };
+  const [row] = await repositoryQueries(db)
+    .select({
+      asked: sql<number>`coalesce(sum(jsonb_array_length(jsonb_path_query_array(
+        ${needsYouQuestion.metadata}, '$.repairAsks[*] ? (@.runId == $runId)',
+        ${JSON.stringify(by)}::jsonb))), 0)::int`,
+    })
+    .from(needsYouQuestion)
+    .where(
+      sql`${needsYouQuestion.metadata} @> ${JSON.stringify({ repairAsks: [by] })}::jsonb`,
+    );
+  return row?.asked ?? 0;
+}
 
 /** A repair question as the member reads it: one part for each open entry. */
 export function repairQuestionView(metadata: Record<string, unknown> | null) {

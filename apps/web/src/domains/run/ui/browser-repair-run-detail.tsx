@@ -68,6 +68,8 @@ function derivedRunBadge(
   if (browserState.pendingIntervention && run.status === "running") {
     return { label: "Needs you", variant: "warning", working: false };
   }
+  const writes = browserState.repairWrites ?? [];
+  const left = repairWritesLabel(writes, browserState.repairAsked);
   const proposal = browserState.latestProposal;
   if (proposal) {
     const pendingIds =
@@ -114,10 +116,7 @@ function derivedRunBadge(
       return { label: "Reverted", variant: "secondary", working: false };
     }
     if (proposal.status === "findings_only") {
-      const writes = browserState.repairWrites ?? [];
-      const changed = repairWritesLabel(writes);
-      if (changed)
-        return { label: changed, variant: "positive", working: false };
+      if (left) return { label: left, variant: "positive", working: false };
       if (writes.length)
         return {
           label: "Changes undone",
@@ -149,7 +148,11 @@ function derivedRunBadge(
     return { label: "Cancelled", variant: "secondary", working: false };
   }
   if (run.status === "completed") {
-    return { label: "Completed", variant: "positive", working: false };
+    return {
+      label: left && !proposal ? `${left} \u00B7 No summary` : "Completed",
+      variant: "positive",
+      working: false,
+    };
   }
   if (browserState.stage === "waiting_for_chrome") {
     return { label: "Reading page", variant: "info", working: true };

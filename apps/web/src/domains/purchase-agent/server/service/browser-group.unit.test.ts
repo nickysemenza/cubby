@@ -1,3 +1,4 @@
+import { browserPageReference } from "@cubby/schemas/browser-repair";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createModels,
@@ -933,6 +934,10 @@ it("settles a resumed read and reuses its authorized section without another vis
   );
   expect(detailsSpy).not.toHaveBeenCalled();
   expect(direct).toMatchObject({ details: expectedDetails });
+  // A cover is saved from a listing, so a listing names its stored copy too.
+  expect(JSON.stringify(direct)).toContain(
+    await browserPageReference(commandId),
+  );
 
   const section = (sectionHint?: string) =>
     reread.execute(
