@@ -299,8 +299,8 @@ with the deployed routing.
 J3 and J4 · Capture keeps no store accounts and runs no order-history check of
 its own. A Run reads an order history through its browser commands. The
 [server tests](../../apps/web/src/domains/retailer-capture/server/repo/browser-evidence.integration.test.ts)
-cover tracking-origin grants and Run transitions, and history checks from
-browsers that still run an earlier release.
+cover tracking-origin grants and Run transitions. A browser on an earlier
+release still gets its parcel checks, and no history to open.
 
 J3 · [Capture access tests](../../apps/chrome/tests/browser-evidence.spec.ts)
 verify origin-based tracking grants and local native probes that distinguish a

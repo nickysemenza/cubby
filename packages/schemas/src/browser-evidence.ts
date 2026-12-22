@@ -8,7 +8,6 @@ import {
 } from "./identifier-fields";
 
 export const BROWSER_EVIDENCE_VERSION = 1 as const;
-export const BROWSER_EVIDENCE_MAX_PAGE = 20;
 export const BROWSER_EVIDENCE_LEASE_MS = 90_000;
 export const BROWSER_EVIDENCE_APPROVAL_MS = 14 * 86_400_000;
 
@@ -67,7 +66,7 @@ export const historyOrderNumber = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u);
 
-const page = z.int().min(1).max(BROWSER_EVIDENCE_MAX_PAGE);
+const page = z.int().min(1).max(20);
 const trackingNumber = z
   .string()
   .regex(/^[A-Z0-9]+$/u)
@@ -145,22 +144,12 @@ const browserEvidenceApproval = z.discriminatedUnion("kind", [
 ]);
 export type BrowserEvidenceApproval = z.infer<typeof browserEvidenceApproval>;
 
-const browserEvidenceTarget = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: orderEvidenceKind,
-    accountIdentityDigest: identityDigest,
-    orderNumber: historyOrderNumber,
-    page,
-    vendorAccount: vendorAccountShortcode,
-    history: historyBinding,
-  }),
-  z.strictObject({
-    kind: z.literal("carrier_tracking"),
-    destinationUrl: trackingDestinationUrl.optional(),
-    sourceUrl: z.string().max(512).optional(),
-    trackingNumber,
-  }),
-]);
+const browserEvidenceTarget = z.strictObject({
+  kind: z.literal("carrier_tracking"),
+  destinationUrl: trackingDestinationUrl.optional(),
+  sourceUrl: z.string().max(512).optional(),
+  trackingNumber,
+});
 export type BrowserEvidenceTarget = z.infer<typeof browserEvidenceTarget>;
 
 const browserEvidenceClaim = z.strictObject({
@@ -264,14 +253,6 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
     excerpt: z.string().trim().min(1).max(6000),
   }),
   z.strictObject({
-    kind: orderEvidenceKind,
-    finalUrl: z.url().max(512),
-    accountIdentityDigest: identityDigest,
-    orderFound: z.boolean(),
-    hasNextPage: z.boolean(),
-    nextPage: page.optional(),
-  }),
-  z.strictObject({
     kind: z.literal("carrier_tracking"),
     finalUrl: z.url().max(512),
     trackingNumber,
@@ -291,11 +272,10 @@ export const evidenceClaimRequest = z.strictObject({
   /** Lease previously approved work only. Discovery has its own cadence. */
   pendingOnly: z.literal(true).optional(),
   parcelLinks: z.union([z.literal(true), z.literal("paths")]).optional(),
+  /** Older browsers name the order histories they are signed in to. */
   histories: z.array(historyEnrollment).max(20).optional(),
-  /** An explicit check may only lease work for this exact enrollment. */
-  checkHistory: historyEnrollment
-    .extend({ resume: runShortcode.optional() })
-    .optional(),
+  /** Older browsers ask to check one of them. The answer is always no work. */
+  checkHistory: z.unknown().optional(),
   /** Granted tracking site origins (exact HTTPS origins). */
   trackingOrigins: z.array(httpsOrigin).max(20).optional(),
   resumeParcel: runShortcode.optional(),
@@ -313,7 +293,8 @@ export const browserEvidenceRequest = z.discriminatedUnion("action", [
     version: protocol,
     run: runShortcode,
     lease: z.uuid(),
-    profilePaused: z.literal(true).optional(),
+    /** Sent by older browsers and ignored. */
+    profilePaused: z.unknown().optional(),
     result: browserEvidenceResult,
   }),
 ]);
@@ -349,7 +330,6 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
     version: protocol,
     accepted: z.boolean(),
     verifiedStatus: browserTrackingStatus.nullable().optional(),
-    retryAfter: z.iso.datetime().optional(),
   }),
 ]);
 export type BrowserEvidenceResponse = z.infer<typeof browserEvidenceResponse>;
@@ -487,15 +467,6 @@ export function parcelSourceDestination(
 export function browserEvidenceDestination(
   target: BrowserEvidenceTarget,
 ): URL | null {
-  if (target.kind === "missing_order") {
-    if (!page.safeParse(target.page).success) return null;
-    // The destination exposes only the origin. Chrome matches the local
-    // binding and exact observed route before navigation.
-    return historyBinding.safeParse(target.history).success
-      ? new URL(target.history.origin)
-      : null;
-  }
-
   const { destinationUrl, trackingNumber: number, sourceUrl } = target;
   if (!destinationUrl) return null;
   return sourceUrl === undefined
@@ -506,24 +477,19 @@ export function browserEvidenceDestination(
 }
 
 /** The URL authorizes the carrier origin only. Parcel identity comes from
- * the visible document and is checked again against the claim on report.
- * Order history still binds pagination and account scope to the exact origin. */
+ * the visible document and is checked again against the claim on report. */
 export function browserEvidenceUrlMatches(
   target: BrowserEvidenceTarget,
   candidate: string,
 ): boolean {
   const expected = browserEvidenceDestination(target);
   const landed = URL.parse(candidate);
-  if (
-    !expected ||
-    !landed ||
-    landed.username ||
-    landed.password ||
-    expected.origin !== landed.origin ||
-    landed.protocol !== "https:"
-  )
-    return false;
-  if (target.kind === "carrier_tracking") return true;
-  if (landed.hash) return false;
-  return landed.href === expected.href;
+  return (
+    !!expected &&
+    !!landed &&
+    !landed.username &&
+    !landed.password &&
+    expected.origin === landed.origin &&
+    landed.protocol === "https:"
+  );
 }

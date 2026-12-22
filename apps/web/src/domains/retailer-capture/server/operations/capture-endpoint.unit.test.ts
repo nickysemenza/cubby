@@ -914,7 +914,7 @@ describe("capture browser evidence protocol", () => {
         )
       ).status,
     ).toBe(422);
-    const orderClaim = {
+    const parcelClaim = {
       action: "claim",
       version: 1,
       claim: {
@@ -922,17 +922,14 @@ describe("capture browser evidence protocol", () => {
         lease: GRANT_ID,
         expiresAt: new Date().toISOString(),
         target: {
-          kind: "missing_order",
-          vendorAccount: parseShortcodeFor("vendorAccount", "VACCT-SHP22"),
-          history: { origin: "https://studio.example", key: "3".repeat(64) },
-          orderNumber: "ORD-9001",
-          page: 1,
-          accountIdentityDigest: "1".repeat(64),
+          kind: "carrier_tracking",
+          destinationUrl: "https://track.carrier.example/t?id=999999999999",
+          trackingNumber: "999999999999",
         },
       },
     } as const;
-    browserEvidence.mockResolvedValueOnce(orderClaim);
-    const order = await call(
+    browserEvidence.mockResolvedValueOnce(parcelClaim);
+    const parcel = await call(
       {
         evidence: { action: "claim", version: 1 },
         trackingOrigins: ["https://track.carrier.example"],
@@ -957,21 +954,21 @@ describe("capture browser evidence protocol", () => {
       { action: "claim", version: 1 },
       true,
     );
-    expect(order.body).toMatchObject({
+    expect(parcel.body).toMatchObject({
       evidence: {
         action: "claim",
-        claim: { target: { kind: "missing_order" } },
+        claim: { target: { kind: "carrier_tracking" } },
       },
     });
-    expect(order.body).not.toHaveProperty("receiptPreview");
-    expect(order.body).not.toHaveProperty("receiptCharges");
-    expect(order.body).not.toHaveProperty("profilePause");
+    expect(parcel.body).not.toHaveProperty("receiptPreview");
+    expect(parcel.body).not.toHaveProperty("receiptCharges");
+    expect(parcel.body).not.toHaveProperty("profilePause");
 
     // Pre-migration Chrome builds still send deprecated `*Profile` keys inside
     // `evidence`; strip them at the boundary so `commands/next` never 422s.
     browserEvidence.mockResolvedValueOnce({
-      ...orderClaim,
-      claim: { ...orderClaim.claim, automatic: true },
+      ...parcelClaim,
+      claim: { ...parcelClaim.claim, automatic: true },
     });
     const legacyPending = {
       action: "claim",
@@ -999,8 +996,8 @@ describe("capture browser evidence protocol", () => {
       undefined,
     );
     browserEvidence.mockResolvedValueOnce({
-      ...orderClaim,
-      claim: { ...orderClaim.claim, automatic: true },
+      ...parcelClaim,
+      claim: { ...parcelClaim.claim, automatic: true },
     });
     const next = await call(
       {
@@ -1019,14 +1016,12 @@ describe("capture browser evidence protocol", () => {
         action: "claim",
         version: 1,
         pendingOnly: true,
-        histories,
         parcelLinks: "paths",
       },
       undefined,
     );
-    expect(next.body).toMatchObject({
-      profilePause: true,
-    });
+    expect(next.status).toBe(200);
+    expect(next.body).not.toHaveProperty("profilePause");
     expect(next.body).not.toHaveProperty("receiptPreview");
     expect(next.body).not.toHaveProperty("receiptCharges");
   });

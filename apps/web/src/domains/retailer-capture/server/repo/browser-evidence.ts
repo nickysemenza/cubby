@@ -1,18 +1,15 @@
 import {
   BROWSER_EVIDENCE_APPROVAL_MS,
   BROWSER_EVIDENCE_LEASE_MS,
-  BROWSER_EVIDENCE_MAX_PAGE,
   BROWSER_EVIDENCE_VERSION,
   singleParcelExcerpt,
   browserEvidenceDestination,
   browserHistoryProfile,
-  historyOrderNumber,
   browserEvidenceRunInput,
   browserEvidenceRefusal,
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
-  type BrowserEvidenceResult,
   type HistoryBinding,
   type ParcelReviewAnswer,
   verifiedParcelStatus,
@@ -21,25 +18,23 @@ import {
   type BrowserEvidenceTarget,
   type BrowserEvidenceClaim,
 } from "@cubby/schemas/browser-repair";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
   carrierCandidates,
   readBrowserCarrierTarget,
   savedCarrierLink,
 } from "~/domains/shipment/server/repo/browser-carrier-target";
-import { prioritizeShippedOrders } from "~/domains/shipment/server/repo/recent-orders";
 import type { Database } from "~/server/db";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, run } from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
@@ -51,10 +46,6 @@ import {
   type AccountRow,
   type CaptureMember,
 } from "./grants";
-import { unattendedSwitchHint } from "./itemization-switch";
-import { findMemberPurchasesByOrder, observedOrderKeys } from "./order-memory";
-import { memberOwnsPurchase } from "./purchase-scope";
-import { orderStatusOf, readPurchaseStates } from "./purchase-state";
 import { lockMemberSettings } from "./settings";
 import { stoppedAccounts } from "./store-stops";
 
@@ -72,27 +63,6 @@ export const evidenceRuns = and(
   notDeleted(run),
   isNull(run.retiredAt),
 );
-
-/** What a history check meets that closes the account to Cubby's own Runs. */
-const { challenge, identity } = browserEvidenceRefusal.enum;
-const stops = { challenge, identity };
-
-/** The account's purchases. While unattended Runs are allowed, also those at
- * its store that name no account. Ownership is checked beside this. An empty
- * account then needs the member's own pin, and only a check that finds the
- * order shows whose login it is. */
-const atAccountStore = (account: AccountRow) =>
-  or(
-    eq(
-      purchase.vendorAccountId,
-      parseEntityId("vendorAccount", account.vendorAccountId),
-    ),
-    and(
-      unattendedSwitchHint(account.ledgerPartyId),
-      isNull(purchase.vendorAccountId),
-      eq(purchase.vendorId, parseEntityId("vendor", account.vendorId)),
-    ),
-  );
 
 /** The store has not asked this account for a sign-in or a check, or has shown
  * since that it is over. */
@@ -151,98 +121,28 @@ async function resolveTarget(
   db: Database,
   member: CaptureMember,
   approval: BrowserEvidenceApproval,
-  nextPage: number,
   automatic = false,
 ): Promise<{
   target: BrowserEvidenceTarget;
   binding: string;
   covered: boolean;
 } | null> {
-  if (approval.kind === "carrier_tracking") {
-    const parcel = await readBrowserCarrierTarget(
-      db,
-      member,
-      approval.shipment,
-      { origin: approval.origin },
-      automatic,
-    );
-    return (
-      parcel && {
-        target: parcel.target,
-        binding: await sha256Hex(JSON.stringify(parcel.row)),
-        covered: parcel.covered,
-      }
-    );
-  }
-  if (!approval.history || !automatic) return null;
-  const [account] = await memberAccounts(db, member, {
-    shortcodes: [approval.vendorAccount],
-  });
-  if (!account || !(await accountCoversHistory(account, approval.history)))
-    return null;
-
-  const vendorId = parseEntityId("vendor", account.vendorId);
-  const [purchases, observations] = await Promise.all([
-    findMemberPurchasesByOrder(db, member, [vendorId], [approval.orderNumber]),
-    observedOrderKeys(db, member, [vendorId], [approval.orderNumber]),
-  ]);
-  // The approval follows a specific source. Losing that source never
-  // converts unattended work into an unscoped history search.
-  let source: string[];
-  const matches = [...purchases.values()].flat();
-  const [match] = matches;
-  if (match) {
-    if (
-      matches.length !== 1 ||
-      orderStatusOf(match.state) !== "unitemized" ||
-      !(
-        await repositoryQueries(db)
-          .select({ id: purchase.id })
-          .from(purchase)
-          .where(
-            and(
-              eq(purchase.id, parseEntityId("purchase", match.id)),
-              atAccountStore(account),
-              sql`${purchase.date} >= current_date - 30`,
-            ),
-          )
-      ).length
-    )
-      return null;
-    source = [match.id];
-  } else {
-    const [wait] = await missingOrderWaits(
-      db,
-      member,
-      account,
-      approval.orderNumber,
-    );
-    if (!wait || observations.size) return null;
-    source = [wait.id, wait.checksum];
-  }
-  const covered =
-    observations.size > 0 ||
-    [...purchases.values()].some(
-      (group) =>
-        group.length !== 1 ||
-        group.some(({ state }) => orderStatusOf(state) !== "unitemized"),
-    );
-  return {
-    target: {
-      kind: "missing_order",
-      accountIdentityDigest: approval.accountIdentityDigest,
-      orderNumber: approval.orderNumber,
-      page: nextPage,
-      history: approval.history,
-      vendorAccount: approval.vendorAccount,
-    },
-    binding: await orderCheckBinding(
-      account,
-      { ...approval, history: approval.history },
-      source,
-    ),
-    covered,
-  };
+  // Only parcels are checked. An order search from an older browser ends here.
+  if (approval.kind !== "carrier_tracking") return null;
+  const parcel = await readBrowserCarrierTarget(
+    db,
+    member,
+    approval.shipment,
+    { origin: approval.origin },
+    automatic,
+  );
+  return (
+    parcel && {
+      target: parcel.target,
+      binding: await sha256Hex(JSON.stringify(parcel.row)),
+      covered: parcel.covered,
+    }
+  );
 }
 
 type RunRow = typeof run.$inferSelect;
@@ -263,7 +163,6 @@ async function authorizedTarget(
     db,
     grant.member,
     input.approval,
-    input.nextPage,
     input.automatic,
   );
   if (!resolved || resolved.covered || resolved.binding !== input.binding)
@@ -275,7 +174,6 @@ async function authorizedTarget(
   const { target } = resolved;
   if (
     parcelLinks &&
-    target.kind === "carrier_tracking" &&
     target.destinationUrl &&
     input.approval.kind === "carrier_tracking"
   ) {
@@ -290,19 +188,6 @@ async function authorizedTarget(
     if (sourceUrl) return { ...target, sourceUrl };
   }
   return target;
-}
-
-function validHistoryContinuation(
-  target: Extract<BrowserEvidenceTarget, { kind: "missing_order" }>,
-  result: Extract<BrowserEvidenceResult, { kind: "missing_order" }>,
-) {
-  if (result.hasNextPage && result.orderFound) return false;
-  return (
-    result.nextPage ===
-    (result.hasNextPage && target.page < BROWSER_EVIDENCE_MAX_PAGE
-      ? target.page + 1
-      : undefined)
-  );
 }
 
 async function endAttempt(
@@ -390,66 +275,13 @@ async function parcelReviewDue(
   return finished + hours * HOUR_MS <= now.getTime();
 }
 
-// A newly retained original or purchase, or an expired result-less prior Run,
-// can supersede an exhausted load. Safety refusals never reset retries.
-async function freshOrderSource(
-  tx: Database,
-  prior: RunRow,
-  input: BrowserEvidenceRunInput,
-  grant: ActiveGrant,
-  approval: BrowserEvidenceApproval,
-  binding: string,
-) {
-  const before = input.approval;
-  if (
-    approval.kind !== "missing_order" ||
-    before.kind !== "missing_order" ||
-    !input.automatic ||
-    prior.status !== "failed"
-  )
-    return false;
-  // An expired Run that never recorded a result (e.g. legacy enrollment retired)
-  // may be rediscovered under a current history enrollment.
-  if (input.result === null) return true;
-  if (
-    input.result.kind !== "refused" ||
-    !["timeout", "unavailable"].includes(input.result.reason) ||
-    input.binding === binding ||
-    input.grantId !== grant.grantId ||
-    before.vendorAccount !== approval.vendorAccount ||
-    before.orderNumber !== approval.orderNumber ||
-    before.accountIdentityDigest !== approval.accountIdentityDigest ||
-    before.history?.origin !== approval.history?.origin ||
-    before.history?.key !== approval.history?.key
-  )
-    return false;
-  // A source can become current again after a later source disappears.
-  // Its original budget remains spent, including across predecessor Runs.
-  const [seen] = await repositoryQueries(tx)
-    .select({ id: run.id })
-    .from(run)
-    .where(
-      and(
-        eq(run.actorUserId, grant.member.userId),
-        eq(run.ledgerPartyId, grant.member.ledgerPartyId),
-        sql`${run.input}->>'kind'=${KIND}`,
-        sql`${run.input}->'approval'->>'vendorAccount'=${approval.vendorAccount}`,
-        sql`${run.input}->'approval'->>'orderNumber'=${approval.orderNumber}`,
-        sql`${run.input}->>'binding'=${binding}`,
-      ),
-    )
-    .limit(1);
-  return !seen;
-}
-
 async function approveBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
-  approval: BrowserEvidenceApproval,
+  approval: Extract<BrowserEvidenceApproval, { kind: "carrier_tracking" }>,
   now: Date,
   parcelReview = false,
   claim?: ClaimRequest,
-  again = false,
 ): Promise<{
   run: BrowserEvidenceClaim["run"] | null;
   state: "waiting" | "already_covered" | "unavailable";
@@ -461,8 +293,7 @@ async function approveBrowserEvidence(
     eq(run.ledgerPartyId, grant.member.ledgerPartyId),
   );
   const resumeParcel = claim?.resumeParcel;
-  const reviewingParcel = parcelReview && approval.kind === "carrier_tracking";
-  const target = await resolveTarget(tx, grant.member, approval, 1, true);
+  const target = await resolveTarget(tx, grant.member, approval, true);
   const destination = target && browserEvidenceDestination(target.target);
   if (
     !destination ||
@@ -478,9 +309,7 @@ async function approveBrowserEvidence(
   const key = await sha256Hex(
     JSON.stringify([
       grant.member.ledgerPartyId,
-      approval.kind === "missing_order"
-        ? [approval.kind, approval.vendorAccount, approval.orderNumber]
-        : [approval.kind, approval.shipment, target.binding],
+      [approval.kind, approval.shipment, target.binding],
     ]),
   );
   const clientKey = `browser-evidence:${key}`;
@@ -494,47 +323,21 @@ async function approveBrowserEvidence(
   let predecessorRunId = null;
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
-    const shouldRevisit = async () => {
-      if (!input.success) return false;
-      if (approval.kind === "missing_order") {
-        const { result } = input.data;
-        const settled =
-          result?.kind === "refused"
-            ? result.reason in stops
-            : result?.kind === "missing_order" && result.orderFound;
-        return (
-          (again && settled) ||
-          freshOrderSource(
-            tx,
-            prior,
-            input.data,
-            grant,
-            approval,
-            target.binding,
-          )
-        );
-      }
-      if (input.data.binding !== target.binding) return false;
-      return (
-        reviewingParcel && parcelReviewDue(tx, prior, input.data, grant, now)
-      );
-    };
+    const sameParcel = input.success && input.data.binding === target.binding;
     const originChanged =
       input.success &&
       prior.status === "paused_offline" &&
       !input.data.leaseUntil &&
       input.data.approval.kind === "carrier_tracking" &&
-      approval.kind === "carrier_tracking" &&
       input.data.approval.origin !== approval.origin;
     const repeatReview =
-      !!resumeParcel || originChanged || (await shouldRevisit());
+      !!resumeParcel ||
+      originChanged ||
+      (sameParcel &&
+        parcelReview &&
+        (await parcelReviewDue(tx, prior, input.data, grant, now)));
     if (repeatReview) predecessorRunId = prior.id;
-    // Changing profiles alone cannot reopen an automatic order search.
-    if (
-      !predecessorRunId &&
-      (approval.kind === "missing_order" ||
-        (input.success && input.data.binding === target.binding))
-    )
+    if (!predecessorRunId && sameParcel)
       return { run: null, state: "already_covered" };
     const expired =
       input.success &&
@@ -574,14 +377,11 @@ async function approveBrowserEvidence(
     routine: true,
     clientKey,
     predecessorRunId,
-    notes:
-      approval.kind === "missing_order"
-        ? "Browser order discovery"
-        : "Browser carrier evidence",
+    notes: "Browser carrier evidence",
     input: {
       kind: KIND,
       automatic: true,
-      ...(reviewingParcel && { parcelReview: true }),
+      ...(parcelReview && { parcelReview: true }),
       version,
       grantId: grant.grantId,
       approval,
@@ -600,26 +400,19 @@ async function approveBrowserEvidence(
   };
 }
 
-type EvidenceSelection = "parcel" | "history";
-
 // Give Chrome a random v4 lease. Persist a v8 UUID derived from the
 // lease and the exact saved link when one was used. The dispatch ID
 // cannot itself authorize a report.
 async function evidenceDispatchId(
   lease: string,
   target?: BrowserEvidenceTarget,
-  selection?: EvidenceSelection,
+  selection?: "parcel",
 ) {
-  const source =
-    target?.kind === "carrier_tracking" ? target.sourceUrl : undefined;
+  const source = target?.sourceUrl;
   const hash = await sha256Hex(
     JSON.stringify([
       lease,
-      selection === "history"
-        ? "selected-history"
-        : selection === "parcel"
-          ? ["selected-parcel", source ?? null]
-          : (source ?? null),
+      selection ? ["selected-parcel", source ?? null] : (source ?? null),
     ]),
   );
   return [
@@ -638,23 +431,14 @@ async function matchEvidenceLease(
   dispatchId: string,
   input: BrowserEvidenceRunInput,
   target?: BrowserEvidenceTarget,
-): Promise<EvidenceSelection | "ordinary" | null> {
+): Promise<"parcel" | "ordinary" | null> {
   if (dispatchId[14] === "4") return dispatchId === lease ? "ordinary" : null;
   if ((await evidenceDispatchId(lease, target)) === dispatchId)
     return "ordinary";
-  if (!input.automatic) return null;
-  const selection =
-    input.approval.kind === "carrier_tracking"
-      ? "parcel"
-      : input.approval.history
-        ? "history"
-        : null;
-  if (
-    selection &&
-    (await evidenceDispatchId(lease, target, selection)) === dispatchId
-  )
-    return selection;
-  return null;
+  return input.automatic &&
+    (await evidenceDispatchId(lease, target, "parcel")) === dispatchId
+    ? "parcel"
+    : null;
 }
 
 // The grant lock spans discovery and leasing. Use the same live scope
@@ -694,7 +478,7 @@ async function claimBrowserEvidence(
   now: Date,
   parcelReview: boolean,
   parcelLinks?: ClaimRequest["parcelLinks"],
-  selection?: EvidenceSelection,
+  selection?: "parcel",
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -708,10 +492,7 @@ async function claimBrowserEvidence(
     .where(
       and(
         activeLease(grant, now),
-        sql`(
-          (${activeApproval}->>'origin' is not null and ${activeApproval}->>'origin' = ${approval}->>'origin')
-          or ${activeApproval}->>'accountIdentityDigest' = ${approval}->>'accountIdentityDigest'
-        )`,
+        sql`${activeApproval}->>'origin' = ${approval}->>'origin'`,
       ),
     );
   const rows = await q
@@ -813,88 +594,6 @@ export async function orderDiscoveries(
     result.push({ account, history, digest: accountIdentityDigest });
   }
   return result;
-}
-
-async function discoverOrders(
-  { account, digest, history }: OrderDiscovery,
-  tx: Database,
-  grant: ActiveGrant,
-  now: Date,
-  asked = false,
-) {
-  const vendorAccount = parseShortcodeFor(
-    "vendorAccount",
-    account.vendorAccountShortcode,
-  );
-  // A sign-in or a check holds back every Run Cubby would start here. The
-  // member's own check may look for an order again to show it is over.
-  const again = asked
-    ? sql`(${unattendedSwitchHint(account.ledgerPartyId)} and not (${signedInSince(account)})
-        and coalesce(${run.input}->'result'->>'orderFound' = 'true'
-          or ${run.input}->'result'->>'reason' in (${stops.challenge}, ${stops.identity}), false))`
-    : sql`false`;
-  const candidates = await repositoryQueries(tx)
-    .select({ id: purchase.id, orderNumber: purchase.orderId })
-    .from(purchase)
-    .where(
-      and(
-        memberOwnsPurchase(grant.member),
-        notDeleted(purchase),
-        atAccountStore(account),
-        sql`${purchase.date} >= current_date - 30`,
-        sql`${purchase.orderId} is not null`,
-        sql`not exists (select 1 from ${run} where ${run.actorUserId}=${grant.member.userId}
-        and ${run.ledgerPartyId}=${grant.member.ledgerPartyId}
-        and ${run.input}->>'kind'='browser_evidence'
-        and ${run.input}->'approval'->>'vendorAccount'=${account.vendorAccountShortcode}
-        and ${run.input}->'approval'->>'orderNumber'=${purchase.orderId}
-        and not coalesce((${eq(run.status, "failed")}
-          and ${run.input}->>'automatic'='true'
-          and (${run.input}->>'result' is null
-            or ${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout},${browserEvidenceRefusal.enum.unavailable}))),false)
-        and not ${again})`,
-      ),
-    )
-    .orderBy(sql`${purchase.date} desc`, asc(purchase.id));
-  const accepts = (number: string) =>
-    historyOrderNumber.safeParse(number).success;
-  const eligible = candidates.flatMap(({ id, orderNumber }) =>
-    orderNumber && accepts(orderNumber) ? [{ id, orderNumber }] : [],
-  );
-  const states = await readPurchaseStates(
-    tx,
-    eligible.map(({ id }) => id),
-  );
-  const incomplete = eligible.flatMap(({ id, orderNumber }) => {
-    const state = states.get(id);
-    return state && orderStatusOf(state) === "unitemized" ? [orderNumber] : [];
-  });
-  const waits = await missingOrderWaits(tx, grant.member, account);
-  const orders = await prioritizeShippedOrders(tx, [
-    ...incomplete,
-    ...waits.map(({ orderNumber }) => orderNumber).filter(accepts),
-  ]);
-  for (const orderNumber of orders)
-    if (await requestOrder(orderNumber)) return true;
-  return false;
-  async function requestOrder(orderNumber: string) {
-    const approved = await approveBrowserEvidence(
-      tx,
-      grant,
-      {
-        kind: "missing_order",
-        orderNumber,
-        accountIdentityDigest: digest,
-        history,
-        vendorAccount,
-      },
-      now,
-      false,
-      undefined,
-      asked && incomplete.includes(orderNumber),
-    );
-    return approved.state === "waiting";
-  }
 }
 
 async function resumeParcelClaim(
@@ -999,41 +698,8 @@ async function discoverEvidence(
 ): Promise<BrowserEvidenceResponse> {
   const trackingOrigins = request.trackingOrigins ?? [];
 
-  if (request.checkHistory) {
-    // No fallback to a different profile or a carrier when this account is
-    // idle. Reuse the automatic source and grant checks.
-    const { resume, ...profile } = request.checkHistory;
-    const none = {
-      action: request.action,
-      version: request.version,
-      claim: null,
-    };
-    if (request.resumeParcel || request.pendingOnly) return none;
-    const scope = and(
-      owner,
-      grantScope,
-      sql`${run.input}->>'automatic' = 'true'`,
-      sql`${run.input}->'approval' @> ${JSON.stringify(profile)}::jsonb`,
-      resume ? eq(run.shortcode, resume) : undefined,
-    );
-    const claim = () =>
-      claimBrowserEvidence(tx, grant, scope, now, false, undefined, "history");
-    const pending = await claim();
-    if (resume || pending.claim) return pending;
-    if (
-      (await busyEvidenceScopes(tx, grant, now)).profile(
-        profile.accountIdentityDigest,
-      )
-    )
-      return none;
-    const [selected] = await orderDiscoveries(tx, grant.member, {
-      histories: [profile],
-    });
-    return selected && (await discoverOrders(selected, tx, grant, now, true))
-      ? claim()
-      : none;
-  }
-  if (request.pendingOnly && request.resumeParcel)
+  // An older browser can still ask to check one order history.
+  if (request.checkHistory || (request.pendingOnly && request.resumeParcel))
     return { action: request.action, version: request.version, claim: null };
   if (request.resumeParcel)
     return resumeParcelClaim(
@@ -1054,11 +720,7 @@ async function discoverEvidence(
     owner,
     grantScope,
     parcelReview ? undefined : sql`${run.input}->>'parcelReview' is null`,
-    sql`(
-      (${run.input}->'approval'->>'history' is not null
-        and exists (select 1 from jsonb_array_elements(${JSON.stringify(request.histories ?? [])}::jsonb) h where ${run.input}->'approval' @> h))
-      or (${run.input}->'approval'->>'origin' in (select jsonb_array_elements_text(${JSON.stringify(trackingOrigins)}::jsonb)))
-    )`,
+    sql`${run.input}->'approval'->>'origin' in (select jsonb_array_elements_text(${JSON.stringify(trackingOrigins)}::jsonb))`,
   );
   const pending = await claimBrowserEvidence(
     tx,
@@ -1068,9 +730,8 @@ async function discoverEvidence(
     parcelReview,
     request.parcelLinks,
   );
-  if (pending.claim || request.pendingOnly) return pending;
-  const discoveries = await orderDiscoveries(tx, grant.member, request);
-  if (!discoveries.length && !trackingOrigins.length) return pending;
+  if (pending.claim || request.pendingOnly || !trackingOrigins.length)
+    return pending;
   const busy = await busyEvidenceScopes(tx, grant, now);
   const settings = await lockMemberSettings(tx, grant.member, "share");
   let skippedBusy = false;
@@ -1087,15 +748,6 @@ async function discoverEvidence(
         request.parcelLinks,
       ),
     );
-  for (const discovery of discoveries) {
-    const host = new URL(discovery.history.origin).hostname;
-    if (busy.profile(discovery.digest)) {
-      if (isAllowedBrowserHost(host, settings)) skippedBusy = true;
-      continue;
-    }
-    if (await discoverOrders(discovery, tx, grant, now)) return claimNext();
-  }
-  if (!trackingOrigins.length) return finishClaim(pending);
   const allowedOrigins = trackingOrigins.filter((origin) =>
     isAllowedBrowserHost(new URL(origin).hostname, settings),
   );
@@ -1232,19 +884,7 @@ async function transition(
       .limit(1);
     const parsed = browserEvidenceRunInput.safeParse(row?.input);
     if (!row || !parsed.success) return { action, version, accepted: false };
-    // Every outcome below keeps it, also a retry or a source that is gone, and
-    // also while these Runs are off.
-    const stopped =
-      action === "report" &&
-      request.result.kind === "refused" &&
-      parsed.data.approval.kind === "missing_order" &&
-      request.result.reason;
-    const input = {
-      ...parsed.data,
-      ...(stopped === stops.challenge && { challengedAt: now.toISOString() }),
-      ...(stopped === stops.identity && { otherLoginAt: now.toISOString() }),
-    };
-
+    const input = parsed.data;
     if (
       row.status !== "paused_offline" ||
       !row.dispatchEventId ||
@@ -1273,7 +913,7 @@ async function transition(
     );
     const binding =
       direct ??
-      (target?.kind === "carrier_tracking" && target.sourceUrl
+      (target?.sourceUrl
         ? await matchEvidenceLease(
             request.lease,
             row.dispatchEventId,
@@ -1301,19 +941,8 @@ async function transition(
         const transient =
           result.reason === "timeout" ||
           ((result.reason === "unavailable" || result.reason === "redirect") &&
-            target.kind === "carrier_tracking" &&
             target.sourceUrl !== undefined &&
-            target.sourceUrl !== target.destinationUrl) ||
-          (input.automatic &&
-            target.kind === "missing_order" &&
-            (result.reason === "unavailable" ||
-              // The client persisted a pause before reporting. Its polls omit
-              // this exact profile until the member verifies it again. Keep
-              // the current page and spend the existing retry budget.
-              (request.profilePaused &&
-                ["challenge", "permission", "identity"].includes(
-                  result.reason,
-                ))));
+            target.sourceUrl !== target.destinationUrl);
         if (transient && input.attempts < ATTEMPT_LIMIT) {
           const retryAfter = isoAfter(now, RETRY_MS * input.attempts);
           await q
@@ -1328,12 +957,6 @@ async function transition(
               updatedAt: now,
             })
             .where(eq(run.id, row.id));
-          if (
-            request.profilePaused &&
-            target.kind === "missing_order" &&
-            input.automatic
-          )
-            return { action, version, accepted: true, retryAfter };
         } else {
           await endAttempt(tx, row, input, now, result);
         }
@@ -1344,7 +967,6 @@ async function transition(
         if (
           !internal?.reserved ||
           !input.parcelReview ||
-          target.kind !== "carrier_tracking" ||
           target.trackingNumber !== result.trackingNumber ||
           !singleParcelExcerpt(result.excerpt, result.trackingNumber) ||
           !browserEvidenceUrlMatches(target, result.finalUrl)
@@ -1372,55 +994,12 @@ async function transition(
         return { action, version, accepted: false };
       if (
         result.kind === "carrier_tracking" &&
-        target.kind === "carrier_tracking" &&
         result.trackingNumber === target.trackingNumber
       ) {
         await endAttempt(tx, row, input, now, {
           kind: result.kind,
           status: result.status,
         });
-        return { action, version, accepted: true };
-      }
-      if (
-        result.kind === "missing_order" &&
-        target.kind === "missing_order" &&
-        result.accountIdentityDigest === target.accountIdentityDigest
-      ) {
-        if (!validHistoryContinuation(target, result))
-          return { action, version, accepted: false };
-        if (
-          !result.orderFound &&
-          result.hasNextPage &&
-          input.nextPage < BROWSER_EVIDENCE_MAX_PAGE
-        ) {
-          await q
-            .update(run)
-            .set({
-              dispatchEventId: null,
-              input: {
-                ...input,
-                nextPage: input.nextPage + 1,
-                attempts: 0,
-                leaseUntil: null,
-              },
-              updatedAt: now,
-            })
-            .where(eq(run.id, row.id));
-        } else {
-          await endAttempt(
-            tx,
-            row,
-            input,
-            now,
-            result.hasNextPage && !result.orderFound
-              ? { kind: "refused", reason: "scan_limit" }
-              : {
-                  kind: result.kind,
-                  orderFound: result.orderFound,
-                  pagesRead: input.nextPage,
-                },
-          );
-        }
         return { action, version, accepted: true };
       }
       return { action, version, accepted: false };
