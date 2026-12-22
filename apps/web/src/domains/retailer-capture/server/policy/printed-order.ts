@@ -86,7 +86,7 @@ const OTHER_ORDER =
   /(?<!purchase )\border\s*(?:(?:number|no\.?|num|id)\b\s*[:#]*|[:#]+)\s*([\p{L}\p{N}][-\p{L}\p{N}_/.]{2,})/gu;
 /** Four digits a payment prints: after "ending in", a card's name or a mask. */
 const CARD_ENDINGS = [
-  /\b(?:ending|ends)(?: (?:in|with))?[\s:*x\u2022\u00B7.-]*(\d{4})(?!\d)/gu,
+  /\b(?:ending|ends|last (?:four|4)(?: digits)?)(?: (?:in|with|are|is))?[\s:#([*x\u2022\u00B7.-]*(\d{4})(?!\d)/gu,
   /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?: card)?(?: (?:number|no\.?))?[\s:#([*x\u2022\u00B7.-]*(?<!\d)(\d{4})(?!\d|[-/.,]\d)/gu,
   /(?:[*\u2022\u00B7]{2,}|(?<![\p{L}\p{N}])x{3,}|\.{3})[\s-]*(\d{4})(?!\d)/gu,
 ];
@@ -98,10 +98,16 @@ const cardEndingsIn = (text: string) =>
 /** Words just before a date that make it the order's day, or another day. */
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
-  /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir)/u;
-/** A size, color or option printed under an item's name. */
+  /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
+/** A labelled size, color or option printed under an item's name. */
 const VARIANT_LINE =
-  /^(?:size|colou?r|style|variant|option|material|pack)\s*:|\S \/ \S/u;
+  /^(?:size|colou?r|style|variant|option|material|pack)\s*:/u;
+/** The words store charges are named with. An item's name has others. */
+const CHARGE_WORDS = new Set(
+  "shipping handling delivery standard express ground free sales tax taxes estimated state local county city fee fees service discount discounts savings promo promotion coupon tip gratuity and".split(
+    " ",
+  ),
+);
 
 const REFUND_POLICY =
   /\bif\b[^.]*\bfor a (?:full |partial )?refund\b|\b(?:must|can|may|should) (?:not )?be (?:returned|refunded|cancell?ed)\b/iu;
@@ -222,6 +228,8 @@ export function checkStoredPage(
     if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(title))
       missing("lines", "an item's title together with its count or price");
     if (!prints(text, title)) missing("lines", "one of the stated titles");
+    if (line.unit && line.quantity === null)
+      missing("lines", "how much of a measured item was bought");
   }
   for (const charge of order.charges) {
     amount("charges", charge.amount);
@@ -233,7 +241,7 @@ export function checkStoredPage(
     refuse("order_unclear", "The order was paid in cash.", "payments");
   return {
     lines,
-    yearInferred: claimedYearIsInferred(text, page, order),
+    yearInferred: claimedYearIsInferred(lines.join("\n"), page, order),
     cardEndings: cardEndingsIn(text),
   };
 }
@@ -251,10 +259,15 @@ function claimedYearIsInferred(
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
     [...plain.matchAll(pattern)].map((match) => {
-      const label = plain
-        .slice(Math.max(0, match.index - 40), match.index)
-        .split(/\d/u)
-        .at(-1)!;
+      // The nearest line that names a day, so a heading above says nothing.
+      const label =
+        plain
+          .slice(Math.max(0, match.index - 40), match.index)
+          .split(/\d/u)
+          .at(-1)!
+          .split("\n")
+          .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
+        "";
       return {
         day: normalizeExtractedDate(`${match[0]}${year}`),
         isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
@@ -299,8 +312,8 @@ function sameEntries<T>(
 
 /**
  * One reading may add the variant the page prints on the line under the item's
- * name. That line must look like a variant: "Navy / M" may follow the shirt,
- * but "Pine mug" above "Lid organizer" is not the "Pine mug lid".
+ * name. That line must label the variant: "Color: Navy" may follow the shirt,
+ * but "Mug" above "Warmer / Coaster" is not the "Mug Warmer / Coaster".
  */
 function sameTitle(lines: readonly string[], left: string, right: string) {
   const [short, long] = [tokens(left), tokens(right)].toSorted(
@@ -318,19 +331,35 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
   );
 }
 
-/** Both labels name one charge, however each reading trimmed it. */
+/**
+ * Both labels name one charge. They may differ only in the words of a charge:
+ * "Shipping" is "Shipping & handling", and is not "Shipping boxes".
+ */
 const sameCharge = (left: string, right: string) => {
-  const named = new Set(tokens(left).split(" "));
-  return tokens(right)
-    .split(" ")
-    .some((word) => word.length > 2 && named.has(word));
+  const [a, b] = [tokens(left), tokens(right)];
+  if (a === b) return a !== "";
+  const [named, others] = [a.split(" "), b.split(" ")];
+  return (
+    [...named, ...others].every((word) => CHARGE_WORDS.has(word)) &&
+    named.some((word) => word !== "and" && others.includes(word))
+  );
 };
 
 type Payment = BrowserExtractedOrder["payments"][number];
 const endingsOf = ({ label, cardLastFour }: Payment) => [
   ...(cardLastFour ? [cardLastFour] : []),
-  ...cardEndingsIn(words(label)),
+  // A payment's own label has no other use for four digits on their own.
+  ...[...words(label).matchAll(/(?<![\d/.,$])\d{4}(?![\d/]|[.,]\d)/gu)].map(
+    ([digits]) => digits,
+  ),
 ];
+
+/** Whether a year stands anywhere on the page, in full or as two digits. */
+const printsYear = (lines: readonly string[], year: string) =>
+  new RegExp(
+    `(?<!\\d|\\$[\\d,]*\\.)(?:${year}|${year.slice(2)})(?!\\d)`,
+    "u",
+  ).test(lines.join("\n"));
 
 /** Refuse unless both readings are one order. Returns the cards they give. */
 export function checkReadingsAgree(
@@ -349,9 +378,17 @@ export function checkReadingsAgree(
     left !== null && right !== null && toCents(left) === toCents(right);
   const key = normalizeOrderKey(claimed.orderId ?? "");
   agree("orderId", key !== "" && key === normalizeOrderKey(read.orderId ?? ""));
-  const from = yearInferred ? 5 : 0;
-  const day = normalizeExtractedDate(read.orderedAt)?.slice(from, 10);
-  agree("orderedAt", day === claimed.orderedAt?.slice(from));
+  const day = normalizeExtractedDate(read.orderedAt)?.slice(0, 10);
+  // A reader may guess the year of a yearless day. One the page prints is no
+  // guess, in whatever form it stands there.
+  agree(
+    "orderedAt",
+    day === claimed.orderedAt ||
+      (yearInferred &&
+        day !== undefined &&
+        day.slice(5) === claimed.orderedAt?.slice(5) &&
+        !printsYear(lines, day.slice(0, 4))),
+  );
   agree("currency", claimed.currency === read.currency?.trim().toUpperCase());
   agree("total", cents(claimed.total, read.total));
   agree(

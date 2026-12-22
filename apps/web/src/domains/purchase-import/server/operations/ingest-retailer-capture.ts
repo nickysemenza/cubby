@@ -499,24 +499,16 @@ export async function ingestRetailerCapture(
         ),
       );
     const existingIds = new Set(existingRows.map((row) => row.id));
-    const waiting = new Set<PreparedCaptureOrder>();
+    const waiting = new Map<PreparedCaptureOrder, ImportExtractionOutcome>();
     for (const item of deps?.findHold ? prepared : []) {
       const { externalKey } = item.raw.source;
-      const linked = existingRows.some(
-        (row) =>
-          row.purchaseId !== null &&
-          row.sourceExternalKey === externalKey &&
-          row.checksum === item.checksum,
-      );
       const hold = await deps!.findHold!(tx, {
         vendorId: item.vendorId,
         externalKey,
         orderId: item.raw.orderId,
         orderedAt: item.raw.orderedAt ?? null,
       });
-      if (!hold) continue;
-      waiting.add(item);
-      if (!linked) item.extraction = heldOutcome(item.extraction, hold);
+      if (hold) waiting.set(item, heldOutcome(item.extraction, hold));
     }
 
     const observations = await (
@@ -525,6 +517,7 @@ export async function ingestRetailerCapture(
       tx,
       prepared.map((item) => ({
         orderKey: item.orderKey,
+        heldExtraction: waiting.get(item),
         input: {
           orderLocator: item.raw.orderLocator ?? item.raw.source.externalKey,
           targetPurchaseId: item.targetPurchaseId,

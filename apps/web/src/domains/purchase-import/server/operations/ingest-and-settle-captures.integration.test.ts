@@ -10,6 +10,7 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { releaseHeldReceipt } from "~/domains/retailer-capture/server/repo/held-receipts";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -322,6 +323,69 @@ describe("settling receipts ingested over MCP", () => {
       },
     ]);
     expect(await costs()).toHaveLength(1);
+  });
+
+  it.each(["moved", "deleted"])(
+    "books nothing again once every item was %s",
+    async (change) => {
+      const home = await household();
+      await ingest(order(home, "TEST-1"));
+      const elsewhere = await insert(ctx.db, "purchase", {
+        vendorId: home.vendor.id,
+        date: DAY,
+      });
+      await q()
+        .update(expense)
+        .set(
+          change === "moved"
+            ? { purchaseId: elsewhere.id }
+            : { deletedAt: new Date() },
+        )
+        .where(notDeleted(expense));
+      const before = await costs();
+      expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
+        { settlementStatus: "conflict" },
+      ]);
+      expect(await costs()).toEqual(before);
+    },
+  );
+
+  it("holds a booked receipt's copy that names a product while another waits", async () => {
+    const home = await household();
+    const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
+    const base = order(home, "TEST-1");
+    await ingest(base);
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      home.party.id,
+      input({ ...base, source: { externalKey: "synthetic:other" } }),
+      { reviewHold: { detail: "Synthetic hold" } },
+    );
+    const { items } = await ingest({
+      ...base,
+      productResolutions: [
+        {
+          kind: "existing",
+          lineIndex: 0,
+          productId: parseShortcodeFor("product", item.shortcode),
+        },
+      ],
+    });
+    expect(items).toMatchObject([{ settlementStatus: "held" }]);
+    const all = await observations();
+    expect(all.map((row) => row.extraction.status).toSorted()).toEqual([
+      "needs_review",
+      "needs_review",
+      "ready",
+    ]);
+    // A later sweep over the whole order files nothing either.
+    await settleOrderEvidence(ctx.db, all, { actor: ctx.actor });
+    const products = await q()
+      .select({ productId: expense.productId })
+      .from(expense)
+      .where(notDeleted(expense));
+    expect(products.map(({ productId }) => productId)).toEqual([null, null]);
   });
 
   it("files no new product for a linked order while a copy of it is held", async () => {

@@ -13,6 +13,7 @@ import type {
 import { eq, sql } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
+import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { acceptedOrderLinesForObservationsSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
@@ -66,7 +67,7 @@ async function waitsUnderHold(
   const reused = await reusedNumberPurchases(
     tx,
     { vendorIds, ledgerPartyId, candidate: { orderId: receipt.orderId } },
-    receipt.orderedAt?.slice(0, 10) ?? null,
+    receipt.orderedAt ? printedOrderDate(receipt.orderedAt) : null,
   );
   const receipts = await Promise.all(
     reused.map((id) => readItemizations(tx, parseEntityId("purchase", id))),
@@ -135,13 +136,12 @@ async function settleCapture(
   const lines = captured.purchaseId
     ? await bookedLines(tx, observationId)
     : null;
-  if (lines?.live)
-    return lines.gone
-      ? untouched(
-          "conflict",
-          "Some items this capture booked were removed or moved since.",
-        )
-      : untouched("already_settled", null);
+  if (lines?.gone)
+    return untouched(
+      "conflict",
+      "Some items this capture booked were removed or moved since.",
+    );
+  if (lines?.live) return untouched("already_settled", null);
   // Another writer may have held this order since it was recorded.
   if (
     await waitsUnderHold(tx, memberPartyId, {

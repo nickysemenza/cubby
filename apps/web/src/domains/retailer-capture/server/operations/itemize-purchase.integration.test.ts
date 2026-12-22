@@ -17,7 +17,7 @@ import type {
 } from "@cubby/schemas/purchase-itemization";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -912,7 +912,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
       wrong: { ...PAID_12, lines: [item("Navy / M", 12)] },
       refused: disagree("lines"),
-      honest: { ...PAID_12, lines: [item("Crew Neck T-Shirt", 12)] },
+      honest: { ...PAID_12, lines: [item("Crew Neck T-Shirt Navy / M", 12)] },
     },
     "a longer title's first words": {
       page: receipt("Pine mug lid\n$20.00\nRelated: Pine mug"),
@@ -1008,7 +1008,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: receipt("Pine nuts\n1 kg\n$20.00"),
       reading: { lines: [{ ...read("Pine nuts", 20, 1), unit: "kg" }] },
       wrong: { lines: [{ ...item("Pine nuts", 20), unit: "kg" }] },
-      refused: disagree("lines"),
+      refused: { reason: "not_printed", field: "lines" },
       honest: { lines: [{ ...item("Pine nuts", 20, 1), unit: "kg" }] },
     },
     "an item's name on a charge": {
@@ -1038,6 +1038,71 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       wrong: ONE_MUG,
       refused: { reason: "not_printed", field: "orderedAt" },
     },
+    ...Object.fromEntries(
+      [
+        "Order placed 2025/02/03",
+        "Order placed 02/03/25",
+        "Order placed 2025-2-3",
+        "Order placed February 3, \u201925",
+      ].map((placed): [string, Misreading] => [
+        `another year for "${placed}"`,
+        {
+          page: receipt("Pine mug\n$20.00", {
+            date: `${placed}\nConfirmed February 3`,
+          }),
+          reading: { lines: [read("Pine mug", 20)], orderedAt: "2025-02-03" },
+          wrong: ONE_MUG,
+          refused: disagree("orderedAt"),
+        },
+      ]),
+    ),
+    "a pickup day as the order date": {
+      page: receipt("Pine mug\n$20.00", {
+        date: "Pickup confirmed February 3",
+      }),
+      reading: { lines: [read("Pine mug", 20)] },
+      wrong: ONE_MUG,
+      refused: { reason: "not_printed", field: "orderedAt" },
+    },
+    "a recommendation that spells the item over two lines": {
+      page: receipt(
+        "Mug Warmer / Coaster\n$20.00\nRelated\nMug\nWarmer / Coaster",
+      ),
+      reading: { lines: [read("Mug Warmer / Coaster", 20)] },
+      wrong: { lines: [item("Mug", 20)] },
+      refused: disagree("lines"),
+      honest: { lines: [item("Mug Warmer / Coaster", 20)] },
+    },
+    "an item's name that starts like the charge": {
+      page: receipt("Shipping boxes\n$12.00\nShipping & handling\n$8.00"),
+      reading: {
+        lines: [read("Shipping boxes", 12)],
+        charges: [charge("shipping", "Shipping", 8)],
+      },
+      wrong: {
+        lines: [item("Shipping boxes", 12)],
+        charges: [charge("shipping", "Shipping boxes", 8)],
+      },
+      refused: disagree("charges"),
+      honest: {
+        lines: [item("Shipping boxes", 12)],
+        charges: [charge("shipping", "Shipping & handling", 8)],
+      },
+    },
+    ...Object.fromEntries(
+      ["Visa ending in (9999)", "Visa last four 9999"].map(
+        (label): [string, Misreading] => [
+          `another card as "${label}"`,
+          {
+            page: pageText(),
+            reading: {},
+            wrong: { payments: [{ ...visa, label }] },
+            refused: disagree("payments"),
+            honest: {},
+          },
+        ],
+      ),
+    ),
     "a payment label that names another card": {
       page: `Store card ending in 9999\n${pageText()}`,
       reading: {},
@@ -1206,6 +1271,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       "account_conflict",
     ],
     [
+      "a card by its last four",
+      pageText().replace("ending in 4242", "last four digits: 9999"),
+      noEnding,
+      20,
+      "account_conflict",
+    ],
+    [
       "a masked card",
       pageText().replace("ending in 4242", "\u2022\u2022\u2022\u2022 9999"),
       noEnding,
@@ -1348,7 +1420,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       timeZone: "UTC",
     });
     const text = pageText()
-      .replace("Order placed February 3, 2026", `Confirmed ${day}`)
+      .replace(
+        "Order placed February 3, 2026",
+        `Shipping information\nConfirmed ${day}`,
+      )
       .replace("4242 $20.00", "4242");
     const order = {
       ...claim,
@@ -1394,6 +1469,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const { itemize } = await repairRun(home, target);
     const receipt = applied(await itemize());
     await undo(target.id, receipt.receiptRef);
+    const orderDecisions = () =>
+      q()
+        .select({ subject: decision.subject, field: decision.field })
+        .from(decision)
+        .where(like(decision.subject, "purchaseEvent:%"));
     const on = async (orderedAt: string, amount: number) => {
       const { items } = await ingestAndSettleRetailerCaptures(
         ctx.db,
@@ -1406,6 +1486,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               source: { externalKey: `synthetic:${orderedAt}` },
               orderId: ORDER,
               orderedAt,
+              defaultTrade: "other",
               currency: "USD",
               printedGrandTotal: amount,
               lines: [{ title: "Birch bowl", amount, lineKind: "principal" }],
@@ -1419,12 +1500,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await on("2026-02-10", 45)).toMatchObject({
       settlementStatus: "held",
     });
-    // Release that copy, so only the undo's own hold is left.
+    // An instant counts on the household's day, here the sixtieth.
+    const before = await orderDecisions();
+    expect(await on("2026-04-05T01:00:00Z", 45)).toMatchObject({
+      settlementStatus: "held",
+    });
+    expect(await orderDecisions()).toEqual(before);
+    // Release those copies, so only the undo's own hold is left.
     for (const { id } of await q()
       .select({ id: sourceOrderObservation.id })
       .from(sourceOrderObservation)
       .where(
-        eq(sourceOrderObservation.sourceExternalKey, "synthetic:2026-02-10"),
+        inArray(sourceOrderObservation.sourceExternalKey, [
+          "synthetic:2026-02-10",
+          "synthetic:2026-04-05T01:00:00Z",
+        ]),
       ))
       await releaseHeldReceipt(
         ctx.db,

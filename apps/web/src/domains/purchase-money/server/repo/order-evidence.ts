@@ -2,6 +2,7 @@ import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
   isBrowserReviewHeld,
+  type ImportExtractionOutcome,
   withoutBrowserReviewHold,
   type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
@@ -105,6 +106,8 @@ type OrderEvidenceInput = {
   };
   orderKey: string;
   emailId?: string | null;
+  /** Stored instead, unless this is a replay of evidence already booked. */
+  heldExtraction?: ImportExtractionOutcome;
   retainedSubject?: {
     sourceClaimId: string;
     purchaseId: PurchaseId;
@@ -236,6 +239,11 @@ async function appendOrderEvidenceInTransaction(
         row.primaryDocumentImageId === values.primaryDocumentImageId &&
         row.screenshotImageId === values.screenshotImageId));
   const previous = await readCandidates();
+  for (const [index, values] of rows.entries()) {
+    const held = inputs[index]!.heldExtraction;
+    if (held && !previous.find((row) => matches(row, values))?.purchaseId)
+      values.extraction = held;
+  }
   const appended = rows.filter(
     (values) => !previous.some((row) => matches(row, values)),
   );
