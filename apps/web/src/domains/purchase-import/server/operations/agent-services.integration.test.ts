@@ -99,6 +99,7 @@ import {
 } from "~/domains/retailer-capture/server/repo/grants";
 import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
+import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
@@ -3533,6 +3534,7 @@ describe("non-agent host service authority", () => {
     "changed original",
     "changed expense",
     "changed back",
+    "saved page",
     "superseded",
     "different subject",
     "normalized mail",
@@ -3801,7 +3803,28 @@ describe("non-agent host service authority", () => {
           .update(expense)
           .set({ name: "Reviewed ride" })
           .where(eq(expense.id, line.id));
+      if (scenario === "saved page")
+        await recordRepairWrite(ctx.db, ctx.actor, {
+          kind: "save_order_page",
+          runId: crypto.randomUUID(),
+          requestKey: "page",
+          requestDigest: "synthetic",
+          generation: "synthetic",
+          pageRef: "synthetic",
+          commandId: "synthetic",
+          model: null,
+          purchaseId: order.id,
+          undo: {
+            kind: "update_purchase_metadata",
+            reversible: true,
+            before: { orderId: number },
+            after: { orderId: number },
+          },
+        });
       const undone = await undo();
+      expect(JSON.stringify(undone).includes("Undo repair_")).toBe(
+        scenario === "saved page",
+      );
       expect(initial ? await dependencies() : null).toEqual(initial);
       expect(!!undone.isError).toBe(scenario !== "clean");
       expect(await read()).toBe(

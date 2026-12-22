@@ -236,6 +236,10 @@ import {
   upsertOrderLocatorForRepair,
   type OrderLocatorUpsertResult,
 } from "../repo/order-memory";
+import {
+  isOrderTakenBack,
+  refuseUnderLaterReceipt,
+} from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
 import {
   recordProductEvidence,
@@ -3298,7 +3302,7 @@ async function supportsAutomaticOrderRepair(
     return false;
   if (target.orderId && !destination) return true;
   const orderId = target.orderId ?? number;
-  if (!orderId) return false;
+  if (!orderId || (await isOrderTakenBack(db, target, orderId))) return false;
   const source = await automaticOrderSource(db, member, {
     vendorId: target.vendorId,
     purchaseId: target.id,
@@ -5269,6 +5273,7 @@ type ApplyRepairContext = {
   runningNotes: { value: string };
   runningOrderId: { value: string | null };
   decisionSource: "auto" | "member";
+  approvedAt?: Date | null;
   tier?: 1 | 2 | 3 | 4;
   requireUnlinkedForAuto: boolean;
   observedEvidence?: RunObservedEvidence;
@@ -6144,6 +6149,25 @@ async function applySingleRepairAction(
       "RUN_CONTROL_REFUSED",
       "The observed order no longer matches this purchase.",
     );
+  // An approval given before the member undid this order does not cover it.
+  if (
+    ctx.decisionSource === "member" &&
+    ctx.purchaseRow &&
+    ((action.kind === "update_purchase_metadata" &&
+      (action.orderId || action.orderLocatorUrl)) ||
+      (action.kind === "record_browser_evidence" && action.detailUrl)) &&
+    (await isOrderTakenBack(
+      ctx.db,
+      ctx.purchaseRow,
+      ctx.runningOrderId.value ??
+        (action.kind === "update_purchase_metadata" ? action.orderId : null),
+      ctx.approvedAt,
+    ))
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This order was undone after the approval. Review it again.",
+    );
   if (action.kind === "attach_parcel_line") {
     if (
       ctx.decisionSource !== "member" ||
@@ -6634,6 +6658,7 @@ async function executeProposalActionsInTx(opts: {
   preboundImages: Map<string, PreboundStagedImage>;
   settings: Awaited<ReturnType<typeof readMemberSettings>>;
   decisionSource: "auto" | "member";
+  approvedAt?: Date | null;
   tierByActionId?: ReadonlyMap<string, 1 | 2 | 3 | 4>;
   requireUnlinkedForAuto: boolean;
   parcelObservations?: readonly BrowserCommandObservation[];
@@ -6652,6 +6677,7 @@ async function executeProposalActionsInTx(opts: {
     preboundImages,
     settings,
     decisionSource,
+    approvedAt,
     tierByActionId,
     requireUnlinkedForAuto,
     observedEvidence,
@@ -6821,6 +6847,7 @@ async function executeProposalActionsInTx(opts: {
           runningNotes,
           runningOrderId,
           decisionSource,
+          approvedAt,
           ...(tierByActionId?.get(action.id)
             ? { tier: tierByActionId.get(action.id) }
             : {}),
@@ -7084,6 +7111,7 @@ export async function applyBrowserRepairProposal(
         preboundImages,
         settings,
         decisionSource: "member",
+        approvedAt: row.decidedAt,
         requireUnlinkedForAuto: false,
         priorOutcomes: row.applyResult?.outcomes,
         autoApprovedActionIds: row.applyResult?.autoApprovedActionIds,
@@ -7439,7 +7467,11 @@ async function undoSingleActionInTx(
     (undo.kind === "link_expense_product" && undo.expenseShortcode)
   ) {
     const [target] = await repositoryQueries(txDb)
-      .select({ id: purchase.id, orderId: purchase.orderId })
+      .select({
+        id: purchase.id,
+        orderId: purchase.orderId,
+        vendorId: purchase.vendorId,
+      })
       .from(purchase)
       .where(
         and(
@@ -7479,6 +7511,7 @@ async function undoSingleActionInTx(
       );
     if (undo.orderKey && orderMemoryKey(target.orderId ?? "") !== undo.orderKey)
       throw new Error("The order changed after the receipt link was saved.");
+    await refuseUnderLaterReceipt(txDb, target, undo);
   }
   if (undo.kind === "attach_parcel_line") {
     if (!undo.parcel)

@@ -76,6 +76,7 @@ import {
 import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
+import { isOrderTakenBack } from "../repo/order-number-guard";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
@@ -446,6 +447,14 @@ async function checkRequest(
       normalizeOrderKey(request.order.orderId)
   )
     refuse("different_purchase", "This purchase has another order number.");
+  if (
+    !target.orderId &&
+    (await isOrderTakenBack(tx, target, request.order.orderId))
+  )
+    refuse(
+      "needs_member",
+      "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
+    );
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 

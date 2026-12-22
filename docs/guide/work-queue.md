@@ -374,19 +374,25 @@ any Purchase of its account inside its dates. Pi cannot call it yet.
 A member can reverse either change with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`. Undoing an order page restores the
-prior number and link, and refuses if either changed since or the Purchase
-was itemized after the number was added. No repair Run can then save that
-order for the Purchase, under any address, until the member changes the order
-number to it by hand. A number an itemization fills does not count.
+prior number and link. No repair Run can then write that order's number or
+link to the Purchase again, under any address, by itemizing it or through an
+older proposal, until the member changes the order number to it by hand. An
+older proposal the member approves after the undo still applies, for that one
+change.
 
 Undoing an itemization restores the placeholder and its links
 exactly, and refuses if anything on the Purchase or its items changed
-afterwards. If an order page was saved with the number it added, the refusal
-names that page's receipt, which has to be undone first. It also marks that member's order at that store as undone. A
+afterwards. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
 instead of booking it. Only a new itemize request lifts the mark. A member
 can stop both changes for the whole household with `run.set_repair_writes`.
 Replays and undo keep working while it is off.
+
+Every undo that takes back an order number or link, those of older proposals
+and receipt-number corrections included, refuses if a later order page or
+itemization was saved on it, and names the receipt to undo first. It also
+refuses once the number or link changed or the Purchase moved to another
+vendor.
 
 In **Reconcile now**, **Use included credits and plan only** limits a single
 Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a

@@ -8,7 +8,7 @@ import type {
   SaveOrderPageRequest,
   SaveOrderPageResult,
 } from "@cubby/schemas/repair-writes";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -29,7 +29,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { auditLog, purchase } from "~/server/db/schema";
+import { purchase } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
@@ -41,6 +41,10 @@ import {
   orderMemoryKey,
   upsertOrderLocatorForRepair,
 } from "../repo/order-memory";
+import {
+  isOrderTakenBack,
+  refuseUnderLaterReceipt,
+} from "../repo/order-number-guard";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import {
   findRepairWrites,
@@ -144,7 +148,7 @@ async function writeOrderPage(
     orderId,
   );
 
-  if (await isTakenBack(tx, target, orderKey))
+  if (await isOrderTakenBack(tx, target, orderId))
     refuse(
       "needs_choice",
       "A member undid saving this order's page. Only the member can bring it back, by setting the order number again.",
@@ -220,35 +224,6 @@ async function writeOrderPage(
   return applied(target.shortcode, receipt, false, false);
 }
 
-/**
- * Whether a member undid saving this order for this Purchase, whatever
- * address its page has. Only the member's own later change to this number
- * answers that. What a Run, a settlement or an undo writes does not.
- */
-async function isTakenBack(tx: Database, target: Target, orderKey: string) {
-  const undone = (
-    await findRepairWrites(tx, {
-      kind: "save_order_page",
-      purchaseId: target.id,
-    })
-  ).filter((entry) => entry.undone && entry.receipt.undo.orderKey === orderKey);
-  if (!undone.length) return false;
-  const [answer] = await repositoryQueries(tx)
-    .select({ at: sql`max(${auditLog.createdAt})`.mapWith(auditLog.createdAt) })
-    .from(auditLog)
-    .where(
-      and(
-        eq(auditLog.entityKind, "purchase"),
-        eq(auditLog.entityId, target.id),
-        ne(auditLog.channel, "system"),
-        isNull(auditLog.writeSource),
-        isNull(auditLog.runId),
-        sql`${auditLog.changes}->'orderId'->>'to' = ${target.orderId}`,
-      ),
-    );
-  return undone.some(({ at }) => !answer?.at || answer.at <= at);
-}
-
 const locatorFields = (locator: {
   detailUrl: string | null;
   verifiedAt: string | null;
@@ -316,7 +291,11 @@ export async function undoRepairWrite(
   const { receiptRef } = input;
   return withMoneyLock(db, async (locked) => {
     const [target] = await repositoryQueries(locked)
-      .select({ id: purchase.id, orderId: purchase.orderId })
+      .select({
+        id: purchase.id,
+        orderId: purchase.orderId,
+        vendorId: purchase.vendorId,
+      })
       .from(purchase)
       .where(
         and(
@@ -332,7 +311,19 @@ export async function undoRepairWrite(
       );
     const purchaseId = target.id;
     if (itemizationRef.safeParse(receiptRef).success) {
-      await refuseUnderSavedPage(locked, target, receiptRef);
+      const itemization = (await readItemizations(locked, purchaseId)).find(
+        ({ undone, receipt }) => !undone && receipt.receiptRef === receiptRef,
+      );
+      if (itemization)
+        await refuseUnderLaterReceipt(
+          locked,
+          target,
+          {
+            before: { orderId: itemization.receipt.purchaseBefore.orderId },
+            after: { orderId: target.orderId },
+          },
+          receiptRef,
+        );
       return undoPurchaseItemization(locked, actor, { purchaseId, receiptRef });
     }
     const [found] = await findRepairWrites(locked, { purchaseId, receiptRef });
@@ -344,17 +335,7 @@ export async function undoRepairWrite(
       constraintViolation(
         "The order number was changed after this page was saved.",
       );
-    // An itemization made since restores the whole purchase as it found it,
-    // this number included, so it has to go first.
-    if (
-      undo.before?.orderId !== undo.after?.orderId &&
-      (await readItemizations(locked, purchaseId)).some(
-        (entry) => !entry.undone,
-      )
-    )
-      constraintViolation(
-        "The purchase was itemized after its order number was added. Undo that first.",
-      );
+    await refuseUnderLaterReceipt(locked, target, undo, receiptRef);
     await withTransaction(locked, async (tx) => {
       const txDb = databaseForTransaction(tx);
       await undoPurchaseMetadataInTx(
@@ -368,29 +349,6 @@ export async function undoRepairWrite(
     });
     return { replayed: false };
   });
-}
-
-/** A page saved with the number an itemization added needs that number, so it
- * has to be undone first. */
-async function refuseUnderSavedPage(
-  tx: Database,
-  { id: purchaseId, orderId }: Pick<Target, "id" | "orderId">,
-  receiptRef: string,
-) {
-  const itemization = (await readItemizations(tx, purchaseId)).find(
-    ({ undone, receipt }) => !undone && receipt.receiptRef === receiptRef,
-  );
-  if (!itemization || itemization.receipt.purchaseBefore.orderId === orderId)
-    return;
-  const page = (
-    await findRepairWrites(tx, { kind: "save_order_page", purchaseId })
-  ).find(
-    ({ undone, receipt }) => !undone && receipt.undo.after?.orderId === orderId,
-  );
-  if (page)
-    constraintViolation(
-      `An order page was saved with the number this itemization added. Undo ${page.receipt.receiptRef} first.`,
-    );
 }
 
 const applied = (
