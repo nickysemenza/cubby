@@ -189,7 +189,10 @@ export type CaptureEndpointDeps = {
     grant: ActiveGrant,
     input: BrowserStatementDiffInput,
   ): Promise<BrowserStatementDiffOut>;
-  claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
+  claimAgentCommand?(
+    grant: ActiveGrant,
+    skipImages?: boolean,
+  ): Promise<BrowserAgentCommandClaimOut>;
   /** Start one purchase's own repair Run when this browser has nothing else. */
   admitPurchaseGap?(grant: ActiveGrant, histories: GapHistories): Promise<void>;
   browserEvidence?(
@@ -828,6 +831,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         pendingEvidence: compatPendingEvidenceClaim.optional(),
         profilePause: z.literal(true).optional(),
         parcelReview: z.literal(true).optional(),
+        /** This build leaves pictures alone when a command says so. */
+        skipImages: z.literal(true).optional(),
       })
       .optional(),
     browserAgentCommandClaimOut.extend({
@@ -836,6 +841,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       parcelReview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
+      const skipImages = input?.skipImages;
       const evidence =
         input?.evidence ??
         (input?.pendingEvidence && {
@@ -853,7 +859,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const pending = (!evidence?.resumeParcel &&
         !evidence?.checkHistory &&
-        (await deps.claimAgentCommand?.(grant))) || {
+        (await deps.claimAgentCommand?.(grant, skipImages))) || {
         command: null,
         pendingCount: 0,
       };
@@ -885,6 +891,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       // The doorbell then delivers its first page.
       if (
         grant.unattended &&
+        skipImages &&
         histories?.length &&
         !evidence.pendingOnly &&
         !evidence.checkHistory &&

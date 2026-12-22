@@ -16,7 +16,12 @@ import {
 } from "../src/compact-bundle.ts";
 import type { DebugSnapshot } from "../src/messages.ts";
 
-function queueRead(mock: MockCubby, url: string, expectedHost: string) {
+function queueRead(
+  mock: MockCubby,
+  url: string,
+  expectedHost: string,
+  command: Partial<MockCubby["commands"][number]> = {},
+) {
   mock.commands.push({
     id: crypto.randomUUID(),
     claimToken: crypto.randomUUID(),
@@ -26,6 +31,7 @@ function queueRead(mock: MockCubby, url: string, expectedHost: string) {
     expectedHost,
     sectionHint: null,
     claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    ...command,
   });
 }
 
@@ -1779,7 +1785,8 @@ test("idle Run check resumes commands-only continuation after the 30s burst expi
     expect(visits).toEqual([url]);
     const resumePolls = mock.callsTo("commands/next").slice(pollsBeforeResume);
     expect(resumePolls.length).toBeGreaterThanOrEqual(1);
-    for (const call of resumePolls) expect(call.body).toEqual({});
+    for (const call of resumePolls)
+      expect(call.body).toEqual({ skipImages: true });
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -2741,6 +2748,72 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
     ]);
     expect(images.every((image) => image.stagedMediaKey)).toBe(true);
     expect(mock.uploads.size).toBe(6);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a read nobody asked for leaves the page's pictures alone", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/71006";
+    const mug = "https://cdn.shop.example/photos/mug.png";
+    const fetched: string[] = [];
+    await harness.context.route(
+      "https://cdn.shop.example/photos/**",
+      async (route) => {
+        const { PNG } = await import("./mock-cubby.ts");
+        fetched.push(route.request().url());
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    await harness.serve(
+      "https://store.example/pixel.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>',
+      "image/svg+xml",
+    );
+    await harness.serve(
+      url,
+      `<title>Order #71006</title><main><h1>Order #71006</h1>
+      <p>Order placed March 1, 2026</p>
+      <a href="/listing/0"><img width="240" height="240" alt="Stoneware bowl" src="https://cdn.shop.example/photos/bowl.png"></a>
+      <a style="display:block;width:240px;height:240px" href="/listing/1"><img width="240" height="240" alt="Stoneware mug" src="/pixel.svg" data-src="${mug}"></a>
+      <p>Order total $50.00</p></main>`,
+    );
+    queueRead(mock, url, "store.example", { skipImages: true });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({
+      outcome: "completed",
+      observation: { kind: "order", images: [] },
+    });
+    expect(mock.callsTo("media-upload")).toHaveLength(0);
+    // The page loads its own photo. The one it had not shown stays hidden.
+    expect(fetched).not.toContain(mug);
+
+    queueRead(mock, url, "store.example");
+    await expect.poll(() => mock.results.length).toBe(2);
+    expect(mock.results[1]).toMatchObject({
+      observation: {
+        images: [
+          { alt: "Stoneware bowl", stagedMediaKey: expect.any(String) },
+          { alt: "Stoneware mug", stagedMediaKey: expect.any(String) },
+        ],
+      },
+    });
+    expect(mock.callsTo("media-upload")).toHaveLength(1);
+    expect(fetched).toContain(mug);
+    // Every poll says so, also one that looks for commands only.
+    for (const poll of mock.callsTo("commands/next"))
+      expect(poll.body).toMatchObject({ skipImages: true });
   } finally {
     await harness.cleanup();
   }

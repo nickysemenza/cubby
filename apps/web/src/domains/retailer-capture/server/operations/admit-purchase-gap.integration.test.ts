@@ -13,11 +13,12 @@ import {
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -44,6 +45,7 @@ import { vendorAccount } from "~/server/db/schema";
 import {
   expense,
   financialTransactionAllocation,
+  image,
   purchase,
   run,
   vendor as vendorTable,
@@ -55,6 +57,7 @@ import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
+import { reserveBrowserMedia } from "../repo/media-reservations";
 import { updateMemberSettings } from "../repo/settings";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
@@ -269,8 +272,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         ...page,
       },
     });
+  /** A poll by a browser whose build can leave pictures alone. */
+  const claimNext = (grant: ActiveGrant) =>
+    claimNextBrowserCommand(ctx.db, grant, undefined, true);
   const claimed = async (grant: ActiveGrant) => {
-    const { command } = await claimNextBrowserCommand(ctx.db, grant);
+    const { command } = await claimNext(grant);
     if (!command) throw new Error("No command was handed out");
     return command;
   };
@@ -386,7 +392,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       status: "queued",
     });
     for (const grant of [second, partner.primary])
-      expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
+      expect(await claimNext(grant)).toMatchObject({
         command: null,
       });
     expect((await claimed(home.primary)).url).toBe(pageOf("SYN-1002"));
@@ -585,8 +591,104 @@ describe("a repair Run that Cubby starts by itself", () => {
       await home.check();
       return { home, code: await home.admit() };
     }
+    /** The same order, repaired because its member asked. */
+    async function asked() {
+      const home = await household();
+      const target = await home.order("SYN-1001");
+      const { runShortcode: code } = await startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        {
+          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          mode: "repair",
+          url: pageOf("SYN-1001"),
+        },
+        { targetGrantId: home.primary.grantId },
+      );
+      return { home, code };
+    }
     const itemLines = () =>
       q().$count(expense, eq(expense.lineBasis, "item_line"));
+
+    it("waits for a browser that can leave its pictures alone", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      expect(await claimNextBrowserCommand(ctx.db, home.primary)).toEqual({
+        command: null,
+        pendingCount: 0,
+      });
+      expect(await claimed(home.primary)).toMatchObject({
+        url: pageOf("SYN-1001"),
+        skipImages: true,
+      });
+    });
+
+    it.each(["read", "refused", "stopped", "attended"])(
+      "keeps an uploaded picture only for a member's own Run: %s",
+      async (state) => {
+        const attended = state === "attended";
+        const { home, code } = await (attended ? asked() : started());
+        await visit(code, pageOf("SYN-1001"));
+        const { command } = await claimNextBrowserCommand(
+          ctx.db,
+          home.primary,
+          undefined,
+          !attended,
+        );
+        if (!command) throw new Error("No command was handed out");
+        expect(command.skipImages).toBe(attended ? undefined : true);
+        const uploads = await stageBrowserUploads(
+          ctx.db,
+          [1, 2].map(() => ({
+            contentType: "image/png" as const,
+            byteLength: 68,
+          })),
+        );
+        await reserveBrowserMedia(ctx.db, home.primary, uploads);
+        const [sent, clip] = uploads;
+        if (state === "stopped")
+          await setRepairWritesSwitch(ctx.db, {
+            enabled: true,
+            unattended: false,
+          });
+        await report(home.primary, command, {
+          text: state === "refused" ? "Another page" : "Order SYN-1001",
+          images: [
+            {
+              ref: "i1",
+              src: `${ORIGIN}/cup.png`,
+              alt: "Synthetic cup",
+              width: 90,
+              height: 90,
+              stagedMediaKey: sent!.imageId,
+            },
+          ],
+        });
+        const left = await q()
+          .select({ id: image.id })
+          .from(image)
+          .where(
+            inArray(
+              image.id,
+              uploads.map(({ id }) => id),
+            ),
+          );
+        // The other one could be a member's own clip.
+        expect(left.map(({ id }) => id).sort()).toEqual(
+          (attended ? uploads : [clip!]).map(({ id }) => id).sort(),
+        );
+        const { observation } = await readBrowserCommand(
+          ctx.db,
+          (await load(code)).id,
+          { commandId: command.id },
+        );
+        expect(JSON.stringify(observation)?.includes("cup.png")).toBe(attended);
+      },
+    );
 
     it("visits its order page and no other", async () => {
       const { home, code } = await started();
@@ -1236,22 +1338,7 @@ describe("a repair Run that Cubby starts by itself", () => {
     });
 
     it("notes no sign-in on a page a member's own Run had cancelled", async () => {
-      const home = await household();
-      const target = await home.order("SYN-1001");
-      const { runShortcode: code } = await startPurchaseRepairRun(
-        ctx.db,
-        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
-        {
-          ...home.party,
-          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
-        },
-        {
-          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-          mode: "repair",
-          url: pageOf("SYN-1001"),
-        },
-        { targetGrantId: home.primary.grantId },
-      );
+      const { home, code } = await asked();
       await visit(code, pageOf("SYN-1001"));
       const { id, claimToken } = await claimed(home.primary);
       await finish(code);
@@ -1390,9 +1477,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         .update(purchase)
         .set({ orderId: "SYN-2002" })
         .where(eq(purchase.orderId, "SYN-1001"));
-      expect(
-        (await claimNextBrowserCommand(ctx.db, home.primary)).command,
-      ).toBeNull();
+      expect((await claimNext(home.primary)).command).toBeNull();
     });
 
     it("stays unattended through resume, redispatch and funding", async () => {
@@ -1828,18 +1913,14 @@ Visa ending in 4242 $20.00`,
       });
       setHouseholdClock("2026-01-15T23:01:00-08:00");
       const idle = { command: null };
-      expect(await claimNextBrowserCommand(ctx.db, home.primary)).toMatchObject(
-        idle,
-      );
+      expect(await claimNext(home.primary)).toMatchObject(idle);
       expect(await visit(code, pageOf("SYN-1001"), "reread")).toMatchObject({
         status: "refused",
       });
 
       setHouseholdClock("2026-01-16T12:00:00-08:00");
       await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
-      expect(await claimNextBrowserCommand(ctx.db, home.primary)).toMatchObject(
-        idle,
-      );
+      expect(await claimNext(home.primary)).toMatchObject(idle);
       expect(await q().select().from(browserAgentCommand)).toMatchObject([
         { status: "cancelled" },
       ]);

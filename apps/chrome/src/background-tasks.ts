@@ -2534,7 +2534,9 @@ async function permittedGallery(
   tabId: number,
   documentId: string,
   href: string,
+  skipImages = false,
 ) {
+  if (skipImages) return [];
   const [read] = await chrome.scripting.executeScript({
     target: { tabId, documentIds: [documentId] },
     func: (expected: string) => {
@@ -2638,6 +2640,7 @@ async function observeAgentPage(
         guarded.tabId,
         documentId,
         guarded.settledTab.url,
+        command.skipImages,
       ).catch(() => []);
       if (
         permitted.length &&
@@ -2695,7 +2698,9 @@ async function observeAgentPage(
     const imagePhases: NonNullable<BrowserCaptureMs["imagePhases"]> = {};
     const imageStart = performance.now();
     const inspection = await inspectBundle(bundle);
-    const rawImages = observationImages(bundle, inspection);
+    const rawImages = command.skipImages
+      ? []
+      : observationImages(bundle, inspection);
     const stagedKeys = await stageObservedImages(
       inspection,
       connection,
@@ -3809,7 +3814,8 @@ export async function runAgentCommands(
             "commands/next",
             {
               method: "POST",
-              body: slot === undefined ? {} : body,
+              // Without skipImages Cubby hands out only what a member asked for.
+              body: { ...(slot !== undefined && body), skipImages: true },
               expectedGrantId: grantId,
             },
           ).catch(() => null);
