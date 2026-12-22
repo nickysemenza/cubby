@@ -681,6 +681,19 @@ describe("settling receipts ingested over MCP", () => {
       ]);
     });
 
+    it("keeps a copy that records a refund, whatever it is held for", async () => {
+      const home = await household();
+      const { first, other } = await copies(home, {
+        storedValueRefunds: [
+          { reference: "SYN-REFUND", amount: 5, creditedAt: "2026-02-04" },
+        ],
+      });
+      await release(home, first);
+      const copy = (await observations()).find(({ id }) => id === other)!;
+      expect(copy.purchaseId).toBeNull();
+      expect(copy.extraction).toHaveProperty("browserReviewHold");
+    });
+
     it("books once when both copies are released at the same time", async () => {
       const home = await household();
       const { first, other } = await copies(home);

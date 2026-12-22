@@ -1078,6 +1078,28 @@ describe("Browser Companion guards", () => {
     expect(await observationsFor(db, order.orderId)).toHaveLength(1);
   });
 
+  it("adds a refund a known page prints, and no other conflict as one", async () => {
+    const { db, endpoint, first: a } = await setup();
+    const orderId = "SYN-1204";
+    await clipOrder(endpoint, a, { orderId, total: "21.00" });
+    for (const [compactText, reasons] of [
+      ["Gift card", "page_conflict_cue"],
+      ["Refund issued $5.00 to gift card", "page_conflict_cue, refund_present"],
+    ]) {
+      await a.post(endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl: `https://${SHOP_HOST}/orders/${orderId}`,
+        title: "Order",
+        orderId,
+        compactText,
+      });
+      expect(
+        (await observationFor(db, orderId))!.extraction.browserReviewHold!
+          .detail,
+      ).toBe(`Held by the Browser Companion: uncorroborated, ${reasons}.`);
+    }
+  });
+
   it("never lets a held clip decide ownership for independent evidence of the order", async () => {
     const t = await setup();
     const { db, actor, shop, first: a, second: b } = t;

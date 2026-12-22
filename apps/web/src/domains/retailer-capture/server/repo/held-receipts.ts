@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { cents } from "@cubby/schemas/values/money";
 import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
-import { isEqual, sortBy } from "es-toolkit";
+import { isEqual, sortBy, union } from "es-toolkit";
 
 import { closeNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
@@ -180,9 +180,13 @@ const PAGE_ANSWERS = new Set([
   "extraction_warnings",
 ]);
 
-/** Why a held copy still needs its member, whatever a page proves. */
+/** Why a held copy still needs its member, whatever a page proves. A refund
+ * it records counts, also when its hold does not name it. */
 export const memberReasons = ({ extraction }: Observation) =>
-  browserHoldReasons(extraction).filter((reason) => !PAGE_ANSWERS.has(reason));
+  union(
+    browserHoldReasons(extraction),
+    extraction.candidate?.storedValueRefunds?.length ? ["refund_present"] : [],
+  ).filter((reason) => !PAGE_ANSWERS.has(reason));
 
 /** Settle a copy's hold, and close the question it left open. */
 export async function settleHold(tx: Database, copy: Observation) {

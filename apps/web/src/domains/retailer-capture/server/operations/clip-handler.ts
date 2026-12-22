@@ -38,6 +38,7 @@ import {
   orderFromJsonLd,
   outingFromJsonLd,
   pageConflictCues,
+  printsRefund,
   previewOnlyReasons,
   productFromJsonLd,
   tenderClean,
@@ -1181,7 +1182,10 @@ async function answerBeforeRead(
       vendorIds: vendor.vendorIds,
       orderId: page.knownOrderId,
       aliases: page.aliases,
-      reasons: page.cues,
+      reasons:
+        page.cues.includes("page_conflict_cue") && printsRefund(input)
+          ? [...page.cues, "refund_present"]
+          : page.cues,
     }));
   const held = memory.held || foundHold;
   const route = decidePreReadOrderRoute({

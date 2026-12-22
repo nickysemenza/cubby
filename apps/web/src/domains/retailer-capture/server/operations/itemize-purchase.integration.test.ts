@@ -18,6 +18,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import {
+  holdForReview,
   importExtractionOutcome,
   type ImportExtractionOutcome,
   isBrowserReviewHeld,
@@ -2709,6 +2710,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         .set(change(copy))
         .where(eq(sourceOrderObservation.id, copy.id));
     }
+    it("joins parts whatever another member's private hold could charge", async () => {
+      const { home, order, itemize } = await tippedOrder();
+      const { id } = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Other synthetic member",
+      });
+      await otherOrder(home, 32, 2);
+      await rewriteOther(({ extraction }) => ({
+        ledgerPartyId: id,
+        purchaseId: null,
+        extraction: holdForReview(extraction, {
+          detail: "Held by the Browser Companion: uncorroborated.",
+        }),
+      }));
+      applied(await itemize());
+      expect(await lines(order.id)).toHaveLength(3);
+    });
+
     const mergedInto = (id: string, into: string) =>
       q()
         .update(entityIdentity)
