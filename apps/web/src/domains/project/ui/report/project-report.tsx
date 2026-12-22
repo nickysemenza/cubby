@@ -186,8 +186,8 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "worth",
-            title: "What the work was worth",
-            lead: `Each step adds what a contractor would likely have charged beyond what you paid. Dotted bars are estimates.`,
+            title: "Cost of hiring it out",
+            lead: "Each step is the difference between what you paid for a trade and what a contractor may have charged. Dotted bars are estimates.",
             body: <WorthBridge report={report} />,
           },
         ]
@@ -196,9 +196,9 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "timeline",
-            title: "How it unfolded",
+            title: "Timeline",
             lead: outline
-              ? "Pick a phase to read about it. Phase costs are allocated from trades and dates."
+              ? "Select a phase to go to it. Cubby assigns costs to phases by trade and date."
               : undefined,
             body: (
               <ReportTimeline report={report} buckets={buckets} rows={rows} />
@@ -210,8 +210,8 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "money",
-            title: "Where the money went",
-            lead: "US dollars paid, net of credits. Outlined cells are net refunds.",
+            title: "Spend by trade",
+            lead: "US dollars paid, after credits. An outlined cell is a net refund.",
             body: (
               <MoneyMatrix
                 report={report}
@@ -226,7 +226,7 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "phases",
-            title: "Phase by phase",
+            title: "Phases",
             body: (
               <PhaseGrid
                 report={report}
@@ -248,14 +248,14 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "paid",
-            title: "Who was paid",
+            title: "Vendors",
             body: (
               <div className="grid min-w-0 gap-8 @4xl:grid-cols-[3fr_2fr]">
                 <div className="min-w-0">{props.vendors}</div>
                 {props.funding ? (
                   <div className="flex min-w-0 flex-col gap-3">
                     <h4 className="font-editorial text-xl font-medium">
-                      Who funded it
+                      Funding
                     </h4>
                     {props.funding}
                   </div>
@@ -278,7 +278,7 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "costs",
-            title: "Statement of costs",
+            title: "Cost statement",
             body: (
               <StatementOfCosts
                 report={report}
@@ -292,7 +292,7 @@ export function ProjectReport(props: ProjectReportProps) {
     outline || report.estimate
       ? {
           id: "evidence",
-          title: "Evidence and method",
+          title: "Sources and method",
           body: (
             <EvidenceSection
               report={report}
@@ -309,8 +309,8 @@ export function ProjectReport(props: ProjectReportProps) {
         }
       : {
           id: "story",
-          title: "Add the story",
-          lead: "Copy this project for Claude or ChatGPT. It can draft the phases, then research what contractors would have charged, and save both here.",
+          title: "Add phases and an estimate",
+          lead: "Copy this project into Claude or ChatGPT. It can draft the phases and research contractor prices. It needs Cubby access to save them here.",
           body: (
             <div className="flex flex-wrap gap-2 print:hidden">{actions}</div>
           ),
@@ -529,7 +529,7 @@ function beforeAfterChapter(
   return [
     {
       id: "photos",
-      title: outline ? "From this, to this" : "Photos",
+      title: outline ? "Before and after" : "Photos",
       aside: more,
       body: (
         <div
@@ -612,13 +612,13 @@ function WorthBridge({ report }: { report: ProjectReportOut }) {
         <span className="text-foreground-secondary">
           The range is {moneyRange(saved)}.
           {comparison.tools > 0
-            ? ` That is after ${money(comparison.tools)} of tools you kept; without them it is ${money(comparison.savedBeforeTools.likely)}.`
+            ? ` You also bought ${money(comparison.tools)} of tools. Leaving them out raises the saving to ${money(comparison.savedBeforeTools.likely)}.`
             : ""}
           {Math.abs(unpriced) >= 1
-            ? ` ${money(unpriced)} you paid is left out because nobody priced that work.`
+            ? ` The estimate does not cover ${money(unpriced)} of what you paid, so this leaves it out.`
             : ""}
           {report.committed > 0
-            ? ` ${money(report.committed)} of planned spend is not in it yet.`
+            ? ` It also leaves out ${money(report.committed)} of planned spend.`
             : ""}
         </span>
       </p>

@@ -44,45 +44,45 @@ export function EvidenceSection({
     <div className="flex min-w-0 flex-col gap-5">
       <ul className="m-0 flex max-w-[68ch] list-disc flex-col gap-2 pl-5 text-base text-pretty text-foreground-secondary">
         <li>
-          Paid figures come from {countLabel(expenseCount, "expense")} in the
-          ledger, with tax and shipping spread over the items they were charged
-          on
+          Cubby adds up {countLabel(expenseCount, "expense")} to get the paid
+          figures. It spreads tax and shipping over the items on each order.
           {taskCount > 0
-            ? `, and dates from ${countLabel(taskCount, "task")}`
-            : ""}
-          . Trade and month totals are exact.
+            ? ` ${countLabel(taskCount, "task")} supplied dates.`
+            : ""}{" "}
+          Trade and month totals are exact.
         </li>
         {outline ? (
           <li>
-            Phase totals are an allocation. A phase claims the spend of its
-            trades, by date when several phases share a trade. Its hands-off
-            price includes any appliances and furniture at their real cost.
+            Phase totals are approximate. Cubby assigns each expense to a phase
+            by its trade, then by its date when several phases share that trade.
+            A phase&apos;s hands-off price includes its appliances and furniture
+            at the price you paid.
             {report.unphased !== 0
-              ? ` ${money(report.unphased)} belongs to no phase.`
+              ? ` ${money(report.unphased)} is not in any phase.`
               : ""}
           </li>
         ) : null}
         {comparison ? (
           <li>
-            The comparison counts {money(comparison.paid)} of the spend: the
-            trades that were priced, plus appliances and furniture at their real
-            cost on both sides.
+            The comparison covers {money(comparison.paid)} of what you paid.
+            That is every trade with an estimate, plus appliances and furniture.
+            Appliances and furniture cost the same on both sides.
             {comparison.uncovered.length > 0
-              ? ` Left out because nobody priced them: ${comparison.uncovered.map((row) => `${row.label} ${money(row.net)}`).join(", ")}.`
+              ? ` The estimate has no price for these trades: ${comparison.uncovered.map((row) => `${row.label} ${money(row.net)}`).join(", ")}.`
               : ""}
           </li>
         ) : null}
         {report.unphasedHandsOff ? (
           <li>
-            {money(report.unphasedHandsOff.likely)} of the estimate names no
-            current phase, so it appears only by trade.
+            {money(report.unphasedHandsOff.likely)} of the estimate is not tied
+            to a phase, so it appears only in the trade totals.
           </li>
         ) : null}
         {labor ? (
           <li>
             Your own labor is estimated at {formatCount(labor.hoursLow)} to{" "}
-            {formatCount(labor.hoursHigh)} hours and is never counted as spend.{" "}
-            {labor.basis}
+            {formatCount(labor.hoursHigh)} hours. Cubby does not count it as
+            spend. {labor.basis}
           </li>
         ) : null}
         {estimate?.content.caveats.map((caveat) => (
