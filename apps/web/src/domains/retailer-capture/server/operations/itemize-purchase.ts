@@ -649,9 +649,11 @@ async function writeItemization(
       );
     namesAccount = await checkPayment(unproven ? proof : null);
     // A member's own Run saves without this proof. With it, the page also shows
-    // that whatever stopped this store account is over.
+    // that whatever stopped this store account is over, unless the page is also
+    // what gave this purchase its order number.
     provesLogin =
       !!proof &&
+      target.orderId !== null &&
       (unproven
         ? namesAccount
         : await checkPayment(proof).catch((error: unknown) => {
@@ -816,7 +818,7 @@ async function writeItemization(
     requestDigest,
     pageRef: request.pageRef,
     commandId,
-    ...(provesLogin && { provenAccountId: account.vendorAccountId }),
+    ...(provesLogin ? { provenAccountId: account.vendorAccountId } : {}),
     claimModel: loaded.run.coordinatorModel,
     readerModel: reading.model,
     readingDigest: digestValue(reading.order),

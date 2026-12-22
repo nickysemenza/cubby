@@ -1980,28 +1980,12 @@ describe("a repair Run that Cubby starts by itself", () => {
       }
     }
 
-    /** A Run that has read its page, up to the write. */
-    async function readyToItemize({
-      checked = true,
-      ending = "4242",
-      /** Charged apart from the rest of the order. */
-      tip = 0,
-      printed = `Visa${ending && ` ending in ${ending}`} $${20 + tip}.00`,
-      /** Days from the order to the date Cubby recorded. */
-      lag = 0,
-      ...change
-    }: {
-      checked?: boolean;
-      ending?: string;
-      tip?: number;
-      printed?: string;
-      lag?: number;
-      account?: "none";
-      pinned?: boolean;
-    } = {}) {
-      const home = await household();
-      const target = await home.order("SYN-1001", change);
-      const day = shiftPlainDate(target.date!, -lag);
+    /** Its bank placeholder, paid in full by its member's own card. */
+    async function pay(
+      home: Awaited<ReturnType<typeof household>>,
+      target: { id: PurchaseId; date: string | null },
+      day = target.date!,
+    ) {
       const card = await insert(ctx.db, "financialAccount", {
         name: "Synthetic card",
         identity: { kind: "cash" },
@@ -2045,6 +2029,32 @@ describe("a repair Run that Cubby starts by itself", () => {
         purchaseId: target.id,
         amountMinor: 2000n,
       });
+      return { card, charge };
+    }
+
+    /** A Run that has read its page, up to the write. */
+    async function readyToItemize({
+      checked = true,
+      ending = "4242",
+      /** Charged apart from the rest of the order. */
+      tip = 0,
+      printed = `Visa${ending && ` ending in ${ending}`} $${20 + tip}.00`,
+      /** Days from the order to the date Cubby recorded. */
+      lag = 0,
+      ...change
+    }: {
+      checked?: boolean;
+      ending?: string;
+      tip?: number;
+      printed?: string;
+      lag?: number;
+      account?: "none";
+      pinned?: boolean;
+    } = {}) {
+      const home = await household();
+      const target = await home.order("SYN-1001", change);
+      const day = shiftPlainDate(target.date!, -lag);
+      const { card, charge } = await pay(home, target, day);
       if (tip) await chargedApart(home, target, charge, tip);
       if (checked) await home.check();
       const code = await home.admit();
@@ -2104,6 +2114,7 @@ ${printed}`;
         requestKey = "first",
         during: (beforeSend: () => Promise<void>) => Promise<void> = async () =>
           undefined,
+        page = pageRef,
       ) =>
         itemizePurchase(
           ctx.db,
@@ -2112,7 +2123,7 @@ ${printed}`;
           {
             requestKey,
             purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-            pageRef,
+            pageRef: page,
             order: claim,
           },
           {
@@ -2380,7 +2391,7 @@ ${printed}`;
         /** A browser that is gone by now met a stop there, a day ago unless
          * the test says when. */
         async function stoppedBefore(
-          { home }: Ready,
+          { home }: Pick<Ready, "home">,
           change: { login?: "other"; at?: Date; grant?: ActiveGrant } = {},
         ) {
           const met = change.grant ?? (await browser(ctx.actor.userId));
@@ -2476,22 +2487,78 @@ ${printed}`;
           },
         );
 
-        it("but not for a check its browser made before the other login", async () => {
+        it.each([
+          ["loaded before the stop", true, 0],
+          ["loaded after the stop", false, 1],
+        ])("by reading a page again: %s", async (_when, late, opened) => {
           const ready = await byMember();
-          const { home } = ready;
-          await home.order("SYN-1002");
-          await home.check();
-          const day = 86_400_000;
-          await q()
-            .update(run)
-            .set({ endedAt: new Date(Date.now() - 2 * day) })
-            .where(eq(run.purpose, "background"));
-          await stoppedBefore(ready, { login: "other", grant: home.primary });
-          expect(await ready.itemize()).toMatchObject({ status: "applied" });
-          expect(await open(ready)).toBe(1);
-          await finish(ready.code);
-          expect(await home.admit()).toBeNull();
+          await stoppedBefore(ready, {
+            login: "other",
+            ...(late && { at: new Date() }),
+          });
+          await visit(ready.code, pageOf("SYN-1001"), "reread");
+          const command = await claimed(ready.home.primary);
+          await report(ready.home.primary, command, { text: ready.text });
+          const page = await browserPageReference(command.id);
+          expect(await ready.itemize("first", undefined, page)).toMatchObject({
+            status: "applied",
+          });
+          expect(await open(ready)).toBe(opened);
         });
+
+        it("not by items of a Run that Cubby started", async () => {
+          const ready = await readyToItemize({ checked: false });
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          await stoppedBefore(ready, { login: "other" });
+          expect(await open(ready)).toBe(0);
+        });
+
+        it("not by a page that gave the purchase its order number", async () => {
+          const ready = await byMember();
+          await stoppedBefore(ready, { login: "other" });
+          await q()
+            .update(purchase)
+            .set({ orderId: null })
+            .where(eq(purchase.id, ready.target.id));
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(0);
+        });
+
+        it.each([
+          ["before the other login", 86_400_000, false],
+          ["at the same moment", 0, false],
+          ["before it, for a paid order", 86_400_000, true],
+        ])(
+          "but starts nothing from a check made %s",
+          async (_when, earlier, paid) => {
+            const home = await household();
+            const stale = await home.order("SYN-1002");
+            await home.order("SYN-1003", { daysAgo: 5 });
+            expect((await home.check()).toSorted()).toEqual([
+              "SYN-1002",
+              "SYN-1003",
+            ]);
+            if (paid) await pay(home, stale);
+            // The later check of the other order is what ended this stop.
+            const at = new Date(Date.now() - 86_400_000);
+            await stoppedBefore(
+              { home },
+              { login: "other", at, grant: home.primary },
+            );
+            await q()
+              .update(run)
+              .set({ endedAt: new Date(at.getTime() - earlier) })
+              .where(
+                sql`${run.input}->'approval'->>'orderNumber' = 'SYN-1002'`,
+              );
+            const code = await home.admit();
+            expect((await load(code)).input).toMatchObject({
+              initialUrl: pageOf("SYN-1003"),
+            });
+            await finish(code);
+            expect(await home.admit()).toBeNull();
+          },
+        );
 
         it("not by a card someone else uses too", async () => {
           const ready = await byMember();

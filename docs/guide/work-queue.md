@@ -550,9 +550,10 @@ account. A later check by the same browser that finds an order there ends
 that stop, and so does an order page that proves the member's own login.
 That page has to meet the same terms as a Run without a history check: its number, date,
 total and one card match the recorded payment, on a card only that member uses.
-Any of the member's browsers may read it, for a Run they started, and it has to be
-asked for after the stop. Its items are saved, and the stop comes back if they are undone.
-A page that was already open when the Run started does not count.
+Any of the member's browsers may read it, for a Run they started, and that Run has to
+load it after the stop. Its items are saved, and the stop comes back if they are undone.
+A page that was open before the stop does not count, also when it is read again, nor does
+one that gave the purchase its order number.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet

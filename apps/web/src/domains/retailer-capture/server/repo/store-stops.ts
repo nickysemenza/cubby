@@ -1,4 +1,5 @@
 import {
+  browserCommandKind,
   browserCommandObservation,
   browserCommandStatus,
   browserEvidenceRefusal,
@@ -33,9 +34,10 @@ const asksMember = sql.join(
  * login by the same browser. After a sign-in or a check, an order or order list
  * of that store does too, once that browser read it for a Run its member started.
  *
- * In any browser, an order page asked for after the stop ends it once its
- * items are saved and it showed the member's own login, as `provedLogin` says.
- * A page that was open already may have been loaded before the stop.
+ * In any browser, an order page loaded after the stop ends it once a Run its
+ * member started saved its items and it showed the member's own login, as
+ * `provedLogin` says. Reading a page again does not load it, so the Run must
+ * have opened a page there after the stop: that closes any it had open before.
  */
 export const stoppedAccounts = sql`(
   SELECT account.id, account."vendorId", account."ledgerPartyId"
@@ -81,6 +83,11 @@ export const stoppedAccounts = sql`(
         AND page.observation->'challenge'->>'detected' = 'false')
     AND NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} page
       JOIN ${run} own ON own.id = page."runId" AND ${notDeleted("own")}
-      WHERE page."ledgerPartyId" = account."ledgerPartyId"
-        AND page."piTaskId" <> ${"seed"} AND page."createdAt" > stop.at
+      JOIN ${browserAgentCommand} loaded ON loaded."runId" = page."runId"
+        AND loaded."targetGrantId" = page."targetGrantId"
+        AND loaded."createdAt" <= page."createdAt"
+      WHERE own.trigger = ${runTrigger.enum.manual}
+        AND page."ledgerPartyId" = account."ledgerPartyId"
+        AND loaded.kind = ${browserCommandKind.enum.read} AND loaded."piTaskId" <> ${"seed"}
+        AND loaded.status = ${browserCommandStatus.enum.completed} AND loaded."createdAt" > stop.at
         AND ${provedLogin(sql`(own.input->>'purchaseId')`, sql`page.id`, sql`account.id`)}))`;
