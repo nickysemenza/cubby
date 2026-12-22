@@ -36,7 +36,7 @@ export function hostOf(rawUrl: string): string | null {
 }
 
 /** True when `host` is `domain` or one of its subdomains. */
-function hostMatches(host: string, domain: string): boolean {
+export function hostMatches(host: string, domain: string): boolean {
   const normalized = domain.toLowerCase().replace(/^\*?\./u, "");
   return host === normalized || host.endsWith("." + normalized);
 }

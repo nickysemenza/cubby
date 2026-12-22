@@ -72,6 +72,7 @@ import {
 } from "./config-sync.ts";
 import {
   displayDomain,
+  hostMatches,
   hostOf,
   isSharedCommercePage,
   safeOrderDetailUrl,
@@ -479,28 +480,35 @@ async function keepAgentTab(
   scheduleRunCheck(runPage);
 }
 
-/** The tab left at a site's sign-in page. `leave` hands over the agent tab. */
-async function signInTab(site: string, leave = false) {
-  const key = "signInTab:" + displayDomain(site);
+/** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
+async function signInTab(site: string, landed?: string) {
+  const store = isSharedCommercePage(site) ? site.split(/[/?#]/u)[3] : "";
+  const key = `signInTab:${displayDomain(site)}/${store}`;
+  const hash = (url: string) => sha256Hex(url.replace(/[?#].*/u, ""));
   const { [key]: saved } = await chrome.storage.session.get(key);
   const [id, page] = (saved ?? []) as [number, string] | [];
-  const at = async (tabId: number) => {
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    return tab?.url && sha256Hex(tab.url.replace(/[?#].*/u, ""));
-  };
-  if (id !== undefined && (await at(id)) === page) return id;
-  if (!leave || agentTab === undefined) return;
-  await chrome.storage.session.set({ [key]: [agentTab, await at(agentTab)] });
+  const tab = id && (await chrome.tabs.get(id).catch(() => null));
+  const at = tab && (tab.pendingUrl || tab.url);
+  if (at && (await hash(at)) === page) return id;
+  if (!landed || !agentTab) return;
+  // Sign-in addresses always count as denied. Check only whose site it is.
+  const { connection, config } = await readState();
+  const host = hostOf(landed) ?? "";
+  if (isCubbyOrigin(landed, connection)) return;
+  if (deniedDomains(config?.config).some((d) => hostMatches(host, d))) return;
+  await chrome.storage.session.set({ [key]: [agentTab, await hash(landed)] });
   agentTab = undefined;
+  await writeRunnerSession(null);
 }
 
 /** Shows the member the tab waiting at this site, or opens the page. */
 export async function openForMember(url: string) {
   const id = await signInTab(url);
-  if (id === undefined) return chrome.tabs.create({ url, active: true });
-  const { windowId } = await chrome.tabs.update(id, { active: true });
-  if (windowId === undefined) return;
-  return chrome.windows.update(windowId, { focused: true });
+  const tab =
+    id && (await chrome.tabs.update(id, { active: true }).catch(() => null));
+  if (!tab) return chrome.tabs.create({ url, active: true });
+  const focused = { focused: true } as const;
+  await chrome.windows?.update(tab.windowId!, focused).catch(() => null);
 }
 
 async function finishAgentTab(tabId?: number) {
@@ -887,10 +895,7 @@ async function openGuardedBackgroundTab(options: {
       };
     }
     const liveState = await readState();
-    if (
-      isDenied(candidateUrl, liveState) ||
-      isCubbyOrigin(candidateUrl, liveState.connection)
-    ) {
+    if (isDenied(candidateUrl, liveState)) {
       return { ok: false, tabId, kind: "denied", url: candidateUrl };
     }
     const parsed = URL.canParse(candidateUrl) ? new URL(candidateUrl) : null;
@@ -1119,13 +1124,7 @@ async function verifyPostReadDocument(options: {
     }
   }
   const postState = await readState();
-  if (
-    postUrls.some(
-      (candidate) =>
-        isDenied(candidate, postState) ||
-        isCubbyOrigin(candidate, postState.connection),
-    )
-  ) {
+  if (postUrls.some((candidate) => isDenied(candidate, postState))) {
     return { ok: false, kind: "denied" };
   }
   const settledQuery = meaningfulQueryKey(options.settledParsed);
@@ -1715,7 +1714,7 @@ async function observeAgentPage(
   const fail = async (kind: keyof typeof pageFailures, url?: string) => {
     const [errorCode, errorMessage] = pageFailures[kind];
     if (errorCode === "captcha" || errorCode === "login_required")
-      await signInTab(command.url, true);
+      await signInTab(command.url, url);
     const observedUrl = sanitizeObservedUrl(url);
     return reportAgentCommandResult(
       connection,

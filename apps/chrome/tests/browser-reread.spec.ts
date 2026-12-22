@@ -7,7 +7,7 @@ import {
   type Harness,
 } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   compactPageBundle,
   type PageProbe,
@@ -321,6 +321,24 @@ test("a Run rereads the loaded document and follows an observed link in its own 
   }
 });
 
+async function stopWorker(harness: Harness, page: Page) {
+  const cdp = await harness.context.newCDPSession(page);
+  let versionId: string | undefined;
+  let stopped = false;
+  cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+    for (const v of versions) {
+      if (v.scriptURL !== harness.worker.url()) continue;
+      if (v.runningStatus === "running") versionId = v.versionId;
+      if (v.runningStatus === "stopped") stopped = true;
+    }
+  });
+  await cdp.send("ServiceWorker.enable");
+  await expect.poll(() => versionId).toBeTruthy();
+  await cdp.send("ServiceWorker.stopWorker", { versionId: versionId! });
+  await expect.poll(() => stopped).toBe(true);
+  await cdp.detach();
+}
+
 for (const scenario of [
   "unchanged",
   "member takeover",
@@ -372,21 +390,7 @@ for (const scenario of [
       );
       const original = context.pages().find((p) => p.url() === url)!;
       expect(original).toBeDefined();
-      const cdp = await context.newCDPSession(page);
-      let versionId: string | undefined;
-      let stopped = false;
-      cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
-        for (const v of versions) {
-          if (v.scriptURL !== harness.worker.url()) continue;
-          if (v.runningStatus === "running") versionId = v.versionId;
-          if (v.runningStatus === "stopped") stopped = true;
-        }
-      });
-      await cdp.send("ServiceWorker.enable");
-      await expect.poll(() => versionId).toBeTruthy();
-      await cdp.send("ServiceWorker.stopWorker", { versionId: versionId! });
-      await expect.poll(() => stopped).toBe(true);
-      await cdp.detach();
+      await stopWorker(harness, page);
       if (scenario === "same URL reload") await original.reload();
       if (scenario === "member takeover") {
         await original.bringToFront();
@@ -624,8 +628,10 @@ test("an icon-only account link is named by its address and outranks a crowded p
       contentType: "text/html",
       body: `<main>${many("product")}</main>
       <nav>${"abcdefghijkl".replace(/./gu, '<a href="/shop/$&">Shop $&</a>')}
-      ${["/myaccount", "/orders", "/wish-list", "/sign-out", "/cart/remove", "/k/AbCdEfGh1234567890AbCdEfGh", "/me@fixture.test", "https://other.test/account"].map(icon).join("")}
-      <a href="/orders">Your orders</a></nav>`,
+      ${["/myaccount", "/orders?utm_source=nav", "/wish-list", "/sign-out", "/cart/remove", "/k/AbCdEfGh1234567890AbCdEfGh", "/me@fixture.test", "https://other.test/account"].map(icon).join("")}
+      <a href="/orders">Your orders</a><a href="/myaccount?tab=offers">Offers</a>
+      <a href="/profile/account"><img alt="Account" src="/i.png" width="24" height="24"></a>
+      <a href="/profile/purchases"><img alt="Sign out" src="/i.png" width="24" height="24"></a></nav>`,
     }),
   );
   await page.goto("https://fixture.test/");
@@ -636,14 +642,17 @@ test("an icon-only account link is named by its address and outranks a crowded p
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
   const found = links.map((link) => [new URL(link.href).pathname, link.text]);
-  expect(found.slice(0, 4)).toEqual(
+  expect(found.slice(0, 6)).toEqual(
     expect.arrayContaining([
       ["/myaccount", "myaccount"],
       ["/orders", "Your orders"],
+      ["/profile/account", "Account"],
     ]),
   );
   expect(found.filter(([path]) => path === "/orders")).toHaveLength(1);
-  expect(JSON.stringify(found)).not.toMatch(/sign|remove|AbCd|fixture|other/u);
+  expect(JSON.stringify(found)).not.toMatch(
+    /sign|remove|AbCd|fixture|other|purchases/iu,
+  );
 });
 
 test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
@@ -2954,6 +2963,8 @@ test("query order numbers require a complete printed identifier", async ({
   ]);
 });
 
+const SIGN_IN = `<main><h1>Sign in</h1><p>${"Sign in to see your orders. ".repeat(30)}</p><input type="password"></main>`;
+
 test("a sign-in page stays open for the member, one per site", async () => {
   const harness = await launch("consented");
   const { mock, worker } = harness;
@@ -2984,10 +2995,7 @@ test("a sign-in page stays open for the member, one per site", async () => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
     for (const path of ["/orders/1", "/orders/2", "/orders/3"])
-      await harness.serve(
-        shop + path,
-        `<main><h1>Sign in</h1><p>${"Sign in to see your orders. ".repeat(30)}</p><input type="password"></main>`,
-      );
+      await harness.serve(shop + path, SIGN_IN);
     const popup = await connect(harness);
     await read("/orders/1");
     const waiting = [{ url: shop + "/orders/1", active: false }];
@@ -3022,6 +3030,77 @@ test("a sign-in page stays open for the member, one per site", async () => {
       .toEqual(
         new Set([shop + "/account", shop + "/orders/2", shop + "/orders/3"]),
       );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a worker that stops while reporting a sign-in leaves its page open", async () => {
+  const harness = await launch("consented");
+  const { context, mock, worker } = harness;
+  const url = "https://shop.example.com/orders/1";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(url, SIGN_IN);
+    const popup = await connect(harness);
+    await worker.evaluate(() => {
+      const send = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        if (!/commands\/.*\/result$/u.test(String(input)))
+          return send(input, init);
+        void chrome.storage.session.set({ reporting: true });
+        return new Promise(() => {});
+      };
+    });
+    queueRead(mock, url, "shop.example.com");
+    await fireAlarm(harness, "cubby-tasks");
+    const session = (key: string) =>
+      popup.evaluate(
+        async (name) => (await chrome.storage.session.get(name))[name],
+        key,
+      );
+    await expect.poll(() => session("reporting")).toBe(true);
+    await stopWorker(harness, popup);
+    const id = mock.config.grant.id;
+    // The next worker tidies up what this one left before it answers.
+    await popup.evaluate(
+      (grantId) => chrome.runtime.sendMessage({ type: "check-now", grantId }),
+      id,
+    );
+    expect(await session("runner")).toBeUndefined();
+    expect(context.pages().map((page) => page.url())).toContain(url);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("two stores on one shared platform each keep their sign-in page", async () => {
+  const harness = await launch("consented");
+  const { context, mock } = harness;
+  const urls = ["/111111/account/orders", "/222222/account/orders"].map(
+    (path) => "https://shopify.com" + path,
+  );
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await connect(harness);
+    for (const [index, url] of urls.entries()) {
+      await harness.serve(url, SIGN_IN);
+      queueRead(mock, url, "shopify.com");
+      await fireAlarm(harness, "cubby-tasks");
+      await expect.poll(() => mock.results.length).toBe(index + 1);
+    }
+    expect(mock.results).toMatchObject([
+      { errorCode: "login_required" },
+      { errorCode: "login_required" },
+    ]);
+    await quiet();
+    expect(context.pages().map((page) => page.url())).toEqual(
+      expect.arrayContaining(urls),
+    );
   } finally {
     await harness.cleanup();
   }

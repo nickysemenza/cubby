@@ -1284,15 +1284,15 @@ export function compactPageBundle(
         clean(walkText(link, false, navigationVisible));
       // An address names an icon, unless a link to it has a name of its own.
       const named = (link: HTMLAnchorElement) =>
-        link.href === anchor.href &&
+        safeUrl(link.getAttribute("href")) === href &&
+        !lostNonTrackingQueryParam(link.getAttribute("href"), href) &&
         navigationVisible(link) &&
-        (link.ariaLabel ||
-          link.querySelector("img[alt]:not([alt=''])") ||
-          words(link));
-      const address = decodeURI(parsed.pathname).split("/").findLast(Boolean);
+        (clean(link.ariaLabel) || labels.has(link) || words(link));
       let printed = words(anchor);
       if (!printed && path === "index" && !anchors.some(named))
-        printed = address?.replaceAll("-", " ") ?? "";
+        printed =
+          clean(anchor.querySelector("img")?.alt) ||
+          clean(decodeURI(parsed.pathname).replace(/.*\/(?=.)|[-/]/gu, " "));
       const referenced =
         parsed.origin !== location.origin ||
         (historyChild(parsed) && pairedDetails.has(href))
@@ -1324,7 +1324,7 @@ export function compactPageBundle(
           : "nav,[role=navigation],header,[role=banner],[role=menu],main,[role=main]",
       );
       const group = menu && menus.get(menu);
-      const room = menu && (group ? group.length < 10 : menus.size < 10);
+      const room = menu && (group ? group.length < 10 : menus.size <= 10);
       if (atCapacity(anchor, Boolean(room), next)) continue;
       const candidate = navigationCandidate(anchor);
       if (!candidate) continue;
@@ -1371,6 +1371,7 @@ export function compactPageBundle(
         links.set(href, link);
       }
     }
+    if (!menus.get(document.body)?.length) menus.delete(document.body);
     const rankNavigation = () => {
       const menuLinks: BundleLink[] = [];
       for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
