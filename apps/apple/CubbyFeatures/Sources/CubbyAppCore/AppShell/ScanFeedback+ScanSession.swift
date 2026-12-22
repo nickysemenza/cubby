@@ -6,7 +6,7 @@ package extension ScanFeedbackKind {
     /// needs a decision before the walk can finish) → warning. `.failed` (the scanner or
     /// manual-entry field rejected the value outright) → error. `.pending` (submitted, still
     /// awaiting the server) has no feedback yet — it isn't a resolved outcome.
-    public init?(chipStatus: ScanSession.ChipStatus) {
+    init?(chipStatus: ScanSession.ChipStatus) {
         switch chipStatus {
         case .added, .confirmed: self = .success
         case .queued: self = .warning
