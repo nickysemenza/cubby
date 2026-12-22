@@ -1,4 +1,9 @@
 import { type ExpenseId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { tradeSchema } from "@cubby/schemas/project";
+import {
+  spendingCategoryMappingMode,
+  vendorSpendingProfile,
+} from "@cubby/schemas/spending-classification";
 import {
   moneyToMinor,
   nullableWholeCentToMinor,
@@ -32,6 +37,7 @@ import {
 import { readRetailerShortlist } from "~/domains/work/server/repo/retailer-shortlist";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   decision,
   decisionCurrentState,
@@ -44,6 +50,7 @@ import {
   purchaseReadSnapshot,
   runOperation,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import {
   deleteCapturedWrites,
@@ -219,6 +226,312 @@ describe("PR 2 relational projections parity", () => {
       loadExpenseAllocationsLive(db, { expenseIds }),
     ]);
     expect(dirtyContrib).toEqual(dirtyLiveContrib);
+  });
+
+  it("narrows Vendor and ProductCategory updates while keeping inserts non-broad and Project/SpendingCategory updates broad", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+
+    const mappedMode = sqlEnumConstant(
+      spendingCategoryMappingMode,
+      spendingCategoryMappingMode.enum.mapped,
+    );
+    const inheritMode = sqlEnumConstant(
+      spendingCategoryMappingMode,
+      spendingCategoryMappingMode.enum.inherit,
+    );
+    const singleCategory = sqlEnumConstant(
+      vendorSpendingProfile,
+      vendorSpendingProfile.enum.single_category,
+    );
+    const mixedRetail = sqlEnumConstant(
+      vendorSpendingProfile,
+      vendorSpendingProfile.enum.mixed_retail,
+    );
+
+    const catA = await insertWithShortcode(db, "spendingCategory", {
+      name: "Synthetic Category A",
+    });
+    const catB = await insertWithShortcode(db, "spendingCategory", {
+      name: "Synthetic Category B",
+    });
+
+    const rootCat1 = await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic Root 1",
+    });
+    const childCat1 = await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic Child 1",
+      parentId: rootCat1.id,
+    });
+    const grandchildCat1 = await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic Grandchild 1",
+      parentId: childCat1.id,
+    });
+    const rootCat2 = await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic Root 2",
+    });
+    const unrelatedCat = await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic Unrelated Cat",
+    });
+
+    await q.execute(
+      sql`UPDATE "ProductCategory" SET "spendingCategoryMode" = ${mappedMode}, "spendingCategoryId" = ${catA.id} WHERE id IN (${rootCat1.id}, ${unrelatedCat.id})`,
+    );
+    await q.execute(
+      sql`UPDATE "ProductCategory" SET "spendingCategoryMode" = ${mappedMode}, "spendingCategoryId" = ${catB.id} WHERE id = ${rootCat2.id}`,
+    );
+    await q.execute(
+      sql`UPDATE "ProductCategory" SET "spendingCategoryMode" = ${inheritMode} WHERE id IN (${childCat1.id}, ${grandchildCat1.id})`,
+    );
+
+    const brand = await insertWithShortcode(db, "vendor", {
+      name: "Synthetic Brand Co",
+    });
+    const vendorTarget = await insertWithShortcode(db, "vendor", {
+      name: "Synthetic Target Vendor",
+    });
+    const vendorOther = await insertWithShortcode(db, "vendor", {
+      name: "Synthetic Other Vendor",
+    });
+    await q.execute(
+      sql`UPDATE "Vendor" SET "spendingProfile" = ${singleCategory}, "defaultSpendingCategoryId" = ${catA.id} WHERE id = ${vendorTarget.id}`,
+    );
+    await q.execute(
+      sql`UPDATE "Vendor" SET "spendingProfile" = ${mixedRetail}, "defaultSpendingCategoryId" = ${catA.id} WHERE id = ${vendorOther.id}`,
+    );
+
+    const prodGrandchild = await insertWithShortcode(db, "product", {
+      name: "Synthetic Grandchild Product",
+      brandId: brand.id,
+      categoryId: grandchildCat1.id,
+    });
+    const prodUnrelated = await insertWithShortcode(db, "product", {
+      name: "Synthetic Unrelated Product",
+      brandId: brand.id,
+      categoryId: unrelatedCat.id,
+    });
+
+    const purchaseTarget = await insertWithShortcode(db, "purchase", {
+      vendorId: vendorTarget.id,
+      date: "2026-07-01",
+      statedTotal: nullableWholeCentToMinor(55),
+    });
+    const purchaseOther = await insertWithShortcode(db, "purchase", {
+      vendorId: vendorOther.id,
+      date: "2026-07-02",
+      statedTotal: nullableWholeCentToMinor(30),
+    });
+
+    const expTarget = await insertWithShortcode(db, "expense", {
+      purchaseId: purchaseTarget.id,
+      productId: prodGrandchild.id,
+      name: "Synthetic Target Line",
+      date: "2026-07-01",
+      cost: nullableWholeCentToMinor(50),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    const expTargetTax = await insertWithShortcode(db, "expense", {
+      purchaseId: purchaseTarget.id,
+      name: "Synthetic Target Tax",
+      date: "2026-07-01",
+      cost: nullableWholeCentToMinor(5),
+      costType: "materials",
+      lineKind: "tax",
+      future: false,
+    });
+    const expOther = await insertWithShortcode(db, "expense", {
+      purchaseId: purchaseOther.id,
+      productId: prodUnrelated.id,
+      name: "Synthetic Other Line",
+      date: "2026-07-02",
+      cost: nullableWholeCentToMinor(30),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+
+    const expenseIds = [
+      expTarget.id,
+      expTargetTax.id,
+      expOther.id,
+    ] as ExpenseId[];
+
+    const rowSortKey = (row: Record<string, unknown>) =>
+      [
+        row.expenseId,
+        row.principalExpenseId,
+        row.projectId,
+        row.spendingCategoryId,
+        row.productCategoryId,
+        row.basis,
+      ]
+        .map((v) => (v == null ? "" : String(v)))
+        .join(":");
+    const normalizeShareRows = (rows: Record<string, unknown>[]) =>
+      [...rows].sort((a, b) => rowSortKey(a).localeCompare(rowSortKey(b)));
+
+    const readShares = async () => {
+      const res = await q.execute<Record<string, unknown>>(
+        sql`SELECT * FROM (${expenseSharesStoredOrLiveSql(expenseIds)}) s`,
+      );
+      return normalizeShareRows(res.rows);
+    };
+
+    const readLive = async () => {
+      const res = await q.execute<Record<string, unknown>>(
+        sql`SELECT * FROM (${expenseJointAllocationSql(expenseIds)}) l`,
+      );
+      return normalizeShareRows(res.rows);
+    };
+
+    const expectParity = async () => {
+      const [stored, live] = await Promise.all([readShares(), readLive()]);
+      expect(stored).toEqual(live);
+    };
+
+    const expectDirtyNarrowParity = async (
+      stored: Record<string, unknown>[],
+      dirtyIds: readonly string[],
+      unrelatedId: string,
+      sentinelValue: string,
+    ) => {
+      const live = await readLive();
+      expect(
+        stored.filter((row) => dirtyIds.includes(String(row.expenseId))),
+      ).toEqual(live.filter((row) => dirtyIds.includes(String(row.expenseId))));
+      expect(centsFor(stored, unrelatedId)).toEqual([sentinelValue]);
+    };
+
+    const sentinel = "999999";
+    const stampSentinels = async () => {
+      await q.execute(
+        sql`UPDATE "ExpenseShare" SET "attributedCents" = ${sentinel}::bigint WHERE "expenseId" = ANY(${uuidArrayParam(expenseIds)})`,
+      );
+    };
+    const centsFor = (rows: Record<string, unknown>[], id: string) =>
+      rows
+        .filter((row) => row.expenseId === id)
+        .map((row) => String(row.attributedCents));
+
+    const resetClean = async () => {
+      await drainStoredDerived(db);
+      await refreshExpenseShares(db, expenseIds);
+    };
+
+    await resetClean();
+    await expectParity();
+
+    // 1. Vendor update on spendingProfile: target + sibling recompute live with parity; unrelated stays stored.
+    await stampSentinels();
+    await q.execute(
+      sql`UPDATE "Vendor" SET "spendingProfile" = ${mixedRetail} WHERE id = ${vendorTarget.id}`,
+    );
+    const afterVendorUpdate = await readShares();
+    expect(centsFor(afterVendorUpdate, expTarget.id)).not.toContain(sentinel);
+    expect(centsFor(afterVendorUpdate, expTargetTax.id)).not.toContain(
+      sentinel,
+    );
+    await expectDirtyNarrowParity(
+      afterVendorUpdate,
+      [expTarget.id, expTargetTax.id],
+      expOther.id,
+      sentinel,
+    );
+    await resetClean();
+    await expectParity();
+
+    // 2. Vendor insert: dirty_broad stays false and nothing recomputes live.
+    await stampSentinels();
+    await insertWithShortcode(db, "vendor", {
+      name: "Synthetic New Vendor",
+    });
+    const afterVendorInsert = await readShares();
+    expect(centsFor(afterVendorInsert, expTarget.id)).toEqual([sentinel]);
+    expect(centsFor(afterVendorInsert, expTargetTax.id)).toEqual([sentinel]);
+    expect(centsFor(afterVendorInsert, expOther.id)).toEqual([sentinel]);
+    await resetClean();
+
+    // 3. ProductCategory parentId update: grandchild descendant + sibling recompute live; unrelated stays stored.
+    await stampSentinels();
+    await q.execute(
+      sql`UPDATE "ProductCategory" SET "parentId" = ${rootCat2.id} WHERE id = ${childCat1.id}`,
+    );
+    const afterReparent = await readShares();
+    expect(centsFor(afterReparent, expTarget.id)).not.toContain(sentinel);
+    expect(centsFor(afterReparent, expTargetTax.id)).not.toContain(sentinel);
+    await expectDirtyNarrowParity(
+      afterReparent,
+      [expTarget.id, expTargetTax.id],
+      expOther.id,
+      sentinel,
+    );
+    await resetClean();
+    await expectParity();
+
+    // 4. ProductCategory spendingCategoryId update: depth-2 descendant + sibling recompute live; unrelated stays stored.
+    await stampSentinels();
+    await q.execute(
+      sql`UPDATE "ProductCategory" SET "spendingCategoryId" = ${catA.id} WHERE id = ${rootCat2.id}`,
+    );
+    const afterCategoryMap = await readShares();
+    expect(centsFor(afterCategoryMap, expTarget.id)).not.toContain(sentinel);
+    expect(centsFor(afterCategoryMap, expTargetTax.id)).not.toContain(sentinel);
+    await expectDirtyNarrowParity(
+      afterCategoryMap,
+      [expTarget.id, expTargetTax.id],
+      expOther.id,
+      sentinel,
+    );
+    await resetClean();
+    await expectParity();
+
+    // 5. ProductCategory insert and SpendingCategory insert: dirty_broad stays false.
+    await stampSentinels();
+    await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic New ProductCategory",
+    });
+    await insertWithShortcode(db, "spendingCategory", {
+      name: "Synthetic New SpendingCategory",
+    });
+    const afterCatInserts = await readShares();
+    expect(centsFor(afterCatInserts, expTarget.id)).toEqual([sentinel]);
+    expect(centsFor(afterCatInserts, expTargetTax.id)).toEqual([sentinel]);
+    expect(centsFor(afterCatInserts, expOther.id)).toEqual([sentinel]);
+    await resetClean();
+
+    // 6. Project insert: still broad, exact parity.
+    await stampSentinels();
+    const newProject = await insertWithShortcode(db, "project", {
+      name: "Synthetic Broad Project",
+      defaultTrade: "building",
+    });
+    const afterProjectInsert = await readShares();
+    expect(centsFor(afterProjectInsert, expOther.id)).not.toContain(sentinel);
+    await expectParity();
+    await resetClean();
+
+    // 7. Project update: still broad, exact parity.
+    await stampSentinels();
+    await q.execute(
+      sql`UPDATE "Project" SET "defaultTrade" = ${sqlEnumConstant(tradeSchema, tradeSchema.enum.electrical)} WHERE id = ${newProject.id}`,
+    );
+    const afterProjectUpdate = await readShares();
+    expect(centsFor(afterProjectUpdate, expOther.id)).not.toContain(sentinel);
+    await expectParity();
+    await resetClean();
+
+    // 8. SpendingCategory update: still broad, exact parity.
+    await stampSentinels();
+    await q.execute(
+      sql`UPDATE "SpendingCategory" SET "groupOnly" = true WHERE id = ${catA.id}`,
+    );
+    const afterSpendingCatUpdate = await readShares();
+    expect(centsFor(afterSpendingCatUpdate, expOther.id)).not.toContain(
+      sentinel,
+    );
+    await expectParity();
   });
 
   it("matches live PurchaseReadSnapshot including waived mismatch sentinel and dirty fallback", async () => {

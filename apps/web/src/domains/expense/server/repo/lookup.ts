@@ -194,7 +194,7 @@ export const expenseScaffold = listScaffold("expense", expense, {
   rows: {
     emailPurchaseLines: emailExpenseLinesRows,
     allocationShares: allocationShares.rows(
-      ({ bound }) =>
+      ({ bound, projects, categories, productCategories, trades }) =>
         sql`SELECT share."expenseId" AS "owner", share."projectId" AS "project",
           share."spendingCategoryId" AS "spendingCategory",
           share."productCategoryId" AS "productCategory",
@@ -202,6 +202,8 @@ export const expenseScaffold = listScaffold("expense", expense, {
           share."costType" AS "costType"
         FROM (${expenseSharesStoredOrLiveSql(
           bound === undefined ? undefined : { select: bound },
+          undefined,
+          { projects, categories, productCategories, trades },
         )}) share`,
     ),
   },
