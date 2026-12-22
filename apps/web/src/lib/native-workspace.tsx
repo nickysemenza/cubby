@@ -1,7 +1,11 @@
 import { entityKeys } from "@cubby/schemas/entity-roster";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { useQueryClient } from "@tanstack/react-query";
-import { useRouter, useRouterState } from "@tanstack/react-router";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  type AnyRouter,
+  useRouter,
+  useRouterState,
+} from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -11,6 +15,7 @@ import { isHostedRecords } from "./native-workspace/records";
 export type { NativeWorkspaceMessage } from "./native-workspace/contract";
 
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
+import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import {
   invalidateDatabaseChanges,
@@ -38,6 +43,27 @@ function recordShortcode(pathname: string) {
 
 /** Entities whose list and records native hosts. Mirrored by the Apple app. */
 const hostedRecordEntities = ["product"] as const;
+/** The empty page a hosted web view starts on. Mirrored by the Apple app. */
+const HOSTED_RECORDS_START = "/hosted-records";
+
+/** Loads what every hosted page needs whichever record it shows: the list and
+ * record code, and their field metadata. */
+export function preloadHostedRecords(
+  router: AnyRouter,
+  queryClient: QueryClient,
+) {
+  for (const entity of hostedRecordEntities) {
+    void queryClient.prefetchQuery(entityMetadataQueryOptions(entity));
+    const { list, detail } = generatedBrowserRoutes[entity].routes;
+    for (const path of [list, detail]) {
+      const route = router.routesByPath[path];
+      if (!route) continue;
+      void Promise.resolve(router.loadRouteChunk(route)).catch(() => {
+        // SILENT: speculative preload; opening the page owns the import error.
+      });
+    }
+  }
+}
 
 function isHostedRecordsPath(pathname: string) {
   return hostedRecordEntities.some((entity) => {
@@ -63,7 +89,7 @@ export function isNativeWorkspacePage(
     case "work":
       return pathname === "/work";
     case "records":
-      return isHostedRecordsPath(pathname);
+      return pathname === HOSTED_RECORDS_START || isHostedRecordsPath(pathname);
     default:
       return false;
   }
@@ -124,10 +150,12 @@ function hostedTitle(id: string | undefined) {
 }
 
 /** Hosted records only: opens the page native asks for in place, and reports
- * each page once its content has replaced the pending skeleton. */
+ * each page once its content has replaced the pending skeleton. Returns whether
+ * any page has been read yet. */
 export function useHostedRecordsPage() {
   const router = useRouter();
   const [opened, setOpened] = useState(0);
+  const [hasRead, setHasRead] = useState(false);
   const settledPath = useRouterState({
     select: ({ status, location, resolvedLocation }) =>
       status === "idle" && resolvedLocation?.pathname === location.pathname
@@ -162,7 +190,8 @@ export function useHostedRecordsPage() {
   }, [router]);
   useEffect(() => {
     const main = document.querySelector("[data-native-workspace]");
-    if (settledPath === null || !main) return;
+    if (settledPath === null || !main || !isHostedRecordsPath(settledPath))
+      return;
     const record = recordDestination(
       new URL(settledPath, window.location.origin),
     );
@@ -175,6 +204,7 @@ export function useHostedRecordsPage() {
       const title = hostedTitle(record?.id);
       if (title === reported) return;
       reported = title;
+      setHasRead(true);
       postNativeWorkspaceMessage({
         type: "page",
         path: settledPath,
@@ -205,6 +235,7 @@ export function useHostedRecordsPage() {
       head.disconnect();
     };
   }, [settledPath, opened]);
+  return hasRead;
 }
 
 /** A hosted record leaving for its own list: native owns that way back. A

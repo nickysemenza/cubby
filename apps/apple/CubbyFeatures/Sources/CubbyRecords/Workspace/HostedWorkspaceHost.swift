@@ -135,8 +135,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
                     baseURL: baseURL, credentials: credentials, observer: model.requestTrace)
                 guard await authorized(attempt), !Task.isCancelled else { return }
                 documentRequested = true
-                webView.load(
-                    URLRequest(url: requested.map { policy.workspaceURL(.records($0)) } ?? documentURL))
+                webView.load(URLRequest(url: isHostedRecord ? policy.recordsStartURL : documentURL))
                 expectReady(within: .seconds(20), attempt: attempt) { $0.fail(URLError(.timedOut)) }
             } catch is CancellationError { return } catch {
                 guard await authorized(attempt), !Task.isCancelled else { return }
@@ -163,16 +162,23 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         let attempt = beginAttempt()
         // Writes the spare slept through. A refresh belongs to the attempt it starts in.
         flushRefresh()
+        openRequested { $0.retry() }
+        // The page reports a slow read as it stands after 8 seconds; reloading sooner restarts it.
+        expectReady(within: .seconds(10), attempt: attempt) { $0.retry() }
+    }
+
+    /// Asks the listening page for the record this screen wants.
+    private func openRequested(otherwise: @escaping (HostedWorkspaceHost) -> Void) {
+        guard let requested else { return }
+        let attempt = attempt
         Task { [weak self] in
             guard let self, await authorized(attempt) else { return }
             do {
-                try await dispatch("cubby-workspace-open", detail: ["path": path.path])
+                try await dispatch("cubby-workspace-open", detail: ["path": requested.path])
             } catch {
-                if await authorized(attempt) { retry() }
+                if await authorized(attempt) { otherwise(self) }
             }
         }
-        // The page reports a slow read as it stands after 8 seconds; reloading sooner restarts it.
-        expectReady(within: .seconds(10), attempt: attempt) { $0.retry() }
     }
 
     private func beginAttempt() -> UUID {
@@ -349,7 +355,11 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         case .ready:
             bridgeReady = true
             if isHostedRecord {
-                if isSpare { readinessTask?.cancel() }
+                if isSpare {
+                    readinessTask?.cancel()
+                } else if !ready {
+                    openRequested { $0.fail(URLError(.cannotLoadFromNetwork)) }
+                }
             } else {
                 ready = true
                 error = nil
