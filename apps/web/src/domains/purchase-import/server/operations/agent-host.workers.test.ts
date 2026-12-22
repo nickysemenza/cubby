@@ -17,7 +17,10 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
-import type { PurchaseAgentEnvironment } from "~/domains/purchase-agent/server/service/environment";
+import type {
+  PurchaseAgentEnvironment,
+  RunServices,
+} from "~/domains/purchase-agent/server/service/environment";
 import { PurchaseImportRunAgent } from "~/domains/purchase-agent/server/service/run-agent";
 import { RunSettlement } from "~/domains/purchase-agent/server/service/run-settlement";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
@@ -28,6 +31,7 @@ import {
   readStoredBrowserProgress,
 } from "../service/agent-transcript";
 import { repairSignalKey } from "./repair-signal";
+import { withRemoteRunServices } from "./run-service-client";
 
 /** Alarms load the host's services, whose real module opens the database. */
 function stubAlarmServices(
@@ -526,6 +530,9 @@ describe("coordinator idle settlement", () => {
   type HostInternals = {
     agent?: Promise<PurchaseImportRunAgent>;
     agentServices?: Promise<unknown>;
+    settledRepairSignals: () => Promise<unknown>;
+    sendsOut: () => boolean;
+    claimToken?: string;
     turns: {
       page?: AbortController;
       beforeTurn: (signal: AbortSignal, daylight: boolean) => Promise<void>;
@@ -584,7 +591,7 @@ describe("coordinator idle settlement", () => {
       pending: () => boolean;
       onWaitUntilParked?: () => Promise<void>;
       wakeWaitingDispatch?: () => Promise<WakeOutcome>;
-      listPendingPurchaseRepairSignalsForRun?: typeof import("./agent-services").listPendingPurchaseRepairSignalsForRun;
+      settledRepairSignals?: RunServices["settledRepairSignals"];
       onAgentFetch?: (request: Request) => Promise<Response>;
     },
   ) {
@@ -608,7 +615,7 @@ describe("coordinator idle settlement", () => {
       "identity",
       JSON.stringify({
         runId: options.runId,
-        purpose: options.listPendingPurchaseRepairSignalsForRun
+        purpose: options.settledRepairSignals
           ? "purchase_repair"
           : "mail_import",
       }),
@@ -649,6 +656,8 @@ describe("coordinator idle settlement", () => {
 
     const host = instance as HostInternals;
     host.agent = Promise.resolve(agent);
+    if (options.settledRepairSignals)
+      host.settledRepairSignals = options.settledRepairSignals;
     host.agentServices = Promise.resolve(
       fromPartial({
         checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
@@ -657,8 +666,6 @@ describe("coordinator idle settlement", () => {
           fromPartial({
             coordinatorRetired: async () => false,
           }),
-        listPendingPurchaseRepairSignalsForRun:
-          options.listPendingPurchaseRepairSignalsForRun,
         wakeWaitingDispatch:
           options.wakeWaitingDispatch ?? vi.fn().mockResolvedValue("woken"),
       }),
@@ -723,6 +730,60 @@ describe("coordinator idle settlement", () => {
           .toArray(),
       ).toEqual([]);
       expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it("keeps a page's later calls local, sends the next page's out again, and drops a failed page's claim", async () => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+    await runInDurableObject(stub, async (instance, state) => {
+      const ran: string[] = [];
+      const page = async () => {
+        if (host.claimToken === "claim-failed")
+          throw new Error("Synthetic page");
+        // The recovery read has no database here, but it counts as sent.
+        await host.settledRepairSignals().catch(() => undefined);
+        for (let index = 0; index < 25; index += 1)
+          await services.claimNextWork({ operationId: `claim:${index}` });
+        await instance.dispatch(fromPartial({}), claim("dispatched"));
+        expect(host.sendsOut()).toBe(false);
+      };
+      const { host } = await mountTestSettlementHost(state, instance, {
+        runId,
+        operationId: "mail-op-calls",
+        reconcileSettledRun: vi.fn(),
+        pending: () => true,
+        onWaitUntilParked: page,
+      });
+      const services = withRemoteRunServices(
+        fromPartial({ claimNextWork: async () => void ran.push("here") }),
+        fromPartial({
+          call: async () => {
+            ran.push("sent");
+            return { ok: true, value: null };
+          },
+        }),
+        runId,
+        () => ({ token: "claim", generation: GENERATION }),
+        () => host.sendsOut(),
+      );
+      (await host.agent!).dispatch = async () => ({ accepted: true });
+      const expected = [
+        ...Array.from({ length: 23 }, () => "sent"),
+        "here",
+        "here",
+      ];
+      await instance.work(claim("claim-first"));
+      expect(ran.splice(0)).toEqual(expected);
+      await instance.work(claim("claim-second"));
+      expect(ran).toEqual(expected);
+      await expect(instance.work(claim("claim-failed"))).rejects.toThrow(
+        "Synthetic page",
+      );
+      expect(host.claimToken).toBeUndefined();
+      await state.storage.deleteAlarm();
     });
   });
 
@@ -797,7 +858,7 @@ describe("coordinator idle settlement", () => {
           .fn()
           .mockResolvedValue({ reconciled: true, status: "completed" }),
         pending: () => false,
-        listPendingPurchaseRepairSignalsForRun: async () => tasks,
+        settledRepairSignals: async () => tasks,
         onAgentFetch: async (request) => {
           fetched.push(await request.json());
           return Response.json({ result: "delivered" });
@@ -890,7 +951,7 @@ describe("coordinator idle settlement", () => {
           .mockResolvedValue({ reconciled: true, status: "completed" }),
         pending: () => false,
         // The approval's own callback never reached the coordinator.
-        listPendingPurchaseRepairSignalsForRun: async () => {
+        settledRepairSignals: async () => {
           events.push("recover");
           return [signal("member_approval", "3")];
         },

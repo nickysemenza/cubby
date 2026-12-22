@@ -20,6 +20,7 @@ export { CalendarFeedDurableObject } from "~/domains/calendar/server/operations/
 export { DatabaseFreshnessDurableObject } from "~/server/db/freshness/database-freshness-durable-object";
 export { ImageProcessingDurableObject } from "~/domains/image-processing/server/operations/durable-object";
 export { PurchaseImportRunAgent } from "~/domains/purchase-import/server/operations/agent-host";
+export { PurchaseRunServices } from "~/domains/purchase-import/server/operations/run-service-entrypoint";
 export { UsdaReleaseDurableObject } from "~/domains/usda-release/server/operations/durable-object";
 export { CronGateDurableObject } from "~/server/machinery/cron-gate/durable-object";
 

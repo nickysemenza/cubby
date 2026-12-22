@@ -3,6 +3,7 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { CalendarFeedDurableObjectRpc } from "~/domains/calendar/server/operations/rpc";
 import type { ImageProcessingCompanionRpc } from "~/domains/image-processing/server/operations/rpc";
 import type { PurchaseImportRunAgentRpc } from "~/domains/purchase-agent/server/service/environment";
+import type { RunServiceRpc } from "~/domains/purchase-import/server/operations/run-service-rpc";
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 
 import type { ChatGptPlanRpc } from "./ai/chatgpt/rpc";
@@ -55,6 +56,9 @@ export interface WorkerRpc {
   DurableObjectSql: new (
     ...args: never[]
   ) => DurableSqlEntrypointRpc & Rpc.WorkerEntrypointBranded;
+  PurchaseRunServices: new (
+    ...args: never[]
+  ) => RunServiceRpc & Rpc.WorkerEntrypointBranded;
   AiGatewayEgressDurableObject: AiGatewayEgressDurableObject;
   AiResponseCacheDurableObject: AiResponseCacheDurableObject;
   ExternalAccountDurableObject: ExternalAccountRpc &

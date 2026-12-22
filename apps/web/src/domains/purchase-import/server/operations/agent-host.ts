@@ -21,6 +21,7 @@ import type {
   CoordinatorPage,
   PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
+  RunServices,
 } from "~/domains/purchase-agent/server/service/environment";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 import { quietHoursEnd } from "~/lib/household-date";
@@ -55,6 +56,7 @@ import {
   TurnBoundaryReached,
 } from "./coordinator-turn-boundary";
 import { repairSignalKey } from "./repair-signal";
+import { runServiceStub, withRemoteRunServices } from "./run-service-client";
 
 type AgentServicesModule = typeof import("./agent-services");
 type HostRuntimeDeps = {
@@ -76,6 +78,13 @@ type HostRuntimeDeps = {
 };
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
+const serviceLog = createLogger("run-service");
+
+/**
+ * Cloudflare allows 32 Worker invocations per request. The other 8 cover the
+ * page itself, its trace export and a script sandbox for each of six turns.
+ */
+const MAX_SENT_CALLS_PER_PAGE = 24;
 
 const AGENT_IDENTITY_PREFIXES = new Set([
   "import-run",
@@ -115,6 +124,7 @@ function purchaseAgentEnvironment(
   deps: HostRuntimeDeps,
   fence: (db: import("~/server/db").Database) => Promise<void>,
   claimToken: () => string | undefined,
+  remoteServices: (local: RunServices) => RunServices,
   beforeTurn: (signal: AbortSignal, until?: Date) => Promise<void>,
   shouldYield: () => boolean,
 ): PurchaseAgentEnvironment {
@@ -217,10 +227,9 @@ function purchaseAgentEnvironment(
       };
     },
     // pi's database work runs only under a live coordinator turn.
-    services: agentServices.runServicesFor(env, ctx, runId, {
-      fence,
-      claimToken,
-    }),
+    services: remoteServices(
+      agentServices.runServicesFor(env, ctx, runId, { fence, claimToken }),
+    ),
     mcpTools: agentServices.purchaseAgentMcpTools,
     ...(env.LOADER &&
       (testModel
@@ -314,6 +323,8 @@ class PurchaseImportRunAgentHost
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
   private claimGeneration: string | undefined;
+  /** Executor calls started since the current page was admitted. */
+  private pageCalls = 0;
   private readonly turns = new CoordinatorTurnBoundary();
   /**
    * The one `work` page running on this instance. A duplicate `work` RPC
@@ -351,6 +362,35 @@ class PurchaseImportRunAgentHost
       this.claimToken,
       this.claimGeneration,
     );
+  }
+
+  private sendsOut(): boolean {
+    this.pageCalls += 1;
+    if (this.pageCalls === MAX_SENT_CALLS_PER_PAGE + 1)
+      serviceLog.warn("run service calls stay in the coordinator", {
+        runId: this.runId(),
+        sent: MAX_SENT_CALLS_PER_PAGE,
+      });
+    return this.pageCalls <= MAX_SENT_CALLS_PER_PAGE;
+  }
+
+  /** `local`, with its executor calls run outside this isolate. */
+  private remoteServices(local: RunServices) {
+    const claim = () => {
+      const { claimToken: token, claimGeneration: generation } = this;
+      return token && generation ? { token, generation } : undefined;
+    };
+    return withRemoteRunServices(
+      local,
+      runServiceStub(this.ctx),
+      this.runId(),
+      claim,
+      () => this.sendsOut(),
+    );
+  }
+
+  private async settledRepairSignals() {
+    return this.remoteServices(await this.services()).settledRepairSignals();
   }
 
   private async executionFenceOnDb(
@@ -487,6 +527,7 @@ class PurchaseImportRunAgentHost
               },
               (db) => this.executionFenceOnDb(db),
               () => this.claimToken,
+              (local) => this.remoteServices(local),
               (signal, until) => this.turns.beforeTurn(signal, false, until),
               () => this.turns.checkpointRequested,
             ),
@@ -925,7 +966,12 @@ class PurchaseImportRunAgentHost
       this.claimToken = claim.token;
       this.claimGeneration = claim.generation;
       this.turns.stopSendingAt(claim.sendBefore);
-      return work();
+      try {
+        return await work();
+      } catch (error) {
+        this.dropClaim(claim.token);
+        throw error;
+      }
     }, refused);
   }
 
@@ -971,6 +1017,7 @@ class PurchaseImportRunAgentHost
     return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
+        this.pageCalls = 0;
         const parked = this.turns.parked;
         if (parked?.state === "waiting" && parked.at > Date.now()) {
           await this.clearAdmission(claim.token, parked.at);
@@ -1018,13 +1065,7 @@ class PurchaseImportRunAgentHost
           }
           const reconcileSettledRepairSignals = async () => {
             if (!repair) return;
-            const { listPendingPurchaseRepairSignalsForRun } =
-              await this.loadAgentServices();
-            const settled = await listPendingPurchaseRepairSignalsForRun(
-              this.env,
-              this.ctx,
-              this.runId(),
-            );
+            const settled = await this.settledRepairSignals();
             if (!settled.length) return;
             // Recovery includes earlier pages and every task sharing a visit.
             // Read their receipts once per drain, keeping buffered callbacks intact.
@@ -1172,10 +1213,13 @@ class PurchaseImportRunAgentHost
       // recovery due if the Worker dies before settlement.
       if (resumeAt !== undefined) await tx.deleteAlarm();
     });
-    if (this.claimToken === token) {
-      this.claimToken = undefined;
-      this.claimGeneration = undefined;
-    }
+    this.dropClaim(token);
+  }
+
+  private dropClaim(token: string) {
+    if (this.claimToken !== token) return;
+    this.claimToken = undefined;
+    this.claimGeneration = undefined;
   }
 
   async dispatch(
