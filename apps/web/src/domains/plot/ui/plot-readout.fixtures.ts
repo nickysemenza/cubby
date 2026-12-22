@@ -3,7 +3,13 @@ import type {
   PlotQueryOutput,
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
-function bucket(key: string, start: string, end: string, isPartial = false) {
+
+export function bucket(
+  key: string,
+  start: string,
+  end: string,
+  isPartial = false,
+) {
   return { key, label: key, start, end, isPartial } satisfies PlotBucket;
 }
 
@@ -12,6 +18,19 @@ const BUCKETS = [
   bucket("2030-02", "2030-02-01", "2030-02-28"),
   bucket("2030-03", "2030-03-01", "2030-03-31", true),
 ];
+
+export const MARCH_BUCKET: PlotBucket = {
+  ...bucket("2030-03", "2030-03-01", "2030-03-31"),
+  label: "Mar 2030",
+};
+
+/** The provenance note every synthetic report carries. */
+export const SYNTHETIC_HOW_CALCULATED = {
+  formula: "Synthetic test formula",
+  source: "Synthetic source",
+  dateBasis: "2025-01-01 to 2025-12-31",
+  exclusions: [],
+};
 
 export function series(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
   return {

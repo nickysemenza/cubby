@@ -7,6 +7,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ExploreHighlight, ExploreReportFilter } from "./explore-state";
+import { SYNTHETIC_HOW_CALCULATED } from "./plot-readout.fixtures";
 import {
   evaluateReportFilters,
   filterEntertainmentSpendingReport,
@@ -25,13 +26,6 @@ const VENDOR_SHIP = testShortcode("vendor", "ship");
 const OUTING_FEST = testShortcode("outing", "fest");
 const EXPENSE_PASS = testShortcode("expense", "pass");
 const EXPENSE_FLIGHT = testShortcode("expense", "flight");
-
-const SYNTHETIC_HOW_CALCULATED = {
-  formula: "Synthetic test formula",
-  source: "Synthetic test source",
-  dateBasis: "2025-01-01 to 2025-12-31",
-  exclusions: [],
-};
 
 function makeSyntheticSeries(
   overrides: Partial<PlotSeriesOut> = {},
