@@ -7,7 +7,7 @@ public enum NativeWorkspaceSurface: Sendable {
     case connections(entity: String?, id: String?)
     case work(cluster: String?, question: UUID? = nil)
     /// The ordinary web screens for a list or record. One web view may move between any of them,
-    /// so the path is where it starts, not a limit.
+    /// so the path is what it shows first, not a limit.
     case records(HostedRecordPath)
 }
 
@@ -90,6 +90,13 @@ public struct NativeWorkspacePolicy: Sendable {
         }
     }
 
+    /// An empty page that opens any hosted record on request. The server renders a full list in
+    /// seconds, so hosted records start here and read only their data.
+    public var recordsStartURL: URL {
+        baseURL.appending(path: "hosted-records")
+            .appending(queryItems: [URLQueryItem(name: "nativeWorkspace", value: "records")])
+    }
+
     public func isWorkspaceDocument(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
         case .runEvidence(let id): return isEvidenceDocument(url, id: id)
@@ -108,7 +115,8 @@ public struct NativeWorkspacePolicy: Sendable {
                 URLQueryItem(name: "nativeWorkspace", value: "connections")
             ]
         case .records:
-            guard trusts(url), HostedRecordPath(path: url.path) != nil,
+            guard trusts(url),
+                url.path == recordsStartURL.path || HostedRecordPath(path: url.path) != nil,
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             else { return false }
             return query.filter { $0.name == "nativeWorkspace" } == [

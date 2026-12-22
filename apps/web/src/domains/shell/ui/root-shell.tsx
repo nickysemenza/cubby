@@ -212,8 +212,12 @@ export function RootComponent() {
  * changes, plus the page opens and reports native relies on. */
 function HostedRecordsPage() {
   useAppViewportBounds();
+  // Subscribing before the first read would answer it with a second one.
+  return useHostedRecordsPage() ? <DatabaseChanges /> : null;
+}
+
+function DatabaseChanges() {
   useDatabaseChanges();
-  useHostedRecordsPage();
   return null;
 }
 

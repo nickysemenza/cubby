@@ -90,11 +90,16 @@ package struct HostedRecordView: View {
                 Button("Reload", systemImage: CubbyIcon.refresh.systemName) { host.retry() }
             }
         }
-        ToolbarItem {
-            ShareLink(item: model.webHandoff.url(webTarget)) { Label("Share", icon: .share) }
-        }
-        ToolbarItem {
-            OpenOnWebButton(target: webTarget) { Label("Open on web", icon: .openInBrowser) }
+        // The Mac list shares its window with a record that has its own; File has both for the list.
+        if !selectsInBrowse {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    ShareLink(item: model.webHandoff.url(webTarget)) { Label("Share", icon: .share) }
+                    OpenOnWebButton(target: webTarget) { Label("Open on web", icon: .openInBrowser) }
+                } label: {
+                    Label("More", icon: .more)
+                }
+            }
         }
     }
 

@@ -569,6 +569,55 @@ test("Hosted records open, edit and restore Products without leaving the page", 
   await expect(page.locator("html[data-hosted-records]")).toHaveCount(0);
 });
 
+test("A hosted record opens from the empty start page with one read", async ({
+  page,
+}) => {
+  const { seedProductPrerequisite } = await catalogFixtures();
+  const product = await seedProductPrerequisite(page, {
+    name: "Copper kettle",
+  });
+  await installWorkspaceBridge(page);
+  // A preloaded web view is hidden until native shows it.
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+  });
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (/entity\.(?:detail|list)/u.test(pathname)) reads.push(pathname);
+  });
+  await page.goto("/hosted-records?nativeWorkspace=records");
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toEqual([{ version: 1, type: "ready" }]);
+  await page.waitForLoadState("networkidle");
+  expect(reads).toEqual([]);
+
+  await page.evaluate((path) => {
+    Object.defineProperty(document, "visibilityState", { value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(
+      new CustomEvent("cubby-workspace-open", { detail: { path } }),
+    );
+  }, `/products/${product.id}`);
+  await expect
+    .poll(() => workspaceMessages(page))
+    .toContainEqual(
+      expect.objectContaining({ type: "page", title: "Copper kettle" }),
+    );
+  // Live updates connect after this read; connecting must not repeat it.
+  await page.waitForTimeout(2000);
+  expect(reads.filter((path) => path.includes("entity.detail"))).toHaveLength(
+    1,
+  );
+
+  await page.goto("/hosted-records");
+  await expect(page).toHaveURL(/\/$/u);
+});
+
 test("Other hosted workspaces still report ready", async ({ page }) => {
   await installWorkspaceBridge(page);
   for (const [path, surface] of [

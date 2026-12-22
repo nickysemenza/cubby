@@ -141,9 +141,12 @@ struct NativeWorkspaceTests {
         #expect(
             policy.workspaceURL(surface).absoluteString
                 == "https://example.invalid/products/PRD-4K7M?nativeWorkspace=records")
+        #expect(
+            policy.recordsStartURL.absoluteString
+                == "https://example.invalid/hosted-records?nativeWorkspace=records")
         for page in [
             "/products?nativeWorkspace=records", "/products?q=oil&nativeWorkspace=records",
-            "/products/PRD-7M4K?nativeWorkspace=records#photos",
+            "/products/PRD-7M4K?nativeWorkspace=records#photos", "/hosted-records?nativeWorkspace=records",
         ] {
             #expect(policy.isWorkspaceEntry(URL(string: "https://example.invalid\(page)")!, surface: surface))
         }

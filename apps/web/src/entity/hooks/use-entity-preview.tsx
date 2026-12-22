@@ -358,6 +358,7 @@ export function useEntityPreview(
   // Hover warms every preview's data; clicks call this only for the default inspector.
   const prefetchPreview = useCallback(
     (target: PreviewState) => {
+      if (isHostedRecords()) return;
       if (continuum) {
         void loadPeek().catch(() => {
           // SILENT: speculative preload; opening owns the import error surface.
