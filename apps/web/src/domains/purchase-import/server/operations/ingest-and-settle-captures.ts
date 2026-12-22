@@ -1,6 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import type { VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type LedgerPartyId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   IngestRetailerCaptureInput,
@@ -13,6 +16,11 @@ import { omit } from "es-toolkit";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { acceptedOrderLinesForObservationsSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
+import { reusedNumberPurchases } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  ownUndoneHolds,
+  readItemizations,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { replayAliases } from "~/domains/retailer-capture/server/operations/clip-handler";
@@ -37,37 +45,57 @@ type Settlement = {
   purchaseId: string | null;
 };
 
-/** Whether this receipt, however it changed since, waits for a member. */
-const waitsUnderHold = async (
+/**
+ * Whether this receipt, however it changed since, waits for a member. An
+ * undo's own hold does not cover a much later order that reuses its number.
+ */
+async function waitsUnderHold(
   tx: Database,
   ledgerPartyId: LedgerPartyId,
   receipt: {
     vendorId: VendorId;
     externalKey: string;
     orderId: string | null;
+    orderedAt: string | null;
   },
-) =>
-  (await findUnreleasedHold(
+) {
+  const vendorIds = [
+    receipt.vendorId,
+    ...(await loadSiblingVendorIds(tx, receipt.vendorId)),
+  ];
+  const reused = await reusedNumberPurchases(
+    tx,
+    { vendorIds, ledgerPartyId, candidate: { orderId: receipt.orderId } },
+    receipt.orderedAt?.slice(0, 10) ?? null,
+  );
+  const receipts = await Promise.all(
+    reused.map((id) => readItemizations(tx, parseEntityId("purchase", id))),
+  );
+  const hold = await findUnreleasedHold(
     tx,
     { ledgerPartyId },
     {
       ...receipt,
-      vendorIds: [
-        receipt.vendorId,
-        ...(await loadSiblingVendorIds(tx, receipt.vendorId)),
-      ],
+      vendorIds,
       aliases: await replayAliases([], [receipt.orderId]),
+      exceptIds: await ownUndoneHolds(tx, receipts.flat()),
     },
-  )) !== null;
+  );
+  return hold !== null;
+}
 
-/** Whether a live line of its Purchase was booked from this capture. */
-async function hasBookedLine(tx: Database, observationId: string) {
-  const { rows } = await repositoryQueries(tx).execute<{ booked: number }>(sql`
-    SELECT 1 AS booked FROM ${acceptedOrderLinesForObservationsSql(sql`observation.id = ${observationId}`)} line
-    JOIN "Expense" expense ON expense.id = line."expenseId"
-      AND expense."purchaseId" = line."purchaseId" AND ${notDeleted("expense")}
-    LIMIT 1`);
-  return rows.length > 0;
+/** How much of what this capture booked is still live on its Purchase. */
+async function bookedLines(tx: Database, observationId: string) {
+  const { rows } = await repositoryQueries(tx).execute<{
+    live: number;
+    gone: number;
+  }>(sql`
+    SELECT count(expense.id)::int AS live,
+      count(line."expenseId") FILTER (WHERE expense.id IS NULL)::int AS gone
+    FROM ${acceptedOrderLinesForObservationsSql(sql`observation.id = ${observationId}`)} line
+    LEFT JOIN "Expense" expense ON expense.id = line."expenseId"
+      AND expense."purchaseId" = line."purchaseId" AND ${notDeleted("expense")}`);
+  return rows[0]!;
 }
 
 /** Settle one recorded capture unless it is booked, unready or held. */
@@ -104,14 +132,23 @@ async function settleCapture(
   if (captured.extraction.status !== "ready")
     return untouched("needs_review", extractionReason);
   // A capture is linked to the Purchase it names before it is booked there.
-  if (captured.purchaseId && (await hasBookedLine(tx, observationId)))
-    return untouched("already_settled", null);
+  const lines = captured.purchaseId
+    ? await bookedLines(tx, observationId)
+    : null;
+  if (lines?.live)
+    return lines.gone
+      ? untouched(
+          "conflict",
+          "Some items this capture booked were removed or moved since.",
+        )
+      : untouched("already_settled", null);
   // Another writer may have held this order since it was recorded.
   if (
     await waitsUnderHold(tx, memberPartyId, {
       vendorId: captured.vendorId,
       externalKey: captured.sourceExternalKey,
       orderId: captured.extraction.candidate.orderId,
+      orderedAt: captured.extraction.candidate.orderedAt,
     })
   )
     return untouched("held", "A member must release this order's receipt.");

@@ -1119,6 +1119,8 @@ export const claimAsExtraction = (
       productLinkId: null,
       imageId: null,
     })),
+    // A charge of nothing books nothing, and no reading confirms its label.
+    charges: order.charges.filter((charge) => charge.amount !== 0),
     refunds: order.refunds.map((refund) => ({
       ...refund,
       toStoredValue: false,

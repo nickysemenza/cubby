@@ -67,6 +67,11 @@ const isAlike = (order: UndoneOrder, evidence: Unnumbered) =>
     Math.abs(plainDateDaysBetween(order.date, evidence.date)) <=
       ORDER_BANK_MATCH_WINDOW_DAYS);
 
+const isFarFrom = (order: UndoneOrder, date: string | null) =>
+  date !== null &&
+  order.date !== null &&
+  Math.abs(plainDateDaysBetween(order.date, date)) > ORDER_ID_REUSE_DAYS;
+
 /** The live undo decisions of this order, or of its look-alike without one. */
 async function undoneOrders(
   tx: Database,
@@ -150,13 +155,30 @@ export async function matchUndoneOrder(
     return (
       numbered &&
       scope.linkedPurchaseId !== order.purchaseId &&
-      date !== null &&
-      order.date !== null &&
-      Math.abs(plainDateDaysBetween(order.date, date)) > ORDER_ID_REUSE_DAYS
+      isFarFrom(order, date)
     );
   });
   if (!isReused) return "undone";
   return scope.hasMemberTarget ? null : "reused";
+}
+
+/**
+ * The Purchases whose undone order printed this number, when this order's day
+ * is too far from all of theirs to be the same one. Their undo then says
+ * nothing about it, and settlement asks a member to tell the two apart.
+ */
+export async function reusedNumberPurchases(
+  tx: Database,
+  scope: OrderScope,
+  date: string | null,
+): Promise<string[]> {
+  if (!normalizeOrderKey(scope.candidate?.orderId ?? "") || !date) return [];
+  const orders = (await undoneOrders(tx, scope)).map(({ value }) =>
+    undoneOrder.parse(value),
+  );
+  return orders.every((order) => isFarFrom(order, date))
+    ? [...new Set(orders.map((order) => order.purchaseId))]
+    : [];
 }
 
 /** Record the undo for every printed identity of the order. */

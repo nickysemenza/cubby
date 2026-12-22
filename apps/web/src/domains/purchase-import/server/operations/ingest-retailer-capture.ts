@@ -264,7 +264,8 @@ export async function ingestRetailerCapture(
     reviewHold?: CaptureReviewHold;
     /**
      * The hold a receipt already waits under. A changed copy of it then waits
-     * too, and files nothing for the order. Booked evidence keeps its state.
+     * too, and files nothing for the order. Evidence already on a Purchase
+     * keeps its state, but its new assignments wait like any held copy's.
      */
     findHold?: (
       tx: Database,
@@ -272,6 +273,7 @@ export async function ingestRetailerCapture(
         vendorId: VendorId;
         externalKey: string;
         orderId: string | null;
+        orderedAt: string | null;
       },
     ) => Promise<CaptureReviewHold | null>;
   },
@@ -497,6 +499,7 @@ export async function ingestRetailerCapture(
         ),
       );
     const existingIds = new Set(existingRows.map((row) => row.id));
+    const waiting = new Set<PreparedCaptureOrder>();
     for (const item of deps?.findHold ? prepared : []) {
       const { externalKey } = item.raw.source;
       const linked = existingRows.some(
@@ -505,14 +508,15 @@ export async function ingestRetailerCapture(
           row.sourceExternalKey === externalKey &&
           row.checksum === item.checksum,
       );
-      const hold = linked
-        ? null
-        : await deps!.findHold!(tx, {
-            vendorId: item.vendorId,
-            externalKey,
-            orderId: item.raw.orderId,
-          });
-      if (hold) item.extraction = heldOutcome(item.extraction, hold);
+      const hold = await deps!.findHold!(tx, {
+        vendorId: item.vendorId,
+        externalKey,
+        orderId: item.raw.orderId,
+        orderedAt: item.raw.orderedAt ?? null,
+      });
+      if (!hold) continue;
+      waiting.add(item);
+      if (!linked) item.extraction = heldOutcome(item.extraction, hold);
     }
 
     const observations = await (
@@ -634,9 +638,10 @@ export async function ingestRetailerCapture(
 
       // A held capture decides nothing for the order until its member
       // releases it: every assignment parks under the observation alone.
-      const parkedSubject = isBrowserReviewHeld(observation.extraction)
-        ? heldDecisionSubject(observation.id)
-        : null;
+      const parkedSubject =
+        waiting.has(item) || isBrowserReviewHeld(observation.extraction)
+          ? heldDecisionSubject(observation.id)
+          : null;
       const itemDecisions: CaptureDecisionInput[] = [];
       const maybeAssign = (
         orderSubject: string,

@@ -417,8 +417,9 @@ const readClipOrder: OrderReader = async (page, { includedOnly, ...owner }) => {
 };
 
 /**
- * One reading per page per Run. A corrected claim for the same page is held
- * to the reading already made, so nothing is gained by asking again.
+ * One reading per page per Run, however often the Run read that page. A
+ * corrected claim is held to the reading already made, so nothing is gained
+ * by asking again.
  */
 async function readPageOnce(
   db: Database,
@@ -430,9 +431,9 @@ async function readPageOnce(
       db,
       {
         runId,
-        operationId: `order-reading:${commandId}`,
+        operationId: `order-reading:${digestValue(page)}`,
         kind: "browser.order_reading",
-        payload: { commandId, page: digestValue(page) },
+        payload: { page: digestValue(page) },
       },
       () => read(page, { db, runId, includedOnly }),
     );

@@ -306,6 +306,61 @@ describe("settling receipts ingested over MCP", () => {
     ]);
   });
 
+  it("reports a booked order that lost an item, and books nothing again", async () => {
+    const home = await household();
+    const first = await ingest(order(home, "TEST-1"));
+    const [line] = await q().select().from(expense).where(notDeleted(expense));
+    await q()
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, line!.id));
+    expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
+      {
+        settlementStatus: "conflict",
+        settlementReason: expect.stringMatching(/removed/u),
+        purchaseId: first.items[0]!.purchaseId,
+      },
+    ]);
+    expect(await costs()).toHaveLength(1);
+  });
+
+  it("files no new product for a linked order while a copy of it is held", async () => {
+    const home = await household();
+    const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
+    const target = await bankPurchase(home);
+    const named = {
+      ...order(home, "TEST-1"),
+      targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+    };
+    await ingest(named);
+    const other = order(home, "TEST-1");
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      home.party.id,
+      input({ ...other, source: { externalKey: "synthetic:other" } }),
+      { reviewHold: { detail: "Synthetic hold" } },
+    );
+    const orderDecisions = () =>
+      q()
+        .select({ subject: decision.subject, field: decision.field })
+        .from(decision)
+        .where(like(decision.subject, "purchaseEvent:%"));
+    const before = await orderDecisions();
+    const { items } = await ingest({
+      ...named,
+      productResolutions: [
+        {
+          kind: "existing",
+          lineIndex: 0,
+          productId: parseShortcodeFor("product", item.shortcode),
+        },
+      ],
+    });
+    expect(items).toMatchObject([{ settlementStatus: "held" }]);
+    expect(await orderDecisions()).toEqual(before);
+  });
+
   /** A card charge booked as one unexplained line. */
   async function bankPurchase({ party, vendor }: Household) {
     const system = systemActor();

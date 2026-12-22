@@ -15,6 +15,7 @@ import type {
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
+import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -24,6 +25,7 @@ import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { ingestAndSettleRetailerCaptures } from "~/domains/purchase-import/server/operations/ingest-and-settle-captures";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import {
   readItemizations,
@@ -988,6 +990,60 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("orderId"),
       honest: ONE_MUG,
     },
+    "a name that goes on in the next line": {
+      page: receipt("Mug\nWarmer\n$20.00"),
+      reading: { lines: [read("Mug Warmer", 20)] },
+      wrong: { lines: [item("Mug", 20)] },
+      refused: disagree("lines"),
+      honest: { lines: [item("Mug Warmer", 20)] },
+    },
+    "a recommendation that starts like the item": {
+      page: receipt("Pine mug lid\n$20.00\nRelated\nPine mug\nLid organizer"),
+      reading: { lines: [read("Pine mug lid", 20)] },
+      wrong: ONE_MUG,
+      refused: disagree("lines"),
+      honest: { lines: [item("Pine mug lid", 20)] },
+    },
+    "a weight without its number": {
+      page: receipt("Pine nuts\n1 kg\n$20.00"),
+      reading: { lines: [{ ...read("Pine nuts", 20, 1), unit: "kg" }] },
+      wrong: { lines: [{ ...item("Pine nuts", 20), unit: "kg" }] },
+      refused: disagree("lines"),
+      honest: { lines: [{ ...item("Pine nuts", 20, 1), unit: "kg" }] },
+    },
+    "an item's name on a charge": {
+      page: receipt("Pine mug\n$12.00\nShipping\n$8.00"),
+      reading: {
+        lines: [read("Pine mug", 12)],
+        charges: [charge("shipping", "Shipping", 8)],
+      },
+      wrong: {
+        lines: [item("Pine mug", 12)],
+        charges: [charge("shipping", "Pine mug", 8)],
+      },
+      refused: disagree("charges"),
+      honest: {
+        lines: [item("Pine mug", 12)],
+        charges: [
+          charge("shipping", "Shipping", 8),
+          charge("tax", "Pine mug", 0),
+        ],
+      },
+    },
+    "the year of a dated order from a yearless delivery": {
+      page: receipt("Pine mug\n$20.00", {
+        date: "Order placed February 3, 2025\nDelivery confirmed February 3",
+      }),
+      reading: { lines: [read("Pine mug", 20)], orderedAt: "2025-02-03" },
+      wrong: ONE_MUG,
+      refused: { reason: "not_printed", field: "orderedAt" },
+    },
+    "a payment label that names another card": {
+      page: `Store card ending in 9999\n${pageText()}`,
+      reading: {},
+      wrong: { payments: [{ ...visa, label: "card ending in 9999" }] },
+      refused: disagree("payments"),
+    },
     "the delivery date as the order date": {
       page: receipt("Pine mug\n$20.00", {
         date: "Order placed February 1, 2026\nDelivered February 3, 2026",
@@ -1085,8 +1141,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       if (!honest) return;
       const order = { ...claim, ...honest };
       applied(await itemize({ order }));
-      expect((await lines(target.id)).map(({ name }) => name)).toEqual(
-        expect.arrayContaining(order.lines.map(({ title }) => title)),
+      const booked = await lines(target.id);
+      expect(booked.map(({ name }) => name)).toEqual(
+        expect.arrayContaining(
+          order.lines.map(({ title }) => expect.stringContaining(title)),
+        ),
+      );
+      expect(booked).toHaveLength(
+        order.lines.length + order.charges.filter((row) => row.amount).length,
       );
       // The corrected claim met the reading already made of this page.
       expect(reads).toHaveLength(1);
@@ -1324,6 +1386,84 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       .set({ deletedAt: new Date() })
       .where(eq(financialTransactionAllocation.purchaseId, target.id));
     expect(await refusal(() => unpaid.itemize({ order }))).toBe("needs_member");
+  });
+
+  it("asks about a much later order that reuses an undone order's number", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize } = await repairRun(home, target);
+    const receipt = applied(await itemize());
+    await undo(target.id, receipt.receiptRef);
+    const on = async (orderedAt: string, amount: number) => {
+      const { items } = await ingestAndSettleRetailerCaptures(
+        ctx.db,
+        ctx.actor,
+        home.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: home.vendor.shortcode,
+              source: { externalKey: `synthetic:${orderedAt}` },
+              orderId: ORDER,
+              orderedAt,
+              currency: "USD",
+              printedGrandTotal: amount,
+              lines: [{ title: "Birch bowl", amount, lineKind: "principal" }],
+              payments: [{ amount, tender: "card", cardLastFour: "4242" }],
+            },
+          ],
+        }),
+      );
+      return items[0]!;
+    };
+    expect(await on("2026-02-10", 45)).toMatchObject({
+      settlementStatus: "held",
+    });
+    // Release that copy, so only the undo's own hold is left.
+    for (const { id } of await q()
+      .select({ id: sourceOrderObservation.id })
+      .from(sourceOrderObservation)
+      .where(
+        eq(sourceOrderObservation.sourceExternalKey, "synthetic:2026-02-10"),
+      ))
+      await releaseHeldReceipt(
+        ctx.db,
+        ctx.actor,
+        { ledgerPartyId: home.party.id, userId: ctx.actor.userId },
+        id,
+      );
+    expect(await on("2026-10-03", 45)).toMatchObject({
+      settlementStatus: "conflict",
+      settlementReason: expect.stringMatching(/two orders are distinct/u),
+      purchaseId: null,
+    });
+    expect(await lines(target.id)).toHaveLength(1);
+  });
+
+  it("reads one page once however often the Run opened it", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { run: active, itemize, reads } = await repairRun(home, target);
+    const wrong = { ...claim, lines: [{ ...claim.lines[1]!, amount: 20 }] };
+    expect(await refusal(() => itemize({ order: wrong }))).toBe(
+      "readings_disagree",
+    );
+    const [first] = await q()
+      .select()
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, active.id));
+    const { id: _, ...copy } = first!;
+    const [again] = await q()
+      .insert(browserAgentCommand)
+      .values(copy)
+      .returning({ id: browserAgentCommand.id });
+    applied(
+      await itemize({
+        requestKey: "second",
+        pageRef: await browserPageReference(again!.id),
+      }),
+    );
+    expect(reads).toHaveLength(1);
   });
 
   it("refuses a Run bound to another store account", async () => {

@@ -91,6 +91,18 @@ const CARD_ENDINGS = [
   /(?:[*\u2022\u00B7]{2,}|(?<![\p{L}\p{N}])x{3,}|\.{3})[\s-]*(\d{4})(?!\d)/gu,
 ];
 
+const cardEndingsIn = (text: string) =>
+  CARD_ENDINGS.flatMap((pattern) =>
+    [...text.matchAll(pattern)].map((match) => match[1]!),
+  );
+/** Words just before a date that make it the order's day, or another day. */
+const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
+const OTHER_DAY =
+  /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir)/u;
+/** A size, color or option printed under an item's name. */
+const VARIANT_LINE =
+  /^(?:size|colou?r|style|variant|option|material|pack)\s*:|\S \/ \S/u;
+
 const REFUND_POLICY =
   /\bif\b[^.]*\bfor a (?:full |partial )?refund\b|\b(?:must|can|may|should) (?:not )?be (?:returned|refunded|cancell?ed)\b/iu;
 const REFUND_EVENT =
@@ -222,15 +234,14 @@ export function checkStoredPage(
   return {
     lines,
     yearInferred: claimedYearIsInferred(text, page, order),
-    cardEndings: CARD_ENDINGS.flatMap((pattern) =>
-      [...text.matchAll(pattern)].map((match) => match[1]!),
-    ),
+    cardEndings: cardEndingsIn(text),
   };
 }
 
 /**
- * True when the page prints the claimed day without a year. The claim is then
- * the latest such day before the page was read, and needs the bank's support.
+ * True when the page prints the claimed day as the order's, without a year.
+ * The claim is then the latest such day before the page was read, and needs
+ * the bank's support. A printed order year always wins.
  */
 function claimedYearIsInferred(
   text: string,
@@ -239,15 +250,30 @@ function claimedYearIsInferred(
 ): boolean {
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
-    [...plain.matchAll(pattern)].map(([day]) =>
-      normalizeExtractedDate(`${day}${year}`),
-    );
-  if (days(FULL_DATE).includes(orderedAt)) return false;
+    [...plain.matchAll(pattern)].map((match) => {
+      const label = plain
+        .slice(Math.max(0, match.index - 40), match.index)
+        .split(/\d/u)
+        .at(-1)!;
+      return {
+        day: normalizeExtractedDate(`${match[0]}${year}`),
+        isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+      };
+    });
+  const dated = days(FULL_DATE);
+  if (dated.some(({ day }) => day === orderedAt)) return false;
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
   // 2000 is a leap year, so every printed month and day is a real one.
   if (
-    !days(MONTH_DAY, " 2000").includes(`2000-${monthDay.join("-")}`) ||
+    dated.some(
+      ({ day, isOrderDay }) =>
+        isOrderDay || day?.slice(5) === monthDay.join("-"),
+    ) ||
+    !days(MONTH_DAY, " 2000").some(
+      ({ day, isOrderDay }) =>
+        isOrderDay && day === `2000-${monthDay.join("-")}`,
+    ) ||
     orderedAt > readOn ||
     `${Number(year) + 1}-${monthDay.join("-")}` <= readOn
   )
@@ -272,9 +298,9 @@ function sameEntries<T>(
 }
 
 /**
- * One reading may add the variant the page prints on the two lines under the
- * item's name. The shorter title must then be that name on a line of its own:
- * "Navy / M" is not the shirt, and "Pine mug" is not the "Pine mug lid".
+ * One reading may add the variant the page prints on the line under the item's
+ * name. That line must look like a variant: "Navy / M" may follow the shirt,
+ * but "Pine mug" above "Lid organizer" is not the "Pine mug lid".
  */
 function sameTitle(lines: readonly string[], left: string, right: string) {
   const [short, long] = [tokens(left), tokens(right)].toSorted(
@@ -286,12 +312,25 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
     lines.some(
       (line, index) =>
         tokens(line) === short &&
-        `${tokens(lines.slice(index, index + 3).join(" "))} `.startsWith(
-          `${long} `,
-        ),
+        VARIANT_LINE.test(lines[index + 1] ?? "") &&
+        tokens(`${line} ${lines[index + 1]}`) === long,
     )
   );
 }
+
+/** Both labels name one charge, however each reading trimmed it. */
+const sameCharge = (left: string, right: string) => {
+  const named = new Set(tokens(left).split(" "));
+  return tokens(right)
+    .split(" ")
+    .some((word) => word.length > 2 && named.has(word));
+};
+
+type Payment = BrowserExtractedOrder["payments"][number];
+const endingsOf = ({ label, cardLastFour }: Payment) => [
+  ...(cardLastFour ? [cardLastFour] : []),
+  ...cardEndingsIn(words(label)),
+];
 
 /** Refuse unless both readings are one order. Returns the cards they give. */
 export function checkReadingsAgree(
@@ -322,6 +361,9 @@ export function checkReadingsAgree(
       cents(claimed.subtotal, read.subtotal),
   );
   const unit = (value: string | null) => value?.trim().toLowerCase() || null;
+  // An unprinted count is one. An unprinted weight is unknown.
+  const count = (line: BrowserExtractedOrder["lines"][number]) =>
+    line.quantity ?? (unit(line.unit) ? null : 1);
   agree(
     "lines",
     sameEntries(
@@ -330,7 +372,7 @@ export function checkReadingsAgree(
       (left, right) =>
         sameTitle(lines, left.title, right.title) &&
         cents(left.amount, right.amount) &&
-        (left.quantity ?? 1) === (right.quantity ?? 1) &&
+        count(left) === count(right) &&
         unit(left.unit) === unit(right.unit),
     ),
   );
@@ -342,7 +384,9 @@ export function checkReadingsAgree(
       charged(claimed),
       charged(read),
       (left, right) =>
-        left.kind === right.kind && cents(left.amount, right.amount),
+        left.kind === right.kind &&
+        sameCharge(left.label, right.label) &&
+        cents(left.amount, right.amount),
     ),
   );
   const tender = (value: string) => (value === "wallet" ? "card" : value);
@@ -355,10 +399,9 @@ export function checkReadingsAgree(
         (left, right) =>
           tender(left.tender) === tender(right.tender) &&
           cents(left.amount, right.amount) &&
-          left.cardLastFour === right.cardLastFour,
+          left.cardLastFour === right.cardLastFour &&
+          new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
       ),
   );
-  return [...claimed.payments, ...read.payments].flatMap(({ cardLastFour }) =>
-    cardLastFour ? [cardLastFour] : [],
-  );
+  return [...claimed.payments, ...read.payments].flatMap(endingsOf);
 }
