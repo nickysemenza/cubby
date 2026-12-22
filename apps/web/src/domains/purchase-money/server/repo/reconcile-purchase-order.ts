@@ -17249,7 +17249,9 @@ async function loadObservationReconcileContext(
     ...siblingKeys,
   ];
   const [namedPriorRows, aliasPurchaseIdRaw] = await Promise.all([
-    orderObservationsNaming(tx, identityKeysToSearch),
+    orderObservationsNaming(tx, identityKeysToSearch, [
+      observation.ledgerPartyId,
+    ]),
     purchaseForOrderAliases(tx, candidate.orderAliases).catch(() => null),
   ]);
   const siblingKeySet = new Set(siblingKeys);

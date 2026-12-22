@@ -53,7 +53,6 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -63,7 +62,6 @@ import {
   financialTransactionAllocation,
   purchase,
   run as runTable,
-  sourceOrderObservation,
 } from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
 
@@ -89,7 +87,7 @@ import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import {
   findUnreleasedHolds,
   heldCopyDifferences,
-  linkHeldCopies,
+  linkHeldCopy,
   memberReasons,
   releaseHold,
   settleHold,
@@ -728,7 +726,16 @@ async function writeItemization(
     throw repairUnauthorized(
       "The browser or its store account is no longer linked.",
     );
-  if (await orderAccountConflict(tx, binding, key, order.orderId!, externalKey))
+  if (
+    await orderAccountConflict(
+      tx,
+      binding,
+      key,
+      order.orderId!,
+      externalKey,
+      true,
+    )
+  )
     refuse(
       "account_conflict",
       "This order belongs to another member or merchant.",
@@ -750,7 +757,7 @@ async function writeItemization(
   };
   // A member may ask again for what they took back. Cubby alone never does.
   if (
-    (holds.length || isUnattended(loaded.run)) &&
+    isUnattended(loaded.run) &&
     (await matchUndoneOrder(tx, {
       ...undoneScope,
       booking: { totalMinor, date: order.orderedAt },
@@ -762,7 +769,7 @@ async function writeItemization(
       "held",
       "This is an order whose items a member took back. Only the member can settle it.",
     );
-  const heldCopies = await agreeingCopies(tx, holds, order);
+  refuseUnlessAgreeing(holds, order);
 
   // This explicit request answers the member's earlier undo of this order.
   if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
@@ -782,7 +789,7 @@ async function writeItemization(
   // The very page an undo or a member's review held: this request releases
   // that hold, and the evidence is then filed under the order as any other.
   // It replaces an older read of the same page, which books nothing.
-  const heldPage = heldCopies.filter(
+  const heldPage = holds.filter(
     (copy) =>
       copy.sourceExternalKey === observation?.sourceExternalKey &&
       copy.createdAt <= observation.createdAt,
@@ -822,12 +829,12 @@ async function writeItemization(
     target.id,
     before.expenses.length === 0,
   );
-  const linked = await linkHeldCopies(
-    tx,
-    actor,
-    heldCopies.filter((copy) => !heldPage.includes(copy)),
-    target.id,
-  );
+  for (const copy of holds)
+    if (!heldPage.includes(copy))
+      settled.push(
+        (await linkHeldCopy(tx, actor, copy, target.id)) ??
+          refuse("held", `${heldSince(copy)} cannot be linked to this order.`),
+      );
   const after = await loadItemizationGraph(
     tx,
     target.id,
@@ -856,7 +863,7 @@ async function writeItemization(
     effectiveVendorId: target.vendorId,
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
-    heldCopies: [...settled, ...linked],
+    heldCopies: settled,
     orderSubjects,
     before: parts?.before ?? before,
     after,
@@ -874,22 +881,15 @@ async function writeItemization(
   return applied(target.shortcode, receipt, false, false);
 }
 
-/** The held copies of this order that its proven page settles. Refuses, naming
- * the receipt and why, when one disagrees or is held for its member. */
-async function agreeingCopies(
-  tx: Database,
-  ids: readonly string[],
+const heldSince = (copy: HeldCopy) =>
+  `The receipt held for a member's review since ${copy.createdAt.toISOString().slice(0, 10)}`;
+
+/** The proven page settles the order's held copies. Refuses, naming the
+ * receipt and why, when one disagrees or is held for its member. */
+function refuseUnlessAgreeing(
+  copies: readonly HeldCopy[],
   order: ReturnType<typeof claimAsExtraction>,
 ) {
-  if (!ids.length) return [];
-  const copies = await repositoryQueries(tx)
-    .select()
-    .from(sourceOrderObservation)
-    .where(
-      sql`${sourceOrderObservation.id}::text = ANY(${textArrayParam(ids)})`,
-    )
-    .orderBy(sourceOrderObservation.id)
-    .for("update");
   const candidate = {
     ...order,
     printedGrandTotal: order.total,
@@ -905,11 +905,11 @@ async function agreeingCopies(
     if (differing || kept)
       refuse(
         "held",
-        `The receipt held for a member's review since ${copy.createdAt.toISOString().slice(0, 10)} ${differing ? `differs from this page in: ${differing}` : `is held for: ${kept}`}.`,
+        `${heldSince(copy)} ${differing ? `differs from this page in: ${differing}` : `is held for: ${kept}`}.`,
       );
   }
-  return copies;
 }
+type HeldCopy = Awaited<ReturnType<typeof findUnreleasedHolds>>[number];
 
 const orderKeyAt = (
   vendorId: PurchaseVendorId,

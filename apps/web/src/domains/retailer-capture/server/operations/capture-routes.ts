@@ -13,6 +13,7 @@ import {
   userId as userIdSchema,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
+import { browserHoldDetail } from "@cubby/schemas/purchase-import";
 import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
@@ -117,11 +118,7 @@ import {
   withGrantFence,
   type CaptureMember,
 } from "../repo/grants";
-import {
-  findUnreleasedHold,
-  holdDetail,
-  mergeHeldReceiptAliases,
-} from "../repo/held-receipts";
+import { addToHeldReceipt, findUnreleasedHold } from "../repo/held-receipts";
 import { buildKnownIndex } from "../repo/known-index";
 import {
   consumeMediaReservation,
@@ -533,20 +530,19 @@ function clipPorts(
           null,
       };
     },
-    findHold: async ({ vendorIds, orderId, aliases }) => {
-      const heldId = await findUnreleasedHold(db, member, {
+    findHold: async ({ vendorIds, orderId, aliases, reasons }) => {
+      const held = await findUnreleasedHold(db, member, {
         vendorIds,
         externalKey: null,
         orderId,
         aliases,
       });
-      if (heldId && aliases?.length) {
+      if (held)
         await withMoneyLock(db, async (tx) => {
           await fenceGrant(tx, grant);
-          await mergeHeldReceiptAliases(tx, member, heldId, aliases);
+          await addToHeldReceipt(tx, member, held.id, reasons, aliases);
         });
-      }
-      return heldId !== null;
+      return held !== null;
     },
     rememberOrder: (input) =>
       withGrantFence(db, grant, async (tx) => {
@@ -847,7 +843,7 @@ function clipPorts(
         // Vendor and every sibling, under the normalized order number, so a
         // re-clip spelled differently, from another URL or the sibling's
         // store never bypasses it.
-        const existingHoldId = await findUnreleasedHold(tx, member, {
+        const existingHold = await findUnreleasedHold(tx, member, {
           vendorIds: [
             binding.vendorId,
             ...(await loadSiblingVendorIds(tx, binding.vendorId)),
@@ -857,15 +853,14 @@ function clipPorts(
           orderId: order.orderId,
           aliases: replayAliases,
         });
-        if (existingHoldId) {
-          if (replayAliases?.length) {
-            await mergeHeldReceiptAliases(
-              tx,
-              member,
-              existingHoldId,
-              replayAliases,
-            );
-          }
+        if (existingHold) {
+          await addToHeldReceipt(
+            tx,
+            member,
+            existingHold.id,
+            gateReasons,
+            replayAliases ?? [],
+          );
           return {
             kind: "ingested" as const,
             purchaseId: null,
@@ -875,7 +870,7 @@ function clipPorts(
           };
         }
         const reasons = [...gateReasons];
-        const reviewHold = reasons.length ? holdDetail(reasons) : null;
+        const reviewHold = reasons.length ? browserHoldDetail(reasons) : null;
         const out = await ingestRetailerCapture(
           tx,
           actor,

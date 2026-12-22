@@ -941,12 +941,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect((await observations()).find(({ id }) => id === copy)).toEqual(
           held[0],
         );
-        // The member took these items back: only they settle the copy now.
-        const result = await itemize({ requestKey: "second" });
-        expect(result).toMatchObject({
-          reason: "held",
-          detail: expect.stringContaining("a member took back"),
-        });
+        // The member's next Run may ask again, and its undo is as exact.
+        const next = await repairRun(home, target);
+        const again = applied(await next.itemize());
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect(await isHeld(copy)).toBe(false);
+        await undo(target.id, again.receiptRef);
+        expect((await observations()).find(({ id }) => id === copy)).toEqual(
+          held[0],
+        );
       },
     );
 
@@ -1039,6 +1042,31 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await observations()).toEqual(held);
     });
 
+    it("refuses while a copy that agrees cannot be linked", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await holdCopy(home);
+      await holdCopy(home, renamed);
+      const held = await observations();
+      const { itemize } = await repairRun(home, target);
+      const before = await evidence();
+      expect(await itemize()).toMatchObject({ reason: "held" });
+      expect(await evidence()).toEqual(before);
+      expect(await observations()).toEqual(held);
+    });
+
+    it("keeps a copy on which a second reading found a refund", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const copy = await holdCopy(home, {}, pageKey);
+      expect(await holdCopy(home, {}, pageKey, undefined, REFUND)).toBe(copy);
+      const { itemize } = await repairRun(home, target);
+      expect(await itemize()).toMatchObject({
+        reason: "held",
+        detail: expect.stringContaining("refund_present"),
+      });
+    });
+
     it("keeps a copy held for a refund when the member releases another", async () => {
       const home = await household();
       await bankPurchase(home, { orderId: ORDER });
@@ -1066,10 +1094,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           name: "Other synthetic member",
         });
         await holdCopy(home, {}, externalKey, other.id);
+        await q()
+          .update(sourceOrderObservation)
+          .set({ orderScopeKey: "THEIRS" });
         const held = await observations();
         const { itemize } = await repairRun(home, target);
         applied(await itemize());
-        expect(await observations()).toEqual(expect.arrayContaining(held));
+        const now = await observations();
+        expect(now).toEqual(expect.arrayContaining(held));
+        expect(
+          now.find((row) => row.ledgerPartyId === home.party.id),
+        ).toMatchObject({ orderScopeKey: ORDER });
       },
     );
 

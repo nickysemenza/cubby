@@ -9,6 +9,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
+  holdForReview,
   importExtractionOutcome,
   isBrowserReviewHeld,
   type ImportExtractionOutcome,
@@ -761,22 +762,10 @@ async function holdUndoneEvidence(
   const { extraction } = observation;
   if (isBrowserReviewHeld(extraction)) return { observation, holdDigest: null };
   const key = normalizeOrderKey(extraction.candidate?.orderId ?? "");
-  const detail = "Held because its itemization was undone.";
-  const browserReviewHold = {
-    detail,
-    ...(key ? { aliases: [`order:${key}`] } : {}),
-  };
-  const held = importExtractionOutcome.parse(
-    extraction.status === "ready"
-      ? {
-          ...extraction,
-          status: "needs_review",
-          reason: "browser_review_hold",
-          detail,
-          browserReviewHold,
-        }
-      : { ...extraction, browserReviewHold },
-  );
+  const held = holdForReview(extraction, {
+    detail: "Held because its itemization was undone.",
+    aliases: key ? [`order:${key}`] : [],
+  });
   const [updated] = await repositoryQueries(tx)
     .update(sourceOrderObservation)
     .set({ extraction: held })

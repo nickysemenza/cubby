@@ -18,13 +18,13 @@ import {
   isNotNull,
   isNull,
   ne,
-  not,
   notInArray,
   or,
   sql,
 } from "drizzle-orm";
 
 import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
+import { notPrivateToOthersSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import type { Database } from "~/server/db";
@@ -41,7 +41,6 @@ import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
 import { browserDisplayLabel } from "../policy/browser-policy";
 import { unattendedSwitchHint } from "./itemization-switch";
-import { browserHoldSql } from "./purchase-state";
 
 /** The member a Browser Companion key or Cubby session speaks for. */
 export type CaptureMember = { userId: UserId; ledgerPartyId: LedgerPartyId };
@@ -506,6 +505,8 @@ export async function orderAccountConflict(
   orderKey: string,
   orderId: string,
   captureKey: string,
+  /** A repair Run: another member's hold neither stops it nor shows in it. */
+  isRepair = false,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
   const siblingVendorIds = await loadSiblingVendorIds(db, binding.vendorId);
@@ -548,13 +549,7 @@ export async function orderAccountConflict(
             inArray(sourceOrderObservation.orderKey, orderKeys),
             eq(sourceOrderObservation.sourceExternalKey, captureKey),
           ),
-          // Another member's review is private until it reaches a Purchase.
-          or(
-            isNull(sourceOrderObservation.ledgerPartyId),
-            eq(sourceOrderObservation.ledgerPartyId, binding.ledgerPartyId),
-            isNotNull(sourceOrderObservation.purchaseId),
-            not(browserHoldSql()),
-          ),
+          isRepair ? notPrivateToOthersSql([binding.ledgerPartyId]) : undefined,
           or(
             // One capture key never changes merchant, even for its member,
             // except between the sibling retailers of one order.

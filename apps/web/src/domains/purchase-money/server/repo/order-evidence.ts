@@ -1,14 +1,14 @@
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
+  holdForReview,
   importExtractionOutcome,
-  isBrowserReviewHeld,
   type ImportExtractionOutcome,
   withoutBrowserReviewHold,
   type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
-import { groupBy } from "es-toolkit";
+import { groupBy, isEqual } from "es-toolkit";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import {
@@ -131,6 +131,7 @@ async function appendOrderEvidenceInTransaction(
 ) {
   const orders = inputs.map(({ input }) => ({
     vendorId: input.vendorId,
+    ledgerPartyId: input.ledgerPartyId,
     extraction: importExtractionOutcome.parse(input.extraction),
   }));
   const scopeKeys = await resolveOrderScopeKeys(db, orders);
@@ -205,9 +206,15 @@ async function appendOrderEvidenceInTransaction(
       .select()
       .from(sourceOrderObservation)
       .where(
-        inArray(
-          sourceOrderObservation.orderKey,
-          inputs.map((row) => row.orderKey),
+        and(
+          inArray(
+            sourceOrderObservation.orderKey,
+            inputs.map((row) => row.orderKey),
+          ),
+          inArray(
+            sourceOrderObservation.ledgerPartyId,
+            rows.map((row) => row.ledgerPartyId),
+          ),
         ),
       )
       .orderBy(sourceOrderObservation.createdAt, sourceOrderObservation.id);
@@ -293,49 +300,23 @@ async function appendOrderEvidenceInTransaction(
     rows.map(async (values) => {
       const observation = candidates.find((row) => matches(row, values));
       if (!observation) throw new Error("Accepted extraction is missing");
-      // If a newly conflicting replay carries a durable Browser Companion hold
-      // onto an observation that was previously clean (or adds new replay
-      // aliases/reasons to an existing hold), persist the hold onto the row so
-      // `needs_review` never returns without a durable hold in Postgres.
-      const incomingHold = values.extraction.browserReviewHold;
-      if (isBrowserReviewHeld(values.extraction) && incomingHold) {
-        const existingHold = observation.extraction.browserReviewHold;
-        const mergedAliases = [
-          ...new Set([
-            ...(existingHold?.aliases ?? []),
-            ...(incomingHold.aliases ?? []),
-          ]),
-        ].slice(0, 100);
-        const needsUpdate =
-          !isBrowserReviewHeld(observation.extraction) ||
-          mergedAliases.length !== (existingHold?.aliases?.length ?? 0);
-        if (needsUpdate) {
-          const mergedHold = {
-            detail: existingHold?.detail ?? incomingHold.detail,
-            ...(mergedAliases.length ? { aliases: mergedAliases } : {}),
-          };
-          const updatedExtraction = importExtractionOutcome.parse(
-            observation.extraction.status === "ready"
-              ? {
-                  ...observation.extraction,
-                  status: "needs_review",
-                  reason: "browser_review_hold",
-                  detail: mergedHold.detail,
-                  browserReviewHold: mergedHold,
-                }
-              : {
-                  ...observation.extraction,
-                  browserReviewHold: mergedHold,
-                },
-          );
-          await repositoryQueries(db)
-            .update(sourceOrderObservation)
-            .set({ extraction: updatedExtraction })
-            .where(eq(sourceOrderObservation.id, observation.id));
-          return { ...observation, extraction: updatedExtraction };
-        }
-      }
-      return observation;
+      // A replay that is held holds the stored row too, and adds what this
+      // reading found to a hold it has: `needs_review` is always durable.
+      const incoming = values.extraction.browserReviewHold;
+      if (!incoming) return observation;
+      const extraction = holdForReview(observation.extraction, incoming);
+      if (
+        isEqual(
+          extraction.browserReviewHold,
+          observation.extraction.browserReviewHold,
+        )
+      )
+        return observation;
+      await repositoryQueries(db)
+        .update(sourceOrderObservation)
+        .set({ extraction })
+        .where(eq(sourceOrderObservation.id, observation.id));
+      return { ...observation, extraction };
     }),
   );
   await appendOrderPayments(db, observations);

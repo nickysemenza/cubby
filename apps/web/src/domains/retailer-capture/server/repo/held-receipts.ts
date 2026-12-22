@@ -1,13 +1,16 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
+  browserHoldDetail,
+  browserHoldReasons,
+  holdForReview,
   importExtractionOutcome,
   isBrowserReviewHeld,
   withoutBrowserReviewHold,
 } from "@cubby/schemas/purchase-import";
 import { cents } from "@cubby/schemas/values/money";
 import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
-import { sortBy } from "es-toolkit";
+import { isEqual, sortBy } from "es-toolkit";
 
 import { closeNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
@@ -16,6 +19,7 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { browserHoldSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import type { Database } from "~/server/db";
@@ -30,7 +34,6 @@ import {
 import { createLogger } from "~/server/observability/log";
 
 import type { CaptureMember } from "./grants";
-import { browserHoldSql } from "./purchase-state";
 
 const log = createLogger("held-receipts");
 
@@ -58,7 +61,7 @@ export async function findUnreleasedHolds(
     /** Holds the caller answers for itself, such as an undone itemization's. */
     exceptIds?: readonly string[];
   },
-): Promise<string[]> {
+) {
   const externalKeys = [
     ...new Set(
       [receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])].filter(
@@ -73,8 +76,8 @@ export async function findUnreleasedHolds(
   if (!vendorIds.length) return [];
   const orderKey = receipt.orderId ? normalizeOrderKey(receipt.orderId) : "";
   const orderSuffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
-  const rows = await repositoryQueries(db)
-    .select({ id: sourceOrderObservation.id })
+  return repositoryQueries(db)
+    .select()
     .from(sourceOrderObservation)
     .where(
       and(
@@ -103,51 +106,25 @@ export async function findUnreleasedHolds(
           : undefined,
         browserHoldSql(),
       ),
-    );
-  return rows.map((row) => row.id);
+    )
+    .orderBy(sourceOrderObservation.id);
 }
 
 export const findUnreleasedHold = async (
   ...input: Parameters<typeof findUnreleasedHolds>
-): Promise<string | null> => (await findUnreleasedHolds(...input))[0] ?? null;
+) => (await findUnreleasedHolds(...input))[0] ?? null;
 
-const MAX_HOLD_ALIASES = 100;
-
-/** Combines aliases while preserving every `order:` key and the newest URLs. */
-function combineAliases(
-  existing: readonly string[],
-  incoming: readonly string[],
-): string[] {
-  const unique = [...new Set([...existing, ...incoming])];
-  if (unique.length <= MAX_HOLD_ALIASES) return unique;
-  const orderKeys = unique.filter((alias) => alias.startsWith("order:"));
-  const other = unique.filter((alias) => !alias.startsWith("order:"));
-  const keepOther = Math.max(0, MAX_HOLD_ALIASES - orderKeys.length);
-  return [
-    ...orderKeys.slice(0, MAX_HOLD_ALIASES),
-    ...(keepOther > 0 ? other.slice(-keepOther) : []),
-  ];
-}
-
-/**
- * Merges newly observed replay aliases (e.g. a new URL where a numbered replay
- * matched an existing hold) onto a held observation under a row lock so
- * concurrent releases can never be reversed and concurrent merges never lose
- * aliases.
- */
-export async function mergeHeldReceiptAliases(
+/** Add what a later reading of a held receipt found, under a row lock. */
+export async function addToHeldReceipt(
   db: Database,
   member: CaptureMember,
   observationId: string,
+  reasons: readonly string[],
   aliases: readonly string[],
 ): Promise<void> {
-  if (!aliases.length) return;
   const q = repositoryQueries(db);
   const [row] = await q
-    .select({
-      id: sourceOrderObservation.id,
-      extraction: sourceOrderObservation.extraction,
-    })
+    .select()
     .from(sourceOrderObservation)
     .where(
       and(
@@ -156,31 +133,17 @@ export async function mergeHeldReceiptAliases(
         browserHoldSql(),
       ),
     )
-    .for("update")
-    .limit(1);
-  if (!row || !isBrowserReviewHeld(row.extraction)) return;
-  const existing = row.extraction.browserReviewHold;
-  const existingAliases = existing?.aliases ?? [];
-  const merged = combineAliases(existingAliases, aliases);
-  if (
-    existing &&
-    merged.length === existingAliases.length &&
-    merged.every((value, idx) => value === existingAliases[idx])
-  )
-    return;
-  const detail =
-    existing?.detail ??
-    (row.extraction.status === "needs_review"
-      ? row.extraction.detail
-      : "Held by the Browser Companion.");
-  const nextExtraction = importExtractionOutcome.parse({
-    ...row.extraction,
-    browserReviewHold: { detail, aliases: merged },
+    .for("update");
+  if (!row) return;
+  const extraction = holdForReview(row.extraction, {
+    ...(reasons.length ? { detail: browserHoldDetail(reasons) } : {}),
+    aliases,
   });
-  await q
-    .update(sourceOrderObservation)
-    .set({ extraction: nextExtraction })
-    .where(and(eq(sourceOrderObservation.id, row.id), browserHoldSql()));
+  if (!isEqual(extraction, row.extraction))
+    await q
+      .update(sourceOrderObservation)
+      .set({ extraction })
+      .where(eq(sourceOrderObservation.id, row.id));
 }
 
 type Observation = typeof sourceOrderObservation.$inferSelect;
@@ -208,10 +171,6 @@ export async function releaseHold(
   return updated;
 }
 
-const HELD_BY = "Held by the Browser Companion: ";
-export const holdDetail = (reasons: readonly string[]) =>
-  `${HELD_BY}${reasons.join(", ")}.`;
-
 /** What a proven order page answers. Any other reason is the member's. */
 const PAGE_ANSWERS = new Set([
   "sum_mismatch",
@@ -222,17 +181,8 @@ const PAGE_ANSWERS = new Set([
 ]);
 
 /** Why a held copy still needs its member, whatever a page proves. */
-export function memberReasons({ extraction }: Observation) {
-  const detail =
-    extraction.browserReviewHold?.detail ??
-    ("detail" in extraction ? extraction.detail : "");
-  return detail.startsWith(HELD_BY)
-    ? detail
-        .slice(HELD_BY.length, -1)
-        .split(", ")
-        .filter((reason) => !PAGE_ANSWERS.has(reason))
-    : ["another reason"];
-}
+export const memberReasons = ({ extraction }: Observation) =>
+  browserHoldReasons(extraction).filter((reason) => !PAGE_ANSWERS.has(reason));
 
 /** Settle a copy's hold, and close the question it left open. */
 export async function settleHold(tx: Database, copy: Observation) {
@@ -241,7 +191,6 @@ export async function settleHold(tx: Database, copy: Observation) {
   const [question = null] = await closeNeedsYouQuestions(tx, [key]);
   return { freed, settled: { copy, question } };
 }
-export type SettledCopy = Awaited<ReturnType<typeof settleHold>>["settled"];
 
 type Printed = Pick<
   NonNullable<Observation["extraction"]["candidate"]>,
@@ -295,34 +244,23 @@ async function moneyVersion(tx: Database) {
   return rows[0]!.version;
 }
 
-/** Link held copies that agree with a booked order to it, as evidence only: one
- * that would settle otherwise or move money stays held. Returns the linked. */
-export async function linkHeldCopies(
+/** Link a held copy that agrees with a booked order to it, as evidence only.
+ * Null, for the caller to roll back, when it settles elsewhere or moves money. */
+export async function linkHeldCopy(
   tx: Database,
   actor: ActorContext,
-  copies: readonly Observation[],
+  copy: Observation,
   purchaseId: string,
-): Promise<SettledCopy[]> {
-  const linked: SettledCopy[] = [];
-  for (const copy of copies)
-    await withTransactionDatabase(tx, async (savepoint) => {
-      // What the copy itself was filed under decides nothing.
-      const { freed, settled } = await settleHold(savepoint, copy);
-      const money = await moneyVersion(savepoint);
-      const [outcome] = await settleOrderEvidence(savepoint, [freed], {
-        actor,
-      });
-      if (outcome?.status !== "settled" || outcome.purchaseId !== purchaseId)
-        throw new Error(outcome?.error ?? "This copy settles elsewhere.");
-      if (money !== (await moneyVersion(savepoint)))
-        throw new Error("Linking this copy would move money.");
-      return settled;
-    }).then(
-      (settled) => linked.push(settled),
-      (error: unknown) =>
-        log.warn("copy stays held", { observationId: copy.id, error }),
-    );
-  return linked;
+) {
+  // What the copy itself was filed under decides nothing.
+  const { freed, settled } = await settleHold(tx, copy);
+  const money = await moneyVersion(tx);
+  const [outcome] = await settleOrderEvidence(tx, [freed], { actor });
+  return outcome?.status === "settled" &&
+    outcome.purchaseId === purchaseId &&
+    money === (await moneyVersion(tx))
+    ? settled
+    : null;
 }
 
 /**
@@ -382,7 +320,13 @@ export async function releaseHeldReceipt(
           !memberReasons(copy).length &&
           !heldCopyDifferences(copy, candidate).length,
       );
-      await linkHeldCopies(tx, actor, agreeing, purchaseId);
+      for (const copy of agreeing)
+        await withTransactionDatabase(tx, async (savepoint) => {
+          if (!(await linkHeldCopy(savepoint, actor, copy, purchaseId)))
+            throw new Error("This copy settles apart from the released one.");
+        }).catch((error: unknown) =>
+          log.warn("copy stays held", { observationId: copy.id, error }),
+        );
     });
   return { released: true, purchaseId };
 }

@@ -11,6 +11,7 @@ import {
   PRODUCT_DECISION_REASON_MAX,
 } from "@cubby/schemas/values/client-constants";
 import { tradeSchema } from "./task-fields";
+import { compact, partition, union } from "es-toolkit";
 import { z } from "zod";
 import { agentImportRunPurpose } from "./import-run-agent";
 import { plainDate } from "./base-entity";
@@ -393,6 +394,68 @@ export const isBrowserReviewHeld = (
   extraction.browserReviewHold !== undefined ||
   (extraction.status === "needs_review" &&
     extraction.reason === "browser_review_hold");
+
+const HELD_BY = "Held by the Browser Companion: ";
+export const browserHoldDetail = (reasons: readonly string[]) =>
+  `${HELD_BY}${reasons.join(", ")}.`;
+const reasonsIn = (detail?: string) =>
+  detail?.startsWith(HELD_BY)
+    ? detail.slice(HELD_BY.length, -1).split(", ")
+    : compact([detail]);
+
+const heldDetail = (extraction: ImportExtractionOutcome) =>
+  extraction.browserReviewHold?.detail ??
+  (isBrowserReviewHeld(extraction) && "detail" in extraction
+    ? extraction.detail
+    : undefined);
+
+/** Why this extraction is held: the gates it failed, or another hold's text. */
+export const browserHoldReasons = (extraction: ImportExtractionOutcome) =>
+  reasonsIn(heldDetail(extraction));
+
+const MAX_HOLD_ALIASES = 100;
+
+/** Combines aliases while preserving every `order:` key and the newest URLs. */
+function combineAliases(held: readonly string[], added: readonly string[]) {
+  const [orders, urls] = partition(union(held, added), (alias) =>
+    alias.startsWith("order:"),
+  );
+  const kept = orders.slice(0, MAX_HOLD_ALIASES);
+  const room = MAX_HOLD_ALIASES - kept.length;
+  return [...kept, ...(room ? urls.slice(-room) : [])];
+}
+
+/**
+ * Hold an extraction for its member, or add to the hold it has: a later
+ * reading's reasons and aliases join the earlier ones, and none is dropped.
+ */
+export function holdForReview(
+  extraction: ImportExtractionOutcome,
+  hold: { detail?: string; aliases?: readonly string[] },
+): ImportExtractionOutcome {
+  const before = browserHoldReasons(extraction);
+  const reasons = union(before, reasonsIn(hold.detail));
+  const detail =
+    before.length && reasons.length > before.length
+      ? browserHoldDetail(reasons).slice(0, 2_000)
+      : (heldDetail(extraction) ?? hold.detail);
+  const aliases = combineAliases(
+    extraction.browserReviewHold?.aliases ?? [],
+    hold.aliases ?? [],
+  );
+  const browserReviewHold = { detail, ...(aliases.length ? { aliases } : {}) };
+  return importExtractionOutcome.parse(
+    extraction.status === "ready"
+      ? {
+          ...extraction,
+          status: "needs_review",
+          reason: importExtractionReviewReason.enum.browser_review_hold,
+          detail,
+          browserReviewHold,
+        }
+      : { ...extraction, browserReviewHold },
+  );
+}
 
 /**
  * The extraction with any Browser Companion hold dropped: an order held only

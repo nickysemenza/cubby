@@ -162,10 +162,11 @@ export async function ingestAndSettleRetailerCaptures(
 ): Promise<IngestRetailerCaptureOut> {
   const intake = await withMoneyLock(db, (tx) =>
     ingestRetailerCapture(tx, actor, memberPartyId, input, {
-      findHold: async (locked, receipt) =>
-        (await waitsUnderHold(locked, memberPartyId, receipt))
-          ? { detail: "Another copy of this receipt waits for its member." }
-          : null,
+      // It waits for what the first copy waits for.
+      findHold: async (locked, receipt) => {
+        const detail = await waitsUnderHold(locked, memberPartyId, receipt);
+        return detail ? { detail } : null;
+      },
     }),
   );
   const settlements: Settlement[] = [];

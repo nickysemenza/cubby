@@ -12,6 +12,7 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { browserHoldSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -21,7 +22,6 @@ import { purchase } from "~/server/generated/entity-table-definitions.gen";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 import {
-  browserHoldSql,
   orderStatusOf,
   readPurchaseStates,
   type PurchaseState,

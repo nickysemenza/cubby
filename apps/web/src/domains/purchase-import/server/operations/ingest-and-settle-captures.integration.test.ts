@@ -43,6 +43,8 @@ import { importsHandlers } from "./imports.server";
 const DAY = "2026-02-03";
 
 // Every member, store, order and amount here is synthetic.
+const UNCORROBORATED = "Held by the Browser Companion: uncorroborated.";
+
 describe("settling receipts ingested over MCP", () => {
   const ctx = withTestDb();
   const q = () => repositoryQueries(ctx.db);
@@ -264,7 +266,7 @@ describe("settling receipts ingested over MCP", () => {
       ctx.actor,
       home.party.id,
       input(order(home, id)),
-      { reviewHold: { detail: "Synthetic hold" } },
+      { reviewHold: { detail: UNCORROBORATED } },
     );
 
   it("keeps a changed copy of a held receipt held, and files nothing for its order", async () => {
@@ -467,7 +469,7 @@ describe("settling receipts ingested over MCP", () => {
         vendorId: parent.vendor.id,
         ledgerPartyId: parent.party.id,
       });
-      const held = { reviewHold: { detail: "Synthetic hold" } };
+      const held = { reviewHold: { detail: UNCORROBORATED } };
       for (const copy of [
         { ...order(parent, "TEST-1"), vendorAccountId: account.shortcode },
         order(child, "TEST-1"),
@@ -618,7 +620,7 @@ describe("settling receipts ingested over MCP", () => {
           source: { externalKey: crypto.randomUUID() },
           ...change,
         }),
-        { reviewHold: { detail: "Synthetic hold" } },
+        { reviewHold: { detail: UNCORROBORATED } },
       );
     async function copies(home: Household, change?: Partial<Order>) {
       await hold(home, "TEST-1");
@@ -660,6 +662,23 @@ describe("settling receipts ingested over MCP", () => {
       for (const id of [first, other])
         expect(await release(home, id)).toEqual({ released: false });
       expect(await purchases()).toHaveLength(1);
+    });
+
+    it("links a copy imported while the first one waited", async () => {
+      const home = await household();
+      await hold(home, "TEST-1");
+      const [first] = await observations();
+      const { items } = await ingest({
+        ...order(home, "TEST-1"),
+        source: { externalKey: "synthetic:other" },
+      });
+      expect(items).toMatchObject([{ settlementStatus: "held" }]);
+      await release(home, first!.id);
+      const [booked] = await purchases();
+      expect((await observations()).map((row) => row.purchaseId)).toEqual([
+        booked!.id,
+        booked!.id,
+      ]);
     });
 
     it("books once when both copies are released at the same time", async () => {

@@ -1156,6 +1156,7 @@ describe("round 2 containment", () => {
         vendorIds: store.vendorIds,
         orderId: "SYN-1001",
         aliases: expect.arrayContaining(aliases),
+        reasons: [],
       });
       expect(p.enrichOrder).not.toHaveBeenCalled();
       expect(p.extractOrder).not.toHaveBeenCalled();
