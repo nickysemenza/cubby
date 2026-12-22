@@ -1,4 +1,5 @@
 import {
+  browserEvidenceRefusal,
   browserEvidenceRunInput,
   historyOrderNumber,
   type RepairAdmission,
@@ -78,7 +79,9 @@ type Browser = { grantId: string; member: CaptureMember };
 
 /** This browser's own history checks that found their order, while it is
  * still connected. A later check of an order takes over its client key. The
- * binding names the account, login, history and purchase each was made for. */
+ * binding names the account, login, history and purchase each was made for.
+ * A check from before this browser met another login there says nothing now,
+ * whatever ended that stop. */
 async function foundChecks(db: Database, { grantId, member }: Browser) {
   const rows = await repositoryQueries(db)
     .select({ input: run.input, endedAt: run.endedAt })
@@ -101,6 +104,14 @@ async function foundChecks(db: Database, { grantId, member }: Browser) {
         sql`${run.input}->'result'->>'orderFound' = 'true'`,
         // A check runs only for a recent order, so an older one has expired.
         sql`${run.createdAt} >= current_date - ${WINDOW_DAYS}::int`,
+        sql`NOT EXISTS (SELECT 1 FROM ${run} other
+          WHERE ${notDeleted("other")} AND other."ledgerPartyId" = ${member.ledgerPartyId}
+            AND other.input->>'grantId' = ${grantId}
+            AND other.input->'approval'->>'vendorAccount' = ${run.input}->'approval'->>'vendorAccount'
+            AND (other.input->>'otherLoginAt' IS NOT NULL
+              OR other.input->'result'->>'reason' = ${browserEvidenceRefusal.enum.identity})
+            AND coalesce((other.input->>'otherLoginAt')::timestamptz AT TIME ZONE 'UTC',
+              other."endedAt") > ${run.endedAt})`,
       ),
     )
     .orderBy(asc(run.endedAt), asc(run.id));

@@ -49,6 +49,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
+  browserCompanionGrant,
   browserOrderLocator,
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
@@ -2373,6 +2374,148 @@ ${printed}`;
           expect(await lines()).toBe(0);
         },
       );
+
+      describe("lifts a stop of the store account", () => {
+        type Ready = Awaited<ReturnType<typeof readyToItemize>>;
+        /** A browser that is gone by now met a stop there, a day ago unless
+         * the test says when. */
+        async function stoppedBefore(
+          { home }: Ready,
+          change: { login?: "other"; at?: Date; grant?: ActiveGrant } = {},
+        ) {
+          const met = change.grant ?? (await browser(ctx.actor.userId));
+          const at = change.at ?? new Date(Date.now() - 86_400_000);
+          const reason = change.login ? "identity" : "challenge";
+          const check = await insert(ctx.db, "run", {
+            actorUserId: ctx.actor.userId,
+            ledgerPartyId: home.party.id,
+            actorName: "Synthetic member",
+            actorEmail: "",
+            purpose: "background",
+            status: "failed",
+            trigger: "scheduled",
+          });
+          const input = {
+            kind: "browser_evidence",
+            grantId: met.grantId,
+            approval: { vendorAccount: home.profile.vendorAccount },
+            result: { kind: "refused", reason },
+            [change.login ? "otherLoginAt" : "challengedAt"]: at.toISOString(),
+          };
+          await q()
+            .update(run)
+            .set({ endedAt: at, input: sql`${JSON.stringify(input)}::jsonb` })
+            .where(eq(run.id, check.id));
+          if (change.grant) return;
+          await q()
+            .update(browserCompanionGrant)
+            .set({ revokedAt: new Date() })
+            .where(eq(browserCompanionGrant.id, met.grantId));
+        }
+        /** Its member asked for the Run, as a stop leaves no other. */
+        const byMember = async (
+          change?: Parameters<typeof readyToItemize>[0],
+        ) => {
+          const ready = await readyToItemize({ checked: false, ...change });
+          await q()
+            .update(run)
+            .set({ trigger: "manual" })
+            .where(eq(run.shortcode, ready.code!));
+          return ready;
+        };
+        const open = ({ home }: Ready) =>
+          q().$count(
+            vendorAccount,
+            signedInSince({ vendorAccountId: home.account.id }),
+          );
+
+        it.each([{ login: "other" as const }, {}])(
+          "once an order page proves the member's own login: %j",
+          async (stop) => {
+            const ready = await byMember();
+            await stoppedBefore(ready, stop);
+            expect(await open(ready)).toBe(0);
+            const saved = await ready.itemize();
+            expect(saved).toMatchObject({ status: "applied" });
+            expect(await open(ready)).toBe(1);
+            if (saved.status !== "applied") return;
+            await undoPurchaseItemization(
+              ctx.db,
+              { ...ctx.actor, writeSource: "repair_undo" },
+              { purchaseId: ready.target.id, receiptRef: saved.receiptRef },
+            );
+            expect(await open(ready)).toBe(0);
+          },
+        );
+
+        it("not by a page asked for before the stop", async () => {
+          const ready = await byMember();
+          await stoppedBefore(ready, { login: "other", at: new Date() });
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(0);
+        });
+
+        it("not by a page that was already open", async () => {
+          const ready = await byMember();
+          await stoppedBefore(ready, { login: "other" });
+          await q().update(browserAgentCommand).set({ piTaskId: "seed" });
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(0);
+        });
+
+        it.each([
+          ["no card", { printed: "Visa $20.00" }],
+          ["a date too far from the payment", { lag: 8 }],
+        ])(
+          "not by a page with %s, which still saves",
+          async (_what, change) => {
+            const ready = await byMember(change);
+            await stoppedBefore(ready, { login: "other" });
+            expect(await ready.itemize()).toMatchObject({ status: "applied" });
+            expect(await open(ready)).toBe(0);
+          },
+        );
+
+        it("but not for a check its browser made before the other login", async () => {
+          const ready = await byMember();
+          const { home } = ready;
+          await home.order("SYN-1002");
+          await home.check();
+          const day = 86_400_000;
+          await q()
+            .update(run)
+            .set({ endedAt: new Date(Date.now() - 2 * day) })
+            .where(eq(run.purpose, "background"));
+          await stoppedBefore(ready, { login: "other", grant: home.primary });
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(1);
+          await finish(ready.code);
+          expect(await home.admit()).toBeNull();
+        });
+
+        it("not by a card someone else uses too", async () => {
+          const ready = await byMember();
+          await stoppedBefore(ready, { login: "other" });
+          const partner = await partnerOf(ready.home);
+          await q()
+            .update(financialAccount)
+            .set({
+              authorizedUsers: [
+                {
+                  ledgerPartyId: parseShortcodeFor(
+                    "ledgerParty",
+                    partner.party.shortcode,
+                  ),
+                  validFrom: null,
+                  validTo: null,
+                },
+              ],
+            })
+            .where(eq(financialAccount.id, ready.card.id));
+          expect(await ready.itemize()).toMatchObject({ status: "applied" });
+          expect(await open(ready)).toBe(0);
+        });
+      });
 
       it("keeps the proof to the dispatch that gave it", async () => {
         const ready = await readyToItemize({ checked: false });

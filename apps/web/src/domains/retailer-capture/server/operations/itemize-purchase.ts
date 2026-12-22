@@ -546,14 +546,13 @@ async function checkRequest(
     page.finalUrl,
     refuse,
   );
-  const card = loginUnproven(scope.loaded)
-    ? (provenCard(pages, moneyToMinor(request.order.total)) ??
-      refuse(
-        "needs_member",
-        "Nothing but this page shows whose login the browser has, and not every read of it clearly prints this total and the one card that paid it.",
-        "payments",
-      ))
-    : null;
+  const card = provenCard(pages, moneyToMinor(request.order.total));
+  if (!card && loginUnproven(scope.loaded))
+    refuse(
+      "needs_member",
+      "Nothing but this page shows whose login the browser has, and not every read of it clearly prints this total and the one card that paid it.",
+      "payments",
+    );
   return {
     ...scope,
     card,
@@ -623,27 +622,42 @@ async function writeItemization(
     refuse("already_itemized", "This purchase already has its items.");
   const totalMinor = moneyToMinor(request.order.total);
   const cards = [...new Set([...facts.cardEndings, ...cardEndings])];
+  const unproven = loginUnproven(loaded);
+  const proof = card
+    ? {
+        cardAgreed: readingsGiveCard(card, [order, read]),
+        ledgerPartyId: member.ledgerPartyId,
+      }
+    : null;
   let namesAccount = true;
+  let provesLogin = false;
   const checkMoney = async (graph: ItemizationGraph) => {
     const recorded = checkRecordedMoney(graph, totalMinor);
-    namesAccount = await checkRecordedPayment(
-      tx,
-      target,
-      {
-        cardEndings: cards,
-        yearInferred: facts.yearInferred,
-        tenderInferred: [request.order, reading.order].some(({ payments }) =>
-          payments.some((payment) => payment.amount === null),
-        ),
-        proof: card
-          ? {
-              cardAgreed: readingsGiveCard(card, [order, read]),
-              ledgerPartyId: member.ledgerPartyId,
-            }
-          : null,
-      },
-      { orderedAt: request.order.orderedAt, totalMinor },
-    );
+    const checkPayment = (against: typeof proof) =>
+      checkRecordedPayment(
+        tx,
+        target,
+        {
+          cardEndings: cards,
+          yearInferred: facts.yearInferred,
+          tenderInferred: [request.order, reading.order].some(({ payments }) =>
+            payments.some((payment) => payment.amount === null),
+          ),
+          proof: against,
+        },
+        { orderedAt: request.order.orderedAt, totalMinor },
+      );
+    namesAccount = await checkPayment(unproven ? proof : null);
+    // A member's own Run saves without this proof. With it, the page also shows
+    // that whatever stopped this store account is over.
+    provesLogin =
+      !!proof &&
+      (unproven
+        ? namesAccount
+        : await checkPayment(proof).catch((error: unknown) => {
+            if (error instanceof ItemizationRefused) return false;
+            throw error;
+          }));
     return recorded || target.orderId !== null;
   };
   // Both readings agree on the tip by now. A Purchase that recorded only it, or
@@ -802,6 +816,7 @@ async function writeItemization(
     requestDigest,
     pageRef: request.pageRef,
     commandId,
+    ...(provesLogin && { provenAccountId: account.vendorAccountId }),
     claimModel: loaded.run.coordinatorModel,
     readerModel: reading.model,
     readingDigest: digestValue(reading.order),

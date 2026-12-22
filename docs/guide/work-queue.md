@@ -541,12 +541,18 @@ member. Everything the Run started on is checked again before each page, model
 request and write: the flag, the permit, the member's
 blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
-Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things
-end the stop: a later history check that finds an order there, or an order or
-order list of that store that the same browser reads after it for a Run the member started.
+Runs for that account, and Work says "Needs sign-in" on its Purchases. Three things
+end the stop: a later history check that finds an order there, an order or
+order list of that store that the same browser reads after it for a Run the member started,
+or an order page that proves the member's own login.
 A history check that meets another person's login also ends these Runs for the
-account. Only a later check by the same browser that finds an order there ends
-that stop.
+account. A later check by the same browser that finds an order there ends
+that stop, and so does an order page that proves the member's own login.
+That page has to meet the same terms as a Run without a history check: its number, date,
+total and one card match the recorded payment, on a card only that member uses.
+Any of the member's browsers may read it, for a Run they started, and it has to be
+asked for after the stop. Its items are saved, and the stop comes back if they are undone.
+A page that was already open when the Run started does not count.
 A Run Cubby starts never tests or ends one. The
 member's **Check now** may look for a known order again for that.
 Cubby starts at most three a day and ten in total, never close to or in quiet

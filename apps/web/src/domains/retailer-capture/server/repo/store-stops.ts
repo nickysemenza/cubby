@@ -6,6 +6,7 @@ import {
 import { runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
+import { provedLogin } from "~/domains/purchase-money/server/repo/itemization-receipt";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
@@ -31,6 +32,10 @@ const asksMember = sql.join(
  * one. That takes a later history check that finds an order, after another
  * login by the same browser. After a sign-in or a check, an order or order list
  * of that store does too, once that browser read it for a Run its member started.
+ *
+ * In any browser, an order page asked for after the stop ends it once its
+ * items are saved and it showed the member's own login, as `provedLogin` says.
+ * A page that was open already may have been loaded before the stop.
  */
 export const stoppedAccounts = sql`(
   SELECT account.id, account."vendorId", account."ledgerPartyId"
@@ -73,4 +78,9 @@ export const stoppedAccounts = sql`(
         AND page.status = ${browserCommandStatus.enum.completed} AND page."completedAt" > stop.at
         AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`)}
         AND page.observation->>'kind' IN (${kind.enum.order}, ${kind.enum.order_list})
-        AND page.observation->'challenge'->>'detected' = 'false'))`;
+        AND page.observation->'challenge'->>'detected' = 'false')
+    AND NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} page
+      JOIN ${run} own ON own.id = page."runId" AND ${notDeleted("own")}
+      WHERE page."ledgerPartyId" = account."ledgerPartyId"
+        AND page."piTaskId" <> ${"seed"} AND page."createdAt" > stop.at
+        AND ${provedLogin(sql`(own.input->>'purchaseId')`, sql`page.id`, sql`account.id`)}))`;
