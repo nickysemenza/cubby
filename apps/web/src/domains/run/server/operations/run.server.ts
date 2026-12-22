@@ -8,7 +8,7 @@ import {
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
 import { loadMailAttachmentPdfMarkdown } from "~/domains/purchase-import/server/operations/mail-tool";
@@ -42,7 +42,6 @@ import {
 } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
-import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -105,11 +104,7 @@ import {
   databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
-import {
-  oauthRefreshToken,
-  purchase,
-  run as runTable,
-} from "~/server/db/schema";
+import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -415,26 +410,11 @@ export const runHandlers = implementOperationDomain(runContract, {
   undoRepairWrite: async (context, input) => {
     requireMemberControl(context.actorContext);
     const party = await memberParty(context);
-    const [target] = await getDb(context.db)
-      .select({ id: purchase.id })
-      .from(purchase)
-      .where(
-        and(
-          eq(purchase.shortcode, input.purchaseShortcode),
-          isNull(purchase.deletedAt),
-          memberOwnsPurchase({ ledgerPartyId: sql`${party.id}` }),
-        ),
-      );
-    if (!target)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Only the member who owns this purchase can undo its repairs.",
-      );
     const { replayed } = await undoRepairWrite(
       context.db,
       { ...context.actorContext, writeSource: "repair_undo" },
       party.id,
-      { purchaseId: target.id, receiptRef: input.receiptRef },
+      input,
     );
     return { ...input, replayed };
   },

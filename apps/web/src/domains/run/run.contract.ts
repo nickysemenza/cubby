@@ -394,7 +394,7 @@ export const runContract = defineContract(
     }),
     saveOrderPage: mutation({
       description:
-        "Save a page a repair Run already read as the order page of its purchase, and add the order number when the purchase has none. Members supply runId. Delegated repairs omit it. Requires repair mode and a complete order page. The saved link is the page's own address. A new number needs a link saved earlier for this purchase. Otherwise the result is needs_choice. An existing number or link is never replaced. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
+        "Save a page a repair Run already read as the order page of its purchase, and add the order number when the purchase has none. Members supply runId. Delegated repairs omit it. Requires repair mode and a complete order page. The saved link is the page's own address. A new number needs a link saved earlier for this purchase. Otherwise the result is needs_choice. An existing number or link is never replaced. A page a member undid is not saved again until the member sets the number. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
       input: saveOrderPageInput,
       output: saveOrderPageResult,
       invalidates: ["runOnly", "purchase"],

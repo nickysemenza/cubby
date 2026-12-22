@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { browserPageRef, itemizationRef } from "./browser-repair";
+import {
+  browserPageRef,
+  itemizationRef,
+  repairRequestKey,
+} from "./browser-repair";
 import {
   expenseShortcode,
   purchaseShortcode,
@@ -116,12 +120,7 @@ const itemizedOrderClaim = z.strictObject({
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
 
 export const itemizePurchaseRequest = z.strictObject({
-  requestKey: z
-    .string()
-    .trim()
-    .min(1)
-    .max(96)
-    .describe("Reuse on retry. The same key returns the first receipt."),
+  requestKey: repairRequestKey,
   purchaseShortcode,
   pageRef: browserPageRef.describe(
     "The completed page this Run read that prints the order.",

@@ -3,15 +3,13 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
-  type PurchaseId,
 } from "@cubby/schemas/identifiers";
 import type {
-  OrderPageRefusal,
   SaveOrderPageRequest,
   SaveOrderPageResult,
 } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, eq, ne, or } from "drizzle-orm";
+import { and, eq, ne, or, sql } from "drizzle-orm";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -36,7 +34,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
-import { constraintViolation, createAppError } from "~/server/errors/app-error";
+import { constraintViolation } from "~/server/errors/app-error";
 import { buildCrudServices } from "~/server/http/request-context";
 
 import { supportsOrderFinding } from "../policy/order-finding";
@@ -47,35 +45,25 @@ import {
   orderMemoryKey,
   upsertOrderLocatorForRepair,
 } from "../repo/order-memory";
-import { completedObservations } from "../repo/repair-receipt";
+import { memberOwnsPurchase } from "../repo/purchase-scope";
 import {
-  readPurchaseRepairWrite,
-  readRepairRequest,
+  findRepairWrites,
   recordRepairUndo,
   recordRepairWrite,
   type RepairWrite,
 } from "../repo/repair-writes";
 import { undoPurchaseMetadataInTx } from "./browser-repair";
 import {
+  assertSameRequest,
   lockRepairTarget,
+  purchaseStore,
   readRunPage,
+  refuse,
+  RepairRefused,
   repairUnauthorized,
   type EnterRepair,
   type RepairDispatch,
 } from "./repair-target";
-
-/** A refusal the agent can explain. Throwing it rolls the whole write back. */
-class OrderPageRefused extends Error {
-  constructor(
-    readonly reason: OrderPageRefusal,
-    readonly detail: string,
-  ) {
-    super(detail);
-  }
-}
-function refuse(reason: OrderPageRefusal, detail: string): never {
-  throw new OrderPageRefused(reason, detail);
-}
 
 type Target = typeof purchase.$inferSelect;
 
@@ -100,7 +88,7 @@ export async function saveOrderPage(
       { limits: "queued" },
     );
   } catch (error) {
-    if (!(error instanceof OrderPageRefused)) throw error;
+    if (!(error instanceof RepairRefused)) throw error;
     return { status: "refused", reason: error.reason, detail: error.detail };
   }
 }
@@ -128,19 +116,24 @@ async function writeOrderPage(
     ...asked,
     orderId: asked.orderId ?? null,
   });
-  const prior = await readRepairRequest(tx, dispatch.runId, requestKey);
+  const [prior] = await findRepairWrites(tx, {
+    runId: dispatch.runId,
+    kind: "save_order_page",
+    requestKey,
+  });
   if (prior) {
-    if (prior.receipt.requestDigest !== requestDigest)
-      throw createAppError(
-        "RUN_OPERATION_REPLAY_CONFLICT",
-        "This request key was already used for a different change. Choose a new key.",
-      );
+    assertSameRequest(prior, requestDigest);
     return applied(target.shortcode, prior.receipt, true, prior.undone);
   }
   if (!(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped changes from repair Runs.");
 
-  const { page, commandId } = await readRunPage(tx, scope, request.pageRef);
+  const { page, commandId, pages } = await readRunPage(
+    tx,
+    scope,
+    request.pageRef,
+  );
+  await purchaseStore(tx, scope, page.finalUrl, refuse);
   if (
     target.orderId !== null &&
     request.orderId !== undefined &&
@@ -161,11 +154,7 @@ async function writeOrderPage(
   const proves = (pages: Parameters<typeof supportsOrderFinding>[0]) =>
     orderUrl !== null &&
     supportsOrderFinding(pages, orderUrl, { orderId }, "complete_detail");
-  if (
-    !orderUrl ||
-    !proves([page]) ||
-    !proves(await completedObservations(tx, dispatch.runId, generation))
-  )
+  if (!orderUrl || !proves([page]) || !proves(pages))
     return refuse(
       "page_unusable",
       "The page is not one complete order with this purchase's order number.",
@@ -174,6 +163,26 @@ async function writeOrderPage(
     refuse(
       "different_purchase",
       "This order page belongs to another purchase.",
+    );
+
+  // A member who undid this very page decided about it. Setting the number
+  // by hand answers that undo, so then only the link is new.
+  if (
+    (
+      await findRepairWrites(tx, {
+        kind: "save_order_page",
+        purchaseId: target.id,
+      })
+    ).some(
+      ({ undone, receipt: { undo } }) =>
+        undone &&
+        undo.after?.locatorDetailUrl === orderUrl &&
+        (undo.before?.orderId ?? null) === target.orderId,
+    )
+  )
+    refuse(
+      "needs_choice",
+      "A member undid saving this page. Only a member can save it again.",
     );
 
   const fill = target.orderId === null;
@@ -327,32 +336,50 @@ async function fillOrderNumber(
 }
 
 /**
- * Take back one direct write of a repair Run by its receipt. Each kind
- * refuses when what it wrote changed since.
+ * Take back one direct write of a repair Run by its receipt. Ownership is
+ * read under the money lock, so a purchase that changed hands while this
+ * waited is refused. Each kind refuses when what it wrote changed since.
  */
 export async function undoRepairWrite(
   db: Database,
   actor: ActorContext,
   ledgerPartyId: LedgerPartyId,
-  input: { purchaseId: PurchaseId; receiptRef: string },
+  input: { purchaseShortcode: string; receiptRef: string },
 ): Promise<{ replayed: boolean }> {
-  if (itemizationRef.safeParse(input.receiptRef).success)
-    return undoPurchaseItemization(db, actor, input);
+  const { receiptRef } = input;
   return withMoneyLock(db, async (locked) => {
-    const found = await readPurchaseRepairWrite(
-      locked,
-      input.purchaseId,
-      input.receiptRef,
-    );
+    const [target] = await repositoryQueries(locked)
+      .select({ id: purchase.id, orderId: purchase.orderId })
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.shortcode, input.purchaseShortcode),
+          notDeleted(purchase),
+          memberOwnsPurchase({ ledgerPartyId: sql`${ledgerPartyId}` }),
+        ),
+      )
+      .for("no key update");
+    if (!target)
+      throw repairUnauthorized(
+        "Only the member who owns this purchase can undo its repairs.",
+      );
+    const purchaseId = target.id;
+    if (itemizationRef.safeParse(receiptRef).success)
+      return undoPurchaseItemization(locked, actor, { purchaseId, receiptRef });
+    const [found] = await findRepairWrites(locked, { purchaseId, receiptRef });
     if (!found)
       return constraintViolation("This purchase has no such repair change.");
     if (found.undone) return { replayed: true };
     const { undo } = found.receipt;
+    if (target.orderId !== undo.after?.orderId)
+      constraintViolation(
+        "The order number was changed after this page was saved.",
+      );
     // An itemization made since restores the whole purchase as it found it,
     // this number included, so it has to go first.
     if (
       undo.before?.orderId !== undo.after?.orderId &&
-      (await readItemizations(locked, input.purchaseId)).some(
+      (await readItemizations(locked, purchaseId)).some(
         (entry) => !entry.undone,
       )
     )

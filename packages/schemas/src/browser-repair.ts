@@ -178,6 +178,16 @@ export const itemizationRef = z.string().regex(/^itemization_[a-f0-9]{32}$/u);
 /** Names one repair write other than an itemization, for its undo. */
 export const repairWriteRef = z.string().regex(/^repair_[a-f0-9]{32}$/u);
 
+/** Names one request of one action, so a retry never writes twice. */
+export const repairRequestKey = z
+  .string()
+  .trim()
+  .min(1)
+  .max(96)
+  .describe(
+    "Reuse on retry of this action. The same key returns its first receipt. Each action keeps its own keys.",
+  );
+
 /** One change a Run made directly. `undone` once the member took it back. */
 export const runRepairWrite = z.discriminatedUnion("kind", [
   z.object({

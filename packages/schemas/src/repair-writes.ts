@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   browserPageRef,
   itemizationRef,
+  repairRequestKey,
   repairWriteRef,
 } from "./browser-repair";
 import { purchaseShortcode, runShortcode } from "./identifier-fields";
@@ -10,12 +11,7 @@ import { purchaseShortcode, runShortcode } from "./identifier-fields";
 /** The direct writes of a private repair Run, and their one undo and stop. */
 
 const saveOrderPageRequest = z.strictObject({
-  requestKey: z
-    .string()
-    .trim()
-    .min(1)
-    .max(96)
-    .describe("Reuse on retry. The same key returns the first receipt."),
+  requestKey: repairRequestKey,
   purchaseShortcode,
   pageRef: browserPageRef.describe(
     "The completed page this Run read that shows the whole order. Its own address becomes the saved link.",
@@ -36,15 +32,17 @@ export const saveOrderPageInput = saveOrderPageRequest.extend({
 });
 
 /** Why nothing was written. Every refusal leaves the Purchase as it was. */
-const orderPageRefusal = z.enum([
+const repairRefusal = z.enum([
   "stopped",
-  "number_missing",
   "page_unusable",
+  "wrong_store",
+  "account_conflict",
+  "number_missing",
   "different_purchase",
   "touches_mail",
   "needs_choice",
 ]);
-export type OrderPageRefusal = z.infer<typeof orderPageRefusal>;
+export type RepairRefusal = z.infer<typeof repairRefusal>;
 
 export const saveOrderPageResult = z.discriminatedUnion("status", [
   z.object({
@@ -60,7 +58,7 @@ export const saveOrderPageResult = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("refused"),
-    reason: orderPageRefusal,
+    reason: repairRefusal,
     detail: z.string(),
   }),
 ]);

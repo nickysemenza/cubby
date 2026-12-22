@@ -1,6 +1,7 @@
 import { browserPageReference } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
+import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { and, eq, type SQL } from "drizzle-orm";
 
 import {
@@ -15,6 +16,7 @@ import { createAppError } from "~/server/errors/app-error";
 
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { completedRunPages } from "../repo/repair-receipt";
+import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   deliverableObservation,
   loadActivePurchaseRepairRun,
@@ -24,6 +26,31 @@ import {
 
 export const repairUnauthorized = (message: string) =>
   createAppError("RUN_CONTROL_REFUSED", message);
+
+/** A refusal the caller can act on. Throwing it rolls its write back. */
+export class RepairRefused extends Error {
+  constructor(
+    readonly reason: RepairRefusal,
+    readonly detail: string,
+  ) {
+    super(detail);
+  }
+}
+export function refuse(reason: RepairRefusal, detail: string): never {
+  throw new RepairRefused(reason, detail);
+}
+
+/** A key names one request. It cannot ask for something else later. */
+export function assertSameRequest(
+  { receipt }: { receipt: { requestDigest: string } },
+  requestDigest: string,
+) {
+  if (receipt.requestDigest !== requestDigest)
+    throw createAppError(
+      "RUN_OPERATION_REPLAY_CONFLICT",
+      "This request key was already used for a different request. Choose a new key.",
+    );
+}
 
 export type RepairDispatch = { runId: RunId; generation: string | null };
 /**
@@ -117,19 +144,64 @@ export async function lockRepairTarget(
   return { loaded, generation, target };
 }
 
-/** The one completed page of this dispatch the reference names. */
+type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
+
+/** The one completed page of this dispatch the reference names, and every
+ * page the dispatch read, which may contradict it. */
 export async function readRunPage(
   tx: Database,
-  { loaded, generation }: Awaited<ReturnType<typeof lockRepairTarget>>,
+  { loaded, generation }: RepairScope,
   pageRef: string,
 ) {
-  for (const row of await completedRunPages(tx, loaded.run.id, generation)) {
+  const rows = await completedRunPages(tx, loaded.run.id, generation);
+  for (const row of rows) {
     if ((await browserPageReference(row.id)) !== pageRef) continue;
     const page = await deliverableObservation(tx, row, loaded);
     const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
-    if (page && grantId) return { page, grantId, commandId: row.id };
+    if (page && grantId)
+      return {
+        page,
+        grantId,
+        commandId: row.id,
+        pages: rows.flatMap(({ observation }) => observation ?? []),
+      };
   }
   throw repairUnauthorized(
     "This Run has no completed page with that reference.",
   );
+}
+
+/**
+ * The store and the member's one account there, when the page is on the
+ * purchase's store and neither the Run nor the purchase names another account.
+ */
+export async function purchaseStore(
+  tx: Database,
+  { loaded, target }: RepairScope,
+  pageUrl: string,
+  refused: (
+    reason: "wrong_store" | "account_conflict",
+    detail: string,
+  ) => never,
+) {
+  const store = await resolveStoreVendor(tx, loaded.member, pageUrl);
+  if (
+    store.kind !== "resolved" ||
+    !store.vendor.vendorIds.includes(target.vendorId)
+  )
+    return refused("wrong_store", "The page is not on this purchase's store.");
+  const { account, vendor } = store;
+  if (
+    !account ||
+    (loaded.run.vendorAccountId &&
+      loaded.run.vendorAccountId !== account.vendorAccountId) ||
+    (target.vendorAccountId &&
+      target.vendorId === vendor.vendorId &&
+      target.vendorAccountId !== account.vendorAccountId)
+  )
+    return refused(
+      "account_conflict",
+      "The purchase is not on the member's one account at this store.",
+    );
+  return { account, vendor };
 }

@@ -7,11 +7,10 @@ import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   parseShortcodeFor,
-  type PurchaseId,
   type RunId,
   type UserId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, type SQL } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -68,24 +67,22 @@ async function findRepairWrite(tx: Database, where: SQL | undefined) {
   }));
 }
 
-/** What this Run already wrote under a request key, whatever it touched. */
-export const readRepairRequest = async (
+/** The receipts with these values, such as a Run's own under a request key. */
+export const findRepairWrites = (
   tx: Database,
-  runId: RunId,
-  requestKey: string,
+  {
+    runId,
+    ...values
+  }: { runId?: RunId } & Partial<
+    Pick<RepairWrite, "kind" | "requestKey" | "purchaseId" | "receiptRef">
+  >,
 ) =>
-  (await findRepairWrite(tx, eq(decisionCurrentState.subjectKey, runId))).find(
-    ({ receipt }) => receipt.requestKey === requestKey,
-  );
-
-export const readPurchaseRepairWrite = async (
-  tx: Database,
-  purchaseId: PurchaseId,
-  receiptRef: string,
-) =>
-  (await findRepairWrite(tx, undefined)).find(
-    ({ receipt }) =>
-      receipt.receiptRef === receiptRef && receipt.purchaseId === purchaseId,
+  findRepairWrite(
+    tx,
+    and(
+      runId && eq(decisionCurrentState.subjectKey, runId),
+      sql`${decisionCurrentState.value} @> ${JSON.stringify(values)}::jsonb`,
+    ),
   );
 
 /** Everything a repair Run changed directly, for its member to undo. */

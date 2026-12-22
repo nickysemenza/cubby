@@ -56,7 +56,6 @@ import {
   purchase,
   run as runTable,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -78,10 +77,11 @@ import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { readCapturedObservation } from "../repo/settle-receipt";
-import { resolveStoreVendor } from "../repo/store-resolver";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
+  assertSameRequest,
   lockRepairTarget,
+  purchaseStore,
   readRunPage,
   repairUnauthorized,
   type EnterRepair,
@@ -414,7 +414,7 @@ async function checkRequest(
     request.purchaseShortcode,
     { capability: "itemize_purchase", verb: "itemized" },
   );
-  const { loaded, target } = scope;
+  const { target } = scope;
   const requestDigest = digestValue({
     pageRef: request.pageRef,
     order: request.order,
@@ -426,11 +426,7 @@ async function checkRequest(
       receipt.requestKey === request.requestKey,
   );
   if (prior) {
-    if (prior.receipt.requestDigest !== requestDigest)
-      throw createAppError(
-        "RUN_OPERATION_REPLAY_CONFLICT",
-        "This request key was already used for a different order. Choose a new key.",
-      );
+    assertSameRequest(prior, requestDigest);
     return {
       replay: applied(target.shortcode, prior.receipt, true, prior.undone),
     };
@@ -453,25 +449,12 @@ async function checkRequest(
   if (target.sourceCurrency)
     refuse("order_unclear", "This purchase was paid in a foreign currency.");
 
-  const store = await resolveStoreVendor(tx, loaded.member, page.finalUrl);
-  if (
-    store.kind !== "resolved" ||
-    !store.vendor.vendorIds.includes(target.vendorId)
-  )
-    return refuse("wrong_store", "The page is not on this purchase's store.");
-  const { account, vendor } = store;
-  if (
-    !account ||
-    (loaded.run.vendorAccountId &&
-      loaded.run.vendorAccountId !== account.vendorAccountId) ||
-    (target.vendorAccountId &&
-      target.vendorId === vendor.vendorId &&
-      target.vendorAccountId !== account.vendorAccountId)
-  )
-    return refuse(
-      "account_conflict",
-      "The purchase is not on the member's one account at this store.",
-    );
+  const { account, vendor } = await purchaseStore(
+    tx,
+    scope,
+    page.finalUrl,
+    refuse,
+  );
   return {
     ...scope,
     requestDigest,

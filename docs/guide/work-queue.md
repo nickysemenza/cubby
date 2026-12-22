@@ -367,14 +367,16 @@ Purchase, with `run.save_order_page`. The link is the page's own address. A
 missing order number is added only when a link saved earlier for this
 Purchase already has that number, and only when no retained mail carries it.
 Without that link the result is `needs_choice` and nothing is saved. An
-existing number or link is never replaced. An account Run may do this for
+existing number or link is never replaced. The page must be on the Purchase's
+store and the member's one account there, as for itemizing. An account Run may do this for
 any Purchase of its account inside its dates. Pi cannot call it yet.
 
 A member can reverse either change with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`. Undoing an order page restores the
 prior number and link, and refuses if either changed since or the Purchase
-was itemized after the number was added.
+was itemized after the number was added. A repair Run cannot save that page
+again until a member sets the number.
 
 Undoing an itemization restores the placeholder and its links
 exactly, and refuses if anything on the Purchase or its items changed

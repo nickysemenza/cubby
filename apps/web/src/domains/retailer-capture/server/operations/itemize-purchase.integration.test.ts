@@ -415,6 +415,23 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       { ...ctx.actor, writeSource: "repair_undo" },
       { purchaseId, receiptRef },
     );
+  /** What the member's own undo does, whichever change the receipt names. */
+  const undoWrite = async (
+    { party }: Household,
+    purchaseId: PurchaseId,
+    receiptRef: string,
+  ) => {
+    const [target] = await q()
+      .select({ purchaseShortcode: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseId));
+    return undoRepairWrite(
+      ctx.db,
+      { ...ctx.actor, writeSource: "repair_undo" },
+      party.id,
+      { ...target!, receiptRef },
+    );
+  };
   /** What a sweep does with the one stored order observation. */
   const reconcileObservation = () =>
     withTransactionDatabase(ctx.db, async (tx) => {
@@ -1835,18 +1852,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       if (result.status !== "applied") throw new Error(JSON.stringify(result));
       return result;
     };
-    const undoWrite = (
-      { party }: Household,
-      purchaseId: PurchaseId,
-      receiptRef: string,
-    ) =>
-      undoRepairWrite(
-        ctx.db,
-        { ...ctx.actor, writeSource: "repair_undo" },
-        party.id,
-        { purchaseId, receiptRef },
-      );
-
     it("fills a blank number and refreshes its link, replays, and undoes both", async () => {
       const home = await household();
       const target = await bankPurchase(home);
@@ -2070,6 +2075,117 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await everything()).toEqual(before);
     });
 
+    it("refuses another store's page and another account", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const elsewhere = await repairRun(home, target, {
+        host: "other.example",
+      });
+      const { run: active, savePage } = await repairRun(home, target);
+      const [other] = await q()
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(ne(vendorAccount.vendorId, home.vendor.id));
+      await q()
+        .update(run)
+        .set({ vendorAccountId: other!.id })
+        .where(eq(run.id, active.id));
+      const before = await everything();
+      expect(await elsewhere.savePage()).toMatchObject({
+        reason: "wrong_store",
+      });
+      expect(await savePage()).toMatchObject({ reason: "account_conflict" });
+      expect(await everything()).toEqual(before);
+    });
+
+    it("saves an undone page again only once the member set the number", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      await saveLink(home, target.id);
+      const { savePage } = await repairRun(home, target);
+      const receipt = saved(await savePage());
+      await undoWrite(home, target.id, receipt.receiptRef);
+      const undone = await everything();
+      // Another Run reading the same page is the same evidence.
+      const later = await repairRun(home, target);
+      for (const again of [savePage, later.savePage])
+        expect(await again({ requestKey: "fresh" })).toMatchObject({
+          status: "refused",
+          reason: "needs_choice",
+        });
+      expect(await everything()).toEqual(undone);
+      await q()
+        .update(purchase)
+        .set({ orderId: ORDER })
+        .where(eq(purchase.id, target.id));
+      saved(await savePage({ requestKey: "asked" }));
+    });
+
+    it("refuses to undo a saved link once the order number changed", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const { savePage } = await repairRun(home, target);
+      const receipt = saved(await savePage());
+      await q()
+        .update(purchase)
+        .set({ orderId: "OTHER-2" })
+        .where(eq(purchase.id, target.id));
+      await expect(
+        undoWrite(home, target.id, receipt.receiptRef),
+      ).rejects.toThrow("order number was changed");
+    });
+
+    it("keeps its own request keys, and replays and undoes while stopped", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const { savePage, itemize } = await repairRun(home, target);
+      const key = { requestKey: "shared" };
+      const receipt = saved(await savePage(key));
+      const items = applied(await itemize(key));
+      await undo(target.id, items.receiptRef);
+      await setRepairWritesSwitch(ctx.db, { enabled: false });
+      expect(await savePage(key)).toEqual({ ...receipt, replayed: true });
+      expect(await undoWrite(home, target.id, receipt.receiptRef)).toEqual({
+        replayed: false,
+      });
+    });
+
+    it.each(["itemize", "savePage"] as const)(
+      "refuses an undo of %s that waited while the purchase changed hands",
+      async (write) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const active = await repairRun(home, target);
+        const receipt = await active[write]();
+        const receiptRef =
+          receipt.status === "applied" ? receipt.receiptRef : "";
+        const next = await insert(ctx.db, "ledgerParty", {
+          kind: "member",
+          name: "Other synthetic member",
+        });
+        let waiting: Promise<unknown> = Promise.resolve();
+        await withMoneyLock(ctx.db, async (tx) => {
+          await repositoryQueries(tx)
+            .update(purchase)
+            .set({ purchaserOverrideId: next.id })
+            .where(eq(purchase.id, target.id));
+          waiting = undoWrite(home, target.id, receiptRef).catch(String);
+          await vi.waitFor(
+            async () => {
+              const { rows } = await repositoryQueries(tx).execute<{
+                blocked: number;
+              }>(
+                sql`SELECT count(*)::int AS blocked FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+              );
+              expect(rows[0]!.blocked).toBeGreaterThan(0);
+            },
+            { timeout: 1_500, interval: 20 },
+          );
+        });
+        expect(await waiting).toContain("Only the member who owns");
+      },
+    );
+
     it("lets an account Run reach only that account's purchases in its window", async () => {
       const home = await household();
       const target = await bankPurchase(home, { orderId: ORDER });
@@ -2173,7 +2289,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await number("TEST-1001-B");
       const back = () => undoWrite(home, target.id, receipt.receiptRef);
       let edited = await everything();
-      await expect(back()).rejects.toThrow("orderId was modified");
+      await expect(back()).rejects.toThrow("order number was changed");
       expect(await everything()).toEqual(edited);
       await number(ORDER);
       await q()
