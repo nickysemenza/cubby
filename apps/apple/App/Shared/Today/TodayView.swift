@@ -787,7 +787,7 @@ struct TodayContent: View {
 
         /// The briefing's Overdue and Due this week figures beside the Next up header.
         private var taskStats: [ReportPresentation.Figure] {
-            guard case .loaded(let briefing) = tasks else { return [] }
+            guard let briefing = today.tasks.value else { return [] }
             return TodayBriefingPresentation(briefing).statFigures
         }
     #endif
