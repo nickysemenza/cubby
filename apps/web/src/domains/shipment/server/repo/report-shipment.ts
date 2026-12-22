@@ -7,7 +7,10 @@ import {
   datedShipmentEventTime,
   type ShipmentObservationInput,
 } from "@cubby/schemas/shipment-evidence";
-import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
+import {
+  normalizeShipmentTrackingNumber,
+  SHIPMENT_STATUS_LABELS,
+} from "@cubby/schemas/shipment-fields";
 import { inArray } from "drizzle-orm";
 
 import { readShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
@@ -184,9 +187,9 @@ const sourceLines = (
   rows: Observation[],
   options?: { omitPrimaryCarrierTracking?: string | null },
 ): NonNullable<ReportRecordRow["lines"]> => {
-  const primaryTracking = options?.omitPrimaryCarrierTracking
-    ?.replaceAll(/\s/g, "")
-    .toUpperCase();
+  const primaryTracking =
+    options?.omitPrimaryCarrierTracking &&
+    normalizeShipmentTrackingNumber(options.omitPrimaryCarrierTracking);
   const lines = new Map<
     string,
     NonNullable<ReportRecordRow["lines"]>[number]
@@ -205,10 +208,12 @@ const sourceLines = (
     else if (source.kind === "tracking_page")
       lines.set(source.url, { text: "Carrier tracking", url: source.url });
     else if (source.kind === "carrier_api") {
-      const normalized = source.trackingNumber
-        .replaceAll(/\s/g, "")
-        .toUpperCase();
-      if (primaryTracking && normalized === primaryTracking) continue;
+      if (
+        primaryTracking &&
+        normalizeShipmentTrackingNumber(source.trackingNumber) ===
+          primaryTracking
+      )
+        continue;
       lines.set(`${source.provider}:${source.trackingNumber}`, {
         text: `Parcel · ${source.carrierCode} ${source.trackingNumber}`,
       });

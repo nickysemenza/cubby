@@ -13,7 +13,10 @@ import {
   shipmentEventKind,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
-import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
+import {
+  shipmentPurpose,
+  shipmentTrackingComparisonKey,
+} from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -38,6 +41,8 @@ import {
   shipmentTrackingRegistration,
 } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
+
+import { shipmentTrackingComparisonKeySql } from "./shipment-identity-sql";
 
 export type TrackingRegistrationRow =
   typeof shipmentTrackingRegistration.$inferSelect;
@@ -465,7 +470,7 @@ export async function reconcileUncertainRegistrations(
   },
 ): Promise<{ promoted: number; released: number }> {
   const listed = [
-    ...new Set(input.listed.map((number) => number.trim().toUpperCase())),
+    ...new Set(input.listed.map(shipmentTrackingComparisonKey).filter(Boolean)),
   ];
   const scope = and(
     eq(shipmentTrackingRegistration.provider, input.provider),
@@ -476,7 +481,7 @@ export async function reconcileUncertainRegistrations(
       input.connectionGeneration,
     ),
   );
-  const isListed = sql`upper(trim(${shipmentTrackingRegistration.trackingNumber})) = ANY(${textArrayParam(listed)})`;
+  const isListed = sql`${shipmentTrackingComparisonKeySql(shipmentTrackingRegistration.trackingNumber)} = ANY(${textArrayParam(listed)})`;
   const promoted = await getDb(db)
     .update(shipmentTrackingRegistration)
     .set({
@@ -807,6 +812,7 @@ async function knownAmazonShipmentIds(
       ),
     );
   const parcelKey = new RegExp(
+    // oxlint-disable-next-line cubby/no-ad-hoc-order-key -- keeps pattern characters out of the expression; the key itself is stored as printed
     `^amazon:${orderId.replace(/[^0-9-]/gu, "")}:([^:]+)$`,
     "u",
   );

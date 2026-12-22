@@ -22,6 +22,7 @@ import {
   noRawDeletedAtPredicateRule,
   requireSoftDeleteFilterRule,
 } from "./rules/liveness.ts";
+import { noAdHocOrderKeyRule } from "./rules/no-ad-hoc-order-key.ts";
 import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
 import { noFlexWrapZeroBasisRule } from "./rules/no-flex-wrap-zero-basis.ts";
 import { noInlineDisplayFormatRule } from "./rules/no-inline-display-format.ts";
@@ -46,6 +47,7 @@ const cubbyPlugin = eslintCompatPlugin({
     ...classTextRules,
     ...urlLiteralRules,
     "domain-layers": domainLayersRule,
+    "no-ad-hoc-order-key": noAdHocOrderKeyRule,
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
     "no-dual-y-axis": noDualYAxisRule,
     "no-flat-rqb-query": noFlatRqbQueryRule,

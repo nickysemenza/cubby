@@ -108,6 +108,7 @@ export function shipmentCharge(candidate: ExtractedOrderCandidate) {
 
   const shipment = candidate.shipments[0]!;
   const payment = candidate.payments[0]!;
+  // oxlint-disable-next-line cubby/no-ad-hoc-order-key -- settlement proofs already stored this spelling
   const tracking = shipment.trackingNumber?.trim().toUpperCase();
   const totalRead = settledMoney.safeParse(candidate.printedGrandTotal);
   if (!totalRead.success) return null;
