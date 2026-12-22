@@ -77,6 +77,7 @@ import { lockCapture, orderAccountConflict, toBinding } from "../repo/grants";
 import { findUnreleasedHold, releaseHold } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { isOrderTakenBack } from "../repo/order-number-guard";
+import { repairStop } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
@@ -432,8 +433,14 @@ async function checkRequest(
       replay: applied(target.shortcode, prior.receipt, true, prior.undone),
     };
   }
-  if (!(await repairWritesEnabled(tx)))
+  const stop = await repairStop(tx, scope.loaded);
+  if (stop === "stopped" || !(await repairWritesEnabled(tx)))
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
+  if (stop)
+    refuse(
+      "different_purchase",
+      "What Cubby started this Run on no longer holds.",
+    );
 
   const { page, grantId, commandId } = await readRunPage(
     tx,

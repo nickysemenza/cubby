@@ -47,6 +47,7 @@ import type {
 } from "~/domains/purchase-agent/server/service/environment";
 import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/run-email";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
+import { isUnattended } from "~/domains/retailer-capture/server/policy/unattended-repair";
 import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -653,6 +654,7 @@ export function runServicesFor(
           ...(repair &&
             "includedOnly" in repair &&
             repair.includedOnly && { includedOnly: true }),
+          ...(repair && isUnattended(scope.public) && { unattended: true }),
         };
       }),
 

@@ -1166,6 +1166,8 @@ export function initialInspectionHook(input: {
 
 export function browserRepairExtension(input: {
   checkpoint?: (stage: string, counts?: Record<string, number>) => void;
+  /** Nobody is there to answer, and only one page may be read. */
+  unattended?: boolean;
   initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
   loadContext: (
@@ -1218,6 +1220,9 @@ export function browserRepairExtension(input: {
     });
   }
 
+  const withheld = new Set(
+    input.unattended ? ["ask_member", "browser_follow"] : [],
+  );
   return defineExtension({
     name: "cubby.browser_repair",
     hooks: input.initialInspection ? [input.initialInspection] : [],
@@ -1808,6 +1813,6 @@ export function browserRepairExtension(input: {
           return applyApproved(parsed.proposalId, generation, api, context);
         },
       }),
-    ],
+    ].filter((tool) => !withheld.has(tool.name)),
   });
 }

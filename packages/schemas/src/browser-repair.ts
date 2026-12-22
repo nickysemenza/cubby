@@ -4,7 +4,7 @@ import {
   BROWSER_COMMAND_MAX_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "./values/browser-capture";
-import { browserCaptureMs } from "./browser-evidence";
+import { browserCaptureMs, repairAdmission } from "./browser-evidence";
 import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
 
@@ -661,6 +661,7 @@ export const purchaseRepairRunInput = z.union([
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
     includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
+    admission: repairAdmission.optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),

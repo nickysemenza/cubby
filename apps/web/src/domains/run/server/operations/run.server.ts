@@ -42,6 +42,7 @@ import {
 } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { repairStop } from "~/domains/retailer-capture/server/repo/repair-admission";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -421,6 +422,11 @@ export const runHandlers = implementOperationDomain(runContract, {
   setRepairWrites: async (context, input) => {
     requireMemberControl(context.actorContext);
     await memberParty(context);
+    if (input.unattended)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Cubby cannot start repairs by itself yet, so this stays off.",
+      );
     return setRepairWritesSwitch(context.db, input);
   },
   repairImage: async (context, { runId, stagedMediaKeys }) =>
@@ -438,6 +444,7 @@ export const runHandlers = implementOperationDomain(runContract, {
             "RUN_CONTROL_REFUSED",
             "An active private order repair is required.",
           );
+        if (await repairStop(tx, active)) return null;
         const settings = await readMemberSettings(tx, active.member);
         return repairShopScope(
           tx,

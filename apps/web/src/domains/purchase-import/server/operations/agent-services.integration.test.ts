@@ -97,6 +97,7 @@ import {
   resolveBrowserInstance,
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
+import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
@@ -940,14 +941,30 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ receiptRef, replayed: false });
     expect((await context()).purchase?.gaps).toContain("missing_items");
 
-    const page = await member("run", {
-      action: "save_order_page",
-      input: { ...orderPage, runId: owned.shortcode },
-    });
-    expect(page.structuredContent).toMatchObject({
+    const savePage = () =>
+      member("run", {
+        action: "save_order_page",
+        input: { ...orderPage, runId: owned.shortcode },
+      });
+    const setTrigger = (trigger: "scheduled" | "manual") =>
+      getDb(ctx.db).update(run).set({ trigger }).where(eq(run.id, owned.id));
+    // A Run nobody asked for saves no page, whoever sends the request.
+    const refusedPage = {
+      isError: true,
+      content: [{ text: expect.stringContaining("can only itemize") }],
+    };
+    await setTrigger("scheduled");
+    expect(await savePage()).toMatchObject(refusedPage);
+    await setTrigger("manual");
+    expect((await savePage()).structuredContent).toMatchObject({
       status: "applied",
       orderUrl: url,
+      replayed: false,
     });
+    // Nor does it get the receipt of a page saved before.
+    await setTrigger("scheduled");
+    expect(await savePage()).toMatchObject(refusedPage);
+    await setTrigger("manual");
     // The Run lists every receipt, so undo needs nothing kept from the write.
     const listed = await member("run_read", {
       action: "work_snapshot",
@@ -972,6 +989,17 @@ describe("non-agent host service authority", () => {
       ).structuredContent,
     ).toMatchObject({ replayed: false });
 
+    // Runs Cubby starts by itself cannot be turned on yet.
+    expect(
+      await member("run", {
+        action: "set_repair_writes",
+        input: { enabled: true, unattended: true },
+      }),
+    ).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("by itself yet") }],
+    });
+    expect(await unattendedEnabled(ctx.db)).toBe(false);
     await member("run", {
       action: "set_repair_writes",
       input: { enabled: false },
@@ -2473,6 +2501,42 @@ describe("non-agent host service authority", () => {
       ).toEqual(superseded ? [] : [{ id: proposalId, proposal }]);
     },
   );
+
+  it("keeps a proposal as findings when nobody started the Run", async () => {
+    const { owned, db, green, generation } = await parcelFixture(
+      "https://store.example/orders/TEST-495",
+      "repair",
+    );
+    await db
+      .update(run)
+      .set({ trigger: "scheduled" })
+      .where(eq(run.id, owned.id));
+    const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+      generation,
+      proposalId: crypto.randomUUID(),
+      piTaskId: "metadata",
+      proposal: {
+        summary: "Check catalog metadata",
+        findings: [],
+        actions: [
+          {
+            kind: "update_product_metadata",
+            id: green.productId,
+            label: "Save notes",
+            rationale: "Listing checked",
+            productShortcode: green.productId,
+            notes: "Listing checked",
+          },
+        ],
+      },
+    });
+    expect(result.applyResult?.appliedCount ?? 0).toBe(0);
+    const [untouched] = await db
+      .select({ notes: product.notes })
+      .from(product)
+      .where(eq(product.shortcode, green.productId));
+    expect(untouched?.notes).toBeNull();
+  });
 
   it("holds package conflicts for review without blocking independent metadata", async () => {
     const { owned, db, blue, green, generation } = await parcelFixture(
@@ -7186,6 +7250,17 @@ describe("non-agent host service authority", () => {
     expect(readLinked).toHaveBeenCalledTimes(2);
     expect(refused.isError).toBe(true);
     expect(refused.structuredContent).toBeUndefined();
+
+    // A Run nobody asked for reads nothing while a member has these off.
+    const setTrigger = (trigger: "scheduled" | "manual") =>
+      db.update(run).set({ trigger }).where(eq(run.id, owned.id));
+    await setTrigger("scheduled");
+    const unattended = await readShop("read:shop-unattended");
+    expect(unattended.structuredContent).toEqual({
+      status: "no_scope",
+      orders: [],
+    });
+    await setTrigger("manual");
 
     await db
       .update(shopOrderTable)

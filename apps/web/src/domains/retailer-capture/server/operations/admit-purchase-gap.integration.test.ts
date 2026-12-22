@@ -1,0 +1,1378 @@
+import {
+  browserCommandObservation,
+  browserPageReference,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
+import type { ActorContext } from "@cubby/schemas/context";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type RunShortcode,
+  type UserId,
+} from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { and, eq, sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import {
+  controlRun,
+  redispatchFundingPausedImports,
+} from "~/domains/run/server/repo/run-control";
+import {
+  resumeAuthorizedRuns,
+  pauseRunForAuthorization,
+} from "~/domains/run/server/repo/run-control";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
+import { user } from "~/server/db/auth.schema";
+import {
+  browserAgentCommand,
+  browserOrderLocator,
+} from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { vendorAccount } from "~/server/db/schema";
+import {
+  financialTransactionAllocation,
+  purchase,
+  run,
+  vendor as vendorTable,
+} from "~/server/db/schema";
+import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import { captureWasm } from "~/server/wasm-capture";
+
+import { claimAsExtraction } from "../policy/ai-receipt-extraction";
+import { handleBrowserEvidence } from "../repo/browser-evidence";
+import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
+import { setRepairWritesSwitch } from "../repo/itemization-switch";
+import { admitPurchaseGap } from "./admit-purchase-gap";
+import {
+  readBrowserCommand,
+  claimNextBrowserCommand,
+  enqueueBrowserCommand,
+  reportBrowserCommandResult,
+} from "./browser-command-lifecycle";
+import { startPurchaseRepairRun } from "./browser-repair";
+import type { ActiveGrant } from "./capture-endpoint";
+import { itemizePurchase } from "./itemize-purchase";
+
+const HOST = "store.example";
+const ORIGIN = `https://${HOST}`;
+const pageOf = (orderId: string) => `${ORIGIN}/orders/${orderId}`;
+const today = () => householdLocalDate(new Date());
+
+/** Move the kernel's household clock. The harness puts it back. */
+const setHouseholdClock = (iso: string) =>
+  Object.assign(globalThis, {
+    [Symbol.for("cubby.test.admission-clock-offset")]:
+      Date.parse(iso) - Date.now(),
+  });
+
+// Every member, store, order number and page here is synthetic.
+describe("a repair Run that Cubby starts by itself", () => {
+  const ctx = withTestDb();
+  const q = () => repositoryQueries(ctx.db);
+
+  beforeEach(() =>
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          send: async () => undefined,
+          sendBatch: async () => undefined,
+        },
+      }),
+    ),
+  );
+  afterEach(() => setCfEnv(undefined));
+
+  async function browser(userId: UserId): Promise<ActiveGrant> {
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active") throw new Error("No synthetic browser");
+    return {
+      grantId: instance.grant.id,
+      deviceLabel: instance.grant.deviceLabel,
+      member: instance.member,
+      memberName: instance.memberName,
+    };
+  }
+
+  async function member(actor: ActorContext, vendorId: string, name: string) {
+    const party = await insert(ctx.db, "ledgerParty", {
+      kind: "member",
+      userId: actor.userId,
+      name,
+    });
+    const account = await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: party.id,
+      vendorId: parseEntityId("vendor", vendorId),
+    });
+    const profile = {
+      vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
+      accountIdentityDigest: await sha256Hex(`${HOST}:${name}`),
+      history: { origin: ORIGIN, key: await sha256Hex(`${ORIGIN}/orders`) },
+    };
+    return { party, account, profile, primary: await browser(actor.userId) };
+  }
+
+  async function household() {
+    const { db, actor } = ctx;
+    const vendor = await insert(db, "vendor", {
+      name: "Synthetic store",
+      website: ORIGIN,
+      browserDomains: [HOST],
+      orderUrlTemplate: `${ORIGIN}/orders/{orderId}`,
+    });
+    const owner = await member(actor, vendor.id, "Synthetic member");
+    await setRepairWritesSwitch(db, { enabled: true, unattended: true });
+
+    const order = (
+      orderId: string,
+      change: {
+        daysAgo?: number;
+        account?: "none";
+        pinned?: boolean;
+        cancelled?: boolean;
+      } = {},
+    ) =>
+      insert(db, "purchase", {
+        displayLabel: `Order ${orderId}`,
+        date: shiftPlainDate(today(), -(change.daysAgo ?? 1)),
+        vendorId: vendor.id,
+        orderId,
+        itemizationExpectation: "required",
+        ...(change.account !== "none" && { vendorAccountId: owner.account.id }),
+        ...(change.pinned && { purchaserOverrideId: owner.party.id }),
+        ...(change.cancelled && { lifecycleDisposition: "cancelled" }),
+      });
+
+    /** Let this browser run every history check that is due. */
+    async function check(
+      found = true,
+      grant = owner.primary,
+      profile = owner.profile,
+    ) {
+      const checked: string[] = [];
+      for (;;) {
+        const claimed = await handleBrowserEvidence(db, grant, {
+          action: "claim",
+          version: 1,
+          histories: [profile],
+        });
+        if (claimed.action !== "claim" || !claimed.claim) return checked;
+        const { run: code, lease, target } = claimed.claim;
+        if (target.kind !== "missing_order") throw new Error("Wrong check");
+        checked.push(target.orderNumber);
+        expect(
+          await handleBrowserEvidence(db, grant, {
+            action: "report",
+            version: 1,
+            run: code,
+            lease,
+            result: {
+              kind: "missing_order",
+              accountIdentityDigest: profile.accountIdentityDigest,
+              finalUrl: `${ORIGIN}/`,
+              orderFound: found,
+              hasNextPage: false,
+            },
+          }),
+        ).toMatchObject({ accepted: true });
+      }
+    }
+
+    const admit = (
+      grant = owner.primary,
+      profile = owner.profile,
+      now = new Date(),
+    ) => admitPurchaseGap(db, grant, [profile], now);
+    return { ...owner, vendor, order, check, admit };
+  }
+
+  const load = async (code: RunShortcode | null) => {
+    if (!code) throw new Error("No Run was started");
+    const [row] = await q().select().from(run).where(eq(run.shortcode, code));
+    return row!;
+  };
+  const finish = async (code: RunShortcode | null) => {
+    const { id } = await load(code);
+    await q()
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, id));
+  };
+  const repairs = () =>
+    q().$count(
+      run,
+      and(eq(run.purpose, "purchase_repair"), eq(run.trigger, "scheduled")),
+    );
+
+  const visit = async (
+    code: RunShortcode | null,
+    url: string,
+    kind: "read" | "reread" | "follow" = "read",
+  ) => {
+    const row = await load(code);
+    return enqueueBrowserCommand(ctx.db, row.id, {
+      commandId: crypto.randomUUID(),
+      generation: row.dispatchEventId!,
+      piTaskId: crypto.randomUUID(),
+      kind,
+      url,
+    });
+  };
+  const report = (
+    grant: ActiveGrant,
+    command: { id: string; claimToken: string; url: string },
+    page: Partial<BrowserCommandObservation>,
+  ) =>
+    reportBrowserCommandResult(ctx.db, grant, command.id, {
+      outcome: "completed",
+      claimToken: command.claimToken,
+      observation: {
+        url: command.url,
+        finalUrl: command.url,
+        origin: ORIGIN,
+        title: "Order details",
+        kind: "order",
+        headings: [],
+        text: "",
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+        ...page,
+      },
+    });
+  const claimed = async (grant: ActiveGrant) => {
+    const { command } = await claimNextBrowserCommand(ctx.db, grant);
+    if (!command) throw new Error("No command was handed out");
+    return command;
+  };
+
+  it("starts one private Run on the browser that found the order", async () => {
+    const home = await household();
+    const target = await home.order("SYN-1001");
+    expect(await home.admit()).toBeNull();
+    expect(await home.check()).toEqual(["SYN-1001"]);
+
+    const started = await Promise.all([home.admit(), home.admit()]);
+    expect(started.filter(Boolean)).toHaveLength(1);
+    const code = started.find(Boolean)!;
+    expect(await load(code)).toMatchObject({
+      trigger: "scheduled",
+      cause: "scheduled",
+      status: "running",
+      input: {
+        mode: "repair",
+        includedOnly: true,
+        purchaseShortcode: target.shortcode,
+        initialUrl: pageOf("SYN-1001"),
+        targetGrantId: home.primary.grantId,
+      },
+    });
+    expect(await home.admit()).toBeNull();
+    await finish(code);
+    expect(await home.admit()).toBeNull();
+    expect(await repairs()).toBe(1);
+  });
+
+  it("starts once more for new money or a new start page, and for nothing else", async () => {
+    const home = await household();
+    const target = await home.order("SYN-1001");
+    await home.check();
+    await finish(await home.admit());
+    const change = (set: Partial<typeof purchase.$inferInsert>) =>
+      q().update(purchase).set(set).where(eq(purchase.id, target.id));
+
+    await change({ displayLabel: "Renamed" });
+    expect(await home.admit()).toBeNull();
+
+    // The bank's charge arrives.
+    await insert(ctx.db, "expense", {
+      name: "Synthetic store",
+      purchaseId: target.id,
+      date: today(),
+      cost: 1200n,
+      lineBasis: "allocation",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    await finish(await home.admit());
+    expect(await home.admit()).toBeNull();
+
+    await q()
+      .insert(browserOrderLocator)
+      .values({
+        ledgerPartyId: home.party.id,
+        vendorId: home.vendor.id,
+        purchaseId: target.id,
+        orderKey: "order:SYN-1001",
+        verifiedAt: new Date(),
+        detailUrl: `${ORIGIN}/account/orders/SYN-1001`,
+      });
+    const moved = await home.admit();
+    expect((await load(moved)).input).toMatchObject({
+      initialUrl: `${ORIGIN}/account/orders/SYN-1001`,
+    });
+    await finish(moved);
+    expect(await home.admit()).toBeNull();
+    expect(await repairs()).toBe(3);
+  });
+
+  it("needs this browser's own found check for the same login", async () => {
+    const home = await household();
+    await home.order("SYN-1001");
+    await home.check(false);
+    expect(await home.admit()).toBeNull();
+
+    await home.order("SYN-1002");
+    await home.check();
+    const second = await browser(ctx.actor.userId);
+    expect(await home.admit(second)).toBeNull();
+    const otherLogin = {
+      ...home.profile,
+      accountIdentityDigest: await sha256Hex("another login"),
+    };
+    expect(await home.admit(home.primary, otherLogin)).toBeNull();
+
+    const partnerId = testUserId("synthetic-partner");
+    await q().insert(user).values({
+      id: partnerId,
+      name: "Synthetic partner",
+      email: "partner@example.test",
+      updatedAt: new Date(),
+    });
+    const partner = await member(
+      { ...ctx.actor, userId: partnerId },
+      home.vendor.id,
+      "Synthetic partner",
+    );
+    expect(await home.admit(partner.primary, partner.profile)).toBeNull();
+    expect(await home.admit(partner.primary, home.profile)).toBeNull();
+
+    const code = await home.admit();
+    expect((await load(code)).input).toMatchObject({
+      initialUrl: pageOf("SYN-1002"),
+    });
+    // Neither the member's other browser nor the partner's gets the page.
+    expect(await visit(code, pageOf("SYN-1002"))).toMatchObject({
+      status: "queued",
+    });
+    for (const grant of [second, partner.primary])
+      expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
+        command: null,
+      });
+    expect((await claimed(home.primary)).url).toBe(pageOf("SYN-1002"));
+  });
+
+  it("admits a purchase without an account only when it is the member's and was found", async () => {
+    const home = await household();
+    const pinned = await home.order("SYN-1001", {
+      account: "none",
+      pinned: true,
+    });
+    await home.order("SYN-1002", { account: "none" });
+    expect(await home.admit()).toBeNull();
+    expect(await home.check()).toEqual(["SYN-1001"]);
+    const code = await home.admit();
+    expect((await load(code)).input).toMatchObject({
+      purchaseShortcode: pinned.shortcode,
+    });
+    await finish(code);
+    expect(await home.admit()).toBeNull();
+  });
+
+  it("starts nothing once the grant is gone", async () => {
+    const home = await household();
+    await home.order("SYN-1001");
+    await home.check();
+    await revokeMemberGrant(ctx.db, ctx.actor.userId, home.primary.grantId);
+    expect(await home.admit()).toBeNull();
+    expect(await repairs()).toBe(0);
+  });
+
+  it("skips purchases that no longer need their items from a page", async () => {
+    const home = await household();
+    const orders = [
+      await home.order("SYN-1001"),
+      await home.order("SYN-1002"),
+      await home.order("SYN-1003"),
+      await home.order("SYN-1004"),
+    ] as const;
+    await home.check();
+    const [waived, cancelled, expected, listed] = orders;
+    await setDataException(
+      ctx.db,
+      {
+        entityId: waived.shortcode,
+        check: "purchase_itemization",
+        reason: "history_expired",
+        note: "The synthetic archive expired.",
+      },
+      ctx.actor,
+    );
+    await q()
+      .update(purchase)
+      .set({ lifecycleDisposition: "cancelled" })
+      .where(eq(purchase.id, cancelled.id));
+    await q()
+      .update(purchase)
+      .set({ itemizationExpectation: "not_expected" })
+      .where(eq(purchase.id, expected.id));
+    await insert(ctx.db, "expense", {
+      name: "Synthetic mug",
+      purchaseId: listed.id,
+      date: today(),
+      cost: 1200n,
+      lineBasis: "item_line",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    expect(await home.admit()).toBeNull();
+  });
+
+  it("leaves a purchase alone while a member repairs it and after", async () => {
+    const home = await household();
+    const target = await home.order("SYN-1001");
+    await home.check();
+    const { runShortcode } = await startPurchaseRepairRun(
+      ctx.db,
+      { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+      {
+        ...home.party,
+        shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+      },
+      {
+        purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+        mode: "investigate",
+      },
+    );
+    expect(await home.admit()).toBeNull();
+    await finish(runShortcode);
+    expect(await home.admit()).toBeNull();
+  });
+
+  it("refuses a start page that is not this store's order page", async () => {
+    const home = await household();
+    await home.order("SYN-1001");
+    await home.check();
+    for (const orderUrlTemplate of [
+      "https://elsewhere.example/orders/{orderId}",
+      "javascript:open('{orderId}')",
+      `${ORIGIN}/orders`,
+      `${ORIGIN}/orders/latest#{orderId}`,
+      `${ORIGIN}/orders/{orderId}-1`,
+      null,
+    ]) {
+      await q()
+        .update(vendorTable)
+        .set({ orderUrlTemplate })
+        .where(eq(vendorTable.id, home.vendor.id));
+      expect([orderUrlTemplate, await home.admit()]).toEqual([
+        orderUrlTemplate,
+        null,
+      ]);
+    }
+  });
+
+  it("starts nothing when two stores claim the page's host", async () => {
+    const home = await household();
+    await home.order("SYN-1001");
+    await home.check();
+    const twin = await insert(ctx.db, "vendor", {
+      name: "Synthetic twin store",
+      website: ORIGIN,
+      browserDomains: [HOST],
+    });
+    await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: home.party.id,
+      vendorId: twin.id,
+    });
+    expect(await home.admit()).toBeNull();
+  });
+
+  it("stops at the switch, the quiet hours and the sample limits", async () => {
+    const home = await household();
+    for (const n of [1, 2, 3, 4])
+      await home.order(`SYN-100${n}`, { daysAgo: 5 - n });
+    await home.check();
+
+    await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+    expect(await home.admit()).toBeNull();
+    await setRepairWritesSwitch(ctx.db, { enabled: false, unattended: true });
+    expect(await home.admit()).toBeNull();
+    await setRepairWritesSwitch(ctx.db, { enabled: true });
+
+    for (const time of ["22:50", "23:30", "06:30"]) {
+      setHouseholdClock(`2026-01-15T${time}:00-08:00`);
+      expect([time, await home.admit()]).toEqual([time, null]);
+    }
+    setHouseholdClock("2026-01-15T12:00:00-08:00");
+
+    const newestFirst = [];
+    for (let i = 0; i < 4; i++) {
+      const code = await home.admit();
+      if (!code) break;
+      newestFirst.push((await load(code)).input);
+      await finish(code);
+    }
+    expect(newestFirst).toMatchObject(
+      ["SYN-1004", "SYN-1003", "SYN-1002"].map((orderId) => ({
+        initialUrl: pageOf(orderId),
+      })),
+    );
+    // A new day admits the fourth, until the whole sample is spent.
+    await q()
+      .update(run)
+      .set({ createdAt: sql`${run.createdAt} - interval '2 days'` })
+      .where(eq(run.trigger, "scheduled"));
+    const spend = async (total: number) => {
+      const used = await repairs();
+      for (let i = used; i < total; i++)
+        await insert(ctx.db, "run", {
+          actorUserId: ctx.actor.userId,
+          actorName: "Synthetic member",
+          actorEmail: "",
+          actorLedgerPartyShortcode: home.party.shortcode,
+          actorLedgerPartyName: home.party.name,
+          actorLedgerPartyKind: "person",
+          ledgerPartyId: home.party.id,
+          purpose: "purchase_repair",
+          trigger: "scheduled",
+          status: "completed",
+          clientKey: `purchase-gap:synthetic-${i}`,
+          createdAt: new Date(Date.now() - 3 * 86_400_000),
+        });
+    };
+    await spend(10);
+    expect(await home.admit()).toBeNull();
+    await q().delete(run).where(eq(run.clientKey, "purchase-gap:synthetic-9"));
+    expect(await home.admit()).not.toBeNull();
+  });
+
+  describe("under way", () => {
+    async function started() {
+      const home = await household();
+      await home.order("SYN-1001");
+      await home.check();
+      return { home, code: await home.admit() };
+    }
+
+    it("visits its order page and no other", async () => {
+      const { home, code } = await started();
+      const other = `${ORIGIN}/orders/SYN-2002`;
+      for (const url of [
+        `${ORIGIN}/`,
+        `${ORIGIN}/orders`,
+        other,
+        "https://elsewhere.example/orders/SYN-1001",
+      ])
+        expect([url, await visit(code, url)]).toMatchObject([
+          url,
+          { status: "refused" },
+        ]);
+      expect(await visit(code, pageOf("SYN-1001"))).toMatchObject({
+        status: "queued",
+      });
+      const command = await claimed(home.primary);
+      expect(
+        await report(home.primary, command, {
+          text: "Order SYN-1001",
+          links: [
+            { href: other, ref: "1", label: "Another order", kind: "order" },
+          ],
+        }),
+      ).toMatchObject({ accepted: true });
+      for (const kind of ["read", "follow", "reread"] as const)
+        expect([kind, await visit(code, other, kind)]).toMatchObject([
+          kind,
+          { status: "refused" },
+        ]);
+      expect(await visit(code, pageOf("SYN-1001"), "reread")).toMatchObject({
+        status: "queued",
+      });
+    });
+
+    it("checks no unassigned purchase while the flag is off", async () => {
+      const home = await household();
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      await home.order("SYN-1001", { account: "none", pinned: true });
+      expect(await home.check()).toEqual([]);
+    });
+
+    it("replays no page once the order number changes", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), {
+        text: "Order SYN-1001",
+      });
+      await q()
+        .update(purchase)
+        .set({ orderId: "SYN-2002" })
+        .where(eq(purchase.orderId, "SYN-1001"));
+      expect((await visit(code, pageOf("SYN-1001"))).status).toBe("refused");
+    });
+
+    it("notes a sign-in page on another host", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), {
+        finalUrl: "https://auth.example/signin",
+        challenge: { detected: true, reason: "login_required" },
+      });
+      expect((await visit(code, pageOf("SYN-1001"), "reread")).status).toBe(
+        "refused",
+      );
+    });
+
+    it("starts nothing at a store that asked for a sign-in until it finds an order", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), {
+        challenge: { detected: true, reason: "login_required" },
+      });
+      await finish(code);
+      await q()
+        .update(purchase)
+        .set({ statedTotal: 2200n })
+        .where(eq(purchase.orderId, "SYN-1001"));
+      expect(await home.admit()).toBeNull();
+      await home.order("SYN-1002", { daysAgo: 3 });
+      expect(await home.check()).toContain("SYN-1002");
+      expect(await home.admit()).not.toBeNull();
+    });
+
+    it.each([
+      "/orders/SYN-1001",
+      "/find?orderId=SYN-1001",
+      "/%6Frders?orderId=SYN-1001",
+      "/orders/SYN-1001?page=2",
+    ])("drops a page with several orders at %s", async (path) => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      const title = "My purchases";
+      const finalUrl = ORIGIN + path;
+      const lines = [
+        "Order #SYN-1001",
+        "SYN-1001   Dec 12   $12.00   Mug",
+        "SYN-2002   Dec 13   $88.00   Chair",
+      ];
+      const inspection = captureWasm.inspect_page_bundle({
+        pageUrl: finalUrl,
+        title,
+        lines,
+        compactText: lines.join("\n"),
+        jsonLd: [],
+      });
+      const kind =
+        inspection.kind === "order" && inspection.conflictingOrderIds
+          ? "order_list"
+          : browserCommandObservation.shape.kind.parse(inspection.kind);
+      const result = await report(home.primary, await claimed(home.primary), {
+        kind,
+        title,
+        finalUrl,
+        text: lines.join("\n"),
+      });
+      const obs = (await q().select().from(browserAgentCommand))[0]
+        ?.observation;
+      expect([kind, result.status, !!obs]).toEqual(["order", "failed", false]);
+    });
+
+    it("does not start at an encoded history address", async () => {
+      const home = await household();
+      await home.order("SYN-1001");
+      await home.check();
+      await q()
+        .update(vendorTable)
+        .set({ orderUrlTemplate: ORIGIN + "/%6Frders?orderId={orderId}" })
+        .where(eq(vendorTable.id, home.vendor.id));
+      expect(await home.admit()).toBeNull();
+    });
+
+    it("drops another order's page that mentions this one", async () => {
+      const { home, code } = await started();
+      const url = pageOf("SYN-1001");
+      await visit(code, url);
+      const lines = [
+        "Order #SYN-2002",
+        "Mug   $88.00",
+        "Buy it again from SYN-1001",
+      ];
+      const inspection = captureWasm.inspect_page_bundle({
+        pageUrl: url,
+        title: "Order details",
+        lines,
+        compactText: lines.join("\n"),
+        jsonLd: [],
+      });
+      const kind =
+        inspection.kind === "order" && inspection.conflictingOrderIds
+          ? "order_list"
+          : inspection.kind;
+      const result = await report(home.primary, await claimed(home.primary), {
+        kind: browserCommandObservation.shape.kind.parse(kind),
+        text: lines.join("\n"),
+      });
+      expect([kind, inspection.orderId, result.status]).toEqual([
+        "order",
+        "SYN-2002",
+        "failed",
+      ]);
+    });
+
+    it("makes a stop wait for a page being kept, then withholds it", async () => {
+      const { home, code } = await started();
+      const { id } = await load(code);
+      await visit(code, pageOf("SYN-1001"));
+      const command = await claimed(home.primary);
+      const waiting = (count: number) =>
+        expect
+          .poll(
+            async () =>
+              (
+                await q().execute<{ count: number }>(
+                  sql`SELECT count(*)::int AS count FROM pg_stat_activity
+                    WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`,
+                )
+              ).rows[0]?.count,
+            { timeout: 5000, interval: 20 },
+          )
+          .toBe(count);
+      let settled: Promise<unknown> = Promise.resolve();
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await repositoryQueries(tx)
+          .select()
+          .from(browserAgentCommand)
+          .for("update");
+        const kept = report(home.primary, command, {
+          text: "Order SYN-1001",
+        });
+        await waiting(1);
+        const stop = setRepairWritesSwitch(ctx.db, {
+          enabled: true,
+          unattended: false,
+        });
+        await waiting(2);
+        settled = Promise.all([kept, stop]);
+      });
+      await settled;
+      expect(await q().select().from(browserAgentCommand)).toMatchObject([
+        { status: "completed" },
+      ]);
+      expect(
+        await readBrowserCommand(ctx.db, id, { commandId: command.id }),
+      ).toMatchObject({ status: "cancelled", observation: null });
+    });
+
+    it.each(["switch", "waiver", "edit"])(
+      "writes nothing after a change during the second reading: %s",
+      async (action) => {
+        const { target, itemize } = await readyToItemize();
+        const result = await itemize("key", async () => {
+          if (action === "switch")
+            await setRepairWritesSwitch(ctx.db, {
+              enabled: true,
+              unattended: false,
+            });
+          if (action === "waiver")
+            await setDataException(
+              ctx.db,
+              {
+                entityId: target.shortcode,
+                check: "purchase_itemization",
+                reason: "history_expired",
+                note: "Synthetic archive expired.",
+              },
+              ctx.actor,
+            );
+          if (action === "edit")
+            await q()
+              .update(purchase)
+              .set({ orderId: "SYN-2002" })
+              .where(eq(purchase.id, target.id));
+        });
+        expect(result).toMatchObject({
+          status: "refused",
+          reason: action === "switch" ? "stopped" : "different_purchase",
+        });
+      },
+    );
+
+    it("delivers no page once the order number changes", async () => {
+      const { home, code } = await started();
+      const row = await load(code);
+      await visit(code, pageOf("SYN-1001"));
+      const cmd = await claimed(home.primary);
+      await report(home.primary, cmd, { text: "Order SYN-1001" });
+      await q()
+        .update(purchase)
+        .set({ orderId: "SYN-2002" })
+        .where(eq(purchase.orderId, "SYN-1001"));
+      const result = await readBrowserCommand(ctx.db, row.id, {
+        commandId: cmd.id,
+      });
+      expect(result.status).not.toEqual("completed");
+    });
+
+    it("drops a page still being read when a member stops it", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      const cmd = await claimed(home.primary);
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      await report(home.primary, cmd, { text: "Order SYN-1001" });
+      expect(
+        (await q().select().from(browserAgentCommand))[0]?.observation,
+      ).toBeNull();
+    });
+
+    it("withholds a page it already has after a stop", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), {
+        text: "Order SYN-1001",
+      });
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      expect((await visit(code, pageOf("SYN-1001"))).status).toBe("refused");
+    });
+
+    it("drops an order history that links to no order", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      const title = "My purchases";
+      const finalUrl = ORIGIN + "/orders";
+      const lines = [
+        "SYN-1001   Dec 12   $12.00   Mug",
+        "SYN-2002   Dec 13   $88.00   Chair",
+      ];
+      const inspection = captureWasm.inspect_page_bundle({
+        pageUrl: finalUrl,
+        title,
+        lines,
+        compactText: lines.join("\n"),
+        jsonLd: [],
+      });
+      const kind =
+        inspection.kind === "order" && inspection.conflictingOrderIds
+          ? "order_list"
+          : browserCommandObservation.shape.kind.parse(inspection.kind);
+      await report(home.primary, await claimed(home.primary), {
+        kind,
+        title,
+        finalUrl,
+        text: lines.join("\n"),
+      });
+      expect(
+        (await q().select().from(browserAgentCommand))[0]?.observation,
+      ).toBeNull();
+    });
+
+    it("drops a page about a split of the order", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), {
+        text: "Order SYN-1001-2",
+      });
+      expect(
+        (await q().select().from(browserAgentCommand))[0]?.observation,
+      ).toBeNull();
+    });
+
+    it("visits nothing once the grant is gone", async () => {
+      const { home, code } = await started();
+      await revokeMemberGrant(ctx.db, ctx.actor.userId, home.primary.grantId);
+      expect((await visit(code, pageOf("SYN-1001"))).status).toBe("refused");
+    });
+
+    it("stops when the order number changes", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await q()
+        .update(purchase)
+        .set({ orderId: "SYN-2002" })
+        .where(eq(purchase.orderId, "SYN-1001"));
+      expect(
+        (await claimNextBrowserCommand(ctx.db, home.primary)).command,
+      ).toBeNull();
+    });
+
+    it("stays unattended through resume, redispatch and funding", async () => {
+      const { code } = await started();
+      const original = await load(code);
+      const control = (
+        action: "pause" | "resume" | "retry_dispatch" | "retry",
+      ) => controlRun(ctx.db, ctx.actor, { runPublicId: code!, action });
+      const host = runServicesFor(
+        fromPartial<Env>({
+          HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
+        }),
+        { waitUntil: () => {} },
+        original.id,
+      );
+      let last = original.dispatchEventId!;
+      const check = async () => {
+        const row = await load(code);
+        expect(row.trigger).toBe("scheduled");
+        expect(row.dispatchEventId).not.toBe(last);
+        expect(await host.canDispatchCoordinator(last)).toBe(false);
+        await expect(host.admitInference("paid")).rejects.toThrow(
+          /only allows included/,
+        );
+        last = row.dispatchEventId!;
+        expect(await host.canDispatchCoordinator(last)).toBe(true);
+        expect(await host.loadScope()).toMatchObject({
+          unattended: true,
+          includedOnly: true,
+          generation: last,
+        });
+      };
+      await control("retry_dispatch");
+      await check();
+      await pauseRunForAuthorization(ctx.db, original.id);
+      await resumeAuthorizedRuns(ctx.db, ctx.actor.userId);
+      await check();
+      await control("pause");
+      await control("resume");
+      await check();
+      await q()
+        .update(run)
+        .set({
+          status: "needs_review",
+          failureCode: "execution_limit",
+          updatedAt: new Date(Date.now() - 5000),
+        })
+        .where(eq(run.id, original.id));
+      expect(
+        await redispatchFundingPausedImports(ctx.db, new Date(), {
+          includedAvailable: false,
+        }),
+      ).toBe(0);
+      expect(
+        await redispatchFundingPausedImports(ctx.db, new Date(), {
+          includedAvailable: true,
+        }),
+      ).toBe(1);
+      await check();
+      await q()
+        .update(run)
+        .set({ status: "failed" })
+        .where(eq(run.id, original.id));
+      await expect(control("retry")).rejects.toThrow(/targets|retry/);
+      expect(await repairs()).toBe(1);
+    });
+
+    it("does not open the history through a template with a fragment", async () => {
+      const home = await household();
+      await home.order("SYN-1001");
+      await home.check();
+      await q()
+        .update(vendorTable)
+        .set({ orderUrlTemplate: ORIGIN + "/orders#{orderId}" })
+        .where(eq(vendorTable.id, home.vendor.id));
+      expect(await home.admit()).toBeNull();
+    });
+
+    it.each([3, 10])(
+      "gives the last of %s starts to one of two members",
+      async (cap) => {
+        const home = await household();
+        await home.order("SYN-1001");
+        await home.check();
+        const partnerId = testUserId("synthetic-partner");
+        await q().insert(user).values({
+          id: partnerId,
+          name: "Synthetic partner",
+          email: "partner@example.test",
+          updatedAt: new Date(),
+        });
+        const partner = await member(
+          { ...ctx.actor, userId: partnerId },
+          home.vendor.id,
+          "Synthetic partner",
+        );
+        await insert(ctx.db, "purchase", {
+          date: today(),
+          displayLabel: "Synthetic order",
+          vendorId: home.vendor.id,
+          vendorAccountId: partner.account.id,
+          orderId: "SYN-1002",
+          itemizationExpectation: "required",
+        });
+        expect(
+          await home.check(true, partner.primary, partner.profile),
+        ).toContain("SYN-1002");
+        for (let i = 0; i < cap - 1; i++)
+          await insert(ctx.db, "run", {
+            actorUserId: ctx.actor.userId,
+            actorName: "Synthetic",
+            actorEmail: "",
+            actorLedgerPartyShortcode: home.party.shortcode,
+            actorLedgerPartyName: home.party.name,
+            actorLedgerPartyKind: "person",
+            ledgerPartyId: home.party.id,
+            purpose: "purchase_repair",
+            trigger: "scheduled",
+            status: "completed",
+            clientKey: "purchase-gap:other-" + i,
+            createdAt: new Date(Date.now() - (cap === 3 ? 0 : 3 * 86400000)),
+          });
+        const results = await Promise.all([
+          home.admit(),
+          home.admit(partner.primary, partner.profile),
+        ]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+        expect(await repairs()).toBe(cap);
+      },
+    );
+
+    it("does not carry a check over to another purchase with the same number", async () => {
+      const home = await household();
+      const first = await home.order("SYN-1001");
+      await home.check();
+      await q()
+        .update(purchase)
+        .set({ orderId: null })
+        .where(eq(purchase.id, first.id));
+      await home.order("SYN-1001");
+      expect(await home.admit()).toBeNull();
+    });
+
+    it("does not ask a store again after a sign-in page", async () => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), {
+        challenge: { detected: true, reason: "login_required" },
+      });
+      expect(await visit(code, pageOf("SYN-1001"), "reread")).toMatchObject({
+        status: "refused",
+      });
+    });
+
+    it("is left alone when a member starts their own repair", async () => {
+      const { home, code } = await started();
+      const row = await load(code);
+      const purchaseShortcode = parseShortcodeFor(
+        "purchase",
+        (await q().select().from(purchase))[0]!.shortcode,
+      );
+      const manual = await startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        { purchaseShortcode, mode: "repair" },
+      );
+      expect(manual.runShortcode).not.toBe(code);
+      expect(await load(code)).toMatchObject({
+        trigger: "scheduled",
+        dispatchEventId: row.dispatchEventId,
+        input: { includedOnly: true },
+      });
+    });
+
+    /** A Run that has read its page, up to the write. */
+    async function readyToItemize() {
+      const home = await household();
+      const target = await home.order("SYN-1001");
+      const day = target.date!;
+      const card = await insert(ctx.db, "financialAccount", {
+        name: "Synthetic card",
+        identity: { kind: "cash" },
+        ledgerPartyId: home.party.id,
+        cardNumbers: [
+          {
+            last4: "4242",
+            kind: "primary",
+            validFrom: null,
+            validTo: null,
+            note: null,
+          },
+        ],
+      });
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 2000n,
+        transactionDate: day,
+        postedDate: day,
+        merchant: home.vendor.name,
+      });
+      await q()
+        .update(purchase)
+        .set({ statedTotal: 2000n })
+        .where(eq(purchase.id, target.id));
+      await insert(ctx.db, "expense", {
+        purchaseId: target.id,
+        name: home.vendor.name,
+        cost: 2000n,
+        date: day,
+        lineBasis: "allocation",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+      });
+      await q().insert(financialTransactionAllocation).values({
+        transactionId: charge.id,
+        purchaseId: target.id,
+        amountMinor: 2000n,
+      });
+      await home.check();
+      const code = await home.admit();
+      const active = await load(code);
+      await visit(code, pageOf("SYN-1001"));
+      const command = await claimed(home.primary);
+      await report(home.primary, command, {
+        text: `Order SYN-1001
+Order placed ${day}
+Pine mug
+Qty: 1
+$12.00
+Oak tray
+Qty: 1
+$8.00
+Grand total $20.00
+Payment method
+Visa ending in 4242 $20.00`,
+      });
+      const claim = {
+        orderId: "SYN-1001",
+        orderedAt: day,
+        currency: "USD",
+        total: 20,
+        subtotal: null,
+        lines: [
+          { title: "Pine mug", amount: 12 },
+          { title: "Oak tray", amount: 8 },
+        ].map((line) => ({
+          ...line,
+          quantity: 1,
+          unit: null,
+          unitPrice: null,
+        })),
+        charges: [],
+        payments: [
+          {
+            tender: "card" as const,
+            label: "Visa ending in 4242",
+            amount: 20,
+            cardLastFour: "4242",
+          },
+        ],
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment" as const,
+        confidence: "high" as const,
+        warnings: [],
+      };
+      const pageRef = await browserPageReference(command.id);
+      const itemize = (requestKey = "first", during = async () => {}) =>
+        itemizePurchase(
+          ctx.db,
+          { ...ctx.actor, writeSource: "pi_repair" },
+          (db, work) =>
+            withTransactionDatabase(db, (tx) =>
+              work(tx, {
+                runId: active.id,
+                generation: active.dispatchEventId!,
+              }),
+            ),
+          {
+            requestKey,
+            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+            pageRef,
+            order: claim,
+          },
+          {
+            read: async () => (
+              await during(),
+              {
+                order: claimAsExtraction(claim),
+                model: "synthetic-reader",
+              }
+            ),
+          },
+        );
+      return { home, target, code, itemize };
+    }
+
+    it("itemizes its own purchase unless stopped, and never after an undo", async () => {
+      const { home, target, code, itemize } = await readyToItemize();
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      expect(await itemize()).toMatchObject({
+        status: "refused",
+        reason: "stopped",
+      });
+      // The other flag alone brings it back: each keeps its own value.
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: true });
+      await setRepairWritesSwitch(ctx.db, { enabled: true });
+      const receipt = await itemize();
+      if (receipt.status !== "applied")
+        throw new Error(JSON.stringify(receipt));
+      expect(receipt.expenseShortcodes).toHaveLength(2);
+      await finish(code);
+      expect(await home.admit()).toBeNull();
+
+      await undoPurchaseItemization(
+        ctx.db,
+        { ...ctx.actor, writeSource: "repair_undo" },
+        { purchaseId: target.id, receiptRef: receipt.receiptRef },
+      );
+      // Even new evidence does not reopen what a member took back.
+      await q()
+        .update(purchase)
+        .set({ statedTotal: 2100n })
+        .where(eq(purchase.id, target.id));
+      expect(await home.admit()).toBeNull();
+      expect(await repairs()).toBe(1);
+    });
+
+    it.each([
+      "waived",
+      "cancelled",
+      "revoked",
+      "not_expected",
+      "undo",
+      "account",
+      "number",
+    ])(
+      "writes nothing once the purchase is no longer the one: %s",
+      async (why) => {
+        const { home, target, itemize } = await readyToItemize();
+        if (why === "waived")
+          await setDataException(
+            ctx.db,
+            {
+              entityId: target.shortcode,
+              check: "purchase_itemization",
+              reason: "history_expired",
+              note: "Synthetic archive expired.",
+            },
+            ctx.actor,
+          );
+        if (why === "cancelled")
+          await q()
+            .update(purchase)
+            .set({ lifecycleDisposition: "cancelled" })
+            .where(eq(purchase.id, target.id));
+        if (why === "not_expected")
+          await q()
+            .update(purchase)
+            .set({ itemizationExpectation: "not_expected" })
+            .where(eq(purchase.id, target.id));
+        if (why === "revoked")
+          await revokeMemberGrant(
+            ctx.db,
+            ctx.actor.userId,
+            home.primary.grantId,
+          );
+
+        if (why === "undo") {
+          const first = await itemize("earlier");
+          if (first.status !== "applied") throw Error("fixture");
+          await undoPurchaseItemization(
+            ctx.db,
+            { ...ctx.actor, writeSource: "repair_undo" },
+            { purchaseId: target.id, receiptRef: first.receiptRef },
+          );
+        }
+        if (why === "account") {
+          await q()
+            .update(vendorAccount)
+            .set({ deletedAt: new Date() })
+            .where(eq(vendorAccount.id, home.account.id));
+          const replacement = await insert(ctx.db, "vendorAccount", {
+            ledgerPartyId: home.party.id,
+            vendorId: home.vendor.id,
+          });
+          await q()
+            .update(purchase)
+            .set({ vendorAccountId: replacement.id })
+            .where(eq(purchase.id, target.id));
+        }
+        if (why === "number")
+          await q()
+            .update(purchase)
+            .set({ orderId: "SYN-2002" })
+            .where(eq(purchase.id, target.id));
+        const result = await itemize().catch((error: Error) => ({
+          status: "threw",
+          reason: error.message,
+        }));
+        expect(result).toMatchObject(
+          why === "revoked"
+            ? { status: "threw" }
+            : { status: "refused", reason: "different_purchase" },
+        );
+      },
+    );
+
+    it.each([
+      ["an order list", { text: "Order SYN-1001\nSYN-2002" }, "order_list"],
+      ["another page", { text: "Welcome back" }, "other_page"],
+      [
+        "a sign-in page",
+        { challenge: { detected: true, reason: "login_required" as const } },
+        "login_required",
+      ],
+    ])("keeps nothing from %s", async (_name, page, errorCode) => {
+      const { home, code } = await started();
+      await visit(code, pageOf("SYN-1001"));
+      await report(home.primary, await claimed(home.primary), page);
+      const [stored] = await q().select().from(browserAgentCommand);
+      expect(stored).toMatchObject({
+        status: "failed",
+        errorCode,
+        observation: null,
+      });
+    });
+
+    it("stops at quiet hours and at the switch", async () => {
+      const { home, code } = await started();
+      setHouseholdClock("2026-01-15T22:59:00-08:00");
+      expect(await visit(code, pageOf("SYN-1001"))).toMatchObject({
+        status: "queued",
+      });
+      setHouseholdClock("2026-01-15T23:01:00-08:00");
+      const idle = { command: null };
+      expect(await claimNextBrowserCommand(ctx.db, home.primary)).toMatchObject(
+        idle,
+      );
+      expect(await visit(code, pageOf("SYN-1001"), "reread")).toMatchObject({
+        status: "refused",
+      });
+
+      setHouseholdClock("2026-01-16T12:00:00-08:00");
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      expect(await claimNextBrowserCommand(ctx.db, home.primary)).toMatchObject(
+        idle,
+      );
+      expect(await q().select().from(browserAgentCommand)).toMatchObject([
+        { status: "cancelled" },
+      ]);
+      expect(await visit(code, pageOf("SYN-1001"))).toMatchObject({
+        status: "refused",
+      });
+    });
+  });
+});

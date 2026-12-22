@@ -34,6 +34,7 @@ import {
   type BrowserRepairUndoRecord,
   type BrowserUndoDecisionInput,
   type PurchaseRepairRunInput,
+  type RepairAdmission,
   type StartPurchaseRepairInput,
   type StartPurchaseRepairOut,
 } from "@cubby/schemas/browser-repair";
@@ -225,6 +226,7 @@ import {
   matchesProductTitles,
 } from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
+import { isUnattended } from "../policy/unattended-repair";
 import { reviewedProposal } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
@@ -810,6 +812,8 @@ export async function startPurchaseRepairRun(
     beforeWrite?: (tx: Database) => Promise<void>;
     targetGrantId?: string;
     initialObservation?: BrowserCommandObservation;
+    /** Nobody asked for this Run. The key admits it once. */
+    scheduled?: { clientKey: string; admission: RepairAdmission };
   },
 ): Promise<StartPurchaseRepairOut> {
   const input = await resolveRepairTarget(
@@ -995,16 +999,23 @@ export async function startPurchaseRepairRun(
     };
   }
 
+  const scheduled = options?.scheduled;
+  const trigger = scheduled
+    ? runTrigger.enum.scheduled
+    : runTrigger.enum.manual;
+
   const created = await withTransaction(db, async (tx) => {
     if (options?.beforeWrite) {
       await options.beforeWrite(databaseForTransaction(tx));
     }
     const id = runEntityId.parse(crypto.randomUUID());
     const eventId = crypto.randomUUID();
-    const persistedRunInput: PurchaseRepairRunInput = options?.targetGrantId
-      ? { ...runInput, targetGrantId: options.targetGrantId }
-      : runInput;
-    if (persistedRunInput.kind === "purchase_repair") {
+    const persistedRunInput: PurchaseRepairRunInput = {
+      ...runInput,
+      ...(options?.targetGrantId && { targetGrantId: options.targetGrantId }),
+      ...(scheduled && { admission: scheduled.admission }),
+    };
+    if (persistedRunInput.kind === "purchase_repair" && !scheduled) {
       // A repeat click joins the same grant and selection. Only the creator
       // seeds the Run. New evidence belongs to an explicit browser_reread.
       const active = await joinActiveManualRun(tx, member, {
@@ -1044,8 +1055,9 @@ export async function startPurchaseRepairRun(
       vendorAccountId: runVendorAccountId,
       purpose: runPurpose.enum.purchase_repair,
       coordinatorModel: coordinatorModelFor("purchase_repair"),
-      trigger: runTrigger.enum.manual,
-      cause: "member_request",
+      trigger,
+      cause: scheduled ? "scheduled" : "member_request",
+      clientKey: scheduled?.clientKey ?? null,
       status: "running",
       dispatchEventId: eventId,
       agentSessionId: importRunAgentIdentity(id, "purchase_repair"),
@@ -1056,8 +1068,8 @@ export async function startPurchaseRepairRun(
       runId: row.id,
       purpose: runPurpose.enum.purchase_repair,
       eventId,
-      trigger: runTrigger.enum.manual,
-      memberRequested: true,
+      trigger,
+      memberRequested: !scheduled,
       isNewRun: true,
     });
     // Persist a validated fresh tab observation as completed seed command
@@ -3876,7 +3888,9 @@ export async function saveBrowserRepairProposal(
   const proposalHash = await computeProposalHash(boundProposal);
 
   const isFindingsOnly =
-    loaded.input.mode === "investigate" || boundProposal.actions.length === 0;
+    loaded.input.mode === "investigate" ||
+    isUnattended(loaded.run) ||
+    boundProposal.actions.length === 0;
 
   // Partition repair actions into Tier 1-2 (auto-apply with Undo) vs Tier 3-4 (member review).
   const partition = isFindingsOnly
@@ -4551,6 +4565,7 @@ export async function respondBrowserIntervention(
           {
             input: next.data,
             member: { userId: actor.userId, ledgerPartyId: party.id },
+            run: scope.public,
           },
           {
             runId: scope.public.runId,
@@ -8043,7 +8058,7 @@ export async function startBrowserInvestigateFromGrant(
   };
 }
 
-async function resolveGrantParty(
+export async function resolveGrantParty(
   db: Database,
   grant: ActiveGrant,
 ): Promise<CurrentParty> {

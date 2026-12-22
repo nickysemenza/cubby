@@ -39,6 +39,7 @@ import {
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
 import { browserDisplayLabel } from "../policy/browser-policy";
+import { unattendedSwitchHint } from "./itemization-switch";
 
 /** The member a Browser Companion key or Cubby session speaks for. */
 export type CaptureMember = { userId: UserId; ledgerPartyId: LedgerPartyId };
@@ -187,6 +188,8 @@ export type GrantLookup =
       grant: GrantRow;
       member: CaptureMember;
       memberName: string;
+      /** See {@link unattendedSwitchHint}. */
+      unattended?: boolean;
     };
 
 /**
@@ -208,7 +211,10 @@ export async function resolveBrowserInstance(
   const q = repositoryQueries(db);
   const findExisting = async () => {
     const [row] = await q
-      .select()
+      .select({
+        grant: browserCompanionGrant,
+        unattended: unattendedSwitchHint,
+      })
       .from(browserCompanionGrant)
       .where(
         and(
@@ -221,7 +227,8 @@ export async function resolveBrowserInstance(
     return row ?? null;
   };
 
-  let grant = await findExisting();
+  const existing = await findExisting();
+  let grant = existing?.grant ?? null;
   if (!grant && options.autoRegister) {
     const label = options.deviceLabel?.trim().slice(0, 80) || "Chrome";
     const [inserted] = await q
@@ -235,7 +242,7 @@ export async function resolveBrowserInstance(
       })
       .onConflictDoNothing()
       .returning();
-    grant = inserted ?? (await findExisting());
+    grant = inserted ?? (await findExisting())?.grant ?? null;
   }
 
   if (!grant) return { kind: "missing" };
@@ -245,6 +252,7 @@ export async function resolveBrowserInstance(
     grant,
     member: { userId, ledgerPartyId: party.id },
     memberName: party.name,
+    unattended: existing?.unattended ?? false,
   };
 }
 

@@ -355,6 +355,17 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
 ]);
 export type BrowserEvidenceResponse = z.infer<typeof browserEvidenceResponse>;
 
+/** The history check that let Cubby start a repair by itself. The binding
+ * ties it to one purchase, account, login and history. */
+export const repairAdmission = z.strictObject({
+  vendorAccount: vendorAccountShortcode,
+  accountIdentityDigest: identityDigest,
+  history: historyBinding,
+  orderNumber: historyOrderNumber,
+  binding: identityDigest,
+});
+export type RepairAdmission = z.infer<typeof repairAdmission>;
+
 /** Durable owner-approved scope, current lease and compact evidence preview. */
 export const browserEvidenceRunInput = z.strictObject({
   kind: z.literal("browser_evidence"),

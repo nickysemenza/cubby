@@ -97,6 +97,7 @@ import {
   createRequestContext,
   requireActor,
 } from "~/server/http/request-context";
+import { createLogger } from "~/server/observability/log";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { effectiveDeniedDomains } from "../policy/browser-policy";
@@ -144,6 +145,7 @@ import { readPurchaseStates } from "../repo/purchase-state";
 import { readMemberSettings } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
+import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   attachBrowserRunScreenshotForGrant,
   claimNextBrowserCommand,
@@ -183,6 +185,8 @@ import {
 } from "./context-lookup";
 import { enrichOrderLines, matchesOrderVariant } from "./order-enrichment";
 import { compareStatementTransactionsForMember } from "./statement-diff";
+
+const gapLog = createLogger("purchase-gap");
 
 // The browser supplies Origin. Native bearer transport alone cannot
 // establish which native app initiated the capture.
@@ -2011,6 +2015,12 @@ export function captureDepsForDatabase(
           ),
       ),
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
+    admitPurchaseGap: (grant, histories) =>
+      admitPurchaseGap(db, grant, histories).then(
+        () => undefined,
+        // The poll already has its answer. The next one tries again.
+        (error: unknown) => gapLog.warn("admission failed", { error }),
+      ),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),
     statementDiff: (grant, input) =>

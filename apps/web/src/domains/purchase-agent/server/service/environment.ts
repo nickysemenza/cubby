@@ -128,6 +128,8 @@ export interface RunServices {
     generation: string | null;
     publicProductResearch?: boolean;
     includedOnly?: boolean;
+    /** Nobody asked for this repair, so nobody can answer it. */
+    unattended?: boolean;
   }>;
   canDispatchCoordinator(eventId: string): Promise<boolean>;
   acknowledgeCoordinator(eventId: string): Promise<boolean>;
