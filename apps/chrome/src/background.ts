@@ -42,7 +42,6 @@ import {
   observationNavigation,
   buildSeedObservationForTab,
   captureUrlInBackground,
-  enrollOrderHistoryInBackground,
   inspectUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
@@ -1435,7 +1434,6 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     evidenceLinkCount: links.length,
     reviewKind: pageReviewKind,
     navigationLinkCount: navigation.length,
-    navigationDiagnostics: bundle.navigationDiagnostics,
     anchoredLinkCount: navigation.filter(
       (link) => link.textOffset !== undefined,
     ).length,
@@ -1711,14 +1709,6 @@ async function handleBridgeCommand(
 
     case "activateUpdate":
       return handleBridgeActivateUpdate(senderOrigin);
-
-    case "enrollOrderHistory":
-      return senderOrigin === null
-        ? enrollOrderHistoryInBackground(data, detect)
-        : {
-            ok: false,
-            error: "Only the local native host can enroll order history.",
-          };
 
     default:
       return { ok: false, error: `Unknown bridge command: ${command}` };
@@ -2426,8 +2416,6 @@ async function handle(
       }
     case "detect":
       return detect(request.tabId);
-    case "inspect-debug":
-      return inspectDebug(request.tabId);
     case "set-tab-badge":
       await applyTabBadge(request.tabId, request.badge, request.title);
       return true;

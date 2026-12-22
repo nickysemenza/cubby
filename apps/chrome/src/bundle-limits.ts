@@ -37,7 +37,6 @@ export function bundleLimits(
   return {
     ...base,
     mode: mode === "diagnostics" ? "evidence" : mode,
-    ...(mode === "diagnostics" && { diagnostics: true }),
     text: extended ? BROWSER_COMMAND_MAX_TEXT_CHARS : 12_000,
     ...(extended && { imageLimit: BROWSER_COMMAND_MAX_IMAGES }),
     recipeHtml: RECIPE_HTML_LIMIT,

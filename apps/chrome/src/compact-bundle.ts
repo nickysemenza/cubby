@@ -103,46 +103,7 @@ type BundleReadiness = {
 
 export type BundleReadMode = "probe" | "context" | "evidence" | "investigation";
 
-/** Local inspection only. Never retain discarded URLs or labels. */
-type OrderReferenceCounts = {
-  printed: number;
-  selected: number;
-  otherOrigin: number;
-  changedQuery: number;
-  excluded: number;
-};
-type PairingStop =
-  | "scope"
-  | "query"
-  | "interaction"
-  | "unsafe"
-  | "action"
-  | "noLabel"
-  | "joinedLabel"
-  | "numberWithoutLabel"
-  | "alternateReference"
-  | "hashOnly"
-  | "multipleIds"
-  | "mismatch"
-  | "unselectedRow";
-export type NavigationDiagnostics = {
-  unpaired?: Partial<Record<PairingStop, number>>;
-  orderReferences?: OrderReferenceCounts;
-  orderQueryNames?: string[];
-  orderQueryStops?: Partial<Record<"locale" | "returnPath" | "other", number>>;
-  anchors: number;
-  hidden: number;
-  action: number;
-  otherOrigin: number;
-  unsafeUrl: number;
-  changedQuery: number;
-  currentPage: number;
-  unranked: number;
-  selected: number;
-};
-
 export type PageBundle = {
-  navigationDiagnostics?: NavigationDiagnostics;
   pageUrl: string;
   canonicalUrl?: string;
   title: string;
@@ -209,7 +170,6 @@ export type PageBundle = {
 
 type ChallengeReason = "captcha" | "login_required";
 type BundleLimits = {
-  diagnostics?: boolean;
   imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
@@ -1076,7 +1036,7 @@ export function compactPageBundle(
       );
   };
   const historyPath = location.pathname.replace(/\/$/u, "");
-  const { scopedHistory, historyChild, outsideHistory } = (() => {
+  const { historyChild, outsideHistory } = (() => {
     const historyIndex = /^\/[0-9]+\/account\/orders$/u;
     const requested = limits.sharedHistory
       ? URL.parse(limits.sharedHistory)
@@ -1135,7 +1095,7 @@ export function compactPageBundle(
           indexPath(url.pathname.replace(/\/$/u, "")) !== index)
       );
     };
-    return { scopedHistory, historyChild, outsideHistory };
+    return { historyChild, outsideHistory };
   })();
   // Use the same normalized destination when reserving navigation slots
   // as when pairing printed order numbers with links.
@@ -1178,67 +1138,6 @@ export function compactPageBundle(
     !!anchor.closest(
       '[inert],[aria-disabled="true"],[download],[role="button"],form',
     ) || LINK_ACTION.test(anchor.getAttribute("aria-label") ?? "");
-  const counts: NavigationDiagnostics | undefined = limits.diagnostics
-    ? {
-        anchors: 0,
-        hidden: 0,
-        action: 0,
-        otherOrigin: 0,
-        unsafeUrl: 0,
-        changedQuery: 0,
-        currentPage: 0,
-        unranked: 0,
-        selected: 0,
-      }
-    : undefined;
-  // Diagnostics only. Compare the final compact text with the original
-  // destinations in this document. Never return a rejected link or its ID.
-  const dispositions = counts
-    ? new Map<Element, Exclude<keyof OrderReferenceCounts, "printed">>()
-    : undefined;
-  const pairingStops = counts ? new WeakMap<Element, PairingStop>() : undefined;
-  const countOrderReferences = (text: string) => {
-    if (!counts || !dispositions) return;
-    const ids = new Set(labeledOrderIds(text).map((id) => id.toUpperCase()));
-    if (!ids.size) return;
-    const refs = {
-      printed: ids.size,
-      selected: 0,
-      otherOrigin: 0,
-      changedQuery: 0,
-      excluded: 0,
-    };
-    for (const [anchor, reason] of dispositions) {
-      const raw = anchor.getAttribute("href");
-      if (!raw || raw.length > 2000) continue;
-      const url = URL.parse(raw, document.baseURI);
-      if (url?.protocol !== "https:" || url.username || url.password) continue;
-      const matches = (value: string) => ids.has(value.toUpperCase());
-      if (
-        url.pathname.split("/").some(matches) ||
-        [...url.searchParams.values()].some(matches)
-      ) {
-        refs[reason]++;
-        const primary = url.searchParams.get("orderId");
-        const stop = pairingStops?.get(anchor);
-        if (stop && reason === "otherOrigin") {
-          counts.unpaired ??= {};
-          const unpaired = counts.unpaired;
-          const alternate = url.searchParams.get("purchaseOrderId");
-          const reasonKey =
-            stop === "noLabel" &&
-            primary &&
-            !matches(primary) &&
-            alternate &&
-            matches(alternate)
-              ? "alternateReference"
-              : stop;
-          unpaired[reasonKey] = (unpaired[reasonKey] ?? 0) + 1;
-        }
-      }
-    }
-    counts.orderReferences = refs;
-  };
   // An overlay anchor can take its accessible name from a visible heading
   // beside it. Resolve the complete label before checking for action words.
   const referencedLabel = (anchor: HTMLAnchorElement) => {
@@ -1356,60 +1255,29 @@ export function compactPageBundle(
       (pages.size >= 10 || (!next && !anchor.search)) &&
       !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
     const navigationCandidate = (anchor: HTMLAnchorElement) => {
-      if (!navigationVisible(anchor)) return "hidden";
+      if (!navigationVisible(anchor)) return null;
       if (
         inactiveLink(anchor) ||
         anchor.closest("[onclick]") ||
         LINK_ACTION.test(anchor.title)
       )
-        return "action";
+        return null;
       const rawHref = anchor.getAttribute("href");
       const href = safeUrl(rawHref);
-      if (!href || href.length > 2000) return "unsafeUrl";
+      if (!href || href.length > 2000) return null;
       const parsed = new URL(href);
-      if (outsideHistory(parsed)) return "unsafeUrl";
+      if (outsideHistory(parsed)) return null;
       if (parsed.origin !== location.origin && !pairedDetails.has(href))
-        return "otherOrigin";
+        return null;
       if (
         lostNonTrackingQueryParam(rawHref, href) &&
         !(normalizedDetails.get(anchor) === href && pairedDetails.has(href))
-      ) {
-        // The printed number may occur only in the card, not in the URL.
-        // Local diagnostics never include the destination or parameter values.
-        if (
-          counts &&
-          (pairedDetails.has(anchor.href) ||
-            (scopedHistory && parsed.pathname.startsWith(historyPath + "/")))
-        ) {
-          const query = new URL(anchor.href).searchParams;
-          const keys = [...query.keys()].filter(
-            (key) => !TRACKING_PARAM.test(key),
-          );
-          const reason = keys.every((key) =>
-            /^(locale|lang|language)$/iu.test(key),
-          )
-            ? "locale"
-            : keys.some((key) =>
-                  /^(return|back|redirect)([_-]?(url|to|path))?$/iu.test(key),
-                )
-              ? "returnPath"
-              : "other";
-          if (reason === "other") {
-            for (const key of keys) {
-              if (!/^[a-z_][a-z_-]{0,31}$/iu.test(key)) continue;
-              const names = (counts.orderQueryNames ??= []);
-              if (names.length < 8 && !names.includes(key)) names.push(key);
-            }
-          }
-          const stops = (counts.orderQueryStops ??= {});
-          stops[reason] = (stops[reason] ?? 0) + 1;
-        }
-        return "changedQuery";
-      }
-      if (href === here) return "currentPage";
-      if (navigation.has(href)) return "unranked";
+      )
+        return null;
+      if (href === here) return null;
+      if (navigation.has(href)) return null;
       const path = linkPath(parsed, anchor);
-      if (!path) return "unsafeUrl";
+      if (!path) return null;
       const printed = clean(walkText(anchor, false, navigationVisible));
       const referenced =
         parsed.origin !== location.origin ||
@@ -1417,7 +1285,7 @@ export function compactPageBundle(
           ? referencedLabel(anchor)
           : "";
       if (LINK_ACTION.test(printed) || LINK_ACTION.test(referenced))
-        return "action";
+        return null;
       return { href, parsed, path, printed: printed || referenced };
     };
 
@@ -1432,7 +1300,6 @@ export function compactPageBundle(
         )
       )
         continue;
-      if (counts) counts.anchors++;
       const next =
         anchor.relList.contains("next") ||
         anchor.relList.contains("prev") ||
@@ -1444,23 +1311,9 @@ export function compactPageBundle(
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size < 10);
-      if (atCapacity(anchor, Boolean(room), next)) {
-        if (dispositions && navigationVisible(anchor))
-          dispositions.set(anchor, "excluded");
-        continue;
-      }
+      if (atCapacity(anchor, Boolean(room), next)) continue;
       const candidate = navigationCandidate(anchor);
-      if (dispositions && candidate !== "hidden")
-        dispositions.set(
-          anchor,
-          candidate === "otherOrigin" || candidate === "changedQuery"
-            ? candidate
-            : "excluded",
-        );
-      if (typeof candidate === "string") {
-        if (counts && candidate !== "unranked") counts[candidate]++;
-        continue;
-      }
+      if (!candidate) continue;
       const { href, parsed, path, printed } = candidate;
       const product = productAnchor(anchor);
       const label = clean(anchor.getAttribute("aria-label"));
@@ -1543,19 +1396,6 @@ export function compactPageBundle(
     for (const link of ranked) {
       const anchor = sources.get(link)!;
       selectedAnchors.set(anchor, link);
-      dispositions?.set(anchor, "selected");
-    }
-    if (counts) {
-      counts.selected = ranked.length;
-      counts.unranked =
-        counts.anchors -
-        counts.hidden -
-        counts.action -
-        counts.otherOrigin -
-        counts.unsafeUrl -
-        counts.changedQuery -
-        counts.currentPage -
-        counts.selected;
     }
     return ranked;
   };
@@ -3237,10 +3077,7 @@ export function compactPageBundle(
     return [...pairs.values()].slice(0, 100);
   };
 
-  const siblingOrderStop = (
-    anchor: HTMLAnchorElement,
-    url: URL,
-  ): PairingStop | null => {
+  const siblingOrderStop = (anchor: HTMLAnchorElement, url: URL): boolean => {
     const domain = limits.orderLinkDomain;
     if (
       !domain ||
@@ -3248,21 +3085,21 @@ export function compactPageBundle(
       !url.hostname.endsWith("." + domain) ||
       url.port
     )
-      return "scope";
+      return true;
     const params = url.searchParams;
     if (
       params.getAll("orderId").length !== 1 ||
       params.size !== (params.has("purchaseOrderId") ? 2 : 1) ||
       safeUrl(url.href) !== url.href
     )
-      return "query";
+      return true;
     if (
       !navigationVisible(anchor) ||
       inactiveLink(anchor) ||
       anchor.closest("[onclick]")
     )
-      return "interaction";
-    return null;
+      return true;
+    return false;
   };
 
   const orderLinkCandidate = (anchor: HTMLAnchorElement, here: string) => {
@@ -3276,14 +3113,7 @@ export function compactPageBundle(
     if (outsideHistory(url)) return null;
     url.hash = "";
     const sibling = url.origin !== location.origin;
-    if (sibling) {
-      const stop = siblingOrderStop(anchor, url);
-      if (stop) {
-        pairingStops?.set(anchor, stop);
-        return null;
-      }
-      pairingStops?.set(anchor, "unsafe");
-    }
+    if (sibling && siblingOrderStop(anchor, url)) return null;
     if (
       url.protocol !== "https:" ||
       url.username ||
@@ -3302,10 +3132,7 @@ export function compactPageBundle(
         anchor.getAttribute("title") ?? "",
       ].join(" "),
     );
-    if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) {
-      if (sibling) pairingStops?.set(anchor, "action");
-      return null;
-    }
+    if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) return null;
     if (
       historyChild(url) &&
       /\/orders\/(?:[a-f0-9]{32}|\d{3,19})\/?$/iu.test(url.pathname) &&
@@ -3337,7 +3164,6 @@ export function compactPageBundle(
         }
       }
     }
-    if (sibling) pairingStops?.set(anchor, "noLabel");
     return { url, sibling, label };
   };
 
@@ -3418,22 +3244,8 @@ export function compactPageBundle(
             : onListPath || isDetailPath
               ? cardOrderIds(rowText, isDetailPath)
               : [];
-        if (!ids.length) {
-          if (sibling && pairingStops) {
-            const target = url.searchParams.get("orderId");
-            if (target && rowText.includes(target)) {
-              pairingStops.set(
-                anchor,
-                /\w(?:order|confirmation)\b/iu.test(rowText)
-                  ? "joinedLabel"
-                  : "numberWithoutLabel",
-              );
-            }
-          }
-          continue;
-        }
+        if (!ids.length) continue;
         if (ids.length > 1) {
-          if (sibling) pairingStops?.set(anchor, "multipleIds");
           ambiguous.add(row);
           break;
         }
@@ -3442,11 +3254,8 @@ export function compactPageBundle(
         if (
           sibling &&
           (!labeled.length || url.searchParams.get("orderId") !== orderId)
-        ) {
-          pairingStops?.set(anchor, labeled.length ? "mismatch" : "hashOnly");
+        )
           break;
-        }
-        if (sibling) pairingStops?.set(anchor, "unselectedRow");
         const entry = orderCards.get(row) ?? { orderId, links: [] };
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({
@@ -4003,7 +3812,6 @@ export function compactPageBundle(
 
   const passiveContext = investigation ? undefined : computePassiveContext();
   const readiness = computeReadiness();
-  if (counts) countOrderReferences(compactText);
   for (const link of links) {
     if (
       link.textOffset !== undefined &&
@@ -4040,7 +3848,6 @@ export function compactPageBundle(
     ...(recipeHtml ? { recipeHtml } : {}),
     headings,
     links,
-    ...(counts && { navigationDiagnostics: counts }),
     candidateImageUrls: imageResult.urls,
     positions,
     candidateImageMetadata: imageResult.metadata,

@@ -2,7 +2,6 @@ import {
   connect,
   fireAlarm,
   launch,
-  openOptions,
   quiet,
   visit,
   type Harness,
@@ -828,94 +827,6 @@ test("identical visible links keep the correct position after navigation reorder
   ]);
 });
 
-test("local diagnostics explain excluded navigation without exposing destinations or changing Pi links", async ({
-  page,
-}) => {
-  await page.route("https://fixture.test/**", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<main>
- <a href="/orders/1">View order</a>
- <a href="https://other.example/orders/2">Other store</a>
- <a href="/detail?private=secret">Sensitive</a>
- <a href="/orders/3" hidden>Invisible</a>
- <a href="/orders/4">Delete</a>
- <a href="/orders/1">Duplicate</a>
- </main>`,
-    }),
-  );
-  await page.goto("https://fixture.test/history");
-  const limits = {
-    text: 4000,
-    recipeHtml: 0,
-    mode: "evidence" as const,
-    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-  };
-  const ordinary = await page.evaluate(compactPageBundle, limits);
-  const debug = await page.evaluate(compactPageBundle, {
-    ...limits,
-    diagnostics: true,
-  });
-  expect(ordinary).not.toHaveProperty("navigationDiagnostics");
-  expect(debug.links).toEqual(ordinary.links);
-  expect(debug.links).toHaveLength(1);
-  expect(debug.navigationDiagnostics).toEqual({
-    anchors: 6,
-    hidden: 1,
-    action: 1,
-    otherOrigin: 1,
-    unsafeUrl: 0,
-    changedQuery: 1,
-    currentPage: 0,
-    unranked: 1,
-    selected: 1,
-  });
-});
-
-test("local diagnostics count exact printed order references without restoring rejected links", async ({
-  page,
-}) => {
-  await page.route("https://fixture.test/**", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<main>
-    <p>Order #SYN-1001</p><p>Order #SYN-1002</p>
-    <a href="/orders/SYN-1001">View details</a>
-    <a href="https://detail.fixture.test/detail?id=SYN-1002">Other host</a>
-    <a href="/detail?private=SYN-1002">Private query</a>
-    <a href="/orders/SYN-1002" onclick="return false">Scripted</a>
-    <a href="https://other.test/orders/SYN-1002-3">Different order</a>
-    <a href="https://other.test/orders/SYN-1002" hidden>Hidden</a>
-    </main>`,
-    }),
-  );
-  await page.goto("https://fixture.test/history");
-  const limits = {
-    text: 4000,
-    recipeHtml: 0,
-    mode: "evidence" as const,
-    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-  };
-  const ordinary = await page.evaluate(compactPageBundle, limits);
-  const debug = await page.evaluate(compactPageBundle, {
-    ...limits,
-    diagnostics: true,
-  });
-  expect(debug.links).toEqual(ordinary.links);
-  expect(ordinary).not.toHaveProperty("navigationDiagnostics");
-  expect(debug.navigationDiagnostics?.unpaired).toEqual({ scope: 1 });
-  expect(debug.navigationDiagnostics?.orderReferences).toEqual({
-    printed: 2,
-    selected: 1,
-    otherOrigin: 1,
-    changedQuery: 1,
-    excluded: 1,
-  });
-  expect(JSON.stringify(debug.navigationDiagnostics)).not.toMatch(
-    /SYN|fixture|private/u,
-  );
-});
-
 test("a commanded read pairs sibling order details while refusing untrusted and unscoped siblings", async () => {
   const harness = await launch("consented");
   const { context, mock } = harness;
@@ -1283,12 +1194,10 @@ test("a labelled overlay pairs the order link with visible text only", async ({
     text: 4000,
     recipeHtml: 0,
     mode: "evidence" as const,
-    diagnostics: true,
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
   expect(bundle.links.map((link) => link.text)).toEqual(["Synthetic kettle"]);
-  expect(bundle.navigationDiagnostics?.orderReferences?.selected).toBe(1);
 });
 
 test("a crowded authorized history keeps all 25 paired sibling details alongside menu and pagination", async () => {
@@ -1397,7 +1306,7 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
   }
 });
 
-test("diagnostics separate unmatched sibling links without disclosing order IDs", async ({
+test("unmatched sibling links are rejected without pairing", async ({
   page,
 }) => {
   await page.route("https://www.store.example/history", (route) =>
@@ -1412,31 +1321,15 @@ test("diagnostics separate unmatched sibling links without disclosing order IDs"
     }),
   );
   await page.goto("https://www.store.example/history");
-  const limits = {
+  const ordinary = await page.evaluate(compactPageBundle, {
     text: 4000,
     recipeHtml: 0,
     mode: "evidence" as const,
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-  };
-  const ordinary = await page.evaluate(compactPageBundle, limits);
-  const debug = await page.evaluate(compactPageBundle, {
-    ...limits,
-    diagnostics: true,
   });
-  expect(debug.navigationDiagnostics?.unpaired).toEqual({
-    query: 1,
-    mismatch: 1,
-    action: 1,
-    noLabel: 1,
-  });
-  expect(JSON.stringify(debug.navigationDiagnostics)).not.toMatch(
-    /SYN|store|show/u,
-  );
-  expect(debug.links).toEqual([]);
-  expect(ordinary.links).toEqual(debug.links);
+  expect(ordinary.links).toEqual([]);
   expect(ordinary.orderRows).toEqual([]);
-  expect(ordinary.navigationDiagnostics).toBeUndefined();
 });
 
 test("deep order cards require one visible printed number before the list boundary", async ({
@@ -1463,7 +1356,6 @@ test("deep order cards require one visible printed number before the list bounda
     text: 4000,
     recipeHtml: 0,
     mode: "evidence" as const,
-    diagnostics: true,
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
@@ -1471,10 +1363,6 @@ test("deep order cards require one visible printed number before the list bounda
   expect(result.links.map((link) => link.href)).toEqual([
     result.orderRows[0]?.detailUrl,
   ]);
-  expect(result.navigationDiagnostics?.unpaired).toMatchObject({
-    multipleIds: 1,
-    noLabel: 1,
-  });
 });
 
 test("order card spacing distinguishes layout cells from inline number fragments", async ({
@@ -1493,7 +1381,6 @@ test("order card spacing distinguishes layout cells from inline number fragments
     text: 4000,
     recipeHtml: 0,
     mode: "evidence" as const,
-    diagnostics: true,
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   };
@@ -1540,17 +1427,12 @@ test("order cards respect block labels and diagnose unpaired numbers without exp
     }),
   );
   await page.goto("https://www.store.example/orders");
-  const limits = {
+  const ordinary = await page.evaluate(compactPageBundle, {
     text: 4000,
     recipeHtml: 0,
     mode: "evidence" as const,
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-  };
-  const ordinary = await page.evaluate(compactPageBundle, limits);
-  const debug = await page.evaluate(compactPageBundle, {
-    ...limits,
-    diagnostics: true,
   });
   expect(ordinary.orderRows.map((row) => row.orderId)).toEqual([
     "SYN-1014",
@@ -1559,15 +1441,6 @@ test("order cards respect block labels and diagnose unpaired numbers without exp
     "SYN-1022",
     "SYN-1023",
   ]);
-  expect(debug.orderRows).toEqual(ordinary.orderRows);
-  expect(debug.links).toEqual(ordinary.links);
-  expect(debug.navigationDiagnostics?.unpaired).toEqual({
-    joinedLabel: 2,
-    numberWithoutLabel: 1,
-    alternateReference: 1,
-    hashOnly: 1,
-  });
-  expect(JSON.stringify(debug.navigationDiagnostics)).not.toContain("SYN-");
 });
 
 // Drive only the status, continuation and follow-up timers. Navigation
@@ -2072,18 +1945,10 @@ test("shared history diagnoses dropped queries without retaining their values or
       text: 4000,
       recipeHtml: 0,
       mode: "evidence" as const,
-      diagnostics: true,
       sharedHistory,
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
   const result = await read(url);
-  expect(result.navigationDiagnostics?.orderQueryNames).toEqual(["option"]);
-  expect(result.navigationDiagnostics?.orderQueryStops).toEqual({
-    locale: 1,
-    returnPath: 1,
-    other: 1,
-  });
-  expect(JSON.stringify(result.navigationDiagnostics)).not.toContain("private");
   expect(result.links?.map((link) => link.href)).toEqual([detail(3)]);
   expect(
     (await read(url.replace("123456", "234567"))).links ?? [],
@@ -2249,8 +2114,8 @@ test("shared account entry and numeric pagination survive crowded histories", as
   }
 });
 
-test("local diagnostics match the shared history boundary without hiding challenges or detail pages", async () => {
-  const harness = await launch("consented");
+test("local inspection matches the shared history boundary without hiding challenges or detail pages", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
   const accountNav =
     '<nav data-account-id="customer-42" aria-label="My account"><a rel="me" href="/members/customer-42">My profile</a></nav>';
   const listPage = (prefix: string, extra = "") =>
@@ -2258,21 +2123,30 @@ test("local diagnostics match the shared history boundary without hiding challen
     <article>Order #SYN-1001 <a href="${prefix}/SYN-1001">View order details</a></article>
     <article>Order #SYN-1002 <a href="${prefix}/SYN-1002">View order details</a></article></main>`;
   try {
-    const options = await openOptions(harness);
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(
+          () =>
+            typeof (globalThis as { nativeCommand?: unknown }).nativeCommand,
+        ),
+      )
+      .toBe("function");
     const inspect = async (url: string, body: string) => {
       await harness.serve(url, body);
       const tab = await visit(harness, url);
       try {
-        return await options.evaluate(async (targetUrl) => {
-          const match = (await chrome.tabs.query({})).find(
-            (item) => item.url === targetUrl,
-          );
-          if (!match?.id) throw new Error("Missing tab for " + targetUrl);
-          return (await chrome.runtime.sendMessage({
-            type: "inspect-debug",
-            tabId: match.id,
-          })) as DebugSnapshot | null;
-        }, url);
+        await tab.bringToFront();
+        const reply = await harness.worker.evaluate(() =>
+          (
+            globalThis as unknown as {
+              nativeCommand: (
+                cmd: string,
+                payload?: unknown,
+              ) => Promise<{ ok: boolean; data?: DebugSnapshot }>;
+            }
+          ).nativeCommand("inspectActiveTab", {}),
+        );
+        return reply.ok ? (reply.data ?? null) : null;
       } finally {
         await tab.close();
       }

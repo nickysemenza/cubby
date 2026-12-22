@@ -289,41 +289,16 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
-- To enroll an already-permitted store's order history from the local host, run
-  `pnpm --dir apps/chrome native-host:call '{"command":"enrollOrderHistory","payload":{"url":"https://store.example/orders"}}'`
-  (optional `vendorAccount` asserts a match against the store's resolved Vendor
-  Account shortcode). It uses the same Chrome host-permission, account-proof,
-  order-list, and Cubby context checks as Capture settings and closes its
-  temporary tab afterward.
-
-- Use **Page diagnostics → Refresh** to inspect classification, order
-  candidates, parsed structure, image candidates and access clues.
-  **Copy JSON** also includes Cubby page context. Use synthetic pages for
-  shared diagnostics because the snapshot can contain page text and IDs.
 - On Chrome with the native host installed, use
   `pnpm --dir apps/chrome native-host:call '{"command":"inspectActiveTab"}'`
   or `{"command":"inspectUrl","payload":{"url":"https://shop.example/orders"}}`
-  for a permitted page. Both use the same local snapshot as Page diagnostics.
+  for a permitted page.
   They require no DevTools connection. For a slow `inspectUrl` read, compare
   `loadMs` (opening and loading the tab) with `settleMs` (waiting for the DOM).
   When available, `dom.ready` reports whether the primary content looked ready
   and `dom.settled` reports whether the page went quiet before the deadline.
   Corpus exports omit these diagnostics.
-  The `navigationDiagnostics` counts
-  show where links dropped out, without saving rejected URLs. Compare
-  `selected` with `navigationLinkCount` for further filtering before Pi.
-  For a direct read of the current URL, **Order rows with Pi links** compares `linkedOrderCount` with
-  `visibleOrderCount`. It counts distinct rows that retain a navigation
-  reference after filtering and the link limit, including orders whose
-  detail URL uses a different identifier. It does not verify the buyer.
-  When the text labels order numbers, `orderReferences` counts distinct
-  printed numbers and visible links containing one as a whole path segment
-  or query value. Multiple links may refer to one order. For references
-  rejected as another origin, `unpaired` counts where the row checks
-  stopped. An unselected row matched the printed number but did not yield
-  a unique retained link. The counts omit destinations and labels. They
-  cannot authorize a visit or associate a purchase.
-  A zero count does not prove that an order is absent. On order pages,
+  On order pages,
   `accountProof` distinguishes a missing marker, an invalid or conflicting
   marker, a change during inspection, and recognized profile sources.
   When generic proof is missing or conflicting, `accountSignals` shows

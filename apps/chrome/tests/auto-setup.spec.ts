@@ -64,24 +64,6 @@ const getStored = (harness: Harness, key: string) =>
     key,
   );
 
-const nativeCall = (
-  harness: Harness,
-  command: string,
-  payload?: Record<string, unknown>,
-) =>
-  harness.worker.evaluate(
-    ({ command, payload }) =>
-      (
-        globalThis as unknown as {
-          nativeCommand: (
-            cmd: string,
-            data?: Record<string, unknown>,
-          ) => Promise<Record<string, unknown>>;
-        }
-      ).nativeCommand(command, payload),
-    { command, payload },
-  );
-
 test("canonicalAutoHistoryUrl and resolveTrackingOriginEnabled handle edge cases", async () => {
   const harness = await launch("consented");
   try {
@@ -200,7 +182,7 @@ test("canonicalAutoHistoryUrl and resolveTrackingOriginEnabled handle edge cases
 });
 
 test("revoked order history and carrier choices never come back across revisits, grant rotation, sibling hosts, or rollback", async () => {
-  const harness = await launch("consented", { nativeProbe: true });
+  const harness = await launch("consented");
   try {
     const orderIds = ["701001", "701002"];
     const hashes = await orderHashes(STORE_VACCT, orderIds);
@@ -275,18 +257,7 @@ test("revoked order history and carrier choices never come back across revisits,
     expect(harness.mock.callsTo("context").length).toBe(contextCountBefore);
     await tab2.close();
 
-    // 4. Native-host enrollOrderHistory refuses while historyOff is set.
-    const nativeRes = await nativeCall(harness, "enrollOrderHistory", {
-      url: STORE_HISTORY_URL,
-    });
-    expect(nativeRes).toEqual({
-      id: "local",
-      ok: false,
-      error:
-        "Automatic checks are turned off for this store in Capture settings.",
-    });
-
-    // 5. Rotate/re-enable browser (new grantId) -> both history and carrier stay off.
+    // 4. Rotate/re-enable browser (new grantId) -> both history and carrier stay off.
     const grant2 = "00000000-0000-4000-8000-000000000099";
     harness.mock.setConfig((config) => {
       config.grant = { id: grant2, deviceLabel: "Test Chrome" };
