@@ -46,11 +46,16 @@ const itemizedOrderClaim = z.strictObject({
           .nullable()
           .describe("The printed count or weight. Null when none is printed."),
         unit: z.string().trim().min(1).max(20).nullable().default(null),
-        unitPrice: dollars.nullable().default(null),
+        unitPrice: dollars
+          .nullable()
+          .default(null)
+          .describe(
+            "The printed price of one. Stores often print this, not the line total, beside a count above one. The printed item subtotal shows which it is.",
+          ),
         amount: dollars
           .nullable()
           .describe(
-            "The price printed under the item, before any discount printed apart from it. Null when only a count and unit price are printed.",
+            "The printed total for the whole line, before any discount printed apart from it. Null when only a count and the price of one are printed: put that price in unitPrice.",
           ),
       }),
     )
@@ -100,7 +105,13 @@ const itemizedOrderClaim = z.strictObject({
   tenderNotes: z.array(printedText).max(10).default([]),
   tender: z.enum(["single_payment", "split_or_stored_value", "not_printed"]),
   confidence: z.enum(["high", "medium", "low"]),
-  warnings: z.array(printedText).max(20).default([]),
+  warnings: z
+    .array(printedText)
+    .max(20)
+    .default([])
+    .describe(
+      "Problems printed on this page. Leave out what other emails or records say and report it as a finding: one shipping email can cover several orders.",
+    ),
 });
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
 
