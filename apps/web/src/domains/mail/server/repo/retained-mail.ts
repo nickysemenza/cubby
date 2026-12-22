@@ -11,6 +11,7 @@ import {
   orderMail,
   orderMailAttachment,
 } from "~/server/db/retained-tables";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import {
   EMPTY_RETAINED_MAIL_CONTENT,
@@ -203,6 +204,23 @@ export async function readRetainedMailIdentity(
 }
 
 export type RetainedMail = Awaited<ReturnType<typeof readRetainedMail>>[number];
+
+/** Whether content read before a transaction still belongs to the row read inside it. */
+export function matchesPreloadedMail(
+  row: Pick<
+    RetainedMail,
+    "id" | "rawChecksum" | "contentObjectKey" | "headers"
+  >,
+  preloaded: RetainedMail,
+) {
+  return (
+    row.id === preloaded.id &&
+    row.rawChecksum === preloaded.rawChecksum &&
+    row.contentObjectKey === preloaded.contentObjectKey &&
+    canonicalJson(jsonSnapshot.parse(row.headers)) ===
+      canonicalJson(jsonSnapshot.parse(preloaded.headers))
+  );
+}
 
 /** MIME part order matches the attachment-name suffix of an acquired original. */
 export async function readRetainedMailAttachmentNames(

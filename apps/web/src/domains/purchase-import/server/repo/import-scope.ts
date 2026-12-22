@@ -203,18 +203,18 @@ export async function canonicalMailSourceKey(
 }
 
 /**
- * A mail-sourced order must name the member's own retained Email unchanged,
- * never a model-provided key or bytes. Validate before source judgments;
- * the writer additionally requires roster membership through retainedMailSource.
- * A Mail import Run cannot use another kind to bypass original validation.
+ * The retained Email row a mail source names, unchanged and still usable, or
+ * null for another source kind. A Mail import Run cannot use another kind to
+ * bypass this. The row comes without content, so a caller can finish its own
+ * checks before reading R2.
  */
-export async function readUnchangedMailSource(
+export async function verifyUnchangedMailRow(
   db: Database,
   scope: { ledgerPartyId: LedgerPartyId; purpose: RunPurpose | null },
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
-  lock = false,
-): Promise<RetainedMail | null> {
+  lock: boolean,
+) {
   if (source.kind !== "mail_message" && source.kind !== "mail_attachment") {
     if (
       scope.purpose &&
@@ -240,7 +240,14 @@ export async function readUnchangedMailSource(
     );
   const database = getDb(db);
   const query = database
-    .select({ mail: retainedMailRowProjection, message: emailTable })
+    .select({
+      mail: retainedMailRowProjection,
+      message: {
+        orderMailId: emailTable.orderMailId,
+        status: emailTable.status,
+        classification: emailTable.classification,
+      },
+    })
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
     .where(
@@ -281,7 +288,42 @@ export async function readUnchangedMailSource(
     throw new ImportSourceUnavailable(
       "Purchase import must use the member's retained Email unchanged.",
     );
-  return hydrateRetainedMailRow(retained.mail);
+  return retained.mail;
+}
+
+/** A Mail import Run writes only the Emails on its roster. */
+export async function assertAdmittedMail(
+  db: Database,
+  scope: ImportScope,
+  orderMailId: string,
+) {
+  if (
+    scope.purpose &&
+    runPurposePolicy(scope.purpose).mailSources === "admitted"
+  )
+    await assertMailRunMembership(getDb(db), scope.runId, orderMailId);
+}
+
+/**
+ * A mail-sourced order must name the member's own retained Email unchanged,
+ * never a model-provided key or bytes. Validate before source judgments;
+ * the writer additionally requires roster membership through retainedMailSource.
+ */
+export async function readUnchangedMailSource(
+  db: Database,
+  scope: { ledgerPartyId: LedgerPartyId; purpose: RunPurpose | null },
+  source: z.infer<typeof importSourceIdentity>,
+  evidenceChecksum: string,
+  lock = false,
+): Promise<RetainedMail | null> {
+  const row = await verifyUnchangedMailRow(
+    db,
+    scope,
+    source,
+    evidenceChecksum,
+    lock,
+  );
+  return row && hydrateRetainedMailRow(row);
 }
 
 /** Writer authority adds roster membership to the original's deterministic checks. */
@@ -299,11 +341,6 @@ export async function retainedMailSource(
     evidenceChecksum,
     lock,
   );
-  if (
-    retained &&
-    scope.purpose &&
-    runPurposePolicy(scope.purpose).mailSources === "admitted"
-  )
-    await assertMailRunMembership(getDb(db), scope.runId, retained.id);
+  if (retained) await assertAdmittedMail(db, scope, retained.id);
   return retained;
 }

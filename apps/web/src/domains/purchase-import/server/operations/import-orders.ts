@@ -46,11 +46,9 @@ import {
 import { decideExpenseLineRole } from "~/domains/expense/server/service/expense-line-role";
 import { convergePhysicalCopyLinksForPurchases } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
-  RETAINED_MAIL_PROVIDERS,
   hydrateRetainedMailRow,
+  matchesPreloadedMail,
   parseMailSourceKey,
-  retainedMailJoin,
-  retainedMailRowProjection,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { amazonAsin } from "~/domains/product/server/repo/amazon-asin";
@@ -81,6 +79,8 @@ import {
   canonicalMailSourceKey,
   retainedMailSource,
   readUnchangedMailSource,
+  assertAdmittedMail,
+  verifyUnchangedMailRow,
 } from "~/domains/purchase-import/server/repo/import-scope";
 import {
   fenceStandaloneMailSources,
@@ -88,7 +88,6 @@ import {
 } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
-  assertMailRunMembership,
   MAIL_SOURCE_TRANSFER_OPERATION,
   mailSourceTransferReceipt,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
@@ -170,7 +169,6 @@ import {
   importPreparedLine,
   importPreparedOrder,
   email as emailTable,
-  orderMail,
   orderMailAttachment,
   product,
   purchase,
@@ -316,104 +314,28 @@ const mailSourceCacheKey = (
 /**
  * Re-verify a retained Email's live DB row, checksum, attachment checksum and
  * roster membership under the write transaction, reusing pre-TX R2 content when
- * `id`, `rawChecksum`, `contentObjectKey` and `headers` are unchanged.
+ * the row still points at the same original. Membership is checked before any
+ * R2 read, unlike {@link retainedMailSource}.
  */
 async function verifyRetainedMailSource(
   db: Database,
   scope: ImportScope,
-  source: z.infer<typeof importSourceKind> extends infer K
-    ? { kind: K; externalKey: string; checksum: string }
-    : never,
+  source: Parameters<typeof verifyUnchangedMailRow>[2],
   evidenceChecksum: string,
   preloaded?: RetainedMail | null,
 ): Promise<RetainedMail | null> {
-  if (source.kind !== "mail_message" && source.kind !== "mail_attachment") {
-    if (
-      scope.purpose &&
-      runPurposePolicy(scope.purpose).mailSources === "admitted"
-    )
-      throw new ImportSourceUnavailable(
-        "A Mail import Run imports only the Emails it admitted.",
-      );
-    return null;
-  }
-  const { provider, mailboxId, messageId, attachmentId } = parseMailSourceKey(
-    source.externalKey,
+  const row = await verifyUnchangedMailRow(
+    db,
+    scope,
+    source,
+    evidenceChecksum,
+    false,
   );
-  const isAttachment = source.kind === "mail_attachment";
-  if (
-    !provider ||
-    !mailboxId ||
-    !messageId ||
-    Boolean(attachmentId) !== isAttachment
-  )
-    throw new ImportSourceUnavailable(
-      `A mail source key is (${RETAINED_MAIL_PROVIDERS.join("|")}):<mailboxId>:<messageId>[:attachment:<attachmentId>].`,
-    );
-  const database = getDb(db);
-  const [retained] = await database
-    .select({
-      mail: retainedMailRowProjection,
-      message: {
-        orderMailId: emailTable.orderMailId,
-        status: emailTable.status,
-        classification: emailTable.classification,
-      },
-    })
-    .from(orderMail)
-    .innerJoin(emailTable, retainedMailJoin)
-    .where(
-      and(
-        eq(orderMail.ledgerPartyId, scope.ledgerPartyId),
-        eq(emailTable.provider, provider),
-        notDeleted(emailTable),
-        eq(emailTable.mailboxId, mailboxId),
-        eq(emailTable.messageId, messageId),
-      ),
-    )
-    .limit(1);
-  const usable =
-    retained &&
-    retained.message.orderMailId === retained.mail.id &&
-    !["excluded", "deleted"].includes(retained.message.status) &&
-    retained.message.classification !== "unrelated";
-  let checksum = retained?.mail.rawChecksum;
-  if (usable && attachmentId) {
-    const [attachment] = await database
-      .select({ checksum: orderMailAttachment.checksum })
-      .from(orderMailAttachment)
-      .where(
-        and(
-          eq(orderMailAttachment.orderMailId, retained.mail.id),
-          eq(orderMailAttachment.providerAttachmentId, attachmentId),
-        ),
-      )
-      .limit(1);
-    checksum = attachment?.checksum;
-  }
-  if (
-    !usable ||
-    checksum !== source.checksum ||
-    evidenceChecksum !== source.checksum
-  )
-    throw new ImportSourceUnavailable(
-      "Purchase import must use the member's retained Email unchanged.",
-    );
-  if (
-    scope.purpose &&
-    runPurposePolicy(scope.purpose).mailSources === "admitted"
-  )
-    await assertMailRunMembership(database, scope.runId, retained.mail.id);
-  if (
-    preloaded &&
-    retained.mail.id === preloaded.id &&
-    retained.mail.rawChecksum === preloaded.rawChecksum &&
-    retained.mail.contentObjectKey === preloaded.contentObjectKey &&
-    canonicalJson(jsonSnapshot.parse(retained.mail.headers)) ===
-      canonicalJson(jsonSnapshot.parse(preloaded.headers))
-  )
-    return { ...retained.mail, content: preloaded.content };
-  return hydrateRetainedMailRow(retained.mail);
+  if (!row) return null;
+  await assertAdmittedMail(db, scope, row.id);
+  return preloaded && matchesPreloadedMail(row, preloaded)
+    ? { ...row, content: preloaded.content }
+    : hydrateRetainedMailRow(row);
 }
 
 /** Each order's verified retained Email, checked before any write. */
