@@ -19,7 +19,6 @@ export type ChromeBridgeStatus = {
 export type ChromeCaptureUrlResult = {
   ok: true;
   opened?: true;
-  tabId?: number;
   shortcode?: string | null;
   stage?: string;
   summary?: string;

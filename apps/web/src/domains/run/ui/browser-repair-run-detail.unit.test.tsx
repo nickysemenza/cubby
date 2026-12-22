@@ -767,7 +767,7 @@ describe("bound order import via Chrome", () => {
     ["empty object without stage", { ok: true, data: {} }],
     [
       "opened tab without capture",
-      { ok: true, data: { ok: true, opened: true, tabId: 4 } },
+      { ok: true, data: { ok: true, opened: true } },
     ],
     [
       "non-order clip stage",
