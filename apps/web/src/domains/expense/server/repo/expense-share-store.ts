@@ -1,5 +1,9 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
-import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type ExpenseId,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { ExpenseSpendingCategoryResolutionDraft } from "~/domains/expense/server/repo/expense-category-resolution";
@@ -17,7 +21,10 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { derivedSink } from "~/server/generic/derived/repo/compute";
+import {
+  derivedSink,
+  type DerivedPublishOptions,
+} from "~/server/generic/derived/repo/compute";
 
 const BROAD_SHARE_TABLES = [
   {
@@ -118,13 +125,37 @@ const expenseShareRowKeySql = (alias = "a"): SQL => {
 };
 
 /**
+ * The Expenses whose stored rows a refresh of `expenseIds` replaces: the given
+ * ones plus every sibling on their Purchases, soft-deleted ones included. An
+ * exhaustive pass visits each live sibling on its own page but never lists a
+ * soft-deleted one, so there only the soft-deleted siblings are added.
+ */
+export const refreshedExpenseIdsSql = (
+  expenseIds: readonly ExpenseId[],
+  { exhaustivePass = false }: DerivedPublishOptions = {},
+): SQL => sql`
+  SELECT unnest(${uuidArrayParam(expenseIds)}) AS id
+  UNION
+  SELECT sibling.id
+  FROM "Expense" sibling
+  WHERE sibling."purchaseId" IN (
+      SELECT target."purchaseId"
+      FROM "Expense" target
+      WHERE target.id = ANY(${uuidArrayParam(expenseIds)})
+        AND target."purchaseId" IS NOT NULL
+    )
+    ${exhaustivePass ? sql`AND sibling."deletedAt" IS NOT NULL` : sql``}`;
+
+/**
  * Recompute and materialize `"ExpenseShare"` rows for every Expense in the
- * given set plus all sibling Expenses sharing their Purchases. Soft-deleted
- * Expenses have their stored shares removed.
+ * given set plus, outside an exhaustive pass, all sibling Expenses sharing
+ * their Purchases. Either way every live sibling is read as an allocation
+ * input, and soft-deleted Expenses have their stored shares removed.
  */
 export async function refreshExpenseShares(
   db: Database | DrizzleTransaction,
   expenseIds: readonly string[],
+  options: DerivedPublishOptions = {},
 ): Promise<void> {
   const uniqueIds = [...new Set(expenseIds)].map((id) =>
     parseEntityId("expense", id),
@@ -132,26 +163,15 @@ export async function refreshExpenseShares(
   if (uniqueIds.length === 0) return;
 
   const q = unwrapDb(db);
-  const expanded = await q.execute<{ id: string }>(sql`
-    WITH target_ids AS MATERIALIZED (
-      SELECT unnest(${uuidArrayParam(uniqueIds)}) AS id
-    ), affected_purchases AS MATERIALIZED (
-      SELECT DISTINCT e."purchaseId"
-      FROM "Expense" e
-      WHERE e.id IN (SELECT id FROM target_ids) AND e."purchaseId" IS NOT NULL
-    )
-    SELECT id::text AS id FROM target_ids
-    UNION
-    SELECT sibling.id::text AS id
-    FROM "Expense" sibling
-    WHERE sibling."purchaseId" IN (SELECT "purchaseId" FROM affected_purchases)
-  `);
-  const allIds = expanded.rows.map((r) => parseEntityId("expense", r.id));
-  if (allIds.length === 0) return;
+  const replaced = await q.execute<{ id: string }>(
+    refreshedExpenseIdsSql(uniqueIds, options),
+  );
+  const replacedIds = replaced.rows.map((r) => parseEntityId("expense", r.id));
+  const computedIds = options.exhaustivePass ? uniqueIds : replacedIds;
 
   await q.execute(sql`
     DELETE FROM "ExpenseShare"
-    WHERE "expenseId" = ANY(${uuidArrayParam(allIds)})
+    WHERE "expenseId" = ANY(${uuidArrayParam(replacedIds)})
   `);
 
   await q.execute(sql`
@@ -178,7 +198,7 @@ export async function refreshExpenseShares(
       a."sourceCents"::bigint,
       a."attributedCents"::bigint,
       now()
-    FROM (${expenseJointAllocationSql(allIds)}) a
+    FROM (${expenseJointAllocationSql(computedIds)}) a
     ON CONFLICT ("expenseId", "rowKey") DO UPDATE SET
       "purchaseId" = EXCLUDED."purchaseId",
       "principalExpenseId" = EXCLUDED."principalExpenseId",
@@ -397,7 +417,7 @@ export function expenseSharesStoredOrLiveSql(
 export const expenseSharesSink = derivedSink({
   preparationBatchSize: 200,
   prepare: async (_db, ids) => ids,
-  publish: async (tx, ids) => {
-    await refreshExpenseShares(tx, ids);
+  publish: async (tx, ids, _prepared, _followUpLimit, options) => {
+    await refreshExpenseShares(tx, ids, options);
   },
 });

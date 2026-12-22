@@ -5,6 +5,7 @@ import {
   isDerivedSink,
   preparationBatchSize,
   type DerivedComputes,
+  type DerivedPublishOptions,
 } from "~/server/generic/derived/repo/compute";
 import {
   contributingCaptureTables,
@@ -74,7 +75,9 @@ async function refreshDeclaration(
   ids: readonly string[],
   fence?: PublishFence,
   sourceRevision?: SourceRevisionContext,
-  options: { fenceMode?: SourceRevisionFenceMode } = {},
+  options: DerivedPublishOptions & {
+    fenceMode?: SourceRevisionFenceMode;
+  } = {},
 ): Promise<RefreshDeclarationResult> {
   const compute = computes[declaration.compute];
   if (!compute)
@@ -99,7 +102,9 @@ async function refreshDeclaration(
         published = await publishSnapshotPage(db, async (tx) => {
           await fence?.(tx);
           if (!(await isSourceRevisionFresh(tx, revisionFence))) return false;
-          await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
+          await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT, {
+            exhaustivePass: options.exhaustivePass,
+          });
           // Acquire non-blocking exclusive source-table advisory locks and
           // re-verify freshness right before commit (zero deadlock risk).
           await assertSourceRevisionCommitFence(tx, revisionFence);
@@ -362,7 +367,8 @@ const SWEEP_LEASE_BUSY_DELAY_MS = 2_000;
 /**
  * One keyset page of a single declaration: the bounded fallback for a write
  * whose dependents cannot be resolved by ID, instead of a sweep of every
- * declaration.
+ * declaration. The chain visits every live record before it settles its
+ * marker, so a page publishes as part of an exhaustive pass.
  */
 export async function sweepDerivedTargetPage(
   db: Database,
@@ -431,7 +437,7 @@ export async function sweepDerivedTargetPage(
             }
           },
           undefined,
-          { fenceMode },
+          { fenceMode, exhaustivePass: true },
         );
         succeeded = true;
       } finally {
@@ -478,7 +484,7 @@ export async function sweepDerivedTargetPage(
         ids,
         undefined,
         undefined,
-        { fenceMode },
+        { fenceMode, exhaustivePass: true },
       );
     }
     if (result.fenced) {

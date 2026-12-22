@@ -71,7 +71,11 @@ export type ExpenseAllocationRow = {
 
 export type ExpenseAllocationScope = {
   expenseIds?: readonly ExpenseId[];
-  /** Expand `expenseIds` to every Expense sharing their Purchase (for `not_charged` coherence). */
+  /**
+   * Also return every Expense sharing a Purchase with `expenseIds`. This widens
+   * the output only: Purchase-wide evidence (`not_charged`, refund pairing) is
+   * read from all live siblings either way.
+   */
   expandPurchaseSiblings?: boolean;
   since?: string;
   asOf?: string;
