@@ -1336,8 +1336,6 @@ async function detect(tabId: number): Promise<Detected | null> {
     candidateOrderIds: inspection.candidateOrderIds,
     orderLocatorUrl: inspection.orderLocatorUrl,
     ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
-    ...(bundle.pagePrice !== undefined ? { pagePrice: bundle.pagePrice } : {}),
-    ...(bundle.pageCurrency ? { pageCurrency: bundle.pageCurrency } : {}),
     passiveDecision: inspection.passiveDecision,
     ...(snippet ? { snippet } : {}),
     ...(multiRecord ? { multiRecord: true } : {}),

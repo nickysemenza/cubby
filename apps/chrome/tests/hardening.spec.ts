@@ -931,7 +931,7 @@ test("webmail inbox with order id + unrelated price triggers zero passive upload
     const productTab = await visit(harness, productUrl);
     await popupFor(options, productTab);
     await expect(options.locator("#memory")).toContainText("PRD-SYN55");
-    await expect(options.locator("#memory")).toContainText("Same as last paid");
+    await expect(options.locator("#memory")).toContainText("$24.99 last paid");
     await expect(
       options.locator("#clip-image-slot img.clip-thumb"),
     ).toBeVisible();
