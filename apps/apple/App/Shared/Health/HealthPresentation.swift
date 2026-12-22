@@ -106,7 +106,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
     let runReportedAt: Date?
     let lastCheckedAt: Date?
 
-    init(status: HealthStatus, live: HealthLiveSyncProgress?) {
+    init(status: HealthStatus, live: HealthLiveSyncProgress?, now: Date = .now) {
         let matchedLive =
             live.flatMap { progress in
                 status.connected && progress.isRunning && progress.generation == status.generation
@@ -161,7 +161,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
             self.runReportedAt = status.connected ? status.reportedAt : nil
             self.pausedReason = status.run?.pausedReason
             let reportedRecently =
-                status.reportedAt.map { Date.now.timeIntervalSince($0) < Self.staleRunAfter } ?? false
+                status.reportedAt.map { now.timeIntervalSince($0) <= Self.staleRunAfter } ?? false
             self.isSyncing =
                 status.connected && reportedRecently
                 && [HealthRunPhase.recent, .history, .catchUp].contains(status.run?.phase ?? .idle)
@@ -327,7 +327,9 @@ struct HealthSyncNarrative: Equatable, Sendable {
                 ? "Paused"
                 : summary.isAllChecked
                     ? "Up to date"
-                    : summary.checkedTypes < summary.totalTypes ? "Partly imported" : "Connected"
+                    : summary.checkedTypes < summary.totalTypes
+                        ? "Partly imported"
+                        : summary.hasIssues ? "Needs attention" : "Connected"
             runLine = paused ? Self.pauseText(run?.pausedReason ?? "deviceLocked") : nil
             etaLine = nil
             nowLine = nil

@@ -1,0 +1,233 @@
+{
+  "now": "2026-06-01T12:00:00.000Z",
+  "cases": [
+    {
+      "name": "stale history run",
+      "status": {
+        "member": "LPY-2222",
+        "owner": true,
+        "members": [],
+        "connected": true,
+        "generation": null,
+        "types": ["HKQuantityTypeIdentifierSynthetic"],
+        "checks": [],
+        "run": {
+          "phase": "history",
+          "startedAt": null,
+          "typesPlanned": 1,
+          "typesDone": 0,
+          "historyComplete": 1,
+          "historyTotal": 1,
+          "samples": 0,
+          "deletions": 0,
+          "samplesPerSecond": null,
+          "etaLowSeconds": null,
+          "etaHighSeconds": null,
+          "etaIsLowerBound": false,
+          "active": [],
+          "next": null,
+          "pausedReason": null,
+          "nextRetryAt": null,
+          "lastSuccessAt": null
+        },
+        "reportedAt": "2026-06-01T11:58:29.000Z",
+        "coverage": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "count": 2,
+            "earliest": null,
+            "latest": null,
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "complete": true
+          }
+        ]
+      },
+      "title": "Waiting for iPhone",
+      "eta": null
+    },
+    {
+      "name": "fresh run at 90 seconds",
+      "status": {
+        "member": "LPY-2222",
+        "owner": true,
+        "members": [],
+        "connected": true,
+        "generation": null,
+        "types": ["HKQuantityTypeIdentifierSynthetic"],
+        "checks": [],
+        "run": {
+          "phase": "history",
+          "startedAt": null,
+          "typesPlanned": 1,
+          "typesDone": 0,
+          "historyComplete": 1,
+          "historyTotal": 1,
+          "samples": 0,
+          "deletions": 0,
+          "samplesPerSecond": null,
+          "etaLowSeconds": 120,
+          "etaHighSeconds": 480,
+          "etaIsLowerBound": false,
+          "active": [],
+          "next": null,
+          "pausedReason": null,
+          "nextRetryAt": null,
+          "lastSuccessAt": null
+        },
+        "reportedAt": "2026-06-01T11:58:30.000Z",
+        "coverage": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "count": 2,
+            "earliest": null,
+            "latest": null,
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "complete": true
+          }
+        ]
+      },
+      "title": "Importing older history",
+      "eta": "2–8 min left"
+    },
+    {
+      "name": "recent import ETA",
+      "status": {
+        "member": "LPY-2222",
+        "owner": true,
+        "members": [],
+        "connected": true,
+        "generation": null,
+        "types": ["HKQuantityTypeIdentifierSynthetic"],
+        "checks": [],
+        "run": {
+          "phase": "recent",
+          "startedAt": null,
+          "typesPlanned": 1,
+          "typesDone": 0,
+          "historyComplete": 1,
+          "historyTotal": 1,
+          "samples": 0,
+          "deletions": 0,
+          "samplesPerSecond": null,
+          "etaLowSeconds": 10,
+          "etaHighSeconds": 30,
+          "etaIsLowerBound": false,
+          "active": [],
+          "next": null,
+          "pausedReason": null,
+          "nextRetryAt": null,
+          "lastSuccessAt": null
+        },
+        "reportedAt": "2026-06-01T12:00:00.000Z",
+        "coverage": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "count": 2,
+            "earliest": null,
+            "latest": null,
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "complete": true
+          }
+        ]
+      },
+      "title": "Getting the last 30 days first",
+      "eta": "Less than a minute left, then older history"
+    },
+    {
+      "name": "failed after history completion",
+      "status": {
+        "member": "LPY-2222",
+        "owner": true,
+        "members": [],
+        "connected": true,
+        "generation": null,
+        "types": ["HKQuantityTypeIdentifierSynthetic"],
+        "checks": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "state": "failed",
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "earliestAuthorized": null
+          }
+        ],
+        "run": null,
+        "reportedAt": null,
+        "coverage": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "count": 2,
+            "earliest": null,
+            "latest": null,
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "complete": true
+          }
+        ]
+      },
+      "title": "Needs attention",
+      "eta": null
+    },
+    {
+      "name": "needsAuthorization after history completion",
+      "status": {
+        "member": "LPY-2222",
+        "owner": true,
+        "members": [],
+        "connected": true,
+        "generation": null,
+        "types": ["HKQuantityTypeIdentifierSynthetic"],
+        "checks": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "state": "needsAuthorization",
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "earliestAuthorized": null
+          }
+        ],
+        "run": null,
+        "reportedAt": null,
+        "coverage": [
+          {
+            "type": "HKQuantityTypeIdentifierSynthetic",
+            "count": 2,
+            "earliest": null,
+            "latest": null,
+            "checkedAt": "2026-06-01T12:00:00.000Z",
+            "complete": true
+          }
+        ]
+      },
+      "title": "Needs attention",
+      "eta": null
+    }
+  ],
+  "eta": [
+    {
+      "low": null,
+      "high": null,
+      "lowerBound": false,
+      "phase": "history",
+      "text": "Estimating time left…"
+    },
+    {
+      "low": 300,
+      "high": 900,
+      "lowerBound": true,
+      "phase": "history",
+      "text": "At least 5 min left"
+    },
+    {
+      "low": 17,
+      "high": 68,
+      "lowerBound": true,
+      "phase": "history",
+      "text": "Still importing, time left unknown"
+    },
+    {
+      "low": 10,
+      "high": 30,
+      "lowerBound": false,
+      "phase": "catchUp",
+      "text": "Less than a minute left"
+    }
+  ]
+}
