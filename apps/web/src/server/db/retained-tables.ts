@@ -21,7 +21,6 @@ export {
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
-  browserRunScreenshot,
 } from "./browser-companion-schema";
 export {
   answer,

@@ -1,3 +1,5 @@
+-- cubby:contract nothing writes it; the previous Worker still reads it on repair Runs, so apply after this Worker serves
+DROP TABLE "BrowserRunScreenshot";--> statement-breakpoint
 -- cubby:contract no feature reads or writes this table; apply after this Worker serves
 DROP TABLE "MemberBrowserCompanionSettings";--> statement-breakpoint
 ALTER TABLE "BrowserOrderLocator" DROP CONSTRAINT "BrowserOrderLocator_lineLinkProposals_check";--> statement-breakpoint

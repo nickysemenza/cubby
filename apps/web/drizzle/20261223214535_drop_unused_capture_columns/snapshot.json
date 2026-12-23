@@ -2,11 +2,29 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "02a091b2-9041-4002-8f2e-8e54f98fc501",
+  "id": "ac5c6e79-8694-42f1-82cc-af8e3ac52b29",
   "prevIds": [
     "2250511d-5143-4c7b-83d7-9dc05b8b9ff9"
   ],
   "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRunScreenshot"
+      ],
+      "writes": [
+        "s|tbl|public.BrowserRunScreenshot",
+        "n|tbl|public.BrowserRunScreenshot",
+        "e|tbl|public.BrowserRunScreenshot",
+        "n|rel|public.BrowserRunScreenshot",
+        "n|type|public.BrowserRunScreenshot"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
     {
       "statementType": "drop_table",
       "statementTarget": [
@@ -250,6 +268,10 @@
   "deltas": [
     {
       "op": "drop",
+      "key": "tables\u0000[\"public\",\"BrowserRunScreenshot\"]"
+    },
+    {
+      "op": "drop",
       "key": "tables\u0000[\"public\",\"MemberBrowserCompanionSettings\"]"
     },
     {
@@ -282,6 +304,50 @@
     },
     {
       "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"ledgerPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"imageShortcode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"storageKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"contentType\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"pageUrl\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"title\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"note\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
       "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"id\"]"
     },
     {
@@ -310,6 +376,14 @@
     },
     {
       "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserRunScreenshot_run_shortcode_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserRunScreenshot_runId_idx\"]"
+    },
+    {
+      "op": "drop",
       "key": "indexes\u0000[\"public\",\"MemberBrowserCompanionSettings_member_key\"]"
     },
     {
@@ -322,11 +396,27 @@
     },
     {
       "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_runId_Run_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_userId_user_id_fk\"]"
+    },
+    {
+      "op": "drop",
       "key": "fks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_userId_user_id_fk\"]"
     },
     {
       "op": "drop",
       "key": "fks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_pkey\"]"
     },
     {
       "op": "drop",
@@ -339,6 +429,10 @@
     {
       "op": "drop",
       "key": "checks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_approvalHash_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_pageUrl_check\"]"
     },
     {
       "op": "drop",

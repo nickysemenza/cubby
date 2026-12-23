@@ -99,7 +99,6 @@ import {
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
-  browserRunScreenshot,
 } from "~/server/db/browser-companion-schema";
 import {
   INCOMING_EDGES,
@@ -1709,16 +1708,6 @@ async function seedDeletePolicyStagingRows(
         expectedHost: "shop.example.test",
         expiresAt: new Date(Date.now() + 60_000),
       });
-    await getDb(db).insert(browserRunScreenshot).values({
-      runId,
-      ledgerPartyId,
-      userId,
-      imageShortcode: "IMG-2AAA",
-      storageKey: "test/browser-run-screenshots/syn-delete-policy.png",
-      contentType: "image/png",
-      pageUrl: "https://shop.example.test/orders/syn-delete-policy",
-      title: "Synthetic delete-policy screenshot",
-    });
     if (ids.productId) {
       await getDb(db)
         .insert(publicManualPickup)

@@ -20,7 +20,6 @@ Recovery is a bucket listing, not a query:
    - `cubby/analysis-inputs/*` and `cubby/analysis-staging/*` (ephemeral vision
      renditions expired automatically by R2 lifecycle rules: 14d / 1d)
    - `cubby/upc-images/*` (cached UPC thumbnails referenced by `UpcLookupCache`)
-   - `cubby/browser-run-screenshots/*` (tracked in `BrowserRunScreenshot`)
    - `vendors/*` (legacy vendor logos — active ones are tracked in `Image`;
      new vendor logos write under `cubby/images/*`)
    - `order-mail-content/*`, `order-mail-attachment/*`, and

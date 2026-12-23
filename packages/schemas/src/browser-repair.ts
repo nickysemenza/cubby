@@ -865,18 +865,6 @@ export const browserLiveStateSchema = z.object({
       }),
     )
     .optional(),
-  /** Member-confirmed opt-in screenshots attached to this Run as visual evidence. */
-  screenshots: z
-    .array(
-      z.object({
-        imageShortcode: imageShortcode,
-        pageUrl: z.string(),
-        title: z.string(),
-        capturedAt: z.string(),
-        note: z.string().optional(),
-      }),
-    )
-    .optional(),
   pendingIntervention: z
     .object({
       interventionId: z.string(),

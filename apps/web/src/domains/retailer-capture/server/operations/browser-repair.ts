@@ -131,7 +131,6 @@ import {
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
-  browserRunScreenshot,
 } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
@@ -2737,30 +2736,6 @@ export async function loadAuthorizedStagedImageBytes(
   ) {
     return null;
   }
-  const [runScreenshot] = await repositoryQueries(db)
-    .select({
-      storageKey: browserRunScreenshot.storageKey,
-      contentType: browserRunScreenshot.contentType,
-    })
-    .from(browserRunScreenshot)
-    .where(
-      and(
-        eq(browserRunScreenshot.runId, scope.public.runId),
-        eq(browserRunScreenshot.imageShortcode, uploadId),
-        eq(browserRunScreenshot.userId, actor.userId),
-        eq(browserRunScreenshot.ledgerPartyId, party.id),
-      ),
-    )
-    .limit(1);
-  if (runScreenshot) {
-    const shotResponse = await getS3Object(runScreenshot.storageKey);
-    if (!shotResponse.ok) return null;
-    return {
-      body: shotResponse.body,
-      contentType: runScreenshot.contentType,
-    };
-  }
-
   const commands = await repositoryQueries(db)
     .select({ observation: browserAgentCommand.observation })
     .from(browserAgentCommand)
