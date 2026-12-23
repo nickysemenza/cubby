@@ -33,14 +33,6 @@ export function actionableSuggestion(
   return suggestion.probability >= HIGH_CONFIDENCE_PROBABILITY;
 }
 
-/** Why a field's question has no usable answer. */
-const FAILED_SUGGESTION_TEXT = {
-  invalid_choice:
-    "No suggestion: the model chose an option that was not offered.",
-  unknown_outcome:
-    "No suggestion: an earlier request ended without an answer and is not sent again.",
-};
-
 const SuggestionVisitContext = createContext<{
   dismissed: ReadonlySet<string>;
   dismiss: (key: string) => void;
@@ -229,7 +221,7 @@ export function SuggestionReview({
       <>
         {children}
         <Description size="xs" className="text-destructive">
-          {FAILED_SUGGESTION_TEXT[outcome.reason]}
+          No suggestion: the model chose an option that was not offered.
         </Description>
       </>
     );
