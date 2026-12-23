@@ -1109,12 +1109,45 @@ export function captureInputFromExtraction(
   });
 }
 
-/** A sole payment printed without an amount paid the whole printed total. */
+const TAKEN_OFF =
+  /\b(?:out[ -]of[ -]stock|unavailable|removed|not charged)\b/iu;
+
+/** A page may print an item it could not send, then take its price off again.
+ * That charge cancels the one line of that price, unless another line, one
+ * unit of any line or a fee costs the same. */
+const withoutUnavailable = (order: BrowserExtractedOrder) => {
+  let { lines, charges } = order;
+  for (const charge of order.charges) {
+    const off = -cents(charge.amount);
+    if (off <= 0 || !TAKEN_OFF.test(charge.label)) continue;
+    const costs = lines.map(({ amount, unitPrice, quantity }) => {
+      const total = amount ?? (unitPrice ?? 0) * (quantity ?? 1);
+      return [cents(total), cents(total / (quantity || 1))];
+    });
+    const fees = charges.map((other) => [cents(other.amount)]);
+    const at = costs.findIndex(([total]) => total === off);
+    const alike = [...costs, ...fees].filter((cost) => cost.includes(off));
+    if (at < 0 || alike.length > 1) continue;
+    lines = lines.toSpliced(at, 1);
+    charges = charges.filter((other) => other !== charge);
+  }
+  return { ...order, lines, charges };
+};
+
+/** A sole payment printed without an amount paid the whole printed total. A
+ * reader that calls such a card "not printed" means its amount. */
 export const withWholePayment = (
   order: BrowserExtractedOrder,
 ): BrowserExtractedOrder =>
   normalizeCountedLineAmounts({
-    ...order,
+    ...withoutUnavailable(order),
+    tender:
+      order.tender === "not_printed" &&
+      order.payments.length === 1 &&
+      order.payments[0]!.amount === null &&
+      CLEAN_TENDERS.has(order.payments[0]!.tender)
+        ? "single_payment"
+        : order.tender,
     payments:
       order.payments.length === 1
         ? order.payments.map((payment) => ({

@@ -2120,6 +2120,48 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await lines(target.id)).toHaveLength(1);
   });
 
+  it.each<[string, string, Reading]>([
+    [
+      "calls the one card not printed for want of its amount",
+      pageText().replace("4242 $20.00", "4242"),
+      {
+        tender: "not_printed",
+        payments: [{ ...claim.payments[0]!, amount: null }],
+      },
+    ],
+    [
+      "keeps an item and the charge that takes it off again",
+      pageText().replace(
+        "Grand",
+        "Elm bowl\nQty: 1\n$5.00\nOut of stock (1)\n-$5.00\nGrand",
+      ),
+      {
+        lines: [
+          ...claimAsExtraction(claim).lines,
+          {
+            ...claimAsExtraction(claim).lines[1]!,
+            title: "Elm bowl",
+            amount: 5,
+          },
+        ],
+        charges: [{ kind: "discount", label: "Out of stock (1)", amount: -5 }],
+      },
+    ],
+  ])(
+    "books what was charged when the reader %s",
+    async (_how, text, reading) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const order = { ...claim, payments: reading.payments ?? claim.payments };
+      const { itemize } = await repairRun(home, target, {
+        page: { text },
+        reading,
+      });
+      applied(await itemize({ order }));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    },
+  );
+
   it("reads one page once however often the Run opened it", async () => {
     const home = await household();
     const target = await bankPurchase(home);
