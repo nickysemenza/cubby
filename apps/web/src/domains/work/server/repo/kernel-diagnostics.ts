@@ -15,6 +15,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
+import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import {
   LIVE_DIAGNOSTIC_ROW_CAP,
@@ -492,6 +493,7 @@ export async function readKernelDiagnostics(
         status: string;
         failureCode: string | null;
         error: string | null;
+        controlledByViewer: boolean | null;
         at: string;
       }[];
     }>(sql`
@@ -519,9 +521,11 @@ export async function readKernelDiagnostics(
           'status', v.status,
           'failureCode', v."failureCode",
           'error', r."dispatchError",
+          'controlledByViewer', ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)},
           'at', ${isoText(sql`v."updatedAt"`)}
         ) ORDER BY v."updatedAt")
-        FROM visible_sample v JOIN "Run" r ON r.id = v.id), '[]'::jsonb) AS failures`);
+        FROM visible_sample v JOIN "Run" r ON r.id = v.id
+        LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}), '[]'::jsonb) AS failures`);
     return result.rows[0] ?? null;
   });
 
@@ -556,6 +560,7 @@ export async function readKernelDiagnostics(
       label: `${row.purpose.replaceAll("_", " ")} run`,
       unknown: reason === "unknown_outcome",
       failureClass,
+      controlledByViewer: row.controlledByViewer === true,
       error:
         errorText(row.error) ??
         (row.status === runStatus.enum.paused_auth

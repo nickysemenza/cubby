@@ -10,6 +10,10 @@ import {
   imageProcessingJobKind,
   imageProcessingJobState,
 } from "@cubby/schemas/image-processing";
+import {
+  AGENT_AUTHORIZATION_REQUIRED,
+  AGENT_AUTHORIZATION_WAIT,
+} from "@cubby/schemas/import-run-agent";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -81,6 +85,11 @@ function runReason(
     case runStatus.enum.running:
       return "In progress";
     case runStatus.enum.paused_auth:
+      if (
+        row.failureCode === AGENT_AUTHORIZATION_REQUIRED &&
+        row.controlledByViewer
+      )
+        return AGENT_AUTHORIZATION_WAIT;
       return "Waiting for sign-in to be renewed";
     case runStatus.enum.paused_offline:
       return "Waiting for its device to come online";

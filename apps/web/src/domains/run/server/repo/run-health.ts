@@ -1,3 +1,7 @@
+import {
+  AGENT_AUTHORIZATION_REQUIRED,
+  AGENT_AUTHORIZATION_WAIT,
+} from "@cubby/schemas/import-run-agent";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { runStatus, type RunProgressEvent } from "@cubby/schemas/run-fields";
 import {
@@ -33,6 +37,28 @@ export const runWaitSql = (id: SQL) => sql`
     AND (s.state = ${runStepState.enum.paused}
       OR (s.state = ${runStepState.enum.waiting} AND s."pausedUntil" > now()))
   ORDER BY s."pausedUntil" NULLS LAST, s.position LIMIT 1`;
+
+/** What a Run stopped outside its steps waits for: AI funding, or the member's agent permission. */
+export function runPauseHold(run: {
+  status: string;
+  failureCode: string | null;
+}): RunWaitingOn | null {
+  if (
+    run.failureCode === "execution_limit" &&
+    ["paused_auth", "needs_review"].includes(run.status)
+  )
+    return { cause: "funding", until: null, detail: "Waiting for AI funding" };
+  if (
+    run.failureCode === AGENT_AUTHORIZATION_REQUIRED &&
+    run.status === "paused_auth"
+  )
+    return {
+      cause: "authorization",
+      until: null,
+      detail: AGENT_AUTHORIZATION_WAIT,
+    };
+  return null;
+}
 
 type PassObservation = RunHealth["debug"]["passes"][number];
 type PassDebug = Exclude<PassObservation, { source: "step" }>;
@@ -143,7 +169,12 @@ function mergeExternalGateWait(
   externalGate: ProviderGateState | null,
   nowMs: number,
 ): RunWaitingOn | null {
-  if (!waitingOn || waitingOn.until || !externalGate?.blockedUntil) {
+  if (
+    !waitingOn ||
+    waitingOn.until ||
+    waitingOn.cause === "authorization" ||
+    !externalGate?.blockedUntil
+  ) {
     return waitingOn;
   }
   if (Date.parse(externalGate.blockedUntil) <= nowMs) return waitingOn;
@@ -177,14 +208,11 @@ export function buildRunHealth(
       !("source" in p) && p.stage !== "ended" && p.stage !== "done",
   );
   const actualLease = runLease(active, input.now);
-  const funding =
-    input.failureCode === "execution_limit" &&
-    ["paused_auth", "needs_review"].includes(input.status);
+  const hold = runPauseHold(input);
+  const funding = hold?.cause === "funding";
   const externalGate = input.externalGate ?? null;
   const waitingOn = mergeExternalGateWait(
-    funding
-      ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
-      : rows.waitingOn,
+    hold ?? rows.waitingOn,
     externalGate,
     input.now.getTime(),
   );

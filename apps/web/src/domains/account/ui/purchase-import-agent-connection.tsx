@@ -3,7 +3,6 @@ import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
@@ -75,14 +74,7 @@ function AgentAccess() {
       {access.authorized ? (
         <Row align="center" justify="between" gap="sm" wrap>
           <span className="text-sm text-muted-foreground">
-            Authorized
-            {access.expiresAt ? (
-              <>
-                {" until "}
-                <DateDisplay timestamp={access.expiresAt} />
-              </>
-            ) : null}
-            .
+            Authorized until you disconnect it.
           </span>
           <Button
             type="button"

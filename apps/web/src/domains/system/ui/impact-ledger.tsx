@@ -1,4 +1,5 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
+import { AGENT_AUTHORIZATION_REQUIRED } from "@cubby/schemas/import-run-agent";
 import {
   workRetryTarget,
   type WorkDiagnosticsRecompute,
@@ -9,6 +10,7 @@ import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
 import type { z } from "zod";
 
+import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -301,6 +303,10 @@ function StuckItem({
           <span className="text-xs text-muted-foreground">
             {kindLabel(failure.failureClass)}
           </span>
+        ) : null}
+        {failure.failureClass === AGENT_AUTHORIZATION_REQUIRED &&
+        failure.controlledByViewer ? (
+          <AuthorizeAgentLink />
         ) : null}
         {retry.data ? (
           <output className="text-xs text-muted-foreground">

@@ -1,5 +1,9 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { shortcode } from "@cubby/schemas/identifiers";
+import {
+  AGENT_AUTHORIZATION_REQUIRED,
+  AGENT_AUTHORIZATION_WAIT,
+} from "@cubby/schemas/import-run-agent";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import {
   fireEvent,
@@ -411,6 +415,47 @@ describe("RunConsoleSummary (Orchard Console)", () => {
     expect(details.getByText("11.0s")).toBeTruthy();
     expect(details.getByText("4.2s across measured calls")).toBeTruthy();
     expect(details.queryByText("Model")).toBeNull();
+  });
+
+  it.each([
+    { reader: "the member who controls it", controlledByViewer: true },
+    { reader: "another member", controlledByViewer: false },
+  ])("tells $reader why a Run waits for permission", async (viewer) => {
+    currentRun = {
+      ...syntheticRun,
+      controlledByViewer: viewer.controlledByViewer,
+      status: "paused_auth",
+      failureCode: AGENT_AUTHORIZATION_REQUIRED,
+      health: {
+        ...syntheticEndedRunHealth,
+        verdict: "held",
+        waitingOn: {
+          cause: "authorization",
+          until: null,
+          detail: AGENT_AUTHORIZATION_WAIT,
+        },
+      },
+    };
+    render(
+      <RunConsoleSummary
+        entity="run"
+        record={runRecord}
+        layout="dossierBrief"
+        onOpenFullRecord={vi.fn()}
+        fullRecordLinks={[]}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    expect(
+      (await screen.findAllByText(new RegExp(AGENT_AUTHORIZATION_WAIT))).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen
+        .queryAllByRole("link", { name: "Authorize agent" })
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(
+      viewer.controlledByViewer ? ["/api/import/agent/oauth/start"] : [],
+    );
   });
 
   it("renders sticky deck, 2-step armed control confirmation, timeline drawer, and outcomes rail", async () => {

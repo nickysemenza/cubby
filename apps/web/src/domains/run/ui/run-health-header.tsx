@@ -32,6 +32,7 @@ import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Pill } from "~/ui/primitives/pill";
 import { Row } from "~/ui/surfaces/row";
 
+import { RunAuthorizeAgentLink } from "./authorize-agent-link";
 import {
   clockTime,
   failedPasses,
@@ -110,6 +111,7 @@ export function RunHealthHeader({
             AI funding
           </Link>
         ) : null}
+        <RunAuthorizeAgentLink run={run} />
         <ExternalGatePill gate={health.externalGate} now={now} />
         {health.lastWatchdogNudgeAt ? (
           <Pill className="border-border text-muted-foreground">

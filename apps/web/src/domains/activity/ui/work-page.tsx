@@ -1,4 +1,5 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
+import { AGENT_AUTHORIZATION_WAIT } from "@cubby/schemas/import-run-agent";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { capitalize, sentenceCase } from "@cubby/schemas/values/text-case";
@@ -10,6 +11,7 @@ import { Fragment, type RefObject, useRef, useState } from "react";
 import { z } from "zod";
 
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
+import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
 import { ResearchPickupControls } from "~/domains/run/ui/research-pickup-controls";
 import { StuckWork } from "~/domains/system/ui/stuck-work";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -207,6 +209,12 @@ function BackgroundStatus() {
           ) : (
             <span>Stuck count unavailable</span>
           )}
+          {groups.some(({ reason }) => reason === AGENT_AUTHORIZATION_WAIT) ? (
+            <span className="inline-flex gap-x-1.5">
+              {AGENT_AUTHORIZATION_WAIT}
+              <AuthorizeAgentLink />
+            </span>
+          ) : null}
           {hasDetails && (
             <DisclosureTrigger className="ml-auto font-medium text-link">
               Details

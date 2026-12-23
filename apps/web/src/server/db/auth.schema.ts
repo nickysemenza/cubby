@@ -266,8 +266,8 @@ export const oauthClientResource = pgTable(
   ],
 );
 
-// Opaque refresh token, issued with the `offline_access` scope. Tied to a
-// session so revoking the session invalidates the grant.
+// Opaque refresh token, issued with the `offline_access` scope, so it outlives
+// the session it was granted in: ending that session only clears `session_id`.
 export const oauthRefreshToken = pgTable(
   "oauth_refresh_token",
   {

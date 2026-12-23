@@ -168,12 +168,7 @@ async function withPrivateRepair<T>(
     : await resolveOrThrow(context.db, "run", shortcode!);
   const generation = delegated ? actor.generation : undefined;
   return withTransactionDatabase(context.db, async (tx) => {
-    const auth = await loadAgentMcpAuth(
-      tx,
-      runId,
-      PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      lock,
-    );
+    const auth = await loadAgentMcpAuth(tx, runId, lock);
     if (
       auth.deletedAt ||
       auth.retiredAt ||
@@ -733,8 +728,12 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   work: async (context, input) => {
     await memberParty(context);
-    return loadRunDetail(context.db, input.runId, undefined, (run) =>
-      readExternalGateForRun(context.db, run),
+    return loadRunDetail(
+      context.db,
+      input.runId,
+      undefined,
+      (run) => readExternalGateForRun(context.db, run),
+      context.auth.userId,
     );
   },
   importUndoPreview: async (context, { purchaseId }) =>
@@ -829,10 +828,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.db,
       context.auth.userId,
     );
-    return {
-      authorized: grant !== null,
-      expiresAt: grant?.expiresAt?.toISOString() ?? null,
-    };
+    return { authorized: grant !== null };
   },
   disconnectAgent: async (context) => {
     await getDb(context.db)
@@ -846,7 +842,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         ),
       );
     await pauseAuthorizedRuns(context.db, context.auth.userId);
-    return { authorized: false, expiresAt: null };
+    return { authorized: false };
   },
   aiUsage: async (context, input) =>
     listAiUsageForRun(

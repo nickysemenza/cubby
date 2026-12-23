@@ -27,11 +27,7 @@ const tokenResponse = z.object({
 });
 
 type TokenResponse = z.infer<typeof tokenResponse>;
-type PurchaseAgentGrant = {
-  id: string;
-  expiresAt: Date | null;
-  sessionId: string | null;
-};
+type PurchaseAgentGrant = { id: string };
 
 type ResumedRun = Awaited<ReturnType<typeof resumeAuthorizedRuns>>[number];
 

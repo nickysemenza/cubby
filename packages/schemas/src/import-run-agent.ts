@@ -15,6 +15,9 @@ export const agentImportRunPurpose = runPurpose.extract([
   "photo_inventory",
   "purchase_repair",
 ]);
+/** `Run.failureCode` of a Run paused because its member's agent permission is missing. */
+export const AGENT_AUTHORIZATION_REQUIRED = "agent_authorization_required";
+export const AGENT_AUTHORIZATION_WAIT = "Waiting for agent authorization";
 export type AgentImportRunPurpose = z.infer<typeof agentImportRunPurpose>;
 
 // These prefixes are persisted in Run.agentSessionId and the agent's Durable

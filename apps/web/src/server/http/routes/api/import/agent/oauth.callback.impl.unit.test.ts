@@ -39,8 +39,6 @@ function dependencies() {
   );
   const findGrant = vi.fn<CallbackDependencies["findGrant"]>(async () => ({
     id: "grant-1",
-    expiresAt: null,
-    sessionId: "session-1",
   }));
   const resumeRuns = vi.fn<CallbackDependencies["resumeRuns"]>(async () => []);
   const verifyState = vi.fn<CallbackDependencies["verifyState"]>(

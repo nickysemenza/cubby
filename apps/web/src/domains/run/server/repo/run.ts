@@ -25,7 +25,7 @@ import {
   readResearchOutcomes,
   publicResearchProductId,
 } from "~/domains/product/server/repo/public-product-research";
-import { runWaitSql } from "~/domains/run/server/repo/run-health";
+import { runPauseHold, runWaitSql } from "~/domains/run/server/repo/run-health";
 import {
   readRunRollups,
   runStalledSql,
@@ -775,12 +775,7 @@ function runWorkProgressOf(
   now: Date,
   waitingOn?: RunWaitingOn,
 ) {
-  const hold =
-    waitingOn ??
-    (row.failureCode === "execution_limit" &&
-    ["paused_auth", "needs_review"].includes(row.status)
-      ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
-      : null);
+  const hold = waitingOn ?? runPauseHold(row);
   const runSteps = byRun.get(row.id) ?? [];
   const samples = runWorkSamples.safeParse(row.liveProgress?.work).data;
   return (

@@ -1,6 +1,7 @@
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
 import { signJWT, verifyJWT } from "better-auth/crypto";
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { APP_ORIGIN, MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
@@ -10,13 +11,14 @@ import {
   oauthClientResource,
   oauthRefreshToken,
   oauthResource,
-  session,
 } from "~/server/db/auth.schema";
 import { type Database } from "~/server/db/database";
+import { outer, related } from "~/server/db/helpers/related";
 import {
   repositoryQueries as getDb,
   repositoryTransaction as withTransaction,
 } from "~/server/db/repository-access.boundary";
+import { ledgerParty } from "~/server/db/schema";
 
 export const PURCHASE_AGENT_OAUTH_CLIENT_ID = "cubby-purchase-agent";
 const PURCHASE_AGENT_OAUTH_SOFTWARE_ID = "cubby-purchase-agent-v1";
@@ -142,37 +144,38 @@ export function purchaseAgentAuthorizeURL(input: {
   return url;
 }
 
+/**
+ * A member's live agent permission. It lasts until they disconnect the agent,
+ * so neither the token's own expiry nor the browser session it was granted in
+ * counts here; the refresh token itself is never kept, and the token endpoint
+ * still refuses it once expired. A login that is not a household member holds
+ * no permission.
+ */
+export const activePurchaseAgentGrant = (memberUserId: string | SQL) =>
+  and(
+    eq(oauthRefreshToken.clientId, PURCHASE_AGENT_OAUTH_CLIENT_ID),
+    eq(oauthRefreshToken.userId, memberUserId),
+    isNull(oauthRefreshToken.revoked),
+    related(
+      ledgerParty,
+      (party) =>
+        sql`${party.userId} = ${outer(oauthRefreshToken.userId)} AND ${party.kind} = ${ledgerPartyKind.enum.member}`,
+    ).exists(),
+  );
+
 export async function findActivePurchaseAgentGrant(
   database: Database,
   userId: string,
   grantId?: string,
   options?: { lock?: boolean },
 ) {
-  const now = new Date();
   const query = getDb(database)
-    .select({
-      id: oauthRefreshToken.id,
-      expiresAt: oauthRefreshToken.expiresAt,
-      sessionId: oauthRefreshToken.sessionId,
-    })
+    .select({ id: oauthRefreshToken.id })
     .from(oauthRefreshToken)
-    .innerJoin(
-      session,
-      and(
-        eq(session.id, oauthRefreshToken.sessionId),
-        gt(session.expiresAt, now),
-      ),
-    )
     .where(
       and(
-        eq(oauthRefreshToken.clientId, PURCHASE_AGENT_OAUTH_CLIENT_ID),
-        eq(oauthRefreshToken.userId, userId),
-        ...(grantId ? [eq(oauthRefreshToken.id, grantId)] : []),
-        isNull(oauthRefreshToken.revoked),
-        or(
-          isNull(oauthRefreshToken.expiresAt),
-          gt(oauthRefreshToken.expiresAt, now),
-        ),
+        activePurchaseAgentGrant(userId),
+        grantId ? eq(oauthRefreshToken.id, grantId) : undefined,
       ),
     )
     .orderBy(desc(oauthRefreshToken.createdAt))

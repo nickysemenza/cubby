@@ -210,8 +210,9 @@ describe("A · Impact Ledger operator UI", () => {
           record: { entity: "run", id: "RUN-AUTH1" },
           label: "account sync run",
           unknown: false,
-          failureClass: "auth_required",
-          error: "Authorization required",
+          failureClass: "agent_authorization_required",
+          controlledByViewer: true,
+          error: "Waiting for agent authorization",
           at: "2026-12-17T17:40:00.000Z",
         },
       ],
@@ -248,7 +249,7 @@ describe("A · Impact Ledger operator UI", () => {
       throw new Error(`Unexpected operation ${operation}`);
     });
 
-    render(
+    const { rerender } = render(
       <StuckWork
         now={NOW_MS}
         onFocusChange={(next) => focusChanges.push(next)}
@@ -272,6 +273,18 @@ describe("A · Impact Ledger operator UI", () => {
 
     fireEvent.click(buttons[2]!);
     expect(focusChanges).toEqual(["pass:account_sync:auth_required"]);
+    rerender(
+      <StuckWork
+        now={NOW_MS}
+        focus="pass:account_sync:auth_required"
+        onFocusChange={() => {}}
+      />,
+    );
+    expect(
+      (
+        await screen.findByRole("link", { name: "Authorize agent" })
+      ).getAttribute("href"),
+    ).toBe("/api/import/agent/oauth/start");
   });
 
   it("moves keyboard focus into the inspector on open, restores it to the triggering row after navigating inside, and handles invalid focus safely", async () => {

@@ -1,5 +1,6 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
+import { AGENT_AUTHORIZATION_WAIT } from "@cubby/schemas/import-run-agent";
 import type { RunHealth, RunWaitingOn } from "@cubby/schemas/run-health";
 import { useEffect, useState } from "react";
 
@@ -28,6 +29,7 @@ const WAIT_CAUSE_LABEL: Record<string, string> = {
   rate_limited: "Paused for rate limit",
   rate_limit: "Paused for rate limit",
   funding: "Waiting for AI funding",
+  authorization: AGENT_AUTHORIZATION_WAIT,
   gate_contention: "Waiting on money write gate",
   coordinator_slots_full: "Waiting for an import slot",
   provider_capacity: "Waiting for provider capacity",
