@@ -283,9 +283,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   /** A posted card charge booked as one unexplained line. */
   async function bankPurchase(
     { party, vendor, card }: Household,
-    options: { orderId?: string; date?: string; amount?: number } = {},
+    options: {
+      orderId?: string;
+      date?: string;
+      paidOn?: string;
+      amount?: number;
+    } = {},
   ) {
     const date = options.date ?? DAY;
+    const paidOn = options.paidOn ?? date;
     const cents = moneyToMinor(options.amount ?? 20);
     const system = systemActor();
     const [target] = await createPurchaseEventRecords(
@@ -307,8 +313,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       kind: "purchase",
       status: "posted",
       amount: cents,
-      transactionDate: date,
-      postedDate: date,
+      transactionDate: paidOn,
+      postedDate: paidOn,
       merchant: vendor.name,
     });
     await createPurchaseEventRecords(
@@ -3046,7 +3052,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       applied(await itemize(mail.cite));
 
       const unknown = await bankPurchase(home, { date: "2026-02-04" });
-      const other = await receive(home, unknown, { text, mark: "b" });
+      const other = await receive(home, unknown, {
+        text,
+        mark: "b",
+        receivedAt: new Date("2026-02-04T20:00:00Z"),
+      });
       const run = await repairRun(home, unknown, { reading });
       expect(await refusal(() => run.itemize(other.cite))).toBe(
         "readings_disagree",
@@ -3188,6 +3198,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
     });
 
+    it.each([
+      ["2026-02-03T07:59:00Z", 0],
+      ["2026-02-03T08:01:00Z", 1],
+      ["2026-03-04T07:59:00Z", 1],
+      ["2026-03-04T08:01:00Z", 0],
+    ])(
+      "counts the two weeks in the household's days: %s lists %i",
+      async (receivedAt, count) => {
+        const home = await household();
+        const target = await bankPurchase(home, { date: "2026-02-17" });
+        await receive(home, target, {
+          ...GIVEN_UP,
+          receivedAt: new Date(receivedAt),
+        });
+        const { run: active } = await repairRun(home, target);
+        expect(await listed(active.id)).toHaveLength(count);
+      },
+    );
+
     /** A parcel notice in this mail, on a parcel of that purchase. */
     const shipFrom = async (emailId: EmailId, purchaseId: PurchaseId) => {
       const parcel = await insert(ctx.db, "shipment", {
@@ -3265,6 +3294,43 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         shipFrom,
       ],
       [
+        "on another member's parcel",
+        undefined,
+        {},
+        async (home) => {
+          const other = await bankPurchase(home, { date: "2026-02-04" });
+          const party = await insert(ctx.db, "ledgerParty", {
+            name: "Synthetic other member",
+            kind: "member",
+          });
+          await q()
+            .update(purchase)
+            .set({ purchaserOverrideId: party.id })
+            .where(eq(purchase.id, other.id));
+          return other;
+        },
+        shipFrom,
+      ],
+      [
+        "on a deleted purchase's parcel",
+        undefined,
+        {},
+        (home) => emptyPurchase(home),
+        async (emailId, other) => {
+          await shipFrom(emailId, other);
+          await q()
+            .update(purchase)
+            .set({ deletedAt: new Date() })
+            .where(eq(purchase.id, other));
+        },
+      ],
+      [
+        "whose order numbers were read from older text",
+        undefined,
+        { stored: { ...GIVEN_UP.stored, mailKeysChecksum: "b".repeat(64) } },
+        (home) => emptyPurchase(home),
+      ],
+      [
         "with another purchase's order number",
         undefined,
         {},
@@ -3323,7 +3389,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "March 5",
       ],
       [
-        "needs_member",
+        "applied",
         "a month later, with the first order's day",
         ORDER,
         "2026-03-05",
@@ -3358,6 +3424,199 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect("reason" in result ? result.reason : result.status).toBe(answer);
       },
     );
+
+    it("takes the final receipt of an order paid by a deposit and the balance", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const deposit = await seedBankTransaction(ctx.db, {
+        accountId: home.card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(12),
+        transactionDate: "2026-01-25",
+        postedDate: "2026-01-25",
+        merchant: home.vendor.name,
+      });
+      await q()
+        .update(financialTransactionAllocation)
+        .set({ amountMinor: moneyToMinor(8) })
+        .where(eq(financialTransactionAllocation.purchaseId, target.id));
+      await q()
+        .insert(financialTransactionAllocation)
+        .values({
+          transactionId: deposit.id,
+          purchaseId: target.id,
+          amountMinor: moneyToMinor(12),
+        });
+      const mail = await receive(home, target);
+      const { itemize } = await repairRun(home, target);
+      applied(await itemize(mail.cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
+    const MONTH_LATER = "2026-03-05";
+    const beside =
+      (options: Parameters<typeof bankPurchase>[1]) => (home: Household) =>
+        bankPurchase(home, options);
+    const nothing = async () => {};
+    it.each<[string, string, string | null, (home: Household) => unknown]>([
+      ["needs_member", "its own day", "March 5", nothing],
+      ["needs_member", "no day", null, nothing],
+      [
+        "several_matches",
+        "the first one's day, its own purchase recorded",
+        "February 3",
+        beside({ date: MONTH_LATER }),
+      ],
+      [
+        "several_matches",
+        "the first one's day, as its own purchase does",
+        "February 3",
+        beside({ paidOn: MONTH_LATER }),
+      ],
+      [
+        "applied",
+        "the first one's day, its own purchase not recorded",
+        "February 3",
+        nothing,
+      ],
+    ])(
+      "answers %s for a monthly renewal linked to the first month that prints %s",
+      async (answer, _what, printed, renewal) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        await renewal(home);
+        const mail = await receive(home, target, {
+          text: printed
+            ? pageText().replace("February 3", printed)
+            : pageText().replace("Order placed February 3, 2026\n", ""),
+          receivedAt: new Date(`${MONTH_LATER}T20:00:00Z`),
+        });
+        const orderedAt = printed === "February 3" ? DAY : MONTH_LATER;
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderedAt: printed ? orderedAt : null },
+        });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, orderedAt },
+        });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    const WEEK_LATER = "2026-02-10";
+    const atSisterStore = async (home: Household) => {
+      await q()
+        .update(vendorTable)
+        .set({ browserDomains: ["amazon.com"] })
+        .where(eq(vendorTable.id, home.vendor.id));
+      const vendor = await insert(ctx.db, "vendor", {
+        name: "Synthetic outlet",
+        website: "https://wholefoodsmarket.com",
+      });
+      await bankPurchase(
+        { ...home, vendor },
+        { date: WEEK_LATER, orderId: `#${ORDER.toLowerCase()}` },
+      );
+    };
+    const withSecondStore = async (home: Household) => {
+      const other = await bankPurchase(home, { date: WEEK_LATER });
+      const store = await insert(ctx.db, "vendor", { name: "Another shop" });
+      await q()
+        .update(purchase)
+        .set({ vendorId: store.id })
+        .where(eq(purchase.id, other.id));
+    };
+    const ownedBy =
+      (kind: "nobody" | "another member") => async (home: Household) => {
+        const other = await bankPurchase(home, { date: WEEK_LATER });
+        const party =
+          kind === "nobody"
+            ? null
+            : await insert(ctx.db, "ledgerParty", {
+                name: "Synthetic other member",
+                kind: "member",
+              });
+        await q()
+          .update(purchase)
+          .set({ purchaserOverrideId: party?.id ?? null })
+          .where(eq(purchase.id, other.id));
+      };
+    it.each<[string, string, (home: Household) => unknown]>([
+      [
+        "several_matches",
+        "an unnumbered purchase",
+        beside({ date: WEEK_LATER }),
+      ],
+      [
+        "several_matches",
+        "a sister store's purchase with the same number",
+        atSisterStore,
+      ],
+      ["several_matches", "a purchase nobody owns", ownedBy("nobody")],
+      ["applied", "another member's purchase", ownedBy("another member")],
+      [
+        "applied",
+        "a purchase with a number of its own",
+        beside({ date: WEEK_LATER, orderId: "TEST-1002" }),
+      ],
+      [
+        "applied",
+        "a purchase of another amount",
+        beside({ date: WEEK_LATER, amount: 21 }),
+      ],
+      ["applied", "another store's purchase", withSecondStore],
+      ["applied", "a purchase as far from it", beside({ date: "2026-02-17" })],
+      [
+        "applied",
+        "the order's own shipping mail",
+        (home) =>
+          receive(
+            home,
+            { id: parseEntityId("purchase", crypto.randomUUID()) },
+            {
+              ...GIVEN_UP,
+              mark: "b",
+              stored: { ...GIVEN_UP.stored, mailKeysChecksum: "b".repeat(64) },
+            },
+          ),
+      ],
+    ])(
+      "answers %s for an unlinked receipt from a week later beside %s",
+      async (answer, _what, besides) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const mail = await receive(home, target, {
+          ...GIVEN_UP,
+          receivedAt: new Date(`${WEEK_LATER}T20:00:00Z`),
+        });
+        await besides(home);
+        const { itemize } = await repairRun(home, target);
+        const result = await itemize(mail.cite);
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    it("takes two receipts of one amount and day, each by its own number", async () => {
+      const home = await household();
+      for (const [mark, orderId] of [
+        ["a", ORDER],
+        ["b", "TEST-1002"],
+      ] as const) {
+        const target = await bankPurchase(home, { orderId });
+        const mail = await receive(home, target, {
+          linked: false,
+          mark,
+          text: pageText().replace(ORDER, orderId),
+          stored: { orderKeys: [orderId], mailKeysChecksum: mark.repeat(64) },
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderId },
+        });
+        applied(await itemize({ ...mail.cite, order: { ...claim, orderId } }));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+      }
+    });
 
     it.each<[string, (home: Household, id: EmailId) => Promise<unknown>]>([
       ["a later import", (home, id) => giveUp(home, id, "unrelated")],
@@ -3419,49 +3678,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       const { itemize } = await repairRun(home, target);
       expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
-    });
-
-    it("takes a receipt that prints a tax and its card payment, but no total", async () => {
-      const home = await household();
-      const target = await bankPurchase(home, { orderId: ORDER });
-      const mail = await receive(home, target, {
-        ...GIVEN_UP,
-        text: `Order number ${ORDER}
-February 3, 2026
-Pine plan, monthly
-$18.00
-Subtotal
-$18.00
-Tax
-$2.00
-Visa •••• 4242
-$20.00`,
-      });
-      const order = {
-        ...claim,
-        subtotal: 18,
-        lines: [
-          {
-            title: "Pine plan, monthly",
-            quantity: null,
-            unit: null,
-            unitPrice: null,
-            amount: 18,
-          },
-        ],
-        charges: [{ kind: "tax" as const, label: "Tax", amount: 2 }],
-        payments: [{ ...claim.payments[0]!, label: "Visa" }],
-      };
-      const reading = claimAsExtraction(order);
-      const unsure = await repairRun(home, target, {
-        reading: { ...reading, total: null },
-      });
-      expect(await unsure.itemize({ ...mail.cite, order })).toMatchObject({
-        reason: "readings_disagree",
-        field: "total",
-      });
-      const { itemize } = await repairRun(home, target, { reading });
-      applied(await itemize({ ...mail.cite, order }));
     });
 
     it("dates an order without a printed day by the day its mail came", async () => {

@@ -263,7 +263,7 @@ supply the active private Run shortcode. Each page checks the order selection,
 current link, ownership and retained checksum. If the classifier could not
 verify a quote, Pi can still read the completed Email through a current
 order or parcel link. That exception cannot start a browser visit or
-change the Email’s classification. A Run on one purchase can also read the
+change the Email’s classification. A Run a member started on one purchase can also read the
 store's Emails from within two weeks of its date that nothing else claims. They
 must carry its order number or, when it has none, not another purchase's. Its
 context lists them as `unlinked`. The response contains compact

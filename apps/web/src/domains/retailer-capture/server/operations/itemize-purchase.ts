@@ -509,6 +509,7 @@ async function checkRequest(
     commandId: read?.commandId ?? null,
     mail: cited?.mail ?? null,
     mailedOn: cited?.receivedOn,
+    mailLinked: cited?.linked,
     facts,
     account,
     vendor,
@@ -554,6 +555,7 @@ async function writeItemization(
     commandId,
     mail,
     mailedOn,
+    mailLinked,
     facts,
     account,
     vendor,
@@ -593,6 +595,7 @@ async function writeItemization(
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
         mailedOn,
+        mailLinked,
         tenderInferred: [request.order, reading.order].some(({ payments }) =>
           payments.some((payment) => payment.amount === null),
         ),

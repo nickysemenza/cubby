@@ -1,6 +1,10 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import {
   mailboxClassification,
   type RetainedMailContent,
@@ -10,8 +14,10 @@ import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-ca
 import {
   and,
   eq,
+  gte,
   inArray,
   isNotNull,
+  lt,
   ne,
   or,
   sql,
@@ -27,6 +33,7 @@ import { hasMailForwardingEvidence } from "~/domains/purchase-import/server/poli
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
@@ -61,7 +68,7 @@ import {
 /** A receipt mail as the evidence for an itemization, in place of a page. */
 
 type Scope = Pick<RepairScope, "target"> & {
-  loaded: Pick<RepairScope["loaded"], "member">;
+  loaded: Pick<RepairScope["loaded"], "member" | "run">;
 };
 
 /** More mails than this near a purchase are too many to tell apart. */
@@ -78,7 +85,7 @@ const currentKeys = sql<
  * those without another purchase's.
  */
 async function storeMails(tx: Database, { loaded, target }: Scope) {
-  const { member } = loaded;
+  const { member, run } = loaded;
   const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source)`;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
@@ -89,7 +96,8 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
   const names = (key: SQL) => sql`coalesce(${currentKeys} ? (${key}), false)`;
   const unbound = target.date
     ? and(
-        sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`,
+        gte(email.receivedAt, day(-ORDER_BANK_MATCH_WINDOW_DAYS)),
+        lt(email.receivedAt, day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)),
         target.orderId
           ? names(sql`${normalizeOrderKey(target.orderId)}`)
           : sql`NOT EXISTS (SELECT 1 FROM ${purchase} WHERE ${notDeleted("Purchase")} AND ${and(
@@ -119,10 +127,11 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
       orderKeys: currentKeys,
       status: email.status,
       linked,
-      /** Fit to be cited though nothing links it. Others are only rivals. */
+      /** Fit to be cited though nothing links it. Others are only rivals. A
+       * Run Cubby starts itself takes none. */
       offered: sql<
         boolean | null
-      >`${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
+      >`${!isUnattended(run)} AND ${currentKeys} IS NOT NULL AND ${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
       stored: orderMail,
     })
     .from(email)
@@ -142,7 +151,7 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
     // A parcel can make it another purchase's, as `reconcileEmail` links them.
     const shipped = row.linked
       ? []
-      : await findPurchasesForEmailViaShipment(tx, row.emailId);
+      : await findPurchasesForEmailViaShipment(tx, row.emailId, true);
     if (shipped.every((id) => id === target.id)) sent.push(row);
   }
   return {
@@ -159,11 +168,8 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
 export type LoadedMail = StoreMail & { content: RetainedMailContent };
 
-/**
- * The mails a Run may read and cite though nothing links them to its purchase.
- * A Run Cubby starts itself needs the order's own page while the purchase has
- * no number, so it is offered none.
- */
+/** The mails a Run may read and cite though nothing links them to its
+ * purchase. */
 export async function offeredMails(
   db: Database,
   { member, run }: Pick<RepairScope["loaded"], "member" | "run">,
@@ -179,8 +185,8 @@ export async function offeredMails(
         notDeleted(purchase),
       ),
     );
-  if (!target || (!target.orderId && isUnattended(run))) return [];
-  const { mails } = await storeMails(db, { loaded: { member }, target });
+  if (!target) return [];
+  const { mails } = await storeMails(db, { loaded: { member, run }, target });
   if (mails.length > MAX_MAILS) return [];
   return mails
     .filter(({ linked, offered }) => offered && !linked)
@@ -192,6 +198,43 @@ export async function offeredMails(
       checksum: mail.rawChecksum,
       contentObjectKey: mail.contentObjectKey,
     }));
+}
+
+/**
+ * Whether another purchase of the store, with the same recorded total and no
+ * other order number, was made or paid nearer to the day a mail came. Renewals
+ * can share a number, an amount and the printed day.
+ */
+async function nearerPurchase(
+  tx: Database,
+  { loaded, target }: Scope,
+  vendorIds: VendorId[],
+  orderId: string,
+  came: string,
+) {
+  const day = sql`${came}::date`;
+  const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
+    WITH facts AS (
+      SELECT p.id, p."statedTotalMinor" AS stated, sum(a."amountMinor") AS paid,
+        (SELECT sum(e."costMinor") FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")}) AS spent,
+        least(abs(p.date - ${day}), min(abs(coalesce(t."transactionDate", t."postedDate") - ${day}))) AS off
+      FROM "Purchase" p
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      LEFT JOIN "FinancialTransactionAllocation" a ON a."purchaseId" = p.id AND ${notDeleted("a")}
+      LEFT JOIN "FinancialTransaction" t ON t.id = a."transactionId"
+      WHERE ${notDeleted("p")} AND ${inArray(sql`p."vendorId"`, vendorIds)}
+        AND (p."orderId" IS NULL OR ${normalizedOrderIdSql(sql`p."orderId"`)} = ${normalizeOrderKey(orderId)})
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`account."ledgerPartyId"`,
+          partyId: sql`${loaded.member.ledgerPartyId}::uuid`,
+        })}
+      GROUP BY p.id
+    )
+    SELECT other.id FROM facts own JOIN facts other
+      ON other.off < own.off AND own.paid IN (other.stated, other.spent, other.paid)
+    WHERE own.id = ${target.id}::uuid LIMIT 1`);
+  return rows.length > 0;
 }
 
 /** Read the mails a request needs. Runs outside every transaction and lock. */
@@ -297,6 +340,12 @@ export async function citedOrderMail(
       "several_matches",
       "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
     );
+  const receivedOn = page.observedAt.slice(0, 10);
+  if (await nearerPurchase(tx, scope, vendorIds, order.orderId, receivedOn))
+    refuse(
+      "several_matches",
+      "Another purchase of the same amount is nearer to the day this mail came, so it may be a renewal's.",
+    );
   const [store] = await repositoryQueries(tx)
     .select({
       vendorShortcode: vendor.shortcode,
@@ -320,7 +369,8 @@ export async function citedOrderMail(
     );
   return {
     page,
-    receivedOn: page.observedAt.slice(0, 10),
+    receivedOn,
+    linked: mail.linked,
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,
