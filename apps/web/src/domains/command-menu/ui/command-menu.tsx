@@ -49,7 +49,6 @@ import {
 } from "~/entity/presentation/search-utils";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
-import { unfoldSearchGroupsForCommandMenu } from "~/server/generic/search/service/product-group-fold";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EqualsIcon } from "~/ui/icons/equals.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
@@ -92,6 +91,7 @@ import {
   searchGroupItemValue,
 } from "./search-preview-pane";
 import { parseCommandSearchScope } from "./search-scope";
+import { unfoldSearchGroupsForCommandMenu } from "./unfold-groups";
 import { useConversionAnswer } from "./use-conversion-answer";
 import { useGlobalSearch } from "./use-global-search";
 

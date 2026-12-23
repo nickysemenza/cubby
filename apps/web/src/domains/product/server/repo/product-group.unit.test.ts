@@ -299,6 +299,12 @@ describe("product group plan", () => {
       },
     ]);
     expect(masses.map((m) => m.id)).toEqual(["1", "2", "3"]);
+    const unread = { id: "0", name: "Bramble Oats", size: null, color: null };
+    expect(
+      sortProductGroupMembers([{ ...unread, facts: {} }, ...masses]).map(
+        (m) => m.id,
+      ),
+    ).toEqual(["1", "2", "3", "0"]);
 
     const apparel = sortProductGroupMembers([
       {

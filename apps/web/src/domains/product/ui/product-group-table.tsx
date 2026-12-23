@@ -3,7 +3,13 @@ import type {
   ProductShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
-import type { ProductGroupOut } from "@cubby/schemas/product-group";
+import {
+  differingGroupFactKeys,
+  formatGroupMemberDiff,
+  PRODUCT_GROUP_FACT_LABELS,
+  productGroupTitle,
+  type ProductGroupOut,
+} from "@cubby/schemas/product-group";
 import {
   useInfiniteQuery,
   useMutation,
@@ -17,7 +23,6 @@ import { toast } from "sonner";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityIcon } from "~/entity/entities";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import type { EntitySummaryProps } from "~/entity/entity-detail/summary-contract";
 import { entityListFor } from "~/entity/entity-list";
 import {
   pagination,
@@ -52,11 +57,6 @@ import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
-  differingGroupFactKeys,
-  formatGroupMemberDiff,
-  hasAnyGroupUnitPrice,
-  PRODUCT_GROUP_FACT_LABELS,
-  productGroupTitle,
   removeMemberCorrection,
   type ProductGroupMember,
 } from "./product-group-model";
@@ -306,9 +306,15 @@ export function ProductGroupSection({
   const isEmpty = members.length < 2;
   useSectionEmpty(isEmpty);
 
-  const factKeys = useMemo(() => differingGroupFactKeys(members), [members]);
+  const factKeys = useMemo(
+    () => differingGroupFactKeys(members.map(({ facts }) => facts)),
+    [members],
+  );
   const title = useMemo(() => productGroupTitle(factKeys), [factKeys]);
-  const showUnitPrice = useMemo(() => hasAnyGroupUnitPrice(members), [members]);
+  const showUnitPrice = useMemo(
+    () => members.some(({ unitPrice }) => unitPrice !== null),
+    [members],
+  );
   const existingIds = useMemo(
     () => new Set(members.map((member) => member.id)),
     [members],
@@ -662,14 +668,3 @@ export const ProductGroupSlot: DetailSlotComponent<"product"> = ({
     brandId={fieldValueOf(product.fields.brandId)}
   />
 );
-
-export function ProductDetailSummary({
-  record,
-}: EntitySummaryProps<"product">) {
-  return (
-    <ProductGroupSection
-      productId={record.id}
-      brandId={fieldValueOf(record.fields.brandId)}
-    />
-  );
-}

@@ -177,13 +177,16 @@ type ChildResult<TData> = {
  * Expansion and child reads reset when `scope` (the filters and sort) changes.
  */
 export function useServerTreeChildren<TData extends { id: string }>({
-  enabled,
+  enabled: tree,
+  foldMembers = false,
   batches = false,
   scope,
   planFor,
-  memberPlanFor,
+  memberPlanFor: planForMembers,
 }: {
   enabled: boolean;
+  /** Row keys prefixed with `group:` load folded Product group members. */
+  foldMembers?: boolean;
   /** The entity declares `list.tree.batch`: scopes fold automatic siblings. */
   batches?: boolean;
   /** Changes whenever the filters or sort change. */
@@ -193,9 +196,10 @@ export function useServerTreeChildren<TData extends { id: string }>({
     pageIndex: number,
     narrow?: ScopedPlanNarrowing,
   ) => ListQueryPlan<TData>;
-  /** When set, row keys prefixed with `group:` load folded Product group members. */
   memberPlanFor?: (leaderId: string, pageIndex: number) => ListQueryPlan<TData>;
 }) {
+  const enabled = tree || foldMembers;
+  const memberPlanFor = foldMembers ? planForMembers : undefined;
   const [state, setState] = useState({
     scope,
     expanded: NO_EXPANDED,
@@ -285,6 +289,8 @@ export function useServerTreeChildren<TData extends { id: string }>({
       string,
       {
         items: TData[];
+        /** Every page has answered and none is left, so `items` is everyone. */
+        complete: boolean;
         status?: ServerTreeChildStatus;
         batches?: readonly ListBatch[];
       }
@@ -333,6 +339,7 @@ export function useServerTreeChildren<TData extends { id: string }>({
       const storageKey = leaderId ?? parentId;
       byParent.set(storageKey, {
         items,
+        complete: !status && pages.every((page) => page.data),
         ...(status ? { status } : {}),
         ...(meta?.batches ? { batches: meta.batches } : {}),
       });
@@ -343,20 +350,19 @@ export function useServerTreeChildren<TData extends { id: string }>({
   useEffect(() => {
     if (!memberPlanFor || childrenByParent.size === 0) return;
     setLoadedIdsState((current) => {
-      let next: Map<string, Set<string>> | null = null;
+      let next: Map<string, ReadonlySet<string>> | null = null;
       for (const [leaderId, entry] of childrenByParent) {
-        if (entry.items.length === 0) continue;
-        const existing = current.byLeader.get(leaderId);
-        const missing = entry.items.some((item) => !existing?.has(item.id));
-        if (!missing) continue;
-        if (!next) {
-          next = new Map(
-            [...current.byLeader].map(([key, ids]) => [key, new Set(ids)]),
-          );
-        }
-        const set = next.get(leaderId) ?? new Set<string>();
-        for (const item of entry.items) set.add(item.id);
-        next.set(leaderId, set);
+        const existing = current.byLeader.get(leaderId) ?? new Set<string>();
+        const loaded = entry.items.map((item) => item.id);
+        // A complete read replaces the set, so a deleted member leaves it.
+        const ids = new Set(entry.complete ? loaded : [...existing, ...loaded]);
+        if (
+          ids.size === existing.size &&
+          loaded.every((id) => existing.has(id))
+        )
+          continue;
+        next ??= new Map(current.byLeader);
+        next.set(leaderId, ids);
       }
       return next ? { scope: current.scope, byLeader: next } : current;
     });

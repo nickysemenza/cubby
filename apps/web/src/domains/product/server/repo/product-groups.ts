@@ -485,7 +485,7 @@ export async function correctProductGroup(
     }
     if (!row.brandId)
       return refuse(
-        `${row.shortcode} has no brand, and only a brand's Products are grouped. Set its brand first.`,
+        `${row.shortcode} has no brand that names a maker (none, or Generic / Unbranded), and only one maker's Products are grouped. Set its brand first.`,
       );
     const rows = new Map(
       (await loadBrandInputs(tx, [row.brandId])).map((peer) => [peer.id, peer]),

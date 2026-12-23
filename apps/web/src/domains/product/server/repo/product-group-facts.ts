@@ -266,26 +266,27 @@ const compareByName = (
   }) || a.id.localeCompare(b.id);
 
 /**
- * Order group members by comparable amount, count, or size using the canonical
- * net-quantity parser (`declaredSize`/`extractNetQuantities`); otherwise by name.
+ * Group members smallest first, by the kind of quantity most of them state.
+ * Members that state none, or another kind, follow by name.
  */
 export function sortProductGroupMembers<
   T extends FactColumns & { id: string; facts: ProductGroupFacts },
 >(members: readonly T[]): T[] {
-  if (members.length < 2) return [...members];
   const parsed = members.map((member) => ({
     member,
     scalar: sortableScalar(member),
   }));
-  const firstDim = parsed[0]?.scalar?.dimension;
-  const allComparable =
-    firstDim !== undefined &&
-    parsed.every((entry) => entry.scalar?.dimension === firstDim);
-  if (!allComparable) return [...members].sort(compareByName);
-  return [...parsed]
-    .sort(
-      (a, b) =>
-        a.scalar!.value - b.scalar!.value || compareByName(a.member, b.member),
-    )
-    .map((entry) => entry.member);
+  const kinds = parsed.flatMap(({ scalar }) => scalar?.dimension ?? []);
+  const votes = (kind: string) => kinds.filter((other) => other === kind);
+  const [main] = [...new Set(kinds)].sort(
+    (a, b) => votes(b).length - votes(a).length || (a < b ? -1 : 1),
+  );
+  const rank = ({ scalar }: (typeof parsed)[number]) =>
+    scalar?.dimension === main && scalar ? scalar.value : Infinity;
+  return parsed
+    .sort((a, b) => {
+      const [x, y] = [rank(a), rank(b)];
+      return x === y ? compareByName(a.member, b.member) : x - y;
+    })
+    .map(({ member }) => member);
 }

@@ -2,9 +2,10 @@ import type { SearchHit, SearchResultGroup } from "@cubby/schemas/search";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { unfoldSearchGroupsForCommandMenu } from "~/domains/command-menu/ui/unfold-groups";
+
 import {
   foldSearchResultGroups,
-  unfoldSearchGroupsForCommandMenu,
   type ProductGroupMembership,
 } from "./product-group-fold";
 

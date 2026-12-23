@@ -1,27 +1,6 @@
-import {
-  differingGroupFactKeys as differingKeysFromFacts,
-  formatGroupMemberDiff,
-  PRODUCT_GROUP_FACT_LABELS,
-  productGroupTitle,
-  type ProductGroupFactKey,
-  type ProductGroupOut,
-} from "@cubby/schemas/product-group";
-
-export { formatGroupMemberDiff, PRODUCT_GROUP_FACT_LABELS, productGroupTitle };
+import type { ProductGroupOut } from "@cubby/schemas/product-group";
 
 export type ProductGroupMember = ProductGroupOut["members"][number];
-
-export function differingGroupFactKeys(
-  members: readonly Pick<ProductGroupMember, "facts">[],
-): ProductGroupFactKey[] {
-  return differingKeysFromFacts(members.map((member) => member.facts));
-}
-
-export function hasAnyGroupUnitPrice(
-  members: readonly Pick<ProductGroupMember, "unitPrice">[],
-): boolean {
-  return members.some((member) => member.unitPrice !== null);
-}
 
 /**
  * Resolve which `correctGroup` call removes `rowId` from the group being

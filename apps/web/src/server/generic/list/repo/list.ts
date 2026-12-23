@@ -641,11 +641,6 @@ type ScaffoldGetOptions = {
   qualitySource?: "live" | "stored";
 };
 
-/**
- * `entity`/`table` scope the helpers to one entity's list. Build once per
- * repository and hand it to `defineRepository` as the `scaffold` port; no
- * generic module reaches a scaffold any other way.
- */
 async function resolveListFoldRequest(
   db: Database | DrizzleTransaction,
   entity: Entity,
@@ -699,6 +694,11 @@ function attachFoldMetadata<Row, Out>(
   });
 }
 
+/**
+ * `entity`/`table` scope the helpers to one entity's list. Build once per
+ * repository and hand it to `defineRepository` as the `scaffold` port; no
+ * generic module reaches a scaffold any other way.
+ */
 export function listScaffold<
   E extends SortableEntity,
   T extends PgTable & {

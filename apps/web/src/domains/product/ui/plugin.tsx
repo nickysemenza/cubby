@@ -283,7 +283,7 @@ function useDiscardProductAction(): EntityActionHandles {
 
 export const plugin = defineEntityWebPlugin("product")({
   detailSummary: lazy(() =>
-    named(import("./product-group-table"), "ProductDetailSummary"),
+    named(import("./product-group-table"), "ProductGroupSlot"),
   ),
   detailSlots: {
     "product-group": detailSlot(() =>

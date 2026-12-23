@@ -80,10 +80,7 @@ import { useBatchCommands } from "~/entity/table/batch-command";
 import type { RowLinkResolver } from "~/entity/table/column-helpers";
 import type { ServerListWorkbenchModel } from "~/entity/table/list-workbench";
 import { problemWorklistState } from "~/entity/table/problem-worklist";
-import type {
-  ListQueryOptionsFn,
-  ListQueryPlan,
-} from "~/entity/table/use-paginated-table-core";
+import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
 import {
   overlayTableStateOptions,
   type TableStateOptions,
@@ -530,19 +527,11 @@ function buildTreeTableOptions<
   return undefined;
 }
 
-function resolveEntityListFold<TRow>(
+/** A grouped list shows members in their own sections, so it never folds. */
+const foldsGroups = (
   foldGroups: boolean,
   groupBy: readonly ListGroupBy[] | undefined,
-  serverTree: boolean,
-  memberPlanFor: (leaderId: string, pageIndex: number) => ListQueryPlan<TRow>,
-) {
-  const effectiveFoldGroups = foldGroups && (groupBy?.length ?? 0) === 0;
-  return {
-    effectiveFoldGroups,
-    treeEnabled: serverTree || effectiveFoldGroups,
-    memberPlanFor: effectiveFoldGroups ? memberPlanFor : undefined,
-  };
-}
+) => foldGroups && !groupBy?.length;
 
 function collectAvailableRowIds<TData extends BaseListRow>(input: {
   tableData: readonly TData[];
@@ -844,14 +833,7 @@ export function useEntityList<
     tableState.columnFilters.map((filter) => filter.id),
   );
   // Folding turns off whenever the list is grouped by a dimension.
-  const effectiveFoldGroups = resolveEntityListFold(
-    foldGroups,
-    groupBy,
-    serverTree,
-    () => {
-      throw new Error("unreachable");
-    },
-  ).effectiveFoldGroups;
+  const effectiveFoldGroups = foldsGroups(foldGroups, groupBy);
   const infiniteResult = useInfiniteTableList<TFilters, TRow>({
     queryOptions: pageQueryOptions,
     buildFilters: effectiveBuildFilters,
@@ -1243,20 +1225,15 @@ export function useEntityList<
     [treeRowKey],
   );
 
-  const foldConfig = resolveEntityListFold(
-    foldGroups,
-    groupBy,
-    serverTree,
-    infiniteResult.memberPlanFor,
-  );
   // A server tree's children (or a folded Product group's members) arrive per
   // expanded parent under the list's own filters and sort.
   const treeChildren = useServerTreeChildren<TRow>({
-    enabled: foldConfig.treeEnabled,
+    enabled: serverTree,
+    foldMembers: effectiveFoldGroups,
     batches: listTreeBatches(queryClient, entity, groupBy ?? []),
     scope: infiniteResult.scope,
     planFor: infiniteResult.scopedPlan,
-    memberPlanFor: foldConfig.memberPlanFor,
+    memberPlanFor: infiniteResult.memberPlanFor,
   });
   const foldedMemberRows = useMemo(
     () =>

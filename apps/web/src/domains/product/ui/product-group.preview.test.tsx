@@ -35,27 +35,6 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-theme");
 });
 
-const SHOTS_DIR =
-  (import.meta.env.VITE_PRODUCT_GROUP_SHOTS_DIR as string | undefined) ?? "";
-
-async function maybeShotAtWidths(prefix: string) {
-  if (!SHOTS_DIR) return;
-  for (const [width, height] of [
-    [1280, 720],
-    [390, 780],
-  ] as const) {
-    await page.viewport(width, height);
-    await document.fonts.ready;
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-    await page.screenshot({
-      path: `${SHOTS_DIR}/${prefix}-${width}-light.png`,
-    });
-  }
-  await page.viewport(1280, 720);
-}
-
 const samplePhoto = (hex: string, label: string) =>
   `data:image/svg+xml,${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="10" fill="${hex}"/><text x="48" y="54" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="#ffffff">${label}</text></svg>`,
@@ -225,7 +204,6 @@ it("renders Product Sizes table cleanly", async () => {
   await screen.findByRole("heading", { name: "Sizes" });
   expect(screen.getAllByText("Current").length).toBeGreaterThan(0);
   expect(screen.getByRole("button", { name: /Add a size/i })).toBeTruthy();
-  await maybeShotAtWidths("product-page");
 });
 
 it("renders folded and opened Products list with leading diffs and selection state", async () => {
@@ -287,7 +265,6 @@ it("renders folded and opened Products list with leading diffs and selection sta
   });
   expect(within(table).getByText("3 sizes")).toBeVisible();
   expect(within(table).getByText("2 versions")).toBeVisible();
-  await maybeShotAtWidths("products-list-folded");
 
   const selectAll = within(table).getByRole("checkbox", {
     name: /Select all/i,
@@ -308,5 +285,4 @@ it("renders folded and opened Products list with leading diffs and selection sta
       }),
     ).toBeTruthy(),
   );
-  await maybeShotAtWidths("products-list-opened");
 });
