@@ -68,6 +68,15 @@ describe("machinery retention", () => {
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
+        createdAt: daysAgo(8),
+      },
+      {
+        inputHash: "syn-ans-turn-live",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        output: { ok: true },
         createdAt: daysAgo(2),
       },
       {
@@ -117,6 +126,7 @@ describe("machinery retention", () => {
     expect(remaining.sort()).toEqual([
       "syn-ans-live",
       "syn-ans-semantic-fresh",
+      "syn-ans-turn-live",
     ]);
   });
 
