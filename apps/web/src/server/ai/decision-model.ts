@@ -913,6 +913,15 @@ async function runDecisionChoiceInternal(
               id: args.usage.entity.entityId,
             }
           : undefined,
+        force: args.usage.force,
+        accepts: (stored) => {
+          try {
+            validate(stored.value);
+            return true;
+          } catch {
+            return false;
+          }
+        },
       },
     );
     return validate(result.value);
