@@ -190,10 +190,11 @@ save what they prove and report the rest with citations.
       A receipt that prints no total or no quantity is still a claim to send:
       \`total\` is then its one card payment and \`quantity\` null. Send it even when
       the amounts do not add up. Cubby checks them and refuses, not you.
-      When no order page is known, read the receipts in \`emails\` before
-      browsing. When no order page is known or can be read, and one of them
-      prints the whole order, send its \`emailShortcode\` instead of
-      \`pageRef\`. One marked unlinked may be another order's.
+      When no order page is known, read the receipts in \`emails\` and send the
+      claim of one that prints the whole order before you open any page, also
+      before \`initialUrl\`. When no order page is known or can be read, a
+      receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. One
+      marked unlinked may be another order's.
       Once it is applied, call \`inspect_target_purchase\` once for the new
       Expense shortcodes. When it is refused, that is
       the result: skip b, and still do c and d.

@@ -6649,6 +6649,10 @@ describe("non-agent host service authority", () => {
       const { vendor, account, party, owned, host } = await paperAccount();
       const db = getDb(ctx.db);
       const day = "2026-02-03";
+      const help = {
+        url: "https://paper.example/",
+        text: "Help: see your orders and subscriptions. Sign in to see them.",
+      };
       const [target] = await createPurchaseEventRecords(
         ctx.db,
         "purchase",
@@ -6712,7 +6716,7 @@ describe("non-agent host service authority", () => {
         receivedAt: new Date(`${day}T20:00:00Z`),
         rawChecksum: checksum,
         content: {
-          bodyText: `Receipt\nFebruary 3, 2026\nOrder ID:\nTEST-1001\nDocument:\n123456789012\nSynthetic Store\nPine Plan\nMonthly Subscription (Monthly)\nRenews February 23, 2026\n$${price}\nBilling and Payment\nSample Member\n1 Example Street\nSampletown, CA 90000\nSubtotal\n$${price}\nApple Card\n$20.00\nManage your subscription in your account settings.`,
+          bodyText: `Receipt\nFebruary 3, 2026\nOrder ID:\nTEST-1001\nDocument:\n123456789012\nSynthetic Store\nPine Plan: Meal Tracker\nSubscription\nMonthly Subscription (Monthly)\nRenews February 23, 2026\n$${price}\nBilling and Payment\nSample Member\n1 Example Street\nSampletown, CA 90000\nSubtotal\n$${price}\nApple Card\n$20.00\nManage your subscription in your account settings.`,
           bodyHtml: null,
           snippet: null,
           headers: {
@@ -6751,8 +6755,8 @@ describe("non-agent host service authority", () => {
             mode: "repair",
             purchaseId: target!.id,
             purchaseShortcode: parseShortcodeFor("purchase", target!.shortcode),
-            initialUrl: null,
-            allowedOrigins: [],
+            initialUrl: help.url,
+            allowedOrigins: ["paper.example"],
           },
         })
         .where(eq(run.id, owned.id));
@@ -6761,8 +6765,9 @@ describe("non-agent host service authority", () => {
         () => "synthetic-model",
         "purchase_repair",
       );
-      // As the real reader joined them, in ten readings of ten.
-      const title = "Pine Plan Monthly Subscription (Monthly)";
+      // As a real reader joined such a name: its own dash, a line left out.
+      const name = "Pine Plan: Meal Tracker";
+      const title = `${name} \u2014 Monthly Subscription (Monthly)`;
       using _reader = vi
         .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
         .mockResolvedValue({
@@ -6806,15 +6811,17 @@ describe("non-agent host service authority", () => {
         "receipt without a total, item " + price,
         [],
         "Repair this purchase.",
-        (selection) =>
-          loadPurchaseRepairMcpContext(
+        async (selection) => ({
+          ...(await loadPurchaseRepairMcpContext(
             invoke,
             owned.id,
             async () => generation,
             undefined,
             { ...selection, includeInitialPage: true },
-          ),
-        undefined,
+          )),
+          hasConnectedBrowser: true,
+        }),
+        help,
         {
           saveBrowserRepairProposal: async (input) => {
             proposals.push(input.proposal);
@@ -6843,19 +6850,18 @@ describe("non-agent host service authority", () => {
         },
       );
       console.log(JSON.stringify({ price, writes, proposals }));
-      expect(writes).toMatchObject([
-        {
-          input: { order: { lines: [{ quantity: null }] } },
-          result: { status: booked ? "applied" : "refused" },
-        },
-      ]);
+      // Pi may correct a refused title once.
+      expect(writes.at(-1)).toMatchObject({
+        input: { order: { lines: [{ quantity: null }] } },
+        result: { status: booked ? "applied" : "refused" },
+      });
       const booking = await db
         .select({ name: expense.name, cost: expense.cost })
         .from(expense)
         .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense)));
       expect(
         booking.map(({ name, cost }) => [name.replace("\n", " "), cost]),
-      ).toEqual([[booked ? title : vendor.name, 2000n]]);
+      ).toEqual([[booked ? name : vendor.name, 2000n]]);
     },
     150000,
   );

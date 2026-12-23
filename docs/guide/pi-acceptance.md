@@ -523,10 +523,25 @@ total or an amount paid or charged, the reader's total must now equal one of
 those amounts. When a mail names no total at all, the reader's is ignored.
 
 Pi with a stubbed reader then claimed a $20 receipt of this shape five times.
-Two were refused, because Pi gave only one of the item's two title lines. That
-still refuses. Pi and the real reader then ran together five times per price.
-The $20 item was booked 5 of 5 times and the $18 item refused 5 of 5 times. Pi
-gave the full title in all ten.
+Two were refused, because Pi gave only one of the item's two title lines. Pi and
+the real reader then ran together five times per price. The $20 item was booked
+5 of 5 times and the $18 item refused 5 of 5 times. Pi gave the full title in
+all ten.
+
+A name printed over three lines still failed on a real receipt: Pi gave the
+first line and the reader joined two of the three. The first printed line now
+passes for a receipt's only item. The same command runs that shape with a
+stubbed reader and a help page Pi may open, five times per price and prompt:
+
+| Measure                         | Earlier wording | Claim first |
+| ------------------------------- | --------------- | ----------- |
+| Claim sent before any page      | 7 of 10         | 10 of 10    |
+| $20 item passes the title check | 5 of 5          | 5 of 5      |
+| $20 item booked                 | 2 of 5          | 2 of 5      |
+| $18 item refused                | 5 of 5          | 5 of 5      |
+
+**Proof gap.** The six $20 refusals came from Pi's own `medium` confidence, so
+this command can fail. A real Run with several help pages has not been repeated.
 
 ### Saving from the order page · J1, J9 and J12
 
