@@ -354,13 +354,18 @@ async function readMedia(
   };
 }
 
-/** A part's checked bytes, read once however many tiers and hashes use them. */
+/**
+ * A part's checked bytes, read once however many tiers and hashes use them.
+ * A URL is read each time it is asked for: what it serves can change between
+ * calls. Admission turns it into the inline part every later step uses.
+ */
 function resolveMedia(
   part: AiImagePart | AiDocumentPart,
   db?: Database,
 ): Promise<ResolvedMedia> {
   const known = resolvedMedia.get(part);
   if (known) return known;
+  if (part.source.type === "url") return readMedia(part, db);
   const reading = readMedia(part, db);
   resolvedMedia.set(part, reading);
   // A failed read is tried again.
@@ -889,7 +894,7 @@ async function structuredFeature<T>(
             // Cubby refused it before any provider call: nothing to record.
             if (callCtx.db)
               await recordFeatureUsage(
-                { ...spec, model: attemptOutcome.model },
+                { ...spec, tier: plan.tier, model: attemptOutcome.model },
                 callCtx,
                 {
                   ...messageUsage(refused, gateway),
@@ -930,15 +935,19 @@ async function structuredFeature<T>(
       const usage = messageUsage(message, gateway);
       recordUsage(usage);
       if (callCtx.db) {
-        await recordFeatureUsage({ ...spec, model: answeredModel }, callCtx, {
-          ...usage,
-          funding: attemptOutcome?.funding,
-          httpStatus: attemptOutcome?.status,
-          refusal: attemptOutcome?.refusal,
-          transport,
-          durationMs: Math.round(performance.now() - startedAt),
-          applicationCacheStatus: callCtx.applicationCacheStatus,
-        });
+        await recordFeatureUsage(
+          { ...spec, tier: plan.tier, model: answeredModel },
+          callCtx,
+          {
+            ...usage,
+            funding: attemptOutcome?.funding,
+            httpStatus: attemptOutcome?.status,
+            refusal: attemptOutcome?.refusal,
+            transport,
+            durationMs: Math.round(performance.now() - startedAt),
+            applicationCacheStatus: callCtx.applicationCacheStatus,
+          },
+        );
       }
       ctx.onProduced?.({ raw: JSON.stringify(message), tier: plan.tier });
       return { value, model: answeredModel };
@@ -952,7 +961,11 @@ async function structuredFeature<T>(
       // billed, so its usage stays on the row.
       if (!isGatewayAdmissionWait(error) || response || gateway)
         await recordFeatureUsage(
-          { ...spec, model: attemptOutcome?.model ?? answeredBy(response) },
+          {
+            ...spec,
+            tier: plan.tier,
+            model: attemptOutcome?.model ?? answeredBy(response),
+          },
           callCtx,
           {
             transport,
