@@ -20,18 +20,6 @@ import { vendor } from "~/server/db/schema";
  */
 type Db = Database | DrizzleTransaction;
 
-async function eligibleSender(db: Db, sender: string | null) {
-  const address = senderAddress(sender);
-  if (!address) return null;
-  const [attribution] = await readSenderAttributions(db, [address]);
-  if (
-    attribution &&
-    ["shared", "disputed", "excluded"].includes(attribution.state)
-  )
-    return null;
-  return { address, attribution };
-}
-
 const senderVendorColumns = {
   id: vendor.id,
   shortcode: vendor.shortcode,
@@ -39,11 +27,22 @@ const senderVendorColumns = {
   aliases: vendor.aliases,
 };
 
-/** Every Vendor whose website is on the sender's domain, unless policy rules the sender out. */
-export async function senderWebsiteVendors(db: Db, sender: string | null) {
-  const address = (await eligibleSender(db, sender))?.address;
+/**
+ * Every Vendor whose website is on the sender's domain, unless policy rules the
+ * sender out. An address that writes for several stores counts only for a
+ * caller that lets the order, not the sender, name the store.
+ */
+export async function senderWebsiteVendors(
+  db: Db,
+  sender: string | null,
+  { shared = false } = {},
+) {
+  const address = senderAddress(sender);
   const domain = address && distinctSenderDomain(address);
   if (!domain) return [];
+  const [attribution] = await readSenderAttributions(db, [address]);
+  const refused = ["disputed", "excluded", ...(shared ? [] : ["shared"])];
+  if (attribution && refused.includes(attribution.state)) return [];
   // SQL narrows to websites naming the domain; the registrable-domain match
   // stays in `vendorWebsiteDomain`, which SQL cannot reproduce. URL parsing
   // punycodes an internationalized website, so such a domain scans them all.
