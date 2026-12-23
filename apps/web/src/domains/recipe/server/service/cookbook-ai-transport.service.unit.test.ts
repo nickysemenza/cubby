@@ -27,12 +27,9 @@ import type {
   DecisionChoiceResult,
 } from "~/server/ai/decision-model";
 import {
-  AI_FEATURES,
-  COOKBOOK_CHUNK_QA_FEATURE,
   COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE,
   COOKBOOK_EXTRACT_SPANS_FEATURE,
   COOKBOOK_IMAGE_TRIAGE_FEATURE,
-  COOKBOOK_SECTION_TRIAGE_FEATURE,
 } from "~/server/ai/policy/features";
 import {
   cookbookSpansPayloadSchema,
@@ -118,12 +115,7 @@ function createPorts(
 }
 
 describe("cookbook-ai-transport.service", () => {
-  it("registers all 5 cookbook AI features and keeps cookbook-spans-v2 JSON Schema provider-safe", () => {
-    expect(AI_FEATURES).toContain(COOKBOOK_SECTION_TRIAGE_FEATURE);
-    expect(AI_FEATURES).toContain(COOKBOOK_IMAGE_TRIAGE_FEATURE);
-    expect(AI_FEATURES).toContain(COOKBOOK_CHUNK_QA_FEATURE);
-    expect(AI_FEATURES).toContain(COOKBOOK_EXTRACT_SPANS_FEATURE);
-    expect(AI_FEATURES).toContain(COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE);
+  it("keeps cookbook-spans-v2 JSON Schema provider-safe", () => {
     expect(COOKBOOK_IMAGE_TRIAGE_FEATURE.model).toBe(
       COOKBOOK_IMAGE_PRIMARY_MODEL,
     );

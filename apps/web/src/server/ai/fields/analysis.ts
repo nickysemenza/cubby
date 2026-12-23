@@ -2,7 +2,10 @@
 import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 
-import { structuredModelInput, type ModelInput } from "~/server/ai/model-asks";
+import {
+  structuredModelInput,
+  type ModelInput,
+} from "~/server/ai/model-ask-spec";
 import {
   LOCATION_DESCRIPTION_FEATURE,
   RUN_SUMMARY_FEATURE,

@@ -18,10 +18,7 @@ import { aiContract } from "~/domains/ai/ai.contract";
 import * as directAnswer from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import * as modelMedia from "~/server/ai/model-media";
-import {
-  AI_FEATURES,
-  MEAL_FOOD_ESTIMATE_FEATURE,
-} from "~/server/ai/policy/features";
+import { MEAL_FOOD_ESTIMATE_FEATURE } from "~/server/ai/policy/features";
 import * as responseCache from "~/server/ai/response-cache";
 import * as runFeature from "~/server/ai/run-feature";
 import {
@@ -86,8 +83,7 @@ describe("ai.estimateMealFood contract & policy", () => {
     expect(op.note).toBeTruthy();
   });
 
-  it("registers MEAL_FOOD_ESTIMATE_FEATURE with caching and payload logging disabled", () => {
-    expect(AI_FEATURES).toContain(MEAL_FOOD_ESTIMATE_FEATURE);
+  it("declares MEAL_FOOD_ESTIMATE_FEATURE with caching and payload logging disabled", () => {
     expect(MEAL_FOOD_ESTIMATE_FEATURE.feature).toBe("meal-food-estimate");
     expect(MEAL_FOOD_ESTIMATE_FEATURE.cache).toBe(false);
     expect(MEAL_FOOD_ESTIMATE_FEATURE.collectPayload).toBe(false);

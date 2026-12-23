@@ -224,10 +224,7 @@ export async function recordFeatureUsage(
   outcome: FeatureUsageOutcome,
 ): Promise<void> {
   if (!ctx.db || outcome.refusal?.local) return;
-  const contextFunding =
-    ctx.funding === "included" || ctx.funding === "plan-and-paid"
-      ? undefined
-      : ctx.funding;
+  const contextFunding = ctx.funding === "included" ? undefined : ctx.funding;
   const funding = outcome.funding ?? contextFunding;
   if (outcome.transport !== "cache")
     recordAskCallMetric({
@@ -285,9 +282,7 @@ export async function recordFeatureUsage(
       transport: outcome.transport,
       avoidedUsage: outcome.avoidedUsage ?? null,
     },
-    ctx.funding === "plan-and-paid" || ctx.ownAsk
-      ? inlineBudgetUsage
-      : undefined,
+    ctx.ownAsk ? inlineBudgetUsage : undefined,
   );
 }
 

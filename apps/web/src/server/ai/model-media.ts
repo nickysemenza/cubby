@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 
-import type { ModelInput } from "./model-asks";
+import type { ModelInput } from "./model-ask-spec";
 
 export const storedDecisionImage = z.object({
   key: z.string().startsWith("ai-input/"),
