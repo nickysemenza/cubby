@@ -39,7 +39,8 @@ export const memberStartedSince = (at: SQL, member: SQL, store: SQL) =>
 /**
  * The accounts whose store asked for a sign-in or a check, or where a history
  * check met another person's login, and nothing has shown since that this is
- * over. A Run Cubby starts leaves them alone, so it can never be what reopens
+ * over. Where stores share a host, a stop is only for the one its Run was at. A
+ * Run Cubby starts leaves them alone, so it can never be what reopens
  * one. That takes a later history check that finds an order, after another
  * login by the same browser. After a sign-in or a check, an order or order list
  * of that store does too, once that browser read it for a Run its member started.
@@ -69,7 +70,9 @@ export const stoppedAccounts = sql`(
     AND (account.id = asked."vendorAccountId" OR account.shortcode IN (
         asked.input->'admission'->>'vendorAccount',
         asked.input->'approval'->>'vendorAccount')
-      OR ${atStore(sql`refused."expectedHost"`)})
+      OR ${atStore(sql`refused."expectedHost"`)} AND (store.id = asked."vendorId"
+        OR NOT EXISTS (SELECT 1 FROM ${vendor} store WHERE ${notDeleted("store")}
+          AND store.id = asked."vendorId" AND ${atStore(sql`refused."expectedHost"`)})))
     AND (refused.id IS NOT NULL OR asked.input->>'challengedAt' IS NOT NULL
       OR stop.other_login
       OR asked.input->'result'->>'reason' = ${browserEvidenceRefusal.enum.challenge})

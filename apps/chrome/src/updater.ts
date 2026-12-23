@@ -113,7 +113,10 @@ async function hasActiveRun(): Promise<boolean> {
   if (session.runner) return true;
   const now = Date.now();
   return session.activeRuns.some(
-    (run) => !run.terminal && now - run.startedAt < ACTIVE_RUN_STALE_MS,
+    (run) =>
+      !run.terminal &&
+      !run.claimed &&
+      now - run.startedAt < ACTIVE_RUN_STALE_MS,
   );
 }
 

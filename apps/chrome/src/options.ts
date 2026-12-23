@@ -49,6 +49,7 @@ import {
   type Connection,
   type ExtensionState,
   type SessionState,
+  SIGN_IN_TAB,
 } from "./state.ts";
 import {
   button,
@@ -533,6 +534,7 @@ async function render() {
   evidenceControls.abort();
   evidenceControls = new AbortController();
   await Promise.all([
+    renderWaiting(ready && !question, version),
     renderAccess(state),
     renderEvidenceControls(
       state,
@@ -543,6 +545,25 @@ async function render() {
     ),
   ]);
 }
+
+let waitingUrl = "";
+/** A sign-in page Cubby left open, unless its question already says so. */
+async function renderWaiting(wanted: boolean, version: number) {
+  const site = wanted
+    ? await sendToWorker<string | null>({ type: "waiting-site" }).catch(
+        () => null,
+      )
+    : null;
+  if (version !== revision) return;
+  byId("waiting").hidden = !site;
+  if (!site) return;
+  waitingUrl = site;
+  byId("waiting-title").textContent = `${displayDomain(site)} needs you first`;
+}
+byId("waiting-open").addEventListener(
+  "click",
+  () => void sendToWorker({ type: "open-url-tab", url: waitingUrl }),
+);
 
 /** One button (a function) or link (an address) under the answer. */
 type Action = {
@@ -884,8 +905,7 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
   if (context?.orderStatus === "held")
     return {
       title: "This receipt needs a check",
-      detail: "Cubby kept it aside for you.",
-      actions: [primary("review", "Review in Cubby", open(REVIEW_PATH).href)],
+      detail: "Cubby kept it aside and added no purchase.",
     };
   if (context?.product) {
     const { product } = context;
@@ -952,7 +972,6 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
 }
 
 type Open = (path: string, text?: string) => { href: string; text: string };
-const REVIEW_PATH = "/work?tab=engineering";
 
 function purchaseAnswer(
   info: PageInfo,
@@ -1041,11 +1060,7 @@ function orderListAnswer(info: PageInfo, open: Open): Answer {
             ),
         ]
       : [],
-    link: diff?.heldCount
-      ? open(REVIEW_PATH, "Review in Cubby")
-      : target
-        ? open("/" + target, `Open ${name} in Cubby`)
-        : null,
+    link: target ? open("/" + target, `Open ${name} in Cubby`) : null,
   };
   if (!vendorAccount || (diff && !diff.missingCount && !diff.gapCount))
     return answer;
@@ -1942,7 +1957,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
           key.startsWith("trackingChoice:") ||
           key.startsWith("evidencePause:"),
       )) ||
-    (area === "session" && Object.hasOwn(changes, "evidenceHandoff"))
+    (area === "session" &&
+      Object.keys(changes).some(
+        (key) => key === "evidenceHandoff" || key.startsWith(SIGN_IN_TAB),
+      ))
   ) {
     if (renderQueued) return;
     renderQueued = true;

@@ -8290,6 +8290,9 @@ Manage your subscription in your account settings.`,
         });
         expect(await pages()).toEqual([{ url: LISTING }]);
         expect(await graph(target.id)).toEqual(before);
+        expect(await readRunRepairWrites(ctx.db, item.run.id)).toMatchObject([
+          { kind: "link_products", pageOnly: true },
+        ]);
         await undoWrite(item.home, target.id, receipt.receiptRef);
         expect(await pages()).toEqual([]);
         expect((await mugOf(target.id)).productId).not.toBeNull();

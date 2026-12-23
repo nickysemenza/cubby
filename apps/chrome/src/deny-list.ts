@@ -175,7 +175,7 @@ const MULTI_MERCHANT = new Set([
  * its registrable domain (`account.shop.example` → `shop.example`), or the
  * tenant's own subdomain on a shared platform. Null for an IP or one label.
  */
-function storeSite(host: string): string | null {
+export function storeSite(host: string): string | null {
   const labels = normalizedDomain(host).split(".");
   if (labels.length < 2 || labels.some((label) => !label)) return null;
   if (labels.every((label) => /^\d+$/u.test(label))) return null;

@@ -657,7 +657,9 @@ function SavedAndAsked({ state }: { state: BrowserLiveState }) {
       {repairWrites.map((write) => (
         <li key={`${write.receiptRef}:${write.kind}`}>
           <Row gap="xs" align="center" wrap>
-            {write.kind === "link_products" ? (
+            {"pageOnly" in write ? (
+              "Added a store page to"
+            ) : write.kind === "link_products" ? (
               <>
                 Linked
                 <EntityRefLink entity="expense" id={write.expenseShortcode} />
