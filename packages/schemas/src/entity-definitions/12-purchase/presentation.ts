@@ -112,6 +112,7 @@ export const purchasePresentation = defineEntityPresentation({
         columns: [
           "name",
           "cost",
+          "printedQuantity",
           "productId",
           "spendingCategoryId",
           "projectId",

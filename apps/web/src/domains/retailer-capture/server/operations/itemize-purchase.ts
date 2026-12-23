@@ -109,11 +109,11 @@ import {
   type LoadedMail,
 } from "../repo/order-mail";
 import { isOrderTakenBack } from "../repo/order-number-guard";
+import { ORDER_READING } from "../repo/printed-counts";
 import { checkRecordedPayment } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
-import { ORDER_READING } from "./link-products";
 import {
   assertSameRequest,
   lockRepairTarget,

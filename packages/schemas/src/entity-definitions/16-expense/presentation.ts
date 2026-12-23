@@ -93,6 +93,7 @@ export const expensePresentation = defineEntityPresentation({
           "notes",
           "future",
           "productQuantity",
+          "printedQuantity",
           "vendor",
           "orderId",
         ],
