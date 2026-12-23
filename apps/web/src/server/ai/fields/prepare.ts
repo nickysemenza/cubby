@@ -7,6 +7,7 @@ import { fieldSuggestionsInput } from "@cubby/schemas/ai";
 import { systemActor } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldEnvelopeFields } from "@cubby/schemas/entity-field-envelopes";
+import { entityFieldByKey } from "@cubby/schemas/entity-fields";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   basisValueOf,
@@ -15,7 +16,6 @@ import {
 } from "@cubby/schemas/field-suggestion";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
 
-import { decisionCatalogRows } from "~/server/ai/decision-catalog";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { readSelectedEntityRecords } from "~/server/entity-kernel/selected-read";
@@ -36,14 +36,10 @@ const systemContext = (db: Database): EntityKernelContext => ({
 function fieldRequest(entity: string, field: string) {
   const parsed = fieldSuggestionsInput.shape.entity.safeParse(entity);
   if (!parsed.success) return null;
-  const policy = decisionCatalogRows().find(
-    (row) => row.entity === parsed.data && row.field === field,
-  );
-  if (!policy) return null;
+  const suggest = entityFieldByKey(parsed.data, field)?.control?.suggest;
+  if (!suggest) return null;
   // Exclude the override from both the projected values and assignment context.
-  const policyKeys = policy.basis
-    .map((row) => row.key)
-    .filter((key) => key !== field);
+  const policyKeys = suggest.basis.filter((key) => key !== field);
   if (!independentCategory(entity, field)) policyKeys.push(field);
   return {
     entity: parsed.data,
