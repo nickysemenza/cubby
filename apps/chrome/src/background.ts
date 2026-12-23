@@ -216,14 +216,16 @@ async function refreshConfig({
   if (sync.status !== "ok") return false;
   if (BROWSER_TARGET === "chrome")
     void syncCommandDoorbell({ retryUnsupported: true }).catch(() => {});
-  await sendHeartbeat(connection);
-  const state = await readState();
-  if (!isQuietHoursNow(state.config?.config.quietHours)) {
-    // Scheduled activation takes the same lock as the poll. Let this poll
-    // finish first, while keeping interactive refreshes responsive.
-    const poll = runAgentCommands().catch(() => {});
-    if (waitForCommands) await poll;
-  }
+  // Scheduled activation takes the same lock as the poll. Let this poll
+  // finish first, while an open popup waits only for the config.
+  const poll = sendHeartbeat(connection)
+    .then(async () => {
+      const state = await readState();
+      if (!isQuietHoursNow(state.config?.config.quietHours))
+        await runAgentCommands();
+    })
+    .catch(() => {});
+  if (waitForCommands) await poll;
   return true;
 }
 
