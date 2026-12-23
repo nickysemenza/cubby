@@ -58,14 +58,12 @@ export const creditProvider = (source: CreditSourceId): ChatGatewayProvider =>
   AI_FUNDING_SOURCES[source].provider;
 
 /** An exact source or a named filter on the default funding order. */
-export type FundingPolicy = InferenceFunding | "included" | "plan-and-paid";
+export type FundingPolicy = InferenceFunding | "included";
 
 export function allowsFunding(
   policy: FundingPolicy | undefined,
   source: InferenceFunding,
 ): boolean {
   if (policy === "included") return source !== "paid";
-  if (policy === "plan-and-paid")
-    return source === "subscription" || source === "paid";
   return policy === undefined || policy === source;
 }

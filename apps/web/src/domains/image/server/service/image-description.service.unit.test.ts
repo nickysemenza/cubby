@@ -126,7 +126,7 @@ it("merges Clairic-extracted nutritionFacts and records its verbatim footnote as
 it("keeps chat description prompts focused on visual description without Nutrition Facts extraction", async () => {
   const { descriptionRequest } =
     await import("~/server/ai/policy/prompts/vision");
-  const { AI_FEATURES, NUTRITION_FACTS_EXTRACTION_FEATURE } =
+  const { NUTRITION_FACTS_EXTRACTION_FEATURE } =
     await import("~/server/ai/policy/features");
   const req = descriptionRequest("https://example.com/synthetic.jpg");
   expect(req.systemPrompts.join("\n")).not.toMatch(/Nutrition Facts/i);
@@ -135,5 +135,4 @@ it("keeps chat description prompts focused on visual description without Nutriti
     tier: "extraction",
     model: EXTRACTION_MODEL,
   });
-  expect(AI_FEATURES).toContain(NUTRITION_FACTS_EXTRACTION_FEATURE);
 });

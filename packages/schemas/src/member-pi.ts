@@ -233,10 +233,9 @@ export const memberPiModelStep = z.object({
 export type MemberPiModelStep = z.infer<typeof memberPiModelStep>;
 
 /**
- * The Pi's model step and the extractor, as AI feature records. Register both
- * in `AI_FEATURES` (`apps/web/src/server/ai/policy/features.ts`) so each call
- * rides the funding ladder and has a model Ask. The extractor is a separate
- * feature with no tools: its only output is `memberPiExtraction`.
+ * The Pi's model step and the extractor, as AI feature records. The
+ * extractor is a separate feature with no tools: its only output is
+ * `memberPiExtraction`.
  */
 export const MEMBER_PI_TURN_FEATURE = {
   feature: "member-pi.turn",
