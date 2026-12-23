@@ -622,8 +622,9 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
 /**
  * A mail can print its one item's name over several lines, right above the
  * price: up to three, and a renewal date. Both titles must be some of those
- * lines, in order, from the same first one on. A longer title that is also
- * printed on one line can be another item. Returns that first line.
+ * lines, in order, from the first one on, or from one that only repeats its
+ * opening words. A longer title that is also printed on one line can be another
+ * item. Returns that first line.
  */
 function sameBlock(
   lines: readonly string[],
@@ -641,12 +642,16 @@ function sameBlock(
       !near[end]?.has(toCents(price ?? Number.NaN))
     )
       return false;
-    let names = [first];
-    for (const line of printed.slice(start + 1, start + end))
-      names = names.flatMap((name) => [name, `${name} ${line}`]);
+    const opens = (line: string) => `${first} `.startsWith(`${line} `);
+    let names: string[] = [];
+    for (const line of printed.slice(start, start + end))
+      names = [
+        ...names.flatMap((name) => [name, `${name} ${line}`]),
+        ...(opens(line) ? [line] : []),
+      ];
     return titles.every(
       (title) =>
-        title === first || (names.includes(title) && !printed.includes(title)),
+        names.includes(title) && (opens(title) || !printed.includes(title)),
     );
   });
 }
