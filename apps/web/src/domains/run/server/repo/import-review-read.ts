@@ -4,14 +4,11 @@ import { sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { purchaseReceivingPendingSql } from "~/domains/inventory/server/repo/stock-tracking";
 import {
   decisionChannel,
   decisionKind,
 } from "~/server/ai/fields/repo/provenance-keys";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { related } from "~/server/db/helpers/related";
-import { entityIdentity } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 
@@ -53,15 +50,6 @@ export function importReviewRows(name: string, withHistory = false) {
   const kind = sql<string>`${original}->>'kind'`;
   const expiresAt = sql<Date | null>`(${original}->>'expiresAt')::timestamptz AT TIME ZONE 'UTC'`;
   const recordedActive = sql`source.active AND (${notDeleted("target")} OR target."mergedIntoId" IS NOT NULL)`;
-  const livePurchase = related(
-    entityIdentity,
-    (target) =>
-      sql`${target.id} = ${entityId} AND ${target.kind} = ${"purchase"}`,
-  ).exists();
-  const purchaseArrival = sql`${entityKind} = ${"purchase"} AND ${livePurchase}`;
-  const arrivalPending = sql`CASE WHEN ${kind} = ${"arrived"}
-    THEN ${purchaseArrival} AND ${purchaseReceivingPendingSql(entityId)}
-    ELSE true END`;
   const fix = sql`${original}->'proposedFix'`;
   const renderedFix = withHistory
     ? sql`CASE WHEN retained.id IS NULL OR ${fix}?'proposedExtraction' THEN ${fix}
@@ -93,15 +81,7 @@ export function importReviewRows(name: string, withHistory = false) {
         "evidenceFingerprint",
       ),
       status: sql<string>`source.status`.as("status"),
-      active: sql<boolean>`${recordedActive} AND ${arrivalPending}
-        AND (${kind} IS DISTINCT FROM ${"arrived"} OR ${withinReviewDeadline(expiresAt)})`.as(
-        "active",
-      ),
-      // Explicit receiving can record a receipt on an attestation that the live read already clears.
-      arrivalSatisfied:
-        sql<boolean>`${recordedActive} AND ${purchaseArrival} AND NOT (${arrivalPending})`.as(
-          "arrivalSatisfied",
-        ),
+      active: sql<boolean>`${recordedActive}`.as("active"),
       autoApplied: sql<boolean>`source."autoApplied"`.as("autoApplied"),
       resolutions: sql<unknown>`source.resolutions`.as("resolutions"),
       createdAt: sql<Date>`source."createdAt"`

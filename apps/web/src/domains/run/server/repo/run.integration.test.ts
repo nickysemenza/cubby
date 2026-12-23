@@ -28,6 +28,7 @@ import {
 } from "~/server/db/schema";
 import type { ShortcodeGeneratorPort } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
+import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
 import {
   ensurePurchaseAgentOAuthClient,
@@ -379,6 +380,53 @@ describe("Run review authority query work", () => {
     expect(
       (await getDb(ctx.db).select().from(run).where(eq(run.id, first.id)))[0],
     ).toMatchObject({ status: "needs_review", retiredAt });
+  });
+
+  it("still reports a finished review whose kind and fix nothing writes now", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic history member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const source = await insertWithShortcode(ctx.db, "run", {
+      purpose: "account_sync",
+      trigger: "manual",
+      status: "completed",
+      ledgerPartyId: member.id,
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic history member",
+      actorEmail: "synthetic-history@example.test",
+      actorLedgerPartyShortcode: member.shortcode,
+      actorLedgerPartyName: member.name,
+      actorLedgerPartyKind: member.kind,
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic history vendor",
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+    });
+    await seedRunFinding(ctx.db, {
+      runId: source.id,
+      ledgerPartyId: member.id,
+      entityKind: "purchase",
+      entityId: order.id,
+      kind: "arrived",
+      summary: "Synthetic order delivered",
+      evidenceFingerprint: "synthetic-history",
+      proposedFix: { kind: "receive_purchase", purchaseId: order.id },
+      status: "dismissed",
+    });
+    expect(await loadRunReportedWork(ctx.db, source.id)).toMatchObject([
+      {
+        kind: "arrived",
+        summary: "Synthetic order delivered",
+        status: "dismissed",
+        target: { entity: "purchase", id: order.shortcode },
+        proposedFix: null,
+      },
+    ]);
   });
 
   it("reads each retained Run at most once while resolving review authority", async () => {

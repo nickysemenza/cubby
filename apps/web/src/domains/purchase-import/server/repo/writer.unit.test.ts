@@ -7,11 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { buildPurchaseImportPlan } from "~/domains/purchase-money/server/policy/import-plan";
 import { lineExternalIdentity } from "~/domains/purchase-money/server/repo/writer-decisions";
 
-import {
-  extractApparelFields,
-  missingApparelFieldsPatch,
-  orderLineProductFields,
-} from "./writer";
+import { extractApparelFields, orderLineProductFields } from "./writer";
 
 describe("purchase import line identity", () => {
   it("groups duplicate vendor SKUs before independent identity decisions", () => {
@@ -155,30 +151,6 @@ describe("purchase import structured apparel fields", () => {
       size: "M",
       sizeSystem: "Alpha",
       color: "Slate",
-      fit: "Regular",
-      materialComposition: "100% Recycled Nylon",
-    });
-  });
-
-  it("backfills only missing apparel fields without clobbering existing member-set values", () => {
-    const patch = missingApparelFieldsPatch(
-      {
-        size: "M",
-        sizeSystem: null,
-        color: "Deep Slate",
-        fit: "",
-        materialComposition: null,
-      },
-      {
-        size: "L",
-        sizeSystem: "Alpha",
-        color: "Slate",
-        fit: "Regular",
-        materialComposition: "100% Recycled Nylon",
-      },
-    );
-    expect(patch).toEqual({
-      sizeSystem: "Alpha",
       fit: "Regular",
       materialComposition: "100% Recycled Nylon",
     });

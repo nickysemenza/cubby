@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { attachExistingImageToEntity } from "~/domains/image/server/repo/image";
 import { updateProduct } from "~/domains/product/server/repo/crud";
-import { expireStaleRuns } from "~/domains/purchase-import/server/operations/run-review";
+import { expireStaleRunsPage } from "~/domains/purchase-import/server/operations/run-review";
 import {
   completeMemberSessionAssignment,
   readMemberSession,
@@ -59,7 +59,7 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
 
     // No 30-minute lease expiry: still active after 31 minutes.
     const thirtyOneMin = new Date(Date.now() + 31 * 60_000);
-    await expireStaleRuns(ctx.db, thirtyOneMin);
+    await expireStaleRunsPage(ctx.db, thirtyOneMin);
     expect(
       (await readMemberSession(ctx.db, ctx.actor, first!.run)).assignments,
     ).toEqual([{ record: id, state: "active" }]);
@@ -90,7 +90,7 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
     ).toEqual([{ record: id, state: "completed" }]);
 
     // Standard 2-hour inactivity sweep marks the untouched second Run stale ("released").
-    const sweep = await expireStaleRuns(
+    const sweep = await expireStaleRunsPage(
       ctx.db,
       new Date(Date.now() + 125 * 60_000),
     );

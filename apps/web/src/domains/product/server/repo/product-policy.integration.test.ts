@@ -5,7 +5,6 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { discardProductUnits } from "~/domains/product/server/repo/discard";
-import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
 import {
   linkExpensesToPurchase,
   mergePurchases,
@@ -21,7 +20,6 @@ import { expense, productCategory, purchase } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { createTestRequestContext } from "~/server/testing/request-context";
-import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
 // A spending category with productExpectation "not_allowed" (a restaurant
 // meal) neither expects nor accepts a Product. Failure modes: a Product is
@@ -228,47 +226,6 @@ describe("not_allowed product expectation", () => {
       mergePurchases(
         ctx.db,
         { keepId: keeper.shortcode, mergeIds: [meal.shortcode] },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/does not allow/i);
-  });
-
-  it("refuses applying an import finding that relinks a Product onto a restaurant meal", async () => {
-    const { restaurants, purchaseIn, product } = await seed();
-    const meal = await purchaseIn(restaurants);
-    const lunch = await insertWithShortcode(ctx.db, "expense", {
-      purchaseId: meal.id,
-      name: "Lunch",
-      cost: 1200n,
-      date: "2026-09-21",
-      costType: "materials",
-      trade: "other",
-      lineKind: "principal",
-      lineBasis: "item_line",
-    });
-    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: `Example member ${crypto.randomUUID()}`,
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const finding = await seedRunFinding(ctx.db, {
-      ledgerPartyId: party.id,
-      entityKind: "expense",
-      entityId: lunch.id,
-      kind: "wrong_product",
-      summary: "The line names a pantry Product.",
-      proposedFix: {
-        kind: "relink_product",
-        expenseId: lunch.id,
-        productId: product.id,
-      },
-      evidenceFingerprint: crypto.randomUUID(),
-    });
-    if (!finding) throw new Error("test setup: finding not inserted");
-    await expect(
-      reviewImportEvidence(
-        ctx.db,
-        { id: finding.id, action: "apply" },
         ctx.actor,
       ),
     ).rejects.toThrow(/does not allow/i);

@@ -15,7 +15,7 @@ import type {
   PurchaseImportRunAgentRpc,
 } from "~/domains/purchase-agent/server/service/environment";
 import {
-  expireStaleRuns,
+  expireStaleRunsPage,
   reconcileSettledRun,
   stopRunForReview,
 } from "~/domains/purchase-import/server/operations/run-review";
@@ -325,7 +325,7 @@ describe("purchase import run admission", () => {
       status: "running",
     });
     const now = new Date(Date.now() + 3 * 60 * 60_000);
-    expect(await expireStaleRuns(ctx.db, now)).toEqual({
+    expect(await expireStaleRunsPage(ctx.db, now)).toMatchObject({
       expired: 1,
       failures: [],
     });
@@ -353,14 +353,14 @@ describe("purchase import run admission", () => {
         .update(runTable)
         .set({ updatedAt: new Date(now.getTime() - 3 * 60 * 60_000) })
         .where(eq(runTable.id, subject.id));
-      let pending: ReturnType<typeof expireStaleRuns> | undefined;
+      let pending: ReturnType<typeof expireStaleRunsPage> | undefined;
       await withTransaction(ctx.db, async (tx) => {
         await tx
           .select({ id: runTable.id })
           .from(runTable)
           .where(eq(runTable.id, subject.id))
           .for("no key update");
-        pending = expireStaleRuns(ctx.db, now);
+        pending = expireStaleRunsPage(ctx.db, now);
         pending.catch(() => undefined);
         await expect
           .poll(
@@ -397,7 +397,10 @@ describe("purchase import run admission", () => {
             .where(eq(runTable.id, subject.id));
         }
       });
-      await expect(pending).resolves.toEqual({ expired: 0, failures: [] });
+      await expect(pending).resolves.toMatchObject({
+        expired: 0,
+        failures: [],
+      });
       const [stored] = await getDb(ctx.db)
         .select()
         .from(runTable)
@@ -728,7 +731,7 @@ describe("purchase import run admission", () => {
       .update(emailTable)
       .set({ runId: subject.id, status: "completed" })
       .where(eq(emailTable.orderMailId, source.id));
-    expect(await expireStaleRuns(ctx.db, now)).toEqual({
+    expect(await expireStaleRunsPage(ctx.db, now)).toMatchObject({
       expired: 1,
       failures: [],
     });

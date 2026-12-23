@@ -88,7 +88,7 @@ import {
 import { loadSellerVendor, proveOrderLine } from "./order-line-proof";
 import { reconsiderRetainedImportProductsAfterCommit } from "./retained-product-reconsideration-runner";
 
-export async function existingExpenses(
+async function existingExpenses(
   tx: DrizzleTransaction,
   purchaseId: ReturnType<typeof parseEntityId<"purchase">>,
 ): Promise<ExistingExpenseSnapshot[]> {
@@ -285,24 +285,6 @@ export function extractApparelFields(
     if (trimmed) fields[key] = trimmed;
   }
   return fields;
-}
-
-/**
- * Compute only missing apparel fields to backfill on an existing Product,
- * preserving every existing member-set or previously recorded value.
- */
-export function missingApparelFieldsPatch(
-  existing: ProductApparelFields,
-  incoming: ProductApparelFields,
-): Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> {
-  const patch: Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> =
-    {};
-  for (const key of APPAREL_FIELD_KEYS) {
-    const current = existing[key]?.trim();
-    const next = incoming[key]?.trim();
-    if (!current && next) patch[key] = next;
-  }
-  return patch;
 }
 
 const IDENTITY_FIELD_KEYS = [

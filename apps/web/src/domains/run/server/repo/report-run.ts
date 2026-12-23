@@ -318,111 +318,53 @@ const importPurchases = (run: RunDetail): ReportBlock[] => [
 function findingFix(finding: RunDetail["reportedWork"][number]) {
   const fix = finding.proposedFix;
   const lines: Line[] = [];
-  if (fix === null || fix.kind === "receive_purchase")
-    return { lines, applyConfirm: null };
-  if (fix.kind === "reconcile_source_order") {
-    const candidate = fix.proposedExtraction.candidate;
-    const amount = (value: number | null) =>
-      value === null ? "Unknown" : formatCurrency(value);
-    if (candidate?.currency === "USD") {
-      for (const item of candidate.lines)
-        lines.push(line(`Printed · ${item.title} · ${amount(item.amount)}`));
-    }
-    const review = fix.review;
-    if (!review) {
-      lines.push(
-        line("Review the source-order reconciliation before applying it."),
-      );
-      return { lines, applyConfirm: null };
-    }
-    lines.push(
-      line(
-        `Recorded spend ${amount(review.spend.before)} → ${amount(review.spend.after)}`,
-      ),
-    );
-    for (const expense of review.expenses)
-      lines.push(
-        line(`Recorded · ${expense.title} · ${amount(expense.amount)}`),
-      );
-    if (review.resolution.kind === "replace_lines") {
-      for (const change of review.classificationChanges ?? [])
-        lines.push(line(change));
-      for (const share of review.attributions)
-        lines.push(
-          line(
-            `Proposed line ${share.lineIndex + 1} · ${share.role} · ${share.partyId ?? "Unattributed"} · ${amount(share.amount)}`,
-          ),
-        );
-      for (const payment of review.proposedPayments)
-        lines.push(
-          line(
-            `Printed payment · ${payment.tender ?? "Unknown tender"} · ${amount(payment.amount)}`,
-          ),
-        );
-      for (const allocation of review.allocations)
-        lines.push(
-          line(
-            `Allocated · ${allocation.transactionId} · ${amount(allocation.amount)}`,
-          ),
-        );
-    }
-    return {
-      lines,
-      applyConfirm: "Apply this reviewed source-order reconciliation?",
-    };
+  if (fix === null) return { lines, applyConfirm: null };
+  const candidate = fix.proposedExtraction.candidate;
+  const amount = (value: number | null) =>
+    value === null ? "Unknown" : formatCurrency(value);
+  if (candidate?.currency === "USD") {
+    for (const item of candidate.lines)
+      lines.push(line(`Printed · ${item.title} · ${amount(item.amount)}`));
   }
-  if (fix.kind !== "replace_aggregate_line")
-    return { lines, applyConfirm: "Apply this correction to your records?" };
-  const snapshot = fix.reviewSnapshot;
-  if (!snapshot) {
-    if (fix.lines.length === 0) {
-      lines.push(
-        line(
-          "Receipt replacement needs a fresh server review before it can be applied.",
-        ),
-      );
-      return { lines, applyConfirm: null };
-    }
-    for (const replacement of fix.lines)
-      lines.push(
-        line(
-          `${replacement.title} · ${formatCurrency(replacement.amount ?? 0)}`,
-        ),
-      );
-    return {
-      lines,
-      applyConfirm:
-        "Replace the aggregate Expense with the receipt lines shown? Allocation invariance is verified on commit.",
-    };
+  const review = fix.review;
+  if (!review) {
+    lines.push(
+      line("Review the source-order reconciliation before applying it."),
+    );
+    return { lines, applyConfirm: null };
   }
   lines.push(
     line(
-      `Replace ${snapshot.title} (${formatCurrency(snapshot.amount)}) with the receipt lines below.`,
+      `Recorded spend ${amount(review.spend.before)} → ${amount(review.spend.after)}`,
     ),
   );
-  const meta = [
-    snapshot.date,
-    snapshot.projectName,
-    snapshot.categoryName,
-    snapshot.costType,
-    snapshot.trade,
-    snapshot.notes,
-  ].filter(Boolean);
-  if (meta.length) lines.push(line(meta.join(" · "), "muted"));
-  for (const replacement of fix.lines)
-    lines.push(
-      line(`${replacement.title} · ${formatCurrency(replacement.amount ?? 0)}`),
-    );
-  for (const share of fix.reviewedLineAttributions ?? [])
-    lines.push(
-      line(
-        `Line ${share.lineIndex + 1} · ${share.role} · ${share.partyCode} · ${formatCurrency(share.amount)}`,
-        "muted",
-      ),
-    );
+  for (const expense of review.expenses)
+    lines.push(line(`Recorded · ${expense.title} · ${amount(expense.amount)}`));
+  if (review.resolution.kind === "replace_lines") {
+    for (const change of review.classificationChanges ?? [])
+      lines.push(line(change));
+    for (const share of review.attributions)
+      lines.push(
+        line(
+          `Proposed line ${share.lineIndex + 1} · ${share.role} · ${share.partyId ?? "Unattributed"} · ${amount(share.amount)}`,
+        ),
+      );
+    for (const payment of review.proposedPayments)
+      lines.push(
+        line(
+          `Printed payment · ${payment.tender ?? "Unknown tender"} · ${amount(payment.amount)}`,
+        ),
+      );
+    for (const allocation of review.allocations)
+      lines.push(
+        line(
+          `Allocated · ${allocation.transactionId} · ${amount(allocation.amount)}`,
+        ),
+      );
+  }
   return {
     lines,
-    applyConfirm: `Replace ${snapshot.title} (${formatCurrency(snapshot.amount)}) with the receipt lines shown? This changes the ledger.`,
+    applyConfirm: "Apply this reviewed source-order reconciliation?",
   };
 }
 
@@ -433,11 +375,7 @@ function findingActions(
 ): ReportCommand[] {
   if (finding.status !== "open" || !finding.proposedFix) return [];
   const reviewedFingerprint =
-    finding.proposedFix?.kind === "replace_aggregate_line"
-      ? (finding.proposedFix.reviewSnapshot?.fingerprint ?? null)
-      : finding.proposedFix?.kind === "reconcile_source_order"
-        ? (finding.proposedFix.review?.reviewedFingerprint ?? null)
-        : null;
+    finding.proposedFix.review?.reviewedFingerprint ?? null;
   const apply: ReportCommand[] =
     applyConfirm === null || findingHasExpired(finding.expiresAt)
       ? []
@@ -462,10 +400,7 @@ function findingActions(
     ...apply,
     {
       id: `${finding.id}:dismiss`,
-      label:
-        finding.proposedFix?.kind === "reconcile_source_order"
-          ? "Keep recorded lines"
-          : "Dismiss",
+      label: "Keep recorded lines",
       prominent: false,
       confirm: null,
       request: operationCommandRequest(
@@ -474,8 +409,7 @@ function findingActions(
         {
           id: finding.id,
           action: "dismiss",
-          ...(finding.proposedFix?.kind === "reconcile_source_order" &&
-          finding.proposedFix.retainedPreparation
+          ...(finding.proposedFix.retainedPreparation
             ? {
                 reviewedFingerprint:
                   finding.proposedFix.retainedPreparation.evidenceFingerprint,

@@ -11,7 +11,6 @@ import {
   hydrateAttachmentImages,
   MAIL_YIELD_CONTINUATION,
   rememberPersistentInputs,
-  startsAtHandoff,
   withPersistentInputs,
   workItemHandoff,
 } from "./work-item-context";
@@ -180,7 +179,6 @@ describe("work-item handoffs", () => {
       timestamp: 4,
     });
     const reset = [system, handoff, call("read", "mcp__cubby__run_read")];
-    expect(startsAtHandoff(reset)).toBe(true);
     const restored = withPersistentInputs(reset, stored);
     expect(
       restored.map((message) =>

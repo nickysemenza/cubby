@@ -520,8 +520,6 @@ export async function expireStaleRunsPage(
   const more = staleRows.length > limit;
   const stale = more ? staleRows.slice(0, limit) : staleRows;
   let expired = 0;
-  const gateBusy = false;
-  let lastCompleted: ExpireStaleRunsCursor | null = after;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {
     try {
@@ -569,45 +567,20 @@ export async function expireStaleRunsPage(
         );
       }
       if (reconciled) expired += 1;
-      lastCompleted = { updatedAt: run.updatedAt, id: run.id };
     } catch (error) {
       failures.push({
         runId: run.id,
         error: error instanceof Error ? error.message : String(error),
       });
-      lastCompleted = { updatedAt: run.updatedAt, id: run.id };
     }
   }
   const last = stale.at(-1);
   return {
     expired,
     failures,
-    gateBusy,
-    more: gateBusy || more,
-    nextAfter: gateBusy
-      ? lastCompleted
-      : more && last
-        ? { updatedAt: last.updatedAt, id: last.id }
-        : null,
+    more,
+    nextAfter: more && last ? { updatedAt: last.updatedAt, id: last.id } : null,
   };
-}
-
-/**
- * Activity is the newest of the Run row, its operations and progress reports.
- * Agent settlement retains its Mail/photo review behavior; other abandoned
- * Runs fail without requiring an agent session or removing committed writes.
- */
-export async function expireStaleRuns(
-  db: Database,
-  now = new Date(),
-  options: {
-    /** Runs holding or queued for a coordinator turn: alive however long. */
-    exempt?: readonly string[];
-    limit?: number;
-  } = {},
-) {
-  const { expired, failures } = await expireStaleRunsPage(db, now, options);
-  return { expired, failures };
 }
 
 async function stopRunForReviewOnce(

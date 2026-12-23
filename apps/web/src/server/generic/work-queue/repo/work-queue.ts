@@ -756,7 +756,6 @@ const summaryOrder = (source: WorkSource) => {
   if (source.id === "email:email") return 7;
   if (source.id === "research:product") return 6;
   if (
-    source.id === "reported-evidence" ||
     source.id === "order-source-review" ||
     source.entity === "run" ||
     source.entity === "project"

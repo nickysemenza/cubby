@@ -26,7 +26,6 @@ import {
   user,
 } from "~/server/db/schema";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
-import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { admitMailImport } from "../repo/mail-import-run";
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
@@ -730,11 +729,6 @@ describe("retained mail source associations", () => {
     expect(
       await getDb(ctx.db).select().from(orderMailCandidateDecision),
     ).toHaveLength(2);
-    expect(
-      (await getDb(ctx.db).select().from(runFinding)).filter(
-        (finding) => finding.kind === "arrived",
-      ),
-    ).toEqual([]);
     expect((await getDb(ctx.db).select().from(emailTable))[0]?.status).toBe(
       "completed",
     );

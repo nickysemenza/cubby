@@ -1055,7 +1055,6 @@ export async function prepareSourceOrderReconciliation(
       const fix = storedImportFix.parse(finding.proposedFix);
       if (
         !fix ||
-        fix.kind !== "reconcile_source_order" ||
         finding.entityKind !== "purchase" ||
         finding.entityId !== fix.purchaseId
       )
@@ -1227,7 +1226,7 @@ function assertReviewAllocationInvariance(
 /** Single atomic commit for source-order reconciliation, verifying allocation invariance directly. */
 export async function commitSourceOrderReconciliation(
   tx: DrizzleTransaction,
-  fix: Extract<ProposedImportFix, { kind: "reconcile_source_order" }>,
+  fix: ProposedImportFix,
   actor: ActorContext,
   ownerId: LedgerPartyId,
   approval: Pick<
@@ -1776,12 +1775,7 @@ async function readHistoricalFinding(
     .where(eq(runFinding.id, id));
   if (!finding) return null;
   const fix = storedImportFix.parse(finding.proposedFix);
-  if (
-    !fix ||
-    fix.kind !== "reconcile_source_order" ||
-    (!fix.retainedPreparation && !includeHeld)
-  )
-    return null;
+  if (!fix || (!fix.retainedPreparation && !includeHeld)) return null;
   if (
     finding.status !== "open" ||
     finding.entityKind !== "purchase" ||

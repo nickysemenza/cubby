@@ -19,9 +19,9 @@ const PAGE_SIZE = 100;
 
 /**
  * Receive from the Purchase: every Product line opens the same per-line dialog,
- * so the "arrived" finding's instruction is true. Importing never counted
- * these units; the dialog shows existing and possibly-duplicate stock first
- * and writes nothing until the operator confirms additional units arrived.
+ * because importing never counted these units. The dialog shows existing and
+ * possibly-duplicate stock first and writes nothing until the operator confirms
+ * additional units arrived.
  */
 export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
   record: purchase,

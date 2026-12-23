@@ -1,42 +1,13 @@
-import { auditEntitySchema } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
-import type { RunId } from "@cubby/schemas/identifiers";
-import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   reviewImportEvidenceInput,
   reviewImportEvidenceOut,
   type ReviewImportEvidenceInput,
   storedImportFix,
-  type ProposedImportFix,
 } from "@cubby/schemas/purchase-import";
-import {
-  cents,
-  wholeCentToMinor,
-  nullableWholeCentToMinor,
-} from "@cubby/schemas/values/money";
-import {
-  and,
-  count,
-  desc,
-  eq,
-  gt,
-  isNull,
-  ne,
-  not,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
-import { validateExpenseInheritance } from "~/domains/expense/server/repo/expense-inheritance";
-import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
-import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
-import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { decideLineWrite } from "~/domains/purchase-money/server/policy/import-lines";
-import { replacementLineFields } from "~/domains/purchase-money/server/policy/replacement-lines";
-import { receiptProductQuantity } from "~/domains/purchase-money/server/repo/writer-plan";
 import { answerImportReview } from "~/domains/run/server/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/domains/run/server/repo/import-review-read";
 import {
@@ -44,34 +15,13 @@ import {
   importReviewColumns,
   importReviewStatus,
 } from "~/domains/run/server/repo/import-review-read";
-import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
-import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
-import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { piPublicationCheck } from "~/server/db/pi-write-context";
-import {
-  expense,
-  auditLog,
-  ledgerParty,
-  orderMail,
-  orderMailEvent,
-  product,
-  purchase,
-} from "~/server/db/schema";
+import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  type AuditEntryInput,
-  logAuditEntries,
-} from "~/server/generic/audit-log/repo/audit-log";
-import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 
-import {
-  assertAllocationInvariance,
-  loadAggregateReplacementSnapshot,
-  redistributeReplacementAttributions,
-} from "./aggregate-replacement";
 import { commitSourceOrderReconciliation } from "./reconciliation";
 import { refreshPurchaseReviews } from "./reconciliation-publication";
 import { lockFindingSettlement } from "./reconciliation-state";
@@ -79,435 +29,6 @@ import {
   loadSourceReconciliationState,
   historicalDiscrepancyFingerprint,
 } from "./reconciliation-state";
-import { existingExpenses, lineProductResolver } from "./writer";
-
-/** A completed command's actual insert receipts, independent of publication channel. */
-const importRunAuditReceiptSql = (
-  runIds: SQL,
-  auditId: SQL,
-): SQL => sql`EXISTS (
-  SELECT 1 FROM "RunOperation" operation WHERE operation."runId" IN (${runIds})
-    AND operation.kind=${"commit_purchase_import"} AND operation.state=${"completed"}
-    AND operation.result->'auditIds' ? ${auditId}::text
-)`;
-
-/** A Purchase's financial graph includes its separately audited item records. */
-const purchaseAuditTargetSql = (
-  id: SQL,
-  kind: SQL,
-  entityId: SQL,
-): SQL => sql`/* includes-deleted: Removed items retain their Purchase audit history. */ (
-  (${kind}=${"purchase"} AND ${entityId}=${id}) OR
-  (${kind}=${"expense"} AND EXISTS (SELECT 1 FROM "Expense" item
-    WHERE item.id=${entityId} AND item."purchaseId"=${id}))
-)`;
-
-/**
- * Refund Expenses of this amount already on the Purchase, and refund mails
- * for the order and amount.
- *
- * Equal partial refunds on one order are distinct money, so "an Expense of
- * this amount already exists" cannot mean "already booked". Each distinct
- * refund mail is one refund; a booked Expense of the amount (from an applied
- * finding, order history, or a human) covers one of them. Mails are counted
- * by content, so a resent copy stays one refund. A vendor's "refund
- * initiated" and "refund issued" mails still count as two: the mail alone
- * cannot tell them from two equal refunds, so the finding says so and the
- * reviewer decides.
- */
-async function refundTally(
-  executor: DrizzleClient | DrizzleTransaction,
-  input: { purchaseId: string; ledgerPartyId: string; amount: number },
-): Promise<{ booked: number; evidenced: number }> {
-  const refundCents = cents(Math.abs(input.amount));
-  const purchaseId = parseEntityId("purchase", input.purchaseId);
-  // Sequential: a transaction handle runs one statement at a time.
-  const [booked] = await executor
-    .select({ count: count() })
-    .from(expense)
-    .where(
-      and(
-        eq(expense.purchaseId, purchaseId),
-        eq(expense.economicRole, "vendor"),
-        sql`${expense.cost} = ${-refundCents}`,
-        notDeleted(expense),
-      ),
-    );
-  const [evidenced] = await executor
-    .select({
-      count: sql<number>`count(distinct ${orderMail.rawChecksum})::int`,
-    })
-    .from(orderMailEvent)
-    .innerJoin(orderMail, eq(orderMail.id, orderMailEvent.orderMailId))
-    .innerJoin(
-      purchase,
-      and(
-        eq(purchase.vendorId, orderMail.vendorId),
-        eq(purchase.orderId, orderMailEvent.orderId),
-      ),
-    )
-    .where(
-      and(
-        eq(purchase.id, purchaseId),
-        eq(
-          orderMail.ledgerPartyId,
-          parseEntityId("ledgerParty", input.ledgerPartyId),
-        ),
-        eq(orderMailEvent.event, "refunded"),
-        isNull(orderMailEvent.supersededAt),
-        unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
-        sql`round(abs(${orderMailEvent.amount}) * 100) = ${refundCents}`,
-      ),
-    );
-  return { booked: booked?.count ?? 0, evidenced: evidenced?.count ?? 0 };
-}
-
-/** Whether another refund Expense of this amount belongs on the Purchase. */
-async function refundStillUnbooked(
-  executor: DrizzleClient | DrizzleTransaction,
-  input: { purchaseId: string; ledgerPartyId: string; amount: number },
-): Promise<boolean> {
-  const { booked, evidenced } = await refundTally(executor, input);
-  // A refund finding without mail evidence still stands for one refund.
-  return booked < Math.max(evidenced, 1);
-}
-
-const assertFixTargetsFinding = (
-  finding: {
-    entityKind: string;
-    entityId: string;
-  },
-  fix: ProposedImportFix,
-) => {
-  const targetMatches =
-    fix.kind === "relink_product"
-      ? finding.entityKind === "expense" && finding.entityId === fix.expenseId
-      : finding.entityKind === "purchase" &&
-        finding.entityId === fix.purchaseId;
-  if (!targetMatches) {
-    throw new Error(
-      "The proposed fix no longer targets the finding's original record.",
-    );
-  }
-};
-
-const assertRunProvenance = async (
-  tx: DrizzleTransaction,
-  finding: {
-    runId: RunId | null;
-    entityKind: string;
-    entityId: string;
-  },
-) => {
-  if (!finding.runId) return;
-  const auditEntity = auditEntitySchema.parse(finding.entityKind);
-  const runId = runEntityId.parse(finding.runId);
-  const target =
-    auditEntity === "purchase"
-      ? purchaseAuditTargetSql(
-          sql`${finding.entityId}::uuid`,
-          sql`${auditLog.entityKind}`,
-          sql`${auditLog.entityId}`,
-        )
-      : and(
-          eq(auditLog.entityKind, auditEntity),
-          eq(auditLog.entityId, finding.entityId),
-        );
-  const receipts = importRunAuditReceiptSql(
-    sql`SELECT ${runId}::uuid`,
-    sql`${auditLog.id}`,
-  );
-  // Receipts preserve Run authority when the kernel publishes under the system actor.
-  const [mutation] = await tx
-    .select({ createdAt: auditLog.createdAt })
-    .from(auditLog)
-    .where(and(target, or(eq(auditLog.runId, runId), receipts)))
-    .orderBy(desc(auditLog.createdAt))
-    .limit(1);
-  if (!mutation) {
-    throw new Error(
-      "The import run did not write this finding's target; refusing a stale automated fix.",
-    );
-  }
-  const [laterHumanWrite] = await tx
-    .select({ id: auditLog.id })
-    .from(auditLog)
-    .where(
-      and(
-        target,
-        gt(auditLog.createdAt, mutation.createdAt),
-        or(isNull(auditLog.runId), ne(auditLog.runId, runId)),
-        not(receipts),
-      ),
-    )
-    .limit(1);
-  if (laterHumanWrite) {
-    throw new Error(
-      "This record was edited after the import; refusing a stale automated fix.",
-    );
-  }
-};
-
-async function applyFix(
-  tx: DrizzleTransaction,
-  fix: Exclude<
-    ProposedImportFix,
-    {
-      kind:
-        | "validation_corrections"
-        | "research_field_correction"
-        | "vendor_capture_profile"
-        | "reconcile_source_order";
-    }
-  >,
-  actor: ActorContext,
-  ledgerPartyId: string,
-  reviewedFingerprint: string | undefined,
-) {
-  if (fix.kind === "receive_purchase") {
-    throw new Error(
-      "Receiving stays interactive. Open the Purchase and use its existing receive flow.",
-    );
-  }
-  if (fix.kind === "relink_product") {
-    const expenseId = parseEntityId("expense", fix.expenseId);
-    const productId = parseEntityId("product", fix.productId);
-    const [targetProduct] = await tx
-      .select({ id: product.id })
-      .from(product)
-      .where(and(eq(product.id, productId), notDeleted(product)))
-      .limit(1);
-    if (!targetProduct)
-      throw new Error("The proposed Product no longer exists.");
-    const [updated] = await updatePurchaseEventWhere(
-      tx,
-      "expense",
-      { productId, updatedAt: new Date() },
-      and(
-        eq(expense.id, expenseId),
-        isNull(expense.productId),
-        notDeleted(expense),
-      ),
-      actor,
-    );
-    if (!updated) throw new Error("The proposed Expense no longer exists.");
-    await validateProductPolicy(tx, { expenseIds: [expenseId] });
-    return;
-  }
-
-  const purchaseId = parseEntityId("purchase", fix.purchaseId);
-  const [targetPurchase] = await tx
-    .select({
-      id: purchase.id,
-      date: purchase.date,
-      displayLabel: purchase.displayLabel,
-      vendorId: purchase.vendorId,
-    })
-    .from(purchase)
-    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
-    .limit(1)
-    .for("update");
-  if (!targetPurchase)
-    throw new Error("The proposed Purchase no longer exists.");
-
-  if (fix.kind === "create_refund") {
-    if (
-      !(await refundStillUnbooked(tx, {
-        purchaseId,
-        ledgerPartyId,
-        amount: fix.amount,
-      }))
-    )
-      return;
-    const row = await createPurchaseEventRecord(
-      tx,
-      "expense",
-      {
-        purchaseId,
-        name: fix.title,
-        cost: wholeCentToMinor(fix.amount),
-        date: targetPurchase.date,
-        lineKind: "principal",
-        lineBasis: "item_line",
-        costType: "materials",
-        trade: null,
-      },
-      actor,
-      { basis: "decision", supplemental: true },
-    );
-    await validateExpenseInheritance(tx, row);
-    return;
-  }
-
-  await applyAggregateReplacement(
-    tx,
-    fix,
-    actor,
-    targetPurchase,
-    reviewedFingerprint,
-  );
-}
-
-async function applyAggregateReplacement(
-  tx: DrizzleTransaction,
-  fix: Extract<ProposedImportFix, { kind: "replace_aggregate_line" }>,
-  actor: ActorContext,
-  targetPurchase: Pick<
-    typeof purchase.$inferSelect,
-    "id" | "date" | "displayLabel" | "vendorId"
-  >,
-  reviewedFingerprint: string | undefined,
-) {
-  const purchaseId = targetPurchase.id;
-  if (fix.lines.length === 0)
-    throw new Error("The proposed replacement has no lines.");
-  const current = await existingExpenses(tx, purchaseId);
-  const decision = decideLineWrite(current, fix.lines);
-  if (decision.kind !== "review_aggregate")
-    throw new Error(
-      "The Purchase no longer has a single matching aggregate Expense to replace.",
-    );
-  const preview = await loadAggregateReplacementSnapshot(
-    tx,
-    purchaseId,
-    decision.aggregate.id,
-  );
-  // A saved preview binds both the caller and the live row. Legacy findings
-  // without a preview still use the allocation and exact-total checks below.
-  if (
-    (fix.reviewSnapshot || reviewedFingerprint !== undefined) &&
-    (fix.reviewSnapshot?.fingerprint !== reviewedFingerprint ||
-      reviewedFingerprint !== preview.snapshot.fingerprint)
-  ) {
-    throw createAppError(
-      "PURCHASE_IMPORT_REVIEW_STALE",
-      "The reviewed expense or its allocation changed. Review the replacement again.",
-    );
-  }
-  const allocations = await redistributeReplacementAttributions(
-    preview.allocations,
-    fix.lines,
-  );
-  if (preview.row.cost === null)
-    throw new Error("The replaced aggregate Expense has no recorded cost.");
-  const expectedTotalCents = wholeCentToMinor(preview.row.cost);
-  const linesTotalCents = fix.lines.reduce(
-    (sum, line) => sum + (nullableWholeCentToMinor(line.amount) ?? 0n),
-    0n,
-  );
-  if (linesTotalCents !== expectedTotalCents)
-    throw new Error(
-      "The replacement lines do not equal the replaced aggregate Expense to the cent.",
-    );
-  assertAllocationInvariance({
-    original: preview.allocations.map((row) => ({
-      role: row.role,
-      partyKey: row.ledgerPartyId ?? "~unattributed",
-      cents: row.cents,
-    })),
-    redistributed: allocations.map((row) => ({
-      role: row.role,
-      partyKey: row.partyId ?? "~unattributed",
-      cents: wholeCentToMinor(row.amount),
-    })),
-    expectedTotalCents,
-  });
-  const aggregate = preview.row;
-  const audit: AuditEntryInput[] = [];
-  if (
-    fix.reviewedLineIdentities &&
-    fix.reviewedLineIdentities.length !== fix.lines.length
-  )
-    throw new Error(
-      "The reviewed line identities do not match the replacement lines.",
-    );
-  const entries = fix.lines.map((line, lineIndex) => {
-    const identity = fix.reviewedLineIdentities?.[lineIndex] ?? {
-      lineKind: line.lineKind,
-      productId: null,
-      promote: false,
-      newProduct: null,
-      reversalKind: null,
-      expenseOnly: false,
-      variantDoubt: false,
-      unresolvedReason: null,
-      probability: 1,
-      kitKind: "single" as const,
-      distinctFrom: [],
-    };
-    const decision = identity.productId
-      ? { ...identity, reviewedExisting: { retainedMatch: false } }
-      : identity;
-    return { line, decision };
-  });
-  const products = lineProductResolver(tx, targetPurchase.vendorId, entries, {
-    actor,
-  });
-  for (const [lineIndex, { line, decision: identity }] of entries.entries()) {
-    const productId = await products.resolve(line, identity);
-    const quantity = receiptProductQuantity(productId, line, identity);
-    const { costMinor, ...fields } = replacementLineFields({
-      aggregate,
-      title: line.title,
-      seller: line.seller,
-      costMinor: nullableWholeCentToMinor(line.amount),
-      lineKind: identity.lineKind,
-    });
-    assertClassificationPolicies("expense", { ...fields, productId });
-    const row = await createPurchaseEventRecord(
-      tx,
-      "expense",
-      {
-        ...fields,
-        cost: costMinor,
-        purchaseId,
-        productId,
-        productQuantity: quantity,
-      },
-      actor,
-      { supersedesExpense: aggregate.id },
-    );
-    const lineAllocations = allocations.filter(
-      (allocation) => allocation.lineIndex === lineIndex,
-    );
-    if (lineAllocations.length)
-      await insertPurchaseEventRows(
-        tx,
-        "ExpenseAttribution",
-        lineAllocations.map((allocation) => ({
-          expenseId: row.id,
-          role: allocation.role,
-          ledgerPartyId: allocation.partyId
-            ? parseEntityId("ledgerParty", allocation.partyId)
-            : null,
-          weight: allocation.weight,
-        })),
-      );
-    await validateExpenseInheritance(tx, row);
-  }
-  await products.flush();
-  await validateProductPolicy(tx, { purchaseId });
-  const removed = await tx
-    .update(expense)
-    .set({ deletedAt: new Date() })
-    .where(eq(expense.id, aggregate.id))
-    .returning();
-  await removeExpenseChildren(tx, [aggregate.id]);
-  await cascadeRemoval(tx, {
-    entity: "expense",
-    ids: [aggregate.id],
-    audit: { into: audit },
-    removed: removed.map((row) => ({ ...row, deletedAt: null })),
-  });
-  await logAuditEntries(tx, actor, audit);
-  await updatePurchaseEventWhere(
-    tx,
-    "purchase",
-    { displayLabel: targetPurchase.displayLabel ?? aggregate.name },
-    and(eq(purchase.id, purchaseId), isNull(purchase.deletedAt)),
-    actor,
-  );
-}
 
 /** Owner eligibility stays stable without blocking another Product writer's Finding FK. */
 async function assertFindingOwner(
@@ -564,11 +85,7 @@ export async function reviewImportEvidence(
     if (!finding) throw new Error("Import finding not found for this member.");
     await assertFindingOwner(tx, actor, finding.ledgerPartyId);
     const historical = storedImportFix.parse(finding.proposedFix);
-    if (
-      input.action === "dismiss" &&
-      historical?.kind === "reconcile_source_order" &&
-      historical.retainedPreparation
-    ) {
+    if (input.action === "dismiss" && historical?.retainedPreparation) {
       const basis = historical.retainedPreparation.evidenceFingerprint;
       if (basis !== input.reviewedFingerprint)
         throw createAppError(
@@ -599,8 +116,7 @@ export async function reviewImportEvidence(
       if (
         finding.status === importReviewStatus.enum.applied &&
         input.action === "apply" &&
-        fix?.kind === "reconcile_source_order" &&
-        fix.review &&
+        fix?.review &&
         (!input.reviewedFingerprint ||
           input.reviewedFingerprint === fix.reviewedFingerprint)
       )
@@ -621,29 +137,24 @@ export async function reviewImportEvidence(
         );
       const fix = storedImportFix.parse(finding.proposedFix);
       if (!fix) throw new Error("This import finding has no applicable fix.");
-      assertFixTargetsFinding(finding, fix);
-      if (fix.kind === "reconcile_source_order") {
-        if (actor.runId || actor.agentId?.startsWith("pi:"))
-          throw new Error(
-            "Replacing recorded order lines requires a household member.",
-          );
-        await commitSourceOrderReconciliation(
-          tx,
-          fix,
-          actor,
-          parseEntityId("ledgerParty", finding.ledgerPartyId),
-          input,
+      if (
+        finding.entityKind !== "purchase" ||
+        finding.entityId !== fix.purchaseId
+      )
+        throw new Error(
+          "The proposed fix no longer targets the finding's original record.",
         );
-      } else {
-        await assertRunProvenance(tx, finding);
-        await applyFix(
-          tx,
-          fix,
-          actor,
-          finding.ledgerPartyId,
-          input.reviewedFingerprint,
+      if (actor.runId || actor.agentId?.startsWith("pi:"))
+        throw new Error(
+          "Replacing recorded order lines requires a household member.",
         );
-      }
+      await commitSourceOrderReconciliation(
+        tx,
+        fix,
+        actor,
+        parseEntityId("ledgerParty", finding.ledgerPartyId),
+        input,
+      );
     }
     const applied = input.action === "apply";
     await answerImportReview(tx, finding.id, {
@@ -653,10 +164,7 @@ export async function reviewImportEvidence(
       ...(actor.runId && { authority: "automatic" as const }),
       status: applied ? "applied" : "rejected",
     });
-    if (
-      historical?.kind === "reconcile_source_order" &&
-      historical.retainedPreparation
-    ) {
+    if (historical?.retainedPreparation) {
       await refreshPurchaseReviews(
         tx,
         finding.ledgerPartyId,
@@ -670,62 +178,5 @@ export async function reviewImportEvidence(
         ? importReviewStatus.enum.applied
         : importReviewStatus.enum.dismissed,
     });
-  });
-}
-
-export async function resolveArrivedFindingsForPurchase(
-  db: Database,
-  input: { purchaseId: string },
-  actor: ActorContext,
-): Promise<{ resolved: number }> {
-  return withTransaction(db, async (tx) => {
-    await acquireMoneyLock(tx);
-    const satisfied = await tx
-      .select({ id: runFinding.id })
-      .from(runFinding)
-      .innerJoin(
-        ledgerParty,
-        and(
-          eq(ledgerParty.id, runFinding.ledgerPartyId),
-          eq(ledgerParty.userId, actor.userId),
-          notDeleted(ledgerParty),
-        ),
-      )
-      .where(
-        and(
-          eq(runFinding.arrivalSatisfied, true),
-          eq(runFinding.entityId, input.purchaseId),
-        ),
-      );
-    if (satisfied.length === 0) return { resolved: 0 };
-
-    const ids = satisfied.map((finding) => finding.id);
-    const scoped = piPublicationCheck();
-    if (actor.agentId?.startsWith("pi:") && !scoped)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "The Run has no approved finding assignment.",
-      );
-    await scoped?.(
-      [],
-      ids.map((id) => `finding:${id}`),
-    );
-    const automatic = actor.agentId?.startsWith("pi:") && actor.runId;
-    for (const id of ids)
-      await answerImportReview(tx, id, {
-        verdict: "correct",
-        intent: "apply",
-        actorUserId: automatic ? null : actor.userId,
-        ...(automatic && { authority: "automatic" as const }),
-        metadata: automatic
-          ? {
-              kind: "arrival_received",
-              runId: automatic,
-              agentId: actor.agentId!,
-            }
-          : { kind: "arrival_received" },
-        status: "applied",
-      });
-    return { resolved: ids.length };
   });
 }

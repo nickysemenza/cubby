@@ -35,7 +35,7 @@ import {
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsReadForEmails } from "~/domains/email/server/repo/email-decision-sql";
@@ -141,10 +141,7 @@ import {
 } from "~/domains/purchase-money/server/repo/writer-decisions";
 import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
 import { actorSnapshot, ensureRun } from "~/domains/run/server/repo/ensure-run";
-import {
-  importReviewGap,
-  openImportReviewSql,
-} from "~/domains/run/server/repo/import-review-read";
+import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import {
   assertRunCapability,
@@ -2016,15 +2013,7 @@ async function finalizeReviewRun(
           ),
         ),
       )
-      .where(
-        and(
-          eq(importReviewGap.runId, runId),
-          or(
-            ne(importReviewGap.kind, "arrived"),
-            openImportReviewSql(importReviewGap),
-          ),
-        ),
-      )
+      .where(eq(importReviewGap.runId, runId))
       .groupBy(purchase.shortcode);
     const reports = new Map(counts.map((row) => [row.purchaseId, row.count]));
     const scopeGaps = new Map(receipt.scopeGapCounts);

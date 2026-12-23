@@ -607,23 +607,6 @@ export const runFindingEntity = z.enum([
   "email",
 ]);
 
-const replacementLineIdentity = z.object({
-  productId: entityIdSchema("product").nullable(),
-  promote: z.boolean(),
-  /** An explicit expense-only decision: the line is not a stocked item. */
-  expenseOnly: z.boolean().default(false),
-  variantDoubt: z.boolean(),
-  unresolvedReason: z.string().nullable(),
-  probability: z.number(),
-  lineKind: expenseLineKindSchema,
-  kitKind: z.enum(["kit_with_components", "single", "n_pack"]),
-  reversalKind: z
-    .enum(["return", "concession", "cancellation", "replacement"])
-    .nullable(),
-  /** A committed Distinct-from decision, carried into a reviewed fix. */
-  distinctFrom: z.array(distinctFromProduct(z.uuid())).optional(),
-});
-
 export const replacementLineAttribution = z.object({
   lineIndex: z.number().int().nonnegative(),
   role: contributionRole,
@@ -634,27 +617,13 @@ export const replacementLineAttribution = z.object({
 });
 
 /**
- * The public reviewed split: a LedgerParty by shortcode, unlike the stored
- * `replacementLineAttribution` whose uuid joins the aggregate approval.
+ * The public reviewed split: a LedgerParty by shortcode, unlike
+ * `replacementLineAttribution`, which names it by uuid.
  */
 const sourceOrderReconciliationAttribution = replacementLineAttribution
   .omit({ partyId: true, partyCode: true })
   .extend({ partyId: ledgerPartyShortcode.nullable() })
   .meta({ id: "SourceOrderReconciliationAttribution" });
-
-export const aggregateReplacementSnapshot = z.object({
-  fingerprint: z.string(),
-  expenseCode: expenseShortcode,
-  title: z.string(),
-  amount: money,
-  notes: z.string().nullable(),
-  date: z.string().nullable(),
-  projectName: z.string().nullable(),
-  categoryName: z.string().nullable(),
-  costType: z.string(),
-  trade: z.string().nullable(),
-  bookingTransactionCode: z.string().nullable(),
-});
 
 const sourceReconciliationLineBinding = z.object({
   lineIndex: z.number().int().nonnegative(),
@@ -798,81 +767,46 @@ export const commitAcceptedSourceOrderReconciliationOut = z.object({
   findingId: z.uuid().optional(),
 });
 
-export const proposedImportFix = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("reconcile_source_order"),
-    purchaseId: entityIdSchema("purchase"),
-    source: importSourceIdentity,
-    orderKey: z.string(),
-    acceptedChecksum: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .nullable(),
-    proposedExtraction: importExtractionOutcome,
-    reviewedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-    retainedPreparation:
+export const proposedImportFix = z.object({
+  kind: z.literal("reconcile_source_order"),
+  purchaseId: entityIdSchema("purchase"),
+  source: importSourceIdentity,
+  orderKey: z.string(),
+  acceptedChecksum: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+  proposedExtraction: importExtractionOutcome,
+  reviewedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  retainedPreparation:
+    commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
+      .unwrap()
+      .extend({
+        sourceOrderId: z.uuid(),
+        evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+      })
+      .optional(),
+  otherPreparations: z
+    .array(
       commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
         .unwrap()
-        .extend({
-          sourceOrderId: z.uuid(),
-          evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-        })
-        .optional(),
-    otherPreparations: z
-      .array(
-        commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
-          .unwrap()
-          .extend({ sourceOrderId: z.uuid() }),
-      )
-      .optional(),
-    observationId: z.uuid().optional(),
-    review: sourceOrderReconciliationReview.optional(),
-  }),
-  z.object({
-    kind: z.literal("replace_aggregate_line"),
-    purchaseId: entityIdSchema("purchase"),
-    // No `.min(1)`: this shape is the auditor model's output and Anthropic
-    // structured outputs reject array bounds. `applyFix` refuses an empty
-    // roster instead.
-    lines: z.array(extractedPurchaseLine),
-    // Auditor suggestions cannot authorize replacing a live ledger row. The
-    // server adds the review snapshot and cent-preserving attribution preview.
-    reviewSnapshot: aggregateReplacementSnapshot.optional(),
-    reviewedLineIdentities: z.array(replacementLineIdentity).optional(),
-    reviewedLineAttributions: z.array(replacementLineAttribution).optional(),
-  }),
-  z.object({
-    kind: z.literal("relink_product"),
-    expenseId: z.uuid(),
-    productId: entityIdSchema("product"),
-  }),
-  z.object({
-    kind: z.literal("receive_purchase"),
-    purchaseId: entityIdSchema("purchase"),
-  }),
-  z.object({
-    kind: z.literal("create_refund"),
-    purchaseId: entityIdSchema("purchase"),
-    amount: money.refine((value) => value < 0, "refund must be negative"),
-    title: z.string().trim().min(1).max(500),
-  }),
-]);
+        .extend({ sourceOrderId: z.uuid() }),
+    )
+    .optional(),
+  observationId: z.uuid().optional(),
+  review: sourceOrderReconciliationReview.optional(),
+});
 export type ProposedImportFix = z.infer<typeof proposedImportFix>;
 
-// Stored findings may still carry fix kinds ADR 0010 retired until the
-// contract migration dismisses them; they read as having no executable fix.
-// Any other unknown kind still fails loudly.
-/** The fix recorded with review evidence, or null when it has no executable fix. */
+/**
+ * The fix recorded with review evidence, or null when it has none to apply.
+ * Finished reviews can carry a kind nothing writes now; it reads as no fix.
+ * Any other unknown kind still fails loudly.
+ */
 export const storedImportFix = z
   .union([
     z
-      .looseObject({
-        kind: z.enum([
-          "vendor_capture_profile",
-          "research_field_correction",
-          "validation_corrections",
-        ]),
-      })
+      .looseObject({ kind: z.enum(["receive_purchase", "relink_product"]) })
       .transform(() => null),
     proposedImportFix,
   ])

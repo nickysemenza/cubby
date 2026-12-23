@@ -10,7 +10,7 @@ import {
   extractedOrderCandidate,
   importExtractionOutcome,
   importSourceIdentity,
-  proposedImportFix,
+  storedImportFix,
 } from "./purchase-import";
 
 describe("purchase import contracts", () => {
@@ -167,17 +167,13 @@ describe("purchase import contracts", () => {
     ).toThrow("Too small");
   });
 
-  it("allows only a negative refund proposal", () => {
-    const base = {
-      kind: "create_refund" as const,
-      purchaseId: crypto.randomUUID(),
-      title: "Refund",
-    };
-    expect(() => proposedImportFix.parse({ ...base, amount: 10 })).toThrow(
-      "refund must be negative",
+  it("reads a finished review's old fix as no fix, and refuses an unknown one", () => {
+    for (const kind of ["receive_purchase", "relink_product"])
+      expect(storedImportFix.parse({ kind, purchaseId: "synthetic" })).toBe(
+        null,
+      );
+    expect(() => storedImportFix.parse({ kind: "synthetic_unknown" })).toThrow(
+      "reconcile_source_order",
     );
-    const refund = proposedImportFix.parse({ ...base, amount: -10 });
-    if (refund.kind !== "create_refund") throw new Error("Expected refund fix");
-    expect(refund.amount).toBe(-10);
   });
 });
