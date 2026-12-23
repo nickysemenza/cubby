@@ -17,6 +17,10 @@ export function resolveEntitySummaryComponent<E extends GenericDetailEntity>(
 export const entitySummaryHasCover = (entity: GenericDetailEntity): boolean =>
   getEntityWebPlugin(entity)?.detailSummaryCover === true;
 
+/** Whether the domain summary follows the shared body instead of replacing it. */
+export const entitySummaryIsAppended = (entity: GenericDetailEntity): boolean =>
+  getEntityWebPlugin(entity)?.detailSummaryAppended === true;
+
 /** The header button that opens this kind's summary from Full Record. */
 export const entitySummaryAction = (entity: GenericDetailEntity) =>
   getEntityWebPlugin(entity)?.detailSummaryAction;

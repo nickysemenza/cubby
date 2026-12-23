@@ -285,6 +285,7 @@ export const plugin = defineEntityWebPlugin("product")({
   detailSummary: lazy(() =>
     named(import("./product-group-table"), "ProductGroupSlot"),
   ),
+  detailSummaryAppended: true,
   detailSlots: {
     "product-group": detailSlot(() =>
       named(import("./product-group-table"), "ProductGroupSlot"),

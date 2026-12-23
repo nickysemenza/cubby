@@ -149,6 +149,7 @@ import type {
 import {
   entitySummaryAction,
   entitySummaryHasCover,
+  entitySummaryIsAppended,
   resolveEntitySummaryComponent,
 } from "./summary-registry";
 
@@ -1025,6 +1026,7 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
         <GenericEntitySummary
           {...props}
           ownCover={entitySummaryHasCover(entity)}
+          appended={entitySummaryIsAppended(entity)}
         >
           {Specialized ? (
             <Suspense fallback={<BandPending />}>
