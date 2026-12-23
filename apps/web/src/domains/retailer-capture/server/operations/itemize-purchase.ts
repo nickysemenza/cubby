@@ -66,6 +66,7 @@ import {
   captureInputFromExtraction,
   claimAsExtraction,
   conservationRefusal,
+  isOnlyEstimated,
   normalizeCountedLineAmounts,
   previewOnlyReasons,
   tenderClean,
@@ -655,6 +656,7 @@ async function writeItemization(
             total === null ||
             payments.some((payment) => payment.amount === null),
         ),
+        totalEstimated: [request.order, reading.order].some(isOnlyEstimated),
         proof: card
           ? {
               cardAgreed: readingsGiveCard(card, [order, read]),

@@ -26,6 +26,7 @@ import {
   orderFromJsonLd,
   pageConflictCues,
   tenderClean,
+  isOnlyEstimated,
   withWholePayment,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
@@ -956,5 +957,34 @@ describe("payment and refund gates", () => {
         refundPresent: true,
       }).reasons,
     ).toContain("refund_present");
+  });
+});
+
+describe("a doubt that is only an estimated label", () => {
+  it.each([
+    ["Estimated Total"],
+    ["Estimated Order Total"],
+    ["Order total labelled 'Estimated total'"],
+    ["total is labelled estimated"],
+    ["Estimated Total is not final"],
+    ["Estimated tax to be collected:"],
+    ["Estimated Total", "Estimated sales tax"],
+  ])("is settled by the bank: %j", (...warnings) => {
+    expect(isOnlyEstimated({ warnings })).toBe(true);
+  });
+  it.each([
+    [],
+    ["Estimated"],
+    ["Order total is not final"],
+    ["Estimated weight"],
+    ["Estimated total weight"],
+    ["Estimated total $20.00"],
+    ["Estimated total, pending"],
+    ["Estimated total is illegible"],
+    ["Estimated total is before the gift card"],
+    ["Estimated refund total"],
+    ["Estimated Total", "Not yet shipped"],
+  ])("is not one of these: %j", (...warnings) => {
+    expect(isOnlyEstimated({ warnings })).toBe(false);
   });
 });

@@ -12,6 +12,7 @@ import {
   USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import { shiftPlainDate } from "~/lib/household-date";
+import { senderAddress } from "~/lib/vendor/domains";
 
 type ShipmentEventKind = z.infer<typeof shipmentEventKind>;
 
@@ -49,9 +50,6 @@ type Feed = {
   subject?: RegExp;
   numbers: (text: string, links: readonly string[]) => string[];
 };
-
-const senderAddress = (from: string) =>
-  ([...from.matchAll(/<([^<>]+)>/gu)].at(-1)?.[1] ?? from).trim().toLowerCase();
 
 const unique = (values: Iterable<string>) => [...new Set(values)];
 
@@ -448,8 +446,8 @@ export function parseCarrierEmail(input: {
   links: readonly string[];
   receivedDay: string | null;
 }): CarrierFeedParse | null {
-  if (!input.sender) return null;
   const address = senderAddress(input.sender);
+  if (!address) return null;
   const subject = input.subject?.trim() ?? "";
   const feed = FEEDS.find(
     (candidate) =>

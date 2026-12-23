@@ -35,6 +35,20 @@ export const vendorEmailSenderList = z
   .array(z.email().trim().toLowerCase())
   .max(50);
 
+const ADDRESS_PART = String.raw`[^ \t\r\n<>()",;:@]+`;
+/**
+ * The one address a From header names, captured: inside the angle brackets that
+ * end it, or the whole header when it has none. A display name, comment or
+ * second address never matches. JavaScript and PostgreSQL read it alike.
+ */
+export const SENDER_ADDRESS_PATTERN = String.raw`(?:<(?=[^<>]*>[ \t\r\n]*$)|^(?=[^<>]*$))[ \t\r\n]*(${ADDRESS_PART}@${ADDRESS_PART})[ \t\r\n]*>?[ \t\r\n]*$`;
+
+/** SQL around the sender column; `Email_sender_address_idx` holds this text. */
+export const SENDER_ADDRESS_SQL = [
+  "lower(substring(",
+  ` from '${SENDER_ADDRESS_PATTERN}'))`,
+] as const;
+
 /** Exact broadcast endpoints, not domain exclusions. */
 export const GENERIC_SENDER_ADDRESSES: ReadonlySet<string> = new Set([
   "noreply@order.online",

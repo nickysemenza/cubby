@@ -11,10 +11,6 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { settleMail } from "~/domains/purchase-import/server/operations/mail-tool";
-import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
-import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
-import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { readRun } from "~/domains/run/server/repo/run";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import {
@@ -28,11 +24,9 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { account as connectedAccount } from "~/server/db/auth.schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   aiUsage,
-  email,
   expense,
   purchase,
   run,
@@ -40,6 +34,13 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 
+import {
+  BROWSER_GRANT_HEADER,
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "../operations/capture-endpoint";
+import { captureDepsForDatabase } from "../operations/capture-routes";
 import {
   expireBrowserEvidenceApprovals,
   handleBrowserEvidence,
@@ -96,18 +97,6 @@ describe("browser evidence acquisition", () => {
     }
     const primary = await browser();
     const other = await browser();
-    const historyProfile = async (
-      origin = `https://${domain}`,
-      historyUrl = `https://${domain}/orders`,
-      seed = "fixture-buyer",
-    ) => ({
-      vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
-      accountIdentityDigest: await sha256Hex(`${domain}:${seed}`),
-      history: {
-        origin,
-        key: await sha256Hex(historyUrl),
-      },
-    });
     const send = (
       request: BrowserEvidenceRequest,
       time = now,
@@ -122,77 +111,8 @@ describe("browser evidence acquisition", () => {
       primary,
       now,
       other,
-      historyProfile,
       send,
     };
-  }
-
-  async function missingOrder(domain = "store.example") {
-    const base = await setup(domain);
-    const { db, actor, party, send, historyProfile } = base;
-    const q = repositoryQueries(db);
-    const orderId = "ORD-2026-1001";
-    const mail = await retainedMailFixture(db, {
-      ledgerPartyId: party.id,
-      sender: "orders@shop.example",
-      messageId: "missing-order",
-      checksum: "a".repeat(64),
-      receivedAt: new Date(),
-      subject: `Shipped order ${orderId}`,
-      bodyText: `Your order ${orderId} shipped.`,
-    });
-    if (!mail) throw new Error("Fixture mail missing");
-    await q.insert(connectedAccount).values({
-      id: crypto.randomUUID(),
-      accountId: mail.mailboxId,
-      providerId: "google",
-      userId: actor.userId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(db, { mailboxId: mail.mailboxId, enabled: true });
-    await q
-      .update(email)
-      .set({
-        executionPolicy: "import",
-        searchOrigin: "discovery",
-        mailKeysChecksum: mail.rawChecksum,
-        orderKeys: [orderId],
-      })
-      .where(eq(email.orderMailId, mail.id));
-    const [holder] = await admitMailImport(db, {
-      ledgerPartyId: party.id,
-      userId: actor.userId,
-      mailboxId: mail.mailboxId,
-      messageIds: [mail.id],
-      automatic: true,
-    });
-    if (!holder) throw new Error("Fixture import missing");
-    const profile = await historyProfile();
-    const request: BrowserEvidenceRequest = {
-      action: "claim",
-      version,
-      histories: [profile],
-    };
-    expect(await send(request)).toMatchObject({ claim: null });
-    await settleMail(db, {
-      mail,
-      importRunId: holder.row.id,
-      status: "unsettled",
-      detail: "Waiting for the original order.",
-      judgment: {
-        kind: "unresolved",
-        reason: "Waiting for the original order.",
-        category: "source_held",
-      },
-    });
-    await q
-      .update(run)
-      .set({ status: "completed", endedAt: new Date() })
-      .where(eq(run.id, holder.row.id));
-    expect(await send({ action: "claim", version })).toMatchObject({
-      claim: null,
-    });
-    return { ...base, q, mail, orderId, profile, request };
   }
 
   function parcelFixture(
@@ -246,171 +166,41 @@ describe("browser evidence acquisition", () => {
       );
   }
 
-  it("checks only the selected enrollment and verifies continuation", async () => {
-    const {
-      db,
-      vendor,
-      account,
-      historyProfile,
-      send: dispatch,
-    } = await setup();
-    const midnight = at("2026-12-16T08:00:00Z");
-    const send = (request: BrowserEvidenceRequest) =>
-      dispatch(request, midnight);
-    const profile = await historyProfile();
-    const request = {
-      action: "claim",
-      version,
-      checkHistory: profile,
-    } as const;
-    expect(await send(request)).toMatchObject({ claim: null });
-    await insert(db, "purchase", {
-      displayLabel: "Synthetic supplies",
-      date: new Date().toISOString().slice(0, 10),
-      vendorId: vendor.id,
-      vendorAccountId: account.id,
-      orderId: "SO-4567",
-    });
-    const first = await send(request);
-    expect(first).toMatchObject({
-      claim: {
-        automatic: true,
-        target: { ...profile, orderNumber: "SO-4567", page: 1 },
+  const carrierWith = (trackingUrlTemplate: string) =>
+    insert(ctx.db, "vendor", {
+      name: "Fixture carrier",
+      agentHints: {
+        ordersListUrl: null,
+        pagination: null,
+        orderLinkPattern: null,
+        trackingUrlTemplate,
+        notes: [],
       },
     });
-    if (first.action !== "claim" || !first.claim)
-      throw new Error("Missing enrolled Run");
-    const { run: code, lease } = first.claim;
-    expect(
-      await send({ action: "check", version, run: code, lease }),
-    ).toMatchObject({
-      accepted: true,
-    });
-    expect(
-      await send({
-        action: "report",
-        version,
-        run: code,
-        lease,
-        result: {
-          kind: "missing_order",
-          accountIdentityDigest: profile.accountIdentityDigest,
-          finalUrl: profile.history.origin + "/",
-          orderFound: false,
-          hasNextPage: true,
-          nextPage: 2,
-        },
-      }),
-    ).toMatchObject({ accepted: true });
-    // Continuation must match the same Run and profile.
-    expect(
-      await send({
-        action: "claim",
-        version,
-        checkHistory: {
-          ...profile,
-          resume: parseShortcodeFor("run", "RUN-AAAA"),
-        },
-      }),
-    ).toMatchObject({ claim: null });
-    const pageTwo = await send({
-      action: "claim",
-      version,
-      checkHistory: { ...profile, resume: code },
-    });
-    expect(pageTwo).toMatchObject({
-      claim: { run: code, target: { page: 2, orderNumber: "SO-4567" } },
-    });
-    if (pageTwo.action !== "claim" || !pageTwo.claim)
-      throw new Error("Missing page 2 claim");
-    expect(
-      await send({
-        action: "report",
-        version,
-        run: code,
-        lease: pageTwo.claim.lease,
-        result: {
-          kind: "missing_order",
-          accountIdentityDigest: profile.accountIdentityDigest,
-          finalUrl: profile.history.origin + "/",
-          orderFound: true,
-          hasNextPage: false,
-        },
-      }),
-    ).toMatchObject({ accepted: true });
-  });
 
-  it("requires the current store bookmark on shared origins at discovery and report", async () => {
-    const { db, vendor, account, send, historyProfile } =
-      await setup("shopify.com");
-    const ordersListUrl = "https://shopify.com/12345/account/orders";
-    const profile = await historyProfile(
-      "https://shopify.com",
-      ordersListUrl,
-      "shared-buyer",
-    );
-    await insert(db, "purchase", {
-      displayLabel: "Shared store order",
-      date: new Date().toISOString().slice(0, 10),
-      vendorId: vendor.id,
-      vendorAccountId: account.id,
-      orderId: "SHP-100",
-    });
-    const bookmark = (url: string | null) =>
-      repositoryQueries(db)
-        .update(vendorTable)
-        .set({
-          agentHints: {
-            ordersListUrl: url,
-            pagination: null,
-            orderLinkPattern: null,
-            trackingUrlTemplate: null,
-            notes: [],
-          },
-        })
-        .where(eq(vendorTable.id, vendor.id));
-    expect(
-      await send({ action: "claim", version, histories: [profile] }),
-    ).toMatchObject({ claim: null });
-    await bookmark(ordersListUrl);
-    const claimed = await send({
-      action: "claim",
-      version,
-      histories: [profile],
-    });
-    if (claimed.action !== "claim" || !claimed.claim)
-      throw new Error("Expected shared-origin claim");
-    await bookmark("https://shopify.com/99999/account/orders");
-    expect(
-      await send({
-        action: "check",
-        version,
-        run: claimed.claim.run,
-        lease: claimed.claim.lease,
-      }),
-    ).toMatchObject({ accepted: false });
-  });
-
-  it("rejects revoked grants and reclaims expired leases on history runs", async () => {
-    const { db, actor, primary, vendor, account, send, now, historyProfile } =
-      await setup();
-    const profile = await historyProfile();
-    await insert(db, "purchase", {
+  it("rejects revoked grants and reclaims expired leases", async () => {
+    const { db, actor, primary, vendor, account, send, now } = await setup();
+    const buy = await insert(db, "purchase", {
       displayLabel: "Revocation fixture",
-      date: new Date().toISOString().slice(0, 10),
+      date: householdLocalDate(),
       vendorId: vendor.id,
       vendorAccountId: account.id,
-      orderId: "REV-100",
     });
-    const first = await send({
+    await parcelFixture(
+      db,
+      buy,
+      await carrierWith(UPS_TEMPLATE),
+    )(["1Z7777777777777777"]);
+    const poll: BrowserEvidenceRequest = {
       action: "claim",
       version,
-      histories: [profile],
-    });
+      trackingOrigins: [UPS_ORIGIN],
+    };
+    const first = await send(poll);
     if (first.action !== "claim" || !first.claim)
       throw new Error("Expected initial claim");
     const reclaimed = await send(
-      { action: "claim", version, pendingOnly: true, histories: [profile] },
+      { ...poll, pendingOnly: true },
       new Date(now.getTime() + BROWSER_EVIDENCE_LEASE_MS + 1000),
     );
     if (reclaimed.action !== "claim" || !reclaimed.claim)
@@ -429,129 +219,162 @@ describe("browser evidence acquisition", () => {
     ).rejects.toThrow(GrantFenceError);
   });
 
-  it("prioritizes shipped mail waits, drains pending leases, enforces pauses and quiet hours", async () => {
-    const { db, send, orderId, request, profile, account, vendor } =
-      await missingOrder();
-    await insert(db, "shipment", {
-      name: "Parcel",
-      purpose: "incoming",
-      orderId,
-    });
-    await insert(db, "purchase", {
-      displayLabel: "Unitemized",
-      date: new Date().toISOString().slice(0, 10),
+  it("gives an older browser its parcels and no order history to open", async () => {
+    const { db, vendor, account, primary, send, now } = await setup();
+    const buy = await insert(db, "purchase", {
+      displayLabel: "Synthetic supplies",
+      date: householdLocalDate(),
       vendorId: vendor.id,
       vendorAccountId: account.id,
-      orderId: "ORD-2026-2002",
+      orderId: "SO-4567",
     });
-    const drain: BrowserEvidenceRequest = { ...request, pendingOnly: true };
-    expect(await send(drain)).toMatchObject({ claim: null });
-    // Quiet hours block automatic discovery.
-    const night = at("2026-12-16T07:00:00Z");
-    expect(await send(request, night)).toMatchObject({ claim: null });
-
-    const first = await send(request);
-    expect(first).toMatchObject({
-      claim: {
+    const profile = {
+      vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
+      accountIdentityDigest: "1".repeat(64),
+      history: { origin: "https://store.example", key: "2".repeat(64) },
+    };
+    const lease = crypto.randomUUID();
+    const open = await insert(db, "run", {
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: primary.member.ledgerPartyId,
+      actorName: primary.memberName,
+      actorEmail: "",
+      purpose: "background",
+      trigger: "scheduled",
+      status: "paused_offline",
+      dispatchEventId: lease,
+      input: {
+        kind: "browser_evidence",
+        version,
         automatic: true,
-        target: { kind: "missing_order", orderNumber: orderId },
+        grantId: primary.grantId,
+        approval: {
+          kind: "missing_order",
+          ...profile,
+          orderNumber: "SO-4567",
+        },
+        binding: "3".repeat(64),
+        approvedUntil: new Date(now.getTime() + 86_400_000).toISOString(),
+        nextPage: 1,
+        attempts: 1,
+        leaseUntil: new Date(now.getTime() + 60_000).toISOString(),
+        retryAfter: null,
+        result: null,
       },
     });
-    if (first.action !== "claim" || !first.claim)
-      throw new Error("Missing initial claim");
-
-    // Different profile cannot borrow the pending lease.
-    const otherProfile = { ...profile, accountIdentityDigest: "b".repeat(64) };
-    const retryAt = at("2026-12-15T18:06:00Z");
+    const poll = {
+      action: "claim" as const,
+      version: 1 as const,
+      histories: [profile],
+    };
+    const later = new Date(now.getTime() + 120_000);
+    for (const request of [
+      poll,
+      { ...poll, pendingOnly: true as const },
+      {
+        action: "claim" as const,
+        version: 1 as const,
+        trackingOrigins: [UPS_ORIGIN],
+        checkHistory: profile,
+      },
+    ])
+      expect(await send(request, later)).toMatchObject({ claim: null });
+    // A page it had already opened is dropped, and its Run ends.
     expect(
-      await send(
-        {
-          action: "claim",
-          version,
-          pendingOnly: true,
-          histories: [otherProfile],
-        },
-        retryAt,
-      ),
-    ).toMatchObject({ claim: null });
+      await send({
+        action: "check",
+        version,
+        run: parseShortcodeFor("run", open.shortcode),
+        lease,
+      }),
+    ).toMatchObject({ accepted: false });
+    expect(
+      await repositoryQueries(db)
+        .select({ status: run.status })
+        .from(run)
+        .where(eq(run.id, open.id)),
+    ).toEqual([{ status: "failed" }]);
 
-    // Local pause preserves finite attempt budget with retryAfter.
-    const pauseReport = await send({
-      action: "report",
-      version,
-      run: first.claim.run,
-      lease: first.claim.lease,
-      profilePaused: true,
-      result: { kind: "refused", reason: "challenge" },
-    });
-    expect(pauseReport).toMatchObject({
-      accepted: true,
-      retryAfter: at("2026-12-15T18:05:00Z").toISOString(),
-    });
-    const resumed = await send(drain, retryAt);
-    expect(resumed).toMatchObject({
-      claim: { run: first.claim.run, automatic: true },
-    });
-  });
-
-  it("discovers another enrolled account while the first profile has a live lease", async () => {
-    const { db, party, vendor, account, send } = await setup("studio.example");
-    const otherVendor = await insert(db, "vendor", {
-      name: "Other studio",
-      browserDomains: ["atelier.example"],
-    });
-    const second = await insert(db, "vendorAccount", {
-      ledgerPartyId: party.id,
-      vendorId: otherVendor.id,
-    });
-    const profiles = await Promise.all(
-      [account, second].map(async (row) => ({
-        history: {
-          origin:
-            row === account
-              ? "https://studio.example"
-              : "https://atelier.example",
-          key: await sha256Hex(row.id),
-        },
-        vendorAccount: parseShortcodeFor("vendorAccount", row.shortcode),
-        accountIdentityDigest: await sha256Hex("studio:" + row.id),
-      })),
-    );
-    const order = (vendorAccountId: typeof account.id, orderId: string) =>
-      insert(db, "purchase", {
-        displayLabel: "Synthetic supplies",
-        date: new Date().toISOString().slice(0, 10),
-        vendorId: vendorAccountId === account.id ? vendor.id : otherVendor.id,
-        vendorAccountId,
-        orderId,
-      });
-    await order(account.id, "SO-101");
-    const poll = { action: "claim", version, histories: profiles } as const;
-    expect(await send(poll)).toMatchObject({
-      claim: { target: { ...profiles[0], orderNumber: "SO-101" } },
-    });
-    await order(account.id, "SO-102");
-    await order(second.id, "12-34567-89012");
-    const secondClaim = await send(poll);
-    expect(secondClaim).toMatchObject({
-      claim: { target: { ...profiles[1], orderNumber: "12-34567-89012" } },
-    });
-    expect(secondClaim).not.toHaveProperty("busy");
-    expect(await send(poll)).toMatchObject({ claim: null, busy: true });
-  });
-
-  it("rediscovers an expired result-less legacy Run and keeps historical Run rows parseable", async () => {
-    const {
+    await parcelFixture(
       db,
-      actor,
-      party,
-      vendor,
-      account,
-      primary,
-      send,
-      now,
-      historyProfile,
-    } = await setup();
+      buy,
+      await carrierWith(UPS_TEMPLATE),
+    )(["1Z6666666666666666"]);
+    expect(
+      await send({ ...poll, trackingOrigins: [UPS_ORIGIN] }, later),
+    ).toMatchObject({
+      claim: { target: { trackingNumber: "1Z6666666666666666" } },
+    });
+  });
+
+  it("serves a parcel to the poll older browsers send", async () => {
+    const { db, actor, vendor, account, now } = await setup();
+    const installation = crypto.randomUUID();
+    const older = await resolveBrowserInstance(db, actor.userId, installation, {
+      autoRegister: true,
+    });
+    if (older.kind !== "active") throw new Error("No older browser");
+    const buy = await insert(db, "purchase", {
+      displayLabel: "Synthetic supplies",
+      date: householdLocalDate(),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+    });
+    await parcelFixture(
+      db,
+      buy,
+      await carrierWith(UPS_TEMPLATE),
+    )(["1Z6666666666666666"]);
+    const { commandsNext } = createCaptureHandlers({
+      ...captureDepsForDatabase(
+        db,
+        {},
+        { authenticateSession: async () => ({ userId: actor.userId }) },
+      ),
+      // Quiet hours would hold the parcel back.
+      browserEvidence: (grant, request, parcelReview) =>
+        handleBrowserEvidence(db, grant, request, now, parcelReview),
+    });
+    const response = await commandsNext.POST({
+      params: {},
+      request: new Request("https://cubby.example/api/capture/commands/next", {
+        method: "POST",
+        headers: {
+          origin: PINNED_CHROME_EXTENSION_ORIGIN,
+          "content-type": "application/json",
+          [BROWSER_INSTANCE_HEADER]: installation,
+          [BROWSER_GRANT_HEADER]: older.grant.id,
+        },
+        // Exactly what the last release that checked order histories sends.
+        body: JSON.stringify({
+          parcelLinks: true,
+          parcelPaths: true,
+          parcelReview: true,
+          profilePause: true,
+          histories: [
+            {
+              vendorAccount: account.shortcode,
+              accountIdentityDigest: "1".repeat(64),
+              history: { origin: "https://store.example", key: "2".repeat(64) },
+            },
+          ],
+          trackingOrigins: [UPS_ORIGIN],
+          evidence: { version, action: "claim" },
+          skipImages: true,
+        }),
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      command: null,
+      evidence: {
+        claim: { target: { trackingNumber: "1Z6666666666666666" } },
+      },
+    });
+  });
+
+  it("ends an expired result-less legacy Run and keeps historical Run rows parseable", async () => {
+    const { db, actor, party, vendor, account, primary, now } = await setup();
     const orderId = "ORD-LEGACY-99";
     await insert(db, "purchase", {
       displayLabel: "Legacy order",
@@ -598,12 +421,6 @@ describe("browser evidence acquisition", () => {
     expect(browserEvidenceRunInput.safeParse(legacyCarrierInput).success).toBe(
       true,
     );
-    const clientKey = `browser-evidence:${await sha256Hex(
-      JSON.stringify([
-        primary.member.ledgerPartyId,
-        ["missing_order", vendorAccount, orderId],
-      ]),
-    )}`;
     const legacyRow = await insert(db, "run", {
       actorUserId: actor.userId,
       actorName: "Synthetic Browser Member",
@@ -612,7 +429,6 @@ describe("browser evidence acquisition", () => {
       purpose: "background",
       trigger: "scheduled",
       status: "paused_offline",
-      clientKey,
       input: legacyInput,
     });
     await expireBrowserEvidenceApprovals(db, now);
@@ -621,22 +437,6 @@ describe("browser evidence acquisition", () => {
       .from(run)
       .where(eq(run.id, legacyRow.id));
     expect(expiredRow?.status).toBe("failed");
-
-    const profile = await historyProfile();
-    const rediscovered = await send({
-      action: "claim",
-      version,
-      histories: [profile],
-    });
-    expect(rediscovered).toMatchObject({
-      claim: {
-        automatic: true,
-        target: { ...profile, orderNumber: orderId, page: 1 },
-      },
-    });
-    if (rediscovered.action !== "claim" || !rediscovered.claim)
-      throw new Error("Expected rediscovered history Run");
-    expect(rediscovered.claim.run).not.toBe(legacyRow.shortcode);
 
     // Completed legacy Run row remains readable by Run list projection.
     const completedLegacy = await insert(db, "run", {

@@ -2695,6 +2695,96 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     },
   );
 
+  describe("with a total the page calls estimated", () => {
+    const LABEL = ["Estimated Total"];
+    async function estimated(
+      warnings: string[] = LABEL,
+      claimed: Partial<Claim> = {},
+    ) {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const { itemize } = await repairRun(home, target, {
+        page: { text: pageText().replace("Grand", "Estimated") },
+        reading: { warnings, confidence: "low" },
+      });
+      return {
+        target,
+        itemize: () => itemize({ order: { ...claim, ...claimed } }),
+      };
+    }
+    const allocated = (target: { id: PurchaseId }) =>
+      eq(financialTransactionAllocation.purchaseId, target.id);
+
+    it.each<[string, Partial<Claim>]>([
+      ["the reader", {}],
+      ["both readings", { warnings: LABEL, confidence: "low" }],
+    ])(
+      "books what the bank charged when %s doubt it",
+      async (_who, claimed) => {
+        const { target, itemize } = await estimated(LABEL, claimed);
+        const before = await stateOf(target.id);
+        const receipt = applied(await itemize());
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toEqual(before);
+      },
+    );
+
+    it("refuses with another doubt beside it", async () => {
+      const { itemize } = await estimated([...LABEL, "Not yet shipped"]);
+      expect(await refusal(itemize)).toBe("order_unclear");
+    });
+
+    type Status = typeof financialTransaction.$inferInsert.status;
+    async function charged(target: { id: PurchaseId }, status: Status) {
+      const [link] = await q()
+        .select({ id: financialTransactionAllocation.transactionId })
+        .from(financialTransactionAllocation)
+        .where(allocated(target));
+      await q()
+        .update(financialTransaction)
+        .set({ status })
+        .where(eq(financialTransaction.id, link!.id));
+    }
+
+    it.each(["pending", "expected", "void"] as const)(
+      "refuses while the charge is %s",
+      async (status) => {
+        const { target, itemize } = await estimated();
+        await charged(target, status);
+        expect(await refusal(itemize)).toBe("needs_member");
+      },
+    );
+
+    it("takes a charge without a bank status only once it is old", async () => {
+      const { target, itemize } = await estimated();
+      await charged(target, "observed");
+      const daysLater = (days: number) =>
+        vi.setSystemTime(Date.parse(DAY) + days * 86_400_000);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        daysLater(1);
+        expect(await refusal(itemize)).toBe("needs_member");
+        daysLater(15);
+        applied(await itemize());
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
+    it("refuses without a payment, or with one a cent off", async () => {
+      const { target, itemize } = await estimated();
+      await q()
+        .update(financialTransactionAllocation)
+        .set({ amountMinor: 1999n })
+        .where(allocated(target));
+      expect(await refusal(itemize)).toBe("total_differs");
+      await q().delete(financialTransactionAllocation).where(allocated(target));
+      expect(await refusal(itemize)).toBe("needs_member");
+    });
+  });
+
   it("reads one page once however often the Run opened it", async () => {
     const home = await household();
     const target = await bankPurchase(home);

@@ -29,6 +29,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { email, shipment } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
@@ -440,7 +441,7 @@ export async function carrierFeedEmailPage(
     sql`${email.orderMailId} IS NOT NULL`,
     sql`${email.contentClearedAt} IS NULL`,
     sql`${email.receivedAt} >= now() - make_interval(days => ${days})`,
-    sql`lower(trim(coalesce(substring(${email.sender} from '<([^>]+)>'), ${email.sender}))) ~ ${CARRIER_FEED_SENDER}`,
+    sql`${senderAddressSql(email.sender)} ~ ${CARRIER_FEED_SENDER}`,
   );
   const [{ total } = { total: 0 }] = await getDb(db)
     .select({ total: sql<number>`count(*)::int` })

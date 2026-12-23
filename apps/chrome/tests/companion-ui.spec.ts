@@ -195,7 +195,6 @@ test("the panel shows what happened and keeps unknown tabs local", async () => {
     status.steps = [
       {
         id: "1",
-        kind: "read",
         url: ORDER_URL,
         title: "Order details",
         status: "completed",

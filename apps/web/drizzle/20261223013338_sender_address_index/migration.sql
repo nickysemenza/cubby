@@ -1,0 +1,2 @@
+DROP INDEX "Email_sender_address_idx";--> statement-breakpoint
+CREATE INDEX "Email_sender_address_idx" ON "Email" (lower(substring("sender" from '(?:<(?=[^<>]*>[ \t\r\n]*$)|^(?=[^<>]*$))[ \t\r\n]*([^ \t\r\n<>()",;:@]+@[^ \t\r\n<>()",;:@]+)[ \t\r\n]*>?[ \t\r\n]*$'))) WHERE "deletedAt" IS NULL;

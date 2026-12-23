@@ -35,6 +35,7 @@ import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { email, orderMail, run, vendor } from "~/server/db/retained-tables";
 import { WorkDeferredError } from "~/server/errors/work-errors";
@@ -186,7 +187,7 @@ async function controlledSelection(db: Database, runId: RunId) {
   };
 }
 
-const controlledSender = sql`lower(trim(coalesce(substring(${email.sender} from '<([^>]+)>'), ${email.sender})))`;
+const controlledSender = senderAddressSql(email.sender);
 const selectedDate = (from?: string, to?: string) =>
   and(
     from

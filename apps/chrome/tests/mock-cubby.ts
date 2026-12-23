@@ -555,11 +555,8 @@ export async function startMockCubby(): Promise<MockCubby> {
         status: "running",
         stage: "Reading store page",
         summary: null,
-        targetLabel: null,
-        targetShortcode: null,
         steps: [],
         pendingIntervention: null,
-        pendingProposal: null,
         runUrl,
       };
       state.runStatuses.set(runShortcode, status);

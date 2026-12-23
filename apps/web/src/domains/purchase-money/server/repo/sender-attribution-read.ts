@@ -14,6 +14,7 @@ import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import type { RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import {
@@ -23,9 +24,7 @@ import {
   vendorAccount,
 } from "~/server/db/retained-tables";
 type Db = Database | DrizzleTransaction;
-const normalizedSender = sql<
-  string | null
->`lower(trim(coalesce(substring(${email.sender} from '<([^>]+)>'), ${email.sender})))`;
+const normalizedSender = senderAddressSql(email.sender);
 
 /** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */
 export async function readSenderAttributions(
@@ -73,7 +72,7 @@ export async function readSenderAttributions(
   // instead of scanning every observation and EvidenceBinding first.
   const acceptedSource = requested
     ? acceptedOrdersForEmailIdsSql(
-        sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND lower(trim(coalesce(substring(e.sender from '<([^>]+)>'), e.sender))) = ANY(${textArrayParam(requested)})`,
+        sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`,
       )
     : acceptedOrderPurchasesSql;
   const evidence = await client
