@@ -22,10 +22,10 @@ import {
   CANDIDATE_LIMIT,
   mayOpen,
   openRun,
-  paid,
   purchasesToRepair,
   type Browser,
 } from "../repo/repair-admission";
+import { paid } from "../repo/repair-retry";
 import { readMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import { memberStartedSince } from "../repo/store-stops";

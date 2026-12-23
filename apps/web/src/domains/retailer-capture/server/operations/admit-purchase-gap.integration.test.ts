@@ -67,6 +67,7 @@ import {
   resumeAuthorizedRuns,
   pauseRunForAuthorization,
 } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -78,7 +79,7 @@ import {
   browserOrderLocator,
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -119,6 +120,7 @@ import {
 } from "./browser-command-lifecycle";
 import {
   loadPurchaseRepairContext,
+  readBrowserRunStatusForGrant,
   saveBrowserRepairProposal,
   startPurchaseRepairRun,
 } from "./browser-repair";
@@ -743,6 +745,261 @@ describe("a repair Run that Cubby starts by itself", () => {
     expect(await home.admit()).toBeNull();
     await q().delete(run).where(eq(run.clientKey, "purchase-gap:synthetic-9"));
     expect(await home.admit()).not.toBeNull();
+  });
+
+  describe("a Run no browser took a page of", () => {
+    type Home = Awaited<ReturnType<typeof household>>;
+    async function paidOrder(orderId = "SYN-1001") {
+      const home = await household();
+      const target = await home.order(orderId);
+      await home.payAll();
+      return { home, target };
+    }
+    /** The member has the order repaired, or only looked at. */
+    async function asMember(
+      home: Home,
+      target: { shortcode: string },
+      mode: "repair" | "investigate" = "repair",
+      grant?: ActiveGrant,
+    ) {
+      const { runShortcode } = await startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        {
+          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          mode,
+          url: pageOf("SYN-1001"),
+        },
+        grant && { targetGrantId: grant.grantId },
+      );
+      return runShortcode;
+    }
+    /** Its page request waits out its time, and the Run ends. */
+    async function lose(
+      code: RunShortcode | null,
+      status?: Parameters<typeof finish>[1],
+    ) {
+      const { id, input, dispatchEventId } = await load(code);
+      const { initialUrl } = input as { initialUrl: string };
+      const commandId = crypto.randomUUID();
+      const asked = await enqueueBrowserCommand(ctx.db, id, {
+        commandId,
+        generation: dispatchEventId!,
+        piTaskId: crypto.randomUUID(),
+        kind: "reread",
+        url: initialUrl,
+      });
+      expect(asked.status).toBe("queued");
+      expect(
+        await readBrowserCommand(ctx.db, id, {
+          commandId,
+          expireIfPending: true,
+        }),
+      ).toMatchObject({ errorCode: "browser_away" });
+      await saveBrowserRepairProposal(ctx.db, id, {
+        proposalId: crypto.randomUUID(),
+        generation: dispatchEventId!,
+        piTaskId: "report",
+        proposal: { summary: "Pi's own words", findings: [] },
+      });
+      await finish(code, status);
+    }
+    const aDayPasses = () =>
+      q()
+        .update(run)
+        .set({
+          createdAt: sql`${run.createdAt} - interval '1 day'`,
+          endedAt: sql`${run.endedAt} - interval '1 day'`,
+        });
+    const work = async (home: Home, target: { shortcode: string }) =>
+      (
+        await readRecordWorkQueueWith(ctx.db, await workQueueComposition(), {
+          memberPartyId: home.party.id,
+          memberOnly: true,
+          id: target.shortcode,
+        })
+      ).items.find(({ key }) => key.startsWith("purchase-missing-items:"))
+        ?.reason;
+    const inPopup = async (home: Home, code: RunShortcode | null) =>
+      (await readBrowserRunStatusForGrant(ctx.db, home.primary, code!))
+        ?.summary;
+    const SOON = /^Waiting for Chrome\. .* tries again by itself the next/u;
+    const TOMORROW = /^Waiting for Chrome\. .* tries again by itself tomorrow/u;
+    const NEVER = /^Chrome was away\. .* will not try again by itself/u;
+
+    it("is tried again at once, once more on a later day, and then left", async () => {
+      const { home, target } = await paidOrder();
+      const other = await browser(ctx.actor.userId);
+      const first = await asMember(home, target);
+      await lose(first);
+      expect(await work(home, target)).toMatch(SOON);
+      expect(await inPopup(home, first)).toMatch(SOON);
+
+      // Two browsers poll at the same time.
+      const started = await Promise.all([home.admit(), home.admit(other)]);
+      const [retry, ...more] = started.filter((code) => code !== null);
+      expect(more).toEqual([]);
+      expect(await load(retry!)).toMatchObject({
+        trigger: "scheduled",
+        input: { mode: "repair", includedOnly: true },
+      });
+      expect(await work(home, target)).not.toMatch(/tries again/u);
+      const same = started[0] ? home.primary : other;
+      await lose(retry!);
+      expect(await home.admit(same)).toBeNull();
+      expect(await work(home, target)).toMatch(TOMORROW);
+
+      await aDayPasses();
+      expect(await work(home, target)).toMatch(SOON);
+      const last = await home.admit(same);
+      await lose(last);
+      await aDayPasses();
+      expect(await home.admit(same)).toBeNull();
+      expect(await work(home, target)).toMatch(NEVER);
+      expect(await inPopup(home, last)).toMatch(NEVER);
+    });
+
+    it.each([
+      [
+        "only looked",
+        async (home: Home, target: { shortcode: string }) =>
+          lose(await asMember(home, target, "investigate")),
+      ],
+      [
+        "was stopped",
+        async (home: Home, target: { shortcode: string }) =>
+          lose(await asMember(home, target), "cancelled"),
+      ],
+      [
+        "asked its member something",
+        async (home: Home, target: { shortcode: string }) => {
+          const code = await asMember(home, target);
+          await insertOperation(getDb(ctx.db), {
+            runId: (await load(code)).id,
+            operationId: "browser.repair_ask:synthetic",
+            kind: "browser.repair_ask",
+            inputFingerprint: "synthetic",
+            state: "completed",
+            result: {},
+          });
+          await lose(code);
+        },
+      ],
+      [
+        "read a page before",
+        async (home: Home, target: { shortcode: string }) => {
+          const code = await asMember(home, target);
+          await visit(code, pageOf("SYN-1001"));
+          await report(home.primary, await claimed(home.primary), {
+            text: "Order SYN-1001",
+          });
+          await lose(code);
+        },
+      ],
+      [
+        "came after another its member started",
+        async (home: Home, target: { shortcode: string }) => {
+          await finish(await asMember(home, target, "investigate"));
+          await lose(await asMember(home, target));
+        },
+      ],
+    ])("is not tried again when it %s", async (_, end) => {
+      const { home, target } = await paidOrder();
+      await end(home, target);
+      expect(await home.admit()).toBeNull();
+      expect(await work(home, target)).not.toMatch(/tries again/u);
+    });
+
+    it("is tried again by the browser it was started in and no other", async () => {
+      const { home, target } = await paidOrder();
+      const other = await browser(ctx.actor.userId);
+      await lose(await asMember(home, target, "repair", home.primary));
+      expect(await home.admit(other)).toBeNull();
+      expect(await work(home, target)).toMatch(SOON);
+      expect(await home.admit()).not.toBeNull();
+    });
+
+    it("waits for no browser that is gone", async () => {
+      const { home, target } = await paidOrder();
+      await lose(await asMember(home, target, "repair", home.primary));
+      await revokeMemberGrant(ctx.db, ctx.actor.userId, home.primary.grantId);
+      expect(await work(home, target)).toMatch(NEVER);
+    });
+
+    it("leaves Pi's own words once the order's items are saved", async () => {
+      const { home, target } = await paidOrder();
+      const code = await asMember(home, target);
+      await lose(code);
+      expect(await inPopup(home, code)).toMatch(SOON);
+      await insert(ctx.db, "expense", {
+        name: "Synthetic mug",
+        purchaseId: target.id,
+        date: today(),
+        cost: 1200n,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      expect(await inPopup(home, code)).toBe("Pi's own words");
+    });
+
+    it("starts nothing with the switch off or in the quiet hours", async () => {
+      const { home, target } = await paidOrder();
+      await lose(await asMember(home, target));
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      expect(await home.admit()).toBeNull();
+      expect(await work(home, target)).toMatch(NEVER);
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: true });
+      for (const time of ["22:50", "23:30", "06:30"]) {
+        setHouseholdClock(`2026-01-15T${time}:00-08:00`);
+        expect([time, await home.admit()]).toEqual([time, null]);
+      }
+      setHouseholdClock("2026-01-15T12:00:00-08:00");
+      expect(await home.admit()).not.toBeNull();
+    });
+
+    it("uses one of the day's three and of the ten", async () => {
+      const home = await household();
+      const [older, newest] = [
+        await home.order("SYN-1002", { daysAgo: 2 }),
+        await home.order("SYN-1001"),
+      ];
+      await home.payAll();
+      // The newest twice, then the older one while the newest waits.
+      for (const orderId of ["SYN-1001", "SYN-1001", "SYN-1002"]) {
+        const code = await home.admit();
+        expect((await orderOf(code)).orderId).toBe(orderId);
+        await lose(code);
+      }
+      expect(await home.admit()).toBeNull();
+      expect(await work(home, older)).toMatch(TOMORROW);
+
+      await aDayPasses();
+      expect(await work(home, older)).toMatch(SOON);
+      for (let i = 0; i < 7; i++)
+        await insert(ctx.db, "run", {
+          actorUserId: ctx.actor.userId,
+          actorName: "Synthetic member",
+          actorEmail: "",
+          actorLedgerPartyShortcode: home.party.shortcode,
+          actorLedgerPartyName: home.party.name,
+          actorLedgerPartyKind: "person",
+          ledgerPartyId: home.party.id,
+          purpose: "purchase_repair",
+          trigger: "scheduled",
+          status: "completed",
+          clientKey: `purchase-gap:synthetic-${i}`,
+          createdAt: new Date(Date.now() - 3 * 86_400_000),
+        });
+      expect(await home.admit()).toBeNull();
+      expect(await work(home, older)).toMatch(NEVER);
+      expect(await work(home, newest)).toMatch(NEVER);
+    });
   });
 
   describe("under way", () => {

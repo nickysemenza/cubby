@@ -815,7 +815,24 @@ order page is open.
 **Proof gap.** Those runs stub the wait. A live Run with the computer asleep must
 show one wait of three minutes, not two. The extension reports in every 15
 minutes, so a Run can close although the browser came back moments before.
-Nothing tries the open page again later.
+
+### A repair no browser took is tried again · J1, G4
+
+23 December 2026 · Baseline `7260b68d90`. A repair that ended on `browser_away`
+and read no page, saved nothing and asked nothing stayed closed until a member
+started it again. Gap admission now starts it again: at the next idle poll, then
+once on a later day. The prompt, tools, models, funding and limits are the same,
+and a new try sends nothing a first one would not. No schema change.
+
+No production Run had ended that way by this date, so the effect is not
+measured. Postgres tests cover each exclusion, two browsers polling at once, the
+switch, quiet hours and both limits. Each exclusion was removed once to see its
+test fail.
+
+**Proof gap.** Only a live Run can show that a browser coming back starts the
+new one. Work reads the switch, limits, payment, date and browser, not the store
+page itself. It can promise a try that admission then refuses, as when the store
+account has no usable order page or a member took the items back. A lost search and a `timeout` are not retried.
 
 ### Worker memory checkpoints
 

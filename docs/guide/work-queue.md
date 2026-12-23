@@ -599,8 +599,21 @@ A member's own Run at the account cancels a search under way there, and a site
 the member blocked is never searched.
 
 Cubby starts at most three a day and ten in total, never close to or in quiet
-hours, and tries a Purchase again only when its evidence changes. A Purchase
-whose items a member took back is never tried again.
+hours, and tries a Purchase again only when its evidence changes or no browser
+took its page. A Purchase whose items a member took back is never tried again.
+
+A repair whose page no browser took ends with "Chrome was away" as its reason,
+in the popup, on its Run page and in Work. If it read no page, saved nothing and
+asked nothing, Cubby starts another at the browser's next idle poll and one more
+on a later day. That also holds for a repair the member started, but not for one
+that only investigates, was stopped or came after another the member started.
+A repair started in one browser is tried again only by that browser. All the
+rules above still apply, and each new try counts toward the three and the ten.
+Work says when Cubby tries again, or that it will not and what to choose instead.
+
+Two cases are left out. A search of an order history that no browser took waits
+as described above. A page that a browser took and never returned, as when the
+computer sleeps while it loads, ends as `timeout` and is not tried again.
 
 In **Reconcile now**, **Use included credits and plan only** limits a single
 Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a

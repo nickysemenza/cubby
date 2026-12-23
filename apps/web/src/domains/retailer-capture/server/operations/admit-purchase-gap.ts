@@ -2,9 +2,9 @@ import {
   parseShortcodeFor,
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
-import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { eq, isNull, sql } from "drizzle-orm";
 
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -17,6 +17,12 @@ import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { fenceGrant, GrantFenceError } from "../repo/grants";
 import { unattendedEnabled } from "../repo/itemization-switch";
 import { repairableOrders } from "../repo/repair-admission";
+import {
+  DAILY_LIMIT,
+  KEY_PREFIX,
+  sampleRuns,
+  TOTAL_LIMIT,
+} from "../repo/repair-retry";
 import { resolveGrantParty, startPurchaseRepairRun } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { nextOrderSearch } from "./order-search";
@@ -24,10 +30,6 @@ import { nextOrderSearch } from "./order-search";
 /** Raise it to let purchases that were already tried run once more, after a
  * fix to the reader. */
 const EVIDENCE_VERSION = 1;
-const KEY_PREFIX = "purchase-gap:";
-/** The first sample, for the whole household. Read every Run before raising. */
-const DAILY_LIMIT = 3;
-const TOTAL_LIMIT = 10;
 const TURN_MS = 15 * 60_000;
 
 type Start = NonNullable<Parameters<typeof startPurchaseRepairRun>[4]>;
@@ -104,13 +106,7 @@ async function closed(db: Database, { member }: ActiveGrant, now: Date) {
         AND ${run.status} = ${runStatus.enum.running} AND ${notDeleted(run)} AND ${isNull(run.retiredAt)})::int`,
     })
     .from(run)
-    .where(
-      and(
-        eq(run.purpose, runPurpose.enum.purchase_repair),
-        eq(run.trigger, runTrigger.enum.scheduled),
-        sql`starts_with(${run.clientKey}, ${KEY_PREFIX})`,
-      ),
-    );
+    .where(sampleRuns);
   return (
     !used ||
     used.active > 0 ||
@@ -127,10 +123,12 @@ async function nextCandidate(
   now: Date,
 ): Promise<Candidate | null> {
   for await (const order of repairableOrders(db, grant)) {
-    const { id, key, admission, url, money, askedAt } = order;
-    // A member already had this repaired or looked at.
-    if (order.open || askedAt) continue;
+    const { id, key, admission, url, money, askedAt, lost } = order;
+    // A member already had this repaired or looked at, or no browser came.
+    if (order.open || (lost === null ? askedAt : !lost)) continue;
     const evidence = [EVIDENCE_VERSION, id, key, admission.binding, url, money];
+    // Each lost Run frees one more key.
+    if (lost) evidence.push(lost);
     const clientKey = KEY_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
     const [spent] = await repositoryQueries(db)
       .select({ id: run.id })
