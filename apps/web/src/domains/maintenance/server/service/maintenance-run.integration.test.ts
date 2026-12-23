@@ -1,5 +1,6 @@
 import { imageId, type RunId } from "@cubby/schemas/identifiers";
 import { runStepDeclaration } from "@cubby/schemas/run-fields";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
@@ -26,6 +27,9 @@ import {
   retryRunStep,
   type StepPlan,
 } from "~/domains/run/server/service/step-run";
+import * as usdaRelease from "~/domains/usda-release/server/service/client";
+import { runScheduledJobNow } from "~/domains/work/server/service/run-scheduled-job-now";
+import { householdLocalDate } from "~/lib/household-date";
 import * as cfEnv from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { image, run } from "~/server/db/schema";
@@ -39,6 +43,8 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import {
   maintenanceStepDrivers,
@@ -383,5 +389,79 @@ describe("maintenance Run", () => {
       status: "needs_review",
       failureCode: "superseded_by_next_pass",
     });
+  });
+
+  // Failure mode: Run now answered "started" while the queued job found the
+  // date's nightly pass already admitted and created nothing.
+  it.each([
+    {
+      nightlyDates: [householdLocalDate(new Date())],
+      triggers: ["scheduled", "manual"],
+    },
+    { nightlyDates: [], triggers: ["manual"] },
+  ])(
+    "starts one manual pass from Run now across clicks and redelivery: $triggers",
+    async ({ nightlyDates, triggers }) => {
+      const setCompleted = (id: RunId) =>
+        getDb(ctx.db)
+          .update(run)
+          .set({ status: "completed" })
+          .where(eq(run.id, id));
+      const passes = () =>
+        getDb(ctx.db)
+          .select({ id: run.id, trigger: run.trigger })
+          .from(run)
+          .where(eq(run.purpose, "maintenance"))
+          .orderBy(run.createdAt);
+      for (const householdDate of nightlyDates) {
+        const nightly = await launchMaintenanceRun(ctx.db, ctx.actor, {
+          householdDate,
+        });
+        await setCompleted(await runIdOf(nightly.runId));
+      }
+
+      const clicks = await Promise.all([
+        runScheduledJobNow(ctx.db, ctx.actor, "daily-maintenance"),
+        runScheduledJobNow(ctx.db, ctx.actor, "daily-maintenance"),
+      ]);
+      expect(clicks).toHaveLength(2);
+      expect(clicks).toContainEqual({ started: true, reason: "enqueued" });
+      expect(clicks).toContainEqual({
+        started: false,
+        reason: "already_running",
+      });
+      const started = await passes();
+      expect(started.map((pass) => pass.trigger)).toEqual(triggers);
+
+      const jobs = queue.messages.filter(
+        (message) => "kind" in message && message.kind === "scheduled_job",
+      );
+      expect(jobs).toEqual([
+        expect.objectContaining({ jobKey: "daily-maintenance", manual: true }),
+      ]);
+      const job = parseBackgroundJobMessage(jobs[0])!;
+      const usda = vi
+        .spyOn(usdaRelease, "requestUsdaRelease")
+        .mockReturnValue(fromPartial({}));
+      try {
+        await executeBackgroundJobV4(ctx.db, job);
+        await setCompleted(started.at(-1)!.id);
+        await executeBackgroundJobV4(ctx.db, job);
+      } finally {
+        usda.mockRestore();
+      }
+      expect(await passes()).toEqual(started);
+    },
+  );
+
+  it("refuses Run now for maintenance outside a member's own session", async () => {
+    await expect(
+      runScheduledJobNow(
+        ctx.db,
+        { ...ctx.actor, agentId: "pi:synthetic" },
+        "daily-maintenance",
+      ),
+    ).rejects.toThrow("requires the member's own session");
+    expect(queue.messages).toEqual([]);
   });
 });

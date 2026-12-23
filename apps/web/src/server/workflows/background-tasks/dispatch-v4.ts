@@ -654,17 +654,19 @@ async function runScheduledJob(
         // Launch maintenance and each independent projection even if one rejects.
         const householdDate = householdLocalDate(new Date());
         const [maintenance, quality, conversions] = await Promise.allSettled([
-          Sentry.withMonitor(
-            "daily-maintenance",
-            () => launchMaintenanceRun(db, systemActor(), { householdDate }),
-            {
-              schedule: { type: "interval", value: 1, unit: "day" },
-              checkinMargin: 25 * 60,
-              maxRuntime: 30,
-              failureIssueThreshold: 1,
-              recoveryThreshold: 1,
-            },
-          ),
+          // Run now already started its own pass (`runScheduledJobNow`).
+          manual ||
+            Sentry.withMonitor(
+              "daily-maintenance",
+              () => launchMaintenanceRun(db, systemActor(), { householdDate }),
+              {
+                schedule: { type: "interval", value: 1, unit: "day" },
+                checkinMargin: 25 * 60,
+                maxRuntime: 30,
+                failureIssueThreshold: 1,
+                recoveryThreshold: 1,
+              },
+            ),
           enqueueBackgroundJob({ version: 4, kind: "derived_quality" }),
           enqueueBackgroundJob({ version: 4, kind: "derived_conversions" }),
         ]);
