@@ -181,6 +181,13 @@ const { definition, readSchemas } = defineEntityModel({
 
       sections: [
         {
+          kind: "slot",
+          id: "catalog",
+          title: null,
+          group: "standalone",
+          surfaces: ["web"],
+        },
+        {
           kind: "fields",
           id: "overview",
           title: "Record",
@@ -210,13 +217,6 @@ const { definition, readSchemas } = defineEntityModel({
             "createdAt",
             "updatedAt",
           ],
-        },
-        {
-          kind: "slot",
-          id: "catalog",
-          title: null,
-          group: "standalone",
-          surfaces: ["web"],
         },
         {
           kind: "slot",
