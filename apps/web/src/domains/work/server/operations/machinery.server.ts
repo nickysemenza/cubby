@@ -10,10 +10,8 @@ import { answerRepairQuestion } from "~/domains/retailer-capture/server/operatio
 import { machineryContract } from "~/domains/work/machinery.contract";
 import { runBackgroundWorkNow } from "~/domains/work/server/repo/background-work-control";
 import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
-import {
-  readScheduledJobs,
-  runScheduledJobNow,
-} from "~/domains/work/server/repo/scheduled-jobs";
+import { readScheduledJobs } from "~/domains/work/server/repo/scheduled-jobs";
+import { runScheduledJobNow } from "~/domains/work/server/service/run-scheduled-job-now";
 import { createAppError } from "~/server/errors/app-error";
 import {
   workRead,
@@ -57,7 +55,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
   runScheduledJobNow: (context, input) =>
-    runScheduledJobNow(context.db, input.jobKey),
+    runScheduledJobNow(context.db, context.actorContext, input.jobKey),
   needsYou: async (context, input) => {
     const memberPartyId = (await context.currentParty())?.id ?? null;
     return readNeedsYouQuestions(context.db, {

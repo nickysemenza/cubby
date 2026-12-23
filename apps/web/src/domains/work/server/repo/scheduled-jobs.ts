@@ -12,7 +12,6 @@ import {
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
 import { sql, type SQL } from "drizzle-orm";
-import { z } from "zod";
 
 import {
   householdDateTime,
@@ -25,7 +24,6 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {
-  CronGateJobKey,
   CronGateJobRecord,
   CronGateSweepProgress,
 } from "~/server/machinery/cron-gate/rpc";
@@ -34,17 +32,8 @@ import {
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
   type ScheduledJobDescriptor,
 } from "~/server/machinery/schedule-descriptors";
-import {
-  BACKGROUND_JOB_MESSAGE_VERSION,
-  enqueueBackgroundJob,
-} from "~/server/worker/background-jobs";
 
 import { readCronGate } from "./read-cron-gate";
-
-const scheduledJobKey = z.enum(
-  // SAFETY: every live descriptor key is a cron gate job key.
-  LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key as CronGateJobKey),
-);
 
 const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
   ...LIVE_SCHEDULED_JOB_DESCRIPTORS,
@@ -603,36 +592,4 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       : null,
     jobs,
   };
-}
-
-export type RunScheduledJobNowResult = {
-  started: boolean;
-  reason?: "enqueued" | "already_running" | "unknown_job";
-};
-
-/**
- * A member's Run now for one live scheduled job: enqueued at once, without
- * its daily stagger and past quiet hours, unless the job is already running.
- */
-export async function runScheduledJobNow(
-  db: Database,
-  jobKey: string,
-): Promise<RunScheduledJobNowResult> {
-  const descriptor = LIVE_SCHEDULED_JOB_DESCRIPTORS.find(
-    (job) => job.key === jobKey,
-  );
-  const key = scheduledJobKey.safeParse(jobKey);
-  if (!descriptor || !key.success)
-    return { started: false, reason: "unknown_job" };
-  const { jobs } = await readScheduledJobs(db);
-  const current = jobs.find((job) => job.key === jobKey);
-  if (current && !current.canRunNow)
-    return { started: false, reason: "already_running" };
-  const started = await enqueueBackgroundJob({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "scheduled_job",
-    jobKey: key.data,
-    manual: true,
-  });
-  return started ? { started: true, reason: "enqueued" } : { started: false };
 }
