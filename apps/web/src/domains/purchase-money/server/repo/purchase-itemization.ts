@@ -21,7 +21,6 @@ import {
   getColumnTable,
   getTableColumns,
   inArray,
-  or,
   sql,
   type AnyColumn,
 } from "drizzle-orm";
@@ -60,7 +59,6 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { normalizeOrderKey } from "../policy/order-identity";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
-import { matchingOrderIdSql } from "./order-identity-sql";
 import {
   joinOrderParts,
   planOrderParts,
@@ -68,7 +66,6 @@ import {
   softDeleteEntityRows,
   syncObservationFactKeys,
 } from "./reconcile-purchase-order";
-import { loadSiblingVendorIds } from "./sibling-vendors";
 
 /**
  * The receipt and dependency-tested inverse of one itemization: the kernel
@@ -491,33 +488,23 @@ function withParts(graph: ItemizationGraph): ItemizationGraph {
   };
 }
 
-/** Lock every Purchase that could be a part of these amounts, or has the
- * order's number. A Run on one of them locks it before its browser's key, so
- * this must come before that too. */
-export const lockPossibleParts = async (
+/** Lock every Purchase that could be a part of these amounts. A Run on one of
+ * them locks it before its browser's key, so this must come before that too. */
+export const lockPossibleParts = (
   tx: Database,
   vendorId: VendorId,
   amounts: readonly bigint[],
-  orderId: string,
 ) =>
   repositoryQueries(tx)
     .select({ id: purchase.id })
     .from(purchase)
-    .leftJoin(
-      expense,
-      and(eq(expense.purchaseId, purchase.id), notDeleted(expense)),
-    )
+    .innerJoin(expense, eq(expense.purchaseId, purchase.id))
     .where(
       and(
-        inArray(purchase.vendorId, [
-          vendorId,
-          ...(await loadSiblingVendorIds(tx, vendorId)),
-        ]),
-        or(
-          inArray(expense.cost, [...amounts]),
-          matchingOrderIdSql(purchase.orderId, sql`${orderId}::text`),
-        ),
+        eq(purchase.vendorId, vendorId),
+        inArray(expense.cost, [...amounts]),
         notDeleted(purchase),
+        notDeleted(expense),
       ),
     )
     .orderBy(purchase.id)
@@ -570,15 +557,6 @@ export async function joinItemizationParts(
     },
     actor,
   );
-  // A sibling store's account came along, but is not one at this store.
-  if (
-    target.vendorAccountId === null &&
-    joint.parts!.some((part) => part.purchase.vendorId !== target.vendorId)
-  )
-    await repositoryQueries(tx)
-      .update(purchase)
-      .set({ vendorAccountId: null })
-      .where(eq(purchase.id, target.id));
   return {
     purchaseIds,
     others,
@@ -1004,10 +982,6 @@ export async function undoPurchaseItemization(
       ),
     );
     if (receipt.mail) emailIds.add(receipt.mail.emailId);
-    // A part's mail came along with it, and goes back to it.
-    if (joined)
-      for (const link of current.emailLinks)
-        emailIds.add(z.object({ emailId: z.string() }).parse(link).emailId);
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
 
     if (

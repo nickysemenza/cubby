@@ -777,9 +777,11 @@ const TENDER_PATTERN =
 const LOYALTY_WORDS = /\b(?:rewards?|points?)\b/giu;
 const ONLY_LOYALTY =
   /^(?:[^\p{L}]|\b(?:rewards?|points?|loyalty|member|my|your|cash|certificates?|discount|applied|used|redeemed|redemption|earned)\b)+$/iu;
+const LOYALTY_PAYMENT =
+  /\b(?:rewards?|points?) (?:payment|credit|balance|applied|used|redeemed)\b|\b(?:paid|pay|redeemed) (?:with|by|using) .*\b(?:rewards?|points?)\b/iu;
 
 /** Rewards and points also name ordinary goods: a priced line called after
- * them is tender only when its title says nothing else. */
+ * them is tender only when its title says nothing else, or that they paid. */
 const isTenderLine = ({
   title,
   amount,
@@ -788,6 +790,7 @@ const isTenderLine = ({
   (amount === null ||
     amount <= 0 ||
     ONLY_LOYALTY.test(title) ||
+    LOYALTY_PAYMENT.test(title) ||
     TENDER_PATTERN.test(title.replace(LOYALTY_WORDS, " ")));
 
 /**

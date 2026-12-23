@@ -426,12 +426,7 @@ async function checkRequest(
   const scope = await lockTarget(tx, actor, dispatch, request);
   const { target } = scope;
   if (writing)
-    await lockPossibleParts(
-      tx,
-      target.vendorId,
-      tipAndRest(request.order),
-      request.order.orderId,
-    );
+    await lockPossibleParts(tx, target.vendorId, tipAndRest(request.order));
   const { pageRef, emailShortcode, order } = request;
   const requestDigest = digestValue({ pageRef, emailShortcode, order });
   const receipts = await readItemizations(tx, target.id);
