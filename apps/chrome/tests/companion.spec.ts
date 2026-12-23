@@ -1,6 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 import {
+  badgeText,
   connect,
   FIRST_ORDER,
   launch,
@@ -11,8 +12,8 @@ import {
   popupFor,
   quiet,
   storedActivity,
-  visit,
   type Harness,
+  visit,
 } from "./harness.ts";
 import { shopAccount, type Call, type MockContext } from "./mock-cubby.ts";
 
@@ -64,14 +65,6 @@ async function serveFixtures(harness: Harness) {
   await harness.serve(THANKS_URL, thanksPage);
   await harness.serve(AUTH_URL, thanksPage);
 }
-
-const badgeText = (harness: Harness, page: Page) =>
-  harness.worker.evaluate(async (url) => {
-    const [tab] = (await chrome.tabs.query({})).filter(
-      (candidate) => candidate.url === url,
-    );
-    return chrome.action.getBadgeText({ tabId: tab!.id! });
-  }, page.url());
 
 const purchase = (
   overrides: Partial<NonNullable<MockContext["purchase"]>> = {},

@@ -1,10 +1,9 @@
-import { normalizeOrderKey } from "../purchase-order-identity";
 import { sha256Hex } from "./sha256";
 
 /**
- * Shared browser-companion domain, platform-host, and Chrome origin matching
- * helpers. Zero runtime dependencies so `@cubby/schemas`, `apps/web`, and the
- * MV3 extension (`apps/chrome`) all execute the exact same rules.
+ * Shared browser-companion domain and platform-host matching helpers. Zero
+ * runtime dependencies so `@cubby/schemas`, `apps/web`, and the MV3 extension
+ * (`apps/chrome`) all execute the exact same rules.
  */
 
 /**
@@ -88,23 +87,6 @@ export function normalizeBrowserDomain(value: string): string | null {
 export const browserHostMatchesDomain = (host: string, domain: string) =>
   host === domain || host.endsWith(`.${domain}`);
 
-/** Whether a Chrome host permission pattern covers a normalized store domain (or `*`). */
-export function originCoversDomain(pattern: string, domain: string): boolean {
-  const match = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern);
-  const host = match?.[1];
-  if (!host) return false;
-  if (host === "*") return true;
-  if (host.startsWith("*.")) {
-    const base = host.slice(2).toLowerCase();
-    return base === domain || browserHostMatchesDomain(domain, base);
-  }
-  const normalized = normalizeBrowserDomain(host);
-  return (
-    normalized !== null &&
-    (normalized === domain || browserHostMatchesDomain(normalized, domain))
-  );
-}
-
 const KNOWN_INDEX_TRACKING_PARAMS =
   /^(?:utm_[a-z0-9_]+|fbclid|gclid|msclkid|mc_cid|mc_eid|ref|ref_|referrer|src|source|from|tag|linkcode|psc|th|sr|qid|dib|dib_tag|keywords|sprefix|crid|pd_rd_[a-z0-9_]+|pf_rd_[a-z0-9_]+|content-id|hvadid|hvpos|hvnetw|hvrand|hvpone|hvptwo|hvqmt|hvdev|hvdvcmdl|hvlocint|hvlocphy|hvtargid|hydadcr|gad_source|s|sp_csd)$/iu;
 
@@ -146,40 +128,45 @@ export function normalizeKnownUrl(
   return `${host}${path}${query}`;
 }
 
-/** Extract a 10-character product catalog ASIN from `/dp/<id>` or `/gp/product/<id>` paths. */
+const ASIN_DOMAINS = [
+  "amazon.com",
+  "amazon.ca",
+  "amazon.co.uk",
+  "amazon.co.jp",
+  "amazon.com.au",
+  "amazon.com.mx",
+  "amazon.com.br",
+  "amazon.de",
+  "amazon.fr",
+  "amazon.it",
+  "amazon.es",
+  "amazon.nl",
+  "amazon.se",
+  "amazon.pl",
+  "amazon.sg",
+  "amazon.ae",
+  "amazon.sa",
+  "amazon.in",
+  "amazon.eg",
+] as const;
+
+/**
+ * Extract a 10-character ASIN from `/dp/<id>` or `/gp/product/<id>` paths only
+ * on explicit Amazon retail domains so unrelated stores never collide with or
+ * mint global ASIN identities.
+ */
 export function extractUrlAsin(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  let url: URL;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  const match = PRODUCT_ASIN_PATH.exec(url.pathname);
-  const code = match?.[1]?.toUpperCase();
-  return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
+  const url = raw ? URL.parse(raw.trim()) : null;
+  if (url?.protocol !== "https:" && url?.protocol !== "http:") return null;
+  const usesAsins = ASIN_DOMAINS.some((domain) =>
+    browserHostMatchesDomain(url.hostname, domain),
+  );
+  return usesAsins
+    ? (PRODUCT_ASIN_PATH.exec(url.pathname)?.[1]?.toUpperCase() ?? null)
+    : null;
 }
 
-/** Offline `knownIndex` key for one member-owned order, or null when incomplete. */
-export function knownOrderIndexKey(
-  vendorAccount: string,
-  orderId: string,
-): string | null {
-  const account = vendorAccount.trim();
-  const key = normalizeOrderKey(orderId);
-  return account && key ? `order:${account}:${key}` : null;
-}
-
-/** Opaque `knownIndex` sentinel indicating at least one order is indexed for this account. */
-export function knownOrderAccountSentinelKey(
-  vendorAccount: string,
-): string | null {
-  const account = vendorAccount.trim();
-  return account ? `order-account:${account}` : null;
-}
-
-/** 16-hex-char SHA-256 prefix for one offline `knownIndex` key (`url:...`, `asin:...`, `gtin:...`, `order:...`, `order-account:...`). */
+/** 16-hex-char SHA-256 prefix for one offline `knownIndex` key (`url:...`, `asin:...`). */
 export async function knownIndexHash(key: string): Promise<string> {
   return (await sha256Hex(key)).slice(0, 16);
 }

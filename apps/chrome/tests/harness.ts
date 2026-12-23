@@ -278,6 +278,14 @@ export async function popupFor(options: Page, page: Page) {
   );
 }
 
+export const badgeText = (harness: Harness, page: Page) =>
+  harness.worker.evaluate(async (url) => {
+    const [tab] = (await chrome.tabs.query({})).filter(
+      (candidate) => candidate.url === url,
+    );
+    return chrome.action.getBadgeText({ tabId: tab!.id! });
+  }, page.url());
+
 export const storedActivity = (harness: Harness) =>
   harness.worker.evaluate(async () => {
     const { activity } = await chrome.storage.local.get("activity");

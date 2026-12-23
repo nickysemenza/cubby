@@ -739,14 +739,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  const knownCount = (value: unknown) =>
-    (value as CachedConfig | undefined)?.config.knownIndex.hashes.length;
-  const indexChanged =
+  // The ETag names the config's content, its index included.
+  const etagOf = (value: unknown) => (value as CachedConfig | undefined)?.etag;
+  const configChanged =
     Boolean(changes["config"]?.newValue) &&
-    knownCount(changes["config"]?.oldValue) !==
-      knownCount(changes["config"]?.newValue);
+    etagOf(changes["config"]?.oldValue) !== etagOf(changes["config"]?.newValue);
   const resumed = changes["paused"]?.newValue === false;
-  if (!indexChanged && !resumed) return;
+  if (!configChanged && !resumed) return;
   void (async () => {
     try {
       const [tab] = await chrome.tabs.query({

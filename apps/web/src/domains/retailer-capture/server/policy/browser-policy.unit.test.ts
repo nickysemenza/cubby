@@ -1,18 +1,8 @@
-import {
-  canonicalOrderId as sharedCanonicalOrderId,
-  normalizeOrderKey as sharedNormalizeOrderKey,
-} from "@cubby/schemas/purchase-order-identity";
-import {
-  knownOrderIndexKey,
-  originCoversDomain,
-} from "@cubby/schemas/values/browser-domains";
+import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
+import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  canonicalOrderId,
-  normalizeOrderKey,
-} from "~/domains/purchase-money/server/policy/order-identity";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { purchaseStateOf } from "../repo/purchase-state";
@@ -29,10 +19,10 @@ import {
 import { etagMatches } from "./browser-policy";
 import {
   approvalScope,
-  bestVendorMatch,
   registrableDomain,
   resolveVendorCandidates,
   sameStoreOrigin,
+  type VendorDomainRow,
 } from "./domain-scope";
 
 describe("domains", () => {
@@ -43,29 +33,9 @@ describe("domains", () => {
     expect(registrableDomain("acme.pages.dev")).toBe("acme.pages.dev");
   });
 
-  it("reads Chrome host permission patterns", () => {
-    expect(
-      originCoversDomain(
-        "https://*.example-retailer.test/*",
-        "example-retailer.test",
-      ),
-    ).toBe(true);
-    expect(
-      originCoversDomain(
-        "https://www.example-retailer.test/*",
-        "example-retailer.test",
-      ),
-    ).toBe(true);
-    expect(originCoversDomain("https://*/*", "*")).toBe(true);
-    expect(originCoversDomain("https://example-retailer.test/*", "*")).toBe(
-      false,
-    );
-    expect(
-      originCoversDomain("https://example.test/*", "example-retailer.test"),
-    ).toBe(false);
-    expect(originCoversDomain("<all_urls>", "example-retailer.test")).toBe(
-      false,
-    );
+  it("spells a printed order number one way", () => {
+    expect(normalizeOrderKey("Order ID: #syn-1234-2")).toBe("SYN-1234-2");
+    expect(normalizeOrderKey("   #abc-99  ")).toBe("ABC-99");
   });
 
   it("matches weak and strong ETags in If-None-Match", () => {
@@ -74,19 +44,6 @@ describe("domains", () => {
     expect(etagMatches("*", 'W/"abc"')).toBe(true);
     expect(etagMatches('W/"abd"', 'W/"abc"')).toBe(false);
     expect(etagMatches(null, 'W/"abc"')).toBe(false);
-  });
-
-  it("builds normalized known-index order keys from the shared order-identity helpers", () => {
-    expect(canonicalOrderId).toBe(sharedCanonicalOrderId);
-    expect(normalizeOrderKey).toBe(sharedNormalizeOrderKey);
-    expect(knownOrderIndexKey("  VACCT-SYN1  ", "Order ID: #syn-1234-2")).toBe(
-      "order:VACCT-SYN1:SYN-1234-2",
-    );
-    expect(knownOrderIndexKey("VACCT-SYN1", "   #abc-99  ")).toBe(
-      "order:VACCT-SYN1:ABC-99",
-    );
-    expect(knownOrderIndexKey("   ", "SYN-1234")).toBeNull();
-    expect(knownOrderIndexKey("VACCT-SYN1", "Order ID: #  ")).toBeNull();
   });
 });
 
@@ -578,6 +535,20 @@ describe("purchase stage", () => {
 });
 
 describe("store scope", () => {
+  const candidatesFor: <T extends VendorDomainRow>(
+    ...args: Parameters<typeof resolveVendorCandidates<T>>
+  ) => T[] = (...args) => resolveVendorCandidates(...args).candidates;
+
+  it("reads an ASIN only from an Amazon address", () => {
+    const path = "/Some-Mug/dp/b0synmug01/ref=x";
+    expect(extractUrlAsin(`https://www.amazon.com${path}`)).toBe("B0SYNMUG01");
+    expect(extractUrlAsin(`https://smile.amazon.co.uk${path}`)).toBe(
+      "B0SYNMUG01",
+    );
+    for (const host of ["shop.example", "notamazon.com", "amazon.com.example"])
+      expect(extractUrlAsin(`https://${host}${path}`)).toBeNull();
+  });
+
   it("reads registrable domains with private suffixes", () => {
     expect(registrableDomain("account.shop.example.com")).toBe("example.com");
     expect(registrableDomain("acme.myshopify.com")).toBe("acme.myshopify.com");
@@ -587,21 +558,19 @@ describe("store scope", () => {
   it("lets the most specific recorded domain win and refuses other ties", () => {
     const parent = { id: "parent", domains: ["example.com"] };
     const child = { id: "child", domains: ["fresh.example.com"] };
-    expect(bestVendorMatch("www.fresh.example.com", [parent, child])).toBe(
+    expect(candidatesFor("www.fresh.example.com", [parent, child])).toEqual([
       child,
-    );
-    expect(bestVendorMatch("www.example.com", [parent, child])).toBe(parent);
+    ]);
+    expect(candidatesFor("www.example.com", [parent, child])).toEqual([parent]);
     const twin = { id: "twin", domains: ["example.com"] };
-    expect(bestVendorMatch("www.example.com", [parent, twin])).toBe(
-      "ambiguous",
-    );
+    expect(candidatesFor("www.example.com", [parent, twin])).toHaveLength(2);
     // A Vendor that lists the domain only as its sibling's yields to its owner.
     expect(
-      bestVendorMatch("www.example.com", [parent, twin], (row) =>
+      candidatesFor("www.example.com", [parent, twin], (row) =>
         row.id === "twin" ? ["example.com"] : [],
       ),
-    ).toBe(parent);
-    expect(bestVendorMatch("www.other.example", [parent])).toBeNull();
+    ).toEqual([parent]);
+    expect(candidatesFor("www.other.example", [parent])).toEqual([]);
   });
 
   it("narrows domain ties by explicit browserDomains, then root homepage over brand sub-paths", () => {
@@ -616,8 +585,8 @@ describe("store scope", () => {
       website: "https://www.megastore.example/stores/house-brand",
     };
     expect(
-      bestVendorMatch("www.megastore.example", [privateBrand, store]),
-    ).toBe(store);
+      candidatesFor("www.megastore.example", [privateBrand, store]),
+    ).toEqual([store]);
 
     // Explicit browserDomains beats sub-path website matches on the same domain,
     // but ties with another Vendor's root homepage rather than silently outranking it.
@@ -628,11 +597,11 @@ describe("store scope", () => {
       website: "https://www.megastore.example/orders",
     };
     expect(
-      bestVendorMatch("www.megastore.example", [privateBrand, explicit]),
-    ).toBe(explicit);
-    expect(bestVendorMatch("www.megastore.example", [store, explicit])).toBe(
-      "ambiguous",
-    );
+      candidatesFor("www.megastore.example", [privateBrand, explicit]),
+    ).toEqual([explicit]);
+    expect(
+      candidatesFor("www.megastore.example", [store, explicit]),
+    ).toHaveLength(2);
 
     // Two root-homepage Vendors remain a primary tie (eligible for account tie-break).
     const secondRoot = {
@@ -668,8 +637,8 @@ describe("store scope", () => {
       domains: ["shop.megastore.example"],
       website: "https://shop.megastore.example/stores/b",
     };
-    expect(bestVendorMatch("shop.megastore.example", [subA, subB])).toBe(
-      "ambiguous",
+    expect(candidatesFor("shop.megastore.example", [subA, subB])).toHaveLength(
+      2,
     );
 
     // Sibling reconciliation runs before explicit browserDomains so a sibling
@@ -686,10 +655,10 @@ describe("store scope", () => {
       website: "https://www.grocer.example/",
     };
     expect(
-      bestVendorMatch("www.megastore.example", [owner, siblingAlias], (row) =>
+      candidatesFor("www.megastore.example", [owner, siblingAlias], (row) =>
         row.id === "sibling" ? ["megastore.example"] : [],
       ),
-    ).toBe(owner);
+    ).toEqual([owner]);
 
     // Explicit default ports (`:443`) and empty query/hash delimiters (`/?`, `/#`)
     // do not qualify as root homepage URLs.
@@ -704,11 +673,11 @@ describe("store scope", () => {
       website: "https://www.megastore.example/?",
     };
     expect(
-      bestVendorMatch("www.megastore.example", [privateBrand, withDefaultPort]),
-    ).toBe("ambiguous");
+      candidatesFor("www.megastore.example", [privateBrand, withDefaultPort]),
+    ).toHaveLength(2);
     expect(
-      bestVendorMatch("www.megastore.example", [privateBrand, withEmptyQuery]),
-    ).toBe("ambiguous");
+      candidatesFor("www.megastore.example", [privateBrand, withEmptyQuery]),
+    ).toHaveLength(2);
 
     // Marketplace roots and seller subdomains are never eligible for
     // account-based tie-breaking (`primaryTie: false`).
@@ -729,11 +698,11 @@ describe("store scope", () => {
 
   it("never identifies a Vendor by a bare hosting platform", () => {
     const hosted = { domains: ["myshopify.com"] };
-    expect(bestVendorMatch("acme.myshopify.com", [hosted])).toBeNull();
+    expect(candidatesFor("acme.myshopify.com", [hosted])).toEqual([]);
     const tenant = { domains: ["acme.myshopify.com"] };
-    expect(bestVendorMatch("acme.myshopify.com", [hosted, tenant])).toBe(
+    expect(candidatesFor("acme.myshopify.com", [hosted, tenant])).toEqual([
       tenant,
-    );
+    ]);
   });
 
   it("scopes a page to its store, or to the tenant on a shared platform", () => {
