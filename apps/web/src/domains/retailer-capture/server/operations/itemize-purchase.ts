@@ -878,7 +878,6 @@ async function writeItemization(
   const gates = [order, read].flatMap((candidate) => [
     ...previewOnlyReasons(candidate),
     ...autoSettleDecision({
-      autoSettleEnabled: true,
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
       tenderClean: tenderClean(candidate, paidInFull),

@@ -14,7 +14,6 @@ import {
 import {
   imageShortcode,
   ledgerPartyShortcode,
-  outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
@@ -84,18 +83,6 @@ export const revokeBrowserCompanionGrantInput = z.strictObject({
 export const revokeBrowserCompanionGrantOut = z.object({
   revoked: z.boolean(),
 });
-
-/** `GET /api/capture/grant`: what the extension may learn about its own browser instance. */
-export const browserCompanionGrantStatus = z.object({
-  status: z.enum(["active", "revoked"]),
-  deviceLabel: z.string(),
-  memberName: z.string().nullable(),
-  lastCaptureAt: z.iso.datetime().nullable(),
-  captureCount: z.int().nonnegative(),
-});
-export type BrowserCompanionGrantStatus = z.infer<
-  typeof browserCompanionGrantStatus
->;
 
 // ---------------------------------------------------------------------------
 // Held receipt release
@@ -378,10 +365,8 @@ export const browserClipInput = z
      */
     coverUrls: z.array(z.url().max(2_000)).min(1).max(4).optional(),
     targetProductId: productShortcode.optional(),
-    targetProjectId: projectShortcode.optional(),
     targetPurchaseId: purchaseShortcode.optional(),
     targetRecipeId: recipeShortcode.optional(),
-    targetOutingId: outingShortcode.optional(),
     /** When set on a product clip, also saves the created/matched Product to this party's wishlist. */
     wishlistPartyId: ledgerPartyShortcode.optional(),
     /** Optional wishlist note recorded alongside `wishlistPartyId`. */
@@ -398,11 +383,7 @@ export const browserClipInput = z
   .superRefine((value, ctx) => {
     if (
       value.forceCreate &&
-      (value.targetProductId ||
-        value.targetProjectId ||
-        value.targetPurchaseId ||
-        value.targetRecipeId ||
-        value.targetOutingId)
+      (value.targetProductId || value.targetPurchaseId || value.targetRecipeId)
     ) {
       ctx.addIssue({
         code: "custom",
@@ -580,53 +561,33 @@ export type BrowserContextInput = z.infer<typeof browserContextInput>;
 
 const pickerTarget = z.object({ shortcode: z.string(), name: z.string() });
 
-const browserStockLocation = z.object({
-  locationName: z.string(),
-  count: z.number().nullable(),
-  unit: z.string().nullable(),
-});
-
-const browserProductMaintenance = z.object({
-  name: z.string(),
-  lastCompletedOn: z.string().nullable(),
-  completionCount: z.int().nonnegative(),
-  medianIntervalDays: z.number().nullable(),
-});
-
-const browserProductProjectTool = z.object({
-  projectShortcode,
-  projectName: z.string(),
-  projectStatus: z.string(),
-});
+/** Popups older than 2026-12-22 read these, some without checking. */
+const retired = z.null().default(null);
+const retiredList = z.array(z.never()).default([]);
 
 const browserMatchedProduct = z.object({
   shortcode: productShortcode,
   name: z.string(),
-  productKind: z.enum(["consumable", "durable"]).nullable(),
-  packageForm: z.string().nullable(),
   purchaseCount: z.int().nonnegative(),
   lastPurchasedAt: z.string().nullable(),
-  lastPrice: z.number().nullable(),
-  /** ISO-4217 currency of the latest recorded purchase price (e.g. "USD"). */
-  lastPriceCurrency: z.string().nullable(),
-  /** Unit-normalized last price ONLY when the latest expense had an explicit positive quantity. */
-  lastUnitPrice: z.number().nullable(),
-  /** Quantity recorded on the latest purchase line (when known). */
-  lastUnitQuantity: z.number().nullable(),
-  lastPurchaseShortcode: purchaseShortcode.nullable(),
-  stockCount: z.number().nullable(),
-  stockUnit: z.string().nullable(),
-  /** Most recent inventory verification/update date (YYYY-MM-DD) for this Product's stock. */
-  stockUpdatedAt: z.string().nullable(),
-  /** True when recorded stock hasn't been verified/updated recently (>60 days) or lacks a count date. */
-  stockStale: z.boolean(),
-  primaryLocation: z.string().nullable(),
-  otherLocationCount: z.int().nonnegative(),
-  stockLocations: z.array(browserStockLocation).max(8),
-  maintenanceHistory: z.array(browserProductMaintenance).max(6),
-  projectTools: z.array(browserProductProjectTool).max(6),
   wishlistPartyIds: z.array(ledgerPartyShortcode).optional(),
   hasCover: z.boolean(),
+  productKind: retired,
+  packageForm: retired,
+  lastPrice: retired,
+  lastPriceCurrency: retired,
+  lastUnitPrice: retired,
+  lastUnitQuantity: retired,
+  lastPurchaseShortcode: retired,
+  stockCount: retired,
+  stockUnit: retired,
+  stockUpdatedAt: retired,
+  stockStale: z.literal(false).default(false),
+  primaryLocation: retired,
+  otherLocationCount: z.literal(0).default(0),
+  stockLocations: retiredList,
+  maintenanceHistory: retiredList,
+  projectTools: retiredList,
 });
 
 const browserMatchedRecipe = z.object({
@@ -722,7 +683,8 @@ export const browserContextOut = z.object({
   /** Signed-in member's own LedgerParty shortcode, used to preselect the wishlist picker. */
   currentPartyId: ledgerPartyShortcode.nullable().optional(),
 });
-export type BrowserContextOut = z.infer<typeof browserContextOut>;
+/** What Cubby fills in; the schema adds the retired fields. */
+export type BrowserContextOut = z.input<typeof browserContextOut>;
 
 // ---------------------------------------------------------------------------
 // Direct Pi investigation from the Chrome popup
@@ -866,21 +828,6 @@ const nextPage = z.strictObject({
 /** `POST /api/capture/quick-action`: explicit 1-click non-financial household actions. */
 export const browserQuickActionInput = z.discriminatedUnion("action", [
   z.strictObject({
-    action: z.literal("add_recipe_to_meal"),
-    recipeShortcode,
-    date: z
-      .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/u)
-      .optional(),
-    mealType: z
-      .enum(["breakfast", "lunch", "dinner", "snack"])
-      .default("dinner"),
-    /** Desired servings; server derives `scale = servings / recipe.servings` when recipe yield is known. */
-    servings: z.number().finite().positive().max(40).optional(),
-    /** Explicit scale override (takes precedence over `servings` when both are provided). */
-    scale: z.number().finite().positive().max(20).optional(),
-  }),
-  z.strictObject({
     action: z.literal("save_page_to_project"),
     target: z.discriminatedUnion("kind", [
       z.strictObject({
@@ -932,7 +879,6 @@ const browserCompanionErrorCode = z.enum([
   "unauthorized",
   "grant_revoked",
   "binding_invalid",
-  "retailer_mismatch",
   "account_conflict",
   "invalid_payload",
   "payload_too_large",

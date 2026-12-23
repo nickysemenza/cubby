@@ -881,7 +881,6 @@ export function tenderClean(
 }
 
 export type AutoSettleFacts = {
-  autoSettleEnabled: boolean;
   conservation: ConservationRefusal | null;
   vendor: "resolved" | "unknown" | "ambiguous";
   tenderClean: boolean;
@@ -906,7 +905,6 @@ export function autoSettleDecision(facts: AutoSettleFacts): {
   reasons: string[];
 } {
   const reasons: string[] = [];
-  if (!facts.autoSettleEnabled) reasons.push("auto_settle_disabled");
   if (facts.conservation) reasons.push(facts.conservation);
   if (facts.vendor !== "resolved") reasons.push(`vendor_${facts.vendor}`);
   if (!facts.tenderClean) reasons.push("ambiguous_tender");

@@ -603,19 +603,6 @@ describe("token-authenticated JSON routes", () => {
 });
 
 describe("the extension's own key", () => {
-  it("reports the extension's own grant status", async () => {
-    const { handlers } = harness();
-    const response = await handlers.grant.GET({
-      request: new Request(`${ORIGIN}/api/capture/grant`, { headers: keyed }),
-      params: {},
-    });
-    expect(await response.json()).toMatchObject({
-      status: "active",
-      deviceLabel: expect.stringMatching(/^Synthetic laptop #[A-F0-9]{8}$/u),
-      memberName: "Synthetic member",
-    });
-  });
-
   it("allows Chrome MV3 privileged extension GETs without Origin while blocking navigate/cross-site/POST without Origin", async () => {
     const { handlers } = harness();
     const mv3Get = await read(

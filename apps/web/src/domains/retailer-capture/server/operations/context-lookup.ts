@@ -15,19 +15,7 @@ import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
 import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
-import { sourceMinorToMajor } from "@cubby/schemas/values/money";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  inArray,
-  isNull,
-  lte,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
@@ -36,8 +24,7 @@ import {
   findLiveRecipesBySourceUrls,
   recipeHasDisplayableImageSql,
 } from "~/domains/recipe/server/repo/source-url";
-import { maintenanceHistory } from "~/domains/task/server/repo/maintenance";
-import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
+import { householdLocalDate } from "~/lib/household-date";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_CONTEXT_MATCH_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
@@ -46,17 +33,14 @@ import {
   externalSource,
 } from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { entityLink, expense, mealRecipe, recipe } from "~/server/db/schema";
+import { expense, mealRecipe, recipe } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
-  inventoryEntry,
   ledgerParty,
-  location,
   meal,
   project,
   purchase,
-  task,
   wishlistItem,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
@@ -383,112 +367,22 @@ async function hydrateProductMemory(
 ): Promise<NonNullable<BrowserContextOut["product"]>> {
   const q = repositoryQueries(db);
   const productId = found.id;
-  const ownedExpense = and(
-    eq(expense.productId, productId as never),
-    isNull(expense.deletedAt),
-    isNull(purchase.deletedAt),
-    memberOwnsPurchase(member),
-  );
-  const [
-    [productMeta],
-    [history],
-    [latest],
-    stockRows,
-    maintenanceTaskRows,
-    projectToolRows,
-    wishlistRows,
-  ] = await Promise.all([
-    q
-      .select({
-        kind: product.kind,
-        packageForm: product.packageForm,
-      })
-      .from(product)
-      .where(eq(product.id, productId as never))
-      .limit(1),
+  const [[history], wishlistRows] = await Promise.all([
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
+        lastPurchasedAt: sql<string | null>`max(${expense.date})`,
       })
       .from(expense)
       .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
-      .where(ownedExpense),
-    q
-      .select({
-        date: expense.date,
-        cost: expense.cost,
-        sourceCurrency: expense.sourceCurrency,
-        sourceCostMinor: expense.sourceCostMinor,
-        purchaseCurrency: purchase.sourceCurrency,
-        productQuantity: expense.productQuantity,
-        purchaseShortcode: purchase.shortcode,
-      })
-      .from(expense)
-      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
-      .where(ownedExpense)
-      .orderBy(desc(expense.date))
-      .limit(1),
-    q
-      .select({
-        locationId: location.id,
-        locationName: location.name,
-        amountUnit: inventoryEntry.amountUnit,
-        amountSum: sql<number>`sum(${inventoryEntry.amountValue})::double precision`,
-        lastCheckedAt: sql<
-          Date | string | null
-        >`max(coalesce(${inventoryEntry.verifiedAt}, ${inventoryEntry.updatedAt}))`,
-      })
-      .from(inventoryEntry)
-      .innerJoin(location, eq(location.id, inventoryEntry.locationId))
       .where(
         and(
-          eq(inventoryEntry.productId, productId as never),
-          eq(inventoryEntry.placement, "stock"),
-          isNull(inventoryEntry.deletedAt),
-          isNull(location.deletedAt),
-          gt(inventoryEntry.amountValue, 0),
+          eq(expense.productId, productId),
+          isNull(expense.deletedAt),
+          isNull(purchase.deletedAt),
+          memberOwnsPurchase(member),
         ),
-      )
-      .groupBy(location.id, location.name, inventoryEntry.amountUnit)
-      .orderBy(
-        desc(sql`sum(${inventoryEntry.amountValue})`),
-        asc(location.name),
-        asc(inventoryEntry.amountUnit),
       ),
-    q
-      .select({
-        id: task.shortcode,
-        name: task.name,
-        status: task.status,
-        completedOn: task.completedOn,
-      })
-      .from(task)
-      .where(
-        and(
-          eq(task.subjectProductId, productId as never),
-          eq(task.status, "done"),
-          isNull(task.deletedAt),
-        ),
-      )
-      .limit(50),
-    q
-      .select({
-        projectShortcode: project.shortcode,
-        projectName: project.name,
-        projectStatus: project.status,
-      })
-      .from(entityLink)
-      .innerJoin(project, eq(project.id, entityLink.fromEntityId))
-      .where(
-        and(
-          eq(entityLink.kind, "projectTool"),
-          eq(entityLink.toEntityId, productId as never),
-          isNull(entityLink.deletedAt),
-          isNull(project.deletedAt),
-        ),
-      )
-      .orderBy(desc(project.updatedAt))
-      .limit(6),
     q
       .select({ partyShortcode: ledgerParty.shortcode })
       .from(wishlistItem)
@@ -501,129 +395,11 @@ async function hydrateProductMemory(
         ),
       ),
   ]);
-  const primary = stockRows[0] ?? null;
-  const primaryUnits = primary
-    ? stockRows.filter((row) => row.locationId === primary.locationId)
-    : [];
-  const distinctLocations = new Set(stockRows.map((row) => row.locationId));
-  // Only report a numeric count alongside a location when that location holds
-  // a single unit so incompatible units and other rooms are never merged.
-  const singlePrimaryUnit = primaryUnits.length === 1 ? primaryUnits[0]! : null;
-  let latestStockDate: string | null = null;
-  for (const row of stockRows) {
-    if (!row.lastCheckedAt) continue;
-    const d =
-      row.lastCheckedAt instanceof Date
-        ? row.lastCheckedAt
-        : new Date(row.lastCheckedAt);
-    if (Number.isNaN(d.getTime())) continue;
-    const isoDay = d.toISOString().slice(0, 10);
-    if (!latestStockDate || isoDay > latestStockDate) {
-      latestStockDate = isoDay;
-    }
-  }
-  const today = householdLocalDate();
-  const stockStale =
-    stockRows.length > 0 &&
-    (!latestStockDate || plainDateDaysBetween(latestStockDate, today) > 60);
-  const byLocation = new Map<
-    string,
-    { locationName: string; rows: typeof stockRows }
-  >();
-  for (const row of stockRows) {
-    const existing = byLocation.get(row.locationId);
-    if (existing) existing.rows.push(row);
-    else
-      byLocation.set(row.locationId, {
-        locationName: row.locationName,
-        rows: [row],
-      });
-  }
-  const stockLocations = [...byLocation.values()].slice(0, 8).map((group) => {
-    const single = group.rows.length === 1 ? group.rows[0]! : null;
-    return {
-      locationName: group.locationName,
-      count: single ? Math.round(single.amountSum * 100) / 100 : null,
-      unit: single ? single.amountUnit : null,
-    };
-  });
-  const hasSourceCurrencyPrice =
-    latest !== undefined &&
-    Boolean(latest.sourceCurrency) &&
-    latest.sourceCostMinor !== null;
-  const lastPriceCurrency = hasSourceCurrencyPrice
-    ? latest.sourceCurrency!
-    : latest?.cost !== null && latest?.cost !== undefined
-      ? "USD"
-      : null;
-  const lastPrice = hasSourceCurrencyPrice
-    ? sourceMinorToMajor(latest.sourceCostMinor!, latest.sourceCurrency!)
-    : latest?.cost !== null && latest?.cost !== undefined
-      ? Number(latest.cost) / 100
-      : null;
-  const lastUnitQuantity =
-    latest?.productQuantity !== null &&
-    latest?.productQuantity !== undefined &&
-    latest.productQuantity > 0
-      ? latest.productQuantity
-      : null;
-  // Never fall back from an unknown quantity to the entire line total —
-  // unit price is only meaningful when quantity was explicitly recorded.
-  const lastUnitPrice =
-    lastPrice !== null && lastUnitQuantity !== null
-      ? Math.round((lastPrice / lastUnitQuantity) * 100) / 100
-      : null;
-
-  const groupedMaintenance = maintenanceHistory(
-    maintenanceTaskRows.map((row) => ({
-      id: parseShortcodeFor("task", row.id),
-      name: row.name,
-      status: row.status,
-      completedOn: row.completedOn,
-      subjectProductId: found.shortcode,
-      subjectProductName: found.name,
-    })),
-  )
-    .map((group) => ({
-      name: group.name,
-      lastCompletedOn: group.completedDates.at(-1) ?? null,
-      completionCount: group.taskIds.length,
-      medianIntervalDays: group.medianIntervalDays,
-    }))
-    .sort((a, b) =>
-      (b.lastCompletedOn ?? "").localeCompare(a.lastCompletedOn ?? ""),
-    )
-    .slice(0, 6);
-
   return {
     shortcode: found.shortcode,
     name: found.name,
-    productKind: productMeta?.kind ?? null,
-    packageForm: productMeta?.packageForm ?? null,
     purchaseCount: history?.purchaseCount ?? 0,
-    lastPurchasedAt: latest?.date ?? null,
-    lastPrice,
-    lastPriceCurrency,
-    lastUnitPrice,
-    lastUnitQuantity,
-    lastPurchaseShortcode: latest?.purchaseShortcode
-      ? parseShortcodeFor("purchase", latest.purchaseShortcode)
-      : null,
-    stockCount: singlePrimaryUnit
-      ? Math.round(singlePrimaryUnit.amountSum * 100) / 100
-      : null,
-    stockUnit: singlePrimaryUnit ? singlePrimaryUnit.amountUnit : null,
-    stockUpdatedAt: latestStockDate,
-    stockStale,
-    primaryLocation: primary?.locationName ?? null,
-    otherLocationCount: Math.max(0, distinctLocations.size - 1),
-    stockLocations,
-    maintenanceHistory: groupedMaintenance,
-    projectTools: projectToolRows.map((row) => ({
-      projectShortcode: parseShortcodeFor("project", row.projectShortcode),
-      projectName: row.projectName,
-      projectStatus: row.projectStatus,
-    })),
+    lastPurchasedAt: history?.lastPurchasedAt ?? null,
     wishlistPartyIds: [
       ...new Set(
         wishlistRows.map((row) =>
@@ -637,7 +413,7 @@ async function hydrateProductMemory(
 
 /**
  * The Product a page names, with the member's own history of it: purchase
- * count, last date and last price come only from Purchases the member owns.
+ * count and last date come only from Purchases the member owns.
  * Two candidate Products are ambiguous and match nothing.
  */
 export async function matchProduct(
@@ -662,7 +438,6 @@ const FUZZY_RECIPE_EXACT_MIN = 0.75;
  */
 async function matchFuzzyProducts(
   db: Database,
-  member: CaptureMember,
   input: BrowserContextInput,
   title: string,
 ): Promise<BrowserContextOut["fuzzyProduct"]> {
@@ -772,7 +547,11 @@ async function matchFuzzyProducts(
       : null;
   return winner && decision.probability !== null
     ? {
-        ...(await hydrateProductMemory(db, member, winner)),
+        shortcode: winner.shortcode,
+        name: winner.name,
+        purchaseCount: 0,
+        lastPurchasedAt: null,
+        hasCover: winner.hasCover,
         confidence: decision.probability,
       }
     : unmatched();
@@ -1086,7 +865,6 @@ const NO_MATCH: BrowserContextOut = {
 /** The slow part: Products and Recipes that may be the page's under another name. */
 async function matchSimilar(
   db: Database,
-  member: CaptureMember,
   input: BrowserContextInput,
   title: string,
   timing: PhaseLog,
@@ -1094,7 +872,7 @@ async function matchSimilar(
   Pick<BrowserContextOut, "fuzzyProduct" | "fuzzyRecipe" | "similar">
 > {
   const [found, dish] = await Promise.allSettled([
-    matchFuzzyProducts(db, member, input, title),
+    matchFuzzyProducts(db, input, title),
     matchFuzzyRecipe(db, input, title),
   ]);
   timing.mark("similarMs");
@@ -1134,7 +912,6 @@ export async function lookupContext(
   if (input.match === "similar") {
     const similar = await matchSimilar(
       db,
-      member,
       input,
       input.title?.trim() ?? "",
       timing,
@@ -1172,7 +949,7 @@ export async function lookupContext(
     title.length >= 4 && isUnknown && !order.status && !charges;
   const similar =
     wantsSimilar && input.match !== "exact"
-      ? await matchSimilar(db, member, input, title, timing)
+      ? await matchSimilar(db, input, title, timing)
       : {
           fuzzyProduct: null,
           fuzzyRecipe: null,

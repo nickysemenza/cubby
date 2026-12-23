@@ -90,32 +90,6 @@ export async function listingSkuConflict(
   return !!catalog;
 }
 
-/** Listing URLs this member's browser observed per Product, newest first. */
-export async function productEvidenceUrls(
-  db: Database,
-  member: CaptureMember,
-  productIds: readonly string[],
-): Promise<Map<string, string[]>> {
-  if (!productIds.length) return new Map();
-  const rows = await repositoryQueries(db)
-    .select({
-      productId: browserProductEvidence.productId,
-      url: browserProductEvidence.url,
-    })
-    .from(browserProductEvidence)
-    .where(
-      and(
-        eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
-        inArray(browserProductEvidence.productId, [...productIds] as never),
-      ),
-    )
-    .orderBy(desc(browserProductEvidence.observedAt));
-  const out = new Map<string, string[]>();
-  for (const row of rows)
-    out.set(row.productId, [...(out.get(row.productId) ?? []), row.url]);
-  return out;
-}
-
 /**
  * Live Products this member's browser saw under a listing URL at the page's
  * Vendor family (`vendorIds`, siblings included), or under a SKU at exactly

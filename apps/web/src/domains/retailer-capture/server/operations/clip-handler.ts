@@ -286,7 +286,6 @@ export type ClipPorts = {
     imageId?: ImageShortcode;
   }>;
   saveOuting?(input: {
-    targetOutingId?: string;
     extracted: BrowserExtractedOuting;
     sourceUrl: string;
   }): Promise<{
@@ -296,7 +295,7 @@ export type ClipPorts = {
     deduped?: boolean;
   }>;
   attachStaged(input: {
-    entityKind: "product" | "purchase" | "project" | "recipe";
+    entityKind: "product" | "purchase" | "recipe";
     entityId: string;
     uploadId: ImageShortcode;
     sourcePageUrl: string;
@@ -498,11 +497,7 @@ export async function handleClip(
     );
   const trigger: BrowserClipTrigger = input.trigger ?? "manual";
   const hasExplicitTarget = Boolean(
-    input.targetProductId ||
-    input.targetProjectId ||
-    input.targetPurchaseId ||
-    input.targetRecipeId ||
-    input.targetOutingId,
+    input.targetProductId || input.targetPurchaseId || input.targetRecipeId,
   );
   const pageClass =
     !hasExplicitTarget && context.ports.classifyPage
@@ -1541,7 +1536,6 @@ async function clipOrder(
         })
       : false;
   const decision = autoSettleDecision({
-    autoSettleEnabled: true,
     conservation,
     vendor: "resolved",
     tenderClean: tenderClean(extracted),
@@ -1615,7 +1609,7 @@ async function clipOrder(
 
 async function attachAll(
   ports: ClipPorts,
-  entityKind: "product" | "purchase" | "project" | "recipe",
+  entityKind: "product" | "purchase" | "recipe",
   entityId: string,
   input: BrowserClipInput,
 ): Promise<ImageShortcode[]> {
@@ -1634,7 +1628,7 @@ async function attachAll(
 
 async function attachSelectedCover(
   ports: ClipPorts,
-  entityKind: "product" | "recipe" | "project",
+  entityKind: "product" | "recipe",
   entityId: string,
   expectedTitle: string,
   input: BrowserClipInput,
@@ -1766,37 +1760,11 @@ async function clipProduct(
     .join(" · ");
 
   const targetProductId: string | undefined = input.targetProductId;
-  if (input.forceCreate && (targetProductId || input.targetProjectId)) {
+  if (input.forceCreate && targetProductId) {
     throw new ClipRefusal(
       "invalid_payload",
       "forceCreate cannot be combined with a target entity id.",
     );
-  }
-  if (input.targetProjectId && !targetProductId) {
-    const attachedMedia = await attachSelectedCover(
-      ports,
-      "project",
-      input.targetProjectId,
-      name,
-      input,
-    );
-    if (attachedMedia.length === 0) {
-      throw new ClipRefusal(
-        "invalid_payload",
-        "No usable photo or document was found on this page to attach to that Project.",
-      );
-    }
-    return {
-      stage: "attached",
-      entity: {
-        kind: "project",
-        shortcode: input.targetProjectId,
-        title: null,
-      },
-      preview: { summary },
-      attachedMedia,
-      reviewReasons: [],
-    };
   }
   assertNotErrorProductPage(input, tier1, extracted, name);
   const store = await ports.resolveStore(host);
@@ -2049,7 +2017,6 @@ async function clipOuting(
     );
   }
   const saved = await ports.saveOuting({
-    targetOutingId: input.targetOutingId,
     extracted,
     sourceUrl: input.canonicalUrl ?? input.pageUrl,
   });
