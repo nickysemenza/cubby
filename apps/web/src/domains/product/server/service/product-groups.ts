@@ -27,6 +27,7 @@ import {
   placeOne,
   settleAround,
   settleSet,
+  splitKits,
   type GroupCorrections,
 } from "~/domains/product/server/repo/product-group-plan";
 import {
@@ -145,11 +146,18 @@ async function answerSet(
     answerHash,
   };
   const facts = new Map(set.map((row) => [row.id, factsOf(row, answered)]));
+  const asked = new Map(set.map((row) => [row.id, row]));
   return {
     ...answered,
-    groups: cleanSplit(split.groups, ids).filter((group) =>
-      statesVersions(group.map((id) => facts.get(id) ?? {})),
-    ),
+    groups: cleanSplit(split.groups, ids)
+      .flatMap((group) =>
+        splitKits(group.flatMap((id) => asked.get(id) ?? [])).map((part) =>
+          part.map((row) => row.id),
+        ),
+      )
+      .filter((group) =>
+        statesVersions(group.map((id) => facts.get(id) ?? {})),
+      ),
   };
 }
 

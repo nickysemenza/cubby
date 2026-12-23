@@ -524,7 +524,7 @@ export const PRODUCT_VARIANT_RELATION_FEATURE = defineFeature({
 export const PRODUCT_GROUP_FEATURE = defineFeature({
   request: productGroupRequest,
   feature: "product-group",
-  promptVersion: "2026-12-23.2",
+  promptVersion: "2026-12-23.3",
   tier: "fast",
   effort: "low",
   cache: true,
