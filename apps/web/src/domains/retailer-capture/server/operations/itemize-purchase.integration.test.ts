@@ -185,6 +185,7 @@ Grand total $${total}
 Payment method
 Visa ending in 4242 $${total}`;
 
+type BankStatus = typeof financialTransaction.$inferInsert.status;
 type Claim = ItemizePurchaseRequest["order"];
 const claim: Claim = {
   orderId: ORDER,
@@ -288,6 +289,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       date?: string;
       paidOn?: string;
       amount?: number;
+      status?: BankStatus;
     } = {},
   ) {
     const date = options.date ?? DAY;
@@ -311,7 +313,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const charge = await seedBankTransaction(ctx.db, {
       accountId: card.id,
       kind: "purchase",
-      status: "posted",
+      status: options.status ?? "posted",
       amount: cents,
       transactionDate: paidOn,
       postedDate: paidOn,
@@ -2735,8 +2737,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(itemize)).toBe("order_unclear");
     });
 
-    type Status = typeof financialTransaction.$inferInsert.status;
-    async function charged(target: { id: PurchaseId }, status: Status) {
+    async function charged(target: { id: PurchaseId }, status: BankStatus) {
       const [link] = await q()
         .select({ id: financialTransactionAllocation.transactionId })
         .from(financialTransactionAllocation)
@@ -3225,57 +3226,118 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
     });
 
-    it.each<[string, string, string[], MailShape?, (string | null)?]>([
-      ["applied", "that its number is missing", ["Order number is missing"]],
+    const NO_NUMBER = ["Order number is missing"];
+    /** The order's mail with these lines in place of its order number. */
+    const numbered = (...own: string[]) => ({
+      text: pageText().replace(`Order # ${ORDER}`, own.join("\n")),
+    });
+    it.each<
       [
-        "order_unclear",
-        "that and another doubt at once",
-        ["Order number is missing and an item is cut off"],
-      ],
-      [
-        "order_unclear",
-        "that beside another doubt",
-        ["order number missing", "Order pending"],
-      ],
-      [
-        "order_unclear",
-        "that where only the subject has it, and the text a longer one",
-        ["Order number is missing"],
+        string,
+        string,
+        MailShape,
         {
-          subject: `Receipt ${ORDER}`,
-          text: pageText().replace(`Order # ${ORDER}`, `Invoice # ${ORDER}2`),
+          warnings?: string[];
+          orderId?: string | null;
+          status?: BankStatus;
+        }?,
+      ]
+    >([
+      ["applied", "its label and number", numbered(`Invoice # ${ORDER}`)],
+      [
+        "applied",
+        "its number under the label",
+        numbered("Your receipt number:", ORDER),
+      ],
+      [
+        "order_unclear",
+        "one doubt more in the same words",
+        numbered(`Invoice # ${ORDER}`),
+        { warnings: ["Order number is missing and an item is cut off"] },
+      ],
+      [
+        "order_unclear",
+        "another doubt",
+        numbered(`Invoice # ${ORDER}`),
+        { warnings: [...NO_NUMBER, "Order pending"] },
+      ],
+      [
+        "order_unclear",
+        "its number in the subject and a longer one in the text",
+        { subject: `Receipt ${ORDER}`, ...numbered(`Invoice # ${ORDER}2`) },
+      ],
+      ["not_printed", "only a longer number", numbered(`Invoice # ${ORDER}-2`)],
+      [
+        "order_unclear",
+        "its number as the previous invoice's",
+        numbered("Invoice # TEST-1002", `Previous invoice: ${ORDER}`),
+      ],
+      [
+        "order_unclear",
+        "only a previous invoice's number",
+        numbered(`Previous invoice: ${ORDER}`),
+      ],
+      [
+        "order_unclear",
+        "another number behind two label words",
+        numbered(`Invoice # ${ORDER}`, "Order confirmation TEST-1002"),
+      ],
+      [
+        "order_unclear",
+        "a second invoice",
+        {
+          text: `${numbered(`Invoice # ${ORDER}`).text}\nInvoice # TEST-1002\nCedar bowl\n$35.00`,
         },
       ],
       [
-        "not_printed",
-        "that where only a longer one is printed",
-        ["Order number is missing"],
-        {
-          text: pageText().replace(`Order # ${ORDER}`, `Invoice # ${ORDER}-2`),
-        },
+        "order_unclear",
+        "a year like its number",
+        numbered("Thank you"),
+        { orderId: "2026" },
+      ],
+      [
+        "order_unclear",
+        "a card like its number",
+        numbered("Thank you"),
+        { orderId: "4242" },
       ],
       [
         "readings_disagree",
-        "that for a purchase without a number",
-        ["Order number is missing"],
-        {},
-        null,
+        "a number the purchase lacks",
+        numbered(`Invoice # ${ORDER}`),
+        { orderId: null },
+      ],
+      [
+        "applied",
+        "an estimated total the bank charged",
+        numbered(`Invoice # ${ORDER}`),
+        { warnings: [...NO_NUMBER, "Estimated Total"] },
+      ],
+      [
+        "needs_member",
+        "an estimated total still pending",
+        numbered(`Invoice # ${ORDER}`),
+        { warnings: [...NO_NUMBER, "Estimated Total"], status: "pending" },
       ],
     ])(
-      "answers %s when the reader says of an invoice %s",
-      async (answer, _what, warnings, shape, orderId = ORDER) => {
+      "answers %s when the reader misses the number of a mail with %s",
+      async (
+        answer,
+        _what,
+        shape,
+        { warnings = NO_NUMBER, orderId = ORDER, status } = {},
+      ) => {
         const home = await household();
         const target = await bankPurchase(home, {
           orderId: orderId ?? undefined,
+          status,
         });
-        const mail = await receive(home, target, {
-          text: pageText().replace("Order #", "Invoice #"),
-          ...shape,
-        });
+        const mail = await receive(home, target, shape);
         const { itemize } = await repairRun(home, target, {
           reading: { orderId: null, confidence: "low", warnings },
         });
-        const result = await itemize(mail.cite);
+        const order = { ...claim, orderId: orderId ?? ORDER };
+        const result = await itemize({ ...mail.cite, order });
         expect("reason" in result ? result.reason : result.status).toBe(answer);
       },
     );
@@ -4000,160 +4062,230 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
     });
 
-    it("takes a receipt that prints a tax and its card payment, but no total", async () => {
-      const home = await household();
-      const target = await bankPurchase(home, { orderId: ORDER });
-      const mail = await receive(home, target, {
-        ...GIVEN_UP,
-        text: `Order number ${ORDER}
-February 3, 2026
-Pine plan, monthly
-$18.00
-Subtotal
-$18.00
-Tax
-$2.00
-Visa •••• 4242
-$20.00`,
-      });
-      const order = {
-        ...claim,
-        subtotal: 18,
-        lines: [
-          {
-            title: "Pine plan, monthly",
-            quantity: null,
-            unit: null,
-            unitPrice: null,
-            amount: 18,
-          },
-        ],
-        charges: [{ kind: "tax" as const, label: "Tax", amount: 2 }],
-        payments: [{ ...claim.payments[0]!, label: "Visa" }],
-      };
-      const reading = claimAsExtraction(order);
-      const { itemize } = await repairRun(home, target, { reading });
-      applied(await itemize({ ...mail.cite, order }));
-      expect(await lines(target.id)).toHaveLength(2);
+    const line = (title: string, amount: number | null, rest = {}) => ({
+      ...claim.lines[0]!,
+      title,
+      quantity: null,
+      amount,
+      ...rest,
     });
-
-    const paid = (
+    const charge = (
+      kind: Claim["charges"][number]["kind"],
+      label: string,
       amount: number,
-      rest: Partial<Claim["payments"][number]> = {},
-    ) => ({ ...claim.payments[0]!, amount, ...rest });
-    const PLAN = [
-      { ...claim.lines[1]!, title: "Pine plan, monthly", amount: 20 },
-    ];
-    const withCredit = {
-      charges: [{ kind: "discount" as const, label: "Credit", amount: -5 }],
-      payments: [paid(15)],
+    ) => ({ kind, label, amount });
+    const visa = (amount: number, rest = {}) => ({
+      ...claim.payments[0]!,
+      amount,
+      ...rest,
+    });
+    const plan: Claim = {
+      ...claim,
+      total: 11,
+      subtotal: 11,
+      lines: [line("Pine plan, monthly", 11)],
+      payments: [visa(11)],
     };
+    /** A plain receipt: these lines under its item, and these at its end. */
+    const receipt = (money = "$11.00\nSubtotal\n$11.00", ...end: string[]) =>
+      [
+        `Order number ${ORDER}`,
+        "February 3, 2026",
+        "Pine plan, monthly",
+        money,
+        "Visa ending in 4242",
+        "$11.00",
+        "Renews February 15",
+        ...end,
+      ].join("\n");
+    const deducted = (label: string) => ({
+      text: receipt(`$16.00\nSubtotal\n$16.00\n${label}\n-$5.00`),
+      order: {
+        subtotal: 16,
+        lines: [line("Pine plan, monthly", 16)],
+        charges: [charge("discount", label, -5)],
+      },
+    });
     it.each<
       [
         string,
         string,
-        Reading,
-        { text?: string; amount?: number; order?: Partial<Claim> }?,
+        {
+          text?: string;
+          /** What both readings say. */
+          order?: Partial<Claim>;
+          /** What only the second one says. */
+          reading?: Reading;
+          amount?: number;
+          status?: BankStatus;
+          /** How long ago the payment was. */
+          days?: number;
+        },
       ]
     >([
-      ["applied", "one payment of the whole order", {}],
+      ["applied", "nothing else", {}],
       [
         "applied",
-        "its amount repeated beside one subtotal",
-        {
-          subtotal: 20,
-          lines: claimAsExtraction({ ...claim, lines: PLAN }).lines,
-        },
-        {
-          text: `Your plan renewed for $20.00
-Receipt number: Order # ${ORDER}
-February 3, 2026
-Pine plan, monthly
-$20.00
-Subtotal
-$20.00
-Visa ending in 4242 $20.00
-Your plan renews at $20.00 every month.`,
-          order: { subtotal: 20, lines: PLAN },
-        },
+        "the same price for the renewal",
+        { text: receipt().replace("15", "15 for $11.00") },
       ],
       [
         "applied",
-        "a count and the price of one",
+        "a tax and a free delivery",
         {
-          lines: claimAsExtraction(claim).lines.map((line, at) =>
-            at ? line : { ...line, unitPrice: 6, amount: null },
+          text: receipt(
+            "$9.00\nSubtotal (1 item) $9.00\nDelivery $0.00\nTax USD 2.00",
           ),
+          order: {
+            subtotal: 9,
+            lines: [line("Pine plan, monthly", 9)],
+            charges: [
+              charge("shipping", "Delivery", 0),
+              charge("tax", "Tax", 2),
+            ],
+          },
         },
       ],
       [
-        "readings_disagree",
-        "another printed total",
-        {},
-        { text: pageText().replace("total $20", "total $25") },
-      ],
-      [
-        "readings_disagree",
-        "another amount due",
-        {},
-        { text: pageText().replace("Grand total $20", "Amount due\n$25") },
-      ],
-      [
-        "readings_disagree",
-        "a credit",
-        withCredit,
+        "applied",
+        "the price of one",
         {
-          text: pageText("15.00").replace("Grand total $", "Credit\n-$5.00\n$"),
-          amount: 15,
-          order: { ...withCredit, total: 15 },
+          text: receipt("2 x $5.50\n$11.00\nSubtotal\n$11.00"),
+          order: {
+            lines: [
+              line("Pine plan, monthly", 11, { quantity: 2, unitPrice: 5.5 }),
+            ],
+          },
         },
       ],
-      ["readings_disagree", "a partial payment", { payments: [paid(12)] }],
       [
         "readings_disagree",
-        "a gift card and a card",
+        "no subtotal",
+        { text: receipt("$11.00"), order: { subtotal: null } },
+      ],
+      [
+        "readings_disagree",
+        "a subtotal not printed",
+        { text: receipt("$11.00") },
+      ],
+      [
+        "readings_disagree",
+        "a subtotal the reader left out",
+        { reading: { subtotal: null } },
+      ],
+      [
+        "readings_disagree",
+        "a tax its price includes",
         {
-          payments: [
-            paid(8, {
-              tender: "gift_card",
-              label: "Gift card",
-              cardLastFour: null,
-            }),
-            paid(12),
-          ],
+          text: receipt("$11.00\nSubtotal\n$9.00\nTax\n$2.00"),
+          order: { subtotal: null },
         },
       ],
       [
         "readings_disagree",
-        "one payment that is no card",
-        { payments: [paid(20, { tender: "gift_card" })] },
+        "the price of one that only fits as a line's",
+        {
+          text: receipt("2 x $6.00\nOak tray\n$5.00\nSubtotal\n$11.00"),
+          order: {
+            lines: [
+              line("Pine plan, monthly", null, { quantity: 2, unitPrice: 6 }),
+              line("Oak tray", 5),
+            ],
+          },
+        },
       ],
-      ["total_differs", "another recorded bank payment", {}, { amount: 25 }],
+      ["readings_disagree", "an account balance", deducted("Account balance")],
+      ["readings_disagree", "a prior payment", deducted("Prior payment")],
       [
         "readings_disagree",
-        "a payment without an amount",
-        { payments: [paid(20, {})].map((p) => ({ ...p, amount: null })) },
+        "a deduction among the items",
+        {
+          text: receipt("$16.00\nMember price\n-$5.00\nSubtotal\n$11.00"),
+          order: {
+            lines: [line("Pine plan, monthly", 16), line("Member price", -5)],
+          },
+        },
       ],
+      [
+        "readings_disagree",
+        "a second card",
+        { text: receipt(undefined, "Mastercard ending in 9999", "$11.00") },
+      ],
+      [
+        "readings_disagree",
+        "two payments",
+        {
+          text: receipt(undefined, "Visa ending in 4242", "$5.00", "$6.00"),
+          order: { payments: [visa(5), visa(6)] },
+        },
+      ],
+      [
+        "readings_disagree",
+        "a payment that is no card",
+        { order: { payments: [visa(11, { tender: "gift_card" })] } },
+      ],
+      [
+        "readings_disagree",
+        "a payment without its amount",
+        { reading: { payments: [{ ...visa(11), amount: null }] } },
+      ],
+      ...[
+        "Amount charged $25.00",
+        "Due today $0.00",
+        "Grand Total\nUSD\n25.00",
+        "Grand total 25 USD",
+        "Receipt for a cedar bowl $7.00",
+        "Subtotal $11.00",
+      ].map((end): [string, string, { text: string }] => [
+        "readings_disagree",
+        end,
+        { text: receipt(undefined, end) },
+      ]),
+      ["total_differs", "another recorded payment", { amount: 25 }],
+      ...(["pending", "expected", "void"] as const).map(
+        (status): [string, string, { status: BankStatus }] => [
+          "needs_member",
+          `a charge that is ${status}`,
+          { status },
+        ],
+      ),
+      [
+        "needs_member",
+        "a fresh charge without a status",
+        { status: "observed", days: 1 },
+      ],
+      ["applied", "an old one", { status: "observed", days: 15 }],
       [
         "order_unclear",
         "another doubt",
-        { warnings: ["Grand total missing", "Order pending"] },
+        { reading: { warnings: ["Grand total missing", "Order pending"] } },
       ],
       [
         "order_unclear",
         "a doubt about what the total covers",
-        { warnings: ["An item is missing from the total"] },
+        { reading: { warnings: ["An item is missing from the total"] } },
       ],
     ])(
-      "answers %s for a mail without a grand total, with %s",
-      async (answer, _what, reading, { text, amount, order } = {}) => {
+      "answers %s for a receipt without a total, with %s",
+      async (
+        answer,
+        _what,
+        { text = receipt(), order, reading, amount = 11, status, days = 1 },
+      ) => {
         const home = await household();
-        const target = await bankPurchase(home, { amount });
-        const mail = await receive(home, target, {
-          text: text ?? pageText().replace("Grand total", "Subtotal"),
-        });
+        const target = await bankPurchase(home, { amount, status });
+        const mail = await receive(home, target, { text });
+        const claimed = { ...plan, ...order };
         const { itemize } = await repairRun(home, target, {
           reading: {
+            ...claimAsExtraction(claimed),
+            // As the reader gives them, before Cubby fills or drops any.
+            lines: claimed.lines.map((own, at) => ({
+              ...claimAsExtraction(claimed).lines[at]!,
+              amount: own.amount,
+              unitPrice: own.unitPrice,
+            })),
+            charges: claimed.charges,
             total: null,
             confidence: "low",
             warnings: ["Grand total is missing"],
@@ -4161,11 +4293,16 @@ Your plan renews at $20.00 every month.`,
             ...reading,
           },
         });
-        const result = await itemize({
-          ...mail.cite,
-          order: { ...claim, ...order },
-        });
-        expect("reason" in result ? result.reason : result.status).toBe(answer);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+          vi.setSystemTime(Date.parse(DAY) + days * 86_400_000);
+          const result = await itemize({ ...mail.cite, order: claimed });
+          expect("reason" in result ? result.reason : result.status).toBe(
+            answer,
+          );
+        } finally {
+          vi.useRealTimers();
+        }
       },
     );
 

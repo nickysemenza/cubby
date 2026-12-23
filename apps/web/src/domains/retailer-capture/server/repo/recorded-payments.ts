@@ -105,7 +105,7 @@ export async function onAnothersCard(
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount or a total labelled
- * estimated, which only a final charge settles, and for a date
+ * estimated or left out, which only a final charge settles, and for a date
  * printed without its year also a day near it on that very card. For a mail,
  * itself of about that day, the card may stay unprinted. Where the
  * page alone shows whose login it is, `proof` says if both readings give its
@@ -216,7 +216,7 @@ export async function checkRecordedPayment(
   )
     refuse(
       "needs_member",
-      "The page leaves out the year or the paid amount, or calls its total estimated, and no recorded payment of the whole total supports it.",
+      "The page leaves out the year or the paid amount, or a final total, and no recorded payment of the whole total supports it.",
     );
   if (
     yearInferred &&
