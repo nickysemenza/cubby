@@ -121,6 +121,21 @@ const KEPT_CARDS =
 const TOTAL_LABEL =
   /\b(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)/u;
 
+/** Any line that names a total or what is owed. It only ever refuses. */
+const ANY_TOTAL = /(?<!\bsub )\btotals?\b|\b(?:amount|balance) due\b/u;
+
+/** What is printed beside a label or, without an amount there, under it. */
+const labelledAmounts = (lines: readonly string[], label: RegExp) =>
+  lines.flatMap((line, index) => {
+    if (!label.test(tokens(line.replace(MONEY, " ")))) return [];
+    const own = printedAmounts(line);
+    return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
+  });
+
+/** Whether a page prints a total besides this one. */
+export const printsOtherTotal = ({ lines }: PageFacts, total: number) =>
+  labelledAmounts(lines, ANY_TOTAL).some((amount) => amount !== toCents(total));
+
 /**
  * The card lines a page prints as its payment, each with an amount right under
  * it. The card stands on the label's own line or within two lines of it. One
@@ -162,12 +177,7 @@ export function provenCard(
       const lines = printedLines(page);
       const entry = paymentEntry(page).join(" ");
       const [paid, ...more] = new Set(cardEndingsIn(lines.join(" ")));
-      // A label's amount can stand on the line after it.
-      const totals = lines.flatMap((line, index) => {
-        if (!TOTAL_LABEL.test(tokens(line.replace(MONEY, " ")))) return [];
-        const own = printedAmounts(line);
-        return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
-      });
+      const totals = labelledAmounts(lines, TOTAL_LABEL);
       const stated = toCents(documentOrder(page)?.total ?? Number.NaN);
       return paid &&
         !more.length &&

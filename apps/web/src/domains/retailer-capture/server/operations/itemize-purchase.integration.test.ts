@@ -3910,6 +3910,175 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
     });
 
+    it("takes a receipt that prints a tax and its card payment, but no total", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, {
+        ...GIVEN_UP,
+        text: `Order number ${ORDER}
+February 3, 2026
+Pine plan, monthly
+$18.00
+Subtotal
+$18.00
+Tax
+$2.00
+Visa •••• 4242
+$20.00`,
+      });
+      const order = {
+        ...claim,
+        subtotal: 18,
+        lines: [
+          {
+            title: "Pine plan, monthly",
+            quantity: null,
+            unit: null,
+            unitPrice: null,
+            amount: 18,
+          },
+        ],
+        charges: [{ kind: "tax" as const, label: "Tax", amount: 2 }],
+        payments: [{ ...claim.payments[0]!, label: "Visa" }],
+      };
+      const reading = claimAsExtraction(order);
+      const { itemize } = await repairRun(home, target, { reading });
+      applied(await itemize({ ...mail.cite, order }));
+      expect(await lines(target.id)).toHaveLength(2);
+    });
+
+    const paid = (
+      amount: number,
+      rest: Partial<Claim["payments"][number]> = {},
+    ) => ({ ...claim.payments[0]!, amount, ...rest });
+    const PLAN = [
+      { ...claim.lines[1]!, title: "Pine plan, monthly", amount: 20 },
+    ];
+    const withCredit = {
+      charges: [{ kind: "discount" as const, label: "Credit", amount: -5 }],
+      payments: [paid(15)],
+    };
+    it.each<
+      [
+        string,
+        string,
+        Reading,
+        { text?: string; amount?: number; order?: Partial<Claim> }?,
+      ]
+    >([
+      ["applied", "one payment of the whole order", {}],
+      [
+        "applied",
+        "its amount repeated beside one subtotal",
+        {
+          subtotal: 20,
+          lines: claimAsExtraction({ ...claim, lines: PLAN }).lines,
+        },
+        {
+          text: `Your plan renewed for $20.00
+Receipt number: Order # ${ORDER}
+February 3, 2026
+Pine plan, monthly
+$20.00
+Subtotal
+$20.00
+Visa ending in 4242 $20.00
+Your plan renews at $20.00 every month.`,
+          order: { subtotal: 20, lines: PLAN },
+        },
+      ],
+      [
+        "applied",
+        "a count and the price of one",
+        {
+          lines: claimAsExtraction(claim).lines.map((line, at) =>
+            at ? line : { ...line, unitPrice: 6, amount: null },
+          ),
+        },
+      ],
+      [
+        "readings_disagree",
+        "another printed total",
+        {},
+        { text: pageText().replace("total $20", "total $25") },
+      ],
+      [
+        "readings_disagree",
+        "another amount due",
+        {},
+        { text: pageText().replace("Grand total $20", "Amount due\n$25") },
+      ],
+      [
+        "readings_disagree",
+        "a credit",
+        withCredit,
+        {
+          text: pageText("15.00").replace("Grand total $", "Credit\n-$5.00\n$"),
+          amount: 15,
+          order: { ...withCredit, total: 15 },
+        },
+      ],
+      ["readings_disagree", "a partial payment", { payments: [paid(12)] }],
+      [
+        "readings_disagree",
+        "a gift card and a card",
+        {
+          payments: [
+            paid(8, {
+              tender: "gift_card",
+              label: "Gift card",
+              cardLastFour: null,
+            }),
+            paid(12),
+          ],
+        },
+      ],
+      [
+        "readings_disagree",
+        "one payment that is no card",
+        { payments: [paid(20, { tender: "gift_card" })] },
+      ],
+      ["total_differs", "another recorded bank payment", {}, { amount: 25 }],
+      [
+        "readings_disagree",
+        "a payment without an amount",
+        { payments: [paid(20, {})].map((p) => ({ ...p, amount: null })) },
+      ],
+      [
+        "order_unclear",
+        "another doubt",
+        { warnings: ["Grand total missing", "Order pending"] },
+      ],
+      [
+        "order_unclear",
+        "a doubt about what the total covers",
+        { warnings: ["An item is missing from the total"] },
+      ],
+    ])(
+      "answers %s for a mail without a grand total, with %s",
+      async (answer, _what, reading, { text, amount, order } = {}) => {
+        const home = await household();
+        const target = await bankPurchase(home, { amount });
+        const mail = await receive(home, target, {
+          text: text ?? pageText().replace("Grand total", "Subtotal"),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: {
+            total: null,
+            confidence: "low",
+            warnings: ["Grand total is missing"],
+            tender: "not_printed",
+            ...reading,
+          },
+        });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, ...order },
+        });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
     it("dates an order without a printed day by the day its mail came", async () => {
       const home = await household();
       const target = await bankPurchase(home);

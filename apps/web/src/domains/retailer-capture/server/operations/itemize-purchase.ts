@@ -66,6 +66,7 @@ import {
   captureInputFromExtraction,
   claimAsExtraction,
   conservationRefusal,
+  normalizeCountedLineAmounts,
   previewOnlyReasons,
   tenderClean,
   withWholePayment,
@@ -74,7 +75,9 @@ import {
   checkReadingsAgree,
   checkStoredPage,
   ItemizationRefused,
+  type PageFacts,
   printsNumber,
+  printsOtherTotal,
   provenCard,
   readingsGiveCard,
   refuse,
@@ -534,6 +537,31 @@ function withoutWarning(read: BrowserExtractedOrder, settled: RegExp) {
 }
 const NO_NUMBER =
   /^(?:the )?order (?:number|id) (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
+const NO_TOTAL =
+  /^(?:the )?(?:printed )?(?:grand |order )?total (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
+
+/** A receipt's one card payment is its total when the items, which must equal a
+ * printed subtotal, and the charges add up to it, it prints no other total, and
+ * no credit may have paid a part. The bank payment must then match it. */
+function withPaidTotal(
+  read: BrowserExtractedOrder,
+  facts: PageFacts,
+): BrowserExtractedOrder {
+  const [paid, ...more] = read.payments;
+  const total = paid?.tender === "card" ? paid.amount : null;
+  const order = normalizeCountedLineAmounts({ ...read, total });
+  if (
+    read.total !== null ||
+    total === null ||
+    more.length ||
+    conservationRefusal(order) ||
+    printsOtherTotal(facts, total) ||
+    read.charges.some(({ label }) => /\bcredit/iu.test(label))
+  )
+    return read;
+  if (read.tender === "not_printed") order.tender = "single_payment";
+  return withoutWarning(order, NO_TOTAL);
+}
 
 /** The reader leaves out an invoice's number and a day not printed. The
  * recorded number, and the received day, stand for them. */
@@ -589,7 +617,7 @@ async function writeItemization(
   const read = withWholePayment(
     mail
       ? withMailFacts(
-          reading.order,
+          withPaidTotal(reading.order, facts),
           {
             orderId: target.orderId,
             orderedAt: facts.yearInferred ? order.orderedAt : null,
@@ -622,8 +650,10 @@ async function writeItemization(
         yearInferred: facts.yearInferred,
         mailedOn,
         mailLinked,
-        tenderInferred: [request.order, reading.order].some(({ payments }) =>
-          payments.some((payment) => payment.amount === null),
+        tenderInferred: [request.order, reading.order].some(
+          ({ total, payments }) =>
+            total === null ||
+            payments.some((payment) => payment.amount === null),
         ),
         proof: card
           ? {
