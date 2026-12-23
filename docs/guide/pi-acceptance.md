@@ -861,9 +861,10 @@ restaurant. The member approved both as senders under the conditions in the
 [work queue guide](work-queue.md). Prompts, tools, models and limits are the same.
 Postgres tests cover each condition and the undo.
 
-**Proof gap.** No live Run has booked such a mail yet. Toast's "Order Received"
-mail prints a total but no item price, so the receipt it links is better evidence.
-A same-total order that Cubby has not imported yet cannot be seen.
+Live on the same day, Runs filled the items of 6 of 6 purchases whose receipt
+printed item prices. Toast's "Order Received" mail prints a total but no item
+price, so the receipt it links is better evidence. A same-total order that Cubby
+has not imported yet cannot be seen.
 
 ### An item's option printed on its name's line · J1, G1
 
@@ -875,8 +876,27 @@ the reader's words and the rest has no number. The claim is also told that a
 delivery fee is `shipping`, as the second reader is. The readers, models and
 limits are the same. Tests cover each condition and the undo.
 
-**Proof gap.** Two production Runs were refused this way. Replaying their stored
-readings is no proof that a new Run words its claim the same.
+Two production Runs were refused this way. After the change, new Runs on the same
+two purchases filled both.
+
+### An order's page read before its charge · J1, G1
+
+23 December 2026 · Baseline `471c500b2a`. An order booked from its confirmation
+mail waited for the bank charge before Cubby read its page. The store's own mail
+can now stand in for the charge under the conditions in the
+[work queue guide](work-queue.md). Live, 3 of 3 such Runs started without a person.
+From page request to saved items took 35 to 46 seconds.
+
+**Proof gap.** Undo after the later charge arrives is covered by Postgres tests and
+has not been seen on real data.
+
+### Order mails linked by a proven number · J1, G1
+
+23 December 2026 · Baseline `165f557948`. Mails about an order
+that one Purchase already had still asked a member, when several stores share the
+sender's address or the number's proof was not read. Live, 22 of 22 waiting mails
+from an address two stores share were linked to their Purchase. Mails whose number
+the member had set were linked too. These Runs were requested by hand.
 
 ### Worker memory checkpoints
 

@@ -555,6 +555,11 @@ describe("member prepare and commit identity fences", () => {
         betaId,
       );
       expect(await senderWebsiteVendors(ctx.db, paymentSender)).toEqual([]);
+      const platformSender = "no-reply@toasttab.com";
+      await importReceipt("ordering-platform", platformSender, beta.id);
+      expect(
+        await readSenderAttributions(ctx.db, [platformSender]),
+      ).toMatchObject([{ state: "shared", vendors: [], evidenceCount: 1 }]);
       const issuer = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Payment Issuer",
         website: "https://synthetic-issuer.example",

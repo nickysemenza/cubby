@@ -331,13 +331,13 @@ sequenceDiagram
     end
   end
   opt Pi has evidence to cite
-    Pi->>API: Cite the source and propose a photo
+    Pi->>API: Cite the source and its photo
     alt Investigate
       API->>API: Keep findings on the Run
     else Repair allowed and exact product verified
       API->>API: Fill missing cover with Undo
-    else Conflicting evidence
-      API->>API: Keep existing photo for review
+    else Cover already set or product unproven
+      API->>API: Save no photo and keep a finding
     end
   end
 ```
