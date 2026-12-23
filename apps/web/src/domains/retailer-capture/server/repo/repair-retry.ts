@@ -30,9 +30,9 @@ export const paid = sql<boolean>`EXISTS (SELECT 1 FROM ${financialTransactionAll
   WHERE paid."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("paid")})`;
 
 export const KEY_PREFIX = "purchase-gap:";
-/** The first sample, for the whole household. Read every Run before raising. */
+/** The sample, for the whole household. Read every Run before raising. */
 export const DAILY_LIMIT = 3;
-export const TOTAL_LIMIT = 10;
+export const TOTAL_LIMIT = 40;
 export const sampleRuns = and(
   eq(run.purpose, runPurpose.enum.purchase_repair),
   eq(run.trigger, runTrigger.enum.scheduled),
