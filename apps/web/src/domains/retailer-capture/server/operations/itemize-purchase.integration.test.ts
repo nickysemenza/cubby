@@ -4783,16 +4783,51 @@ Manage your subscription in your account settings.`,
     const PRINTED = `${NAMED}\n$11.00`;
     // The name again on its own line, which a joined title leaves out.
     const APP = "Birch Notes - Sketch & Plan";
-    const YEARLY = `${APP} Premium Subscription (Annual)`;
-    const REPEATED = `${APP}\nBirch Notes\nPremium Subscription (Annual)\n$11.00`;
+    const PLAN = "Premium Subscription (Annual)";
+    const YEARLY = `${APP} ${PLAN}`;
+    const SHORT = `Birch Notes ${PLAN}`;
+    const REPEATED = `${APP}\nBirch Notes\n${PLAN}\n$11.00`;
     it.each<[string, string, string[], string[], string]>([
       ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
       ["applied", "all lines to its first", [FULL], [NAME], PRINTED],
       ["applied", "all lines to two of them", [FULL], [JOINED], PRINTED],
       ["applied", "the first line to all", [NAME], [FULL], PRINTED],
-      ["applied", "a name and its plan", [YEARLY], [YEARLY], REPEATED],
-      ["applied", "a plan the reader left out", [YEARLY], [APP], REPEATED],
-      ["applied", "no plan the reader gave", [APP], [YEARLY], REPEATED],
+      // Each way to title it, against each way the reader can.
+      ...[YEARLY, SHORT, APP, "Birch Notes"].flatMap((own) =>
+        [YEARLY, SHORT, APP, "Birch Notes", PLAN].map(
+          (read): [string, string, string[], string[], string] => [
+            read === PLAN ? "readings_disagree" : "applied",
+            `"${own}" where the reader gives "${read}"`,
+            [own],
+            [read],
+            REPEATED,
+          ],
+        ),
+      ),
+      ...[
+        ["another item with its first word", "Birch Tray"],
+        ["a seller", "Synthetic store"],
+        ["part of its second word", "Birch No"],
+      ].flatMap(([what, second]) =>
+        [`${second} ${PLAN}`, second!].map(
+          (read): [string, string, string[], string[], string] => [
+            "readings_disagree",
+            `a name above ${what}, read as "${read}"`,
+            [YEARLY],
+            [read],
+            REPEATED.replace("\nBirch Notes\n", `\n${second}\n`),
+          ],
+        ),
+      ),
+      ...[SHORT, "Birch Notes"].map(
+        (read): [string, string, string[], string[], string] => [
+          "readings_disagree",
+          `a name repeated below the price, read as "${read}"`,
+          [YEARLY],
+          [read],
+          `${APP}\n${PLAN}\n$11.00\nBirch Notes`,
+        ],
+      ),
       [
         "not_printed",
         "a name and what follows its price",
