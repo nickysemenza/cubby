@@ -530,4 +530,15 @@ describe("USPS Informed Delivery digests", () => {
       labelledDay("Arriving on Friday, Dec 11", EXPECTED_LABEL, "2026-12-08"),
     ).toBe("2026-12-11");
   });
+
+  it("reads real months and days only, and next year's January", () => {
+    const day = (text: string, received = "2026-12-08") =>
+      labelledDay(`Arrives ${text}`, EXPECTED_LABEL, received);
+    expect(day("Jan 4")).toBe("2027-01-04");
+    expect(day("Sept 9, 2026")).toBe("2026-09-09");
+    expect(day("12/9/26")).toBe("2026-12-09");
+    expect(day("Marble 5")).toBeNull();
+    expect(day("Feb 30, 2026")).toBeNull();
+    expect(day("Feb 29", "2024-12-08")).toBeNull();
+  });
 });

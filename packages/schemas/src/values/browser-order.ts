@@ -1,4 +1,7 @@
-/** Match the printed number used by Chrome at import. Preserve every suffix. */
+/**
+ * The number a page prints, with its label, as `cubby-capture` keys it. Find a
+ * Purchase with `normalizeOrderKey`, which also drops the label.
+ */
 export const browserOrderKey = (value: string) =>
   value.trim().replace(/^#\s*/u, "").toUpperCase();
 

@@ -11,7 +11,8 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
-import { shiftPlainDate } from "~/lib/household-date";
+import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
+import { calendarDay, printedMonth } from "~/lib/printed-date";
 import { senderAddress } from "~/lib/vendor/domains";
 
 type ShipmentEventKind = z.infer<typeof shipmentEventKind>;
@@ -223,44 +224,22 @@ export function carrierWordingStatus(text: string): ShipmentEventKind | null {
   return null;
 }
 
-const MONTHS = [
-  "jan",
-  "feb",
-  "mar",
-  "apr",
-  "may",
-  "jun",
-  "jul",
-  "aug",
-  "sep",
-  "oct",
-  "nov",
-  "dec",
-];
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
 /** A real calendar day, inferring the year from the notice when it prints none. */
-function calendarDay(
+function noticeDay(
   month: number,
   day: number,
   year: number | null,
   receivedDay: string | null,
 ) {
-  const fallback = receivedDay ? Number(receivedDay.slice(0, 4)) : null;
-  const fullYear = year === null ? fallback : year < 100 ? 2000 + year : year;
-  if (fullYear === null || month < 1 || month > 12) return null;
-  const value = `${fullYear}-${pad(month)}-${pad(day)}`;
-  const parsed = new Date(`${value}T00:00:00Z`);
-  if (parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day)
-    return null;
+  if (year !== null)
+    return calendarDay(year < 100 ? 2000 + year : year, month, day);
+  if (!receivedDay) return null;
+  const received = Number(receivedDay.slice(0, 4));
+  const value = calendarDay(received, month, day);
   // A yearless December notice about January is next year's January.
-  if (year === null && receivedDay && value < receivedDay) {
-    const daysBehind =
-      (Date.parse(`${receivedDay}T00:00:00Z`) - parsed.getTime()) / 86_400_000;
-    if (daysBehind > 180) return `${fullYear + 1}-${pad(month)}-${pad(day)}`;
-  }
-  return value;
+  return value && plainDateDaysBetween(value, receivedDay) > 180
+    ? calendarDay(received + 1, month, day)
+    : value;
 }
 
 /**
@@ -295,9 +274,9 @@ function dayAfter(
       tail,
     );
   if (named) {
-    const month = MONTHS.indexOf(named[1]!.slice(0, 3).toLowerCase()) + 1;
-    if (month > 0)
-      return calendarDay(
+    const month = printedMonth(named[1]!);
+    if (month)
+      return noticeDay(
         month,
         Number(named[2]),
         named[3] ? Number(named[3]) : null,
@@ -309,7 +288,7 @@ function dayAfter(
       tail,
     );
   return numeric
-    ? calendarDay(
+    ? noticeDay(
         Number(numeric[1]),
         Number(numeric[2]),
         numeric[3] ? Number(numeric[3]) : null,

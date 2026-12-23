@@ -383,6 +383,15 @@ describe("Tier 1 lifecycle and bundle cues", () => {
         jsonLd: [{ "@type": "Order", orderStatus: "OrderCancelled" }],
       }),
     ).toEqual(["order_status_ordercancelled"]);
+    // Order matching drops a printed label; counting a page's orders must not.
+    expect(
+      pageConflictCues({
+        jsonLd: ["Order #1001", "Return #1001"].map((orderNumber) => ({
+          "@type": "Order",
+          orderNumber,
+        })),
+      }),
+    ).toEqual(["order_identity_conflict"]);
     expect(
       pageConflictCues({
         compactText: "Order total $10.00",

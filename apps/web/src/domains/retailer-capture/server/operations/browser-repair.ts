@@ -2996,7 +2996,7 @@ async function validateMissingOrderFindings(
     ) {
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        `Finding ${finding.id} must match the observed order ID and detail URL. If you include a date, match the labeled order date on that detail page (ISO or full English month) or its Order JSON-LD.`,
+        `Finding ${finding.id} must match the observed order ID and detail URL. If you include a date, match the labeled order date on that detail page (ISO or English month) or its Order JSON-LD.`,
       );
     }
   }

@@ -20,6 +20,7 @@ import {
   normalizeOrderKey,
 } from "~/domains/purchase-money/server/policy/order-identity";
 import { formatCurrency } from "~/lib/number-format";
+import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
   BrowserClipBundle,
   BrowserExtractedOrder,
@@ -36,7 +37,6 @@ import {
   isAnsweredByRecord,
   lacksOnlyPaidAmount,
   normalizeCountedLineAmounts,
-  normalizeExtractedDate,
   orderFromJsonLd,
   outingFromJsonLd,
   pageConflictCues,

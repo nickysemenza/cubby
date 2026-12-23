@@ -12,6 +12,7 @@ import type {
 
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import type { MailRuleCandidate } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { normalizeExtractedDate } from "~/lib/printed-date";
 import { senderAddress } from "~/lib/vendor/domains";
 
 export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-12-09.1";
@@ -67,31 +68,6 @@ export function mailHasReversal(subject: string | null, text: string) {
     EXCLUDED_SUBJECT.test(normalized(subject ?? "")) ||
     BODY_REVERSAL.test(normalized(text))
   );
-}
-
-const MONTHS = [
-  "january",
-  "february",
-  "march",
-  "april",
-  "may",
-  "june",
-  "july",
-  "august",
-  "september",
-  "october",
-  "november",
-  "december",
-];
-
-function statedDay(month: string, day: string, year: string) {
-  const index = MONTHS.indexOf(month.toLowerCase());
-  if (index < 0) return null;
-  const value = `${year}-${String(index + 1).padStart(2, "0")}-${day.padStart(2, "0")}`;
-  const parsed = new Date(`${value}T00:00:00Z`);
-  return parsed.getUTCMonth() === index && parsed.getUTCDate() === Number(day)
-    ? value
-    : null;
 }
 
 /**
@@ -242,11 +218,8 @@ export function carrierNotices(evidence: {
   const trackingNumber = match?.groups?.trackingNumber;
   if (!match || !trackingNumber) return [];
   if (!evidence.text.replaceAll(/\s/gu, "").includes(trackingNumber)) return [];
-  const day = statedDay(
-    match.groups?.month ?? "",
-    match.groups?.day ?? "",
-    match.groups?.year ?? "",
-  );
+  const { month, day: date, year } = match.groups!;
+  const day = normalizeExtractedDate(`${month} ${date}, ${year}`);
   if (!day) return [];
   return [
     {

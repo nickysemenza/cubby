@@ -10,6 +10,7 @@ import { escapeRegExp } from "es-toolkit";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatDecimal } from "~/lib/number-format";
+import { normalizeExtractedDate } from "~/lib/printed-date";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import {
@@ -18,7 +19,6 @@ import {
   includedDiscount,
   jsonLdConflicts,
   jsonLdOrderIds,
-  normalizeExtractedDate,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";

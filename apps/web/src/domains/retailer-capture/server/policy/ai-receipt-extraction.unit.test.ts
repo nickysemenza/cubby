@@ -5,7 +5,6 @@ import {
   conservationRefusal,
   isCleanPaymentMethod,
   normalizeCountedLineAmounts,
-  normalizeExtractedDate,
   orderFromJsonLd,
   outingFromJsonLd,
   previewOnlyReasons,
@@ -161,20 +160,6 @@ describe("preview-only orders", () => {
 });
 
 describe("date normalization for capture ingestion", () => {
-  it("normalizes printed receipt dates into ISO calendar days", () => {
-    expect(normalizeExtractedDate("2026-04-05")).toBe("2026-04-05");
-    expect(normalizeExtractedDate("April 5, 2026")).toBe("2026-04-05");
-    expect(normalizeExtractedDate("Apr 5, 2026")).toBe("2026-04-05");
-    expect(normalizeExtractedDate("5 Apr 2026")).toBe("2026-04-05");
-    expect(normalizeExtractedDate("04/05/2026")).toBe("2026-04-05");
-    expect(normalizeExtractedDate("2026-04-05T14:30:00")).toBe("2026-04-05");
-    expect(normalizeExtractedDate("2026-04-05T14:30:00Z")).toBe(
-      "2026-04-05T14:30:00Z",
-    );
-    expect(normalizeExtractedDate("not a date")).toBeNull();
-    expect(normalizeExtractedDate("2026-02-30")).toBeNull();
-  });
-
   it("produces valid ingest input from printed human dates", () => {
     const extracted = orderFromJsonLd([order("Visa")])!;
     const out = captureInputFromExtraction(
