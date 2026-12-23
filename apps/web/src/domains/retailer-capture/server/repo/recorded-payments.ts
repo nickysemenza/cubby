@@ -5,7 +5,10 @@ import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
-import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import {
+  isOldObserved,
+  POSTING_WINDOW_DAYS,
+} from "~/domains/financial-transaction/server/policy/settlement-window";
 import { resolveAccountPurchaserId } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -102,7 +105,7 @@ export async function onAnothersCard(
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount or a total labelled
- * estimated, which a pending charge does not settle, and for a date
+ * estimated, which only a final charge settles, and for a date
  * printed without its year also a day near it on that very card. For a mail,
  * itself of about that day, the card may stay unprinted. Where the
  * page alone shows whose login it is, `proof` says if both readings give its
@@ -206,7 +209,10 @@ export async function checkRecordedPayment(
     (!payments.length ||
       paid !== totalMinor ||
       (totalEstimated &&
-        payments.some((one) => !/^(?:posted|observed)$/u.test(one.status))))
+        payments.some(
+          ({ status, paidAt }) =>
+            status !== "posted" && !isOldObserved(status, paidAt),
+        )))
   )
     refuse(
       "needs_member",

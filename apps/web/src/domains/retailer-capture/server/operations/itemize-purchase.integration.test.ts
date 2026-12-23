@@ -2735,21 +2735,43 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(itemize)).toBe("order_unclear");
     });
 
+    type Status = typeof financialTransaction.$inferInsert.status;
+    async function charged(target: { id: PurchaseId }, status: Status) {
+      const [link] = await q()
+        .select({ id: financialTransactionAllocation.transactionId })
+        .from(financialTransactionAllocation)
+        .where(allocated(target));
+      await q()
+        .update(financialTransaction)
+        .set({ status })
+        .where(eq(financialTransaction.id, link!.id));
+    }
+
     it.each(["pending", "expected", "void"] as const)(
       "refuses while the charge is %s",
       async (status) => {
         const { target, itemize } = await estimated();
-        const [link] = await q()
-          .select({ id: financialTransactionAllocation.transactionId })
-          .from(financialTransactionAllocation)
-          .where(allocated(target));
-        await q()
-          .update(financialTransaction)
-          .set({ status })
-          .where(eq(financialTransaction.id, link!.id));
+        await charged(target, status);
         expect(await refusal(itemize)).toBe("needs_member");
       },
     );
+
+    it("takes a charge without a bank status only once it is old", async () => {
+      const { target, itemize } = await estimated();
+      await charged(target, "observed");
+      const daysLater = (days: number) =>
+        vi.setSystemTime(Date.parse(DAY) + days * 86_400_000);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        daysLater(1);
+        expect(await refusal(itemize)).toBe("needs_member");
+        daysLater(15);
+        applied(await itemize());
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
 
     it("refuses without a payment, or with one a cent off", async () => {
       const { target, itemize } = await estimated();
