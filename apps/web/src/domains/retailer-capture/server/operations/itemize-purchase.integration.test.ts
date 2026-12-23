@@ -78,6 +78,7 @@ import { ingestAndSettleRetailerCaptures } from "~/domains/purchase-import/serve
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
+import { publishSourceOrderReconciliation } from "~/domains/purchase-import/server/repo/reconciliation-publication";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
@@ -3189,12 +3190,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
-    it("undoes exactly beside what the mail's own import stored", async () => {
-      const home = await household();
-      const target = await bankPurchase(home, { orderId: ORDER });
-      const mail = await receive(home, target, { linked: false });
-      // The import read the total and no items.
-      await appendOrderEvidence(ctx.db, [
+    /** What the mail's own import reads and settles before any repair Run. */
+    const importMail = async (
+      home: Household,
+      target: Parameters<typeof repairRun>[1],
+      mail: { emailId: EmailId; rawChecksum: string },
+      items: { title: string; amount: number }[],
+    ) => {
+      const { run: active } = await repairRun(home, target);
+      const [stored] = await appendOrderEvidence(ctx.db, [
         {
           orderKey: sourceOrderKey({
             vendorId: home.vendor.id,
@@ -3205,7 +3209,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ledgerPartyId: home.party.id,
             vendorId: home.vendor.id,
             vendorAccountId: null,
-            runId: (await repairRun(home, target)).run.id,
+            runId: active.id,
             source: {
               kind: "mail_message",
               externalKey: "gmail:synthetic-mailbox:synthetic-a",
@@ -3219,7 +3223,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 merchant: home.vendor.name,
                 currency: "USD",
                 printedGrandTotal: 20,
-                lines: [],
+                lines: items.map((item) => ({
+                  ...item,
+                  quantity: 1,
+                  lineKind: "principal",
+                })),
                 payments: [{ amount: 20, tender: "card" }],
               },
             },
@@ -3228,8 +3236,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           }),
         },
       ]);
-      await reconcileObservation();
+      const outcome = await reconcileObservation();
       await reconcileEmail(ctx.db, mail.emailId);
+      return { observationId: stored!.id, runId: active.id, outcome };
+    };
+
+    it("undoes exactly beside what the mail's own import stored", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, { linked: false });
+      // The import read the total and no items.
+      await importMail(home, target, mail, []);
       const all = async () => ({
         ...(await stateOf(target.id)),
         ...(await mailState()),
@@ -3245,6 +3262,102 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await lines(target.id)).toMatchObject(ITEMS);
       await undo(target.id, receipt.receiptRef);
       expect(await all()).toEqual(before);
+    });
+
+    describe("when the import named the purchase of the order itself", () => {
+      const reviews = async () =>
+        (
+          await q()
+            .select()
+            .from(decision)
+            .where(eq(decision.field, "importReview"))
+        ).map(({ id: _id, ...row }) => row);
+      /** The import's own reading, held for a member's review. */
+      const held = async (options: Parameters<typeof bankPurchase>[1]) => {
+        const home = await household();
+        const target = await bankPurchase(home, options);
+        const mail = await receive(home, target, { linked: false });
+        await q()
+          .insert(decision)
+          .values({
+            channel: "assignment",
+            kind: "set",
+            subject: `order:vendor:${home.vendor.id}:${ORDER}`,
+            slot: "purchaseId",
+            field: "purchaseId",
+            value: target.id,
+            actorKind: "agent",
+          });
+        const read = await importMail(home, target, mail, [
+          { title: "Pine mug", amount: 12 },
+          { title: "Oak tray", amount: 8 },
+        ]);
+        expect(read.outcome).toMatchObject([{ result: { kind: "conflict" } }]);
+        await publishSourceOrderReconciliation(
+          ctx.db,
+          { ...read, purchaseId: target.id },
+          ctx.actor,
+        );
+        expect(await reviews()).toMatchObject([
+          { value: { status: "pending" } },
+        ]);
+        return { home, target, mail };
+      };
+
+      it("itemizes the one placeholder, closes that review, and undoes all of it", async () => {
+        const { home, target, mail } = await held({ orderId: ORDER });
+        const all = async () => ({
+          ...(await stateOf(target.id)),
+          ...(await mailState()),
+          reviews: await reviews(),
+          imported: await q()
+            .select()
+            .from(sourceOrderObservation)
+            .where(eq(sourceOrderObservation.purchaseId, target.id)),
+        });
+        const before = await all();
+        expect(before.imported).toHaveLength(1);
+        const { itemize } = await repairRun(home, target);
+
+        const receipt = applied(await itemize(mail.cite));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect(await reviews()).toEqual([]);
+
+        await undo(target.id, receipt.receiptRef);
+        expect(await all()).toEqual(before);
+      });
+
+      it("keeps a review of another source open", async () => {
+        const { home, target, mail } = await held({ orderId: ORDER });
+        const [review] = await reviews();
+        const other = {
+          ...review!,
+          slot: `work:import-review:${crypto.randomUUID()}`,
+          value: jsonSnapshot.parse(
+            JSON.parse(
+              JSON.stringify(review!.value).replaceAll(
+                "synthetic-mailbox:synthetic-a",
+                "synthetic-mailbox:synthetic-b",
+              ),
+            ),
+          ),
+        };
+        await q().insert(decision).values(other);
+        const { itemize } = await repairRun(home, target);
+        applied(await itemize(mail.cite));
+        expect(await reviews()).toEqual([other]);
+      });
+
+      it.each<[string, Parameters<typeof bankPurchase>[1]]>([
+        ["has no order number", {}],
+        ["is paid by a pending charge", { orderId: ORDER, status: "pending" }],
+      ])("still asks when the purchase %s", async (_what, options) => {
+        const { home, target, mail } = await held(options);
+        const before = await evidence();
+        const { itemize } = await repairRun(home, target);
+        expect(await refusal(() => itemize(mail.cite))).toBe("needs_member");
+        expect(await evidence()).toEqual(before);
+      });
     });
 
     it("takes a recorded invoice number the reader leaves out, and only that", async () => {

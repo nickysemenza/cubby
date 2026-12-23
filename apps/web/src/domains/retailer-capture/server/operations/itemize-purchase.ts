@@ -42,6 +42,7 @@ import {
 } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import { closeOrderSourceReviews } from "~/domains/run/server/repo/import-review-gaps";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import type {
@@ -877,6 +878,10 @@ async function writeItemization(
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
     heldCopies: settled,
+    closedReviews: await closeOrderSourceReviews(tx, target.id, {
+      externalKey: observation.sourceExternalKey,
+      checksum: observation.checksum,
+    }),
     orderSubjects,
     before: parts?.before ?? before,
     after,

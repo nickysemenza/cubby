@@ -1,6 +1,7 @@
 import {
   runEntityId,
   type LedgerPartyId,
+  type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -119,7 +120,7 @@ export async function loadRunReportedWork(
   });
 }
 
-const notify = (tx: DrizzleTransaction, entity: string) =>
+const notify = (tx: Database | DrizzleTransaction, entity: string) =>
   recordChange(tx, {
     kind: "projection",
     categories: ["ai", "problems", entity],
@@ -442,6 +443,57 @@ export async function keepRecordedImportReview(
     status: "rejected",
   });
   return true;
+}
+
+export const closedImportReview = z.object({
+  subject: z.string(),
+  slot: z.string(),
+  value: z.json(),
+  at: z.iso.datetime(),
+});
+
+/** Close what this source's own import asked about its order on the Purchase.
+ * An undo opens the returned reviews again. */
+export async function closeOrderSourceReviews(
+  tx: Database,
+  purchaseId: PurchaseId,
+  source: { externalKey: string; checksum: string },
+) {
+  const review = { proposedFix: { kind: "reconcile_source_order", source } };
+  const closed = await getDb(tx)
+    .delete(decision)
+    .where(
+      and(
+        eq(decision.subject, `purchase:${purchaseId}`),
+        eq(decision.field, field),
+        sql`${decision.value} @> ${JSON.stringify({ status: PENDING, review })}::jsonb`,
+      ),
+    )
+    .returning();
+  if (closed.length) await notify(tx, "purchase");
+  return closed.map((row) =>
+    closedImportReview.parse({ ...row, at: row.at.toISOString() }),
+  );
+}
+
+export async function reopenImportReviews(
+  tx: Database,
+  closed: z.output<typeof closedImportReview>[],
+) {
+  if (!closed.length) return;
+  await getDb(tx)
+    .insert(decision)
+    .values(
+      closed.map((row) => ({
+        ...row,
+        channel: "assignment" as const,
+        kind: "set" as const,
+        field,
+        actorKind: "system" as const,
+        at: new Date(row.at),
+      })),
+    );
+  await notify(tx, "purchase");
 }
 
 /** Identical packet evidence can close a legacy shipment investigation. */

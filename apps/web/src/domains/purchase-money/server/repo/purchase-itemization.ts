@@ -43,6 +43,10 @@ import { loadExpenseAllocations } from "~/domains/household-contribution/server/
 import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
+import {
+  closedImportReview,
+  reopenImportReviews,
+} from "~/domains/run/server/repo/import-review-gaps";
 import type { Database } from "~/server/db";
 import {
   edgeScopeWhere,
@@ -333,6 +337,8 @@ const receiptSchema = z.object({
       }),
     )
     .default([]),
+  /** What the source's own import still asked, which this write closed. */
+  closedReviews: z.array(closedImportReview).default([]),
   effectiveVendorId: z.string(),
   orderSubjects: z.array(z.string()),
   /** Each order or Email decision the write changed, as it stood before. */
@@ -712,6 +718,7 @@ export async function recordItemization(
     | "observationId"
     | "effectiveVendorId"
     | "createdExpenseIds"
+    | "closedReviews"
     | "joined"
   > & {
     purchaseId: PurchaseId;
@@ -1054,6 +1061,7 @@ export async function undoPurchaseItemization(
         .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
       if (question) await reopenNeedsYouQuestion(tx, question);
     }
+    await reopenImportReviews(tx, receipt.closedReviews);
 
     const by = decisionActor(actor);
     await q.insert(decision).values([
