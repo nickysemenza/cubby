@@ -748,15 +748,20 @@ export class PurchaseImportRunAgent
           ? [models.escalation]
           : [models.escalation, QUALITY_MODEL]
         : [],
-      ask: (model, request) =>
-        this.askEscalation(model, request, attempts?.ordinaryEvidence()?.text),
+      ask: (model, request, generation) =>
+        this.askEscalation(
+          model,
+          request,
+          attempts?.ordinaryEvidence()?.text,
+          generation,
+        ),
     });
     const webResearch = coordinatorWebResearch({
       store: {
         read: (key) => this.readState(key),
         write: (key, value) => this.writeState(key, value),
       },
-      ask: (request) =>
+      ask: (request, generation) =>
         this.askWebResearch(
           WEB_RESEARCH_PROMPT,
           [
@@ -764,6 +769,7 @@ export class PurchaseImportRunAgent
             `Facts:\n${request.facts ?? "(none)"}`,
             `Question: ${request.question}`,
           ].join("\n\n"),
+          generation,
         ),
     });
     const reserveExtraction = async (
@@ -905,8 +911,18 @@ export class PurchaseImportRunAgent
             (api, context) => this.toolProgressStamp(api, context),
             purpose,
             (error) => this.report(error),
-            (request, callId) => escalation.escalate(request, callId),
-            (request, callId) => webResearch.research(request, callId),
+            async (request, api, context) =>
+              escalation.escalate(
+                request,
+                String(api.taskId),
+                await this.toolGeneration(api, context),
+              ),
+            async (request, api, context) =>
+              webResearch.research(
+                request,
+                String(api.taskId),
+                await this.toolGeneration(api, context),
+              ),
             attempts ? () => attempts.source() : undefined,
           ),
           ...(attempts
@@ -1555,56 +1571,25 @@ export class PurchaseImportRunAgent
    * One escalated question to a stronger model, outside the conversation: the
    * coordinator keeps its model, cache and writes (`escalation.ts`).
    */
-  private async askEscalation(
+  private askEscalation(
     model: SupportedChatModel,
     request: EscalationRequest,
     evidence: string | undefined,
-  ): Promise<{ text: string } | { refused: string }> {
-    const target = cubbyAgentModel(model, this.agentEnv.fixedModel);
-    const resolved = this.piModels?.getModel(target.provider, target.modelId);
-    if (!resolved)
-      return { refused: `Escalation model ${model} is unavailable` };
-    this.requestStartedAt = Date.now();
-    this.requestTransport = "unknown";
-    this.requestGateway = undefined;
-    const previousOperation = this.activeOperation;
-    this.activeOperation = "agent.escalation";
-    let message: AssistantMessage;
-    try {
-      message = await this.piModels!.completeSimple(
-        resolved,
-        {
-          systemPrompt: ESCALATION_QUESTION_PROMPT,
-          messages: [
-            {
-              role: "user",
-              timestamp: Date.now(),
-              content: [
-                `Email:\n${evidence ?? "(The compact Email text is incomplete or has attachments; rely on the facts.)"}`,
-                `Facts the agent established:\n${request.facts ?? "(none)"}`,
-                `Question (${request.category}): ${request.question}`,
-              ].join("\n\n"),
-            },
-          ],
-        },
-        { reasoning: "medium" },
-      );
-    } finally {
-      this.activeOperation = previousOperation;
-    }
-    // The question's context breakdown is not a coordinator turn's.
-    await this.recorder.settled();
-    this.recorder.take(CONTEXT_SCOPE);
-    await this.recordUsage(message, "agent.escalation");
-    if (message.stopReason === "error")
-      return { refused: message.errorMessage || "model error without text" };
-    const text = message.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("\n")
-      .trim();
-    return text
-      ? { text }
-      : { refused: "The escalation model returned no text" };
+    generation: string | undefined,
+  ) {
+    return this.askOutsideConversation({
+      operation: "agent.escalation",
+      label: "Escalation",
+      model,
+      systemPrompt: ESCALATION_QUESTION_PROMPT,
+      question: [
+        `Email:\n${evidence ?? "(The compact Email text is incomplete or has attachments; rely on the facts.)"}`,
+        `Facts the agent established:\n${request.facts ?? "(none)"}`,
+        `Question (${request.category}): ${request.question}`,
+      ].join("\n\n"),
+      options: { reasoning: "medium" },
+      generation,
+    });
   }
 
   /**
@@ -1612,15 +1597,44 @@ export class PurchaseImportRunAgent
    * hosted web search, outside the conversation. Each purpose builds its own
    * outbound prompt and question.
    */
-  private async askWebResearch(
-    prompt: string,
+  private askWebResearch(
+    systemPrompt: string,
     question: string,
-    generation?: string,
-  ): Promise<{ text: string } | { refused: string; fundingRefused?: boolean }> {
-    const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
+    generation: string | undefined,
+  ) {
+    return this.askOutsideConversation({
+      operation: "agent.web_research",
+      label: "Web research",
+      model: STANDARD_MODEL,
+      systemPrompt,
+      question,
+      options: {
+        reasoning: "low",
+        requiresHostedSearch: true,
+        onPayload: (payload, model) => withHostedWebSearch(payload, model.api),
+      },
+      generation,
+    });
+  }
+
+  /** One question to one model that never joins the coordinator's transcript. */
+  private async askOutsideConversation(input: {
+    operation: "agent.escalation" | "agent.web_research";
+    label: string;
+    model: SupportedChatModel;
+    systemPrompt: string;
+    question: string;
+    options: FundedStreamOptions & { reasoning: "low" | "medium" };
+    /** The dispatch generation of the request that issued the tool call. */
+    generation: string | undefined;
+  }): Promise<
+    { text: string } | { refused: string; fundingRefused?: boolean }
+  > {
+    const { operation, label, generation } = input;
+    const target = cubbyAgentModel(input.model, this.agentEnv.fixedModel);
     const resolved = this.piModels?.getModel(target.provider, target.modelId);
     if (!resolved)
-      return { refused: `Web research model ${STANDARD_MODEL} is unavailable` };
+      return { refused: `${label} model ${input.model} is unavailable` };
     // A resumed tool can start before the next GenerationTask restores this.
     if (generation && this.requestGeneration !== generation) {
       this.requestGeneration = generation;
@@ -1629,35 +1643,27 @@ export class PurchaseImportRunAgent
     this.requestStartedAt = Date.now();
     this.requestTransport = "unknown";
     this.requestGateway = undefined;
-    const searchOptions = {
-      reasoning: "low",
-      requiresHostedSearch: true,
-      onPayload: (payload, model) => withHostedWebSearch(payload, model.api),
-    } satisfies FundedStreamOptions & { reasoning: "low" };
     const previousOperation = this.activeOperation;
-    this.activeOperation = "agent.web_research";
+    this.activeOperation = operation;
     let message: AssistantMessage;
     try {
       message = await this.piModels!.completeSimple(
         resolved,
         {
-          systemPrompt: prompt,
+          systemPrompt: input.systemPrompt,
           messages: [
-            {
-              role: "user",
-              timestamp: Date.now(),
-              content: question,
-            },
+            { role: "user", timestamp: Date.now(), content: input.question },
           ],
         },
-        searchOptions,
+        input.options,
       );
     } finally {
       this.activeOperation = previousOperation;
     }
+    // The question's context breakdown is not a coordinator turn's.
     await this.recorder.settled();
     this.recorder.take(CONTEXT_SCOPE);
-    await this.recordUsage(message, "agent.web_research");
+    await this.recordUsage(message, operation);
     if (message.stopReason === "error")
       return {
         refused: message.errorMessage || "model error without text",
@@ -1667,7 +1673,7 @@ export class PurchaseImportRunAgent
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n")
       .trim();
-    return text ? { text } : { refused: "Web research returned no text" };
+    return text ? { text } : { refused: `${label} model returned no text` };
   }
 
   async onRequest(request: Request): Promise<Response> {
