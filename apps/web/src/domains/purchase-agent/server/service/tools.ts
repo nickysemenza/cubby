@@ -227,12 +227,14 @@ export function runAgentTools(
   /** Move the current work item to the escalation model (`escalation.ts`). */
   escalate?: (
     request: z.infer<ToolInputs["escalate_import_work"]>,
-    callId: string,
+    api: ToolExecutionApi,
+    context: Context,
   ) => Promise<object>,
   /** One cited web answer, capped per Email (`web-research.ts`). */
   research?: (
     request: z.infer<ToolInputs["research_web"]>,
-    callId: string,
+    api: ToolExecutionApi,
+    context: Context,
   ) => Promise<object>,
   /**
    * The Email the model is working on before this claim. A Mail claim of
@@ -249,7 +251,7 @@ export function runAgentTools(
         if (!research) throw new Error("This Run has no web research");
         return result(
           await step(api, context, "research-web", () =>
-            research(args, String(api.taskId)),
+            research(args, api, context),
           ),
         );
       },
@@ -261,7 +263,7 @@ export function runAgentTools(
         if (!escalate) throw new Error("This Run has no escalation model");
         return result(
           await step(api, context, "escalate", () =>
-            escalate(args, String(api.taskId)),
+            escalate(args, api, context),
           ),
         );
       },
