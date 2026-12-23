@@ -66,6 +66,7 @@ import type { Database } from "~/server/db";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 const MODEL_CONCURRENCY = 2;
+const MAX_ROW_ASKS = 3;
 const ASK_FOR_MS = 45_000;
 const BUDGET_MESSAGE = "This call ran out of time to ask. Run it again.";
 
@@ -82,6 +83,7 @@ export type CatalogTablePorts = {
     products: readonly CatalogPromptProduct[],
     existingTables: readonly CatalogPromptTable[],
     runId: RunId | null,
+    options?: { force?: boolean },
   ): Promise<{ layout: CatalogLayoutOutput; answerHash: string }>;
   rows(
     db: Database,
@@ -124,7 +126,14 @@ const structuredHash = async <T>(
   );
 
 export const catalogTablePorts: CatalogTablePorts = {
-  layout: async (db, categoryName, products, existingTables, runId) => {
+  layout: async (
+    db,
+    categoryName,
+    products,
+    existingTables,
+    runId,
+    options,
+  ) => {
     const req = CATALOG_LAYOUT_FEATURE.request(
       categoryName,
       products,
@@ -135,6 +144,7 @@ export const catalogTablePorts: CatalogTablePorts = {
         db,
         operation: "catalogLayout",
         ...(runId && { runId }),
+        ...(options?.force && { force: true }),
       }),
       answerHash: await structuredHash(CATALOG_LAYOUT_FEATURE, req),
     };
@@ -193,9 +203,9 @@ function splitValidRows(
 }
 
 /**
- * Ask for one batch and validate: each item must appear once with a valid table
- * (or null). Retry missing/duplicate/invalid items once with `force: true` so a
- * stored bad Answer is bypassed and superseded; fail if still invalid.
+ * Ask for one batch until every item appears once with a valid table (or null).
+ * Only the bad items are asked again. A repeat of the identical question is
+ * forced, so a stored bad Answer is replaced; a smaller one may reuse its Answer.
  */
 async function askValidatedBatch(
   db: Database,
@@ -204,43 +214,30 @@ async function askValidatedBatch(
   batch: readonly CatalogInput[],
   runId: RunId | null,
   ports: CatalogTablePorts,
-  deadline?: number,
+  deadline = Number.POSITIVE_INFINITY,
 ): Promise<RawCatalogPlacement<CatalogInput>[]> {
-  if (deadline !== undefined && Date.now() > deadline)
-    throw new AskBudgetError();
-  const promptTables = tables.map(toTable);
-  const first = await ports.rows(
-    db,
-    categoryName,
-    promptTables,
-    batch.map(toProduct),
-    runId,
-  );
-  const { good, bad } = splitValidRows(
-    batch,
-    tables,
-    first.rows,
-    first.answerHash,
-  );
-  if (!bad.length) return good;
-
-  if (deadline !== undefined && Date.now() > deadline)
-    throw new AskBudgetError();
-  const retried = await ports.rows(
-    db,
-    categoryName,
-    promptTables,
-    bad.map(toProduct),
-    runId,
-    { force: true },
-  );
-  const second = splitValidRows(bad, tables, retried.rows, retried.answerHash);
-  if (second.bad.length) {
-    throw new Error(
-      "Model returned missing, duplicate or invalid table assignments.",
+  const placed: RawCatalogPlacement<CatalogInput>[] = [];
+  let pending = batch;
+  let force = false;
+  for (let attempt = 0; attempt < MAX_ROW_ASKS; attempt += 1) {
+    if (Date.now() > deadline) throw new AskBudgetError();
+    const { rows, answerHash } = await ports.rows(
+      db,
+      categoryName,
+      tables.map(toTable),
+      pending.map(toProduct),
+      runId,
+      { force },
     );
+    const { good, bad } = splitValidRows(pending, tables, rows, answerHash);
+    placed.push(...good);
+    if (!bad.length) return placed;
+    force = bad.length === pending.length;
+    pending = bad;
   }
-  return [...good, ...second.good];
+  throw new Error(
+    "Model returned missing, duplicate or invalid table assignments.",
+  );
 }
 
 /** Place one new, renamed or recategorized Product into its category's existing layout. */
@@ -284,11 +281,15 @@ export async function placeCatalogProduct(
   const validTable =
     row.catalogEntry?.tableId == null ||
     tables.some((t) => t.id === row.catalogEntry?.tableId);
-  if (row.catalogEntry?.cellsHash === row.inputsHash && validTable)
+  const pinnedId = await findGroupSiblingTableId(db, row);
+  const pinnedAt = tables.findIndex((t) => t.id === pinnedId);
+  const pinned = tables[pinnedAt];
+  const ownAt = tables.findIndex((t) => t.id === row.catalogEntry?.tableId);
+  // Mates settle on the first table any of them is in, as the daily pass selects.
+  const split = pinnedAt >= 0 && (ownAt < 0 || pinnedAt < ownAt);
+  if (row.catalogEntry?.cellsHash === row.inputsHash && validTable && !split)
     return false;
 
-  const pinnedId = await findGroupSiblingTableId(db, row);
-  const pinned = pinnedId ? tables.find((t) => t.id === pinnedId) : undefined;
   const askTables = pinned ? [pinned] : tables;
   const [decoded] = await askValidatedBatch(
     db,
@@ -468,14 +469,24 @@ export async function layoutCatalogCategories(
     let planned: PlannedCatalogTable[];
     try {
       if (Date.now() > deadline) throw new AskBudgetError();
-      const { layout } = await ports.layout(
-        db,
-        cat.name,
-        sampleForLayout(cat.rows).map(toProduct),
-        relayout ? [] : existing.map(toTable),
-        runId,
-      );
-      planned = mergeCatalogLayout(existing, layout.tables, relayout, cat.name);
+      const keep = relayout ? [] : existing;
+      const askLayout = async (force: boolean) =>
+        mergeCatalogLayout(
+          keep,
+          (
+            await ports.layout(
+              db,
+              cat.name,
+              sampleForLayout(cat.rows).map(toProduct),
+              keep.map(toTable),
+              runId,
+              { force },
+            )
+          ).layout.tables,
+        );
+      planned = await askLayout(false);
+      if (!planned.length) planned = await askLayout(true);
+      if (!planned.length) throw new Error("Model returned no usable tables.");
     } catch (error) {
       failures.push({
         categoryId: cat.shortcode,

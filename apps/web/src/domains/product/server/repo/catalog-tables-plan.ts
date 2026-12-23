@@ -70,15 +70,13 @@ function sanitizeColumns(
   return out;
 }
 
-/** Merge proposed layout; without `relayout`, existing tables/columns stay sticky. */
+/** Merge a proposed layout into the tables to keep, whose columns stay. Empty when nothing usable. */
 export function mergeCatalogLayout(
   existing: readonly PlannedCatalogTable[],
   proposed: readonly {
     title: string;
     columns: readonly CatalogTableColumn[];
   }[],
-  relayout: boolean,
-  fallbackTitle: string,
 ): PlannedCatalogTable[] {
   const byTitle = new Map<
     string,
@@ -90,7 +88,7 @@ export function mergeCatalogLayout(
     if (title && !byTitle.has(norm))
       byTitle.set(norm, { title, columns: t.columns });
   }
-  if (!relayout && existing.length) {
+  if (existing.length) {
     const out: PlannedCatalogTable[] = existing.map((t, position) => {
       const match = byTitle.get(t.title.trim().toLowerCase());
       const added = match ? sanitizeColumns(match.columns, t.columns) : [];
@@ -114,24 +112,12 @@ export function mergeCatalogLayout(
     }
     return out;
   }
-  const fresh = [...byTitle.values()]
-    .slice(0, MAX_TABLES)
-    .map((t, position) => ({
-      id: crypto.randomUUID(),
-      title: t.title,
-      columns: sanitizeColumns(t.columns),
-      position,
-    }));
-  return fresh.length
-    ? fresh
-    : [
-        {
-          id: crypto.randomUUID(),
-          title: fallbackTitle.trim().slice(0, 80) || "Items",
-          columns: [],
-          position: 0,
-        },
-      ];
+  return [...byTitle.values()].slice(0, MAX_TABLES).map((t, position) => ({
+    id: crypto.randomUUID(),
+    title: t.title,
+    columns: sanitizeColumns(t.columns),
+    position,
+  }));
 }
 
 export function sampleForLayout<T extends { name: string; id: string }>(

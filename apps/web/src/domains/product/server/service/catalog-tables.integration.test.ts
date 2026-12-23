@@ -485,7 +485,60 @@ describe("catalog tables", () => {
     expect(p1AfterA!.factsHash).toBe("keep-group");
   });
 
-  it("retries only bad/missing model items with force and fails if still invalid (C)", async () => {
+  it("places a group together after an undo that restores it split, and closes the gate after every undo", async () => {
+    const cat = await category("Undo Split");
+    const maker = await brand("Splitwell");
+    const pan = await item("Pan Screw 1 in", cat.id, { brandId: maker });
+    const wood = await item("Wood Screw 2 in", cat.id, { brandId: maker });
+    const layout = (categoryId: string, ports = fastenerPorts) =>
+      layoutCatalog(
+        ctx.db,
+        ctx.actor,
+        { dryRun: false, categoryIds: [categoryId] },
+        ports,
+      );
+    const undo = (runId: string | null) =>
+      undoCatalogLayout(ctx.db, ctx.actor, { runId: runId!, dryRun: false });
+    const a = await layout(cat.shortcode);
+    const b = await layout(cat.shortcode, {
+      ...fastenerPorts,
+      layout: async () => ({
+        layout: {
+          tables: [
+            {
+              title: "Wood screws",
+              columns: [{ key: "drive", label: "Drive", kind: "text" }],
+            },
+          ],
+        },
+        answerHash: "adds-drive",
+      }),
+    });
+    await correctProductGroup(ctx.db, ctx.actor, wood.id, {
+      kind: "with",
+      productId: pan.id,
+    });
+    expect((await undo(b.runId)).categoriesRestored).toHaveLength(1);
+    expect((await readProductCatalog(ctx.db, cat.id)).tables).toHaveLength(2);
+    await placeAwaitingProductsPage(
+      ctx.db,
+      { afterId: null },
+      undefined,
+      fastenerPorts,
+    );
+    expect((await readProductCatalog(ctx.db, cat.id)).tables).toHaveLength(1);
+
+    // A Product placed by one Run, moved, then seen by another Run.
+    const next = await category("Moved To");
+    await patch(pan.id, { categoryId: next.id });
+    await placeCatalogProduct(ctx.db, pan.id, fastenerPorts);
+    const c = await layout(next.shortcode);
+    await undo(a.runId);
+    await undo(c.runId);
+    expect(await automaticCatalogPlacementOpen(ctx.db)).toBe(false);
+  });
+
+  it("asks again only for bad or missing items, forcing just a repeated question, and fails if still invalid (C)", async () => {
     const cat = await category("Retry Cat");
     const p1 = await item("Pan Screw #8-32 1 in", cat.id);
     const p2 = await item("Pan Screw #8-32 2 in", cat.id);
@@ -499,7 +552,7 @@ describe("catalog tables", () => {
           names: prods.map((p) => p.name),
           force: Boolean(opts?.force),
         });
-        if (!opts?.force) {
+        if (prods.length === 3) {
           // Item 1 valid, item 2 missing, item 3 invalid table 99.
           return {
             rows: {
@@ -528,11 +581,11 @@ describe("catalog tables", () => {
     );
     expect(ok.failures).toEqual([]);
     expect(ok.categories[0]!.placed).toBe(3);
-    // Second call asked ONLY for the 2 bad items with force: true!
-    expect(calls).toHaveLength(2);
-    expect(calls[0]!.force).toBe(false);
-    expect(calls[1]!.force).toBe(true);
-    expect(calls[1]!.names).toHaveLength(2);
+    // The smaller question is a new one, so its stored answer can be reused.
+    expect(calls.map(({ names, force }) => [names.length, force])).toEqual([
+      [3, false],
+      [2, false],
+    ]);
 
     // If retry is still invalid (duplicate item), category fails and writes nothing.
     const cat2 = await category("Always Bad");
@@ -563,6 +616,26 @@ describe("catalog tables", () => {
         .where(eq(catalogTable.categoryId, cat2.id)),
     ).toHaveLength(0);
 
+    // A relayout with no usable table keeps the tables there are.
+    const forced: boolean[] = [];
+    const emptied = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [cat.shortcode], relayout: true },
+      {
+        ...fastenerPorts,
+        layout: async (_db, _c, _p, _t, _r, opts) => {
+          forced.push(Boolean(opts?.force));
+          return { layout: { tables: [] }, answerHash: "empty" };
+        },
+      },
+    );
+    expect(forced).toEqual([false, true]);
+    expect(emptied.failures).toHaveLength(1);
+    expect((await readProductCatalog(ctx.db, cat.id)).tables[0]!.title).toBe(
+      "Machine screws",
+    );
+
     // Single upkeep also retries with force: true and recovers from a bad stored answer.
     const p4 = await item("Pan Screw #8-32 4 in", cat.id);
     let upkeepAttempts = 0;
@@ -586,7 +659,7 @@ describe("catalog tables", () => {
     expect(p1.id && p2.id && p3.id).toBeTruthy();
   });
 
-  it("invalidates catalog cells on group changes, settles upkeep (D), and repairs unbranded old facts (E)", async () => {
+  it("brings a group back into one table and settles (D), and repairs unbranded old facts (E)", async () => {
     const cat = await category("Group Sync");
     const maker = await brand("Ironworks");
     const p1 = await item("Bolt 1 in", cat.id, {
@@ -609,15 +682,19 @@ describe("catalog tables", () => {
       (await readProductCatalog(ctx.db, cat.id)).tables.map((t) => t.title),
     ).toEqual(["Machine screws", "Wood screws"]);
 
-    // D: Grouping p2 with p1 clears cellsHash on BOTH p1 and p2 in the same write.
+    const awaiting = () =>
+      productsAwaitingPlacement(ctx.db, null, 20, {
+        groups: false,
+        catalog: true,
+      });
+    expect(await awaiting()).toEqual([]);
+
+    // D: once grouped, only the one in the later table has to move.
     await correctProductGroup(ctx.db, ctx.actor, p2.id, {
       kind: "with",
       productId: p1.id,
     });
-    const stale = await getDb(ctx.db).select().from(productCatalogEntry);
-    expect(stale.map((e) => e.cellsHash)).toEqual(["", ""]);
-
-    // Daily pass 1 moves one member onto its group mate's table and confirms both; pass 2 selects nothing!
+    expect(await awaiting()).toEqual([p2.id]);
     const pass1 = await placeAwaitingProductsPage(
       ctx.db,
       { afterId: null },
@@ -626,12 +703,7 @@ describe("catalog tables", () => {
     );
     expect(pass1.placed).toBe(1);
     expect((await readProductCatalog(ctx.db, cat.id)).tables).toHaveLength(1);
-    expect(
-      await productsAwaitingPlacement(ctx.db, null, 20, {
-        groups: false,
-        catalog: true,
-      }),
-    ).toEqual([]);
+    expect(await awaiting()).toEqual([]);
     const pass2 = await placeAwaitingProductsPage(
       ctx.db,
       { afterId: null },
@@ -640,7 +712,16 @@ describe("catalog tables", () => {
     );
     expect(pass2.placed).toBe(0);
 
-    // Merge discards loser and invalidates keeper + group mates.
+    // The same when one of them was left out of every table.
+    await getDb(ctx.db)
+      .update(productCatalogEntry)
+      .set({ tableId: null, cells: {} })
+      .where(eq(productCatalogEntry.productId, p1.id));
+    expect(await awaiting()).toEqual([p1.id]);
+    expect(await placeCatalogProduct(ctx.db, p1.id, fastenerPorts)).toBe(true);
+    expect(await awaiting()).toEqual([]);
+
+    // Merge discards the loser and leaves nothing split.
     const dup = await item("Bolt 1 in dup", cat.id, { brandId: maker });
     await placeCatalogProduct(ctx.db, dup.id, fastenerPorts);
     await mergeProducts(
@@ -652,8 +733,8 @@ describe("catalog tables", () => {
       ctx.actor,
     );
     const afterMerge = await getDb(ctx.db).select().from(productCatalogEntry);
-    expect(afterMerge.find((e) => e.productId === p1.id)!.cellsHash).toBe("");
-    expect(afterMerge.find((e) => e.productId === p2.id)!.cellsHash).toBe("");
+    expect(afterMerge.map((e) => e.productId)).not.toContain(dup.id);
+    expect((await readProductCatalog(ctx.db, cat.id)).tables).toHaveLength(1);
 
     // E: Unbranded Product with old facts and empty factsHash is still repaired.
     const unbranded = await item("Plain Jar", null, { brandId: null });

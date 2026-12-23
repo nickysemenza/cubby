@@ -24,19 +24,25 @@ export type VerifiedValue = { value: string; from: FactSource };
 
 const plain = (text: string) =>
   text
+    // "1½" is one and a half; normalized as it stands it reads "11/2".
+    .replace(/(\d)(?=[¼-¾⅐-⅞])/gu, "$1 ")
     .normalize("NFKC")
     .replaceAll("\u2044", "/")
     .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();
 
+/** The whole number of a mixed fraction, unlike the thread in "#8-32 1/2 in". */
+const MIXED_WHOLE = String.raw`(?<!(?<![\p{L}\d#-])\d{1,2}[ -])`;
+
 /** Whole words only: "red" is not stated by "shredded", nor "6" by "16". */
 function statesWords(text: string | null, words: string): boolean {
   const needle = plain(words);
   if (!text || !needle) return false;
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+  const whole = /^\d+\/\d/u.test(needle) ? MIXED_WHOLE : "";
   return new RegExp(
-    String.raw`(?<![\p{L}\p{N}]|\d[.,/])${escaped}(?![\p{L}\p{N}]|[.,/]\d)`,
+    String.raw`(?<![\p{L}\p{N}]|\d[.,/])${whole}${escaped}(?![\p{L}\p{N}]|[.,/]\d)`,
     "u",
   ).test(plain(text));
 }
@@ -321,7 +327,7 @@ function parseLengthMm(raw: string): number | null {
 }
 
 const firstNumber = (raw: string): number | null => {
-  const text = expandFractions(raw.normalize("NFKC").replaceAll("\u2044", "/"));
+  const text = expandFractions(raw.replaceAll("\u2044", "/"));
   const metric = /(?<![a-z\d.])m(\d+(?:\.\d+)?)(?![a-wyz\d])/iu.exec(text);
   const m = metric ?? /(?<![a-z\d./])-?(?:\d+(?:\.\d+)?|\.\d+)/iu.exec(text);
   const n = m ? Number(metric ? m[1] : m[0]) : NaN;

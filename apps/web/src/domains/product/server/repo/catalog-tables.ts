@@ -165,9 +165,7 @@ export async function loadCategoryTables(
 /** True once any catalog backfill Run has been applied and not undone. */
 export async function automaticCatalogPlacementOpen(db: RepositoryQueryInput) {
   const { rows } = await repositoryQueries(db).execute<Record<string, unknown>>(
-    sql`SELECT 1 FROM "CatalogTable" WHERE "runId" IS NOT NULL
-        UNION ALL SELECT 1 FROM "ProductCatalogEntry" WHERE "catalogRunId" IS NOT NULL
-        LIMIT 1`,
+    sql`SELECT 1 FROM "CatalogTable" WHERE "runId" IS NOT NULL LIMIT 1`,
   );
   return rows.length > 0;
 }

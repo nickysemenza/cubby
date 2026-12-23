@@ -56,7 +56,7 @@ describe("catalog-tables-plan", () => {
       },
     ];
 
-    const sticky = mergeCatalogLayout(existing, proposed, false, "Fasteners");
+    const sticky = mergeCatalogLayout(existing, proposed);
     expect(sticky).toHaveLength(2);
     expect(sticky[0]).toEqual({
       ...existing[0],
@@ -67,12 +67,13 @@ describe("catalog-tables-plan", () => {
     });
     expect(sticky[1]!.title).toBe("Wood screws");
 
-    const rebuilt = mergeCatalogLayout(existing, proposed, true, "Fasteners");
+    const rebuilt = mergeCatalogLayout([], proposed);
     expect(rebuilt[0]!.id).not.toBe(existing[0]!.id);
     expect(rebuilt[0]!.columns.map((c) => c.key)).toEqual([
       "screw_len",
       "head",
     ]);
+    expect(mergeCatalogLayout([], [{ title: " ", columns: [] }])).toEqual([]);
   });
 
   it("enforces group cohesion, drops foreign/invented cells, and splits groups over 24", () => {
@@ -170,6 +171,23 @@ describe("catalog-tables-plan", () => {
       goodFrac: { value: "½ in", from: "name" },
       goodAscii: { value: "1/2 in", from: "name" },
     });
+
+    // A mixed fraction is neither its digits run together nor its fraction part.
+    for (const name of ["Screw 1½ in", "Screw 1 1/2 in", "Screw 1-1/2 in"])
+      expect(
+        verifiedColumns({ name, size: null, color: null }, ["run", "part"], {
+          run: "11/2 in",
+          part: "1/2 in",
+        }),
+      ).toEqual({});
+    expect(
+      verifiedColumns(
+        { name: "Screw #8-32 1/2 in", size: null, color: null },
+        ["length"],
+        { length: "1/2 in" },
+      ),
+    ).toEqual({ length: { value: "1/2 in", from: "name" } });
+    expect(parseSortableNumber("1½ in", "number")).toBe(1.5);
 
     // J: M8, M10, M12, M20 sort numerically; never match inside a number or non-M code
     expect(
