@@ -35,6 +35,13 @@ import {
 } from "~/server/db/schema";
 
 import {
+  BROWSER_GRANT_HEADER,
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "../operations/capture-endpoint";
+import { captureDepsForDatabase } from "../operations/capture-routes";
+import {
   expireBrowserEvidenceApprovals,
   handleBrowserEvidence,
 } from "./browser-evidence";
@@ -297,6 +304,72 @@ describe("browser evidence acquisition", () => {
       await send({ ...poll, trackingOrigins: [UPS_ORIGIN] }, later),
     ).toMatchObject({
       claim: { target: { trackingNumber: "1Z6666666666666666" } },
+    });
+  });
+
+  it("serves a parcel to the poll older browsers send", async () => {
+    const { db, actor, vendor, account, now } = await setup();
+    const installation = crypto.randomUUID();
+    const older = await resolveBrowserInstance(db, actor.userId, installation, {
+      autoRegister: true,
+    });
+    if (older.kind !== "active") throw new Error("No older browser");
+    const buy = await insert(db, "purchase", {
+      displayLabel: "Synthetic supplies",
+      date: householdLocalDate(),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+    });
+    await parcelFixture(
+      db,
+      buy,
+      await carrierWith(UPS_TEMPLATE),
+    )(["1Z6666666666666666"]);
+    const { commandsNext } = createCaptureHandlers({
+      ...captureDepsForDatabase(
+        db,
+        {},
+        { authenticateSession: async () => ({ userId: actor.userId }) },
+      ),
+      // Quiet hours would hold the parcel back.
+      browserEvidence: (grant, request, parcelReview) =>
+        handleBrowserEvidence(db, grant, request, now, parcelReview),
+    });
+    const response = await commandsNext.POST({
+      params: {},
+      request: new Request("https://cubby.example/api/capture/commands/next", {
+        method: "POST",
+        headers: {
+          origin: PINNED_CHROME_EXTENSION_ORIGIN,
+          "content-type": "application/json",
+          [BROWSER_INSTANCE_HEADER]: installation,
+          [BROWSER_GRANT_HEADER]: older.grant.id,
+        },
+        // Exactly what the last release that checked order histories sends.
+        body: JSON.stringify({
+          parcelLinks: true,
+          parcelPaths: true,
+          parcelReview: true,
+          profilePause: true,
+          histories: [
+            {
+              vendorAccount: account.shortcode,
+              accountIdentityDigest: "1".repeat(64),
+              history: { origin: "https://store.example", key: "2".repeat(64) },
+            },
+          ],
+          trackingOrigins: [UPS_ORIGIN],
+          evidence: { version, action: "claim" },
+          skipImages: true,
+        }),
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      command: null,
+      evidence: {
+        claim: { target: { trackingNumber: "1Z6666666666666666" } },
+      },
     });
   });
 
