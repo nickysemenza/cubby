@@ -1,5 +1,8 @@
 import { listPresentationLabel } from "@cubby/schemas/entity-definitions/definition-constants";
-import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
+import {
+  isSlotListView,
+  listViewId,
+} from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { useQueryClient } from "@tanstack/react-query";
@@ -18,6 +21,7 @@ import {
   AttributeIcon,
   attributeSections,
 } from "~/ui/domain/attribute-icon";
+import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { CardsIcon } from "~/ui/icons/cards.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -70,7 +74,8 @@ const groupLevelLabel = (level: number) =>
 function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
   const { search, navigate } = useListSearch();
   const { density, setDensity } = useEntityListCardDensity();
-  const grouping = useEntityMetadata(entity).listFields.grouping;
+  const { summary, listFields } = useEntityMetadata(entity);
+  const { grouping } = listFields;
   const { views, view } = resolveListView(useQueryClient(), entity, search);
   const isMobile = useIsMobile();
   // Pivot is built in on desktop wherever two choices can group.
@@ -83,6 +88,8 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
       ? "Group by two fields first: rows, then columns."
       : null;
   const declared = views.flatMap((candidate) => {
+    // The header switch owns moving to and from a slot view.
+    if (summary.list.viewSwitcher && isSlotListView(candidate)) return [];
     const id = listViewId(candidate);
     const choice = {
       value: id,
@@ -468,6 +475,48 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
         </DropdownMenuContent>
       </DropdownMenu>
     </DisplayRow>
+  );
+}
+
+/**
+ * Header segmented switch between the list and its slot views, for entities
+ * that opt into `list.viewSwitcher`. Display › Layout keeps the list's own layouts.
+ */
+export function ListViewSwitcher({ entity }: { entity: BrowserRoutedEntity }) {
+  const queryClient = useQueryClient();
+  const { summary } = useEntityMetadata(entity);
+  const { search, navigate } = useListSearch();
+  const { setDensity } = useEntityListCardDensity();
+  if (!summary.list.viewSwitcher) return null;
+
+  const { views, view } = resolveListView(queryClient, entity, search);
+  const options = views.flatMap((candidate) => {
+    if (candidate === "table") return [{ value: "table", label: "List" }];
+    if (isSlotListView(candidate)) {
+      return [{ value: candidate.id, label: candidate.label }];
+    }
+    return [];
+  });
+  if (options.length < 2) return null;
+
+  const defaultView = listViewId(views[0] ?? "table");
+  const activeId = listViewId(view);
+  const selected = options.some((option) => option.value === activeId)
+    ? activeId
+    : (options[0]?.value ?? defaultView);
+
+  return (
+    <Picker
+      mode="segmented"
+      label={`${entities[entity].pluralLabel} view`}
+      value={selected}
+      onValueChange={(next) => {
+        if (!next) return;
+        setDensity("cards");
+        navigate({ view: next === defaultView ? undefined : next });
+      }}
+      options={options}
+    />
   );
 }
 

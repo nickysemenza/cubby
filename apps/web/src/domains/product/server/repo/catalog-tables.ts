@@ -46,6 +46,7 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 import {
+  SIZE_COLUMN_KEY,
   groupDisplayTitle,
   productGroupSlot,
   type PlannedCatalogTable,
@@ -609,10 +610,12 @@ export async function readProductCatalog(
     cols: StoredCatalogTable["columns"],
     rows: CatalogProductRow[],
   ): CatalogTableSectionOut => {
+    const cellText = (r: CatalogProductRow, key: string) =>
+      r.cells[key]?.value?.trim() ||
+      (key === SIZE_COLUMN_KEY && r.size?.trim()) ||
+      null;
     const specColumns = cols
-      .filter((col) =>
-        rows.some((r) => Boolean(r.cells[col.key]?.value?.trim())),
-      )
+      .filter((col) => rows.some((r) => cellText(r, col.key)))
       .map((col) => ({
         ...col,
         align: col.kind === "text" ? ("start" as const) : ("end" as const),
@@ -653,7 +656,7 @@ export async function readProductCatalog(
         const paidInfo = lastPaid.get(m.shortcode);
         const specs: CatalogRowOut["specs"] = {};
         for (const col of specColumns) {
-          const text = m.cells[col.key]?.value?.trim() || null;
+          const text = cellText(m, col.key);
           specs[col.key] = {
             text,
             sortValue: text ? parseSortableNumber(text, col.kind) : null,

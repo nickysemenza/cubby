@@ -515,6 +515,10 @@ export const nativeCoverage = {
       { section: "spending-classification", label: "Classify spending on web" },
       "A vendor's spending defaults change only after a historical-impact review, which web draws.",
     ),
+    "productCategory.catalog": handoff(
+      { section: "catalog", label: "View catalog on web" },
+      "Catalog tables are shown on web first; native support ships in a later slice.",
+    ),
     "productCategory.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
       "A category's spending mapping changes only after a historical-impact review, which web draws.",
@@ -635,6 +639,10 @@ export const nativeCoverage = {
     ),
   },
   listSlot: {
+    "product.catalog": handoff(
+      { query: { view: "catalog" }, label: "Open catalog on web" },
+      "Catalog tables are shown on web first; native support ships in a later slice.",
+    ),
     "task.maintenance": handoff(
       { query: { view: "maintenance" }, label: "Open Maintenance on web" },
       "Maintenance history and project spending are curated on web.",

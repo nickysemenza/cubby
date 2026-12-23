@@ -93,7 +93,7 @@ export function PageHeader({
             </div>
           )}
           {tools != null && (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:basis-full md:min-w-64">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:basis-full md:min-w-64 max-md:[&:has([data-workbench-utilities]:empty):not(:has([data-workbench-controls]:not(:empty)))]:hidden">
               {tools}
             </div>
           )}

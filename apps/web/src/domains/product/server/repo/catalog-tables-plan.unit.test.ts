@@ -43,7 +43,7 @@ describe("catalog-tables-plan", () => {
         title: "Machine Screws",
         columns: [
           { key: "brand", label: "Brand", kind: "text" as const },
-          { key: "size", label: "Size", kind: "text" as const },
+          { key: "shoe_size", label: "Size", kind: "text" as const },
           { key: "price", label: "Last Price", kind: "number" as const },
           { key: "screw_len", label: "Length!", kind: "length" as const },
           { key: "head", label: "Head Style", kind: "text" as const },
@@ -62,6 +62,7 @@ describe("catalog-tables-plan", () => {
       ...existing[0],
       columns: [
         ...existing[0]!.columns,
+        { key: "size", label: "Size", kind: "text" },
         { key: "head", label: "Head Style", kind: "text" },
       ],
     });
@@ -70,6 +71,7 @@ describe("catalog-tables-plan", () => {
     const rebuilt = mergeCatalogLayout([], proposed);
     expect(rebuilt[0]!.id).not.toBe(existing[0]!.id);
     expect(rebuilt[0]!.columns.map((c) => c.key)).toEqual([
+      "size",
       "screw_len",
       "head",
     ]);

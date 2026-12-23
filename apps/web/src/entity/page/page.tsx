@@ -154,6 +154,8 @@ interface PageListProps extends PageBaseProps {
   deferredBody?: boolean;
   /** View/mode control rendered beside the workbench query tier. */
   workbenchControls?: ReactNode;
+  /** Compact mode/status control rendered beside the list title. */
+  status?: ReactNode;
   /** Today keeps its compact greeting visible; other phone route titles live in the contextual bar. */
   mobileTitleVisible?: boolean;
   /**
@@ -241,6 +243,7 @@ function ListPageShell(props: PageListProps) {
         actions={actions}
         chrome={listChrome}
         controls={props.workbenchControls}
+        status={props.status}
         mobileTitleVisible={props.mobileTitleVisible}
         count={count}
       />
