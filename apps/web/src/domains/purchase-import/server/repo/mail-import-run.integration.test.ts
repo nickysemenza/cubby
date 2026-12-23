@@ -2853,6 +2853,7 @@ describe("newest-first pending admission", () => {
           actorLedgerPartyKind: party.kind,
           trigger: "discovery",
           purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
           status: "running",
           input: { kind: "mail_research", sources: [] },
         }),

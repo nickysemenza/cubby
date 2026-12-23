@@ -1,3 +1,5 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 /**
  * Failures: a settled Mail import whose every admitted Email has an outcome
  * ends in review with a false "Coordinator ended without finishing the run"
@@ -5,8 +7,7 @@
  * converge cannot settle) ends in review with no finding naming that Email,
  * so the member's queue never shows it; excluded Email blocks completion.
  */
-import type { ActorContext } from "@cubby/schemas/context";
-import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, sql } from "drizzle-orm";
@@ -164,6 +165,7 @@ describe("Mail import settlement", () => {
       roster.push(await retain(party.id, messageId));
     const owner = await insertWithShortcode(ctx.db, "run", {
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "running",
       trigger: "discovery",
       dispatchEventId: generation,

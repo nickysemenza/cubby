@@ -1,3 +1,4 @@
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -132,6 +133,7 @@ export async function seedActiveResearchHistory(
     .set({
       ...values,
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       trigger: childTrigger,
       status: "running",
       parentRunId: root.id,
@@ -584,6 +586,7 @@ export async function seedMailImportReportRun(page: Page, name: string) {
       actorLedgerPartyShortcode: member.shortcode,
       actorLedgerPartyName: member.name,
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       trigger: "manual",
       status: "completed",
       startedAt: new Date(),

@@ -1,4 +1,5 @@
 import { type ExpenseId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { tradeSchema } from "@cubby/schemas/project";
 import {
   spendingCategoryMappingMode,
@@ -877,6 +878,7 @@ describe("PR 2 relational projections parity", () => {
       actorEmail: "synthetic@example.com",
       actorName: "synthetic",
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "completed",
       trigger: "manual",
     });

@@ -1,3 +1,4 @@
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { commitPurchaseImportInput } from "@cubby/schemas/purchase-import";
 import { sha256Hex, sha256Uuid } from "@cubby/schemas/values/sha256";
 import { and, eq, sql } from "drizzle-orm";
@@ -204,6 +205,7 @@ describe("RunOperation rows written by earlier code", () => {
       actorLedgerPartyName: party.name,
       actorLedgerPartyKind: party.kind,
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       trigger: "manual",
       agentSessionId: "synthetic-paused-session",
       status: "running",

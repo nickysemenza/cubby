@@ -294,6 +294,7 @@ async function approveBrowserEvidence(
     actorName: grant.memberName,
     actorEmail: "",
     purpose: "background",
+    coordinatorModel: null,
     status: "paused_offline",
     trigger: "scheduled",
     cause: "scheduled",

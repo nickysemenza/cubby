@@ -1128,10 +1128,11 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         display: { list: false },
       }),
-      readField("coordinatorModel", "text", z.string(), {
-        column: {
-          defaultValue: "gpt-6-sol",
-        },
+      // Null for a Run no agent coordinates. `Run_agent_model_check` requires
+      // the rest to name theirs.
+      readField("coordinatorModel", "text", z.string().nullable(), {
+        column: true,
+        nullable: true,
         display: { list: false },
       }),
       readField("skillRevision", "text", z.string(), {
@@ -1531,6 +1532,10 @@ const { definition, readSchemas } = defineEntityModel({
       {
         name: "Run_attempt_positive",
         sql: "{attempt} IS NULL OR {attempt} > 0",
+      },
+      {
+        name: "Run_agent_model_check",
+        sql: "{purpose} NOT IN ('mail_import', 'photo_inventory', 'purchase_repair') OR {coordinatorModel} IS NOT NULL",
       },
       {
         name: "Run_photo_inventory_no_vendor_check",

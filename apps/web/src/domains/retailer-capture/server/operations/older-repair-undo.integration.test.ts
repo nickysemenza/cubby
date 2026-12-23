@@ -1,4 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -52,6 +53,7 @@ describe("undoing what an older repair Run applied", () => {
     });
     const owned = await insert(ctx.db, "run", {
       purpose: "purchase_repair",
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
       status: "completed",
       trigger: "manual",
       agentSessionId: crypto.randomUUID(),

@@ -1,4 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
@@ -86,6 +87,7 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
 
   const run = await insert(db, "run", {
     purpose: "purchase_repair",
+    coordinatorModel: coordinatorModelFor("purchase_repair"),
     status: "running",
     trigger: "manual",
     actorName: party.name,

@@ -4,6 +4,7 @@ import {
   type LedgerPartyId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   type ExtractedOrderCandidate,
   commitPurchaseImportInput,
@@ -475,6 +476,10 @@ describe("caller-driven purchase import", () => {
   ) {
     const owner = await insertWithShortcode(ctx.db, "run", {
       purpose: holder.purpose,
+      coordinatorModel:
+        holder.purpose === "mail_import"
+          ? coordinatorModelFor("mail_import")
+          : null,
       status: holder.status,
       trigger: "discovery",
       ledgerPartyId: party.id,

@@ -1,0 +1,70 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "455caead-891f-4287-a838-065cf107220b",
+  "prevIds": [
+    "a73efcdd-53ff-4d96-a8e2-6e1b3263a6b4"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Run",
+        "coordinatorModel"
+      ],
+      "writes": [
+        "s|colprop|public.Run.coordinatorModel.notNull",
+        "s|colprop|public.Run.coordinatorModel.default"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.Run.coordinatorModel"
+      ],
+      "sqlHash": "25043aca6d2d2358"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Run"
+      ],
+      "writes": [
+        "s|ck|public.Run.Run_agent_model_check",
+        "n|ck|public.Run.Run_agent_model_check",
+        "e|ck|public.Run.Run_agent_model_check",
+        "n|con|public.Run.Run_agent_model_check"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.Run.purpose",
+        "n|col|public.Run.coordinatorModel"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Run",
+        "name": "Run_agent_model_check",
+        "value": "\"purpose\" NOT IN ('mail_import', 'photo_inventory', 'purchase_repair') OR \"coordinatorModel\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"Run\",\"coordinatorModel\"]",
+      "set": {
+        "notNull": false,
+        "default": null
+      }
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
@@ -87,6 +88,7 @@ async function seedPhotoRunWithImage(
       actorLedgerPartyKind: "member",
       agentSessionId: `synthetic-wardrobe-run:${suffix}:${runId}`,
       purpose: "photo_inventory",
+      coordinatorModel: coordinatorModelFor("photo_inventory"),
       trigger: "manual",
       status: "running",
     })

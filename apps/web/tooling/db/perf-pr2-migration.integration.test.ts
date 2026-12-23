@@ -102,8 +102,8 @@ it("migrates populated synthetic baseline data into PR 2 relational projections 
         INSERT INTO "user" (id, name, email, email_verified)
         VALUES ('synthetic-user', 'Synthetic User', 'synthetic@example.com', true);
 
-        INSERT INTO "Run" (id, shortcode, "ledgerPartyId", "actorLedgerPartyShortcode", "actorUserId", "actorEmail", "actorName", purpose, status, trigger)
-        VALUES ('${runId}', 'RUN-SYN1', '${partyId}', 'LPY-SYN1', 'synthetic-user', 'synthetic@example.com', 'synthetic', 'mail_import', 'completed', 'manual');
+        INSERT INTO "Run" (id, shortcode, "ledgerPartyId", "actorLedgerPartyShortcode", "actorUserId", "actorEmail", "actorName", purpose, status, trigger, "coordinatorModel")
+        VALUES ('${runId}', 'RUN-SYN1', '${partyId}', 'LPY-SYN1', 'synthetic-user', 'synthetic@example.com', 'synthetic', 'mail_import', 'completed', 'manual', 'synthetic-model');
 
         INSERT INTO "RunOperation" (
           "runId", "operationId", kind, "inputFingerprint", state, result

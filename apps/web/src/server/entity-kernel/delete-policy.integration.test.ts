@@ -55,6 +55,7 @@ import type {
   RunId,
 } from "@cubby/schemas/identifiers";
 import { attachableImageEntityId } from "@cubby/schemas/image";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { getColumnTable } from "drizzle-orm";
 import { eq, getTableColumns, type SQL, sql } from "drizzle-orm";
@@ -1210,6 +1211,7 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
     if (!owner) throw new Error("Delete policy import Run missing");
     const photoRun = await insertWithShortcode(db, "run", {
       purpose: "photo_inventory",
+      coordinatorModel: coordinatorModelFor("photo_inventory"),
       trigger: "manual",
       ledgerPartyId: owner.ledgerPartyId,
       actorUserId: owner.actorUserId,

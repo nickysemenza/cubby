@@ -19,6 +19,7 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
 import {
   repairReceiptResult,
@@ -440,7 +441,12 @@ describe("non-agent host service authority", () => {
     };
     await db
       .update(run)
-      .set({ purpose: "purchase_repair", dispatchEventId: generation, input })
+      .set({
+        purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
+        dispatchEventId: generation,
+        input,
+      })
       .where(eq(run.id, owned.id));
     const status = () =>
       readBrowserRunStatusForGrant(
@@ -608,6 +614,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         status: "completed",
         input: accountInput,
       })
@@ -789,6 +796,7 @@ describe("non-agent host service authority", () => {
         .update(run)
         .set({
           purpose: "purchase_repair",
+          coordinatorModel: coordinatorModelFor("purchase_repair"),
           dispatchEventId: generation,
           input: {
             kind: "purchase_repair",
@@ -1244,7 +1252,10 @@ describe("non-agent host service authority", () => {
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     await getDb(ctx.db)
       .update(run)
-      .set({ purpose: "mail_import" })
+      .set({
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+      })
       .where(eq(run.id, owned.id));
     await expect(
       host.readRepair(
@@ -1262,6 +1273,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: {
           kind: "purchase_repair",
@@ -1613,6 +1625,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: {
           kind: "purchase_repair",
@@ -2320,6 +2333,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: {
           kind: "purchase_repair",
@@ -2492,6 +2506,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: {
           kind: "purchase_repair",
@@ -4336,6 +4351,7 @@ describe("non-agent host service authority", () => {
         .update(run)
         .set({
           purpose: "purchase_repair",
+          coordinatorModel: coordinatorModelFor("purchase_repair"),
           dispatchEventId: crypto.randomUUID(),
           input: {
             kind: "purchase_repair",
@@ -4394,6 +4410,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: target,
       })
@@ -4709,6 +4726,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: {
           kind: "purchase_repair",
@@ -4888,6 +4906,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: {
           ...accountInput,
@@ -5947,6 +5966,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: target,
       })
@@ -6330,6 +6350,7 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({
         purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
         dispatchEventId: generation,
         input: target,
       })
@@ -6930,6 +6951,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
         .update(run)
         .set({
           purpose: "purchase_repair",
+          coordinatorModel: coordinatorModelFor("purchase_repair"),
           dispatchEventId: generation,
           input: {
             kind: "purchase_repair",
@@ -9036,7 +9058,11 @@ ending with 4242`.replaceAll("\n", "\r\n"),
     const db = getDb(ctx.db);
     await db
       .update(run)
-      .set({ purpose: "purchase_repair", status: "completed" })
+      .set({
+        purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
+        status: "completed",
+      })
       .where(eq(run.id, owned.id));
     const item = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic lamp",

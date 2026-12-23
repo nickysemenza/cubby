@@ -1,3 +1,5 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 /**
  * Failures: Pi cannot read a same-mailbox original it found while researching
  * (reads bound to the frozen roster), or reading one lets it resolve or import
@@ -22,8 +24,7 @@
  * purchaser identity), at commit or through a link. Deterministic original
  * checks precede all admission judgments.
  */
-import type { ActorContext } from "@cubby/schemas/context";
-import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   preparePurchaseImportInput,
   type ExtractedOrderCandidate,
@@ -193,6 +194,7 @@ describe("Mail import source admission", () => {
   ) {
     const owner = await insertWithShortcode(ctx.db, "run", {
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "running",
       trigger,
       ledgerPartyId: party.id,

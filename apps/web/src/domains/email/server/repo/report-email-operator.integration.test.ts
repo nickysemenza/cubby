@@ -1,4 +1,5 @@
 import type { ReportRecordRow } from "@cubby/schemas/entity-report";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -89,6 +90,7 @@ describe("email.operator Mail import queue state", () => {
       actorLedgerPartyKind: party.kind,
       trigger: "discovery",
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "completed",
       endedAt: new Date(),
     });

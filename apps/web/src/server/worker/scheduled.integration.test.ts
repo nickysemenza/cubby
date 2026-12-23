@@ -1,3 +1,4 @@
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -163,6 +164,7 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
         actorLedgerPartyKind: party.kind,
         trigger: "discovery",
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "running",
       });
     }

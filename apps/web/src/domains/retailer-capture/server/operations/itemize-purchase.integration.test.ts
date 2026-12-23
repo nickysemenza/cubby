@@ -17,6 +17,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import {
   holdForReview,
@@ -4573,6 +4574,7 @@ Visa ending in 4242 $61.39`;
     ) => {
       const importer = await insert(ctx.db, "run", {
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "completed",
         trigger: "manual",
         ledgerPartyId: home.party.id,
