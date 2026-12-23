@@ -940,7 +940,7 @@ describe("non-agent host service authority", () => {
       await call("itemize_purchase", { ...request, runId: owned.shortcode }),
     ).toMatchObject({ isError: true });
     const { order: _, ...orderPage } = request;
-    // Of everything Cubby can change, the gate passes these four alone.
+    // Of everything Cubby can change, the gate passes these five alone.
     const passed: string[] = [];
     const agent = await findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
     for (const [tool, { actions }] of Object.entries(MCP_TOOL_BINDINGS))
@@ -963,6 +963,7 @@ describe("non-agent host service authority", () => {
         if (attempt[0].status === "fulfilled") passed.push(action);
       }
     expect(passed.toSorted()).toEqual([
+      "run.fill_from_billing",
       "run.itemize_purchase",
       "run.link_products",
       "run.save_order_page",
