@@ -236,6 +236,7 @@ export const productPresentation = defineEntityPresentation({
     ],
   },
   list: {
+    views: ["table", { kind: "slot", id: "catalog", label: "Catalog" }],
     rail: [
       { field: "onHandUnits" },
       { field: "expenseTotal", sub: "purchaseDate", total: "sum" },

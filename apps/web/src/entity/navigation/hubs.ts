@@ -4,6 +4,7 @@ import type { LinkProps } from "@tanstack/react-router";
 import { entityIdentity } from "~/entity/entity-identity";
 import type { Icon } from "~/ui/icon";
 import { AppearanceIcon } from "~/ui/icons/appearance.gen";
+import { CardsIcon } from "~/ui/icons/cards.gen";
 import { CashFlowIcon } from "~/ui/icons/cash-flow.gen";
 import { ContributionsIcon } from "~/ui/icons/contributions.gen";
 import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
@@ -221,6 +222,13 @@ export const HUBS: readonly Hub[] = [
           "Taxonomies",
           "Item and spending categories",
         ],
+      },
+      {
+        to: "/categories/catalog",
+        label: "Catalog",
+        name: "Catalog",
+        icon: CardsIcon,
+        aliases: ["Product catalog", "Catalog tables"],
       },
       {
         to: "/categories/matrix",

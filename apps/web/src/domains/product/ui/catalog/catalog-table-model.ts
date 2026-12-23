@@ -1,61 +1,30 @@
+import type {
+  CatalogHomeCategory,
+  CatalogRowOut,
+  CatalogTableSectionOut,
+} from "@cubby/schemas/catalog-table";
+import {
+  FILTER_ANY,
+  FILTER_EXACT,
+  FILTER_NONE,
+  FILTER_SUBTREE,
+  splitExcluded,
+} from "@cubby/schemas/filter-sentinel-fields";
+import {
+  productCategoryShortcode,
+  type ProductCategoryShortcode,
+} from "@cubby/schemas/identifiers";
+
+import type { ListSearch } from "~/entity/entity-list/list-slot-types";
+import { compileFilterCodec, type FilterSpecCore } from "~/entity/filters";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import type { SortState } from "~/ui/primitives/sortable-head";
 
 export type CatalogPhotoSize = "small" | "large";
 
-interface CatalogSpecColumn {
-  readonly key: string;
-  readonly label: string;
-  readonly align?: "start" | "end";
-}
-
-interface CatalogSpecCellObject {
-  readonly text: string | null;
-  readonly sortValue?: number | null;
-}
-
-/** A spec cell: plain display text, null when unknown, or an object with a numeric sort value. */
-type CatalogSpecCell = string | null | CatalogSpecCellObject;
-
-export interface CatalogRow {
-  /** Product shortcode passed to `<EntityRefLink entity="product" />`. */
-  readonly id: string;
-  readonly name: string;
-  readonly brand?: string | null;
-  readonly size?: string | null;
-  readonly sizeSortValue?: number | null;
-  /** Last paid price in USD dollars, or `null` when unknown. */
-  readonly lastPrice?: number | null;
-  readonly photoUrl?: string | null;
-  readonly photoAlt?: string;
-  readonly specs?: Readonly<Record<string, CatalogSpecCell | undefined>>;
-}
-
-interface CatalogRowGroup {
-  readonly id: string;
-  readonly label: string;
-  readonly subtitle?: string | null;
-  readonly photoUrl?: string | null;
-  readonly photoAlt?: string;
-  /** Show one photo on this sub-heading instead of repeating a photo per row. */
-  readonly sharedPhoto?: boolean;
-  readonly rows: readonly CatalogRow[];
-}
-
-export interface CatalogTableSection {
-  readonly id: string;
-  readonly title: string;
-  readonly subtitle?: string | null;
-  readonly specColumns: readonly CatalogSpecColumn[];
-  /** Show one photo per group sub-heading across every group in this table. */
-  readonly sharedPhoto?: boolean;
-  readonly rows?: readonly CatalogRow[];
-  readonly groups?: readonly CatalogRowGroup[];
-}
-
 export interface CatalogTablesProps {
-  readonly tables: readonly CatalogTableSection[];
-  readonly onOpen?: (row: CatalogRow) => void;
+  readonly tables: readonly CatalogTableSectionOut[];
+  readonly onOpen?: (row: CatalogRowOut) => void;
   readonly selectedRowId?: string | null;
   readonly headingAs?: "h2" | "h3" | "h4";
   readonly photoSizeStorageKey?: string;
@@ -79,23 +48,42 @@ interface CatalogFilterColumn {
   readonly options: readonly string[];
 }
 
-interface CatalogProcessedGroup {
-  readonly id: string;
-  readonly label: string;
-  readonly subtitle: string | null;
-  readonly sharedPhoto: boolean;
-  readonly photoUrl: string | null;
-  readonly photoAlt: string;
-  readonly rows: readonly CatalogRow[];
-}
+export type CatalogDisplayEntry =
+  | {
+      readonly kind: "group";
+      readonly id: string;
+      readonly title: string;
+      readonly rowCount: number;
+    }
+  | {
+      readonly kind: "row";
+      readonly row: CatalogRowOut;
+    };
 
 interface CatalogProcessedTable {
   readonly totalRowCount: number;
   readonly matchingRowCount: number;
-  readonly showRowPhotoColumn: boolean;
-  readonly grouped: boolean;
-  readonly rows: readonly CatalogRow[];
-  readonly groups: readonly CatalogProcessedGroup[];
+  readonly entries: readonly CatalogDisplayEntry[];
+}
+
+interface ResolvedCatalogColumns {
+  readonly showSizeColumn: boolean;
+  readonly specColumns: CatalogTableSectionOut["specColumns"];
+}
+
+export type CatalogHomeNode = Omit<CatalogHomeCategory, "children"> & {
+  readonly children: readonly CatalogHomeNode[];
+};
+
+interface CatalogHomeSubgroup {
+  readonly category: CatalogHomeNode;
+  readonly tiles: readonly CatalogHomeNode[];
+}
+
+interface CatalogHomeSection {
+  readonly category: CatalogHomeNode;
+  readonly tiles: readonly CatalogHomeNode[];
+  readonly subgroups: readonly CatalogHomeSubgroup[];
 }
 
 interface NormalizedSpecCell {
@@ -104,19 +92,18 @@ interface NormalizedSpecCell {
 }
 
 const SPEC_KEY_PREFIX = "spec:";
+const MIN_FILTER_TABLE_ROWS = 8;
+const MIN_FILTER_VALUES = 2;
+const MAX_FILTER_VALUES = 12;
 
 export function specSortKey(columnKey: string): CatalogSortKey {
   return `${SPEC_KEY_PREFIX}${columnKey}`;
 }
 
 export function normalizeSpecCell(
-  cell: CatalogSpecCell | undefined,
+  cell: CatalogRowOut["specs"][string] | undefined,
 ): NormalizedSpecCell {
   if (cell == null) return { text: null, sortValue: null };
-  if (typeof cell === "string") {
-    const trimmed = cell.trim();
-    return { text: trimmed.length > 0 ? trimmed : null, sortValue: null };
-  }
   const trimmed = cell.text?.trim() ?? "";
   const sortValue =
     typeof cell.sortValue === "number" && Number.isFinite(cell.sortValue)
@@ -128,22 +115,74 @@ export function normalizeSpecCell(
   };
 }
 
-function allTableRows(table: CatalogTableSection): readonly CatalogRow[] {
-  if (table.groups) return table.groups.flatMap((group) => group.rows);
-  return table.rows ?? [];
+function normalizeForSizeMatch(value: string | null | undefined): string {
+  return value?.trim().replace(/\s+/gu, " ").toLowerCase() ?? "";
 }
 
-/** Collect distinct non-null values for each spec column, ordered by sortValue then text. */
-export function collectSpecFilterColumns(
-  table: CatalogTableSection,
-): CatalogFilterColumn[] {
-  const rows = allTableRows(table);
-  const columns: CatalogFilterColumn[] = [];
+/**
+ * Never show both Size and a column whose non-empty cells all repeat Size.
+ * When a column repeats Size on every row that carries a Size, keep that
+ * column's specific heading and hide generic Size; otherwise drop the
+ * repeating column so partial Size values are never lost.
+ */
+export function resolveCatalogColumns(
+  table: CatalogTableSectionOut,
+): ResolvedCatalogColumns {
+  let showSizeColumn = true;
+  const specColumns: CatalogTableSectionOut["specColumns"] = [];
 
   for (const column of table.specColumns) {
+    let filledSpecCount = 0;
+    let allSpecCellsRepeatSize = true;
+    let coversEveryRowWithSize = true;
+
+    for (const row of table.rows) {
+      const sizeText = normalizeForSizeMatch(row.size);
+      const specText = normalizeForSizeMatch(
+        normalizeSpecCell(row.specs[column.key]).text,
+      );
+      if (specText.length > 0) {
+        filledSpecCount += 1;
+        if (sizeText.length === 0 || specText !== sizeText) {
+          allSpecCellsRepeatSize = false;
+        }
+      }
+      if (sizeText.length > 0 && specText !== sizeText) {
+        coversEveryRowWithSize = false;
+      }
+    }
+
+    if (filledSpecCount > 0 && allSpecCellsRepeatSize) {
+      if (coversEveryRowWithSize && showSizeColumn) {
+        showSizeColumn = false;
+        specColumns.push(column);
+      }
+      continue;
+    }
+
+    specColumns.push(column);
+  }
+
+  return { showSizeColumn, specColumns };
+}
+
+/**
+ * Collect filter chip columns for visible columns that have 2 to 12 distinct
+ * values, only when the table has at least 8 rows.
+ */
+export function collectSpecFilterColumns(
+  table: CatalogTableSectionOut,
+  specColumns: CatalogTableSectionOut["specColumns"] = resolveCatalogColumns(
+    table,
+  ).specColumns,
+): CatalogFilterColumn[] {
+  if (table.rows.length < MIN_FILTER_TABLE_ROWS) return [];
+
+  const columns: CatalogFilterColumn[] = [];
+  for (const column of specColumns) {
     const values = new Map<string, number | null>();
-    for (const row of rows) {
-      const { text, sortValue } = normalizeSpecCell(row.specs?.[column.key]);
+    for (const row of table.rows) {
+      const { text, sortValue } = normalizeSpecCell(row.specs[column.key]);
       if (text == null) continue;
       const existing = values.get(text);
       if (existing === undefined) {
@@ -155,7 +194,9 @@ export function collectSpecFilterColumns(
         values.set(text, sortValue);
       }
     }
-    if (values.size === 0) continue;
+    if (values.size < MIN_FILTER_VALUES || values.size > MAX_FILTER_VALUES) {
+      continue;
+    }
     const options = [...values.entries()]
       .sort(([textA, numA], [textB, numB]) => {
         if (numA !== null && numB !== null && numA !== numB) {
@@ -214,12 +255,12 @@ export function countActiveFilters(filters: CatalogFilterState): number {
  * matching the row's cell (OR within a column, AND across columns).
  */
 function rowMatchesFilters(
-  row: CatalogRow,
+  row: CatalogRowOut,
   filters: CatalogFilterState,
 ): boolean {
   for (const [columnKey, selected] of Object.entries(filters)) {
     if (selected.size === 0) continue;
-    const { text } = normalizeSpecCell(row.specs?.[columnKey]);
+    const { text } = normalizeSpecCell(row.specs[columnKey]);
     if (text === null || !selected.has(text)) return false;
   }
   return true;
@@ -234,7 +275,7 @@ type SortComparable =
     };
 
 function sortComparableForRow(
-  row: CatalogRow,
+  row: CatalogRowOut,
   key: CatalogSortKey,
 ): SortComparable {
   if (key === "name") {
@@ -266,7 +307,7 @@ function sortComparableForRow(
       : { empty: true };
   }
   const specKey = key.slice(SPEC_KEY_PREFIX.length);
-  const { text, sortValue } = normalizeSpecCell(row.specs?.[specKey]);
+  const { text, sortValue } = normalizeSpecCell(row.specs[specKey]);
   return text === null
     ? { empty: true }
     : { empty: false, numeric: sortValue, text };
@@ -274,8 +315,8 @@ function sortComparableForRow(
 
 /** Compare two rows under `sort`; empty values always sort last. */
 function compareCatalogRows(
-  a: CatalogRow,
-  b: CatalogRow,
+  a: CatalogRowOut,
+  b: CatalogRowOut,
   sort: CatalogSortState,
 ): number {
   const left = sortComparableForRow(a, sort.key);
@@ -304,74 +345,217 @@ function compareCatalogRows(
   return sort.direction === "asc" ? base : -base;
 }
 
-function sortRows(
-  rows: readonly CatalogRow[],
-  sort: CatalogSortState | null,
-): readonly CatalogRow[] {
-  if (!sort || rows.length <= 1) return rows;
-  return [...rows].sort((a, b) => compareCatalogRows(a, b, sort));
-}
-
 export function filterAndSortCatalogTable(
-  table: CatalogTableSection,
+  table: CatalogTableSectionOut,
   filters: CatalogFilterState,
   sort: CatalogSortState | null,
 ): CatalogProcessedTable {
-  if (table.groups) {
-    let totalRowCount = 0;
-    let matchingRowCount = 0;
-    let showRowPhotoColumn = false;
-    const processedGroups: CatalogProcessedGroup[] = [];
+  const filtered = table.rows.filter((row) => rowMatchesFilters(row, filters));
 
-    for (const group of table.groups) {
-      totalRowCount += group.rows.length;
-      const sharedPhoto = group.sharedPhoto ?? table.sharedPhoto ?? false;
-      if (!sharedPhoto) showRowPhotoColumn = true;
-
-      const filtered = group.rows.filter((row) =>
-        rowMatchesFilters(row, filters),
-      );
-      if (filtered.length === 0) continue;
-
-      const sorted = sortRows(filtered, sort);
-      matchingRowCount += sorted.length;
-
-      const fallbackPhoto =
-        group.photoUrl ??
-        group.rows.find((row) => Boolean(row.photoUrl))?.photoUrl ??
-        null;
-
-      processedGroups.push({
-        id: group.id,
-        label: group.label,
-        subtitle: group.subtitle ?? null,
-        sharedPhoto,
-        photoUrl: sharedPhoto ? fallbackPhoto : null,
-        photoAlt: group.photoAlt ?? group.label,
-        rows: sorted,
-      });
-    }
-
+  if (sort) {
+    const sorted =
+      filtered.length <= 1
+        ? filtered
+        : [...filtered].sort((a, b) => compareCatalogRows(a, b, sort));
     return {
-      totalRowCount,
-      matchingRowCount,
-      showRowPhotoColumn,
-      grouped: true,
-      rows: [],
-      groups: processedGroups,
+      totalRowCount: table.rows.length,
+      matchingRowCount: sorted.length,
+      entries: sorted.map((row) => ({ kind: "row", row })),
     };
   }
 
-  const sourceRows = table.rows ?? [];
-  const filtered = sourceRows.filter((row) => rowMatchesFilters(row, filters));
-  const sorted = sortRows(filtered, sort);
+  const groupCounts = new Map<string, number>();
+  for (const row of filtered) {
+    if (row.group) {
+      groupCounts.set(row.group.id, (groupCounts.get(row.group.id) ?? 0) + 1);
+    }
+  }
+
+  const entries: CatalogDisplayEntry[] = [];
+  let activeGroupId: string | null = null;
+  for (const row of filtered) {
+    const group = row.group;
+    const count = group ? (groupCounts.get(group.id) ?? 0) : 0;
+    if (group && count >= 2) {
+      if (activeGroupId !== group.id) {
+        activeGroupId = group.id;
+        entries.push({
+          kind: "group",
+          id: group.id,
+          title: group.title,
+          rowCount: count,
+        });
+      }
+    } else {
+      activeGroupId = null;
+    }
+    entries.push({ kind: "row", row });
+  }
 
   return {
-    totalRowCount: sourceRows.length,
-    matchingRowCount: sorted.length,
-    showRowPhotoColumn: true,
-    grouped: false,
-    rows: sorted,
-    groups: [],
+    totalRowCount: table.rows.length,
+    matchingRowCount: filtered.length,
+    entries,
+  };
+}
+
+export function findCatalogHomeCategory(
+  categories: readonly CatalogHomeNode[],
+  categoryId: string,
+): CatalogHomeNode | null {
+  for (const category of categories) {
+    if (category.id === categoryId) return category;
+    const nested = findCatalogHomeCategory(category.children, categoryId);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+export function nonEmptyCatalogCategories(
+  categories: readonly CatalogHomeNode[],
+): CatalogHomeNode[] {
+  return categories.filter((category) => category.productCount > 0);
+}
+
+/**
+ * Group non-empty top-level categories into sections for Catalog home,
+ * skipping empty categories at every depth.
+ */
+export function buildCatalogHomeSections(
+  categories: readonly CatalogHomeNode[],
+): {
+  readonly sections: readonly CatalogHomeSection[];
+  readonly standalone: readonly CatalogHomeNode[];
+} {
+  const sections: CatalogHomeSection[] = [];
+  const standalone: CatalogHomeNode[] = [];
+
+  for (const root of nonEmptyCatalogCategories(categories)) {
+    const children = nonEmptyCatalogCategories(root.children);
+    if (children.length === 0) {
+      standalone.push(root);
+      continue;
+    }
+
+    const tiles: CatalogHomeNode[] = [];
+    const subgroups: CatalogHomeSubgroup[] = [];
+
+    if (root.directProductCount > 0) {
+      tiles.push({
+        ...root,
+        productCount: root.directProductCount,
+        children: [],
+      });
+    }
+
+    for (const child of children) {
+      const grandchildren = nonEmptyCatalogCategories(child.children);
+      if (grandchildren.length === 0) {
+        tiles.push(child);
+      } else {
+        const subTiles: CatalogHomeNode[] = [];
+        if (child.directProductCount > 0) {
+          subTiles.push({
+            ...child,
+            productCount: child.directProductCount,
+            children: [],
+          });
+        }
+        subTiles.push(...grandchildren);
+        subgroups.push({ category: child, tiles: subTiles });
+      }
+    }
+
+    sections.push({ category: root, tiles, subgroups });
+  }
+
+  return { sections, standalone };
+}
+
+interface ProductCatalogSearchState {
+  readonly singleCategoryId: ProductCategoryShortcode | null;
+  readonly hasOtherFilters: boolean;
+  readonly clearOtherFiltersPatch: ListSearch;
+}
+
+const CATEGORY_SENTINELS = new Set<string>([
+  FILTER_ANY,
+  FILTER_NONE,
+  FILTER_EXACT,
+  FILTER_SUBTREE,
+]);
+
+/**
+ * Inspect Products list URL search params for the Catalog view:
+ * resolves whether exactly one category is selected, whether any search or
+ * other filter is active, and builds the patch that clears those extras.
+ */
+export function analyzeProductCatalogSearch(
+  search: ListSearch,
+  filterSpecs: readonly FilterSpecCore[],
+): ProductCatalogSearchState {
+  const codec = compileFilterCodec(filterSpecs);
+  const decoded = codec.decode(search);
+  const categoryFilter = decoded.find((filter) => filter.id === "categoryId");
+  const rawCategoryValues = categoryFilter
+    ? Array.isArray(categoryFilter.value)
+      ? categoryFilter.value
+      : [categoryFilter.value]
+    : [];
+
+  const { included, excluded } = splitExcluded(
+    rawCategoryValues.filter(
+      (value) => value !== FILTER_EXACT && value !== FILTER_SUBTREE,
+    ),
+  );
+  const hasCategorySentinel = included.some((value) =>
+    CATEGORY_SENTINELS.has(value),
+  );
+  const validCategories = included.flatMap((value) => {
+    const parsed = productCategoryShortcode.safeParse(value);
+    return parsed.success ? [parsed.data] : [];
+  });
+
+  const singleCategoryId =
+    validCategories.length === 1 &&
+    excluded.length === 0 &&
+    !hasCategorySentinel
+      ? (validCategories[0] ?? null)
+      : null;
+
+  const hasSearchQuery =
+    typeof search.searchQuery === "string" &&
+    search.searchQuery.trim().length > 0;
+  const hasNonCategoryFilter = decoded.some(
+    (filter) => filter.id !== "categoryId",
+  );
+  const hasOtherFilters =
+    hasSearchQuery ||
+    hasNonCategoryFilter ||
+    excluded.length > 0 ||
+    hasCategorySentinel;
+
+  const clearOtherFiltersPatch: Record<string, string | undefined> = {
+    searchQuery: undefined,
+  };
+  for (const key of codec.keys) {
+    if (key === "category") {
+      if (singleCategoryId !== null) {
+        clearOtherFiltersPatch[key] = singleCategoryId;
+      } else if (hasCategorySentinel) {
+        clearOtherFiltersPatch[key] = undefined;
+      }
+      continue;
+    }
+    if (key in search && search[key] !== undefined) {
+      clearOtherFiltersPatch[key] = undefined;
+    }
+  }
+  clearOtherFiltersPatch.view = "catalog";
+
+  return {
+    singleCategoryId,
+    hasOtherFilters,
+    clearOtherFiltersPatch,
   };
 }

@@ -213,6 +213,13 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "slot",
+          id: "catalog",
+          title: null,
+          group: "standalone",
+          surfaces: ["web"],
+        },
+        {
+          kind: "slot",
           id: "spending-classification",
           title: "Spending classification",
         },

@@ -12,6 +12,7 @@ import {
   collectionAction,
   detailSlot,
   headerAction,
+  listSlotsFrom,
   named,
 } from "~/domains/plugin-helpers";
 import { createUnitMappingsColumn } from "~/domains/units/ui/unit-mappings-column";
@@ -60,6 +61,9 @@ const ProductArtistsDialog = lazy(() =>
 );
 const SameItemAsDialog = lazy(() =>
   named(import("./product-group-table"), "SameItemAsDialog"),
+);
+const productList = listSlotsFrom(() =>
+  import("./catalog/product-catalog-slot").then((m) => m.productListSlots),
 );
 
 const addToInventory = lazyEntityActionModule(
@@ -307,6 +311,9 @@ export const plugin = defineEntityWebPlugin("product")({
     ),
     labels: detailSlot(() => named(import("./slots"), "ProductLabels")),
     runs: detailSlot(() => named(import("./product-runs"), "ProductRuns")),
+  },
+  listSlots: {
+    catalog: productList("catalog"),
   },
   collectionActions: {
     reviewLabelNutrition: collectionAction<"product">(() =>

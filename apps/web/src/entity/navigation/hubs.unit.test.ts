@@ -35,12 +35,14 @@ describe("Settings, Finance, and Categories hubs", () => {
     const hub = HUBS.find((entry) => entry.id === "categories");
     expect(hub?.tabs.map((tab) => tab.to)).toEqual([
       "/categories",
+      "/categories/catalog",
       "/categories/matrix",
       "/categories/suggested",
       "/product-categories",
       "/spending-categories",
     ]);
     expect(hubTabForPath("/categories")?.hub.id).toBe("categories");
+    expect(hubTabForPath("/categories/catalog")?.hub.id).toBe("categories");
     expect(hubTabForPath("/categories/matrix")?.hub.id).toBe("categories");
     expect(hubTabForPath("/product-categories")?.hub.id).toBe("categories");
     expect(hubTabForPath("/spending-categories")?.hub.id).toBe("categories");
