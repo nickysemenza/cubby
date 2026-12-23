@@ -377,6 +377,13 @@ by itself joins nothing. The Purchase that joins the other may already have
 this order's number, unless another live Purchase has it too. The items take
 the order's date, and each bank charge keeps its own.
 
+A Run makes one claim about a purchase. When the claim's own amounts disagree,
+or its page does not print one of its amounts, titles, charges or its day, the
+Run may send one corrected claim for the same page or mail. Cubby counts the
+claims, and refuses any other as `already_answered`. It gives this second try
+only before the second reader is asked, so no refusal shows what that reader
+said.
+
 Each page is read a second time once per Run, before any lock is taken. A
 corrected request is compared with that same reading. If the reader is
 unavailable or over budget, retry the same request later. Two readers can

@@ -211,7 +211,8 @@ save what they prove and report the rest with citations.
       receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. One
       marked unlinked may be another order's.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
-      When it is refused, that is the result: skip b, and still do c and d.
+      When it is refused and step 6 allows no correction, that is the result:
+      skip b, and still do c and d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If
@@ -249,10 +250,14 @@ save what they prove and report the rest with citations.
      never open a listing to argue with one.
    - After \`photo_unusable\`, that Product gets no cover in this Run. Send neither
      the same photo again nor another one, and report it as a finding.
-   - Two exceptions, both for \`itemize_purchase\`. For \`readings_disagree\` or
-     \`not_printed\`, check the named \`field\` against the page and correct a value
-     you misread once under a new \`requestKey\`. For \`reader_unavailable\`, send the
-     same request once more.
+   - Two exceptions, both for \`itemize_purchase\`. For \`does_not_add_up\`, or
+     \`not_printed\` with the \`field\` total, subtotal, lines, charges or
+     orderedAt, check \`detail\` against the same page or mail. If you misread
+     something, correct only that and send the claim once more under a new
+     \`requestKey\`. A printed note of what was saved is no charge when the items
+     already have their lower price. If you misread nothing, leave it refused:
+     never change a value to make a sum work. Cubby takes no third claim. For
+     \`reader_unavailable\`, send the same request once more.
    - In investigate mode change nothing. Report what you would have changed.
 7. By \`targetKind\`:
    - **\`vendor_account\`**:

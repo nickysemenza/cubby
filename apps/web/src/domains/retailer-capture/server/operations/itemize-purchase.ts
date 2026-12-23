@@ -8,12 +8,13 @@ import {
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
+  ItemizationField,
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
 import { captureProductResolution } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, like, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -46,6 +47,7 @@ import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-orde
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { closeOrderSourceReviews } from "~/domains/run/server/repo/import-review-gaps";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import type {
@@ -54,12 +56,14 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withRetriedMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   purchase,
   run as runTable,
+  runOperation,
   spendingCategory,
 } from "~/server/db/schema";
 import { AppError } from "~/server/errors/app-error";
@@ -425,7 +429,11 @@ export async function itemizePurchase(
         )
       : [];
     const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
-      const checked = await checkRequest(tx, actor, dispatch, request, mails);
+      const checked = await checkClaim(tx, dispatch, request, () =>
+        checkRequest(tx, actor, dispatch, request, mails),
+      );
+      // Returned, not thrown, so that the count of claims is kept.
+      if (checked instanceof ItemizationRefused) return { refusal: checked };
       if (checked.replay) return { replay: checked.replay };
       const { loaded, bundle, commandId } = checked;
       return {
@@ -440,6 +448,7 @@ export async function itemizePurchase(
         },
       };
     });
+    if ("refusal" in plan) throw plan.refusal;
     if ("replay" in plan) return plan.replay;
     const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
     return await withRetriedMoneyLock(
@@ -461,6 +470,7 @@ export async function itemizePurchase(
   }
 }
 type Plan =
+  | { refusal: ItemizationRefused }
   | { replay: ItemizePurchaseResult }
   | {
       page: BrowserClipBundle;
@@ -469,6 +479,80 @@ type Plan =
       includedOnly: boolean;
       beforeSend: () => Promise<void>;
     };
+
+const ORDER_CLAIM = "browser.order_claim";
+const orderClaim = z.object({ source: z.string(), correctable: z.boolean() });
+/** What a claim can get wrong without a doubt about which order it is, or how
+ * it was paid. */
+const CORRECTABLE = new Set<string | undefined>([
+  "orderedAt",
+  "total",
+  "subtotal",
+  "lines",
+  "charges",
+] satisfies ItemizationField[]);
+
+/**
+ * A Run makes one claim about a purchase. It may correct that claim once, for
+ * the same page or mail, when it was refused for what it says itself, before
+ * the second reader was asked: so no answer to a correction can tell what that
+ * reader said. The caller holds the Run's lock. The same order can be sent
+ * again at any time, which only repeats its answer.
+ */
+async function checkClaim<T extends { replay?: unknown }>(
+  tx: Database,
+  { runId }: RepairDispatch,
+  { pageRef, emailShortcode, purchaseShortcode, order }: ItemizePurchaseRequest,
+  check: () => Promise<T>,
+): Promise<T | ItemizationRefused> {
+  const checked = await check().catch((error: unknown) => {
+    if (error instanceof ItemizationRefused) return error;
+    throw error;
+  });
+  if ("replay" in checked && checked.replay) return checked;
+  const { reason, field }: Partial<ItemizationRefused> =
+    checked instanceof ItemizationRefused ? checked : {};
+  // Neither looks at the claim.
+  if (reason === "stopped" || reason === "page_unusable") return checked;
+  const source = pageRef ?? emailShortcode!;
+  const claims = `order-claim:${purchaseShortcode}:`;
+  const operationId = claims + digestValue(order);
+  const others = await repositoryQueries(tx)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        like(runOperation.operationId, `${claims}%`),
+        ne(runOperation.operationId, operationId),
+      ),
+    );
+  const [first, ...more] = others.map(({ result }) => orderClaim.parse(result));
+  if (more.length || (first && !(first.correctable && first.source === source)))
+    return new ItemizationRefused(
+      "already_answered",
+      "Cubby already answered this Run about this purchase and takes no other claim. Report that answer.",
+    );
+  await insertOperation(
+    getDb(tx),
+    {
+      runId,
+      operationId,
+      kind: ORDER_CLAIM,
+      inputFingerprint: operationId,
+      state: "completed",
+      result: {
+        source,
+        correctable:
+          !first &&
+          (reason === "does_not_add_up" || reason === "not_printed") &&
+          CORRECTABLE.has(field),
+      },
+    },
+    { ifAbsent: true },
+  );
+  return checked;
+}
 
 const TAKEN_BACK =
   "A member undid saving this order's page, or said it is not this purchase. Only the member can bring it back, by setting the order number again.";

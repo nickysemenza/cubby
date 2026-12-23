@@ -700,6 +700,22 @@ shorten the Run, not the time to the readback. No invented Run read the front
 page twice, so only live Runs can show that this stops. They must also show that
 no order page is missed that Pi used to find.
 
+### One corrected claim per Run · J1, G1, G2
+
+23 December 2026 · Baseline `e0a40695c7`. Pi can take a printed note of what was
+saved for a discount. Its claim then misses its own total, and Cubby answered
+only that a charge was not printed. Cubby now says which sum is off and by how
+much, from the claim alone, and takes one correction for the same page or mail.
+It counts claims itself and gives no second try once the second reader has been
+asked. That also ends the correction after `readings_disagree`, which the
+instructions allowed and nothing counted.
+[Integration tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase.integration.test.ts)
+cover both claims, the third, two at once and each refusal without a second try.
+
+**Proof gap.** No model has run with the new wording. Live Runs must show how
+often Pi corrects the right value, and how many orders the end of corrections
+after `readings_disagree` leaves unfinished.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

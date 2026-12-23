@@ -534,9 +534,13 @@ You're saving $9.95`;
   });
 
   it("keeps the amounts of charges printed in columns", () => {
-    const text = TEXT.replace("Bag Fee: $0.50", "Tax Bag Fee\n$1.25 $0.50");
+    const text = TEXT.replace(
+      "Bag Fee: $0.50",
+      "Tax Bag Fee\n$1.25 $0.50\nPromo -$1.25",
+    );
     const tax = { kind: "tax" as const, label: "Tax", amount: 1.25 };
-    expect(check(text, [tax])).toEqual(["4242"]);
+    const promo = { ...off("Promo"), amount: -1.25 };
+    expect(check(text, [tax, promo])).toEqual(["4242"]);
   });
 });
 
