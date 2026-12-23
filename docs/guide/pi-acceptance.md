@@ -499,6 +499,35 @@ wrongly refused orders, calls and input tokens against the proposal-only
 version. Then verify one installed-browser Run and its undo with independent
 readback. G1, G2, G4 and G7 stay open.
 
+**Receipts without a total.** Some receipts print one card payment and no
+total or quantity. The repair prompt tells Pi to send that claim and leave
+the refusal to Cubby. On 22 December 2026 an invented $20 receipt ran five
+times per wording and price on the Codex subscription (Terra), through the
+real prompt, tool schema and write. The second reader was a stub.
+
+| Item price           | Earlier wording         | New wording              |
+| -------------------- | ----------------------- | ------------------------ |
+| $20, the payment     | 5 of 5 booked           | 5 of 5 booked            |
+| $18, does not add up | 0 of 5 sent, Pi decided | 5 of 5 sent, all refused |
+
+Run it with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1` and
+`-t "Pi claims a receipt without a total"` on the coordinator tests linked
+below. A real receipt that adds up was left unsent under the earlier wording,
+which these runs did not reproduce. That Run has not been repeated.
+
+The real reader (Luna, low effort) then read an invented receipt of that
+shape ten times. It gave the card payment as the total each time, without a
+warning, although the receipt prints none. With "Amount charged $25.00" added
+below an $11.00 payment, two of five readings still did. When a mail labels a
+total or an amount paid or charged, the reader's total must now equal one of
+those amounts. When a mail names no total at all, the reader's is ignored.
+
+Pi with a stubbed reader then claimed a $20 receipt of this shape five times.
+Two were refused, because Pi gave only one of the item's two title lines. That
+still refuses. Pi and the real reader then ran together five times per price.
+The $20 item was booked 5 of 5 times and the $18 item refused 5 of 5 times. Pi
+gave the full title in all ten.
+
 ### Saving from the order page · J1, J9 and J12
 
 A repair Run now saves an order's page and number, its Product links and first

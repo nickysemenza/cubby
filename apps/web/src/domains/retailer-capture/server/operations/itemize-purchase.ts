@@ -75,6 +75,10 @@ import {
   checkReadingsAgree,
   checkStoredPage,
   ItemizationRefused,
+  type PageFacts,
+  isLabelled,
+  printsOnly,
+  printsTotal,
   provenCard,
   readingsGiveCard,
   refuse,
@@ -524,14 +528,52 @@ async function checkRequest(
   };
 }
 
+/** A reading without a warning the server settled itself. Warnings are all that
+ * lowers this reader's confidence. */
+const withoutWarning = (read: BrowserExtractedOrder, settled: RegExp) => ({
+  ...read,
+  warnings: read.warnings.filter((warning) => !settled.test(warning)),
+  confidence:
+    read.warnings.length && read.warnings.every((one) => settled.test(one))
+      ? ("high" as const)
+      : read.confidence,
+});
+const NO_NUMBER =
+  /^(?:the )?order (?:number|id) (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
+const NO_TOTAL =
+  /^(?:(?:the )?(?:printed )?(?:grand |order )?total (?:is )?(?:missing(?: or illegible)?|not (?:printed|shown))|no (?:grand |order )?total (?:is )?(?:printed|shown))\.?$/iu;
+
+/** A plain receipt's one card payment is its total: the items equal its one
+ * printed subtotal, the charges make up the rest, nothing is deducted, and it
+ * prints no other card or amount. The bank's final charge must then match. A
+ * total the reader gives and the mail does not print counts for nothing. */
+function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
+  if (printsTotal(facts, read.total)) return read;
+  const [paid, ...more] = read.payments;
+  const order = { ...read, total: paid?.amount ?? null };
+  if (
+    paid?.tender !== "card" ||
+    more.length ||
+    facts.cardEndings.length > 1 ||
+    conservationRefusal(order) ||
+    [...read.lines, ...read.charges].some(({ amount }) => amount! < 0) ||
+    !printsOnly(facts, order)
+  )
+    return { ...read, total: null };
+  if (read.tender === "not_printed") order.tender = "single_payment";
+  return withoutWarning(order, NO_TOTAL);
+}
+
 /** The reader leaves out an invoice's number and a day not printed. The
  * recorded number, and the received day, stand for them. */
 const withMailFacts = (
   read: BrowserExtractedOrder,
   known: Pick<BrowserExtractedOrder, "orderId" | "orderedAt">,
+  facts: PageFacts,
 ) => ({
-  ...read,
-  orderId: read.orderId ?? known.orderId,
+  ...(!read.orderId && known.orderId && isLabelled(facts, known.orderId)
+    ? { ...withoutWarning(read, NO_NUMBER), orderId: known.orderId }
+    : read),
   orderedAt: read.orderedAt ?? known.orderedAt,
 });
 
@@ -572,14 +614,17 @@ async function writeItemization(
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
   const order = claimAsExtraction(request.order);
-  const read = withWholePayment(
-    mail
-      ? withMailFacts(reading.order, {
+  const stated = mail
+    ? withMailFacts(
+        withPaidTotal(reading.order, facts),
+        {
           orderId: target.orderId,
           orderedAt: facts.yearInferred ? order.orderedAt : null,
-        })
-      : reading.order,
-  );
+        },
+        facts,
+      )
+    : reading.order;
+  const read = withWholePayment(stated);
   checkReadingsAgree(order, read, facts);
 
   const orderSubjects = [
@@ -607,7 +652,9 @@ async function writeItemization(
         tenderInferred: [request.order, reading.order].some(({ payments }) =>
           payments.some((payment) => payment.amount === null),
         ),
-        totalEstimated: [request.order, reading.order].some(isOnlyEstimated),
+        totalEstimated:
+          (mail !== null && !printsTotal(facts, reading.order.total)) ||
+          [request.order, stated].some(isOnlyEstimated),
         proof: card
           ? {
               cardAgreed: readingsGiveCard(card, [order, read]),

@@ -6638,6 +6638,228 @@ describe("non-agent host service authority", () => {
     150000,
   );
 
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
+    { price: "20.00", booked: true },
+    { price: "18.00", booked: false },
+  ])(
+    "Pi claims a receipt without a total or quantity, item $price of 20.00 paid (booked $booked)",
+    async ({ price, booked }) => {
+      const { investigateFixture } =
+        await import("tooling/ai/browser-investigation");
+      const { vendor, account, party, owned, host } = await paperAccount();
+      const db = getDb(ctx.db);
+      const day = "2026-02-03";
+      const [target] = await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [
+          {
+            vendorId: vendor.id,
+            vendorAccountId: account.id,
+            date: day,
+            orderId: "TEST-1001",
+          },
+        ],
+        ctx.actor,
+      );
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic card",
+        identity: { kind: "cash" },
+        ledgerPartyId: party.id,
+      });
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 2000n,
+        transactionDate: day,
+        postedDate: day,
+        merchant: vendor.name,
+      });
+      await db.insert(financialTransactionAllocation).values({
+        transactionId: charge.id,
+        purchaseId: target!.id,
+        amountMinor: 2000n,
+      });
+      await createPurchaseEventRecords(
+        ctx.db,
+        "expense",
+        [
+          {
+            purchaseId: target!.id,
+            name: vendor.name,
+            cost: 2000n,
+            date: day,
+            lineBasis: "allocation",
+            lineKind: "principal",
+            costType: "materials",
+            trade: "other",
+            economicRole: "vendor",
+            bookingTransactionCode: charge.shortcode,
+          },
+        ],
+        ctx.actor,
+      );
+      const sender = "receipts@paper.example";
+      const checksum = "e".repeat(64);
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-plan",
+        vendorId: vendor.id,
+        sender,
+        subject: "Your subscription renewed",
+        receivedAt: new Date(`${day}T20:00:00Z`),
+        rawChecksum: checksum,
+        content: {
+          bodyText: `Receipt\nFebruary 3, 2026\nOrder ID:\nTEST-1001\nDocument:\n123456789012\nSynthetic Store\nPine Plan\nMonthly Subscription (Monthly)\nRenews February 23, 2026\n$${price}\nBilling and Payment\nSample Member\n1 Example Street\nSampletown, CA 90000\nSubtotal\n$${price}\nApple Card\n$20.00\nManage your subscription in your account settings.`,
+          bodyHtml: null,
+          snippet: null,
+          headers: {
+            from: sender,
+            "authentication-results":
+              "mx.google.com; dmarc=pass header.from=paper.example",
+          },
+        },
+      });
+      const event = await insertAndReturn(ctx.db, orderMailEvent, {
+        orderMailId: mail.id,
+        event: "placed",
+        orderId: null,
+        sourceKey: "synthetic-plan",
+      });
+      await seedEmailLinkDecision(ctx.db, {
+        eventId: event.id,
+        purchaseId: target!.id,
+        decision: "linked",
+        evidenceChecksum: checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "member",
+      });
+      await db
+        .update(emailTable)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(emailTable.id, mail.emailId));
+      const generation = crypto.randomUUID();
+      await db
+        .update(run)
+        .set({
+          purpose: "purchase_repair",
+          dispatchEventId: generation,
+          input: {
+            kind: "purchase_repair",
+            mode: "repair",
+            purchaseId: target!.id,
+            purchaseShortcode: parseShortcodeFor("purchase", target!.shortcode),
+            initialUrl: null,
+            allowedOrigins: [],
+          },
+        })
+        .where(eq(run.id, owned.id));
+      const invoke = runMcpClient(
+        () => host,
+        () => "synthetic-model",
+        "purchase_repair",
+      );
+      // As the real reader joined them, in ten readings of ten.
+      const title = "Pine Plan Monthly Subscription (Monthly)";
+      using _reader = vi
+        .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+        .mockResolvedValue({
+          orderId: "TEST-1001",
+          orderedAt: day,
+          currency: "USD",
+          merchantName: null,
+          total: null,
+          subtotal: Number(price),
+          lines: [
+            {
+              title,
+              quantity: null,
+              unit: null,
+              unitPrice: null,
+              amount: Number(price),
+              sku: null,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+          charges: [],
+          payments: [
+            {
+              tender: "card",
+              label: "Apple Card",
+              amount: 20,
+              cardLastFour: null,
+            },
+          ],
+          refunds: [],
+          tenderNotes: [],
+          tender: "single_payment",
+          confidence: "medium",
+          warnings: ["Grand total is missing"],
+        });
+      const writes: unknown[] = [];
+      const proposals: unknown[] = [];
+      await investigateFixture(
+        "receipt without a total, item " + price,
+        [],
+        "Repair this purchase.",
+        (selection) =>
+          loadPurchaseRepairMcpContext(
+            invoke,
+            owned.id,
+            async () => generation,
+            undefined,
+            { ...selection, includeInitialPage: true },
+          ),
+        undefined,
+        {
+          saveBrowserRepairProposal: async (input) => {
+            proposals.push(input.proposal);
+            return { proposalId: input.proposalId, status: "findings_only" };
+          },
+        },
+        null,
+        {
+          codeMode: false,
+          install: (registry) =>
+            installRepairReads(
+              registry,
+              owned.id,
+              generation,
+              async (...args) => {
+                const result = await invoke(...args);
+                if (args[0] === "run")
+                  writes.push({
+                    input: args[1].input,
+                    result: result.structuredContent,
+                  });
+                return result;
+              },
+              false,
+            ),
+        },
+      );
+      console.log(JSON.stringify({ price, writes, proposals }));
+      expect(writes).toMatchObject([
+        {
+          input: { order: { lines: [{ quantity: null }] } },
+          result: { status: booked ? "applied" : "refused" },
+        },
+      ]);
+      const booking = await db
+        .select({ name: expense.name, cost: expense.cost })
+        .from(expense)
+        .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense)));
+      expect(
+        booking.map(({ name, cost }) => [name.replace("\n", " "), cost]),
+      ).toEqual([[booked ? title : vendor.name, 2000n]]);
+    },
+    150000,
+  );
+
   it("requires the live Purchase Agent grant inside every browser effect", async () => {
     const { owned, db, generation, read } = await receiptFixture("SYN-495");
     await read();

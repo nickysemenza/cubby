@@ -121,6 +121,22 @@ const KEPT_CARDS =
 const TOTAL_LABEL =
   /\b(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)/u;
 
+/** Every total a page labels. The amount can stand on the line after it. */
+const totalsIn = (lines: readonly string[]) =>
+  lines.flatMap((line, index) => {
+    if (!TOTAL_LABEL.test(tokens(line.replace(MONEY, " ")))) return [];
+    const own = printedAmounts(line);
+    return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
+  });
+
+/** Whether a page prints this total, or names one in some other way. */
+export function printsTotal({ lines }: PageFacts, total: number | null) {
+  const printed = totalsIn(lines);
+  return printed.length
+    ? printed.includes(toCents(total ?? Number.NaN))
+    : lines.some((line) => /(?<!sub[- ]?)totals?\b/u.test(line));
+}
+
 /**
  * The card lines a page prints as its payment, each with an amount right under
  * it. The card stands on the label's own line or within two lines of it. One
@@ -162,12 +178,7 @@ export function provenCard(
       const lines = printedLines(page);
       const entry = paymentEntry(page).join(" ");
       const [paid, ...more] = new Set(cardEndingsIn(lines.join(" ")));
-      // A label's amount can stand on the line after it.
-      const totals = lines.flatMap((line, index) => {
-        if (!TOTAL_LABEL.test(tokens(line.replace(MONEY, " ")))) return [];
-        const own = printedAmounts(line);
-        return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
-      });
+      const totals = totalsIn(lines);
       const stated = toCents(documentOrder(page)?.total ?? Number.NaN);
       return paid &&
         !more.length &&
@@ -352,6 +363,44 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 /** A weight beside its price per weight. */
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
+
+/** Whether a page prints the order's subtotal on a line of its own, no other
+ * sum or balance, and no money besides the order's own amounts. */
+export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
+  const text = lines.join("\n");
+  const [own = ""] =
+    /^sub[- ]?total:?[ \n]\$? ?[\d,]+\.\d\d$/mu.exec(text) ?? [];
+  const known = [
+    order.subtotal,
+    order.total,
+    ...order.lines.flatMap(({ amount, unitPrice }) => [amount, unitPrice]),
+    ...order.charges.map(({ amount }) => amount),
+  ].map((value) => toCents(value ?? Number.NaN));
+  return (
+    amountsIn(own)[0] === toCents(order.subtotal ?? Number.NaN) &&
+    !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(
+      text.replace(own, ""),
+    ) &&
+    amountsIn(text).every((amount) => known.includes(amount))
+  );
+}
+
+/** A number right after its label. It may stand on the next line when the label
+ * says that it is a number. */
+const LABELLED_NUMBER =
+  /\b(?:order|invoice|receipt|confirmation)\b(?:[ :#]*\b(?:order|invoice|receipt|confirmation|number|no|num|id|code|ref|reference)\b)*[ :#.()-]*(?:(?<=(?:[:#]|\b(?:number|no|num|id|code|ref|reference))[ .()-]*)\n[ #]*)?(?=[-\p{L}_/.]*\d)([\p{L}\p{N}](?:[-_/.]?[\p{L}\p{N}]){2,})/gu;
+
+/** Whether a line starts with this order number's label, and no label on the
+ * page has another number. */
+export function isLabelled({ lines }: PageFacts, id: string) {
+  const text = lines.join("\n");
+  const found = [...text.matchAll(LABELLED_NUMBER)];
+  const known = words(id).replace(/^#\s*/u, "");
+  return (
+    found.every(([, number]) => number === known) &&
+    found.some(({ index }) => /(?:^|\n)(?:your )?$/u.test(text.slice(0, index)))
+  );
+}
 
 /** Whether the page prints this amount anywhere, also in its title. */
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>

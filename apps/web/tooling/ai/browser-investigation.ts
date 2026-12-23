@@ -230,7 +230,8 @@ export async function investigateFixture(
   ) => Promise<typeof purchaseRepairContextMcpResult._output>,
   orderPage?: string | { url: string; text: string },
   repair?: Pick<RunServices, "saveBrowserRepairProposal">,
-  expectedReads = 1,
+  /** Null when a write may be followed by another read. */
+  expectedReads: number | null = 1,
   mcp?: {
     codeMode: boolean;
     install: (registry: ReturnType<typeof createRegistry>) => void;
@@ -520,7 +521,7 @@ export async function investigateFixture(
           requestedModel: selectedModel,
           agentModel: agentModel.modelId,
           reads: reads.length,
-          ...(expectedReads > 1 && { selectionsByPage: reads }),
+          selectionsByPage: reads,
           preload,
           ...(replay
             ? {
@@ -539,7 +540,7 @@ export async function investigateFixture(
       );
       if (settled.status !== "done" || settled.type !== "input")
         throw new Error("Investigation did not finish");
-      if (reads.length !== expectedReads)
+      if (expectedReads !== null && reads.length !== expectedReads)
         throw new Error(
           `Expected ${expectedReads} context reads, got ${reads.length}`,
         );

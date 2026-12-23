@@ -187,6 +187,9 @@ save what they prove and report the rest with citations.
       as printed. Never compute or guess a value. Use null when the page prints
       none. Leave out items printed as unavailable, out of stock, removed or not
       charged. ${WEIGHED_ITEM_RULE}
+      A receipt that prints no total or no quantity is still a claim to send:
+      \`total\` is then its one card payment and \`quantity\` null. Send it even when
+      the amounts do not add up. Cubby checks them and refuses, not you.
       When no order page is known, read the receipts in \`emails\` before
       browsing. When no order page is known or can be read, and one of them
       prints the whole order, send its \`emailShortcode\` instead of
