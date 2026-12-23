@@ -1,7 +1,7 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vite-plus/test";
 
@@ -25,8 +25,11 @@ import {
   shopOrder,
   shipmentObservation,
   shipmentSourceCapture,
+  shipmentSourcePackage,
   run,
 } from "~/server/db/schema";
+import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
+import { discoverPurchases } from "~/server/workflows/catch-up";
 
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
@@ -378,7 +381,7 @@ it("does not override a different member's direct merchant email with a checkout
   ).toEqual([{ purchaseId: null }]);
 });
 
-it("does not wake purchase-discovery when runDirectShopDiscovery leaves more than one unlinked ShopOrder page", async () => {
+it("leaves later unlinked ShopOrder pages to the daily sweep, also after shipment-only activity", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
   for (let index = 0; index < 26; index++) {
@@ -415,4 +418,106 @@ it("does not wake purchase-discovery when runDirectShopDiscovery leaves more tha
     await runDirectShopDiscovery(ctx.db);
   });
   expect(queued).toEqual([]);
+
+  // Only a Shipment changed since the last sweep, and it names the last order.
+  const db = getDb(ctx.db);
+  const orders = await db
+    .select({ id: shopOrder.id, shortcode: shopOrder.shortcode })
+    .from(shopOrder)
+    .orderBy(asc(shopOrder.id));
+  const last = orders.at(-1)!;
+  const seller = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Synthetic parcel seller",
+  });
+  await db
+    .update(shopOrder)
+    .set({ vendorId: seller.id })
+    .where(eq(shopOrder.id, last.id));
+  const bought = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorId: seller.id,
+    date: "2026-09-03",
+  });
+  const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+    name: "Synthetic parcel",
+    purpose: "incoming",
+    purchaseId: bought.id,
+  });
+  for (const table of ["ShopOrder", "Purchase", "Email", "Shipment"])
+    await db.execute(
+      sql`UPDATE ${sql.identifier(table)} SET "updatedAt" = now() - interval '30 days'`,
+    );
+  await db.execute(
+    sql`UPDATE "ShipmentSourceCapture" SET "createdAt" = now() - interval '30 days'`,
+  );
+  const watermarkAt = new Date(Date.now() - 86_400_000).toISOString();
+  const sweep = {
+    phase: "shop_orders",
+    sweepStartedAt: new Date().toISOString(),
+    watermarkAt,
+  };
+  const claim: DirectPageClaim = {
+    deadline: new Date(Date.now() + 25_000),
+    signal: new AbortController().signal,
+    fence: async () => {},
+    renew: async () => true,
+    fenced: async (work) => work(ctx.db),
+  };
+  expect(await discoverPurchases(ctx.db, sweep, claim)).toMatchObject({
+    done: true,
+  });
+
+  const sourceKey = "shop_order:synthetic-last";
+  const [capture] = await db
+    .insert(shipmentSourceCapture)
+    .values({
+      sourceKey,
+      checksum: "c".repeat(64),
+      shopOrderId: last.id,
+      actorUserId: ctx.actor.userId,
+      source: {
+        kind: "shop_order",
+        shopOrderId: parseShortcodeFor("shopOrder", last.shortcode),
+        capturedAt: "2026-09-03T10:00:00.000Z",
+        trackingNumber: "SYNTHETIC-TRACK-43",
+        carrierName: null,
+        content: "{}",
+      },
+    })
+    .returning();
+  const [pkg] = await db
+    .insert(shipmentSourcePackage)
+    .values({ sourceKey, packageKey: "pkg-1", shipmentId: parcel.id })
+    .returning();
+  await db.insert(shipmentObservation).values({
+    shipmentId: parcel.id,
+    sourceCaptureId: capture!.id,
+    sourceKey,
+    sourcePackageId: pkg!.id,
+    occurrenceKey: "occ-1",
+    fingerprint: "fp-synthetic-last",
+    event: {
+      sourceEventKey: null,
+      kind: "in_transit",
+      time: { kind: "date", value: "2026-09-03" },
+      timeBasis: "stated_event",
+      rawStatus: "In transit",
+      location: null,
+      carrierId: null,
+      carrierName: null,
+      trackingNumber: "SYNTHETIC-TRACK-43",
+    },
+    firstSeenAt: new Date("2026-09-03T10:00:00Z"),
+    lastSeenAt: new Date("2026-09-03T10:00:00Z"),
+  });
+  const first = await discoverPurchases(ctx.db, sweep, claim);
+  expect(first).toMatchObject({
+    done: false,
+    cursor: { phase: "shop_orders", after: orders[24]!.id },
+  });
+  await discoverPurchases(ctx.db, first.cursor, claim);
+  const [linked] = await db
+    .select({ purchaseId: shopOrder.linkedPurchaseId })
+    .from(shopOrder)
+    .where(eq(shopOrder.id, last.id));
+  expect(linked?.purchaseId).toBe(bought.id);
 });
