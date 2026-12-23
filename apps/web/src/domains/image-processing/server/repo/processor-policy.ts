@@ -113,9 +113,6 @@ export function isCurrentPreferredImageDescription(
   );
 }
 
-export const IMAGE_DEVICE_ASK_FEATURE = "image.device";
-export const IMAGE_CLOUD_ASK_FEATURE = "image.cloud";
-
 /** Positive per-attempt-token evidence written durably with a cloud image claim. */
 export const CLOUD_IMAGE_ATTEMPT_STARTED_EVENT = "cloud.attempt.started";
 /** Positive per-attempt-token evidence written before any provider call leaves. */

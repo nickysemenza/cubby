@@ -1,7 +1,7 @@
 /**
- * The Answer features whose `raw` payload has a reader: image job cost
- * attribution reads `raw.standardCostMicros` and `raw.includesJobCost`
- * (`ai-usage.ts`, `image-job/repo.ts`). Every other feature stores no `raw`.
+ * The Answer features whose `raw` payload has a reader: an older image job's
+ * cost reads `raw.standardCostMicros` (`image-job/repo.ts`). Nothing writes
+ * these features now. Every other feature stores no `raw`.
  */
 export const RAW_RETAINING_ANSWER_FEATURES = [
   "image.cloud",
