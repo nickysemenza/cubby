@@ -11,8 +11,10 @@ import {
 } from "@cubby/schemas/values/ai/models";
 import { and, eq, isNull } from "drizzle-orm";
 
+import { encodeBase64 } from "~/lib/base64";
 import { runClairicWithEscalation } from "~/server/ai/clairic-model";
 import { runDecisionChoice } from "~/server/ai/decision-model";
+import { EMBEDDED_IMAGE_MAX_BYTES } from "~/server/ai/policy/decision-choice";
 import {
   BROWSER_CLIP_CLASSIFY_FEATURE,
   BROWSER_CLIP_EXTRACT_FEATURE,
@@ -126,17 +128,7 @@ const HERO_IMAGE_VERDICTS = [
   "unusable",
 ] as const;
 
-const CLEF_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_HERO_CANDIDATES = 4;
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
 
 function summarizeClipForJev(input: BrowserClipInput): string {
   const evidenceText = input.evidenceDoc?.blocks
@@ -362,7 +354,7 @@ export async function pickBestStagedHeroImage(options: {
   let verdictsObtained = 0;
 
   for (const { uploadId, contentType, bytes } of candidates) {
-    if (bytes.byteLength > CLEF_MAX_BYTES) continue;
+    if (bytes.byteLength > EMBEDDED_IMAGE_MAX_BYTES) continue;
     const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
       contentType === "image/png"
         ? "image/png"
@@ -373,7 +365,7 @@ export async function pickBestStagedHeroImage(options: {
             : null;
     if (!clefMime) continue;
 
-    const images = [{ content_type: clefMime, base64: bytesToBase64(bytes) }];
+    const images = [{ content_type: clefMime, base64: encodeBase64(bytes) }];
     const models: readonly SupportedDecisionModel[] = [
       FAST_VISION_DECISION_MODEL,
       VISION_DECISION_MODEL,
