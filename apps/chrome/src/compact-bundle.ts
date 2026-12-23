@@ -1561,16 +1561,27 @@ export function compactPageBundle(
       !image.closest(AD_OR_CHROME_IMAGE) &&
       !insideRecommendationSection(image, false, true) &&
       !isInSupportLinkCluster(image);
+    // Like an order row, a product page keeps a named picture that has not
+    // loaded. Its size is unknown, so its box on the page must be large.
+    const photoSize = (image: HTMLImageElement, box: DOMRect) =>
+      investigation &&
+      pageKind === "product" &&
+      !image.naturalWidth &&
+      image.src &&
+      image.alt.trim() &&
+      Math.min(box.width, box.height) >= 200
+        ? box
+        : { width: image.naturalWidth, height: image.naturalHeight };
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
       const anchor = image.closest<HTMLAnchorElement>("a[href]");
-      const shortSide = Math.min(image.naturalWidth, image.naturalHeight);
+      const rect = image.getBoundingClientRect();
+      const { width, height } = photoSize(image, rect);
+      const shortSide = Math.min(width, height);
       if (shortSide < 80 || !galleryImage(image)) continue;
 
-      const natRatio =
-        Math.max(image.naturalWidth, image.naturalHeight) / shortSide;
+      const natRatio = Math.max(width, height) / shortSide;
       if (natRatio > 5) continue;
-      const rect = image.getBoundingClientRect();
       const displayed = Math.min(rect.width, rect.height);
       const renRatio = hasLayout
         ? Math.max(rect.width, rect.height) / displayed
@@ -1622,7 +1633,11 @@ export function compactPageBundle(
       const score = (area * framing * position + titleBonus) * linkPenalty;
       ranked.push({ image, score });
     }
-    ranked.sort((left, right) => right.score - left.score);
+    ranked.sort(
+      (left, right) =>
+        Number(!left.image.naturalWidth) - Number(!right.image.naturalWidth) ||
+        right.score - left.score,
+    );
     for (const { image } of ranked)
       addImage(image.currentSrc || image.src, {
         width: image.naturalWidth,

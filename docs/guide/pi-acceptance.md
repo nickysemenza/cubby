@@ -897,6 +897,29 @@ sender's address or the number's proof was not read. Live, 22 of 22 waiting mail
 from an address two stores share were linked to their Purchase. Mails whose number
 the member had set were linked too. These Runs were requested by hand.
 
+### A product picture that loads late · J1, G4
+
+23 December 2026 · Baseline `d92a7c7049`. Pi's read of a product page dropped a
+picture that had not loaded, so the listing offered no photo for a cover. It now
+keeps the address of a visible, named picture whose box is at least 200 pixels
+on both sides, after the loaded ones. Capture then fetches and uploads it, as it
+does for order rows. Only an uploaded photo can become a cover. An address alone
+cannot. The prompt, tools, models and page waits are the same.
+
+One local read each, on an invented page with one picture:
+
+| Picture       | Read before | Read after | Photo after |
+| ------------- | ----------- | ---------- | ----------- |
+| Loads at once | 1.4 s       | 1.4 s      | Uploaded    |
+| Takes 6 s     | 4.4 s       | 10.4 s     | Uploaded    |
+| Never answers | 4.5 s       | 15.4 s     | None        |
+| Fails         | 1.3 s       | 1.3 s      | None        |
+
+The added time is the upload's own fetch, which stops after 12 seconds.
+
+**Proof gap.** How often product pictures load late on real pages, and whether
+Pi then saves a correct cover, needs live Runs.
+
 ### A photo for an item a self-started Run saved · J1, G2, G4
 
 23 December 2026 · Baseline `13874c04dc`. A Run Cubby started by itself opened no
