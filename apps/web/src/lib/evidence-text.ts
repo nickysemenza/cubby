@@ -8,6 +8,13 @@ export function normalizeEvidenceText(
   return text.replace(/\s+/gu, " ").trim();
 }
 
+const PROVISIONAL_TOTAL =
+  /\b(?:estimated|provisional|approximate)\s+(?:[\p{L}-]+\s+){0,2}(?:total|tax|taxes|amount|price|cost|charge|payment)\b|\b(?:pre-?)?authori[sz]ation\s+(?:hold|amount)|\btemporar(?:y|ily)\s+(?:[\p{L}-]+\s+){0,2}(?:hold|authori[sz]|charge)|\btotal\s*\(?\s*(?:is\s+)?(?:an?\s+)?estimated?\b|\bfinal\s+(?:total|charge|amount|price)\s+(?:will|may|could)\b/iu;
+
+/** Whether an order source says its total can still change before the charge. */
+export const printsProvisionalTotal = (text: string) =>
+  PROVISIONAL_TOTAL.test(normalizeEvidenceText(text));
+
 /** The ordinary Pi tool and the MCP writer check the same evidence contract. */
 export function orderCitationError(
   candidate: ExtractedOrderCandidate,

@@ -129,7 +129,7 @@ export function importExtractedOrderTool(
   return defineTool({
     name: EXTRACT_ORDER_TOOL,
     description:
-      "Import one ordinary order Email in one call: provide the exact extraction, candidate.sourceReferences (each string one verbatim contiguous Email substring — line breaks/whitespace are normalized, so never add ':', ',' or ';', skip intervening lines, or join separate sections), and products in line order. Put a verbatim quote on every line (including tax and fees) and payment. Only orderId, orderedAt and printedGrandTotal go in sourceReferences. Omit products only to defer decisions to preparation. Never assert distinctFrom. Cubby generates stable operation/line IDs and uses its normal prepare/commit writers. A ready extraction books priced item lines. A USD confirmation that prints its total and item names but no item prices is needs_review with reason unpriced_itemization and null line amounts: Cubby books the printed total as one aggregate Expense beside unpriced item lines, with no review finding; never price an item from the total. Other incomplete evidence stays incomplete. A needs_resolution result spends one extraction attempt. Call mcp__cubby__purchase_import action commit with input {prepareOperationId: preparation.operationId, defaultTrade, resolutions: [{stableLineId, resolution}]}. Include exactly the lines requiring resolution. Omit stableOrderId and _runExecution. Cubby binds the receipt and advances after success. Never repeat extraction for those decisions. On writer_refusal, change the refused extraction or Product decision; do not resubmit identical input. A commit refusal can reuse its preparation with a repaired Product decision. If the preparation receipt exceeds the size limit, retain the original for review without retrying it. For other operation_error results at prepare, no money was written: retry identical input. At commit the outcome is unknown: replay identical input to recover its durable result before changing it.",
+      "Import one ordinary order Email in one call: provide the exact extraction, candidate.sourceReferences (each string one verbatim contiguous Email substring — line breaks/whitespace are normalized, so never add ':', ',' or ';', skip intervening lines, or join separate sections), and products in line order. Put a verbatim quote on every line (including tax and fees) and payment. Only orderId, orderedAt and printedGrandTotal go in sourceReferences. Omit products only to defer decisions to preparation. Never assert distinctFrom. Cubby generates stable operation/line IDs and uses its normal prepare/commit writers. A ready extraction books priced item lines. A USD confirmation that prints its total and item names but no item prices is needs_review with reason unpriced_itemization and null line amounts: Cubby books the printed total as one aggregate Expense beside unpriced item lines, with no review finding; never price an item from the total. A USD confirmation whose priced items add up to less than its final printed total, with nothing explaining the rest, is needs_review with reason open_total: include its order number and every printed price, and leave orderedAt null when no order date is printed, and Cubby books the printed total alone until the items can be read. Never use open_total for an estimated total. Other incomplete evidence stays incomplete. A needs_resolution result spends one extraction attempt. Call mcp__cubby__purchase_import action commit with input {prepareOperationId: preparation.operationId, defaultTrade, resolutions: [{stableLineId, resolution}]}. Include exactly the lines requiring resolution. Omit stableOrderId and _runExecution. Cubby binds the receipt and advances after success. Never repeat extraction for those decisions. On writer_refusal, change the refused extraction or Product decision; do not resubmit identical input. A commit refusal can reuse its preparation with a repaired Product decision. If the preparation receipt exceeds the size limit, retain the original for review without retrying it. For other operation_error results at prepare, no money was written: retry identical input. At commit the outcome is unknown: replay identical input to recover its durable result before changing it.",
     parameters,
     prepareArguments: prepareMailArguments,
     structuredOutputSchema: resultSchema,
@@ -188,17 +188,19 @@ export function importExtractedOrderTool(
           reason:
             "The ordinary path requires the current admitted Email's complete, untruncated, attachment-free evidence. Use the exception flow for incomplete pages, attachments or other originals.",
         });
-      // A printed total with unpriced items imports through the aggregate
-      // writer; any other incomplete extraction stays an evidence gap.
+      // A printed total with unpriced items, or above its priced items, imports
+      // through the aggregate writer; any other incomplete extraction stays an
+      // evidence gap.
       if (
         args.extraction.status === "unreadable" ||
         (args.extraction.status === "needs_review" &&
-          args.extraction.reason !== "unpriced_itemization")
+          args.extraction.reason !== "unpriced_itemization" &&
+          args.extraction.reason !== "open_total")
       )
         return finish({
           kind: "incomplete",
           reason:
-            "Resolve the Email with its precise evidence gap; incomplete extraction does not establish priced itemization or a printed total with unpriced items.",
+            "Resolve the Email with its precise evidence gap; incomplete extraction does not establish priced itemization, a printed total with unpriced items, or a final total above its priced items (open_total).",
         });
       const candidate = args.extraction.candidate;
       const issue = orderCitationError(candidate, claimed.text, "inline");

@@ -498,6 +498,35 @@ describe("ordinary Email extraction", () => {
     ]);
   });
 
+  it.each([
+    ["open_total", ["prepare"]],
+    ["sum_mismatch", []],
+  ])(
+    "prepares a total above its priced items only as %s",
+    async (reason, writes) => {
+      const { products: _products, ...facts } = extraction;
+      const { candidate } = facts.extraction;
+      const peer = writerPeer({ candidate: true });
+      await importExtractedOrderTool(runId, () => ordinaryMail).execute(
+        {
+          ...facts,
+          extraction: {
+            status: "needs_review",
+            reason,
+            detail: "Synthetic items leave part of the total open.",
+            candidate: {
+              ...candidate,
+              lines: candidate.lines.map((line) => ({ ...line, amount: 10 })),
+            },
+          },
+        },
+        peer.api,
+        BACKGROUND_CONTEXT,
+      );
+      expect(peer.effects.map((effect) => effect.action)).toEqual(writes);
+    },
+  );
+
   it("does not write without the current complete checksum-bound evidence", async () => {
     const peer = writerPeer();
     const ordinaryTool = importExtractedOrderTool(runId, () => ordinaryMail);

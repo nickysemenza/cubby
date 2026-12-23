@@ -8,6 +8,7 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { verifyDeletedPurchaseReimport } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import {
   orderEventKey,
@@ -188,6 +189,8 @@ export async function commitOrderEvidence(
     );
     if (
       !observation ||
+      // Its one Expense is the total, never the single item it may print.
+      isOpenTotal(observation.extraction) ||
       !created.length ||
       created.length !== observation.extraction.candidate?.lines.length
     )

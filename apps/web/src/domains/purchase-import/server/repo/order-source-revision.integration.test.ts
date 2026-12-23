@@ -8,7 +8,7 @@ import {
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { eq } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -24,6 +24,7 @@ import {
   purchaseCoverageSql,
   purchaseHasItemizationSql,
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import { purchaseMissesItems } from "~/domains/purchase/server/repo/work-sources";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -31,10 +32,13 @@ import {
   externalSource,
   financialTransaction,
   financialTransactionAllocation,
+  product,
   purchase,
   sourceOrderObservation,
   orderMailEvent,
+  vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import {
@@ -75,6 +79,7 @@ describe("order source retraction and revision", () => {
     payments: [{ amount: 35, chargedAt: "2026-09-02T12:00:00Z" }],
   };
 
+  type ImportedOrder = Parameters<typeof memberImport>[2]["orders"][number];
   async function world(
     charged: number | null,
     receivedAt = "2026-09-03T12:00:00Z",
@@ -152,6 +157,10 @@ describe("order source retraction and revision", () => {
       resolutions?: Parameters<
         typeof memberImport
       >[2]["orders"][number]["resolutions"],
+      openTotal?: {
+        bodyText?: string;
+        targetPurchaseId?: ImportedOrder["targetPurchaseId"];
+      },
     ) => {
       const checksum = await sha256Hex(message);
       const retained =
@@ -163,6 +172,7 @@ describe("order source retraction and revision", () => {
           checksum,
           sender: "orders@workshop.example",
           subject: `Synthetic ${message}`,
+          bodyText: openTotal?.bodyText,
           receivedAt: new Date(receivedAt),
         }));
       if (!retained) throw new Error("Synthetic retained Email missing");
@@ -173,12 +183,20 @@ describe("order source retraction and revision", () => {
           {
             stableOrderId: message,
             vendorId: vendor.shortcode,
+            targetPurchaseId: openTotal?.targetPurchaseId,
             source: {
               kind: "mail_message",
               externalKey: `gmail:${retained.mailboxId}:${retained.messageId}`,
               checksum,
             },
-            extraction: { status: "ready", candidate: proposed },
+            extraction: openTotal
+              ? {
+                  status: "needs_review",
+                  reason: "open_total",
+                  detail: "Synthetic items leave part of the total open.",
+                  candidate: proposed,
+                }
+              : { status: "ready", candidate: proposed },
             resolutions,
           },
         ],
@@ -1149,6 +1167,179 @@ describe("order source retraction and revision", () => {
     await w.charge(40);
     await w.converge();
     expect(booked(await w.state())).toEqual(settled);
+  });
+
+  describe("a confirmation whose final total is above its priced items", () => {
+    const openOrder: ExtractedOrderCandidate = {
+      ...confirmation,
+      lines: [
+        { title: "Workshop admission", amount: 25, lineKind: "principal" },
+        { title: "Workshop kit", amount: 10, lineKind: "principal" },
+      ],
+      payments: [],
+    };
+    type World = Awaited<ReturnType<typeof world>>;
+    const open = (
+      w: World,
+      change: Partial<ExtractedOrderCandidate> = {},
+      bodyText?: string,
+    ) =>
+      w.mail("open", { ...openOrder, ...change }, "open", undefined, {
+        bodyText,
+      });
+    const total = (allocations: bigint[]) => ({
+      purchases: [4000n],
+      expenses: [{ name: "Synthetic workshop", cost: 4000n, booked: true }],
+      allocations,
+    });
+    const nothing = { purchases: [], expenses: [], allocations: [] };
+
+    it.each([1, 2])(
+      "books the total alone and links one later exact charge (%i items)",
+      async (items) => {
+        const w = await world(null);
+        const lines = openOrder.lines.slice(0, items);
+        await getDb(ctx.db)
+          .update(vendor)
+          .set({ itemizationExpectation: "required" })
+          .where(eq(vendor.id, w.vendor.id));
+        expect((await open(w, { lines }))?.outcome).toBe("created");
+        expect(booked(await w.state())).toEqual(total([]));
+        const missesItems = () =>
+          getDb(ctx.db)
+            .select({ id: purchase.id })
+            .from(purchase)
+            .where(purchaseMissesItems());
+        expect(await missesItems()).toHaveLength(1);
+        await w.charge(40, "SYNTHETIC REVISION VENDOR");
+        expect(booked(await w.state())).toEqual(total([4000n]));
+        // The items are still to be read, and no guessed Product hides that.
+        expect(await missesItems()).toHaveLength(1);
+        expect(await getDb(ctx.db).$count(product)).toBe(0);
+        const [stored] = await getDb(ctx.db)
+          .select()
+          .from(sourceOrderObservation);
+        expect(stored?.extraction.candidate?.lines).toMatchObject(lines);
+        expect(
+          await getDb(ctx.db).$count(
+            decision,
+            like(decision.field, "line-record:%"),
+          ),
+        ).toBe(0);
+      },
+    );
+
+    it("links a waiting charge when the order is settled again", async () => {
+      const w = await world(null);
+      await open(w);
+      // The bank names the store in a way only this order's merchant matches.
+      await w.charge(40);
+      await w.converge();
+      expect(booked(await w.state())).toEqual(total([4000n]));
+    });
+
+    it("adopts the Purchase its charge already made", async () => {
+      const w = await world(null);
+      await w.charge(40, "SYNTHETIC REVISION VENDOR");
+      const [made] = (await w.state()).purchases;
+      // As for any order, the importer names the Purchase it means.
+      await expect(open(w)).rejects.toThrow("may already hold this order");
+      await w.mail("open", openOrder, "open", undefined, {
+        targetPurchaseId: parseShortcodeFor("purchase", made!.shortcode),
+      });
+      const after = await w.state();
+      expect(after.purchases.map((row) => row.id)).toEqual([made!.id]);
+      expect(booked(after).allocations).toEqual([4000n]);
+      expect(
+        after.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+      ).toBe(4000n);
+      await w.converge();
+      expect(await w.state()).toEqual(after);
+    });
+
+    it("books the same Email once", async () => {
+      const w = await world(null);
+      await open(w);
+      const first = await w.state();
+      await open(w);
+      await w.converge();
+      expect(await w.state()).toEqual(first);
+    });
+
+    it("stays deleted when the Email replays", async () => {
+      const w = await world(null);
+      await open(w);
+      const [recorded] = (await w.state()).purchases;
+      const purchaseId = parseShortcodeFor("purchase", recorded!.shortcode);
+      const preview = await previewImportUndo(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        purchaseId,
+      );
+      expect(preview).toMatchObject({ lineCount: 1, totalMinor: "4000" });
+      await undoImport(ctx.db, ctx.actor, w.party.id, {
+        ...preview!,
+        purchaseId,
+      });
+      expect(booked(await w.state())).toEqual(nothing);
+      await open(w);
+      await w.converge();
+      expect(booked(await w.state())).toEqual(nothing);
+    });
+
+    it("cancels with the merchant's cancellation Email", async () => {
+      const w = await world(null);
+      await open(w);
+      await w.mail("cancel", { ...openOrder, sourceEvent: "cancelled" });
+      const { purchases, expenses } = await w.state();
+      expect(purchases).toHaveLength(1);
+      expect(purchases[0]?.lifecycleDisposition).toBe("cancelled");
+      expect(expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
+        0n,
+      );
+    });
+
+    it("gives way to a later Email that lists the whole order", async () => {
+      const w = await world(null);
+      await open(w);
+      const [before] = (await w.state()).purchases;
+      await w.mail("receipt", { ...confirmation, payments: [] });
+      const after = await w.state();
+      expect(after.purchases.map((row) => row.id)).toEqual([before!.id]);
+      expect(booked(after)).toEqual({ ...settled, allocations: [] });
+    });
+
+    const contract = "open_total requires";
+    const estimated = "marks its total as estimated";
+    it.each<[string, string, Partial<ExtractedOrderCandidate>, string?]>([
+      ["a total below its items", contract, { printedGrandTotal: 30 }],
+      ["a shipping notice", contract, { sourceEvent: "shipped" }],
+      ["no order number", contract, { orderId: null }],
+      ["another currency", contract, { currency: "EUR" }],
+      ["an estimated total", estimated, {}, "Total\n(estimated) $40.00"],
+      ["an estimated tax", estimated, {}, "Estimated sales tax $5.00"],
+      ["a total still to change", estimated, {}, "Your final total may vary."],
+    ])("books nothing from %s", async (_what, refusal, change, bodyText) => {
+      const w = await world(null);
+      await expect(open(w, change, bodyText)).rejects.toThrow(refusal);
+      expect(booked(await w.state())).toEqual(nothing);
+    });
+
+    it("takes a missing order date from when the Email came", async () => {
+      const w = await world(null);
+      await open(w, { orderedAt: null });
+      expect(booked(await w.state())).toEqual(total([]));
+      expect(
+        await getDb(ctx.db).select({ date: purchase.date }).from(purchase),
+      ).toEqual([{ date: "2026-09-03" }]);
+    });
+
+    it("reads an estimated delivery date as no estimate of the total", async () => {
+      const w = await world(null);
+      await open(w, {}, "Estimated delivery September 9. Total $40.00");
+      expect(booked(await w.state())).toEqual(total([]));
+    });
   });
 
   it("takes no revision from an unrelated charge of the same amount", async () => {

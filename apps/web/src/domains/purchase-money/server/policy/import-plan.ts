@@ -112,7 +112,9 @@ export function buildPurchaseImportPlan(
         : candidate.orderedAt === null &&
             (candidate.lines.some((line) => line.amount !== 0) ||
               (extraction.status === "needs_review" &&
-                extraction.reason === "unpriced_itemization"))
+                ["unpriced_itemization", "open_total"].includes(
+                  extraction.reason,
+                )))
           ? "missing_date"
           : candidate.printedGrandTotal === null
             ? "missing_total"
@@ -122,6 +124,7 @@ export function buildPurchaseImportPlan(
                   [
                     "sum_mismatch",
                     "unpriced_itemization",
+                    "open_total",
                     "missing_total",
                     // A writable foreign order's `foreign_currency` flag is
                     // informational: it books in its source currency.
@@ -142,6 +145,10 @@ export function buildPurchaseImportPlan(
     })),
   };
 }
+
+/** Books its printed total alone: the priced items stay evidence. */
+export const isOpenTotal = (extraction: ImportWriterInput["extraction"]) =>
+  extraction.status === "needs_review" && extraction.reason === "open_total";
 
 /** Accepted extraction decides pricing and identity-only writes; foreign reversals carry no USD cost. */
 export function importLineWritePolicy(
@@ -170,11 +177,13 @@ export function importLineWritePolicy(
         extraction.reason === "foreign_currency"));
   // A USD order with a printed total and unpriced items: the total books as
   // one aggregate Expense and the items as unpriced lines beside it.
-  const unpricedItemization =
-    semanticPlan.writeBlockReason === "unpriced_itemization";
+  // An open total books that aggregate alone: its items are still to be read.
+  const openTotal = semanticPlan.writeBlockReason === "open_total";
+  const booksTotal =
+    openTotal || semanticPlan.writeBlockReason === "unpriced_itemization";
   // "Unpriced" is the USD valuation: a source-priced foreign line has none
   // until the FX layer supplies it.
-  const unpriced = unpricedForeign || unpricedItemization || foreignPriced;
+  const unpriced = unpricedForeign || booksTotal || foreignPriced;
   const writesLines = !skipsLineWrites || unpriced;
   const valuation: "unknown" | "USD" = unpriced ? "unknown" : "USD";
   const identityOnly =
@@ -192,7 +201,8 @@ export function importLineWritePolicy(
     foreignReversal,
     foreignPriced,
     unpricedForeign,
-    unpricedItemization,
+    openTotal,
+    booksTotal,
     unpriced,
     writesLines,
     valuation,

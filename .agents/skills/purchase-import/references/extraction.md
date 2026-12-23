@@ -36,7 +36,8 @@ each printed item a line with `amount: null` (with its quantity, SKU and links
 when printed) and the printed total. Cubby books that total as one aggregate
 Expense beside unpriced item lines, resolves each line's Product, and files no
 review finding. `sum_mismatch` is different: printed item amounts that disagree
-with the printed total. Any other extraction keeps every line priced.
+with the printed total. `open_total` is only for
+[order confirmation Emails](mail-import.md). Any other extraction keeps every line priced.
 
 Check the page's order program and lifecycle before preparing a purchase. A
 try-before-you-buy order lists trial items before the customer decides what to

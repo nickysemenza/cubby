@@ -31,6 +31,7 @@ import {
 } from "./import-source";
 export { importSourceIdentity, importSourceKind } from "./import-source";
 import { money, wholeCentAmount } from "./money";
+import { cents } from "./values/money";
 import {
   shipmentEvidence,
   retainedShipmentEvidence,
@@ -294,11 +295,15 @@ export type ExtractedOrderCandidate = z.infer<typeof extractedOrderCandidate>;
  * `unpriced_itemization`: a USD order prints its total and item names but no
  * item prices; Cubby books the total as one aggregate Expense beside unpriced
  * item lines, with no review finding.
+ * `open_total`: an order confirmation prints item prices and a higher final
+ * total, and nothing explains the rest. Cubby books the total as one aggregate
+ * Expense without item lines, so the order still needs its items.
  */
 export const importExtractionReviewReason = z.enum([
   "missing_currency",
   "sum_mismatch",
   "unpriced_itemization",
+  "open_total",
   "foreign_currency",
   "missing_total",
   "ambiguous_order",
@@ -320,6 +325,18 @@ const browserReviewHold = z.object({
    */
   aliases: z.array(z.string().min(1).max(200)).max(100).optional(),
 });
+
+/** What `open_total` needs, except that nothing marks the total as estimated:
+ * only the source text shows that. The writer dates the order. */
+const isOpenTotalOrder = (order: ExtractedOrderCandidate) =>
+  order.currency === "USD" &&
+  order.orderId !== null &&
+  order.printedGrandTotal !== null &&
+  (order.sourceEvent ?? "confirmation") === "confirmation" &&
+  order.lines.some((line) => line.lineKind === "principal") &&
+  order.lines.every((line) => line.amount !== null) &&
+  order.lines.reduce((sum, line) => sum + cents(line.amount ?? 0), 0) <
+    cents(order.printedGrandTotal);
 
 export const importExtractionOutcome = z
   .discriminatedUnion("status", [
@@ -369,6 +386,17 @@ export const importExtractionOutcome = z
       });
       return;
     }
+    if (
+      value.status === "needs_review" &&
+      value.reason === "open_total" &&
+      !isOpenTotalOrder(candidate)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["reason"],
+        message:
+          "open_total requires a USD order confirmation with its order number, item prices and a final total above their sum.",
+      });
     if (value.status !== "unreadable")
       candidate.lines.forEach((line, index) => {
         if (line.amount === null)
