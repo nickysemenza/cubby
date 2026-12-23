@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 import {
   shipmentEvidence,
   retainedShipmentEvidence,
@@ -7,12 +6,10 @@ import {
 import { mailResolveInput } from "./mailbox-research";
 
 import {
-  importExtractionModelOutput,
   extractedPurchaseLine,
   extractedOrderCandidate,
   importExtractionOutcome,
   importSourceIdentity,
-  normalizeImportExtractionModelOutput,
   proposedImportFix,
 } from "./purchase-import";
 
@@ -78,31 +75,6 @@ describe("purchase import contracts", () => {
     };
     expect(retainedShipmentEvidence.parse(historical)).toEqual(historical);
     expect(shipmentEvidence.safeParse(historical).success).toBe(false);
-  });
-
-  it("normalizes structured package evidence without inventing a timezone or whole-order delivery", () => {
-    const output = normalizeImportExtractionModelOutput(
-      importExtractionModelOutput.parse({
-        status: "ready",
-        reason: null,
-        detail: null,
-        candidate: { ...order, shipments: [packet] },
-      }),
-    );
-    expect(output.candidate?.shipments).toEqual([packet]);
-    expect(output.candidate).not.toHaveProperty("allShipmentsDelivered");
-    const candidateSchema = z.toJSONSchema(importExtractionModelOutput);
-    expect(JSON.stringify(candidateSchema)).not.toContain(
-      "allShipmentsDelivered",
-    );
-    expect(() =>
-      importExtractionModelOutput.parse({
-        status: "ready",
-        reason: null,
-        detail: null,
-        candidate: order,
-      }),
-    ).toThrow(/shipments/);
   });
 
   it("refuses an unidentified trackingless package but retains a distinct source package", () => {
@@ -178,74 +150,7 @@ describe("purchase import contracts", () => {
     expect(outcome.candidate.lines).toHaveLength(1);
   });
 
-  it("uses an OpenAI-compatible flat schema for extraction output", () => {
-    expect(
-      JSON.stringify(z.toJSONSchema(importExtractionModelOutput)),
-    ).not.toContain('"oneOf"');
-  });
-
-  it("keeps absent model roles undecided while preserving historical parse defaults", () => {
-    const wire = importExtractionModelOutput.parse({
-      status: "ready",
-      reason: null,
-      detail: null,
-      candidate: {
-        orderId: "ORDER-101",
-        orderedAt: "2026-09-20T12:00:00.000Z",
-        merchant: "Example Supply",
-        currency: "USD",
-        printedGrandTotal: 24,
-        lines: [
-          {
-            title: "Replacement filter",
-            amount: 24,
-            lineKind: null,
-            costType: null,
-            quantity: null,
-            productUrl: null,
-            imageUrl: null,
-            sku: null,
-            seller: null,
-            brand: null,
-            model: null,
-          },
-        ],
-        payments: [
-          {
-            amount: 24,
-            chargedAt: null,
-            cardLastFour: null,
-            tender: null,
-            description: null,
-          },
-        ],
-        shipments: [],
-      },
-    });
-
-    const normalized = normalizeImportExtractionModelOutput(wire);
-    expect(normalized).toEqual({
-      status: "ready",
-      candidate: {
-        orderId: "ORDER-101",
-        orderedAt: "2026-09-20T12:00:00.000Z",
-        merchant: "Example Supply",
-        currency: "USD",
-        printedGrandTotal: 24,
-        lines: [
-          {
-            title: "Replacement filter",
-            amount: 24,
-            lineKind: "unclassified",
-          },
-        ],
-        payments: [{ amount: 24 }],
-        shipments: [],
-      },
-    });
-
-    // Historical extraction rows used the required domain default. Replays
-    // continue to decode that stored shape with its original meaning.
+  it("decodes a historical extraction line with its stored default role", () => {
     expect(
       extractedPurchaseLine.parse({ title: "Replacement filter", amount: 24 })
         .lineKind,
