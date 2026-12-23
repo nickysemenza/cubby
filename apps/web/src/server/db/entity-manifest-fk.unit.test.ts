@@ -505,10 +505,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "restricts a Browser Companion key to its issuing member",
   },
-  "MemberBrowserCompanionSettings.ledgerPartyId": {
-    classification: "metadata",
-    reason: "scopes Browser Companion defaults to one member",
-  },
   "BrowserMediaReservation.ledgerPartyId": {
     classification: "metadata",
     reason:
@@ -575,15 +571,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "BrowserRepairProposal.ledgerPartyId": {
     classification: "metadata",
     reason: "scopes a repair proposal to the initiating member",
-  },
-  "BrowserRunScreenshot.runId": {
-    classification: "ownership",
-    reason:
-      "run-scoped opt-in foreground screenshots owned by their repair Run",
-  },
-  "BrowserRunScreenshot.ledgerPartyId": {
-    classification: "metadata",
-    reason: "scopes attached run screenshots to the initiating member",
   },
   "ImportSourceClaim.ledgerPartyId": {
     classification: "metadata",

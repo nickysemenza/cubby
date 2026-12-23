@@ -1,0 +1,442 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "ac5c6e79-8694-42f1-82cc-af8e3ac52b29",
+  "prevIds": [
+    "2250511d-5143-4c7b-83d7-9dc05b8b9ff9"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRunScreenshot"
+      ],
+      "writes": [
+        "s|tbl|public.BrowserRunScreenshot",
+        "n|tbl|public.BrowserRunScreenshot",
+        "e|tbl|public.BrowserRunScreenshot",
+        "n|rel|public.BrowserRunScreenshot",
+        "n|type|public.BrowserRunScreenshot"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "MemberBrowserCompanionSettings"
+      ],
+      "writes": [
+        "s|tbl|public.MemberBrowserCompanionSettings",
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "e|tbl|public.MemberBrowserCompanionSettings",
+        "n|rel|public.MemberBrowserCompanionSettings",
+        "n|type|public.MemberBrowserCompanionSettings"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserOrderLocator"
+      ],
+      "writes": [
+        "s|ck|public.BrowserOrderLocator.BrowserOrderLocator_lineLinkProposals_check",
+        "n|ck|public.BrowserOrderLocator.BrowserOrderLocator_lineLinkProposals_check",
+        "e|ck|public.BrowserOrderLocator.BrowserOrderLocator_lineLinkProposals_check",
+        "n|con|public.BrowserOrderLocator.BrowserOrderLocator_lineLinkProposals_check"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserOrderLocator",
+        "n|sch|public",
+        "e|col|public.BrowserOrderLocator.lineLinkProposals"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|ck|public.BrowserRepairProposal.BrowserRepairProposal_approvalHash_check",
+        "n|ck|public.BrowserRepairProposal.BrowserRepairProposal_approvalHash_check",
+        "e|ck|public.BrowserRepairProposal.BrowserRepairProposal_approvalHash_check",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_approvalHash_check"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "e|col|public.BrowserRepairProposal.approvalHash"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailClassificationObservation",
+        "EmailClassificationObservation_evaluation_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailClassificationObservation_evaluation_idx",
+        "n|idx|public.EmailClassificationObservation_evaluation_idx",
+        "e|idx|public.EmailClassificationObservation_evaluation_idx",
+        "n|rel|public.EmailClassificationObservation_evaluation_idx"
+      ],
+      "reads": [
+        "e|tbl|public.EmailClassificationObservation",
+        "n|sch|public",
+        "e|col|public.EmailClassificationObservation.evaluationId"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserOrderLocator",
+        "fingerprintedAt"
+      ],
+      "writes": [
+        "s|col|public.BrowserOrderLocator.fingerprintedAt",
+        "n|col|public.BrowserOrderLocator.fingerprintedAt",
+        "e|col|public.BrowserOrderLocator.fingerprintedAt"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserOrderLocator",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserOrderLocator",
+        "lineLinkProposals"
+      ],
+      "writes": [
+        "s|col|public.BrowserOrderLocator.lineLinkProposals",
+        "n|col|public.BrowserOrderLocator.lineLinkProposals",
+        "e|col|public.BrowserOrderLocator.lineLinkProposals"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserOrderLocator",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "approvalHash"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.approvalHash",
+        "n|col|public.BrowserRepairProposal.approvalHash",
+        "e|col|public.BrowserRepairProposal.approvalHash"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "decisionNote"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.decisionNote",
+        "n|col|public.BrowserRepairProposal.decisionNote",
+        "e|col|public.BrowserRepairProposal.decisionNote"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "applyOperationId"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.applyOperationId",
+        "n|col|public.BrowserRepairProposal.applyOperationId",
+        "e|col|public.BrowserRepairProposal.applyOperationId"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "decidedAt"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.decidedAt",
+        "n|col|public.BrowserRepairProposal.decidedAt",
+        "e|col|public.BrowserRepairProposal.decidedAt"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "appliedAt"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.appliedAt",
+        "n|col|public.BrowserRepairProposal.appliedAt",
+        "e|col|public.BrowserRepairProposal.appliedAt"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "EmailClassificationObservation",
+        "evaluationId"
+      ],
+      "writes": [
+        "s|col|public.EmailClassificationObservation.evaluationId",
+        "n|col|public.EmailClassificationObservation.evaluationId",
+        "e|col|public.EmailClassificationObservation.evaluationId"
+      ],
+      "reads": [
+        "n|tbl|public.EmailClassificationObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MailboxCursor",
+        "admissionVersion"
+      ],
+      "writes": [
+        "s|col|public.MailboxCursor.admissionVersion",
+        "n|col|public.MailboxCursor.admissionVersion",
+        "e|col|public.MailboxCursor.admissionVersion"
+      ],
+      "reads": [
+        "n|tbl|public.MailboxCursor",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"BrowserRunScreenshot\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"MemberBrowserCompanionSettings\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserOrderLocator\",\"fingerprintedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserOrderLocator\",\"lineLinkProposals\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"approvalHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"decisionNote\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"applyOperationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"decidedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"appliedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"ledgerPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"imageShortcode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"storageKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"contentType\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"pageUrl\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"title\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"note\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserRunScreenshot\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"ledgerPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"deniedDomains\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailClassificationObservation\",\"evaluationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MailboxCursor\",\"admissionVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserRunScreenshot_run_shortcode_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserRunScreenshot_runId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"MemberBrowserCompanionSettings_member_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"MemberBrowserCompanionSettings_ledgerPartyId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailClassificationObservation_evaluation_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_runId_Run_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_userId_user_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_userId_user_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserOrderLocator\",\"BrowserOrderLocator_lineLinkProposals_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_approvalHash_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserRunScreenshot\",\"BrowserRunScreenshot_pageUrl_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_domains_check\"]"
+    }
+  ]
+}

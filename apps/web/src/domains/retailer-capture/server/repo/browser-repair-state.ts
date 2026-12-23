@@ -6,7 +6,7 @@ import {
   type BrowserLiveState,
   type BrowserRepairProposalPayload,
 } from "@cubby/schemas/browser-repair";
-import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
+import type { RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -15,7 +15,6 @@ import {
   browserCompanionGrant,
   browserMediaReservation,
   browserRepairProposal,
-  browserRunScreenshot,
 } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -31,11 +30,10 @@ import { readRunRepairWrites } from "./repair-writes";
 import { checkImportOffers } from "./unassigned-orders";
 
 /**
- * Overlays live PostgreSQL proposal state (Undo, status transitions),
- * Run-scoped screenshots, and live staged-image preview availability onto
- * the agent's cached `BrowserLiveState` snapshot so Cubby web never renders
- * stale outcomes, broken released thumbnails, or misses attached screenshots
- * after refresh.
+ * Overlays live PostgreSQL proposal state (Undo, status transitions) and live
+ * staged-image preview availability onto the agent's cached `BrowserLiveState`
+ * snapshot so Cubby web never renders stale outcomes or broken released
+ * thumbnails after refresh.
  */
 export async function overlayLiveBrowserRepairState(
   db: Database,
@@ -44,88 +42,75 @@ export async function overlayLiveBrowserRepairState(
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
-  const [left, commands, pgProposal, pgScreenshots, liveImageRows] =
-    await Promise.all([
-      Promise.all([readRunRepairWrites(db, runId), readRunAsks(db, runId)]),
-      q
-        .select({
-          browser: {
-            id: browserCompanionGrant.id,
-            deviceLabel: browserCompanionGrant.deviceLabel,
-          },
-          kind: browserAgentCommand.kind,
-          status: browserAgentCommand.status,
-          id: browserAgentCommand.id,
-          host: browserAgentCommand.expectedHost,
-          task: browserAgentCommand.piTaskId,
-          createdAt: browserAgentCommand.createdAt,
-          completedAt: browserAgentCommand.completedAt,
-          phases: sql<unknown>`${browserAgentCommand.observation}->'captureMs'`,
-          pickup: sql<unknown>`${browserAgentCommand.observation}->'pickupMs'`,
-        })
-        .from(browserAgentCommand)
-        .leftJoin(
-          browserCompanionGrant,
-          and(
-            eq(browserCompanionGrant.id, browserAgentCommand.targetGrantId),
-            eq(browserCompanionGrant.userId, browserAgentCommand.userId),
-            eq(
-              browserCompanionGrant.ledgerPartyId,
-              browserAgentCommand.ledgerPartyId,
-            ),
+  const [left, commands, pgProposal, liveImageRows] = await Promise.all([
+    Promise.all([readRunRepairWrites(db, runId), readRunAsks(db, runId)]),
+    q
+      .select({
+        browser: {
+          id: browserCompanionGrant.id,
+          deviceLabel: browserCompanionGrant.deviceLabel,
+        },
+        kind: browserAgentCommand.kind,
+        status: browserAgentCommand.status,
+        id: browserAgentCommand.id,
+        host: browserAgentCommand.expectedHost,
+        task: browserAgentCommand.piTaskId,
+        createdAt: browserAgentCommand.createdAt,
+        completedAt: browserAgentCommand.completedAt,
+        phases: sql<unknown>`${browserAgentCommand.observation}->'captureMs'`,
+        pickup: sql<unknown>`${browserAgentCommand.observation}->'pickupMs'`,
+      })
+      .from(browserAgentCommand)
+      .leftJoin(
+        browserCompanionGrant,
+        and(
+          eq(browserCompanionGrant.id, browserAgentCommand.targetGrantId),
+          eq(browserCompanionGrant.userId, browserAgentCommand.userId),
+          eq(
+            browserCompanionGrant.ledgerPartyId,
+            browserAgentCommand.ledgerPartyId,
           ),
-        )
-        .where(eq(browserAgentCommand.runId, runId))
-        .orderBy(
-          desc(browserAgentCommand.createdAt),
-          desc(browserAgentCommand.id),
         ),
-      q
-        .select({
-          id: browserRepairProposal.id,
-          piTaskId: browserRepairProposal.piTaskId,
-          generation: browserRepairProposal.generation,
-          status: browserRepairProposal.status,
-          proposal: browserRepairProposal.proposal,
-          approvedActionIds: browserRepairProposal.approvedActionIds,
-          applyResult: browserRepairProposal.applyResult,
-        })
-        .from(browserRepairProposal)
-        .where(eq(browserRepairProposal.runId, runId))
-        .orderBy(
-          desc(browserRepairProposal.createdAt),
-          desc(browserRepairProposal.id),
-        )
-        .limit(1)
-        .then((rows) => rows[0] ?? null),
-      q
-        .select({
-          imageShortcode: browserRunScreenshot.imageShortcode,
-          pageUrl: browserRunScreenshot.pageUrl,
-          title: browserRunScreenshot.title,
-          note: browserRunScreenshot.note,
-          createdAt: browserRunScreenshot.createdAt,
-        })
-        .from(browserRunScreenshot)
-        .where(eq(browserRunScreenshot.runId, runId))
-        .orderBy(desc(browserRunScreenshot.createdAt))
-        .limit(20),
-      stagedKeys.length > 0
-        ? q
-            .select({
-              id: imageTable.id,
-              shortcode: imageTable.shortcode,
-              status: imageTable.status,
-            })
-            .from(imageTable)
-            .where(
-              and(
-                inArray(imageTable.shortcode, stagedKeys),
-                notDeleted(imageTable),
-              ),
-            )
-        : Promise.resolve([]),
-    ]);
+      )
+      .where(eq(browserAgentCommand.runId, runId))
+      .orderBy(
+        desc(browserAgentCommand.createdAt),
+        desc(browserAgentCommand.id),
+      ),
+    q
+      .select({
+        id: browserRepairProposal.id,
+        piTaskId: browserRepairProposal.piTaskId,
+        generation: browserRepairProposal.generation,
+        status: browserRepairProposal.status,
+        proposal: browserRepairProposal.proposal,
+        approvedActionIds: browserRepairProposal.approvedActionIds,
+        applyResult: browserRepairProposal.applyResult,
+      })
+      .from(browserRepairProposal)
+      .where(eq(browserRepairProposal.runId, runId))
+      .orderBy(
+        desc(browserRepairProposal.createdAt),
+        desc(browserRepairProposal.id),
+      )
+      .limit(1)
+      .then((rows) => rows[0] ?? null),
+    stagedKeys.length > 0
+      ? q
+          .select({
+            id: imageTable.id,
+            shortcode: imageTable.shortcode,
+            status: imageTable.status,
+          })
+          .from(imageTable)
+          .where(
+            and(
+              inArray(imageTable.shortcode, stagedKeys),
+              notDeleted(imageTable),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
 
   let availableStagedImages: BrowserLiveState["stagedImages"];
   if (stagedKeys.length > 0 && browserState.stagedImages) {
@@ -170,14 +155,6 @@ export async function overlayLiveBrowserRepairState(
       availableStagedImages = filtered;
     }
   }
-
-  const screenshots = pgScreenshots.map((s) => ({
-    imageShortcode: parseShortcodeFor("image", s.imageShortcode),
-    pageUrl: s.pageUrl,
-    title: s.title,
-    capturedAt: s.createdAt.toISOString(),
-    ...(s.note ? { note: s.note } : {}),
-  }));
 
   let latestProposal = browserState.latestProposal;
   if (pgProposal) {
@@ -254,13 +231,12 @@ export async function overlayLiveBrowserRepairState(
       ),
     ),
     ...(availableStagedImages ? { stagedImages: availableStagedImages } : {}),
-    ...(screenshots.length > 0 ? { screenshots } : {}),
     ...(latestProposal !== undefined ? { latestProposal } : {}),
   };
 }
 
 // Recheck older offers against the cited generation, including conflicting
-// observations. Leave the stored proposal and its approval hash intact.
+// observations. Leave the stored proposal and its hash intact.
 export async function reviewedProposal(
   db: Database,
   runId: RunId,

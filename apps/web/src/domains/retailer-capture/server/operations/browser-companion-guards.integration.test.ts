@@ -2953,11 +2953,6 @@ describe("Browser Companion guards", () => {
           attachedCoversCount: 1,
         });
         expect(await money()).toEqual(before);
-        const [memory] = await repositoryQueries(db)
-          .select({ proposals: browserOrderLocator.lineLinkProposals })
-          .from(browserOrderLocator)
-          .where(eq(browserOrderLocator.orderKey, "order:SYN-7101"));
-        expect(memory?.proposals ?? []).toEqual([]);
       });
     });
   });
@@ -3123,11 +3118,6 @@ describe("Browser Companion guards", () => {
         unmatchedLineCount: 2,
         linkedProductsCount: 0,
       });
-      const [memory] = await repositoryQueries(db)
-        .select({ proposals: browserOrderLocator.lineLinkProposals })
-        .from(browserOrderLocator)
-        .where(eq(browserOrderLocator.orderKey, "order:SYN-7201"));
-      expect(memory?.proposals ?? []).toEqual([]);
     });
 
     it.each(["service", "waiver", "member decline"])(

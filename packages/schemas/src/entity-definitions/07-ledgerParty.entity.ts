@@ -94,36 +94,6 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "MemberBrowserCompanionSettings.ledgerPartyId",
-      from: "row:MemberBrowserCompanionSettings",
-      to: "ledgerParty",
-      ownership: {
-        kind: "excluded",
-        reason: "Member preferences, not a relationship between entities.",
-      },
-      toEnd: {
-        role: "history",
-        label: "browser companion settings",
-        description: "This member's Browser Companion capture defaults.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "Defaults of a deleted member are never read.",
-        },
-      },
-      order: 91,
-      onDelete: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description:
-          "Keep the member's defaults with the party they were chosen for.",
-      },
-      onMerge: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description: "Defaults stay with the party that chose them.",
-      },
-    }),
-    fkEdge({
       column: "BrowserMediaReservation.ledgerPartyId",
       from: "row:BrowserMediaReservation",
       to: "ledgerParty",
@@ -282,37 +252,6 @@ const { definition, readSchemas } = defineEntityModel({
         effect: "preserve",
         description:
           "Repair proposals stay with the party that approved or rejected them.",
-      },
-    }),
-    fkEdge({
-      column: "BrowserRunScreenshot.ledgerPartyId",
-      from: "row:BrowserRunScreenshot",
-      to: "ledgerParty",
-      ownership: {
-        kind: "excluded",
-        reason: "Run-scoped opt-in foreground screenshot evidence.",
-      },
-      toEnd: {
-        role: "history",
-        label: "browser run screenshots",
-        description:
-          "Opt-in foreground screenshots attached by this member to a Pi Run.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "Historical Run screenshots remain scoped to their Run.",
-        },
-      },
-      order: 97,
-      onDelete: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description: "Run screenshot evidence stays with its Run.",
-      },
-      onMerge: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description:
-          "Run screenshots stay with the party that initiated the Run.",
       },
     }),
     fkEdge({

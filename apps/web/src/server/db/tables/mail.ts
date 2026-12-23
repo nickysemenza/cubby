@@ -123,7 +123,6 @@ export const emailClassificationObservation = pgTable(
     operation: text("operation").$type<EmailClassificationOperation>(),
     usageId: uuid("usageId"),
     provenance: jsonb("provenance").$type<AiProvenance>(),
-    evaluationId: uuid("evaluationId"),
     conflict: jsonb("conflict").$type<EmailClassificationConflict>(),
     application: text("application")
       .notNull()
@@ -178,9 +177,6 @@ export const emailClassificationObservation = pgTable(
     index("EmailClassificationObservation_runId_createdAt_idx")
       .on(table.runId, table.createdAt, table.id)
       .where(sql`${table.runId} IS NOT NULL`),
-    index("EmailClassificationObservation_evaluation_idx").on(
-      table.evaluationId,
-    ),
     index("EmailClassificationObservation_usageId_idx")
       .on(table.usageId)
       .where(sql`${table.usageId} IS NOT NULL`),
@@ -259,7 +255,6 @@ export const mailboxCursor = pgTable(
     coverage: jsonb("coverage").$type<MailboxCoverage>(),
     historyId: text("historyId"),
     lastPolledAt: timestamp("lastPolledAt", { mode: "date" }),
-    admissionVersion: integer("admissionVersion").notNull().default(0),
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [

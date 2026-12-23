@@ -433,11 +433,10 @@ function EvidenceDrawer({
   ) => void;
 }) {
   const prefix = useRunAnchorPrefix();
-  const screenshots = browserState.screenshots ?? [];
   return (
     <Panel tone="default">
       <Disclosure
-        summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"}${screenshots.length > 0 ? ` · ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}` : ""} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
+        summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
         open={open}
         onOpenChange={onOpenChange}
       >
@@ -507,39 +506,6 @@ function EvidenceDrawer({
                   <EntityRefLink entity="image" id={key} />
                 </div>
               ))}
-            </Row>
-          ) : null}
-
-          {screenshots.length > 0 ? (
-            <Row gap="xs" wrap align="center">
-              {screenshots.map((shot) => {
-                const hostLabel = URL.canParse(shot.pageUrl)
-                  ? new URL(shot.pageUrl).hostname.replace(/^www\./u, "")
-                  : shot.pageUrl;
-                return (
-                  <a
-                    key={shot.imageShortcode}
-                    href={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(shot.imageShortcode)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs hover:bg-muted/40"
-                  >
-                    <RunMediaThumb
-                      src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(shot.imageShortcode)}`}
-                      alt={shot.title || "Attached screenshot"}
-                      className="size-10 rounded object-cover"
-                    />
-                    <div className="min-w-0 pr-1">
-                      <div className="max-w-44 truncate font-medium text-foreground">
-                        {shot.title}
-                      </div>
-                      <div className="max-w-44 truncate text-2xs text-muted-foreground">
-                        {hostLabel}
-                      </div>
-                    </div>
-                  </a>
-                );
-              })}
             </Row>
           ) : null}
 
@@ -1039,12 +1005,10 @@ function deriveBrowserRepairModel(
   const isAutoApplied =
     proposal?.applyResult?.decisionSource === "auto" ||
     proposal?.applyResult?.decisionSource === "mixed";
-  const screenshots = browserState.screenshots ?? [];
   const hasEvidence =
     Boolean(browserState.browserCommands?.length) ||
     browserState.visitedPages.length > 0 ||
     stagedEntries.length > 0 ||
-    screenshots.length > 0 ||
     findings.length > 0;
   const defaultOpenEvidence =
     findings.some((f) => Boolean(f.missingOrder)) ||
