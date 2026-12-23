@@ -60,12 +60,6 @@ function withTurnTransport(
   });
 }
 
-/**
- * pi ends a run on a terminating tool only when every call of that round
- * terminates. A pending browser command batched with a progress report would
- * therefore keep the coordinator running while the browser works, so the
- * coordinator never gets parallel calls: one round, one call.
- */
 /** A Messages `tool_choice` object; its other fields pass through. */
 const anthropicToolChoice = z.looseObject({ type: z.string() });
 const responseToolBatch = z.object({
@@ -75,9 +69,16 @@ const responseToolBatch = z.object({
 
 type ChatProtocol = ReturnType<typeof getChatProvider>["protocol"];
 
-function withSequentialToolCalls(
+/**
+ * pi ends a run on a terminating tool only when every call of that round
+ * terminates, so a claim sent beside a report would keep the coordinator
+ * running. It gets one call per round, except in a repair, where
+ * `repairTurnHook` keeps the calls of a round apart (repair-turns.ts).
+ */
+function withToolCallLimit(
   protocol: ChatProtocol,
   body: GatewayQuery,
+  several: boolean,
 ): GatewayQuery {
   if (protocol === "generate-content") return body;
   const topLevelTools = Array.isArray(body.tools) && body.tools.length > 0;
@@ -87,6 +88,7 @@ function withSequentialToolCalls(
     body.input.some((item) => responseToolBatch.safeParse(item).success);
   if (!topLevelTools && !transcriptTools) return body;
   if (protocol === "messages") {
+    if (several) return body;
     const choice = anthropicToolChoice.safeParse(body.tool_choice).data ?? {
       type: "auto",
     };
@@ -95,7 +97,7 @@ function withSequentialToolCalls(
       tool_choice: { ...choice, disable_parallel_tool_use: true },
     };
   }
-  return { ...body, parallel_tool_calls: false };
+  return { ...body, parallel_tool_calls: several };
 }
 
 const CLAIM_TOOL = CLAIM_IMPORT_WORK_TOOL;
@@ -217,6 +219,8 @@ interface AgentFetchOptions extends AgentTransportPolicy {
   subscription?: ChatGptInference;
   /** Host admission can reject locally before any provider route transmits. */
   beforeTransmission?: () => Response | undefined;
+  /** Whether one round may hold several tool calls. Pi may open before a Run is bound. */
+  severalCalls?: () => boolean;
   /** Prompt-cache key for OpenAI requests: one per Run. */
   cacheKey?: () => string | undefined;
   /** Each model request's transport, reported before it leaves. */
@@ -245,7 +249,7 @@ export function createCubbyGatewayFetch(
       rewriteQuery: (body) =>
         withWorkItemCaching(
           protocol,
-          withSequentialToolCalls(protocol, body),
+          withToolCallLimit(protocol, body, options.severalCalls?.() ?? false),
           options.cacheKey?.(),
         ),
       chatGpt: options.subscription,

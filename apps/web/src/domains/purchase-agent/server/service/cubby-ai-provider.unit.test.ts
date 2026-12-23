@@ -320,6 +320,43 @@ describe("createCubbyGatewayFetch", () => {
     expect(headers.get("cf-aig-no-wholesale")).toBe("true");
     expect(headers.has("x-api-key")).toBe(false);
   });
+
+  it.each([
+    ["openai", "responses", undefined, { parallel_tool_calls: false }],
+    ["openai", "responses", true, { parallel_tool_calls: true }],
+    [
+      "anthropic",
+      "messages",
+      undefined,
+      { tool_choice: { type: "auto", disable_parallel_tool_use: true } },
+    ],
+    ["anthropic", "messages", true, {}],
+  ] as const)(
+    "asks %s for one call per round unless the Run takes several (%s, %s)",
+    async (route, path, several, expected) => {
+      let sent: unknown;
+      const send = createCubbyGatewayFetch(route, {
+        gateway: () =>
+          gateway(async () => {
+            throw new Error("Unexpected production gateway");
+          }),
+        ...(several && { severalCalls: () => several }),
+        testModel: {
+          fetch: async (request) => {
+            sent = await request.json();
+            return Response.json({});
+          },
+        },
+      });
+      const body = { tools: [{ name: "inspect" }], messages: [] };
+      await send(`https://ai-gateway.invalid/${route}/v1/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      expect(sent).toEqual({ ...body, ...expected });
+    },
+  );
+
   // Regression: a household AI budget stop threw inside fetch, so the provider
   // SDK reported "Connection error." and pi retried it as a network fault.
   it("reports an admission refusal's own reason to the coordinator", async () => {

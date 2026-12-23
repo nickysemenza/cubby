@@ -643,6 +643,33 @@ mutation against the write gate, which refuses it.
 yet compared with the proposal version on the same pages. A replay has no
 Chrome time, so only live Runs can show the 60-second goal.
 
+### Several calls in one repair turn · J1, G4
+
+23 December 2026 · Baseline `e398722e39`. Every coordinator request asked for
+one tool call, so each save, lookup and reread of a repair cost its own model
+turn. A repair Run may now send several calls in a turn. Other Runs keep one.
+
+Pi still runs them in order, each after the one before it has settled, so a
+write's checks read what the previous write saved. Pi chose the whole turn
+before it saw a result, so nothing runs after a call that was refused or failed,
+whose write was undone since, or whose outcome is unknown. The final report and a question
+to the member are refused beside other calls.
+[Unit tests](../../apps/web/src/domains/purchase-agent/server/service/repair-turns.unit.test.ts)
+run each case through Pi Durable. `repair_shop` is asked for only where a
+tracking number or Shop order gives it something to compare.
+
+| One invented two-item order, Terra, same prompt | Runs | Turns | Median time |
+| ----------------------------------------------- | ---: | ----: | ----------: |
+| One call per turn                               |    2 |     6 |      30.6 s |
+| Several calls per turn                          |    4 |     4 |      24.0 s |
+
+All six made the same four saves and lookups in the same order. Reproduce with
+`pnpm --dir apps/web test:pi-browser:subscription -t "few turns"`.
+
+**Proof gap.** The times include the Codex CLI and exclude Chrome, the database
+and the second reading. Live Runs must show how often Pi groups its calls, how
+often a refusal stops a turn, and the p50 and p95 to the verified readback.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

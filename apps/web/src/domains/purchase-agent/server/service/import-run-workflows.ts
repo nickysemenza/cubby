@@ -90,6 +90,7 @@ save what they prove and report the rest with citations.
    legible match elsewhere and cite it. Otherwise leave value and source unknown.
    Cite each Email shortcode and matching facts in the finding detail.
    After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers.
+   For a \`purchase\` target, call it only when savedEvidence lists a tracking number or an entry in shopOrders, or a page you read prints a tracking number. Without one Cubby has nothing to compare.
    Check linkedOrders too. These email reports give ordered quantities and
    order-level delivery status. They cannot prove parcel contents or payment.
    Treat partial results as incomplete. Delivery never proves who paid.
@@ -180,11 +181,14 @@ save what they prove and report the rest with citations.
      or when the member's request is about the listing itself.
 5. When \`mode\` is \`repair\` and the target is not a \`product\`, save what the
    order page proves with \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\`, in this order. Skip a step
-   whose gap is not there. Each turn takes seconds, so send calls that do not
-   need each other's result together in one turn. After a, or at once without
-   it, one turn holds: \`inspect_target_purchase\` if a was applied, the save of
-   b unless a was refused, the Product lookup of c by printed titles, and \`repair_shop\`. The next
-   turn holds \`link_products\`.
+   whose gap is not there. Each turn takes seconds, so send several calls in one
+   turn. Cubby runs them in the order you give, and runs none after one that was
+   refused or failed.
+   - With a: \`itemize_purchase\`, \`inspect_target_purchase\`, the save of b, then
+     \`repair_shop\`. The next turn holds the Product lookup of c.
+   - Without a: the save of b, the Product lookup of c, then \`repair_shop\`.
+   - \`link_products\` follows in the turn after the lookup.
+   - \`propose_purchase_repair\` and \`ask_member\` are always alone in their turn.
    a. Items. For a \`purchase\` target with \`missing_items\`, call
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
@@ -202,9 +206,8 @@ save what they prove and report the rest with citations.
       before \`initialUrl\`. When no order page is known or can be read, a
       receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. One
       marked unlinked may be another order's.
-      Once it is applied, call \`inspect_target_purchase\` once for the new
-      Expense shortcodes. When it is refused, that is
-      the result: skip b, and still do c and d.
+      The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
+      When it is refused, that is the result: skip b, and still do c and d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If
@@ -282,7 +285,7 @@ save what they prove and report the rest with citations.
        photo. Report each value Cubby lacks or has differently as a finding.
    - Ignore boilerplate Return Policy / Money-Back Guarantee / FAQ prose unless
      the order itself actually shows a refund, cancellation, or return.
-8. Finish with one \`propose_purchase_repair\` call as soon as these steps are
+8. Finish with one \`propose_purchase_repair\` call, alone in its turn, as soon as these steps are
    done. Never wait for a member to answer a question. Use \`ask_member\` only for
    a sign-in or CAPTCHA that blocks a page these steps need.
    - Summarize what was saved, what the member was asked and what is still open.
@@ -298,7 +301,7 @@ save what they prove and report the rest with citations.
 /** Overrides the steps above that need a member or another page. */
 const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answer you. This overrides the steps above.
 - Read the target's own order page. Cubby refuses the store's home page, its order history, any other order and other views of this one. That page shows no links until its items are saved, and never a photo.
-- Do step 5a first. Once it is applied, call \`browser_reread\` once for the order page, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
+- Do step 5a first. In that same turn put one \`browser_reread\` of the order page behind \`inspect_target_purchase\`. Leave b for the next turn, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
 - Skip step 5d. Cubby refuses every item's listing. Report a Product without a cover as a finding.
 - If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.
 - A \`vendor_account\` target with \`wanted\` is a search instead, and only this item applies. Those purchases have no order number yet.

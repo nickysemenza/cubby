@@ -559,6 +559,9 @@ export class PurchaseImportRunAgent
           signal,
         );
       },
+      severalCalls: () =>
+        this.identity()?.purpose === "purchase_repair" &&
+        this.readState(STATE_KEYS.publicProductResearch) !== "1",
       // Every Run of a purpose sends the same instructions and tools first, so
       // a shared key lets a new Run read that prefix instead of writing it.
       cacheKey: () => {
@@ -601,7 +604,7 @@ export class PurchaseImportRunAgent
       models,
       registry: this.registry,
       settings: {
-        // The coordinator works one tool at a time; see cubby-ai-provider.
+        // One call at a time, also when a repair's round holds several.
         toolExecution: "sequential" as const,
         retry: { maxRetries: 3 },
         // pi caches an idle conversation's whole context read; a parked
