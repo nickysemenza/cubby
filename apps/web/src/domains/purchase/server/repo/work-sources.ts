@@ -70,7 +70,7 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
         own,
         {
           name: "work_stopped_accounts",
-          sql: sql`SELECT * FROM ${stoppedAccounts} stopped`,
+          sql: sql`SELECT * FROM ${stoppedAccounts()} stopped`,
         },
         {
           name: "work_waiting_chrome",

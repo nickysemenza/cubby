@@ -48,12 +48,18 @@ export const memberStartedSince = (at: SQL, member: SQL, store: SQL) =>
  * A stop for another login, or by a browser that is gone, also ends when the
  * member starts a repair at that store. That proves no login: a Run Cubby
  * starts there still has to, before it saves anything.
+ *
+ * What a listing asked of a Run Cubby started stops only its other listings: a
+ * missing photo is worth less than the next order.
  */
-export const stoppedAccounts = sql`(
+export const stoppedAccounts = (forListings = false) => sql`(
   SELECT account.id, account."vendorId", account."ledgerPartyId"
   FROM ${run} asked
   LEFT JOIN ${browserAgentCommand} refused ON refused."runId" = asked.id
     AND refused."errorCode" IN (${asksMember})
+    AND (${forListings} OR asked.trigger <> ${runTrigger.enum.scheduled}
+      OR asked.input->>'purchaseId' IS NULL
+      OR refused.url = asked.input->>'initialUrl')
   JOIN ${vendorAccount} account ON account."ledgerPartyId" = asked."ledgerPartyId"
     AND ${notDeleted("account")}
   JOIN ${vendor} store ON store.id = account."vendorId"

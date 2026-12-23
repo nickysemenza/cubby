@@ -918,8 +918,9 @@ Product with a photo, order page pictures, a failed listing, the limit and the u
 
 **Proof gap.** No self-started Run has saved a photo yet. Its first ones must show
 that Pi asks for the listing last, picks the item's own photo and closes the Run
-after a refusal. A listing that asks for a sign-in stops these Runs for that
-account, as an order page does. How often listings do so there is not measured.
+after a refusal. A listing that asks for a sign-in or a check stops these Runs
+from opening listings for that account, not from reading its orders. How often
+listings ask is not measured.
 
 ### Worker memory checkpoints
 
