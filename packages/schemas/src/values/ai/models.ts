@@ -26,7 +26,13 @@ interface ChatProviderDeclaration {
   unifiedModelAliases?: Readonly<Record<string, string>>;
 }
 
-/** Register a chat provider and its Pi catalog model IDs here. Credits are funding sources. */
+/**
+ * Register a chat provider and its Pi catalog model IDs here. Credits are funding sources.
+ *
+ * Replacing a tier's model also adds a `retired` row to {@link AI_MODELS} for
+ * the old id, with every tier it served. Usage rows keep the old id, and
+ * without the row their tier reads "unknown".
+ */
 export const CHAT_PROVIDERS = {
   openai: {
     name: "OpenAI",
@@ -152,9 +158,14 @@ interface ExtractionModelDeclaration extends ModelDeclaration {
   neuronsPerMillionInputTokens: number;
 }
 
-/** A retired model kept only so historical `AiUsage` rows remain priceable. */
+/**
+ * A model Cubby no longer calls or offers, kept so historical `AiUsage` rows
+ * remain priceable and keep their label.
+ */
 interface RetiredModelDeclaration extends ModelDeclaration {
   role: "retired";
+  /** Its job then: embeddings, or every chat tier it served. */
+  served: "embedding" | readonly ChatTier[];
 }
 
 /**
@@ -236,6 +247,31 @@ export const AI_MODELS = {
     role: "retired",
     provider: "openai",
     catalogProvider: "openai",
+    served: "embedding",
+  },
+  "gpt-5.6-luna": {
+    role: "retired",
+    provider: "openai",
+    catalogProvider: "openai",
+    served: ["fast"],
+  },
+  "gpt-6-sol": {
+    role: "retired",
+    provider: "openai",
+    catalogProvider: "openai",
+    served: ["quality"],
+  },
+  "gpt-6.1-sol": {
+    role: "retired",
+    provider: "openai",
+    catalogProvider: "openai",
+    served: ["quality"],
+  },
+  "claude-sonnet-5-5": {
+    role: "retired",
+    provider: "anthropic",
+    catalogProvider: "anthropic",
+    served: ["standard", "quality"],
   },
   "typesafe/jev": {
     role: "decision",
