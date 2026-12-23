@@ -274,20 +274,22 @@ export const timesPrinted = (page: BrowserCommandObservation, total: number) =>
 /** Plain nouns and nothing else, as in "Store Credit & Refunds". */
 const MENU_ENTRY =
   /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
-/** Refuse a page that says more than a plain paid order, menu links aside. */
+/** Refuse a page that says more than a plain paid order, menu entries aside:
+ * a link, or a line with nothing under it. Capture drops some links. */
 function refuseCues(page: BrowserCommandObservation) {
-  const isMenu = (line: string, next = "") => {
+  const isMenu = (line: string, next?: string, afterNext = "") => {
     const own = page.links.filter(({ label }) => words(label) === words(line));
+    const isLast = next === undefined ? !page.truncated : next.trim() === "---";
     return (
       MENU_ENTRY.test(words(line)) &&
-      own.length > 0 &&
+      (own.length > 0 || (isLast && !printedAmounts(afterNext).size)) &&
       own.every(({ href }) => /^\w+:\/\/[^/]+[^?\d]*$/u.test(href)) &&
-      !printedAmounts(next).size
+      !printedAmounts(next ?? "").size
     );
   };
   const body = page.text.split("\n").filter((line) => line.trim());
   const text = body
-    .filter((line, at) => !isMenu(line, body[at + 1]))
+    .filter((line, at) => !isMenu(line, body[at + 1], body[at + 2]))
     .join("\n");
   const printed = [
     ...printedLines({ ...page, text }),

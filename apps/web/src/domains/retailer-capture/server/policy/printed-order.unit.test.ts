@@ -338,6 +338,55 @@ You're saving $9.95`;
     expect(() => see(line, ...hrefs)).toThrow(unclear);
   });
 
+  // Capture drops a link whose address speaks of refunds.
+  const ACCOUNT = `${TEXT}\nMy Account\nMy Orders\nAddress Book\n${MENU}`;
+  const ends = (text: string, page: object = {}, href?: string) =>
+    check(TEXT, [], href ? [{ label: MENU, href }] : [], [
+      fromPartial<BrowserCommandObservation>({
+        title: "Order details",
+        kind: "order",
+        finalUrl: "https://shop.example/orders/invoice",
+        headings: [],
+        text,
+        tables: [],
+        links: href ? [{ label: MENU, href }] : [],
+        truncated: false,
+        ...page,
+      }),
+    ]);
+  it.each(["", "\n---", "\n---\nContact us"])(
+    "looks past an unlinked menu entry with nothing under it: %j",
+    (rest) => {
+      expect(check(ACCOUNT + rest)).toEqual(["4242"]);
+      expect(ends(ACCOUNT + rest)).toEqual(["4242"]);
+    },
+  );
+  it.each([
+    "\nRefund issued",
+    "\n$5.00",
+    "\nGift card",
+    "\nMarch 9, 2026",
+    "\n---\n$5.00",
+    "\n---\nRefund issued",
+  ])("does not look past one followed by %j", (rest) => {
+    expect(() => check(ACCOUNT + rest)).toThrow(unclear);
+  });
+  it.each<[string, object, string?]>([
+    ["a table shows a refund", { tables: [{ rows: [["Refund", "$5.00"]] }] }],
+    [
+      "a table shows a return",
+      { tables: [{ rows: [["Item returned", "March 9"]] }] },
+    ],
+    ["a table is named so", { tables: [{ caption: MENU, rows: [["$5.00"]] }] }],
+    ["a folded row shows credit", { collapsedItems: ["Store credit $5.00"] }],
+    ["it is a heading of the page", { headings: [MENU] }],
+    ["the text was cut", { truncated: true }],
+    ["its link has a number", {}, "https://shop.example/refunds/1001"],
+    ["its link has a query", {}, `${ACTIVITY}?orderId=TEST-1001`],
+  ])("does not look past one when %s", (_why, page, href) => {
+    expect(() => ends(ACCOUNT, page, href)).toThrow(unclear);
+  });
+
   it("reads what the Run's other pages of the order say", () => {
     const other = (page: object) =>
       check(
