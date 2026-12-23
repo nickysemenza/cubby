@@ -1375,7 +1375,7 @@ function canonicalAgentHref(
   pageUrl: string,
   orderId?: string,
 ) {
-  if (!safeOrderDetailUrl(rawHref, pageUrl, "observed", orderId)) return null;
+  if (!safeOrderDetailUrl(rawHref, pageUrl, orderId)) return null;
   return verifiedPageUrl(rawHref);
 }
 

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { safeOrderDetailUrl } from "../src/deny-list.ts";
+import { safeOrderDetailUrl, storeSite } from "../src/deny-list.ts";
 import {
   ACCOUNT,
   connect,
@@ -159,11 +159,18 @@ test("a settled page reuses config for 15 minutes, and at any age in quiet hours
   }
 });
 
+test("two shops on one shared platform are two stores", () => {
+  for (const platform of ["toasttab.com", "carrd.co", "myshopify.com"]) {
+    expect(storeSite(`a.${platform}`)).toBe(`a.${platform}`);
+    expect(storeSite(`b.${platform}`)).toBe(`b.${platform}`);
+    expect(storeSite(`www.${platform}`)).toBeNull();
+  }
+});
+
 test("observed marketplace links stay on the exact origin without granting store scope", () => {
   const list = "https://www.shop.app/history";
   const detail = "https://www.shop.app/orders/SYN-1";
-  expect(safeOrderDetailUrl(detail, list)).toBe(false);
-  expect(safeOrderDetailUrl(detail, list, "observed")).toBe(true);
+  expect(safeOrderDetailUrl(detail, list)).toBe(true);
   for (const url of [
     "https://shop.app/orders/SYN-1",
     "https://merchant.shop.app/orders/SYN-1",
@@ -172,17 +179,16 @@ test("observed marketplace links stay on the exact origin without granting store
     detail + "?token=SYN",
     detail + "%252Fcancel",
   ])
-    expect(safeOrderDetailUrl(url, list, "observed"), url).toBe(false);
+    expect(safeOrderDetailUrl(url, list), url).toBe(false);
   expect(
     safeOrderDetailUrl(
       "https://tenant.shop.app/detail?orderId=SYN-1",
       list,
-      "observed",
       "SYN-1",
     ),
   ).toBe(false);
   const storage = "https://s3.example.com/orders";
-  expect(safeOrderDetailUrl(storage, storage, "observed")).toBe(false);
+  expect(safeOrderDetailUrl(storage, storage)).toBe(false);
 });
 
 test("order-list detail links that act, sign in, carry secrets or leave the store are never safe", async () => {
@@ -200,6 +206,7 @@ test("order-list detail links that act, sign in, carry secrets or leave the stor
     `${ACCOUNT}/orders/AB205?mode=%2565dit`,
     `${ACCOUNT}/orders/AB205/pay`,
     `https://other-store.example/orders/AB206`,
+    `https://shop.example/orders/AB207`,
     `http://account.shop.example/orders/AB208`,
     `https://user:pw@account.shop.example/orders/AB209`,
   ])
@@ -207,7 +214,6 @@ test("order-list detail links that act, sign in, carry secrets or leave the stor
   for (const safe of [
     `${ACCOUNT}/orders/9000001234567`,
     `${ACCOUNT}/orders?id=AB123`,
-    `https://shop.example/account/orders/AB-123`,
     `${ACCOUNT}/orders/AB123/confirmation`,
   ])
     expect(safeOrderDetailUrl(safe, list), safe).toBe(true);

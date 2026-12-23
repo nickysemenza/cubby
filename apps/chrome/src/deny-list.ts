@@ -108,48 +108,25 @@ const COUNTRY_SECOND_LEVEL =
  * one tenant's subdomain is its own store, never the whole platform or a
  * sibling tenant (`alpha.pages.dev` and `beta.pages.dev` are distinct).
  */
-const MULTI_MERCHANT = new Set([
+const MULTI_MERCHANT: ReadonlySet<string> = new Set([
+  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
+  ...MARKETPLACE_DOMAINS,
   "appspot.com",
   "azurewebsites.net",
-  "bigcartel.com",
-  "bigcommerce.com",
-  "blogspot.com",
-  "cloudfront.net",
-  "ebay.com",
-  "ecwid.com",
-  "etsy.com",
-  "exploretock.com",
-  "faire.com",
   "firebaseapp.com",
   "fly.dev",
-  "github.io",
   "gitlab.io",
-  "gumroad.com",
   "herokuapp.com",
   "medium.com",
-  "mercari.com",
-  "myshopify.com",
   "netlify.app",
   "notion.site",
   "onrender.com",
-  "order.online",
-  "pages.dev",
-  "poshmark.com",
   "r2.dev",
   "railway.app",
-  "shop.app",
-  "shopify.com",
-  "square.site",
-  "squarespace.com",
-  "storenvy.com",
   "substack.com",
   "tumblr.com",
   "vercel.app",
   "web.app",
-  "webflow.io",
-  "weebly.com",
-  "wixsite.com",
-  "wordpress.com",
   "workers.dev",
 ]);
 
@@ -178,12 +155,6 @@ export function storeSite(host: string): string | null {
   return labels.length > take ? labels.slice(-take - 1).join(".") : null;
 }
 
-/** Whether two hosts belong to the same store scope. */
-function sameStore(left: string, right: string): boolean {
-  const a = storeSite(left);
-  return a !== null && a === storeSite(right);
-}
-
 export function isSharedCommercePage(page: string): boolean {
   const domain = displayDomain(page);
   return SHARED_COMMERCE_PLATFORM_DOMAINS.some((host) => host === domain);
@@ -207,7 +178,7 @@ const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list
- * at `listUrl`: HTTPS in the store scope (exact origin for ordinary observed links),
+ * at `listUrl`: HTTPS on the list's own origin, or a paired order reference,
  * with no credentials or denied URLs. Check the path, query keys and
  * values for actions, sign-in, secrets and email addresses. Decode up to
  * twice and reject malformed or still-encoded escapes.
@@ -215,7 +186,6 @@ const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
 export function safeOrderDetailUrl(
   rawUrl: string,
   listUrl: string,
-  scope: "store" | "observed" = "store",
   printedOrderId?: string,
 ): boolean {
   if (!URL.canParse(rawUrl) || !URL.canParse(listUrl)) return false;
@@ -236,11 +206,9 @@ export function safeOrderDetailUrl(
     isDeniedUrl(url.href) ||
     // Only a paired order reference from a commanded read may cross hosts.
     // This never extends the store scope for unattended checks.
-    (scope === "observed"
-      ? (url.origin !== list.origin && !pairedDetail) ||
-        (storeSite(url.hostname) === null &&
-          !MULTI_MERCHANT.has(normalizedDomain(url.hostname)))
-      : !sameStore(url.hostname, list.hostname))
+    (url.origin !== list.origin && !pairedDetail) ||
+    (storeSite(url.hostname) === null &&
+      !MULTI_MERCHANT.has(normalizedDomain(url.hostname)))
   )
     return false;
   const pathForms = decodedForms(url.pathname);

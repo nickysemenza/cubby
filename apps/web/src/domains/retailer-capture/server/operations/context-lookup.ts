@@ -14,6 +14,7 @@ import {
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
 import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
+import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { sourceMinorToMajor } from "@cubby/schemas/values/money";
 import {
   and,
@@ -63,7 +64,7 @@ import { semanticProductCandidates } from "~/server/generic/embedding/service/se
 
 import { vendorDomainsOf } from "../policy/browser-policy";
 import { ClipRefusal } from "../policy/clip-refusal";
-import { extractUrlAsin, sameStoreOrigin } from "../policy/domain-scope";
+import { sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
 import { chargesNotice } from "../repo/open-charges";
 import {

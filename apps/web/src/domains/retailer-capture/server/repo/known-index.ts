@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 
 import {
   extractUrlAsin,
-  knownOrderAccountSentinelKey,
-  knownOrderIndexKey,
   normalizeKnownUrl,
 } from "@cubby/schemas/values/browser-domains";
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
@@ -15,7 +13,7 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, recipe, vendorAccount } from "~/server/db/schema";
+import { recipe } from "~/server/db/schema";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import type { CaptureMember } from "./grants";
@@ -73,28 +71,11 @@ function indexSources(db: Database, member: CaptureMember) {
       )
       .orderBy(desc(browserOrderLocator.updatedAt))
       .limit(SOURCE_LIMIT),
-    orderRows: q
-      .select({
-        vendorAccount: vendorAccount.shortcode,
-        orderId: purchase.orderId,
-      })
-      .from(purchase)
-      .innerJoin(vendorAccount, eq(purchase.vendorAccountId, vendorAccount.id))
-      .where(
-        and(
-          eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
-          isNull(vendorAccount.deletedAt),
-          isNull(purchase.deletedAt),
-          isNotNull(purchase.orderId),
-        ),
-      )
-      .orderBy(sql`${purchase.date} DESC NULLS LAST`, desc(purchase.updatedAt))
-      .limit(SOURCE_LIMIT),
   };
 }
 
 /** Raise when the same rows would make different keys or hashes. */
-const KNOWN_INDEX_RULES = 1;
+const KNOWN_INDEX_RULES = 2;
 
 /**
  * Names the index's present content without reading its rows out of Postgres:
@@ -115,7 +96,6 @@ export async function knownIndexVersion(
     q.select(sum).from(sources.evidenceRows.as("source")),
     q.select(sum).from(sources.recipeRows.as("source")),
     q.select(sum).from(sources.locatorRows.as("source")),
-    q.select(sum).from(sources.orderRows.as("source")),
   ]);
   return [KNOWN_INDEX_RULES, ...sums.map(([row]) => row?.sum ?? 0)].join(":");
 }
@@ -130,14 +110,12 @@ export async function buildKnownIndex(
   member: CaptureMember,
 ): Promise<{ hashes: string[] }> {
   const sources = indexSources(db, member);
-  const [extRows, evidenceRows, recipeRows, locatorRows, orderRows] =
-    await Promise.all([
-      sources.extRows,
-      sources.evidenceRows,
-      sources.recipeRows,
-      sources.locatorRows,
-      sources.orderRows,
-    ]);
+  const [extRows, evidenceRows, recipeRows, locatorRows] = await Promise.all([
+    sources.extRows,
+    sources.evidenceRows,
+    sources.recipeRows,
+    sources.locatorRows,
+  ]);
 
   const rawKeys = new Set<string>();
   const addUrl = (raw: string | null | undefined) => {
@@ -147,21 +125,9 @@ export async function buildKnownIndex(
     if (asin) rawKeys.add(`asin:${asin}`);
   };
 
-  // Insert member-scoped order hashes (and per-account sentinels) first so the hash cap never evicts them.
-  for (const row of orderRows) {
-    if (!row.orderId) continue;
-    const key = knownOrderIndexKey(row.vendorAccount, row.orderId);
-    if (key) {
-      rawKeys.add(key);
-      const sentinel = knownOrderAccountSentinelKey(row.vendorAccount);
-      if (sentinel) rawKeys.add(sentinel);
-    }
-  }
   for (const row of extRows) {
     if (row.kind === "asin" && row.externalId) {
       rawKeys.add(`asin:${row.externalId.trim().toUpperCase()}`);
-    } else if (row.kind === "gtin_14" && row.externalId) {
-      rawKeys.add(`gtin:${row.externalId.trim()}`);
     }
     addUrl(row.url);
   }

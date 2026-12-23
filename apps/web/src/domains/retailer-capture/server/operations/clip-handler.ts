@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/browser-companion";
 import type { ImageShortcode, VendorId } from "@cubby/schemas/identifiers";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
+import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
@@ -47,11 +48,7 @@ import {
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
-import {
-  extractUrlAsin,
-  registrableDomain,
-  sameStoreOrigin,
-} from "../policy/domain-scope";
+import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,

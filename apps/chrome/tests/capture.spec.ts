@@ -12,8 +12,10 @@ import { hasBlockingUpdateView } from "../src/updater.ts";
 
 import {
   ACCOUNT,
+  badgeText,
   connect,
   dist,
+  fireAlarm,
   FIRST_ORDER,
   launch,
   LIST_URL,
@@ -80,9 +82,14 @@ test("the manifest asks for the companion's permissions and capture stays generi
     expect(files).not.toContain(gone);
   for (const file of files.filter((name) => name.endsWith(".js"))) {
     const source = await readFile(join(dist, file), "utf8");
-    // `amazonaws.com` is a shared hosting platform in browser-domains, not a store.
     expect(source, file).not.toMatch(/whole ?foods|capture\/retailer/iu);
-    expect(source, file).not.toMatch(/amazon(?!aws\.com)/iu);
+    // Two lists in browser-domains name it: `amazonaws.com` as a shared hosting
+    // platform, and the only hosts whose addresses hold an ASIN.
+    const code =
+      file === "browser-domains.js"
+        ? source.replace(/var ASIN_DOMAINS = \[[^\]]*\];/u, "")
+        : source;
+    expect(code, file).not.toMatch(/amazon(?!aws\.com)/iu);
     // Types only: no shared module is loaded at run time.
     expect(source, file).not.toMatch(/\bfrom\s*["']@cubby\//u);
   }
@@ -416,6 +423,31 @@ test("knownIndex lights up a green checkmark badge offline with zero network cal
     await quiet();
     // Zero network requests to Cubby for browsing a known product page!
     expect(harness.mock.calls.length).toBe(callsBefore);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("an index of the same size with other pages in it refreshes the open page's badge", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = "https://catalog.example/products/new-mug";
+    const setKnown = async (url: string) => {
+      const hash = await knownIndexHash(`url:${normalizeKnownUrl(url)!}`);
+      harness.mock.setConfig((config) => {
+        config.knownIndex = { hashes: [hash] };
+      });
+    };
+    await setKnown("https://catalog.example/products/old-mug");
+    await harness.serve(page, "<!doctype html><title>Mug</title><p>Mug</p>");
+    await connect(harness);
+    const tab = await visit(harness, page);
+    await quiet();
+    expect(await badgeText(harness, tab)).toBe("");
+
+    await setKnown(page);
+    await fireAlarm(harness, "cubby-config");
+    await expect.poll(() => badgeText(harness, tab)).toBe("✓");
   } finally {
     await harness.cleanup();
   }
