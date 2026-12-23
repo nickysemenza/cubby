@@ -21,7 +21,6 @@ import {
   HISTORICAL_MAIL_IMPORT_OFF,
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
 } from "@cubby/schemas/mailbox-research";
-import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import {
   and,
   desc,
@@ -55,11 +54,9 @@ import {
 import {
   historicalMailDiscoverySql,
   lockMailDiscoveryAdmission,
-  lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
   findQueuedDiscoveryScope,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
-import { releaseMailDiscoveryAdmission } from "~/domains/purchase-import/server/repo/gmail/mail-admission-release";
 import {
   listGmailSyncTargets,
   listMemberMailboxes,
@@ -73,7 +70,6 @@ import {
   mailImportEnabled,
   readMailImportSettings,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { readRun } from "~/domains/run/server/repo/ai-work-state";
 import { writeRunningAttemptProgress } from "~/domains/run/server/repo/ai-work-state";
@@ -105,7 +101,6 @@ import {
   isWorkflowInterrupted,
 } from "~/server/workflows/runs/execution";
 import {
-  announceMailDiscoveryVacancy,
   claimWorkflowRun,
   launchWorkflowRun,
   mailDiscoveryBackpressure,
@@ -179,7 +174,6 @@ export async function recordDeletedHistoryEvent(
         .update(emailTable)
         .set({ status: "deleted" })
         .where(eq(emailTable.id, existing.id));
-      await emitEmailRunAssignment(tx, [existing.id]);
     }
     await recordDiscoveryEmailReceipt(tx, {
       ...input,
@@ -495,7 +489,6 @@ async function createDiscoveryPasses(
         recovery: false,
         memberRequested: input.memberRequested,
       });
-      if (decision === RUN_ASK_OUTCOME_WAIT) continue;
       if (decision !== "available") {
         const canQueue =
           scope.kind === "mailbox"
@@ -646,24 +639,15 @@ const pauseAuthorization = async (
   error: UnparsedError,
 ): Promise<boolean> => {
   if (!isGmailAuthorizationFailure(error)) return false;
-  await withTransactionDatabase(db, async (tx) => {
-    // Admission before the Run row; the paused Run frees its slot.
-    const mailbox = await lockMailDiscoveryRunAdmission(
-      tx,
-      runEntityId.parse(params.runId),
-    );
-    const [paused] = await getDb(tx)
-      .update(runTable)
-      .set({
-        status: "paused_auth",
-        failureCode: "gmail_reconnect_required",
-        dispatchError: runFailureText(error),
-        progress: patchProgress({ phase: "paused" }),
-      })
-      .where(eligibleAttempt(params))
-      .returning({ id: runTable.id });
-    if (paused && mailbox) await releaseMailDiscoveryAdmission(tx, mailbox);
-  });
+  await getDb(db)
+    .update(runTable)
+    .set({
+      status: "paused_auth",
+      failureCode: "gmail_reconnect_required",
+      dispatchError: runFailureText(error),
+      progress: patchProgress({ phase: "paused" }),
+    })
+    .where(eligibleAttempt(params));
   return true;
 };
 
@@ -983,10 +967,7 @@ export async function reconcileHistoricalMailDiscovery(
                 eq(runTable.status, "running"),
                 and(
                   eq(runTable.status, "paused"),
-                  inArray(runTable.failureCode, [
-                    MAIL_DISCOVERY_ADMISSION_WAIT,
-                    RUN_ASK_OUTCOME_WAIT,
-                  ]),
+                  eq(runTable.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
                 ),
                 and(
                   eq(runTable.status, "paused_auth"),
@@ -1597,9 +1578,6 @@ export async function finishMailDiscovery(
       })
       .where(eligibleAttempt(params))
       .returning({ id: runTable.id });
-    if (row) {
-      await announceMailDiscoveryVacancy(tx, row.id);
-    }
     return row;
   });
   return finished ? { kind: "done" } : { kind: "stopped" };

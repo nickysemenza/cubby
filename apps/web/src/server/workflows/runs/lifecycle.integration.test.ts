@@ -1,5 +1,5 @@
 import { aiRefreshProgress } from "@cubby/schemas/ai-evaluation";
-import { userId } from "@cubby/schemas/identifiers";
+import { userId, type RunId } from "@cubby/schemas/identifiers";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   lockMailDiscoveryAdmission,
   mailDiscoveryAdmission,
-  mailDiscoveryWaitersToRelease,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -30,7 +29,6 @@ import {
   recordRunProgress,
   resumeClaimedWorkflowRun,
   claimWorkflowRun,
-  announceMailDiscoveryVacancy,
 } from "./lifecycle";
 
 describe("Run admission and lifecycle", () => {
@@ -53,7 +51,6 @@ describe("Run admission and lifecycle", () => {
       purpose: "maintenance",
       automatic: true,
     });
-    await announceMailDiscoveryVacancy(ctx.db, id);
     const progress = aiRefreshProgress.parse({ selected: 7, completed: 2 });
     await getDb(ctx.db)
       .update(run)
@@ -174,38 +171,29 @@ describe("Run admission and lifecycle", () => {
       owners.push({ id, scope });
     }
     const daytime = new Date("2026-12-09T20:00:00Z");
-    const release = () =>
-      withTransactionDatabase(ctx.db, async (tx) => {
-        await lockMailDiscoveryAdmission(tx, identity);
-        return mailDiscoveryWaitersToRelease(tx, { ...identity, now: daytime });
-      });
     const [targeted, broad, newMail] = owners;
     if (!targeted || !broad || !newMail)
       throw new Error("Synthetic owners missing");
-    await expect(release()).resolves.toEqual([newMail.id]);
-    for (const [owner, expected] of [
-      [targeted, "capacity"],
-      [broad, "capacity"],
-      [newMail, "available"],
-    ] as const) {
-      await expect(
-        withTransactionDatabase(ctx.db, async (tx) => {
-          await lockMailDiscoveryAdmission(tx, identity);
-          return mailDiscoveryAdmission(tx, {
-            ...identity,
-            runId: owner.id,
-            scope: owner.scope,
-            recovery: false,
-            now: daytime,
-          });
-        }),
-      ).resolves.toBe(expected);
-    }
+    const admission = (owner: { id: RunId; scope: (typeof scopes)[number] }) =>
+      withTransactionDatabase(ctx.db, async (tx) => {
+        await lockMailDiscoveryAdmission(tx, identity);
+        return mailDiscoveryAdmission(tx, {
+          ...identity,
+          runId: owner.id,
+          scope: owner.scope,
+          recovery: false,
+          now: daytime,
+        });
+      });
+    await expect(admission(targeted)).resolves.toBe("capacity");
+    await expect(admission(broad)).resolves.toBe("capacity");
+    await expect(admission(newMail)).resolves.toBe("available");
     await getDb(ctx.db)
       .update(run)
       .set({ status: "completed" })
       .where(eq(run.id, newMail.id));
-    await expect(release()).resolves.toEqual([broad.id]);
+    await expect(admission(targeted)).resolves.toBe("capacity");
+    await expect(admission(broad)).resolves.toBe("available");
   });
 
   it("refuses a finished Run", async () => {

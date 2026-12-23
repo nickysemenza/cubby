@@ -24,7 +24,6 @@ import {
   saveBrowserRepairProposalInput,
   stopForReviewInput,
 } from "@cubby/schemas/purchase-agent-services";
-import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
@@ -77,11 +76,7 @@ import {
   DIRECT_RUN_STEP_REASON,
 } from "~/server/worker/background-jobs";
 import { forwardToPlaced } from "~/server/worker/placed";
-import {
-  buildRunActorInput,
-  startOrResumeRunActor,
-  toRunActorTrigger,
-} from "~/server/workflows/runs/lifecycle";
+import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import {
@@ -234,26 +229,9 @@ export function wakeWaitingDispatch(
       return ACTIVE_STATUSES.has(current.status) ? "deferred" : "terminal";
     }
     const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
-    const initialEvent =
-      current.coordinatorStartedAt === null && current.dispatchEventId !== null
-        ? purchaseAgentEvent.parse({
-            version: 1,
-            runId: current.id,
-            purpose: parsedPurpose.data,
-            eventId: current.dispatchEventId,
-            generation: current.dispatchEventId,
-            type: "start_or_resume",
-          })
-        : undefined;
     await startOrResumeRunActor({
       runId: current.id,
       purpose: parsedPurpose.data,
-      generation: current.attempt ?? 1,
-      trigger: toRunActorTrigger(current.trigger),
-      memberRequested: Boolean(options.memberRequested),
-      actorInput: buildRunActorInput(current),
-      commitSeqBase: 0,
-      ...(initialEvent ? { event: initialEvent } : {}),
       preferStart: true,
       reason,
     });

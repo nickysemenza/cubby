@@ -79,7 +79,6 @@ export const isMemberStartedRun = (run: {
   cause?: string | null;
 }) =>
   MEMBER_FACING_PURPOSES.has(run.purpose) && runWorkClass(run) === "immediate";
-export const RUN_ASK_OUTCOME_WAIT = "ask_outcome";
 
 export const runStatus = z.enum([
   "running",

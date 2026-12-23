@@ -115,11 +115,3 @@ export async function retainedClassificationOwner(
     retained,
   };
 }
-
-/** No-op under ADR 0036: `Ask` table is retired. */
-export async function wakeRetainedMailClassification(
-  _db: Database,
-  _identity: { ledgerPartyId: string; mailboxId: string; messageId: string },
-) {
-  return;
-}

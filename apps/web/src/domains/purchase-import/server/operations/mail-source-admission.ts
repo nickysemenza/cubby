@@ -18,7 +18,6 @@ import {
   readRetainedMail,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   admitSupportingMailSource,
   readMailRunSources,
@@ -253,12 +252,7 @@ export async function applyMailSourceAdmissions(
 ) {
   for (const admission of admissions) {
     if (admission.supporting) {
-      const assigned = await admitSupportingMailSource(
-        db,
-        runId,
-        admission.mail,
-      );
-      if (assigned) await emitEmailRunAssignment(db, [assigned]);
+      await admitSupportingMailSource(db, runId, admission.mail);
     } else if (
       options.requireAttribution &&
       admission.attribution !== "explicit" &&

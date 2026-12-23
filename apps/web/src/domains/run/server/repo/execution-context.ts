@@ -33,7 +33,6 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
-import { runPurposePaused } from "~/server/workflows/runs/run-purposes";
 
 export {
   assertExecutableRun,
@@ -82,11 +81,10 @@ export async function pauseExecutionRun(
               : eq(run.dispatchEventId, generation),
         ),
       )
-      .returning({ id: run.id, purpose: run.purpose, status: run.status });
+      .returning({ status: run.status });
     if (paused[0]?.status === "needs_review") {
       await requestHostedTurnRetirement(tx);
     }
-    if (paused[0]) await runPurposePaused(tx, paused[0]);
     return paused.length > 0;
   });
 }

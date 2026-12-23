@@ -92,7 +92,6 @@ import {
   fenceStandaloneMailSources,
   type StandaloneMailSourceFence,
 } from "~/domains/purchase-import/server/repo/mail-import-run";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   MAIL_SOURCE_TRANSFER_OPERATION,
   mailSourceTransferReceipt,
@@ -1946,10 +1945,6 @@ async function transferImportedMailSources(
             "Email ownership changed while importing; read it again and retry.",
           );
       }
-      await emitEmailRunAssignment(
-        tx,
-        held.map((source) => source.emailId),
-      );
       const receipt = mailSourceTransferReceipt.parse({
         toRunId: importRunId,
         sources: held.map((source) => ({
