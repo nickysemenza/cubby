@@ -39,7 +39,7 @@ import * as externalFetch from "~/server/external-fetch";
 import { structuredModelInput } from "./model-ask-spec";
 import { retainModelMedia } from "./model-media";
 import {
-  PURCHASE_IMPORT_REPAIR_FEATURE,
+  RECIPE_FLOW_PRIMARY_FEATURE,
   LOCATION_DESCRIPTION_FEATURE,
   PRODUCT_IDENTIFICATION_FEATURE,
   RUN_SUMMARY_FEATURE,
@@ -361,9 +361,9 @@ it("keeps the model, gateway route, operation, and provider cause on a failed ca
   };
   await expect(
     runStructuredFeature(
-      PURCHASE_IMPORT_REPAIR_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE,
       request,
-      { runId, operation: "purchaseImport.repair" },
+      { runId, operation: "recipeFlow" },
       ports,
     ),
   ).rejects.toMatchObject({
@@ -436,9 +436,9 @@ it("reports a laddered failure against its answering model, not a recovered refu
     }),
   };
   const failure = runStructuredFeature(
-    PURCHASE_IMPORT_REPAIR_FEATURE,
+    RECIPE_FLOW_PRIMARY_FEATURE,
     request,
-    { runId, operation: "purchaseImport.repair" },
+    { runId, operation: "recipeFlow" },
     ports,
   );
   await expect(failure).rejects.toThrow(
@@ -470,9 +470,9 @@ it("retains response headers when a requested stream fails outside an observed e
   };
   await expect(
     runStructuredFeature(
-      PURCHASE_IMPORT_REPAIR_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE,
       request,
-      { runId, operation: "purchaseImport.repair" },
+      { runId, operation: "recipeFlow" },
       ports,
     ),
   ).rejects.toMatchObject({
@@ -527,9 +527,9 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
   };
   await expect(
     runStructuredFeature(
-      PURCHASE_IMPORT_REPAIR_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE,
       request,
-      { runId, operation: "purchaseImport.repair" },
+      { runId, operation: "recipeFlow" },
       ports,
     ),
   ).rejects.toMatchObject({
@@ -947,9 +947,9 @@ describe("runStructuredFeature repair", () => {
 
       await expect(
         runStructuredFeature(
-          PURCHASE_IMPORT_REPAIR_FEATURE,
+          RECIPE_FLOW_PRIMARY_FEATURE,
           request,
-          { db, runId, ownAsk: true, operation: "purchaseImport.repair" },
+          { db, runId, ownAsk: true, operation: "recipeFlow" },
           ports,
         ),
       ).rejects.toThrow(/500/);

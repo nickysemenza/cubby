@@ -17,7 +17,7 @@ import {
   selectionPrompt,
 } from "~/server/ai/policy/decision-choice";
 import {
-  PURCHASE_LINE_DECISIONS,
+  PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE,
   type AiDecisionFeature,
   FIELD_SUGGESTION_FEATURE,
   INGREDIENT_MERGE_FEATURE,
@@ -27,7 +27,6 @@ import {
   IMAGE_PROVENANCE_CLASSIFICATION_FEATURE,
   PRODUCT_VARIANT_RELATION_FEATURE,
   SETTLEMENT_CANDIDATE_RANK_FEATURE,
-  LOAN_ESCROW_DISBURSEMENT_FEATURE,
   USDA_FOOD_SUGGEST_FEATURE,
 } from "~/server/ai/policy/features";
 import {
@@ -163,33 +162,7 @@ function featureRows(): CatalogRow[] {
       attachments: [],
     }),
   );
-  const lineRows = Object.entries(PURCHASE_LINE_DECISIONS).map(
-    ([stage, spec]) =>
-      featureRow(
-        spec.feature,
-        `Purchase line ${stage}`,
-        "One purchase-import line decision",
-        spec,
-        spec.prompt(syntheticLine),
-        {
-          options:
-            stage === "role"
-              ? canonicalFieldOptions("expense", "lineKind", spec.choices)
-              : plainOptions(spec.choices),
-        },
-      ),
-  );
   return [
-    featureRow(
-      LOAN_ESCROW_DISBURSEMENT_FEATURE.feature,
-      "Loan escrow disbursement",
-      "Identify a property tax or homeowners insurance payment from escrow",
-      LOAN_ESCROW_DISBURSEMENT_FEATURE,
-      LOAN_ESCROW_DISBURSEMENT_FEATURE.prompt(
-        JSON.stringify({ description: "COUNTY TAX PMT", amount: 100 }),
-      ),
-      { options: plainOptions(LOAN_ESCROW_DISBURSEMENT_FEATURE.choices) },
-    ),
     featureRow(
       UPC_OFFER_COMPARABILITY_FEATURE.feature,
       "UPC offer comparability",
@@ -241,7 +214,20 @@ function featureRows(): CatalogRow[] {
       triage,
       { options: plainOptions(triage.choices) },
     ),
-    ...lineRows,
+    featureRow(
+      PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.feature,
+      "Purchase line role",
+      "One purchase-import line decision",
+      PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE,
+      PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.prompt(syntheticLine),
+      {
+        options: canonicalFieldOptions(
+          "expense",
+          "lineKind",
+          PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.choices,
+        ),
+      },
+    ),
     featureRow(
       MAIL_ATTACHMENT_PURPOSE_FEATURE.feature,
       "Email attachment purpose",

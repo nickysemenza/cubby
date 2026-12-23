@@ -121,7 +121,7 @@ type AiRerankerFeatureTier = { tier: "reranker" };
 /** A feature placed over a chat route by `run-feature.ts`. */
 export type AiChatFeature = AiFeatureShared &
   AiChatFeatureTier & { model: SupportedChatModel };
-/** A feature placed as one closed-set choice by `ai/jev.ts`. */
+/** A feature placed as one closed-set choice by `ai/decision-model.ts`. */
 export type AiDecisionFeature = AiFeatureShared &
   AiDecisionFeatureTier & { model: SupportedDecisionModel };
 /** A feature placed as typed slot extraction by `ai/clairic-model.ts`. */
@@ -139,25 +139,10 @@ export type AiFeature =
   | AiEmbeddingFeature
   | AiRerankerFeature;
 
-/** Distribute over {@link AiChatFeature}'s union so `switch (spec.tier)`
- * still narrows after the extra field is intersected on. Only chat features
- * carry a schema: a decision feature's answer is an index, not an object. */
-type WithField<K extends string, T> = AiChatFeature extends infer F
-  ? F extends AiChatFeature
-    ? F & { [P in K]: z.ZodType<T> }
-    : never
-  : never;
-
-/** A feature the structured runner can place: it declares its output schema. */
-export type AiStructuredFeature<T> = WithField<"schema", T>;
-
-/**
- * A feature whose result is persisted in `AiAnalysis`. `analysisSchema` is
- * the schema of the **stored** record, which is not always the model's own
- * output: recipe-flow stores a normalized artifact (plan + guidance +
- * provenance) built from the plan the model returned.
- */
-export type AiAnalysisFeature<T> = WithField<"analysisSchema", T>;
+/** A feature the structured runner can place: it declares its output schema.
+ * Only chat features carry one: a decision feature's answer is an index, not
+ * an object. */
+export type AiStructuredFeature<T> = AiChatFeature & { schema: z.ZodType<T> };
 
 /** Fill in the tier-derived `model`. */
 export function defineFeature<
@@ -178,13 +163,6 @@ export function defineFeature<
   ] as (typeof MODEL_FOR_TIER)[S["tier"]];
   return { ...declaration, model };
 }
-
-export const PRODUCT_IDENTITY_FEATURE = defineFeature({
-  feature: "product-identity",
-  tier: "decision",
-  cache: true,
-  promptVersion: "2026-10-20.1",
-}) satisfies AiDecisionFeature;
 
 /** `IMAGE_DESCRIPTION_FEATURE`'s stamp: cloud description jobs and caches key on it. */
 export const IMAGE_DESCRIPTION_IDENTITY = {
