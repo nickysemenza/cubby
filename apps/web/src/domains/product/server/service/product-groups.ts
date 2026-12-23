@@ -12,7 +12,10 @@ import type { ProductGroupFactKey } from "@cubby/schemas/product-group";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { partition } from "es-toolkit";
 
-import { verifiedFacts } from "~/domains/product/server/repo/product-group-facts";
+import {
+  statesVersions,
+  verifiedFacts,
+} from "~/domains/product/server/repo/product-group-facts";
 import {
   candidateSets,
   cleanSplit,
@@ -131,8 +134,8 @@ async function answerSet(
   if (set.length < 2) return unanswered;
   const { split, answerHash } = await ports.split(db, set, runId);
   const ids = set.map((row) => row.id);
-  return {
-    groups: cleanSplit(split.groups, ids),
+  const answered: Answered = {
+    groups: [],
     proposed: new Map(
       split.items.flatMap(({ item, ...facts }) => {
         const id = ids[item - 1];
@@ -140,6 +143,13 @@ async function answerSet(
       }),
     ),
     answerHash,
+  };
+  const facts = new Map(set.map((row) => [row.id, factsOf(row, answered)]));
+  return {
+    ...answered,
+    groups: cleanSplit(split.groups, ids).filter((group) =>
+      statesVersions(group.map((id) => facts.get(id) ?? {})),
+    ),
   };
 }
 

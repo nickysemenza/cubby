@@ -95,6 +95,13 @@ const inputRow = z.object({
 });
 export type GroupInput = z.infer<typeof inputRow>;
 
+/** Generic / Unbranded is a system Vendor that names no maker to group by. */
+const namesMaker = sql`brand."systemKey" IS NULL`;
+
+/**
+ * Products as grouping reads them: `brandId` is null without a maker, so every
+ * rule about Products without a brand covers Generic / Unbranded ones too.
+ */
 async function loadInputs(
   db: RepositoryQueryInput,
   where: SQL,
@@ -102,7 +109,7 @@ async function loadInputs(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.name, p."brandId", brand.name AS brand,
+    SELECT p.id, p.shortcode, p.name, brand.id AS "brandId", brand.name AS brand,
       category.name AS category, p.size, p.color, ${inputsHashSql} AS "inputsHash",
       CASE WHEN entry."productId" IS NULL THEN NULL ELSE jsonb_build_object(
         'groupKey', entry."groupKey", 'facts', entry.facts,
@@ -110,7 +117,7 @@ async function loadInputs(
         'runId', entry."runId") END AS entry
     FROM "Product" p
     LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
-    LEFT JOIN "Vendor" brand ON brand.id = p."brandId"
+    LEFT JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMaker}
     LEFT JOIN "ProductCategory" category ON category.id = p."categoryId"
     WHERE ${notDeleted("p")} AND ${where}
     ORDER BY p.id`);
@@ -135,7 +142,7 @@ export const loadBrandInputs = (
 
 /** Every Product a backfill may group. */
 export const loadAllGroupInputs = (db: RepositoryQueryInput) =>
-  loadInputs(db, sql`p."brandId" IS NOT NULL`);
+  loadInputs(db, sql`brand.id IS NOT NULL`);
 
 /** The one way to write groups; ask the model before it, never inside. */
 export const groupWrite = <T>(
@@ -407,9 +414,10 @@ export async function productsAwaitingPlacement(
   >(sql`
     SELECT p.id FROM "Product" p
     LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
+    LEFT JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMaker}
     WHERE ${notDeleted("p")}
       AND ${afterId ? sql`p.id > ${afterId}::uuid` : sql`true`}
-      AND CASE WHEN entry."productId" IS NULL THEN p."brandId" IS NOT NULL
+      AND CASE WHEN entry."productId" IS NULL THEN brand.id IS NOT NULL
         ELSE entry."factsHash" <> ${inputsHashSql} END
     ORDER BY p.id LIMIT ${limit}`);
   return z

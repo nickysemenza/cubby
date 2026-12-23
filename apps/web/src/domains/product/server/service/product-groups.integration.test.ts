@@ -239,6 +239,27 @@ describe("product groups", () => {
     expect((await readProductGroup(ctx.db, small.id)).members).toHaveLength(3);
   });
 
+  it("never groups the system brand's Products or listings that state no difference", async () => {
+    const generic = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Unbranded",
+      systemKey: "synthetic-generic",
+    });
+    const plain = await item("Lamp Oil, 8 oz", generic.id);
+    await item("Lamp Oil, 16 oz", generic.id);
+    const brandId = await brand();
+    const twin = await item("Quillmoor Wax Polish, 16 oz", brandId);
+    await item("Quillmoor Wax Polish, 16 Ounce", brandId);
+    const oil = await item("Quillmoor Lamp Oil, 8 oz", brandId);
+    await item("Quillmoor Lamp Oil, 16 oz", brandId);
+    await item("Quillmoor Lamp Oil, 16 Ounce", brandId);
+    await apply();
+    await placeProduct(ctx.db, plain.id, byItemName);
+    expect(await members(plain.id)).toEqual([]);
+    expect(await members(twin.id)).toEqual([]);
+    expect(await members(oil.id)).toHaveLength(3);
+    expect(await productsAwaitingPlacement(ctx.db, null, 10)).toEqual([]);
+  });
+
   it("places a renamed Product without moving the others", async () => {
     const { brandId, small, medium } = await three();
     await apply();
