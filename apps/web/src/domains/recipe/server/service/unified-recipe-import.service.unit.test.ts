@@ -138,6 +138,11 @@ describe("unified-recipe-import.service", () => {
 
     expect(extractStructured).toHaveBeenCalledTimes(1);
     expect(extractEscalation).toHaveBeenCalledTimes(1);
+    // Regression: the escalation started again on the fast tier.
+    expect(extractEscalation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ minTier: "standard" }),
+    );
     expect(result.meta.title).toBe("Synthetic Garlic Flatbread");
     expect(result.servings).toBe(4);
     expect(result.sections).toHaveLength(2);
