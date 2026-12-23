@@ -1650,7 +1650,11 @@ export async function createProvenProduct(
       proof.pending,
     );
   else if (proof.kind === "photo" || proof.kind === "vision") {
-    const entry = { name: data.name, identifiers: desiredExternalIds };
+    const entry = {
+      name: data.name,
+      size: data.size,
+      identifiers: desiredExternalIds,
+    };
     const facts = await loadProductCreationFacts(tx, [entry]);
     assertProductCreationProof(entry, facts.get(entry)!, [], [], proof.kind);
   }

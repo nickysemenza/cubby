@@ -150,6 +150,7 @@ function identityConflict(
 const lineProof = (line: ExtractedPurchaseLine, source: string) => ({
   line,
   name: line.title,
+  size: line.size,
   identifiers: lineIdentifierRequests(source, line),
 });
 

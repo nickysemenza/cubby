@@ -68,10 +68,15 @@ import {
 } from "~/domains/product/server/repo/product-identity-convergence";
 import { productIdentityOverlap } from "~/domains/product/server/repo/product-identity-overlap";
 import {
-  findProductIdentityReviewCandidatesByName,
+  findProductIdentityReviewCandidates,
   findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/domains/product/server/repo/resolve-names";
+import {
+  isSeparatePackage,
+  titleNamesBrand,
+  type PackageFields,
+} from "~/domains/product/server/repo/separate-package";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
   type ImportScope,
@@ -545,7 +550,7 @@ export async function prepareProductCandidates(
   ] = await Promise.all([
     requestsAndExactHitsPromise,
     findProductNameCandidatesByName(db, titles),
-    findProductIdentityReviewCandidatesByName(db, titles),
+    findProductIdentityReviewCandidates(db, principal.map(linePackage)),
     sellerVendorPromise,
     proofsPromise,
     modelRowsPromise,
@@ -568,7 +573,7 @@ export async function prepareProductCandidates(
         ...[...names.values()].flatMap((entry) =>
           entry.candidates.map((hit) => hit.id),
         ),
-        ...[...reviews.values()].flat().map((hit) => hit.id),
+        ...reviews.flat().map((hit) => hit.id),
         ...[...modelsByTitle.values()].flat().map((hit) => hit.id),
         ...[...proofs.values()].flatMap(({ lookup }) =>
           lookup.matches.map((match) => match.productId),
@@ -598,7 +603,7 @@ export async function prepareProductCandidates(
     for (const row of extraRows) identityById.set(row.id, row);
   }
   return new Map(
-    principal.map((line) => {
+    principal.map((line, index) => {
       const name = names.get(line.title);
       return [
         line,
@@ -610,7 +615,7 @@ export async function prepareProductCandidates(
           exactHits,
           fuzzy: name?.candidates ?? [],
           exactNameIds: new Set(name?.exact.map(({ id }) => id)),
-          review: reviews.get(line.title) ?? [],
+          review: reviews[index] ?? [],
           sharedModel: modelsByTitle.get(line.title) ?? [],
           brandPool,
           identityById,
@@ -650,6 +655,12 @@ function orderLineConvergenceIdentity(
     },
   };
 }
+
+/** The line's package as the commit guard reads it: its own fields, no guesses. */
+const linePackage = ({
+  title,
+  size,
+}: ExtractedPurchaseLine): PackageFields => ({ name: title, size });
 
 /** A pooled catalog candidate as a convergence identity. */
 function candidateConvergenceIdentity(candidate: {
@@ -799,7 +810,6 @@ function rankProductCandidates({
   for (const candidate of pool.values()) {
     const exactIdentifier = exactProductIds.has(candidate.id);
     const exactName = exactNameIds.has(candidate.id);
-    const isModelRanked = modelRankedIds.has(candidate.id);
     const isReview = reviewIds.has(candidate.id);
     const candidateIdentity = candidate.identity;
     const proven = provenById.get(candidate.id);
@@ -814,6 +824,22 @@ function rankProductCandidates({
         provenIdentifier: proven?.matchedIdentifier ?? null,
       },
     );
+    // The commit guard lets the line create beside a clearly different package
+    // of a Brand its title names, so nothing weaker holds it for review here.
+    if (
+      !proven &&
+      !exactIdentifier &&
+      !exactName &&
+      evaluation.proofTier !== "proven" &&
+      titleNamesBrand(line.title, candidate.brandName) &&
+      isSeparatePackage(linePackage(line), {
+        name: candidate.name,
+        aliases: candidateIdentity?.aliases,
+        size: candidateIdentity?.size,
+      })
+    )
+      continue;
+    const isModelRanked = modelRankedIds.has(candidate.id);
     const legacyOverlap =
       !exactIdentifier &&
       !exactName &&
