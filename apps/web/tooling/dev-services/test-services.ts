@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { signalStatus, spawnToExit } from "cubby/tooling/run";
 import { startPostgres } from "./postgres.ts";
 
-export async function runWithTestServices(
+async function runWithTestServices(
   command: readonly string[],
 ): Promise<number> {
   const [executable, ...args] = command;

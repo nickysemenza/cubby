@@ -16,7 +16,6 @@ import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";
 import { checkClientBundle } from "../checks/check-client-bundle.ts";
 import { checkServerClosure } from "../checks/check-server-closure.ts";
-import { clearPreviewBuildStamp } from "../dev/preview-build-stamp.ts";
 import { resolveSentryCliPath } from "./sentry-cli-path.ts";
 
 const execFileAsync = promisify(execFile);
@@ -222,7 +221,6 @@ async function finalizeProductionOutput(): Promise<void> {
 async function buildCloudflare() {
   // Prepare before clearing the previous build. Vite shares the same marker.
   await prepareWebArtifacts("CUBBY_VITE_ENSURED");
-  clearPreviewBuildStamp(webRoot);
   // Under `vp run build-cf`, the `clean-worker` prerequisite already removed
   // `.cloudflare/output` and `.cloudflare/sourcemaps`; keep cleanup for direct
   // `build:cf` invocations outside the task graph.

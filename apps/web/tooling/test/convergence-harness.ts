@@ -71,12 +71,12 @@ const linkedEmail = sqlEnumConstant(emailLinkState, emailLinkState.enum.linked);
  */
 
 /** Creates one fixture entity from a factory-built input; the transport differs per driver. */
-export type CreateConvergenceFixture = <E extends CreatableEntity>(
+type CreateConvergenceFixture = <E extends CreatableEntity>(
   entity: E,
   overrides: EntityOverrides<E>,
 ) => Promise<{ id: string }>;
 
-export interface ConvergenceNames {
+interface ConvergenceNames {
   token: string;
   name: string;
   productName: string;
@@ -302,7 +302,7 @@ export async function ingestGmailEvidence(
   };
 }
 
-export interface BrowserOrderImport {
+interface BrowserOrderImport {
   /** An agent's private Run id; a member caller omits it and prepare opens the Run. */
   runId?: string;
   actor: ActorContext;
@@ -497,7 +497,7 @@ export async function completeDescribeImageJobs(
   }
 }
 
-export interface ConvergenceScope {
+interface ConvergenceScope {
   vendorId: string;
   cardId: string;
   memberId: string;

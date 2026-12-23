@@ -45,11 +45,11 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
      unsharded CI runs (purchase import) keep an HTML report. */
   reporter: isCI
     ? process.env.CUBBY_E2E_SHARD
-      ? [["github"], ["./tests/e2e/support/e2e-harness-reporter.ts"]]
-      : [["github"], ["html"], ["./tests/e2e/support/e2e-harness-reporter.ts"]]
+      ? [["github"]]
+      : [["github"], ["html"]]
     : // `line` so a failing pre-push or verify run says which test failed in the
       // terminal; the HTML report alone leaves the hook's output blank.
-      [["line"], ["html"], ["./tests/e2e/support/e2e-harness-reporter.ts"]],
+      [["line"], ["html"]],
   expect: {
     // HD capture adds CPU work; opt-in review runs use the CI timing budget.
     timeout: isCI || process.env.CUBBY_E2E_VIDEO === "1" ? 15000 : 5000,

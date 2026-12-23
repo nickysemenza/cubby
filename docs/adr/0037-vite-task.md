@@ -10,7 +10,10 @@ with Vite+ so we can drop Nx and the custom cache server from this repo.
 Run `pnpm exec vp run build-cf` to use the same build as deploy.
 Cargo resolves dependencies outside the checkout. Fingerprint them before
 looking up WASM. Always publish from the cached contract snapshot to repair
-edited and missing files. Keep native compilation in the existing Apple
+edited and missing files. Check restored WASM before use, because a cache
+hit once restored a zero-byte module. Leave freshness to the task cache.
+Our own stamps on top of it saved one to two seconds per local command and took
+3,800 lines, so we removed them. Keep native compilation in the existing Apple
 and Rust Actions caches. Run host tests and simulator builds directly.
 
 Each test shard keys its own result. GitHub Actions retains failure

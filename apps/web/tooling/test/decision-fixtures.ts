@@ -14,7 +14,7 @@ import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 type DecisionRow = typeof decision.$inferSelect;
 
-export type DecisionFixture = {
+type DecisionFixture = {
   channel: DecisionRow["channel"];
   kind: DecisionRow["kind"];
   subject: string;

@@ -52,31 +52,6 @@ function scanDirectory(directory: string): ScannedDirectory {
   return { jsFiles, wasmFiles, mapFiles };
 }
 
-async function serverCodeLeaks(jsFiles: readonly string[]): Promise<string[]> {
-  const perFile = await mapBatched(jsFiles, READ_CONCURRENCY, async (file) => {
-    const code = await readFile(file, "utf8");
-    const fileLeaks: string[] = [];
-    for (const marker of SERVER_ONLY_MARKERS) {
-      if (code.includes(marker))
-        fileLeaks.push(`${path.basename(file)} contains "${marker}"`);
-    }
-    return fileLeaks;
-  });
-  return perFile.flat();
-}
-
-export async function assertNoServerCodeInClient(
-  clientDirectory: string,
-): Promise<void> {
-  const { jsFiles } = scanDirectory(clientDirectory);
-  const leaks = await serverCodeLeaks(jsFiles);
-  if (leaks.length === 0) return;
-  throw new Error(
-    `Server-only code leaked into the client bundle:\n  ${leaks.join("\n  ")}\n` +
-      "The isomorphic transport split is not being stripped.",
-  );
-}
-
 // Each recipebridge package carries exports the others lack
 // (tools/ensure.ts wasm --build). Hashed asset names do not say which build an asset
 // is, so match on an export name in the binary instead.
@@ -119,16 +94,6 @@ async function checkWasmSplitFiles(
   );
 }
 
-export async function assertWasmSplit(
-  clientDirectory: string,
-  workerDirectory: string,
-): Promise<void> {
-  await checkWasmSplitFiles(
-    scanDirectory(clientDirectory).wasmFiles,
-    scanDirectory(workerDirectory).wasmFiles,
-  );
-}
-
 const DEV_ONLY_ROUTES = ["/__dev/", "/__local-storage/s3/", "/cdn-cgi/local/"];
 
 async function checkNoDevRoutesInFiles(
@@ -144,10 +109,6 @@ async function checkNoDevRoutesInFiles(
       `Local development route leaked into production bundle: ${leaked}`,
     );
   }
-}
-
-export async function assertNoDevRoutes(directory: string): Promise<void> {
-  await checkNoDevRoutesInFiles(scanDirectory(directory).jsFiles);
 }
 
 function assertNoSourcemaps(mapFiles: readonly string[]): void {

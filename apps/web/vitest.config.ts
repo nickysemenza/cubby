@@ -5,7 +5,6 @@ import { parseCLI } from "vite-plus/test/node";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { browserPlugins } from "./tooling/test/vitest-browser-plugins.ts";
 import { hangReporter } from "./tooling/test/hang-reporter.ts";
-import { testShuffleSeed } from "./tooling/test/test-seed.ts";
 import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 
 // Direct Vitest runs (including editor tests) and Knip load this config
@@ -159,8 +158,10 @@ export default defineConfig({
         ? [
             "default",
             ["github-actions", { jobSummary: { enabled: false } }],
-            // About three times a normal shard.
-            hangReporter(12),
+            // Well past a normal run of each CI job. Live evals can run for
+            // hours, so they get no limit.
+            ...(definesProject("integration", false) ? [hangReporter(12)] : []),
+            ...(definesProject("capability", false) ? [hangReporter(7)] : []),
           ]
         : ["default"],
     // Passing fixtures intentionally exercise error logging and transport
@@ -170,10 +171,6 @@ export default defineConfig({
     // CI runners are slower than local dev machines but should still fail
     // fast on a genuinely hung test; local runs keep Vitest's own default.
     testTimeout: process.env.CI ? 10_000 : 5000,
-    sequence: {
-      shuffle: { files: true, tests: false },
-      seed: testShuffleSeed(),
-    },
     projects: (
       [
         {
@@ -232,7 +229,6 @@ export default defineConfig({
             pool: "threads",
             isolate: false,
             maxWorkers: nodeMaxWorkers,
-            clearMocks: true,
             unstubGlobals: true,
             unstubEnvs: true,
             // Run UI after Node projects so each phase can reuse its own

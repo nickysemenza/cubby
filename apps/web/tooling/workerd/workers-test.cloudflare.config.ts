@@ -1,6 +1,6 @@
 import { bindings, defineConfig, defineWorker } from "cf/config";
 
-export const testWorker = defineWorker({
+const testWorker = defineWorker({
   name: "cubby-calendar-test",
   entrypoint: "./calendar-test-worker.ts",
   compatibilityDate: "2026-09-19",
