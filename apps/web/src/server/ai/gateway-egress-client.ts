@@ -27,10 +27,6 @@ import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { fundingResumeAt } from "./budget-window";
 import type { ChatGptCallOptions } from "./chatgpt/client";
-import {
-  AiWorkDeferredError,
-  deferCooperativeAiWork,
-} from "./cooperative-work";
 import type { AiGatewayEgressRpc } from "./gateway-egress-contract";
 
 export class GatewayAdmissionWaitError extends Error {
@@ -50,6 +46,22 @@ const gatewayAdmissionWait = (error: UnparsedError) =>
 
 export const isGatewayAdmissionWait = (error: UnparsedError) =>
   gatewayAdmissionWait(error) !== undefined;
+
+/**
+ * Work refused for shared capacity or an execution wait, which may never have
+ * reached the provider. A funding stop is excluded: it ends the attempt.
+ */
+export function waitsForCapacity(error: UnparsedError): boolean {
+  if (isGatewayAdmissionWait(error)) return true;
+  const deferred = findErrorCause(
+    error,
+    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+  );
+  return (
+    deferred !== undefined &&
+    deferred.reason !== executionWaitReason.enum.ai_funding_window
+  );
+}
 
 /** Native classification and extraction use one fixed gateway route.
  * Unrestricted interactive calls keep their existing transport. */
@@ -135,7 +147,6 @@ export async function coordinatedGatewayRequest(
     );
     const retryAt = Date.now() + delay;
     const reason = wait === "rate_limit" ? "rate_limit" : "provider_capacity";
-    deferCooperativeAiWork(retryAt, reason);
     if (retryAt >= deadline)
       throw new GatewayAdmissionWaitError(retryAt, reason);
     await sleep(delay, request.signal);
@@ -170,22 +181,17 @@ export async function receivedGatewayResponse(
  * any other failure may have left.
  */
 export function failedGatewaySend(error: UnparsedError): never {
-  if (!(
-    error instanceof GatewayAdmissionWaitError ||
-    error instanceof AiWorkDeferredError
-  )) {
+  if (!(error instanceof GatewayAdmissionWaitError)) {
     markTransmitted();
     throw error;
   }
-  const until =
-    error instanceof GatewayAdmissionWaitError ? error.retryAt : error.until;
   throw refusedBeforeSending(
     error,
     new WorkDeferredError(
       error.reason === "rate_limit"
         ? "AI Gateway is honoring the upstream retry time"
         : "AI Gateway admission is waiting for shared capacity",
-      new Date(until),
+      new Date(error.retryAt),
       error.reason,
     ),
   );
