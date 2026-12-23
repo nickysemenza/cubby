@@ -4,10 +4,7 @@ import {
   type AiUsageRecentInput,
 } from "@cubby/schemas/ai";
 import type { RunId } from "@cubby/schemas/identifiers";
-import {
-  imageProcessingAttemptState,
-  imageProcessingJobKind,
-} from "@cubby/schemas/image-processing";
+import { imageProcessingAttemptState } from "@cubby/schemas/image-processing";
 import { photoRunProcessor } from "@cubby/schemas/photo-run-input";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
@@ -65,21 +62,19 @@ const failedWithoutUsage = failedWithoutUsageSql(aiUsage);
  * Run, so it must not pay for the evidence and standard-price aggregates
  * `aiCostSummarySql` adds.
  */
-export function aiChargedCostSql(
-  charged: SQL | typeof aiUsage.chargedCost = aiUsage.chargedCost,
-) {
+export function aiChargedCostSql() {
+  const charged = aiUsage.chargedCost;
   return {
     chargedCost: sql<number>`coalesce(sum(${charged}), 0)`,
     chargedUnpricedCount: sql<number>`(count(${aiUsage.id}) filter (where ${charged} is null and not ${failedWithoutUsage}))::int`,
   };
 }
 
-export function aiCostSummarySql(
-  charged: SQL | typeof aiUsage.chargedCost = aiUsage.chargedCost,
-  standard: SQL | typeof aiUsage.standardCost = aiUsage.standardCost,
-) {
+export function aiCostSummarySql() {
+  const charged = aiUsage.chargedCost;
+  const standard = aiUsage.standardCost;
   return {
-    ...aiChargedCostSql(charged),
+    ...aiChargedCostSql(),
     standardCost: sql<number>`coalesce(sum(${standard}), 0)`,
     standardUnpricedCount: sql<number>`(count(${aiUsage.id}) filter (where ${standard} is null and not ${failedWithoutUsage}))::int`,
     savings: sql<number>`coalesce(sum(${standard} - ${charged}) filter (where ${standard} is not null and ${charged} is not null), 0)`,
@@ -500,7 +495,7 @@ export async function listAiUsageForRun(
   // one contribution when both lineage paths reach the same call.
   const attributed = sql`${aiUsage.id} IN (
     WITH scoped_jobs AS (
-      SELECT j.id, j.kind, j."askId" FROM "ImageProcessingJob" j
+      SELECT j.id, j.kind FROM "ImageProcessingJob" j
       WHERE j."runId" = ANY(${uuidArrayParam(runIds)}) AND ${notDeleted("j")}
     )
     SELECT u.id FROM "AiUsage" u
@@ -509,9 +504,11 @@ export async function listAiUsageForRun(
     SELECT u.id FROM scoped_jobs j JOIN "AiUsage" u
       ON u."jobKind" = j.kind AND u."jobId" = j.id::text
     UNION
-    SELECT u.id FROM scoped_jobs j
-      JOIN "Answer" a ON a."askId" = ANY(ARRAY[j."askId", j.id])
-      JOIN "AiUsage" u ON u."jobKind"='image_processing_attempt' AND u."jobId"=a."claimToken"::text
+    SELECT u.id FROM (
+        SELECT DISTINCT e.details->>'id' AS id FROM scoped_jobs j
+        JOIN "ImageProcessingEvent" e ON e."jobId" = j.id AND e.event = 'execution.receipt'
+      ) attempt
+      JOIN "AiUsage" u ON u."jobKind" = 'image_processing_attempt' AND u."jobId" = attempt.id
   )`;
   const externalCoverage = sql`EXISTS (SELECT 1 FROM "Run" r
     WHERE r.id = ANY(${uuidArrayParam(runIds)}) AND ${notDeleted("r")} AND r.input->>${"processor"} = ${photoRunProcessor.enum.external})`;
@@ -526,32 +523,6 @@ export async function listAiUsageForRun(
           (u."jobKind" = 'image_processing_attempt' AND u."jobId" = a.id::text)
           OR (u."jobKind" = j.kind AND u."jobId" = j.id::text AND u.attempt = a.number)))))
   )`;
-  const answerCost = (standard: boolean) => sql<
-    number | null
-  >`CASE WHEN ${aiUsage.jobKind} IN ('image_processing_attempt',${imageProcessingJobKind.enum.describe_image},${imageProcessingJobKind.enum.identify_image},${imageProcessingJobKind.enum.subject_lift}) THEN (
-    SELECT CASE WHEN ${aiUsage.id}=(
-      SELECT u.id FROM "AiUsage" u
-      WHERE u."jobId"=a."claimToken"::text
-        OR (a.raw::jsonb->>'includesJobCost'='true' AND EXISTS (
-          SELECT 1 FROM "ImageProcessingJob" j
-          WHERE j.id::text = u."jobId" AND a."askId" = ANY(ARRAY[j."askId", j.id]) AND ${notDeleted("j")}
-        ))
-      ORDER BY u."createdAt" DESC, u.id DESC LIMIT 1
-    )
-      THEN ${standard ? sql`coalesce((a.raw::jsonb->>'standardCostMicros')::double precision,a."costMicros"::double precision)/1000000` : sql`a."costMicros"::double precision/1000000`} ELSE 0 END
-    FROM "Answer" a
-    WHERE a.feature IN ('image.cloud', 'image.device', 'image.process', 'image.process.lift')
-      AND (
-        a."claimToken"::text=${aiUsage.jobId}
-        OR (a.raw::jsonb->>'includesJobCost'='true' AND EXISTS (
-          SELECT 1 FROM "ImageProcessingJob" j
-          WHERE j.id::text = ${aiUsage.jobId} AND a."askId" = ANY(ARRAY[j."askId", j.id]) AND ${notDeleted("j")}
-        ))
-      )
-    LIMIT 1
-  ) ELSE ${standard ? aiUsage.standardCost : aiUsage.chargedCost} END`;
-  const charged = answerCost(false),
-    standard = answerCost(true);
   const tokenSum = (column: AnyColumn) =>
     sql<number>`coalesce(sum(${column}), 0)::int`;
   // Bucket by call order so idle stretches consume no samples. Pin each
@@ -567,7 +538,7 @@ export async function listAiUsageForRun(
       output: aiUsage.outputTokens,
       read: aiUsage.cacheReadTokens,
       write: aiUsage.cacheWriteTokens,
-      charge: charged.as("charge"),
+      charge: aiUsage.chargedCost,
       failedWithoutUsage: failedWithoutUsage.as("failed_without_usage"),
     })
     .from(aiUsage)
@@ -579,12 +550,7 @@ export async function listAiUsageForRun(
     case when count(*) filter (where ${tokens} is null and not ${calls.failedWithoutUsage}) = 0
       then sum(coalesce(${tokens}, 0))::int end`;
   const [totals, rows, coverage, tokensByModel, timeline] = await Promise.all([
-    database
-      .select({
-        ...aiCostSummarySql(charged, standard),
-      })
-      .from(aiUsage)
-      .where(and(attributed)),
+    database.select(aiCostSummarySql()).from(aiUsage).where(and(attributed)),
     database
       .select({
         id: aiUsage.id,
@@ -604,9 +570,9 @@ export async function listAiUsageForRun(
         applicationCacheStatus: aiUsage.applicationCacheStatus,
         transport: aiUsage.transport,
         durationMs: aiUsage.durationMs,
-        standardCost: standard,
+        standardCost: aiUsage.standardCost,
         costEvidence: aiUsage.costEvidence,
-        chargedCost: charged,
+        chargedCost: aiUsage.chargedCost,
       })
       .from(aiUsage)
       .where(
@@ -639,7 +605,7 @@ export async function listAiUsageForRun(
         feature: aiUsage.feature,
         provider: aiUsage.provider,
         model: aiUsage.model,
-        ...aiChargedCostSql(charged),
+        ...aiChargedCostSql(),
         inputTokens: tokenSum(aiUsage.inputTokens),
         outputTokens: tokenSum(aiUsage.outputTokens),
         cacheReadTokens: tokenSum(aiUsage.cacheReadTokens),

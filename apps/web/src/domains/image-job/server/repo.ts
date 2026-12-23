@@ -19,8 +19,6 @@ import {
   imageJobWaitingOn,
 } from "~/domains/image-processing/server/repo/image-job-state";
 import {
-  IMAGE_CLOUD_ASK_FEATURE,
-  IMAGE_DEVICE_ASK_FEATURE,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
 } from "~/domains/image-processing/server/repo/processor-policy";
@@ -28,6 +26,7 @@ import {
   imageJobRepositoryReadSchema,
   imageJobSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.imageJob.gen";
+import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -56,7 +55,14 @@ type Facts = {
   storedState: string;
 };
 
-/** Retained Answer costs and latest execution receipts, loaded once for the page. */
+/**
+ * Costs and latest execution receipts, loaded once for the page.
+ *
+ * An attempt costs the sum of its `AiUsage` calls. Jobs from before 2026-12-09
+ * also stored that sum on an Answer, which outlives the raw calls; it counts
+ * only for an attempt with no raw call left. Later jobs have no such copy, so
+ * their cost reads zero once their calls roll up (14 days).
+ */
 const loadFacts = async (
   db: Database | DrizzleTransaction,
   ids: readonly string[],
@@ -73,16 +79,27 @@ const loadFacts = async (
     storedState: string;
   }>(sql`
     WITH page_receipts AS MATERIALIZED (
-      SELECT "jobId", number, executor FROM ${receipts}
+      SELECT id, "jobId", number, executor FROM ${receipts}
+    ), attempt_usage AS MATERIALIZED (
+      SELECT r."jobId" AS job_id, r.id AS attempt_id,
+        sum(u."chargedCost") AS charged, sum(u."standardCost") AS standard
+      FROM page_receipts r
+      JOIN "AiUsage" u ON u."jobKind" = 'image_processing_attempt' AND u."jobId" = r.id::text
+      GROUP BY r."jobId", r.id
     ), page_costs AS MATERIALIZED (
-      SELECT j.id::text AS job_id,
-        coalesce(sum(a."costMicros"),0)/1000000.0 AS charged,
-        coalesce(sum(coalesce((a.raw::jsonb->>'standardCostMicros')::bigint,a."costMicros")),0)/1000000.0 AS standard
-      FROM "ImageProcessingJob" j
-      JOIN "Answer" a ON a."askId" = ANY(ARRAY[j."askId", j.id])
-        AND a.feature = ANY(${textArrayParam([IMAGE_CLOUD_ASK_FEATURE, IMAGE_DEVICE_ASK_FEATURE, "image.process", "image.process.lift"])})
-      WHERE j.id = ANY(${uuidArrayParam(ids)})
-      GROUP BY j.id
+      SELECT job_id, sum(charged) AS charged, sum(standard) AS standard
+      FROM (
+        SELECT job_id, charged, standard FROM attempt_usage
+        UNION ALL
+        SELECT j.id, a."costMicros"/1000000.0::float8,
+          coalesce((a.raw::jsonb->>'standardCostMicros')::bigint,a."costMicros")/1000000.0::float8
+        FROM "ImageProcessingJob" j
+        JOIN "Answer" a ON a."askId" = ANY(ARRAY[j."askId", j.id])
+          AND a.feature = ANY(${textArrayParam(RAW_RETAINING_ANSWER_FEATURES)})
+        WHERE j.id = ANY(${uuidArrayParam(ids)})
+          AND NOT EXISTS (SELECT 1 FROM attempt_usage u WHERE u.attempt_id = a."claimToken")
+      ) attempt_cost
+      GROUP BY job_id
     )
     SELECT j.id, j.state AS "storedState", coalesce(cost.charged,0) AS charged,
       coalesce(cost.standard,0) AS standard,
@@ -98,7 +115,7 @@ const loadFacts = async (
         WHERE a."jobId" = j.id AND a.executor->>${"kind"} = ${"device"}) AS "deviceRan",
       ${imageJobDisplayStateSql("j")} AS state
     FROM "ImageProcessingJob" j
-    LEFT JOIN page_costs cost ON cost.job_id = j.id::text
+    LEFT JOIN page_costs cost ON cost.job_id = j.id
     WHERE j.id = ANY(${uuidArrayParam(ids)})
   `);
   return new Map(

@@ -91,9 +91,11 @@ reports a single cost estimate: fresh reports identify it as a caller
 estimate, retained legacy reports as historical, and their standard comparison
 remains unknown without equivalent pricing evidence. A linked image job is a component of its parent Run's cost;
 displaying both does not create additional spend. Run totals include every
-transitive descendant Run and every image Ask (`image.process`, `image.process.lift`, and retained execution Asks)
-its image jobs owe, including failed attempts; an Ask's calls join through its
-Answer's claim. Each usage row contributes once even if both lineage and a job
+transitive descendant Run and every attempt of its image jobs, including
+failed ones; an attempt's calls join through its execution receipt. An image
+job's own cost is the sum of its attempts' calls, so it reads zero once they
+roll up after 14 days. Jobs from before 9 December 2026 keep theirs on an
+Answer, counted only where no raw call is left. Each usage row contributes once even if both lineage and a job
 link reach it; never sum inclusive child totals into their parent. Pagination limits
 only the displayed call list, not the subtotal. Missing usage on any attempt or
 an external processor makes coverage incomplete; device-completed work proves
