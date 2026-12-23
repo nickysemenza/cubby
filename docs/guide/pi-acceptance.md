@@ -898,6 +898,29 @@ sender's address or the number's proof was not read. Live, 22 of 22 waiting mail
 from an address two stores share were linked to their Purchase. Mails whose number
 the member had set were linked too. These Runs were requested by hand.
 
+### A photo for an item a self-started Run saved · J1, G2, G4
+
+23 December 2026 · Baseline `13874c04dc`. A Run Cubby started by itself opened no
+listing, so a new Product stayed without a photo until a member started another
+Run. The member approved that it may open the page its order links to and save
+that photo, under the conditions in the [work queue guide](work-queue.md). The
+prompt now asks for it last, after the items are saved and linked. The server
+decides which address is allowed, at the request, the claim and the report. The
+tools, models, Capture and the limits on Runs are the same.
+
+A Run opens at most three listings. Earlier listing reads in Runs a member
+started took 9 seconds at the median and 15 at p90 at the store with the most
+of them, so three add about 27 to 45 seconds after the items are saved. Most orders have
+no more than three items.
+
+Postgres tests cover each refused address, a listing asked for too early, a
+Product with a photo, order page pictures, a failed listing, the limit and the undo.
+
+**Proof gap.** No self-started Run has saved a photo yet. Its first ones must show
+that Pi asks for the listing last, picks the item's own photo and closes the Run
+after a refusal. A listing that asks for a sign-in stops these Runs for that
+account, as an order page does. How often listings do so there is not measured.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

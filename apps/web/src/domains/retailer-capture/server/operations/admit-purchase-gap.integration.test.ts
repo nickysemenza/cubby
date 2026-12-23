@@ -10,6 +10,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type EmailShortcode,
+  type ImageShortcode,
   type LedgerPartyId,
   type PurchaseId,
   type RunShortcode,
@@ -47,7 +48,10 @@ import {
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { purchaseFinancialMismatch } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
-import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
+import {
+  productionImageStoragePorts,
+  stageBrowserUploads,
+} from "~/domains/image/server/repo/image-storage";
 import {
   orderMailContentKey,
   productionOrderMailContentStorage,
@@ -87,7 +91,9 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
 import { setCfEnv } from "~/server/cf-env";
+import * as mediaStore from "~/server/clients/s3";
 import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
@@ -103,6 +109,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor, vendorAccount } from "~/server/db/schema";
 import {
   email,
+  entityAttachment,
   expense,
   externalSource,
   financialAccount,
@@ -111,6 +118,7 @@ import {
   image,
   orderMail,
   orderMailEvent,
+  product,
   purchase,
   run,
   vendor as vendorTable,
@@ -148,6 +156,7 @@ import { linkProducts } from "./link-products";
 import { readMemberPage } from "./member-browser";
 import type { EnterRepair } from "./repair-target";
 import { saveOrderPage, undoRepairWrite } from "./save-order-page";
+import { saveProductCover } from "./save-product-cover";
 
 const HOST = "store.example";
 const ORIGIN = `https://${HOST}`;
@@ -3354,7 +3363,7 @@ ${printed}`;
       ]);
     });
 
-    it("links its items from its order page, and opens no other", async () => {
+    it("links its items from its order page", async () => {
       const ready = await readyToItemize();
       const { home, target, code, enter } = ready;
       const actor = { ...ctx.actor, writeSource: "pi_repair" as const };
@@ -3417,13 +3426,6 @@ ${printed}`;
       const mug = linked.find((line) => line.expenseShortcode === named?.code);
       if (mug?.status !== "applied") throw new Error(JSON.stringify(linked));
 
-      // A Product without a cover stays a finding.
-      for (const kind of ["read", "follow", "reread"] as const)
-        expect([
-          kind,
-          await visit(code, listing("Pine mug"), kind),
-        ]).toMatchObject([kind, { status: "refused" }]);
-
       const undo = (receiptRef: string) =>
         undoRepairWrite(ctx.db, ctx.actor, home.party.id, {
           purchaseShortcode,
@@ -3435,6 +3437,315 @@ ${printed}`;
         .from(expense)
         .where(eq(expense.shortcode, mug.expenseShortcode));
       expect(line).toEqual({ productId: null });
+    });
+
+    describe("the photo of an item it saved", () => {
+      const MUG = `${ORIGIN}/products/pine-mug`;
+      const TRAY = `${ORIGIN}/products/oak-tray`;
+      const LINKS = [
+        ["Pine mug", MUG],
+        ["Oak tray", TRAY],
+      ] as const;
+      type Links = readonly (readonly [label: string, href: string])[];
+
+      /** Read its order page again, now that its items are saved. */
+      async function readAgain(
+        { home, code, text }: Awaited<ReturnType<typeof readyToItemize>>,
+        links: Links = LINKS,
+      ) {
+        await visit(code, pageOf("SYN-1001"), "reread");
+        const command = await claimed(home.primary);
+        await report(home.primary, command, {
+          text,
+          links: links.map(([label, href], i) => ({
+            ref: `l${i}`,
+            label,
+            href,
+            kind: "other",
+          })),
+        });
+        return browserPageReference(command.id);
+      }
+      /** Give each saved item a Product without a photo. */
+      async function stock() {
+        for (const [name] of LINKS) {
+          const { id } = await insert(ctx.db, "product", { name });
+          await q()
+            .update(expense)
+            .set({ productId: parseEntityId("product", id) })
+            .where(eq(expense.name, name));
+        }
+      }
+      /** A Run whose items are saved, each with a Product. */
+      async function savedItems(links?: Links) {
+        const ready = await readyToItemize();
+        expect(await ready.itemize()).toMatchObject({ status: "applied" });
+        await stock();
+        return { ...ready, orderPageRef: await readAgain(ready, links) };
+      }
+      const photo = (stagedMediaKey: ImageShortcode) => ({
+        ref: "i1",
+        src: `${MUG}.png`,
+        alt: "Pine mug",
+        width: 24,
+        height: 24,
+        stagedMediaKey,
+      });
+      async function stage({ primary }: { primary: ActiveGrant }) {
+        const uploads = await stageBrowserUploads(ctx.db, [
+          { contentType: "image/png", byteLength: 67 },
+        ]);
+        await reserveBrowserMedia(ctx.db, primary, uploads);
+        return uploads[0]!;
+      }
+      const isStaged = async ({ id }: { id: string }) =>
+        (await q().$count(image, sql`${image.id} = ${id}`)) === 1;
+
+      it("comes from the listing its order page links, and can be undone", async () => {
+        const png = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMIAAAAUgBR9yHZtwAAAABJRU5ErkJggg==",
+          "base64",
+        );
+        const get = async () => new Response(new Uint8Array(png));
+        const storage = productionImageStoragePorts.objectStorage;
+        vi.spyOn(mediaStore, "getS3ObjectRange").mockImplementation(get);
+        vi.spyOn(storage, "getObject").mockImplementation(get);
+        vi.spyOn(storage, "upload").mockResolvedValue(undefined);
+        vi.spyOn(storage, "deleteObject").mockResolvedValue(undefined);
+        vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue({
+          verdict: "product_photo",
+        });
+        const { home, target, code, enter, orderPageRef } = await savedItems();
+        expect(await visit(code, MUG, "follow")).toMatchObject({
+          status: "queued",
+        });
+        const command = await claimed(home.primary);
+        expect(command).toMatchObject({ url: MUG });
+        expect(command.skipImages).toBeUndefined();
+        const sent = await stage(home);
+        await report(home.primary, command, {
+          kind: "page",
+          title: "Pine mug",
+          text: "Deliver to a synthetic address",
+          links: [{ ref: "l1", label: "More", href: TRAY, kind: "other" }],
+          images: [photo(sent.imageId)],
+          truncated: true,
+        });
+        expect(await isStaged(sent)).toBe(true);
+        const { id } = await load(code);
+        const read = async (forMember = false) =>
+          (
+            await readBrowserCommand(
+              ctx.db,
+              id,
+              { commandId: command.id },
+              forMember,
+            )
+          ).observation;
+        expect(await read()).toMatchObject({
+          title: "Pine mug",
+          text: "",
+          links: [],
+          images: [{ stagedMediaKey: sent.imageId }],
+        });
+
+        const lines = () =>
+          q()
+            .select({ id: expense.id, cost: expense.cost })
+            .from(expense)
+            .where(notDeleted(expense))
+            .orderBy(expense.id);
+        const before = await lines();
+        const [mug] = await q()
+          .select({ code: product.shortcode, id: product.id })
+          .from(product)
+          .where(eq(product.name, "Pine mug"));
+        const covers = () =>
+          q().$count(
+            entityAttachment,
+            and(
+              eq(entityAttachment.entityId, mug!.id),
+              notDeleted(entityAttachment),
+            ),
+          );
+        const purchaseShortcode = parseShortcodeFor(
+          "purchase",
+          target.shortcode,
+        );
+        const result = await saveProductCover(
+          ctx.db,
+          { ...ctx.actor, writeSource: "pi_repair" },
+          enter,
+          {
+            requestKey: "cover",
+            purchaseShortcode,
+            productShortcode: parseShortcodeFor("product", mug!.code),
+            pageRef: await browserPageReference(command.id),
+            orderPageRef,
+            coverKey: sent.imageId,
+          },
+        );
+        if (result.status !== "applied") throw new Error(result.detail);
+        expect(await covers()).toBe(1);
+        // The page stays readable for its member, also once the Run is over.
+        await finish(code);
+        expect(await read(true)).toMatchObject({ title: "Pine mug" });
+
+        await undoRepairWrite(ctx.db, ctx.actor, home.party.id, {
+          purchaseShortcode,
+          receiptRef: result.receiptRef,
+        });
+        expect(await covers()).toBe(0);
+        expect(await lines()).toEqual(before);
+      });
+
+      it("waits until its items are saved and its order page links them", async () => {
+        const ready = await readyToItemize();
+        const open = () => visit(ready.code, MUG, "follow");
+        expect(await open()).toMatchObject({ status: "refused" });
+        await ready.itemize();
+        expect(await open()).toMatchObject({ status: "refused" });
+        await readAgain(ready);
+        // No Product yet, so none lacks a photo.
+        expect(await open()).toMatchObject({ status: "refused" });
+        await stock();
+        expect(await open()).toMatchObject({ status: "queued" });
+      });
+
+      const MARKET = "https://market.store.example/products/pine-mug";
+      it.each<[string, string, Links]>([
+        ["another store's page", MARKET, [["Pine mug", MARKET]]],
+        [
+          "a page on no known store",
+          "https://elsewhere.example/pine-mug",
+          [["Pine mug", "https://elsewhere.example/pine-mug"]],
+        ],
+        [
+          "one of two listings for a title",
+          MUG,
+          [...LINKS, ["Pine mug", `${MUG}-2`]],
+        ],
+        [
+          "a listing two items share",
+          MUG,
+          [
+            ["Pine mug", MUG],
+            ["Oak tray", MUG],
+          ],
+        ],
+        [
+          "another item's link",
+          `${MUG}-rack`,
+          [["Pine mug rack", `${MUG}-rack`]],
+        ],
+        ["a page nothing links", `${ORIGIN}/products/other`, LINKS],
+      ])("is never looked for on %s", async (_name, url, links) => {
+        await insert(ctx.db, "vendor", {
+          name: "Synthetic market",
+          website: new URL(MARKET).origin,
+          browserDomains: [new URL(MARKET).hostname],
+        });
+        const { code } = await savedItems(links);
+        for (const kind of ["read", "follow", "reread"] as const)
+          expect([kind, await visit(code, url, kind)]).toMatchObject([
+            kind,
+            { status: "refused" },
+          ]);
+      });
+
+      it("is not looked for when the Product has one", async () => {
+        const { home, code } = await savedItems();
+        const queued = await visit(code, MUG, "follow");
+        expect(queued).toMatchObject({ status: "queued" });
+        const [mug] = await q()
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.name, "Pine mug"));
+        const cover = await insert(ctx.db, "image", {
+          key: "synthetic/cover.png",
+          filename: "cover.png",
+          size: 67,
+          contentType: "image/png",
+          sha256: await sha256Hex("cover"),
+          status: "UPLOADED",
+        });
+        await q()
+          .insert(entityAttachment)
+          .values({
+            entityKind: "product",
+            entityId: mug!.id,
+            imageId: parseEntityId("image", cover.id),
+            purpose: "item",
+          });
+        // Also when the photo came after the page was asked for.
+        expect((await claimNext(home.primary)).command).toBeNull();
+        expect(await visit(code, MUG, "follow")).toMatchObject({
+          status: "refused",
+        });
+        expect(await visit(code, TRAY, "follow")).toMatchObject({
+          status: "queued",
+        });
+      });
+
+      it.each<[string, Partial<BrowserCommandObservation>]>([
+        ["led elsewhere", { finalUrl: `${ORIGIN}/products` }],
+        ["is an order", { kind: "order" }],
+        [
+          "asks for a sign-in",
+          { challenge: { detected: true, reason: "login_required" } },
+        ],
+      ])(
+        "is given up for good when its page %s, and the items stay",
+        async (_name, page) => {
+          const { home, code } = await savedItems();
+          const before = await itemLines();
+          await visit(code, MUG, "follow");
+          const command = await claimed(home.primary);
+          const sent = await stage(home);
+          expect(
+            await report(home.primary, command, {
+              kind: "product",
+              images: [photo(sent.imageId)],
+              ...page,
+            }),
+          ).toMatchObject({ status: "failed" });
+          expect(await isStaged(sent)).toBe(false);
+          expect(await visit(code, MUG, "follow")).toMatchObject({
+            status: "refused",
+          });
+          expect(await load(code)).toMatchObject({ status: "running" });
+          expect(await itemLines()).toBe(before);
+          await finish(code);
+          expect(await home.admit()).toBeNull();
+        },
+      );
+
+      it("takes no more than three listings", async () => {
+        const { home, code } = await savedItems();
+        await visit(code, TRAY, "follow");
+        const { id } = await claimed(home.primary);
+        const [asked] = await q()
+          .select()
+          .from(browserAgentCommand)
+          .where(eq(browserAgentCommand.id, id));
+        const others = [1, 2].map((at) => ({
+          ...asked!,
+          id: crypto.randomUUID(),
+          url: `${TRAY}-${at}`,
+          status: "failed" as const,
+        }));
+        await q().insert(browserAgentCommand).values(others[0]!);
+        const third = await visit(code, MUG, "follow");
+        expect(third).toMatchObject({ status: "queued" });
+        await q()
+          .update(browserAgentCommand)
+          .set({ url: others[1]!.url, status: "failed" })
+          .where(eq(browserAgentCommand.url, MUG));
+        expect(await visit(code, MUG, "follow")).toMatchObject({
+          status: "refused",
+          reason: expect.stringContaining("at most 3 listings"),
+        });
+      });
     });
 
     it("itemizes its own purchase unless stopped, and never after an undo", async () => {
