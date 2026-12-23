@@ -518,15 +518,15 @@ which these runs did not reproduce. That Run has not been repeated.
 The real reader (Luna, low effort) then read an invented receipt of that
 shape ten times. It gave the card payment as the total each time, without a
 warning, although the receipt prints none. With "Amount charged $25.00" added
-below an $11.00 payment, two of five readings still did. Cubby now ignores a
-total from the reader when the mail prints no total line.
+below an $11.00 payment, two of five readings still did. When a mail labels a
+total or an amount paid or charged, the reader's total must now equal one of
+those amounts. When a mail names no total at all, the reader's is ignored.
 
 Pi with a stubbed reader then claimed a $20 receipt of this shape five times.
-Two were refused, because Pi first gave only one of the item's two title lines.
-A partial title now matches when no other item has the same price. With that
-change, Pi and the real reader ran together five times per price. The $20 item
-was booked 5 of 5 times and the $18 item refused 5 of 5 times. Pi gave the full
-title in all ten, so no partial title was tried with real models.
+Two were refused, because Pi gave only one of the item's two title lines. That
+still refuses. Pi and the real reader then ran together five times per price.
+The $20 item was booked 5 of 5 times and the $18 item refused 5 of 5 times. Pi
+gave the full title in all ten.
 
 ### Saving from the order page · J1, J9 and J12
 
