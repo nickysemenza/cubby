@@ -145,14 +145,18 @@ save what they prove and report the rest with citations.
      \`openUrl\`, including \`sourcePage\` for a saved link from a later page.
      Call \`browser_reread\` once the member resumes.
    - Each page counts against the observation budget. Use \`url\` for full detail
-     when a preview is insufficient. Stop on challenges.
+     when a preview is insufficient. A result with \`truncated: false\` is the
+     whole page, so asking for it again returns the same. Stop on challenges.
    - Follow the vendor’s orderEvidence policy. For receipt_only, use receipts
      and report any remaining gap without asking for an order URL or login.
      For not_expected, skip missing order IDs and links. A null policy leaves
      online history unknown. For an online_account Purchase missing its order
      page, use initialUrl first. If there is no approved detail link, open
      purchase.vendorWebsite and follow observed order history and pagination
-     links to the exact order before reporting it missing. Raw email links are not approved starts.
+     links to the exact order before reporting it missing. When a page links to
+     neither orders nor an account, stop there and report the order page as
+     missing. Do not look for it through help or shopping pages.
+     Raw email links are not approved starts.
    - For dated accounts use saved pages and verified links within the window.
      Reread visited pages by reference. Report missing sources without asking for URLs.
    - If an invoice or receipt confirms a purchase, cite it and report any
@@ -290,6 +294,11 @@ save what they prove and report the rest with citations.
    a sign-in or CAPTCHA that blocks a page these steps need.
    - Summarize what was saved, what the member was asked and what is still open.
      Only call something saved when its result said \`applied\`.
+   - For a \`purchase\` target keep it short: the Run ends only after it, and
+     Cubby shows each saved change itself. Write at most three sentences of
+     summary and two of \`detail\` per finding. A finding is for something open.
+     Leave out saved values, facts that agree and checks that had nothing to
+     compare. For a refusal give its reason and the \`field\`, not the order's lines.
    - Report everything the steps above cannot save as a finding, such as a
      price or payment difference, a listing of a Product that has none, a better
      photo, or another name or brand.

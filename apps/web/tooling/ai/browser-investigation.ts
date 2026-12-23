@@ -1,3 +1,7 @@
+import type {
+  BrowserCommandLink,
+  BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import {
   purchaseRepairContextMcpResult,
   type repairContextSelection,
@@ -213,6 +217,50 @@ export async function runInvestigation(
   );
 }
 
+export type SitePage = Pick<
+  BrowserCommandObservation,
+  "url" | "title" | "kind" | "text"
+> & { links: Pick<BrowserCommandLink, "label" | "href" | "kind">[] };
+
+/** Following a store's links takes more turns than reading known pages. */
+const turnLimit = (pages: number) => (pages > 1 ? 16 : 9);
+
+function fixturePages(
+  page?: string | { url: string; text: string },
+  others: SitePage[] = [],
+): SitePage[] {
+  if (!page) return others;
+  const known = typeof page === "string";
+  return [
+    {
+      url: known ? orderUrl : page.url,
+      title: known ? "Order TEST-495" : "Order details",
+      kind: "order",
+      text: known ? page : page.text,
+      links: [],
+    },
+    ...others,
+  ];
+}
+
+function fixturePage(pages: SitePage[], url: string) {
+  const found = pages.find((page) => page.url === url);
+  if (!found) return;
+  const { links, ...page } = found;
+  return fromPartial<BrowserCommandObservation>({
+    ...page,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    headings: links.length ? [page.title] : [],
+    links: links.map((link, i) => ({ ...link, ref: "l" + (i + 1) })),
+    images: [],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    truncated: false,
+  });
+}
+
 export async function investigateFixture(
   label:
     | string
@@ -234,6 +282,8 @@ export async function investigateFixture(
   expectedReads: number | null = 1,
   mcp?: {
     codeMode: boolean;
+    /** Pages with links to follow. Any other URL is refused. */
+    pages?: SitePage[];
     install: (registry: ReturnType<typeof createRegistry>) => void;
   },
 ) {
@@ -251,16 +301,15 @@ export async function investigateFixture(
     process.env.CUBBY_BROWSER_REPLAY_MODEL ?? STANDARD_MODEL,
   );
   const agentModel = cubbyAgentModel(selectedModel);
-  const detail =
-    typeof orderPage === "string"
-      ? { url: orderUrl, text: orderPage }
-      : orderPage;
+  const pages = fixturePages(orderPage, mcp?.pages);
   const scope = {
     ...(privateReplay
       ? { captureCase: label.captureCase }
       : { synthetic: true as const }),
     model: selectedModel,
-    maxTurns: privateReplay ? 1 + (archive?.count ?? 0) : 9,
+    maxTurns: privateReplay
+      ? 1 + (archive?.count ?? 0)
+      : turnLimit(pages.length),
   };
   const route = agentModel.provider;
   const credit = route !== "openai";
@@ -418,30 +467,13 @@ export async function investigateFixture(
               }
               return queued;
             }
-            if (detail && url === detail.url) {
+            const page = fixturePage(pages, url);
+            if (page)
               return {
                 status: "already_completed",
                 commandId,
-                observation: fromPartial({
-                  url,
-                  finalUrl: url,
-                  origin: new URL(url).origin,
-                  title:
-                    typeof orderPage === "string"
-                      ? "Order TEST-495"
-                      : "Order details",
-                  kind: "order",
-                  headings: [],
-                  links: [],
-                  images: [],
-                  tables: [],
-                  identifiers: {},
-                  challenge: { detected: false },
-                  truncated: false,
-                  text: detail.text,
-                }),
+                observation: page,
               };
-            }
             const item = listings.find((row) => row.url === url);
             if (!item) return { status: "refused", reason: "Unknown listing" };
             return {
