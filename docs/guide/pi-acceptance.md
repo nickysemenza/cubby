@@ -670,6 +670,36 @@ All six made the same four saves and lookups in the same order. Reproduce with
 and the second reading. Live Runs must show how often Pi groups its calls, how
 often a refusal stops a turn, and the p50 and p95 to the verified readback.
 
+### Shorter report and no search through help pages · J1, G4
+
+23 December 2026 · Baseline `375ab0a3b2`. After an order was filled from its
+receipt, Pi looked for the order page on the store's front page, read that page
+twice, then went through its help pages. Those pages never led to an order. The
+closing report repeated what was saved and named checks that had nothing to
+compare.
+
+The repair instructions now stop that search at a page that links to neither
+orders nor an account, and say that a complete page reads the same twice. A
+report on one purchase holds open matters only. Pi still follows a store's own
+order history, and still reports a refusal and a missing order page.
+
+| Invented order, long store front, Terra | Runs before / after | Turns before / after | Median time before / after | Report tokens before / after |
+| --------------------------------------- | ------------------: | -------------------: | -------------------------: | ---------------------------: |
+| Receipt, no order history link          |               3 / 3 |                7 / 5 |            37.3 s / 26.7 s |                    224 / 171 |
+| Receipt, items refused                  |               3 / 3 |                6 / 4 |            33.8 s / 23.2 s |                    200 / 166 |
+| Receipt, store links to its orders      |               2 / 2 |              8 / 8.5 |            46.9 s / 45.3 s |                     144 / 55 |
+
+Turns, times and tokens are medians. Before, all six Runs without a history link
+opened two help pages. After, none did, and both Runs with one still saved the
+order page. Reproduce with
+`pnpm --dir apps/web test:pi-browser:subscription -t "from its receipt"`.
+
+**Proof gap.** The times include the Codex CLI and exclude Chrome, so they leave
+out the page loads saved. Both changes act after the verified readback: they
+shorten the Run, not the time to the readback. No invented Run read the front
+page twice, so only live Runs can show that this stops. They must also show that
+no order page is missed that Pi used to find.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.
@@ -1071,6 +1101,16 @@ coordinator, where they share Pi's memory again. The next page starts a new
 count. In sampled production logs, no request covered two pages. A page that
 often switches keeps the old memory risk, so watch for
 `run service calls stay in the coordinator`.
+
+**Tried and not built: repair calls next to the database.** Smart placement of
+the Worker applies to `fetch` on its default entrypoint. RPC methods and named
+entrypoints run where their caller is, so `PurchaseRunServices` runs near the
+coordinator. In production traces one small statement took about 11 ms in placed
+work and 40 ms from there, and an itemization sends some 150 of them one after
+another: an estimated 4 to 5 seconds. Moving the calls needs an HTTP route that
+can start repair writes. The claim check calls back into the coordinator, which
+cannot cross HTTP, and the executing isolate is already near its memory limit.
+Repair Runs meet their time target without it.
 
 ### Saved receipt links and Product variants
 
