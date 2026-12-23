@@ -68,6 +68,9 @@ export function wasmBuildEnv(
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1",
     CARGO_PROFILE_RELEASE_PANIC: "abort",
     CARGO_PROFILE_RELEASE_INCREMENTAL: "false",
+    // rust-cache exports this in the CI job that shares its build. Every
+    // caller sets it so all of them compute that job's key.
+    CARGO_INCREMENTAL: "0",
   });
   return env;
 }
