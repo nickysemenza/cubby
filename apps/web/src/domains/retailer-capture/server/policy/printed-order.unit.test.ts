@@ -120,6 +120,7 @@ it.each([
   "Payment method\nVisa postcardending in 4242",
   "Payment method\nVisaending in 4242ABC",
   "Payment method\nVisaending in 4242-1234",
+  "Payment:\n- 4242",
 ])("takes no card from a page that does not: %j", (text) => {
   expect(provenCard([page(text)], 2000n)).toBeNull();
 });
@@ -257,6 +258,47 @@ You're saving $9.95`;
 
   it("refuses a card both readers give and the page does not print", () => {
     expect(() => check(TEXT.replace("Visaending in 4242", "Visa"))).toThrow(
+      expect.objectContaining({ reason: "not_printed", field: "payments" }),
+    );
+  });
+
+  const paidWith = (payment: string) =>
+    check(
+      TEXT.replace("Payment method\nExample Visaending in 4242", () => payment),
+    );
+  it.each([
+    "Payment:\n- 4242",
+    "Payment: - 4242",
+    "Payment\n\u2013 4242",
+    "Payment method:\n* 4242",
+    "Paid with: \u20224242",
+    "Billed to\nxx4242",
+  ])("reads a card printed without its name: %j", (payment) => {
+    expect(paidWith(payment)).toEqual(["4242"]);
+  });
+
+  it.each([
+    "Phone: - 4242",
+    "Phone:\n- 4242",
+    "Payment phone: - 4242",
+    "Payment due - 4242",
+    "Payment due:\n- 4242",
+    "Payment - 4242",
+    "Payment: 4242",
+    "Payment:\n4242",
+    "Payment: -4242",
+    "Payment: - $4242",
+    "Payment: - 4242.00",
+    "Payment: - 4242 1111",
+    "Payment: - 4242-1111",
+    "Payment: 1111 - 4242",
+    "Payment: - 42421",
+    "Payment: - 4242 on file",
+    "Payment:\nAlex Example\n- 4242",
+    "Payment:\n- 4242\n- 1111",
+    "Order payment: - 4242",
+  ])("takes no unnamed card from %j", (payment) => {
+    expect(() => paidWith(payment)).toThrow(
       expect.objectContaining({ reason: "not_printed", field: "payments" }),
     );
   });

@@ -104,6 +104,10 @@ const cardEndingsIn = (text: string) =>
 /** What a page prints above, or before, the card that paid. */
 const PAYMENT_LABEL =
   /^(?:payments?(?: (?:method|summary|details|information))?|paid with|billed to)(?= |$)/u;
+/** "Payment:" and then only "- 4242", there or on the next line. A second such
+ * line would be another card. `provenCard` needs more than this. */
+const UNNAMED_CARD =
+  /^(?:payment(?: method)?|paid with|billed to)(?: ?: ?|(?: ?:)?\n)(?:- |[*\u2022\u00B7]+ ?|x{2,} ?)(\d{4})$(?!\n\W*\d{4}$)/gmu;
 /** A card's name, a mask, or nothing before the digits but "ending in". */
 const CARD_LINE =
   /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?:\b|ending in )|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
@@ -448,9 +452,12 @@ export function checkStoredPage(
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
     refuse("order_unclear", "The order was paid in cash.", "payments");
+  const unnamed = [...lines.join("\n").matchAll(UNNAMED_CARD)];
   return {
     lines,
-    cardEndings: [...new Set(cardEndingsIn(text))],
+    cardEndings: [
+      ...new Set([...cardEndingsIn(text), ...unnamed.map((own) => own[1]!)]),
+    ],
     yearInferred: claimedDayIsInferred(page, order, receivedOn),
   };
 }
