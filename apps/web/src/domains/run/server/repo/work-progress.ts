@@ -34,7 +34,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { runWaitSql } from "~/domains/run/server/repo/run-health";
+import { runPauseHold, runWaitSql } from "~/domains/run/server/repo/run-health";
 import { runPageStartedAt } from "~/domains/run/server/repo/run-page";
 import { readRunProgressTargets } from "~/domains/run/server/repo/run-targets";
 import type { Database } from "~/server/db";
@@ -388,12 +388,7 @@ export async function getRunWorkProgress(
   if (!owner) return null;
   const status = runStatus.parse(owner.status);
   const purpose = runPurpose.parse(owner.purpose);
-  const hold =
-    owner.waitingOn ??
-    (owner.failureCode === "execution_limit" &&
-    ["paused_auth", "needs_review"].includes(status)
-      ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
-      : null);
+  const hold = owner.waitingOn ?? runPauseHold(owner);
   const previous = runWorkSamples.safeParse(owner.work).data;
   const steps =
     countSourceOf(purpose) === "steps" ? await readRunSteps(db, owner.id) : [];

@@ -13,6 +13,8 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
+  AGENT_AUTHORIZATION_REQUIRED,
+  AGENT_AUTHORIZATION_WAIT,
   agentImportRunPurpose,
   coordinatorModelFor,
   importRunAgentIdentity,
@@ -49,6 +51,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { activePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import {
   loadRunController,
   loadRunControlScopeByShortcode,
@@ -68,7 +71,7 @@ import {
 import { runControlRefusal } from "~/domains/run/server/run-control-rules";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
-import { oauthRefreshToken, session } from "~/server/db/auth.schema";
+import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import {
   databaseForTransaction,
@@ -295,11 +298,9 @@ export async function loadRunScopeByShortcode(db: Database, publicId: string) {
 export async function loadAgentMcpAuth(
   db: Database,
   runId: RunId,
-  clientId: string,
   lockRun: boolean | "no key update" = false,
 ) {
   const parsedRunId = runEntityId.parse(runId);
-  const now = new Date();
   const query = getDb(db)
     .select({
       runId: runTable.id,
@@ -316,13 +317,7 @@ export async function loadAgentMcpAuth(
       grantId: sql<string | null>`(
         SELECT ${oauthRefreshToken.id}
         FROM ${oauthRefreshToken}
-        INNER JOIN ${session}
-          ON ${session.id} = ${oauthRefreshToken.sessionId}
-          AND ${session.expiresAt} > ${now}
-        WHERE ${oauthRefreshToken.clientId} = ${clientId}
-          AND ${oauthRefreshToken.userId} = ${outer(runTable.actorUserId)}
-          AND ${oauthRefreshToken.revoked} IS NULL
-          AND (${oauthRefreshToken.expiresAt} IS NULL OR ${oauthRefreshToken.expiresAt} > ${now})
+        WHERE ${activePurchaseAgentGrant(outer(runTable.actorUserId))}
         ORDER BY ${oauthRefreshToken.createdAt} DESC
         LIMIT 1
       )`,
@@ -405,7 +400,12 @@ export async function updateAgentProgress(
 export async function pauseRunForAuthorization(db: Database, runId: RunId) {
   const [run] = await getDb(db)
     .update(runTable)
-    .set({ status: "paused_auth", updatedAt: new Date() })
+    .set({
+      status: "paused_auth",
+      failureCode: AGENT_AUTHORIZATION_REQUIRED,
+      dispatchError: AGENT_AUTHORIZATION_WAIT,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(runTable.id, runEntityId.parse(runId)),
@@ -567,9 +567,19 @@ export async function redispatchFundingPausedImports(
 }
 
 export async function pauseAuthorizedRuns(db: Database, actorUserId: string) {
+  // Only agent imports resume on authorization. Mail discovery reads a pause
+  // without a code as stopped by its member.
+  const agentRun = inArray(runTable.purpose, [
+    ...agentImportRunPurpose.options,
+  ]);
   const paused = await getDb(db)
     .update(runTable)
-    .set({ status: "paused_auth", updatedAt: new Date() })
+    .set({
+      status: "paused_auth",
+      failureCode: sql`CASE WHEN ${agentRun} THEN ${AGENT_AUTHORIZATION_REQUIRED} ELSE ${runTable.failureCode} END`,
+      dispatchError: sql`CASE WHEN ${agentRun} THEN ${AGENT_AUTHORIZATION_WAIT} ELSE ${runTable.dispatchError} END`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(runTable.actorUserId, userId.parse(actorUserId)),

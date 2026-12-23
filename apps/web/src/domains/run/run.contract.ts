@@ -262,7 +262,6 @@ export type RunLogEntry = z.infer<typeof runLogEntry>;
 
 const agentConnection = z.object({
   authorized: z.boolean(),
-  expiresAt: z.iso.datetime().nullable(),
 });
 
 const runControlInput = z.object({

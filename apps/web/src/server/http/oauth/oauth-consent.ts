@@ -2,6 +2,7 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import type { ConnectedApp } from "@cubby/schemas/oauth";
 import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/domains/run/server/repo/agent-auth";
 import type { Database } from "~/server/db";
 import {
   oauthAccessToken,
@@ -46,7 +47,7 @@ export async function listConnectedApps(
         where ${oauthRefreshToken.clientId} = ${oauthConsent.clientId}
           and ${oauthRefreshToken.userId} = ${oauthConsent.userId}
           and ${oauthRefreshToken.revoked} is null
-          and (${oauthRefreshToken.expiresAt} is null or ${oauthRefreshToken.expiresAt} > now())
+          and (${oauthRefreshToken.clientId} = ${PURCHASE_AGENT_OAUTH_CLIENT_ID} or ${oauthRefreshToken.expiresAt} is null or ${oauthRefreshToken.expiresAt} > now())
       )`,
       lastActiveAt: lastActiveExpr,
     })

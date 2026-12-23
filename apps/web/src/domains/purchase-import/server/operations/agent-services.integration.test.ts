@@ -1482,10 +1482,13 @@ describe("non-agent host service authority", () => {
       /authorization is required/,
     );
     const [paused] = await db
-      .select({ status: run.status })
+      .select({ status: run.status, failureCode: run.failureCode })
       .from(run)
       .where(eq(run.id, owned.id));
-    expect(paused?.status).toBe("paused_auth");
+    expect(paused).toEqual({
+      status: "paused_auth",
+      failureCode: "agent_authorization_required",
+    });
   }, 60_000);
 
   it("joins exact reconciliation repeats and keeps different selections independent", async () => {

@@ -1,3 +1,7 @@
+import {
+  AGENT_AUTHORIZATION_REQUIRED,
+  AGENT_AUTHORIZATION_WAIT,
+} from "@cubby/schemas/import-run-agent";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildRunHealth } from "./run-health";
@@ -68,5 +72,50 @@ describe("buildRunHealth externalGate enrichment", () => {
     });
     expect(health.nextWakeAt).toBe(blockedUntil);
     expect(health.externalGate?.gateKey).toBe("shop:MEM-0001");
+  });
+
+  // Failure mode: a paused import borrowed its mailbox's rate limit and
+  // promised a wake that only the member's permission can bring.
+  it("keeps a Run paused for the agent permission waiting on the member", () => {
+    const now = new Date("2026-01-15T20:00:00.000Z");
+    const paused = (failureCode: string | null) =>
+      buildRunHealth(
+        { passes: [], waitingOn: null, stallReason: null },
+        {
+          now,
+          status: "paused_auth",
+          failureCode,
+          heartbeat: null,
+          endedAt: null,
+          progress: [],
+          lastTool: undefined,
+          cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
+          lastWatchdogNudgeAt: null,
+          externalGate: {
+            gateKey: "gmail:MEM-0001",
+            provider: "gmail",
+            label: "Gmail · Synthetic",
+            connected: true,
+            status: "rate_limited",
+            blockedUntil: "2026-01-15T23:59:00.000Z",
+            streak: 1,
+            upstream429Count: 1,
+            localDeferralCount: 0,
+            lastErrorDetail: "Synthetic mailbox limit",
+            waitingRunCount: 0,
+            updatedAt: now.toISOString(),
+          },
+        },
+      );
+    expect(paused(AGENT_AUTHORIZATION_REQUIRED)).toMatchObject({
+      verdict: "held",
+      waitingOn: {
+        cause: "authorization",
+        until: null,
+        detail: AGENT_AUTHORIZATION_WAIT,
+      },
+      nextWakeAt: null,
+    });
+    expect(paused("gmail_reconnect_required").waitingOn).toBeNull();
   });
 });

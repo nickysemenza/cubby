@@ -536,11 +536,7 @@ export function runServicesFor(
     ) => Promise<T>,
   ) {
     return withDatabase(async (db, service) => {
-      const auth = await service.loadAgentMcpAuth(
-        db,
-        runId,
-        PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      );
+      const auth = await service.loadAgentMcpAuth(db, runId);
       if (!agentImportRunPurpose.safeParse(auth.purpose).success)
         throw new Error(
           "This host service is available only to Mail import and photo inventory Runs",
