@@ -3439,6 +3439,50 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await productsOf(target.id)).toEqual([]);
       });
 
+      it("closes that review together with an undo's hold, and undo brings both back", async () => {
+        const { home, target, mail } = await held({ orderId: ORDER });
+        const first = await repairRun(home, target);
+        await undo(
+          target.id,
+          applied(await first.itemize(mail.cite)).receiptRef,
+        );
+        const readings = () =>
+          q()
+            .select()
+            .from(sourceOrderObservation)
+            .orderBy(
+              asc(sourceOrderObservation.createdAt),
+              asc(sourceOrderObservation.id),
+            );
+        const isHeld = async () =>
+          (await readings()).map((row) => isBrowserReviewHeld(row.extraction));
+        const all = async () => ({
+          ...(await stateOf(target.id)),
+          ...(await mailState()),
+          reviews: await reviews(),
+        });
+        const before = await all();
+        const stored = await readings();
+        expect(before.reviews).toHaveLength(1);
+        expect(await isHeld()).toEqual([false, true]);
+
+        // The same mail read in another order is a reading of its own.
+        const order = { ...claim, lines: claim.lines.toReversed() };
+        const { itemize } = await repairRun(home, target, {
+          reading: { lines: claimAsExtraction(order).lines },
+        });
+        const receipt = applied(
+          await itemize({ ...mail.cite, order, requestKey: "second" }),
+        );
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect(await reviews()).toEqual([]);
+        expect(await isHeld()).toEqual([false, false, false]);
+
+        await undo(target.id, receipt.receiptRef);
+        expect(await all()).toEqual(before);
+        expect((await readings()).slice(0, 2)).toEqual(stored);
+      });
+
       it("keeps a review of another source open", async () => {
         const { home, target, mail } = await held({ orderId: ORDER });
         const [review] = await reviews();
