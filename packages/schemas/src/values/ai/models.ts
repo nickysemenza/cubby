@@ -546,12 +546,6 @@ export function getDecisionModelConfig(
   return AI_MODELS[model];
 }
 
-export function getExtractionModelConfig(
-  model: SupportedExtractionModel,
-): ExtractionModelDeclaration {
-  return AI_MODELS[model];
-}
-
 /**
  * Workers AI daily free-neuron rate (neurons per 1M input tokens) for a
  * declared Cloudflare-hosted model, or `null` for non-Workers-AI / BYOK models.
