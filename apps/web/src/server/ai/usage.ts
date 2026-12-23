@@ -119,12 +119,10 @@ export interface AiRunContext<T = unknown> extends Pick<
    * Reject a structured output the schema alone can't catch — cross-field
    * invariants like "every operation id a plan references must be defined
    * in that same plan" (recipe-flow's `assessRecipeFlowCandidate`). When
-   * this rejects the first answer, {@link runStructuredFeature} spends
-   * exactly one repair call before giving up: it appends a follow-up turn
-   * naming the issues and the rejected answer, then validates the retry the
-   * same way. One attempt, not a loop — the old recipe-flow two-pass repair
-   * had the same bound, for the same reason (cost: a validator that never
-   * settles must not be free to keep re-prompting a paid model forever).
+   * this rejects an answer, {@link runStructuredFeature} asks the next tier
+   * once, with a follow-up turn naming the issues and the rejected answer
+   * (ADR 0027). A fast-tier feature repairs once on its own tier. A validator
+   * that never settles therefore stops after the declared tier.
    */
   validate?: (output: T) => { ok: true } | { ok: false; issues: string[] };
   /**
