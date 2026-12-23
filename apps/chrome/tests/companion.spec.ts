@@ -5,6 +5,7 @@ import {
   FIRST_ORDER,
   launch,
   LIST_URL,
+  openSettings,
   ORDER_URL,
   PNG,
   popupFor,
@@ -382,10 +383,19 @@ test("a recipe saves in one click, with no form values, scripts or tokens", asyn
     const options = await connect(harness);
     const recipe = await visit(harness, RECIPE_URL);
     await popupFor(options, recipe);
-    await options.getByRole("button", { name: "Save recipe" }).click();
+    const save = options.getByRole("button", { name: "Save recipe" });
+    await expect(save).toBeVisible();
+    // Only settings say that this browser saved nothing so far.
+    const latest = options.locator("#latest-activity");
+    await expect(latest).toBeHidden();
+    await openSettings(options);
+    await expect(options.locator("#captures-empty")).toBeVisible();
+    await options.getByRole("button", { name: "Back to page" }).click();
+    await save.click();
     await expect(options.locator("#answer-note")).toContainText(
       "Saved recipe to Cubby.",
     );
+    await expect(latest).toHaveText("Saved · Synthetic Soup");
     await expect(
       options.getByRole("link", { name: "Open in Cubby" }),
     ).toHaveAttribute("href", `${harness.mock.origin}/RCP-SYN22`);

@@ -1923,15 +1923,9 @@ function renderRecent(state: ExtensionState, session: SessionState) {
   byId("captures").replaceChildren(...rows.map(activityRow));
   byId("captures-empty").hidden = rows.length > 0;
   const [first] = rows;
-  const label = first && `${first.outcome} · ${first.title}`;
+  const label = first ? `${first.outcome} · ${first.title}` : "";
   byId("latest-activity").replaceChildren(
-    label
-      ? first.href
-        ? link(first.href, label)
-        : label
-      : connKey
-        ? "Nothing saved yet"
-        : "",
+    first?.href ? link(first.href, label) : label,
   );
 }
 
