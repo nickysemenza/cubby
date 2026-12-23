@@ -1,5 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import {
   preload,
   orderUrl,
@@ -499,4 +501,149 @@ it.runIf(subscription)(
     });
   },
   150000,
+);
+
+it.runIf(subscription)(
+  "sends the calls that save one order in few turns",
+  async () => {
+    const origin = "https://store.example";
+    const items = ["Birch mug", "Spruce bowl"];
+    let itemized = false;
+    let numbered = false;
+    let linked = false;
+    const load = async () =>
+      purchaseRepairContextMcpResult.parse({
+        targetKind: "purchase",
+        mode: "repair",
+        initialUrl: orderUrl,
+        hasConnectedBrowser: true,
+        allowedOrigins: [origin],
+        vendorAccount: null,
+        product: null,
+        purchase: {
+          shortcode: "PUR-TEST1",
+          vendorName: "Synthetic Ceramics",
+          vendorShortcode: null,
+          vendorAccountShortcode: null,
+          vendorWebsite: origin,
+          orderId: numbered ? "TEST-495" : null,
+          orderUrl: numbered ? orderUrl : null,
+          locatorDetailUrl: orderUrl,
+          purchaseDate: "2026-01-02",
+          statedTotal: 30,
+          currency: "USD",
+          notes: null,
+          gaps: [
+            ...(itemized ? [] : ["missing_items"]),
+            ...(numbered ? [] : ["missing_order_id"]),
+          ],
+          expenses: itemized
+            ? items.map((title, i) => ({
+                shortcode: "EXP-TEST" + (i + 1),
+                title,
+                amount: 15,
+                quantity: 1,
+                kind: "principal",
+                productExpected: true,
+                productShortcode: linked ? "PRD-TEST" + (i + 1) : null,
+                productName: linked ? title : null,
+                productHasImage: linked,
+              }))
+            : [],
+          products: [],
+          linkedTransactions: [],
+          emails: [],
+          shipments: [],
+          shopOrders: [],
+          catalogCandidates: [],
+        },
+        initialPage: {
+          evidenceRef: "a".repeat(64),
+          observation: {
+            url: orderUrl,
+            finalUrl: orderUrl,
+            origin,
+            title: "Order TEST-495",
+            kind: "order",
+            headings: ["Order TEST-495"],
+            text: "Synthetic Ceramics\nOrder TEST-495\nOrder date January 2, 2026\nBirch mug, quantity 1, $15.00\nSpruce bowl, quantity 1, $15.00\nSubtotal $30.00\nTotal $30.00\nPaid with card ending 0000: $30.00",
+            tables: [],
+            identifiers: {},
+            links: [],
+            images: [],
+            challenge: { detected: false },
+            truncated: false,
+            observedAt: "2026-01-03T00:00:00Z",
+          },
+        },
+      });
+    const saved = {
+      status: "applied",
+      receiptRef: "synthetic",
+      replayed: false,
+      undone: false,
+    };
+    const ran: string[] = [];
+    const invoke = async (_tool: string, args: Record<string, unknown>) => {
+      const action = String(args.action);
+      ran.push(action);
+      if (action === "itemize_purchase") itemized = true;
+      if (action === "save_order_page") numbered = true;
+      if (action === "link_products") linked = true;
+      const structuredContent =
+        action === "repair_products"
+          ? {
+              items: items.map((name, i) => ({
+                name,
+                candidates: [{ shortcode: "PRD-TEST" + (i + 1), name }],
+              })),
+            }
+          : action === "link_products"
+            ? {
+                purchaseShortcode: "PUR-TEST1",
+                lines: items.map((_, i) => ({
+                  ...saved,
+                  expenseShortcode: "EXP-TEST" + (i + 1),
+                  productShortcode: "PRD-TEST" + (i + 1),
+                  created: false,
+                })),
+              }
+            : saved;
+      return { content: [], structuredContent };
+    };
+    await investigateFixture(
+      "save one order",
+      [],
+      "Repair this purchase.",
+      load,
+      undefined,
+      {
+        saveBrowserRepairProposal: async ({ proposalId }) => ({
+          proposalId,
+          status: "findings_only",
+        }),
+      },
+      null,
+      {
+        codeMode: false,
+        install: (registry) =>
+          registry.install(
+            cubbyMcpExtension(
+              purchaseAgentToolCatalog("purchase_repair"),
+              invoke,
+              async () => "fixture",
+              "RUN-TEST1",
+            ),
+          ),
+      },
+    );
+    // Nothing here has a tracking number, so there is nothing to compare.
+    expect(ran).toEqual([
+      "itemize_purchase",
+      "save_order_page",
+      "repair_products",
+      "link_products",
+    ]);
+  },
+  300000,
 );

@@ -307,6 +307,7 @@ export async function investigateFixture(
         throw new Error("No production gateway in this replay");
       },
       recorder: createContextRecorder(),
+      severalCalls: () => true,
       testModel: {
         fetch: async (request) => {
           const path = new URL(request.url).pathname;

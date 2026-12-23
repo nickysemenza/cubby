@@ -49,6 +49,7 @@ import {
 } from "./browser-preview";
 import type { RunServices } from "./environment";
 import { researchPublicProduct } from "./product-research";
+import { repairTurnHook } from "./repair-turns";
 
 // ---- Durable Pi Signals --------------------------------------------------
 
@@ -1158,7 +1159,10 @@ export function browserRepairExtension(input: {
   const withheld = new Set(input.unattended ? ["ask_member"] : []);
   return defineExtension({
     name: "cubby.browser_repair",
-    hooks: input.initialInspection ? [input.initialInspection] : [],
+    hooks: [
+      repairTurnHook(),
+      ...(input.initialInspection ? [input.initialInspection] : []),
+    ],
     tools: [
       defineTool({
         name: "inspect_target_purchase",
