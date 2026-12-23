@@ -177,6 +177,7 @@ describe("catalog-tables-plan", () => {
     ).toEqual([20, 8, 12, 10]);
     expect(parseSortableNumber("M10x25", "number")).toBe(10);
     expect(parseSortableNumber("B12", "number")).toBeNull();
+    expect(parseSortableNumber("120 / 240 V", "number")).toBe(120);
     expect(parseSortableNumber("1/2 in", "length")).toBeCloseTo(12.7);
     expect(parseSortableNumber("1-1/2 in", "length")).toBeCloseTo(38.1);
     expect(parseSortableNumber("25 mm", "length")).toBe(25);

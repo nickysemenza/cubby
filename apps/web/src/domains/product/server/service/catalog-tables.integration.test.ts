@@ -378,6 +378,11 @@ describe("catalog tables", () => {
       { dryRun: false, categoryIds: [cat.shortcode] },
       fastenerPorts,
     );
+    // P2 is already out of date when Run B starts; undo must not call it current.
+    await getDb(ctx.db)
+      .update(productCatalogEntry)
+      .set({ cellsHash: "" })
+      .where(eq(productCatalogEntry.productId, p2.id));
     const runB = await layoutCatalog(
       ctx.db,
       ctx.actor,
@@ -451,6 +456,13 @@ describe("catalog tables", () => {
     expect(p3AfterB!.tableId).toBeNull();
     expect(p3AfterB!.cells).toEqual({});
     expect(p3AfterB!.cellsHash).toBe("");
+
+    const [p2AfterB] = await getDb(ctx.db)
+      .select()
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, p2.id));
+    expect(p2AfterB!.tableId).not.toBeNull();
+    expect(p2AfterB!.cellsHash).toBe("");
 
     // Now Undo A succeeds -> removes all tables, closes gate, leaves group intact!
     const undoneA = await undoCatalogLayout(ctx.db, ctx.actor, {
