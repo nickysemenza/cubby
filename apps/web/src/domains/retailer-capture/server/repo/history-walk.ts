@@ -95,7 +95,7 @@ const heldNumbers = (db: Database, vendorId: string, keys: string[]) =>
 
 /**
  * The page of a known order of this account, if it proves by itself whose login
- * shows it, as a repair without a history check has to: the order's number and
+ * shows it, as a repair Cubby starts has to: the order's number and
  * day, and its whole recorded payment by the one card that only this member uses.
  */
 async function ownOrderPage(

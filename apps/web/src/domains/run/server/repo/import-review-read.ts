@@ -39,9 +39,6 @@ const history = sql`SELECT DISTINCT ON (d.slot)
 FROM "Decision" d
 WHERE d.channel = ${decisionChannel.enum.assignment} AND d.kind = ${decisionKind.enum.set} AND d.field = 'importReview'
   AND d.value->>'status' IS DISTINCT FROM ${PENDING}
-  AND (d.value->>'retainsPendingReview' IS DISTINCT FROM 'true' OR NOT EXISTS (
-    SELECT FROM "Decision" p WHERE p.slot = d.slot AND ${pendingReview("p")}
-  ))
 ORDER BY d.slot, d.at DESC, (d.value->>'legacyOrdinal')::int DESC NULLS LAST, d.id DESC`;
 
 const withinReviewDeadline = (expiresAt: SQLWrapper) =>

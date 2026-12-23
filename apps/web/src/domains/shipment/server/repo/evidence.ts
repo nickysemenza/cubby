@@ -1,4 +1,3 @@
-import type { ParcelLine } from "@cubby/schemas/browser-repair";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
@@ -30,7 +29,6 @@ import {
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
-import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
   insertShipmentObservationWithIdentity,
   reassignShipmentObservationsByShipmentWithIdentity,
@@ -53,7 +51,6 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   piPublicationCheck,
@@ -115,11 +112,7 @@ import {
   type PacketState,
   type ShipmentWriterInput,
 } from "./evidence-intake";
-import {
-  parcelRevision,
-  undoParcelItems,
-  recordParcelReceipt,
-} from "./parcel-receipt";
+import { undoParcelItems, recordParcelReceipt } from "./parcel-receipt";
 import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
 import {
   type TrackingPageBinding,
@@ -1002,155 +995,6 @@ async function associateParcelItem(
 
 // A packing slip can cite the original or the handoff number. Require
 // the exact stored spelling for proof. A normalized alias can only veto.
-function carriesParcelNumber(
-  row: Pick<
-    typeof shipment.$inferSelect,
-    "trackingNumber" | "extraTrackingNumbers"
-  >,
-  number: string,
-) {
-  return (
-    row.trackingNumber === number ||
-    row.extraTrackingNumbers.some((ref) => ref.trackingNumber === number)
-  );
-}
-
-// Validate all proposed lines in one read before exposing record links in
-// review. The caller has already fenced the purchases by member and Run.
-async function validateParcelLines(db: Database, lines: readonly ParcelLine[]) {
-  if (!lines.length) return;
-  const wanted = requestedRows(
-    lines,
-    {
-      shipmentShortcode: "text",
-      expenseShortcode: "text",
-      trackingNumber: "text",
-    },
-    "proposed",
-  );
-  const rows = await getDb(db)
-    .select({
-      purchaseShortcode: purchase.shortcode,
-      shipmentShortcode: shipment.shortcode,
-      trackingNumber: shipment.trackingNumber,
-      extraTrackingNumbers: shipment.extraTrackingNumbers,
-      productShortcode: product.shortcode,
-      expenseShortcode: expense.shortcode,
-      quantity: expense.productQuantity,
-    })
-    .from(shipment)
-    .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
-    .innerJoin(expense, eq(expense.purchaseId, purchase.id))
-    .innerJoin(
-      wanted.from,
-      and(
-        eq(shipment.shortcode, wanted.col("shipmentShortcode")),
-        eq(expense.shortcode, wanted.col("expenseShortcode")),
-      ),
-    )
-    .innerJoin(product, eq(product.id, expense.productId))
-    .leftJoin(shipmentItem, eq(shipmentItem.shipmentId, shipment.id))
-    .where(
-      and(
-        // Numbers may recur across carrier or date windows. A quote must
-        // identify one parcel on this purchase even when spelling differs.
-        sql`not exists (
-          select 1 from "ShipmentTrackingKey" k
-          join "Shipment" sibling on sibling.id = k."shipmentId"
-          where k."trackingKey" = ${shipmentTrackingKeySql(wanted.col("trackingNumber"))}
-            and sibling."purchaseId" = ${shipment.purchaseId}
-            and sibling.id <> ${shipment.id} and ${notDeleted("sibling")}
-        )`,
-        eq(shipment.purpose, "incoming"),
-        eq(expense.lineKind, "principal"),
-        sql`not ${claimedByAnotherParcel(shipment.id)}`,
-        isNull(shipmentItem.id),
-        notDeleted(shipment),
-        notDeleted(purchase),
-        notDeleted(expense),
-        notDeleted(product),
-      ),
-    );
-  if (
-    new Set(lines.map((line) => line.shipmentShortcode)).size !==
-      lines.length ||
-    new Set(lines.map((line) => line.expenseShortcode)).size !== lines.length ||
-    lines.some(
-      (line) =>
-        !rows.some(
-          (row) =>
-            row.shipmentShortcode === line.shipmentShortcode &&
-            row.purchaseShortcode === line.purchaseShortcode &&
-            row.expenseShortcode === line.expenseShortcode &&
-            row.productShortcode === line.productShortcode &&
-            carriesParcelNumber(row, line.trackingNumber) &&
-            Number(row.quantity) === line.quantity,
-        ),
-    )
-  )
-    return constraintViolation(
-      "Each parcel must be empty and match a distinct complete purchase line.",
-    );
-}
-
-// Only called by the signed member approval and Undo paths. A Run cannot
-// request this through shipments.associate. Preserve the original Run attribution.
-export async function applyReviewedParcelLine(
-  db: Database,
-  actor: ActorContext,
-  line: ParcelLine,
-  undoRevision?: string,
-) {
-  if (
-    !actor.runId ||
-    actor.writeSource !== (undoRevision ? "repair_undo" : "approved_repair")
-  )
-    return constraintViolation("Parcel changes require a reviewed repair.");
-  return withMoneyLock(db, async (tdb) => {
-    await lockShipmentWrites(tdb);
-    const row = await canonicalShipment(tdb, line.shipmentShortcode);
-    const purchaseId = await purchaseReference(tdb, line.purchaseShortcode);
-    if (
-      !purchaseId ||
-      row.purchaseId !== purchaseId ||
-      row.shortcode !== line.shipmentShortcode ||
-      // A corrected handoff number invalidates a new assignment, but
-      // the signed revision still identifies the exact membership to undo.
-      (!undoRevision && !carriesParcelNumber(row, line.trackingNumber)) ||
-      row.purpose !== "incoming"
-    )
-      return constraintViolation(
-        "The parcel or its purchase changed. Review the shipment again.",
-      );
-    await assertMemberShipmentAssociation(tdb, row, purchaseId);
-    if (!undoRevision) await validateParcelLines(tdb, [line]);
-    const previous = await parcelRevision(tdb, row);
-    if (
-      undoRevision ? previous.revision !== undoRevision : previous.count !== 0
-    )
-      return constraintViolation(
-        "The parcel contents changed. Review the shipment again.",
-      );
-    await associateParcelItem(
-      tdb,
-      row,
-      purchaseId,
-      {
-        productId: line.productShortcode,
-        expenseId: line.expenseShortcode,
-        quantity: line.quantity,
-        action: undoRevision ? "remove" : "attach",
-      },
-      actor,
-    );
-    const current = await parcelRevision(tdb, row);
-    if (current.count !== (undoRevision ? 0 : 1))
-      return constraintViolation("Parcel verification failed.");
-    await recordChange(tdb, { kind: "source", categories: ["shipment"] });
-    return current.revision;
-  });
-}
-
 export async function associateShipment(
   db: Database,
   raw: unknown,

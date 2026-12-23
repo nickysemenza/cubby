@@ -41,27 +41,11 @@ export const httpsOrigin = z
       verifiedPageUrl(value + "/") === value + "/",
   );
 
-// Never put a sought order number into a request to the store. A profile
-// identifies a history index the member opened and selected in this browser.
-const historyUrl = z
-  .url()
-  .max(512)
-  .refine((value) => !/[?#]/u.test(value) && verifiedPageUrl(value) === value);
-export const browserHistoryProfile = z.strictObject({
-  vendorAccount: vendorAccountShortcode,
-  historyUrl,
-  accountIdentityDigest: identityDigest,
-});
-
 // The history path can contain private capabilities. Only Chrome knows it.
 const historyBinding = z.strictObject({
   origin: httpsOrigin,
   key: identityDigest,
 });
-export type HistoryBinding = z.infer<typeof historyBinding>;
-const historyEnrollment = browserHistoryProfile
-  .omit({ historyUrl: true })
-  .extend({ history: historyBinding });
 export const historyOrderNumber = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u);
@@ -153,6 +137,7 @@ const browserEvidenceTarget = z.strictObject({
 export type BrowserEvidenceTarget = z.infer<typeof browserEvidenceTarget>;
 
 const browserEvidenceClaim = z.strictObject({
+  /** Capture before this release pauses only such a check. */
   automatic: z.literal(true).optional(),
   run: runShortcode,
   lease: z.uuid(),
@@ -271,11 +256,6 @@ export const evidenceClaimRequest = z.strictObject({
   version: protocol,
   /** Lease previously approved work only. Discovery has its own cadence. */
   pendingOnly: z.literal(true).optional(),
-  parcelLinks: z.union([z.literal(true), z.literal("paths")]).optional(),
-  /** Older browsers name the order histories they are signed in to. */
-  histories: z.array(historyEnrollment).max(20).optional(),
-  /** Older browsers ask to check one of them. The answer is always no work. */
-  checkHistory: z.unknown().optional(),
   /** Granted tracking site origins (exact HTTPS origins). */
   trackingOrigins: z.array(httpsOrigin).max(20).optional(),
   resumeParcel: runShortcode.optional(),
@@ -293,8 +273,6 @@ export const browserEvidenceRequest = z.discriminatedUnion("action", [
     version: protocol,
     run: runShortcode,
     lease: z.uuid(),
-    /** Sent by older browsers and ignored. */
-    profilePaused: z.unknown().optional(),
     result: browserEvidenceResult,
   }),
 ]);
@@ -334,13 +312,10 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
 ]);
 export type BrowserEvidenceResponse = z.infer<typeof browserEvidenceResponse>;
 
-/** The history check that let Cubby start a repair by itself. The binding
- * ties it to one purchase, account, login and history. */
+/** What let Cubby start a repair by itself. The binding ties it to one
+ * purchase, account and browser. */
 export const repairAdmission = z.strictObject({
   vendorAccount: vendorAccountShortcode,
-  /** The login a history check found the order in. Without one, the order page
-   * has to show whose login it is. */
-  accountIdentityDigest: identityDigest.optional(),
   history: historyBinding.optional(),
   orderNumber: historyOrderNumber,
   binding: identityDigest,
@@ -418,7 +393,6 @@ export function parcelSourceDestination(
   destinationUrl: string,
   number: string,
   raw: string,
-  allowPath = true,
 ): URL | null {
   const canonical = URL.parse(destinationUrl);
   if (!canonical || !trackingDestinationUrl.safeParse(destinationUrl).success)
@@ -441,7 +415,6 @@ export function parcelSourceDestination(
     return null;
   // A parcel path has no query, action or other identifiers.
   if (
-    allowPath &&
     url.pathname === "/tracking/" + number &&
     verifiedPageUrl(raw) === raw &&
     !raw.includes("?")

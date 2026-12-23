@@ -576,9 +576,6 @@ function pageIndependent(call: Call) {
     method: "POST",
     body: {
       evidence: { version: 1, action: "claim" },
-      parcelLinks: true,
-      parcelPaths: true,
-      parcelReview: true,
       skipImages: true,
     },
   });

@@ -33,7 +33,6 @@ async function setup(
   html: string,
   options: {
     loseReport?: boolean;
-    automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
   } = {},
@@ -44,18 +43,16 @@ async function setup(
     config.trackingSites = DEFAULT_TRACKING_SITES;
   });
   const claim: BrowserEvidenceClaim = {
-    ...(options.automatic ? { automatic: true as const } : {}),
+    automatic: true,
     run: "RUN-AAAA" as BrowserEvidenceClaim["run"],
     lease: "00000000-0000-4000-8000-000000000024",
     expiresAt: new Date(Date.now() + 90_000).toISOString(),
     target,
   };
-  const grantId = harness.mock.config.grant.id;
   const origin = browserEvidenceDestination(target)!;
   await harness.worker.evaluate(
-    async ([key, siteOrigin]) =>
-      chrome.storage.local.set({ [key]: [siteOrigin] }),
-    [`trackingOrigins:${grantId}`, origin.origin] as const,
+    (key) => chrome.storage.local.set({ [key]: "on" }),
+    `trackingChoice:${origin.origin}`,
   );
   const visited: string[] = [];
   let visits = 0;
@@ -115,7 +112,6 @@ test("a same-address reload invalidates a background parcel observation", async 
   const fixture = await setup(
     target,
     "<main><p>1Z0000000000000000</p><p>Delivered</p></main>",
-    { automatic: true },
   );
   try {
     // Reload the disposable tab after extraction but before Chrome delivers
@@ -510,9 +506,10 @@ test("defers updater activation during an evidence poll and observation", async 
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
       config.trackingSites = DEFAULT_TRACKING_SITES;
     });
-    await harness.worker.evaluate(
-      (key) => chrome.storage.local.set({ [key]: ["https://tools.usps.com"] }),
-      `trackingOrigins:${harness.mock.config.grant.id}`,
+    await harness.worker.evaluate(() =>
+      chrome.storage.local.set({
+        "trackingChoice:https://tools.usps.com": "on",
+      }),
     );
     await harness.context.route(
       browserEvidenceDestination(target)!.href,
@@ -589,12 +586,11 @@ for (const sameOrigin of [false, true]) {
         config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
         config.trackingSites = DEFAULT_TRACKING_SITES;
       });
-      await harness.worker.evaluate(
-        (key) =>
-          chrome.storage.local.set({
-            [key]: ["https://tools.usps.com", "https://www.ups.com"],
-          }),
-        `trackingOrigins:${mock.config.grant.id}`,
+      await harness.worker.evaluate(() =>
+        chrome.storage.local.set({
+          "trackingChoice:https://tools.usps.com": "on",
+          "trackingChoice:https://www.ups.com": "on",
+        }),
       );
       const firstTarget = trackingDestination(
         "https://tools.usps.com",
@@ -747,7 +743,6 @@ for (const route of ["?number=", "/"])
       expect(fixture.visited[0]).toBe(sourceUrl);
       expect(fixture.requests[0]).toMatchObject({
         action: "claim",
-        parcelLinks: "paths",
       });
 
       for (const action of ["check", "report"])
@@ -888,9 +883,7 @@ test("revocation after claim blocks the first external request", async () => {
     );
     await page.evaluate(async () =>
       chrome.storage.local.set({
-        "trackingOrigins:00000000-0000-4000-8000-000000000001": [
-          "https://www.ups.com",
-        ],
+        "trackingChoice:https://www.ups.com": "on",
       }),
     );
     await fixture.start();
@@ -1122,7 +1115,6 @@ test("Check now uses the saved tracking origins once inside the discovery interv
       {
         action: "claim",
         version: 1,
-        parcelLinks: "paths",
         trackingOrigins: ["https://tools.usps.com"],
       },
     ]);
@@ -1177,7 +1169,6 @@ test("retry parcel targets only its Run for retryOrigin", async () => {
         {
           action: "claim",
           version: 1,
-          parcelLinks: "paths",
           trackingOrigins: ["https://www.ups.com"],
           resumeParcel: "RUN-AAAA",
         },
@@ -1269,7 +1260,6 @@ for (const interactive of [false, true]) {
         `<title>Tracking</title><main><div>Tracking number: ${trackingNumber}</div><div>Delivered</div></main>
        <div class="grecaptcha-badge"><iframe src="/recaptcha/api2/anchor?size=invisible"></iframe></div>
        ${interactive ? '<dialog open style="opacity:0"><iframe src="/recaptcha/api2/bframe"></iframe></dialog>' : ""}`,
-        { automatic: true },
       );
       try {
         const page = await fixture.harness.context.newPage();
@@ -1278,9 +1268,7 @@ for (const interactive of [false, true]) {
         );
         await page.evaluate(async () =>
           chrome.storage.local.set({
-            "trackingOrigins:00000000-0000-4000-8000-000000000001": [
-              "https://www.ups.com",
-            ],
+            "trackingChoice:https://www.ups.com": "on",
           }),
         );
         await fixture.start();
@@ -1305,13 +1293,13 @@ for (const interactive of [false, true]) {
             }),
           )
           .toBe(interactive ? "https://www.ups.com" : null);
-        const key = "trackingOrigins:00000000-0000-4000-8000-000000000001";
+        const key = "trackingChoice:https://www.ups.com";
         expect(
           await page.evaluate(
             async (k) => (await chrome.storage.local.get(k))[k],
             key,
           ),
-        ).toEqual(["https://www.ups.com"]);
+        ).toBe("on");
         await page.reload();
         const alert = page.locator("#tracking-pauses");
         if (interactive) {
@@ -1377,7 +1365,6 @@ for (const interactive of [false, true]) {
           // A pause on a different grant must not keep this toolbar alert alive.
           await page.evaluate(() =>
             chrome.storage.local.set({
-              "trackingOrigins:other": ["https://www.ups.com"],
               "evidencePause:other:https://www.ups.com": true,
             }),
           );
@@ -1423,7 +1410,7 @@ test("a carrier that asks for a check stays paused after report loss", async () 
   const fixture = await setup(
     trackingDestination("https://www.ups.com", trackingNumber),
     "<title>Verify you are human</title>",
-    { automatic: true, loseReport: true },
+    { loseReport: true },
   );
   try {
     const pause = `evidencePause:${fixture.harness.mock.config.grant.id}:https://www.ups.com`;
@@ -1846,12 +1833,10 @@ test("interactive command wake leaves due parcel discovery to the alarm", async 
     const polls = () => harness.mock.callsTo("commands/next");
     await expect.poll(() => polls().length).toBeGreaterThan(0);
     await page.close();
-    await harness.worker.evaluate(
-      (id) =>
-        chrome.storage.local.set({
-          [`trackingOrigins:${id}`]: ["https://tools.usps.com"],
-        }),
-      harness.mock.config.grant.id,
+    await harness.worker.evaluate(() =>
+      chrome.storage.local.set({
+        "trackingChoice:https://tools.usps.com": "on",
+      }),
     );
     const before = polls().length;
     expect(await nativeProbe(harness, "wakeAgentCommands")).toMatchObject({
@@ -1951,10 +1936,8 @@ test("local check diagnostics explain the current grant without leaking parcel d
     await connect(harness);
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
-        "trackingOrigins:00000000-0000-4000-8000-000000000001": [
-          "https://www.ups.com",
-          "https://www.fedex.com",
-        ],
+        "trackingChoice:https://www.ups.com": "on",
+        "trackingChoice:https://www.fedex.com": "on",
         "evidencePause:00000000-0000-4000-8000-000000000001:https://www.ups.com": true,
         "evidencePause:other:https://www.fedex.com": true,
       }),
@@ -1975,7 +1958,7 @@ test("local check diagnostics explain the current grant without leaking parcel d
     });
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
-        "parcelChecksPaused:00000000-0000-4000-8000-000000000001": true,
+        packagesPaused: true,
       }),
     );
     expect(await nativeProbe(harness)).toMatchObject({
@@ -1999,10 +1982,8 @@ test("local check diagnostics distinguish missing site access from a denied site
     await connect(harness);
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
-        "trackingOrigins:00000000-0000-4000-8000-000000000001": [
-          "https://www.ups.com",
-          "https://www.fedex.com",
-        ],
+        "trackingChoice:https://www.ups.com": "on",
+        "trackingChoice:https://www.fedex.com": "on",
       }),
     );
     expect(await nativeProbe(harness)).toMatchObject({
@@ -2072,17 +2053,17 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
     await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
     await expect
       .poll(() =>
-        harness.worker.evaluate(
-          async (key) => (await chrome.storage.local.get(key))[key],
-          `trackingOrigins:${grantId}`,
+        harness.worker.evaluate(() =>
+          chrome.storage.local.get([
+            "trackingChoice:https://tools.usps.com",
+            "trackingChoice:https://www.ups.com",
+          ]),
         ),
       )
-      .toEqual(
-        expect.arrayContaining([
-          "https://tools.usps.com",
-          "https://www.ups.com",
-        ]),
-      );
+      .toEqual({
+        "trackingChoice:https://tools.usps.com": "on",
+        "trackingChoice:https://www.ups.com": "on",
+      });
     await page.close();
     expect(await readLastTracking()).toBeUndefined();
 
@@ -2214,10 +2195,10 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
       .poll(() =>
         harness.worker.evaluate(
           async (key) => (await chrome.storage.local.get(key))[key],
-          `trackingOrigins:${grantId}`,
+          "trackingChoice:https://tools.usps.com",
         ),
       )
-      .toEqual(expect.arrayContaining(["https://tools.usps.com"]));
+      .toBe("on");
     await page.close();
     expect(await readLastTracking()).toBeUndefined();
 

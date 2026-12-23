@@ -860,53 +860,6 @@ describe("accepted source financial reconciliation", () => {
     expect(await state()).toEqual(initial);
   });
 
-  it("leaves a later order Email open against a Purchase with accepted history", async () => {
-    const { propose, database, state } = await retainedReviewWorld();
-    const finding = await propose(
-      "later-mail-evidence",
-      "e".repeat(64),
-      candidate,
-    );
-    const fix = storedImportFix.parse(finding.proposedFix);
-    if (fix?.kind !== "reconcile_source_order" || !fix.observationId)
-      throw new Error("Missing synthetic observation");
-    const mail = await retainedMailFixture(ctx.db, {
-      ledgerPartyId: finding.ledgerPartyId,
-      mailboxId: "synthetic-history-mailbox",
-      messageId: "synthetic-later-order-message",
-      checksum: "e".repeat(64),
-      sender: "orders@workshop.example",
-      subject: "Synthetic later order",
-      receivedAt: new Date(Date.now() + 60_000),
-      content: {
-        snippet: null,
-        bodyText: "Synthetic later order",
-        bodyHtml: null,
-      },
-    });
-    if (!mail) throw new Error("Missing synthetic Email");
-    const { email } = await import("~/server/db/schema");
-    const [retained] = await database
-      .select({ id: email.id })
-      .from(email)
-      .where(eq(email.orderMailId, mail.id));
-    if (!retained) throw new Error("Missing synthetic Email identity");
-    await database
-      .update(sourceOrderObservation)
-      .set({ emailId: retained.id })
-      .where(eq(sourceOrderObservation.id, fix.observationId));
-    const before = await state();
-    const { keepRecordedOrderReviewPage } =
-      await import("./reconciliation-publication");
-    await keepRecordedOrderReviewPage(ctx.db);
-    const [open] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.id, finding.id));
-    expect(open?.status).toBe("open");
-    expect(await state()).toEqual(before);
-  });
-
   it("keeps recorded spending for changed extraction from the same immutable source bytes", async () => {
     const { submit, state, initial, database } = await retainedReviewWorld();
     const result = await submit("same-bytes-correction", "a".repeat(64), {
@@ -1770,7 +1723,7 @@ describe("accepted source financial reconciliation", () => {
       })
       .where(eq(sourceOrderObservation.id, observation.id));
 
-    const { publishSourceOrderReconciliation, keepRecordedOrderReviewPage } =
+    const { publishSourceOrderReconciliation } =
       await import("./reconciliation-publication");
     await publishSourceOrderReconciliation(
       ctx.db,
@@ -1795,7 +1748,40 @@ describe("accepted source financial reconciliation", () => {
         at: new Date(Date.now() + 60_000),
       });
     }
-    await keepRecordedOrderReviewPage(ctx.db);
+    const [finding] = await database
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.entityId, recorded.id));
+    const expenseId = parseShortcodeFor("expense", aggregate.shortcode);
+    const review = await prepareSourceOrderReconciliation(
+      ctx.db,
+      {
+        id: finding!.id,
+        resolution: {
+          kind: "replace_lines",
+          expenseIds: [expenseId],
+          lines: [
+            { lineIndex: 0, expenseId, productId: null },
+            {
+              lineIndex: 1,
+              expenseId,
+              productId: boundProduct.id,
+            },
+          ],
+        },
+      },
+      ctx.actor,
+    );
+    const applied = await reviewImportEvidence(
+      ctx.db,
+      {
+        id: finding!.id,
+        action: "apply",
+        reviewedFingerprint: review.reviewedFingerprint,
+      },
+      ctx.actor,
+    ).catch((error: Error) => error);
+    if (applied instanceof Error && !newerShare) throw applied;
 
     const live = await database
       .select()
@@ -1807,6 +1793,7 @@ describe("accepted source financial reconciliation", () => {
         ),
       );
     const result = {
+      applied,
       account,
       live,
       charge,
@@ -1889,6 +1876,7 @@ describe("accepted source financial reconciliation", () => {
 
   it("rolls back receipt itemization when a newer share decision overrides publication", async () => {
     const {
+      applied,
       live,
       aggregate,
       settlement,
@@ -1897,6 +1885,7 @@ describe("accepted source financial reconciliation", () => {
       priorShares,
       observation,
     } = await itemizeLateReceipt(false, true);
+    expect(applied).toBeInstanceOf(Error);
     expect(live).toEqual([
       expect.objectContaining({
         id: aggregate.id,
@@ -1920,7 +1909,7 @@ describe("accepted source financial reconciliation", () => {
         ),
     ).toHaveLength(1);
   });
-  it("auto-itemizes balanced receipts with product bindings, late email, and tax lines on a categorized aggregate", async () => {
+  it("itemizes a balanced late receipt with its Product and tax line on a categorized aggregate", async () => {
     const { priorShares } = await itemizeLateReceipt(false);
     expect(priorShares).toHaveLength(2);
   });

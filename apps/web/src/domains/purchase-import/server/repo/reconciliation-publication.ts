@@ -1,15 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   importSourceKind,
   proposedImportFix,
-  storedImportFix,
 } from "@cubby/schemas/purchase-import";
 import { and, eq, sql, type SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 
-import { itemiseRecordedSourceOrder } from "~/domains/purchase-import/server/repo/reconciliation";
 import {
   reconciliationFingerprint,
   sourceObservationOwnsPurchase,
@@ -25,18 +21,9 @@ import {
   readImportSourceClaimFamily,
   readSourceFamilyOrder,
 } from "~/domains/purchase-money/server/repo/source-claim-family";
-import {
-  publishImportReview,
-  keepRecordedImportReview,
-  lockImportReview,
-} from "~/domains/run/server/repo/import-review-gaps";
-import {
-  findingHasExpired,
-  importReviewHistory as runFinding,
-  importReviewRows,
-} from "~/domains/run/server/repo/import-review-read";
+import { publishImportReview } from "~/domains/run/server/repo/import-review-gaps";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
@@ -47,11 +34,6 @@ import {
   importSourceOrder,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { reportServerError } from "~/server/errors/report-error";
-import {
-  WorkDeferredError,
-  WorkPausedError,
-} from "~/server/errors/work-errors";
 
 export { refreshPurchaseReviews } from "./reconciliation-historical-publication";
 
@@ -81,9 +63,6 @@ function observationFingerprint(observation: Observation, purchaseId: string) {
     purchaseId,
   });
 }
-
-const reviewRows = importReviewRows("review");
-const original = alias(sourceOrderObservation, "original");
 
 const matchingPurchases = (vendor: SQL, order: SQL) => sql`
   SELECT p.id, p.shortcode FROM "Purchase" p
@@ -189,130 +168,6 @@ export const firstOrderItemisationSql = (target: SQL) => sql`(
       AND line."lineBasis" = ${"item_line"} AND ${notDeleted("line")}
   )
 )`;
-
-export async function keepRecordedOrderReviewPage(
-  db: Database,
-  after?: string,
-  pageTransaction: <T>(work: (tx: Database) => Promise<T>) => Promise<T> = (
-    work,
-  ) => work(db),
-) {
-  const limit = 20;
-  const { rows } = await getDb(db).execute<{ id: string; partyId: string }>(sql`
-    SELECT review.id, party.id AS "partyId"
-    FROM ${reviewRows} JOIN "LedgerParty" party ON party.id = review."ledgerPartyId"
-    WHERE review.active AND review."entityKind" = ${entitySchema.enum.purchase}
-      AND review."proposedFix"->>'kind' = 'reconcile_source_order'
-      AND review."proposedFix"->>'observationId' IS NOT NULL
-      AND ${notDeleted("party")} AND party."userId" IS NOT NULL
-      ${after ? sql`AND review.id > ${after}::uuid` : sql``}
-    ORDER BY review.id LIMIT ${limit}
-  `);
-  for (const row of rows) {
-    try {
-      await pageTransaction((pageDb) =>
-        withTransaction(pageDb, async (tx) => {
-          await acquireMoneyLock(tx);
-          await lockPartySettlement(
-            tx,
-            parseEntityId("ledgerParty", row.partyId),
-          );
-          await lockImportReview(tx, row.id);
-          const [finding] = await tx
-            .select()
-            .from(runFinding)
-            .where(and(eq(runFinding.id, row.id), eq(runFinding.active, true)));
-          const fix = storedImportFix.safeParse(finding?.proposedFix).data;
-          if (
-            !finding ||
-            fix?.kind !== "reconcile_source_order" ||
-            !fix.observationId ||
-            finding.ledgerPartyId !== row.partyId ||
-            fix.purchaseId !== finding.entityId ||
-            fix.retainedPreparation
-          )
-            return;
-          const [retained] = await tx
-            .select({
-              observation: original,
-              firstOrder: firstOrderItemisationSql(
-                sql`${finding.entityId}::uuid`,
-              ),
-            })
-            .from(original)
-            .where(
-              and(
-                eq(original.id, fix.observationId),
-                eq(original.ledgerPartyId, finding.ledgerPartyId),
-                eq(original.checksum, fix.source.checksum),
-                eq(original.sourceKind, fix.source.kind),
-                eq(original.sourceExternalKey, fix.source.externalKey),
-                eq(original.orderKey, fix.orderKey),
-              ),
-            );
-          if (
-            !retained ||
-            !(await sourceObservationOwnsPurchase(
-              tx,
-              retained.observation,
-              parseEntityId("purchase", finding.entityId),
-            ))
-          )
-            return;
-          const { observation, firstOrder } = retained;
-          const disposition = await recordedOrderDisposition(
-            tx,
-            observation,
-            finding.entityId,
-          );
-          if (firstOrder) {
-            if (
-              disposition === "review" &&
-              !findingHasExpired(finding.expiresAt)
-            ) {
-              await itemiseRecordedSourceOrder(
-                tx,
-                finding.id,
-                fix,
-                observation,
-                finding.ledgerPartyId,
-              );
-            }
-            return;
-          }
-          if (
-            disposition !== "keep" &&
-            (disposition !== "identity" ||
-              !(await rememberedObservationIdentity(
-                tx,
-                observation.id,
-                finding.entityId,
-              )))
-          )
-            return;
-          await keepRecordedImportReview(
-            tx,
-            row.id,
-            finding.evidenceFingerprint,
-            undefined,
-            undefined,
-            await observationFingerprint(observation, finding.entityId),
-          );
-        }),
-      );
-    } catch (error) {
-      if (
-        error instanceof WorkDeferredError ||
-        error instanceof WorkPausedError
-      )
-        throw error;
-      reportServerError(error, {
-        operation: "recorded-order-history.review-finding",
-      });
-    }
-  }
-  return rows.length === limit ? rows.at(-1)?.id : undefined;
-}
 
 async function recordedOrderDisposition(
   tx: DrizzleTransaction,

@@ -1,6 +1,4 @@
 import {
-  browserEvidenceRefusal,
-  browserEvidenceRunInput,
   historyOrderNumber,
   type RepairAdmission,
 } from "@cubby/schemas/browser-repair";
@@ -26,10 +24,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 
-import {
-  normalizeOrderKey,
-  vendorOrderIdsSql,
-} from "~/domains/purchase-money/server/repo/order-identity";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import {
   dateBeforeItemizing,
   itemizationNeverUndone,
@@ -62,12 +57,7 @@ import {
   namesOrder,
   sameAddress,
 } from "../policy/unattended-repair";
-import {
-  evidenceRuns,
-  orderCheckBinding,
-  orderDiscoveries,
-  signedInSince,
-} from "./browser-evidence";
+import { signedInSince } from "./browser-evidence";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { orderLeads, searchFacts, searchInput } from "./history-walk";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
@@ -87,62 +77,6 @@ export const openRun = inArray(run.status, [
 ]);
 
 export type Browser = { grantId: string; member: CaptureMember };
-
-/** This browser's own history checks that found their order, while it is
- * still connected. A later check of an order takes over its client key. The
- * binding names the account, login, history and purchase each was made for.
- * One from before this browser met another login there is stale, whatever ended
- * that stop: it says nothing now, but its order was looked for already. */
-async function foundChecks(db: Database, { grantId, member }: Browser) {
-  const rows = await repositoryQueries(db)
-    .select({
-      input: run.input,
-      endedAt: run.endedAt,
-      stale: sql<boolean>`EXISTS (SELECT 1 FROM ${run} other
-        WHERE ${notDeleted("other")} AND other."ledgerPartyId" = ${member.ledgerPartyId}
-          AND other.input->>'grantId' = ${grantId}
-          AND other.input->'approval'->>'vendorAccount' = ${run.input}->'approval'->>'vendorAccount'
-          AND (other.input->>'otherLoginAt' IS NOT NULL
-            OR other.input->'result'->>'reason' = ${browserEvidenceRefusal.enum.identity})
-          AND coalesce((other.input->>'otherLoginAt')::timestamptz AT TIME ZONE 'UTC',
-            other."endedAt") >= ${run.endedAt})`,
-    })
-    .from(run)
-    .innerJoin(
-      browserCompanionGrant,
-      and(
-        sql`${browserCompanionGrant.id}::text = ${run.input}->>'grantId'`,
-        isNull(browserCompanionGrant.revokedAt),
-      ),
-    )
-    .where(
-      and(
-        evidenceRuns,
-        isNotNull(run.clientKey),
-        eq(run.status, "completed"),
-        eq(run.actorUserId, member.userId),
-        eq(run.ledgerPartyId, member.ledgerPartyId),
-        sql`${run.input}->>'grantId' = ${grantId}`,
-        sql`${run.input}->'result'->>'orderFound' = 'true'`,
-        // A check runs only for a recent order, so an older one has expired.
-        sql`${run.createdAt} >= current_date - ${WINDOW_DAYS}::int`,
-      ),
-    )
-    .orderBy(asc(run.endedAt), asc(run.id));
-  return new Map(
-    rows.flatMap(({ input, endedAt, stale }) => {
-      const check = browserEvidenceRunInput.safeParse(input).data;
-      return check?.approval.kind === "missing_order"
-        ? [
-            [
-              check.binding,
-              { orderNumber: check.approval.orderNumber, endedAt, stale },
-            ] as const,
-          ]
-        : [];
-    }),
-  );
-}
 
 const recorded = outer(purchase.id);
 /** Whether a payment for the purchase is recorded. */
@@ -200,7 +134,6 @@ export function purchasesToRepair(
         WHERE l."purchaseId" = ${purchaseId} AND l."ledgerPartyId" = ${member.ledgerPartyId}
           AND l."vendorId" = ${outer(purchase.vendorId)} AND l."detailUrl" IS NOT NULL
         ORDER BY l."updatedAt" DESC, l."detailUrl" LIMIT 1)`,
-      paid,
       // The order's day may replace the bank's once this Run itemized it.
       date: own
         ? sql<string>`coalesce(${dateBeforeItemizing(purchase.id, own.runId)}, ${purchase.date}::text)`
@@ -246,38 +179,29 @@ export function purchasesToRepair(
 
 /**
  * The purchases a Run nobody asked for may itemize, newest first, each with
- * the page to start on and the check that found its order, if one did. Without
- * a check, its page has a recorded payment to match. A purchase without a number
- * also needs the one order a search found for it. Admission picks one. The
- * Run it starts goes on only while `own` still finds the same facts, or after
- * its own items took the purchase off the list.
+ * the page to start on and a recorded payment for that page to match. A
+ * purchase without a number also needs the one order a search found for it.
+ * Admission picks one. The Run it starts goes on only while `own` still finds
+ * the same facts, or after its own items took the purchase off the list.
  */
 export async function* repairableOrders(
   db: Database,
   browser: Browser,
-  histories: Parameters<typeof orderDiscoveries>[2]["histories"],
   own?: { runId: RunId; purchaseId: PurchaseId; url: string | null },
 ) {
   const { grantId, member } = browser;
   const accounts = await memberAccounts(db, member);
   if (!accounts.length) return;
-  const profiles = await orderDiscoveries(db, member, { histories });
-  const checks = await foundChecks(db, browser);
   const settings = await readMemberSettings(db, member);
-  const orderNumbers = [...checks.values()].map((check) => check.orderNumber);
   const leads = await orderLeads(db, grantId, accounts);
   const rows = await purchasesToRepair(
     db,
     browser,
     accounts,
-    or(
-      and(
+    and(
+      paid,
+      or(
         isNotNull(purchase.orderId),
-        or(vendorOrderIdsSql(purchase.orderId, orderNumbers), paid),
-      ),
-      and(
-        isNull(purchase.orderId),
-        paid,
         inArray(purchase.shortcode, [...leads.keys()]),
       ),
     ),
@@ -315,50 +239,27 @@ export async function* repairableOrders(
       "vendorAccount",
       account.vendorAccountShortcode,
     );
-    const profile = profiles.find(
-      (one) => one.account.vendorAccountId === account.vendorAccountId,
-    );
-    const login = profile && {
-      accountIdentityDigest: profile.digest,
-      history: profile.history,
+    const orderNumber = historyOrderNumber.safeParse(key).data;
+    if (!orderNumber) continue;
+    const index = URL.parse(account.historyBookmark ?? "");
+    const facts = [
+      account.vendorAccountId,
+      account.vendorId,
+      grantId,
+      row.id,
+      row.date,
+    ];
+    const admission: RepairAdmission = {
+      vendorAccount: vendorAccountCode,
+      ...(index && {
+        history: {
+          origin: index.origin,
+          key: await sha256Hex(index.origin + index.pathname),
+        },
+      }),
+      orderNumber,
+      binding: await sha256Hex(JSON.stringify(["order_page", ...facts])),
     };
-    const checked =
-      login && (await orderCheckBinding(account, login, [row.id]));
-    const check = checked ? checks.get(checked) : undefined;
-    const found =
-      check && normalizeOrderKey(check.orderNumber) === key ? check : undefined;
-    if (found?.stale) continue;
-    let admission: RepairAdmission;
-    if (found && checked)
-      admission = {
-        vendorAccount: vendorAccountCode,
-        ...login,
-        orderNumber: found.orderNumber,
-        binding: checked,
-      };
-    else {
-      const orderNumber = historyOrderNumber.safeParse(key).data;
-      if (!row.paid || !orderNumber) continue;
-      const index = URL.parse(account.historyBookmark ?? "");
-      const facts = [
-        account.vendorAccountId,
-        account.vendorId,
-        grantId,
-        row.id,
-        row.date,
-      ];
-      admission = {
-        vendorAccount: vendorAccountCode,
-        ...(index && {
-          history: {
-            origin: index.origin,
-            key: await sha256Hex(index.origin + index.pathname),
-          },
-        }),
-        orderNumber,
-        binding: await sha256Hex(JSON.stringify(["order_page", ...facts])),
-      };
-    }
     if (!(await mayOpen(db, browser, account))) continue;
     let start: URL | undefined;
     for (const raw of [
@@ -389,7 +290,6 @@ export async function* repairableOrders(
         key,
         admission,
         url: start.href,
-        foundAt: found?.endedAt,
       };
   }
 }
@@ -423,15 +323,11 @@ export async function mayContinue(
   if (!("admission" in input && input.admission && input.targetGrantId))
     return false;
   const { admission, purchaseId, targetGrantId, initialUrl } = input;
-  const { vendorAccount: account, accountIdentityDigest, history } = admission;
   return withTransactionDatabase(db, async (tx) => {
     if (!(await unattendedEnabled(tx, member.ledgerPartyId))) return false;
     const orders = repairableOrders(
       tx,
       { grantId: targetGrantId, member },
-      accountIdentityDigest && history
-        ? [{ vendorAccount: account, accountIdentityDigest, history }]
-        : [],
       {
         runId: id,
         purchaseId: parseEntityId("purchase", purchaseId),

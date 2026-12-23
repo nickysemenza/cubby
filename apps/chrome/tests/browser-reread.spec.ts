@@ -1692,12 +1692,10 @@ test("idle Run check resumes commands-only continuation after the 30s burst expi
   try {
     const { page, timers, visits, queue, setRunStatus, runner } =
       await setupRetainedRunWithExpiredBurst(harness, url);
-    await harness.worker.evaluate(
-      (id) =>
-        chrome.storage.local.set({
-          [`trackingOrigins:${id}`]: ["https://carrier.example"],
-        }),
-      mock.config.grant.id,
+    await harness.worker.evaluate(() =>
+      chrome.storage.local.set({
+        "trackingChoice:https://carrier.example": "on",
+      }),
     );
 
     // An idle check while the Run is still analyzing does not poll commands/next.

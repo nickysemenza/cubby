@@ -604,10 +604,6 @@ export async function startMockCubby(): Promise<MockCubby> {
       if (!handleEvidence || !request) return send(200, manual);
       const answer = await handleEvidence({
         ...request,
-        ...(poll.parcelLinks === true && {
-          parcelLinks:
-            poll.parcelPaths === true ? ("paths" as const) : (true as const),
-        }),
         ...("trackingOrigins" in poll && {
           trackingOrigins: evidenceClaimRequest.shape.trackingOrigins.parse(
             poll.trackingOrigins,
@@ -618,11 +614,6 @@ export async function startMockCubby(): Promise<MockCubby> {
         send(200, {
           ...manual,
           evidence: result,
-          ...(poll.parcelReview === true &&
-            answer?.action === "claim" &&
-            answer.claim?.target.kind === "carrier_tracking" && {
-              parcelReview: true,
-            }),
         }),
       );
     }

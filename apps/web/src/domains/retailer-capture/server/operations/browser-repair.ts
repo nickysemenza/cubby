@@ -115,7 +115,6 @@ import {
   findRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
-import { applyReviewedParcelLine } from "~/domains/shipment/server/repo/evidence";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import {
   INCLUDED_COVER_FEATURE,
@@ -3361,62 +3360,6 @@ type UndoKernelCtx = {
   actorContext: ActorContext;
 } & ReturnType<typeof buildCrudServices>;
 
-async function undoProductMetadataInTx(
-  txDb: Database,
-  kernelCtx: UndoKernelCtx,
-  undo: BrowserRepairUndoRecord,
-) {
-  if (!undo.productShortcode) return;
-  const prodUuid = await resolveLiveShortcode(
-    txDb,
-    undo.productShortcode,
-    "product",
-  );
-  if (!prodUuid) throw new Error(`${undo.productShortcode} no longer exists.`);
-  const [cur] = await repositoryQueries(txDb)
-    .select({
-      name: product.name,
-      brandId: product.brandId,
-      notes: product.notes,
-    })
-    .from(product)
-    .where(eq(product.id, parseEntityId("product", prodUuid)))
-    .for("no key update")
-    .limit(1);
-  if (
-    !cur ||
-    (cur.name ?? null) !== (undo.after?.name ?? null) ||
-    (cur.brandId ?? null) !== (undo.after?.brandId ?? null) ||
-    (cur.notes ?? null) !== (undo.after?.notes ?? null)
-  ) {
-    throw new Error(
-      `${undo.productShortcode} was edited after Pi updated it; undo skipped.`,
-    );
-  }
-  let prevBrandCode: string | null = null;
-  if (undo.before?.brandId) {
-    const [v] = await repositoryQueries(txDb)
-      .select({ shortcode: vendor.shortcode })
-      .from(vendor)
-      .where(eq(vendor.id, parseEntityId("vendor", undo.before.brandId)))
-      .limit(1);
-    prevBrandCode = v?.shortcode ?? null;
-  }
-  await executeEntity(
-    kernelCtx,
-    entityBrowserMutationCommandSchema.parse({
-      action: "update",
-      entity: "product",
-      id: undo.productShortcode,
-      data: {
-        ...(undo.before?.name ? { name: undo.before.name } : {}),
-        brandId: prevBrandCode,
-        notes: undo.before?.notes ?? null,
-      },
-    }),
-  );
-}
-
 export async function undoPurchaseMetadataInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
   txDb: Database,
@@ -3677,7 +3620,7 @@ async function undoSingleActionInTx(
 ) {
   // A Run belongs to its initiator even when the underlying order has
   // changed hands. Check the current owner before reverting any order edit.
-  const order = undo.parcel?.purchaseShortcode ?? undo.purchaseShortcode;
+  const order = undo.purchaseShortcode;
   if (
     order ||
     (undo.kind === "link_expense_product" && undo.expenseShortcode)
@@ -3729,17 +3672,6 @@ async function undoSingleActionInTx(
       throw new Error("The order changed after the receipt link was saved.");
     await refuseUnderLaterReceipt(txDb, target, undo);
   }
-  if (undo.kind === "attach_parcel_line") {
-    if (!undo.parcel)
-      throw createAppError("RUN_CONTROL_REFUSED", "Missing parcel receipt.");
-    await applyReviewedParcelLine(
-      txDb,
-      kernelCtx.actorContext,
-      undo.parcel,
-      undo.parcel.revision,
-    );
-    return;
-  }
   if (undo.kind === "link_expense_product" && undo.expenseShortcode) {
     await undoLinkExpenseProductInTx(txDb, kernelCtx, undo);
     return;
@@ -3750,15 +3682,7 @@ async function undoSingleActionInTx(
     return;
   }
 
-  if (undo.kind === "update_product_metadata") {
-    await undoProductMetadataInTx(txDb, kernelCtx, undo);
-    return;
-  }
-
-  if (
-    undo.kind === "update_purchase_metadata" ||
-    undo.kind === "note_financial_discrepancy"
-  ) {
+  if (undo.kind === "update_purchase_metadata") {
     await undoPurchaseMetadataInTx(tx, txDb, kernelCtx, partyId, undo);
     return;
   }
@@ -3850,10 +3774,8 @@ export async function undoBrowserRepairProposal(
       undoIndices.some((i) => {
         const undo = nextOutcomes[i]?.undo;
         return (
-          undo?.parcel ||
           undo?.purchaseShortcode ||
           undo?.kind === "attach_product_cover" ||
-          undo?.kind === "update_product_metadata" ||
           undo?.kind === "link_expense_product"
         );
       })
@@ -3905,11 +3827,7 @@ export async function undoBrowserRepairProposal(
       outcomes: nextOutcomes,
     };
     const nextStatus: BrowserRepairProposalStatus =
-      row.status === "proposed" || row.status === "approved"
-        ? row.status
-        : nextAppliedCount === 0 && nextUndoneCount > 0
-          ? "reverted"
-          : row.status;
+      nextAppliedCount === 0 && nextUndoneCount > 0 ? "reverted" : row.status;
 
     await tx
       .update(browserRepairProposal)
@@ -4108,15 +4026,6 @@ export async function closeOpenRepairWork(
       and(
         eq(browserAgentCommand.runId, runId),
         inArray(browserAgentCommand.status, ["pending", "claimed"]),
-      ),
-    );
-  await tx
-    .update(browserRepairProposal)
-    .set({ status: "expired", updatedAt: now })
-    .where(
-      and(
-        eq(browserRepairProposal.runId, runId),
-        inArray(browserRepairProposal.status, ["proposed", "approved"]),
       ),
     );
   const [runRow] = await tx

@@ -4,13 +4,11 @@ import {
   BROWSER_EVIDENCE_VERSION,
   singleParcelExcerpt,
   browserEvidenceDestination,
-  browserHistoryProfile,
   browserEvidenceRunInput,
   browserEvidenceRefusal,
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
-  type HistoryBinding,
   type ParcelReviewAnswer,
   verifiedParcelStatus,
   type BrowserEvidenceResponse,
@@ -19,7 +17,6 @@ import {
   type BrowserEvidenceClaim,
 } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -40,12 +37,7 @@ import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
 import type { ActiveGrant } from "../operations/capture-endpoint";
 import { isAllowedBrowserHost } from "../policy/browser-policy";
-import {
-  memberAccounts,
-  withGrantFence,
-  type AccountRow,
-  type CaptureMember,
-} from "./grants";
+import { withGrantFence, type AccountRow, type CaptureMember } from "./grants";
 import { lockMemberSettings } from "./settings";
 import { stoppedAccounts } from "./store-stops";
 
@@ -57,7 +49,7 @@ const isoAfter = (now: Date, ms: number) =>
   new Date(now.getTime() + ms).toISOString();
 const elapsed = (time: string | null, now: Date) =>
   !time || Date.parse(time) <= now.getTime();
-export const evidenceRuns = and(
+const evidenceRuns = and(
   eq(run.purpose, "background"),
   sql`${run.input}->>'kind' = ${KIND}`,
   notDeleted(run),
@@ -70,58 +62,10 @@ export const signedInSince = (account: Pick<AccountRow, "vendorAccountId">) =>
   sql`NOT EXISTS (SELECT 1 FROM ${stoppedAccounts} stopped
     WHERE stopped.id = ${account.vendorAccountId})`;
 
-/** Ties a history check to its account, login, history and source record. */
-export const orderCheckBinding = (
-  account: AccountRow,
-  {
-    accountIdentityDigest,
-    history,
-  }: { accountIdentityDigest: string; history: HistoryBinding },
-  source: string[],
-) =>
-  sha256Hex(
-    JSON.stringify([
-      account.vendorAccountId,
-      account.vendorId,
-      accountIdentityDigest,
-      history.origin,
-      history.key,
-      ...source,
-    ]),
-  );
-
-async function accountCoversHistory(
-  account: AccountRow,
-  history: HistoryBinding,
-) {
-  const page = new URL(history.origin);
-  const covered =
-    URL.parse(account.website ?? "")?.origin === page.origin ||
-    account.browserDomains.some(
-      (domain) => page.hostname === domain || page.hostname === "www." + domain,
-    );
-  if (!covered) return false;
-  const host = page.hostname.replace(/^www\./u, "");
-  if (!SHARED_COMMERCE_PLATFORM_DOMAINS.some((domain) => domain === host))
-    return true;
-
-  // One origin may serve unrelated stores. The Vendor bookmark can narrow
-  // an existing grant, never add a host. Compare locally to Chrome's digest.
-  const index = browserHistoryProfile.shape.historyUrl.safeParse(
-    account.historyBookmark,
-  );
-  return (
-    index.success &&
-    new URL(index.data).origin === page.origin &&
-    (await sha256Hex(index.data)) === history.key
-  );
-}
-
 async function resolveTarget(
   db: Database,
   member: CaptureMember,
   approval: BrowserEvidenceApproval,
-  automatic = false,
 ): Promise<{
   target: BrowserEvidenceTarget;
   binding: string;
@@ -129,13 +73,9 @@ async function resolveTarget(
 } | null> {
   // Only parcels are checked. An order search from an older browser ends here.
   if (approval.kind !== "carrier_tracking") return null;
-  const parcel = await readBrowserCarrierTarget(
-    db,
-    member,
-    approval.shipment,
-    { origin: approval.origin },
-    automatic,
-  );
+  const parcel = await readBrowserCarrierTarget(db, member, approval.shipment, {
+    origin: approval.origin,
+  });
   return (
     parcel && {
       target: parcel.target,
@@ -157,14 +97,9 @@ async function authorizedTarget(
   db: Database,
   grant: ActiveGrant,
   input: BrowserEvidenceRunInput,
-  parcelLinks?: ClaimRequest["parcelLinks"],
+  savedLink = false,
 ) {
-  const resolved = await resolveTarget(
-    db,
-    grant.member,
-    input.approval,
-    input.automatic,
-  );
+  const resolved = await resolveTarget(db, grant.member, input.approval);
   if (!resolved || resolved.covered || resolved.binding !== input.binding)
     return null;
   const destination = browserEvidenceDestination(resolved.target);
@@ -173,7 +108,7 @@ async function authorizedTarget(
     return null;
   const { target } = resolved;
   if (
-    parcelLinks &&
+    savedLink &&
     target.destinationUrl &&
     input.approval.kind === "carrier_tracking"
   ) {
@@ -183,7 +118,6 @@ async function authorizedTarget(
       input.approval.shipment,
       target.destinationUrl,
       target.trackingNumber,
-      parcelLinks === "paths",
     );
     if (sourceUrl) return { ...target, sourceUrl };
   }
@@ -228,35 +162,27 @@ async function parcelReviewDue(
     if (result.reason === "scope_changed") return true;
     if (result.reason === "permission" || result.reason === "challenge") {
       // A freshly opted-in replacement browser can resume on its own grant.
-      if (input.grantId !== grant.grantId || !input.parcelReview) return true;
+      if (input.grantId !== grant.grantId) return true;
       hours = 24;
-    } else if (result.reason === "redirect" && !input.parcelReview) {
-      // A path-only refusal from an older reader can be evaluated immediately.
-      return (
-        input.grantId === grant.grantId ||
-        (prior.endedAt?.getTime() ?? now.getTime()) + HOUR_MS <= now.getTime()
-      );
     } else if (
       result.reason === "timeout" ||
       result.reason === "unavailable" ||
       result.reason === "redirect"
     ) {
-      // Only consecutive failures of the current reader earn the longer backoff.
-      const [previous] =
-        input.parcelReview && prior.predecessorRunId
-          ? await repositoryQueries(db)
-              .select({ id: run.id })
-              .from(run)
-              .where(
-                and(
-                  eq(run.id, prior.predecessorRunId),
-                  sql`${run.input}->>'parcelReview' = 'true'`,
-                  eq(run.status, "failed"),
-                  sql`${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout}, ${browserEvidenceRefusal.enum.unavailable}, ${browserEvidenceRefusal.enum.redirect})`,
-                ),
-              )
-              .limit(1)
-          : [];
+      // Only consecutive failures earn the longer backoff.
+      const [previous] = prior.predecessorRunId
+        ? await repositoryQueries(db)
+            .select({ id: run.id })
+            .from(run)
+            .where(
+              and(
+                eq(run.id, prior.predecessorRunId),
+                eq(run.status, "failed"),
+                sql`${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout}, ${browserEvidenceRefusal.enum.unavailable}, ${browserEvidenceRefusal.enum.redirect})`,
+              ),
+            )
+            .limit(1)
+        : [];
       hours = previous ? 12 : 1;
     } else {
       return false;
@@ -280,8 +206,7 @@ async function approveBrowserEvidence(
   grant: ActiveGrant,
   approval: Extract<BrowserEvidenceApproval, { kind: "carrier_tracking" }>,
   now: Date,
-  parcelReview = false,
-  claim?: ClaimRequest,
+  resumeParcel?: ClaimRequest["resumeParcel"],
 ): Promise<{
   run: BrowserEvidenceClaim["run"] | null;
   state: "waiting" | "already_covered" | "unavailable";
@@ -292,8 +217,7 @@ async function approveBrowserEvidence(
     eq(run.actorUserId, grant.member.userId),
     eq(run.ledgerPartyId, grant.member.ledgerPartyId),
   );
-  const resumeParcel = claim?.resumeParcel;
-  const target = await resolveTarget(tx, grant.member, approval, true);
+  const target = await resolveTarget(tx, grant.member, approval);
   const destination = target && browserEvidenceDestination(target.target);
   if (
     !destination ||
@@ -334,7 +258,6 @@ async function approveBrowserEvidence(
       !!resumeParcel ||
       originChanged ||
       (sameParcel &&
-        parcelReview &&
         (await parcelReviewDue(tx, prior, input.data, grant, now)));
     if (repeatReview) predecessorRunId = prior.id;
     if (!predecessorRunId && sameParcel)
@@ -381,7 +304,6 @@ async function approveBrowserEvidence(
     input: {
       kind: KIND,
       automatic: true,
-      ...(parcelReview && { parcelReview: true }),
       version,
       grantId: grant.grantId,
       approval,
@@ -429,14 +351,12 @@ async function evidenceDispatchId(
 async function matchEvidenceLease(
   lease: string,
   dispatchId: string,
-  input: BrowserEvidenceRunInput,
   target?: BrowserEvidenceTarget,
 ): Promise<"parcel" | "ordinary" | null> {
   if (dispatchId[14] === "4") return dispatchId === lease ? "ordinary" : null;
   if ((await evidenceDispatchId(lease, target)) === dispatchId)
     return "ordinary";
-  return input.automatic &&
-    (await evidenceDispatchId(lease, target, "parcel")) === dispatchId
+  return (await evidenceDispatchId(lease, target, "parcel")) === dispatchId
     ? "parcel"
     : null;
 }
@@ -474,8 +394,6 @@ async function claimBrowserEvidence(
   grant: ActiveGrant,
   scope: SQL | undefined,
   now: Date,
-  parcelReview: boolean,
-  parcelLinks?: ClaimRequest["parcelLinks"],
   selection?: "parcel",
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
@@ -513,15 +431,12 @@ async function claimBrowserEvidence(
   for (const row of rows) {
     const parsed = browserEvidenceRunInput.safeParse(row.input);
     if (!parsed.success || !eligibleState(parsed.data, now)) continue;
-    const input =
-      parcelReview && parsed.data.approval.kind === "carrier_tracking"
-        ? { ...parsed.data, parcelReview: true as const }
-        : parsed.data;
+    const input = parsed.data;
     const target = await authorizedTarget(
       tx,
       grant,
       input,
-      input.attempts === 0 ? parcelLinks : undefined,
+      input.attempts === 0,
     );
     if (!target || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
@@ -549,7 +464,7 @@ async function claimBrowserEvidence(
       action,
       version,
       claim: {
-        ...(input.automatic && { automatic: true as const }),
+        automatic: true,
         run: parseShortcodeFor("run", row.shortcode),
         lease,
         expiresAt,
@@ -560,40 +475,6 @@ async function claimBrowserEvidence(
   return { action, version, claim: null };
 }
 
-type OrderDiscovery = {
-  account: AccountRow;
-  digest: string;
-  history: HistoryBinding;
-};
-
-export async function orderDiscoveries(
-  tx: Database,
-  member: CaptureMember,
-  request: Pick<ClaimRequest, "histories">,
-): Promise<OrderDiscovery[]> {
-  const histories = request.histories ?? [];
-  if (!histories.length) return [];
-  const rows = await memberAccounts(tx, member, {
-    shortcodes: histories.map((profile) => profile.vendorAccount),
-  });
-  const result: OrderDiscovery[] = [];
-  const seen = new Set<string>();
-  for (const { vendorAccount, history, accountIdentityDigest } of histories) {
-    const account = rows.find(
-      (row) => row.vendorAccountShortcode === vendorAccount,
-    );
-    if (
-      !account ||
-      seen.has(vendorAccount) ||
-      !(await accountCoversHistory(account, history))
-    )
-      continue;
-    seen.add(vendorAccount);
-    result.push({ account, history, digest: accountIdentityDigest });
-  }
-  return result;
-}
-
 async function resumeParcelClaim(
   tx: Database,
   grant: ActiveGrant,
@@ -601,7 +482,6 @@ async function resumeParcelClaim(
   now: Date,
   owner: SQL | undefined,
   grantScope: SQL,
-  parcelReview: boolean,
   trackingOrigins: readonly string[],
 ): Promise<BrowserEvidenceResponse> {
   const none = {
@@ -609,7 +489,7 @@ async function resumeParcelClaim(
     version: request.version,
     claim: null,
   };
-  if (!parcelReview || !request.resumeParcel) return none;
+  if (!request.resumeParcel) return none;
   // An explicit retry is bound to the failed attempt, never the next item in
   // discovery. Re-resolve the current parcel and require its original client key.
   const [prior] = await repositoryQueries(tx)
@@ -627,9 +507,8 @@ async function resumeParcelClaim(
     .limit(1);
   const parsed = browserEvidenceRunInput.safeParse(prior?.input);
   if (!parsed.success) return none;
-  const { approval, automatic, result } = parsed.data;
+  const { approval, result } = parsed.data;
   if (
-    !automatic ||
     approval.kind !== "carrier_tracking" ||
     result?.kind !== "refused" ||
     !["challenge", "permission", "unavailable"].includes(result.reason)
@@ -640,7 +519,6 @@ async function resumeParcelClaim(
     grant.member,
     approval.shipment,
     { origin: approval.origin },
-    true,
   );
   if (!resolved || !trackingOrigins.includes(resolved.origin)) return none;
   const [latest] = await repositoryQueries(tx)
@@ -669,8 +547,7 @@ async function resumeParcelClaim(
       origin: resolved.origin,
     },
     now,
-    true,
-    request,
+    request.resumeParcel,
   );
   if (resumed.state !== "waiting" || !resumed.run) return none;
   return claimBrowserEvidence(
@@ -678,8 +555,6 @@ async function resumeParcelClaim(
     grant,
     and(owner, grantScope, eq(run.shortcode, resumed.run)),
     now,
-    true,
-    request.parcelLinks,
     "parcel",
   );
 }
@@ -692,12 +567,10 @@ async function discoverEvidence(
   owner: SQL | undefined,
   grantScope: SQL,
   quiet: boolean,
-  parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
   const trackingOrigins = request.trackingOrigins ?? [];
 
-  // An older browser can still ask to check one order history.
-  if (request.checkHistory || (request.pendingOnly && request.resumeParcel))
+  if (request.pendingOnly && request.resumeParcel)
     return { action: request.action, version: request.version, claim: null };
   if (request.resumeParcel)
     return resumeParcelClaim(
@@ -707,7 +580,6 @@ async function discoverEvidence(
       now,
       owner,
       grantScope,
-      parcelReview,
       trackingOrigins,
     );
   // Never discover new work or lease an unattended case during quiet hours.
@@ -717,17 +589,9 @@ async function discoverEvidence(
   const scope = and(
     owner,
     grantScope,
-    parcelReview ? undefined : sql`${run.input}->>'parcelReview' is null`,
     sql`${run.input}->'approval'->>'origin' in (select jsonb_array_elements_text(${JSON.stringify(trackingOrigins)}::jsonb))`,
   );
-  const pending = await claimBrowserEvidence(
-    tx,
-    grant,
-    scope,
-    now,
-    parcelReview,
-    request.parcelLinks,
-  );
+  const pending = await claimBrowserEvidence(tx, grant, scope, now);
   if (pending.claim || request.pendingOnly || !trackingOrigins.length)
     return pending;
   const busy = await busyEvidenceScopes(tx, grant, now);
@@ -736,25 +600,13 @@ async function discoverEvidence(
   const finishClaim = (result: typeof pending) =>
     skippedBusy && !result.claim ? { ...result, busy: true as const } : result;
   const claimNext = async () =>
-    finishClaim(
-      await claimBrowserEvidence(
-        tx,
-        grant,
-        scope,
-        now,
-        parcelReview,
-        request.parcelLinks,
-      ),
-    );
+    finishClaim(await claimBrowserEvidence(tx, grant, scope, now));
   const allowedOrigins = trackingOrigins.filter((origin) =>
     isAllowedBrowserHost(new URL(origin).hostname, settings),
   );
-  const candidates = await carrierCandidates(
-    tx,
-    grant.member,
-    { origins: allowedOrigins },
-    parcelReview,
-  );
+  const candidates = await carrierCandidates(tx, grant.member, {
+    origins: allowedOrigins,
+  });
   for (const { code, origin } of candidates) {
     if (!isAllowedBrowserHost(new URL(origin).hostname, settings)) continue;
     if (busy.tracking(origin)) {
@@ -770,8 +622,6 @@ async function discoverEvidence(
         shipment: parseShortcodeFor("shipment", code),
       },
       now,
-      parcelReview,
-      request,
     );
     if (approved.state === "waiting") return claimNext();
   }
@@ -786,7 +636,6 @@ export async function handleBrowserEvidence(
   grant: ActiveGrant,
   request: BrowserEvidenceRequest,
   clock?: Date,
-  parcelReview = false,
   review?: (
     id: string,
     number: string,
@@ -794,13 +643,13 @@ export async function handleBrowserEvidence(
   ) => Promise<ParcelReviewAnswer>,
 ): Promise<BrowserEvidenceResponse> {
   if (request.action !== "report" || request.result.kind !== "parcel_page")
-    return transition(db, grant, request, clock, parcelReview);
+    return transition(db, grant, request, clock);
   const { result, version } = request;
   const lease = crypto.randomUUID();
   // Consume the extension lease before inference. Keep network calls outside
   // the transaction and fence the answer again against the live grant.
   const reserved: { id?: string } = {};
-  const admitted = await transition(db, grant, request, clock, false, {
+  const admitted = await transition(db, grant, request, clock, {
     lease,
     reserved,
   });
@@ -830,7 +679,6 @@ export async function handleBrowserEvidence(
         : { kind: "refused", reason: "unavailable" },
     },
     clock,
-    false,
     { lease },
   );
   return saved.action === "report" && saved.accepted
@@ -843,7 +691,6 @@ async function transition(
   grant: ActiveGrant,
   request: BrowserEvidenceRequest,
   clock: Date | undefined,
-  parcelReview: boolean,
   internal?: { lease: string; reserved?: { id?: string } },
 ): Promise<BrowserEvidenceResponse> {
   const { action, version } = request;
@@ -870,7 +717,6 @@ async function transition(
         owner,
         grantScope,
         quiet,
-        parcelReview,
       );
     const [row] = await q
       .select()
@@ -892,34 +738,20 @@ async function transition(
     )
       return { action, version, accepted: false };
     // Only a source-bound lease needs to look up the exact saved link.
-    const direct = await matchEvidenceLease(
-      request.lease,
-      row.dispatchEventId,
-      input,
-    );
+    const direct = await matchEvidenceLease(request.lease, row.dispatchEventId);
     if (
       !direct &&
       (row.dispatchEventId[14] === "4" ||
         input.approval.kind !== "carrier_tracking")
     )
       return { action, version, accepted: false };
-    const target = await authorizedTarget(
-      tx,
-      grant,
-      input,
-      direct ? undefined : "paths",
-    );
+    const target = await authorizedTarget(tx, grant, input, !direct);
     const binding =
       direct ??
       (target?.sourceUrl
-        ? await matchEvidenceLease(
-            request.lease,
-            row.dispatchEventId,
-            input,
-            target,
-          )
+        ? await matchEvidenceLease(request.lease, row.dispatchEventId, target)
         : null);
-    if (!binding || (quiet && input.automatic && binding === "ordinary"))
+    if (!binding || (quiet && binding === "ordinary"))
       return { action, version, accepted: false };
     if (!target) {
       await endAttempt(tx, row, input, now, {
@@ -964,7 +796,6 @@ async function transition(
       if (result.kind === "parcel_page") {
         if (
           !internal?.reserved ||
-          !input.parcelReview ||
           target.trackingNumber !== result.trackingNumber ||
           !singleParcelExcerpt(result.excerpt, result.trackingNumber) ||
           !browserEvidenceUrlMatches(target, result.finalUrl)
@@ -985,7 +816,7 @@ async function transition(
         return { action, version, accepted: true };
       }
       if (
-        (input.parcelReview && !internal) ||
+        !internal ||
         result.kind !== target.kind ||
         !browserEvidenceUrlMatches(target, result.finalUrl)
       )

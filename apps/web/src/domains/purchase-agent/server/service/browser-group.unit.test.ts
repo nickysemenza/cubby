@@ -616,7 +616,7 @@ it("wakes a Run parked on an older proposal without applying it", async () => {
     );
   const feedback = vi.fn();
   faux.setResponses([
-    () => report({ actions: [{ id: "cups", kind: "attach_parcel_line" }] }),
+    () => report({ actions: [{ id: "cups", kind: "link_expense_product" }] }),
     (req) => {
       feedback(req.messages.findLast(({ role }) => role === "toolResult"));
       return report();

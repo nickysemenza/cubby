@@ -87,7 +87,7 @@ import {
   readingsGiveCard,
   refuse,
 } from "../policy/printed-order";
-import { isUnattended, loginUnproven } from "../policy/unattended-repair";
+import { isUnattended } from "../policy/unattended-repair";
 import {
   lockCapture,
   orderAccountConflict,
@@ -548,7 +548,7 @@ async function checkRequest(
     : await purchaseStore(tx, scope, page.finalUrl, refuse);
   // A mail is the member's own by its mailbox, whoever the browser is.
   const card =
-    read && loginUnproven(scope.loaded)
+    read && isUnattended(scope.loaded.run)
       ? (provenCard(read.pages, moneyToMinor(request.order.total)) ??
         refuse(
           "needs_member",

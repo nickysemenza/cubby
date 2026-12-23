@@ -1,5 +1,5 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
-import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import { type ActorContext } from "@cubby/schemas/context";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
   parseEntityId,
@@ -34,7 +34,7 @@ import {
   moneyToMinor,
   nullableWholeCentToMinor,
 } from "@cubby/schemas/values/money";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
@@ -49,10 +49,6 @@ import {
   type ExpenseAllocationRow,
 } from "~/domains/household-contribution/server/repo/allocation";
 import { convergePhysicalCopyLinksForPurchases } from "~/domains/inventory/server/repo/acquisition-convergence";
-import {
-  RETAINED_MAIL_PROVIDERS,
-  retainedMailJoin,
-} from "~/domains/mail/server/repo/retained-mail";
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
 import { lineProductResolver } from "~/domains/purchase-import/server/repo/writer";
 import {
@@ -72,7 +68,6 @@ import {
   acceptedOrderLinesSql,
   acceptedOrders,
   acceptedOrdersBoundTo,
-  acceptedOrdersForEmailSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   appendOrderEvidence,
@@ -100,17 +95,9 @@ import {
 import type { LineIdentityDecision } from "~/domains/purchase-money/server/repo/writer-decisions";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import {
-  purchaseEvidenceAuthority,
-  workAcceptedOrderOwnersFor,
-  workPurchaseOwners,
-} from "~/domains/purchase/server/repo/work-owners";
-import { answerImportReview } from "~/domains/run/server/repo/import-review-gaps";
-import {
   importReviewColumns,
-  importReviewGap,
   importReviewHistory as runFinding,
   importReviewStatus,
-  openImportReviewSql,
 } from "~/domains/run/server/repo/import-review-read";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -124,7 +111,6 @@ import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
-  email,
   expense,
   expenseAttribution,
   financialTransaction,
@@ -135,14 +121,13 @@ import {
   ledgerParty,
   ledgerSourceClaim,
   ledgerTransfer,
-  orderMail,
   product,
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1239,185 +1224,6 @@ function assertReviewAllocationInvariance(
   });
 }
 
-/** Replace a single recorded aggregate after the retained order and ledger agree to the cent. */
-export async function itemiseRecordedSourceOrder(
-  tx: DrizzleTransaction,
-  findingId: string,
-  fix: ReconciliationFix,
-  observation: typeof sourceOrderObservation.$inferSelect,
-  ownerId: LedgerPartyId,
-): Promise<void> {
-  const extraction = fix.proposedExtraction;
-  if (
-    fix.review ||
-    observation.sourceKind !== "mail_message" ||
-    !observation.emailId ||
-    extraction.status !== "ready"
-  )
-    return;
-  const candidate = extraction.candidate;
-  if (
-    candidate.currency !== "USD" ||
-    !candidate.orderId ||
-    !candidate.orderedAt ||
-    candidate.printedGrandTotal === null ||
-    cents(candidate.printedGrandTotal) <= 0 ||
-    !candidate.lines.some((line) => line.lineKind === "principal") ||
-    candidate.lines.some((line) => line.amount === null)
-  )
-    return;
-  const total = cents(candidate.printedGrandTotal);
-  if (
-    candidate.lines.reduce((sum, line) => sum + cents(line.amount!), 0) !==
-    total
-  )
-    return;
-  const [original] = await tx
-    .select({ id: email.id })
-    .from(email)
-    .innerJoin(orderMail, retainedMailJoin)
-    .where(
-      and(
-        eq(email.id, observation.emailId),
-        inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
-        eq(email.ledgerPartyId, ownerId),
-        eq(email.checksum, observation.checksum),
-        eq(orderMail.rawChecksum, observation.checksum),
-        eq(orderMail.hasRetainedText, true),
-        sql`concat(${email.provider}, ':', ${email.mailboxId}, ':', ${email.messageId}) = ${observation.sourceExternalKey}`,
-        isNull(email.contentClearedAt),
-        notDeleted(email),
-      ),
-    )
-    .for("share");
-  if (!original) return;
-
-  const target = sql`${fix.purchaseId}::uuid`;
-  const owners = workAcceptedOrderOwnersFor(sql`SELECT ${target}`);
-  const {
-    rows: [basis],
-  } = await tx.execute<{ eligible: boolean }>(sql`
-    WITH ${sql.identifier(owners.name)} AS (${owners.sql})
-    SELECT ${purchaseEvidenceAuthority(sql`authority.owners`, sql`${ownerId}::uuid`)}
-      AND NOT EXISTS (
-        SELECT FROM ${importReviewGap}
-        WHERE ${openImportReviewSql(importReviewGap)}
-          AND ${importReviewGap.id} <> ${findingId}::uuid
-          AND ${importReviewGap.entityId} = ${target}
-          AND ${importReviewGap.proposedFix}->>'kind' = 'reconcile_source_order'
-      ) AND NOT EXISTS (
-        SELECT FROM "SourceOrderObservation" newer
-        WHERE newer."ledgerPartyId" = ${ownerId} AND newer."sourceKind" = ${observation.sourceKind}
-          AND newer."sourceExternalKey" = ${observation.sourceExternalKey} AND newer."orderKey" = ${observation.orderKey}
-          AND (newer."createdAt", newer.id) > (
-            SELECT observed."createdAt", observed.id FROM "SourceOrderObservation" observed WHERE observed.id = ${observation.id}
-          )
-      ) AND NOT EXISTS (
-        SELECT FROM ${acceptedOrdersForEmailSql(sql`${observation.emailId}`, sql`${ownerId}`)} accepted
-        WHERE accepted.id = ${observation.id}
-          AND accepted."boundPurchaseId" <> ${target}
-      ) AS eligible
-    FROM (SELECT ${workPurchaseOwners(target)} AS owners OFFSET 0) authority
-  `);
-  if (!basis?.eligible) return;
-
-  const state = await loadSourceReconciliationState(tx, fix, ownerId);
-  const [aggregate] = state.expenses;
-  if (
-    state.family.root.checksum !== observation.checksum ||
-    (state.target.orderId !== null &&
-      state.target.orderId !== candidate.orderId) ||
-    (state.target.statedTotal !== null &&
-      cents(state.target.statedTotal) !== total) ||
-    state.expenses.length !== 1 ||
-    !aggregate ||
-    aggregate.lineBasis !== "allocation" ||
-    aggregate.economicRole !== "vendor" ||
-    aggregate.lineKind !== "principal" ||
-    aggregate.cost === null ||
-    cents(aggregate.cost) !== total ||
-    aggregate.productId ||
-    aggregate.future ||
-    state.ledgerClaims.length ||
-    (state.allocations.length &&
-      candidate.payments.length &&
-      !matchesRecordedPayments(state, candidate.payments)) ||
-    state.transactions.some(
-      (row) => row.deletedAt || row.status !== "posted",
-    ) ||
-    (state.allocations.length &&
-      state.allocations.reduce((sum, row) => sum + cents(row.amount), 0) !==
-        total)
-  )
-    return;
-
-  const expenseId = parseShortcodeFor("expense", aggregate.shortcode);
-  const resolvedLines = [];
-  for (const [lineIndex, line] of candidate.lines.entries()) {
-    const boundProductId =
-      line.lineKind === "principal"
-        ? (observation.productBindings.find((b) => b.lineIndex === lineIndex)
-            ?.productId ?? null)
-        : null;
-    if (boundProductId) {
-      const liveProduct = state.products.find(
-        (p) => p.id === boundProductId && !p.deletedAt,
-      );
-      if (!liveProduct) return;
-      resolvedLines.push({
-        lineIndex,
-        expenseId,
-        productId: parseShortcodeFor("product", liveProduct.shortcode),
-      });
-    } else {
-      resolvedLines.push({
-        lineIndex,
-        expenseId,
-        productId: null,
-      });
-    }
-  }
-  let current: z.infer<typeof sourceOrderReconciliationReview>;
-  try {
-    current = await reviewResolution(tx, state, fix, {
-      kind: "replace_lines",
-      expenseIds: [expenseId],
-      lines: resolvedLines,
-    });
-  } catch (error) {
-    if (
-      error instanceof AppError &&
-      error.reason === "PURCHASE_IMPORT_REVIEW_INVALID"
-    )
-      return;
-    throw error;
-  }
-  if (current.spend.delta !== 0 || current.classificationChanges?.length)
-    return;
-  assertReviewAllocationInvariance(current);
-  const approved = {
-    ...fix,
-    review: current,
-    reviewedFingerprint: current.reviewedFingerprint,
-  };
-  await applySourceOrderReconciliation(
-    tx,
-    state,
-    approved,
-    systemActor(),
-    current,
-    true,
-  );
-  await answerImportReview(tx, findingId, {
-    verdict: "correct",
-    intent: "apply",
-    actorUserId: null,
-    authority: "automatic",
-    status: "applied",
-    appliedFix: approved,
-  });
-}
-
 /** Single atomic commit for source-order reconciliation, verifying allocation invariance directly. */
 export async function commitSourceOrderReconciliation(
   tx: DrizzleTransaction,
@@ -1485,7 +1291,6 @@ async function applySourceOrderReconciliation(
   fix: ReconciliationFix,
   actor: ActorContext,
   current: z.infer<typeof sourceOrderReconciliationReview>,
-  automaticItemisation = false,
 ) {
   const prior = state.observation;
   const target = state.target;
@@ -1846,12 +1651,10 @@ async function applySourceOrderReconciliation(
     .from(expense)
     .where(
       and(
-        automaticItemisation
-          ? eq(expense.purchaseId, target.id)
-          : inArray(
-              expense.id,
-              checkedIds.map((id) => parseEntityId("expense", id)),
-            ),
+        inArray(
+          expense.id,
+          checkedIds.map((id) => parseEntityId("expense", id)),
+        ),
         notDeleted(expense),
       ),
     );
@@ -1862,20 +1665,6 @@ async function applySourceOrderReconciliation(
     throw new Error(
       "The reviewed source correction did not preserve its exact spending result",
     );
-  if (automaticItemisation) {
-    const [header] = await tx
-      .select({ total: purchase.statedTotal })
-      .from(purchase)
-      .where(eq(purchase.id, target.id));
-    if (
-      header?.total !== plan.header.statedTotal?.value ||
-      after.length !== plan.lines.length ||
-      after.some((row) => row.lineBasis !== "item_line")
-    )
-      throw new Error(
-        "Automatic itemisation must publish the reviewed item lines and stated total",
-      );
-  }
   await assertBoundPurchaseIdentity(
     repositoryQueries(database),
     head.id,

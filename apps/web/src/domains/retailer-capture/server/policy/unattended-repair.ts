@@ -14,22 +14,12 @@ import { foldTitle } from "./order-item-evidence";
 /**
  * A repair Run nobody asked for. It opens its one order page, and changes
  * nothing but its own purchase. The stored trigger is the only mark, so resuming a Run cannot
- * widen it. A member's restart makes a manual Run.
+ * widen it. A member's restart makes a manual Run. Nothing has shown yet whose
+ * login the browser has. Only an order page that matches the recorded payment in
+ * full does, so nothing is saved before.
  */
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;
-
-/** Nothing has shown yet whose login the browser has. Only an order page that
- * matches the recorded payment in full does, so nothing is saved before. */
-export const loginUnproven = ({
-  run,
-  input,
-}: {
-  run: Parameters<typeof isUnattended>[0];
-  input: { admission?: RepairAdmission } | object;
-}) =>
-  isUnattended(run) &&
-  !("admission" in input && input.admission?.accountIdentityDigest);
 
 /** An address in one spelling, or null when its encoding could be read in
  * more than one way. */

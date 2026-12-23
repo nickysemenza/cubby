@@ -271,57 +271,6 @@ it("still shows what an older Run proposed, with nothing to approve", () => {
   ).toBeTruthy();
 });
 
-it("still shows the source and whole parcel an older Run proposed", () => {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "running",
-          startedAt: "2026-01-02T00:00:00Z",
-        })}
-        browserState={fromPartial({
-          visitedPages: [],
-          latestProposal: {
-            status: "proposed",
-            proposal: {
-              summary: "Review contents",
-              findings: [],
-              actions: [
-                {
-                  kind: "attach_parcel_line",
-                  label: "Two blue cups",
-                  id: "cups",
-                  rationale: "Packing slip confirms the parcel contents",
-                  purchaseShortcode: "PUR-TEST2",
-                  shipmentShortcode: "SHIP-TEST2",
-                  expenseShortcode: "EXP-TEST2",
-                  productShortcode: "PRD-TEST2",
-                  trackingNumber: "TESTTRACKA",
-                  sourceUrl: "https://store.example/orders/test",
-                  evidenceQuote: "TESTTRACKA contains two blue cups",
-                  quantity: 2,
-                },
-              ],
-            },
-          },
-        })}
-      />
-    </QueryClientProvider>,
-  );
-  expect(screen.getByText("Two blue cups")).toBeTruthy();
-  expect(
-    screen.getByText(/store.example.*TESTTRACKA contains two blue cups/),
-  ).toBeTruthy();
-  expect(screen.getByText("Attach 2 · TESTTRACKA")).toBeTruthy();
-  for (const entity of [
-    "purchase PUR-TEST2",
-    "product PRD-TEST2",
-    "expense EXP-TEST2",
-    "shipment SHIP-TEST2",
-  ])
-    expect(screen.getByText(entity)).toBeTruthy();
-});
-
 it("shows store order detail progress separately from saved orders and rerenders when only detail counts change", () => {
   const client = new QueryClient();
   const view = (storeDetails?: { opened: number; total: number }) => (

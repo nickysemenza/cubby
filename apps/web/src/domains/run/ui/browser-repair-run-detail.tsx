@@ -43,7 +43,6 @@ const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   update_product_metadata: "Product details",
   update_purchase_metadata: "Order metadata",
   record_browser_evidence: "Browser evidence",
-  attach_parcel_line: "Parcel contents",
   note_financial_discrepancy: "Discrepancy note",
 };
 
@@ -157,8 +156,6 @@ function stagedMediaKeyOf(action: BrowserRepairAction): string | null {
 }
 
 function proposedChange(action: BrowserRepairAction): string | null {
-  if (action.kind === "attach_parcel_line")
-    return `Attach ${action.quantity} · ${action.trackingNumber}`;
   if (action.kind === "link_expense_product") {
     if (action.createProduct) {
       return [
@@ -347,14 +344,7 @@ function ChangeRowItem({
           {action.purchaseShortcode ? (
             <EntityRefLink entity="purchase" id={action.purchaseShortcode} />
           ) : null}
-          {action.kind === "attach_parcel_line" ? (
-            <>
-              <EntityRefLink entity="shipment" id={action.shipmentShortcode} />
-              <EntityRefLink entity="product" id={action.productShortcode} />
-            </>
-          ) : null}
-          {action.kind === "link_expense_product" ||
-          action.kind === "attach_parcel_line" ? (
+          {action.kind === "link_expense_product" ? (
             <EntityRefLink entity="expense" id={action.expenseShortcode} />
           ) : null}
           {outcome?.entityShortcode &&
@@ -372,11 +362,6 @@ function ChangeRowItem({
             <EntityRefLink entity="product" id={action.productShortcode} />
           ) : null}
         </Row>
-        {action.kind === "attach_parcel_line" ? (
-          <p className="text-xs wrap-anywhere">
-            {new URL(action.sourceUrl).hostname} · “{action.evidenceQuote}”
-          </p>
-        ) : null}
         {action.kind === "record_browser_evidence" &&
           action.productEvidence?.map((entry) => (
             <div key={JSON.stringify(entry)} className="mt-0.5 wrap-anywhere">

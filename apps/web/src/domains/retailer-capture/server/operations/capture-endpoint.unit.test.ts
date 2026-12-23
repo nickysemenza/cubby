@@ -725,11 +725,6 @@ describe("capture browser evidence protocol", () => {
       browserEvidence,
       admitPurchaseGap,
     });
-    const profile = {
-      vendorAccount: parseShortcodeFor("vendorAccount", "VACCT-SHP22"),
-      accountIdentityDigest: "1".repeat(64),
-      history: { origin: "https://studio.example", key: "3".repeat(64) },
-    };
     const poll = async (evidence: object, body: object = {}) =>
       read(
         await commandsNext.POST({
@@ -748,34 +743,28 @@ describe("capture browser evidence protocol", () => {
           params: {},
         }),
       );
-    const histories = [profile];
     const current = { skipImages: true };
 
-    await poll({ histories, pendingOnly: true }, current);
-    await poll({ checkHistory: profile }, current);
+    await poll({ pendingOnly: true }, current);
     browserEvidence.mockResolvedValueOnce({ ...idle, busy: true });
-    await poll({ histories }, current);
+    await poll({}, current);
     unattended = false;
-    await poll({ histories }, current);
+    await poll({}, current);
     unattended = true;
     // A build that would still upload the page's pictures.
-    await poll({ histories });
-    expect(browserEvidence).toHaveBeenCalledTimes(5);
+    await poll({});
+    expect(browserEvidence).toHaveBeenCalledTimes(4);
     expect(admitPurchaseGap).not.toHaveBeenCalled();
     expect(claimAgentCommand).toHaveBeenLastCalledWith(
       expect.anything(),
       undefined,
     );
 
-    expect((await poll({ histories }, current)).status).toBe(200);
+    expect((await poll({}, current)).status).toBe(200);
     expect(claimAgentCommand).toHaveBeenLastCalledWith(expect.anything(), true);
     expect(admitPurchaseGap).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ grantId: GRANT_ID, member }),
-      histories,
     );
-    // A browser that nobody enrolled at a store.
-    await poll({}, current);
-    expect(admitPurchaseGap).toHaveBeenLastCalledWith(expect.anything(), []);
   });
 
   it("advertises evidence only to an explicit capability with the current grant", async () => {
@@ -832,7 +821,6 @@ describe("capture browser evidence protocol", () => {
     expect(browserEvidence).toHaveBeenCalledWith(
       expect.objectContaining({ grantId: GRANT_ID, member }),
       { action: "claim", version: 1 },
-      undefined,
     );
 
     expect(
@@ -886,19 +874,11 @@ describe("capture browser evidence protocol", () => {
       resumeParcel: "RUN-AAAA",
     };
     expect(
-      (
-        await call(
-          { evidence: retry, parcelReview: true },
-          { [BROWSER_GRANT_HEADER]: GRANT_ID },
-        )
-      ).status,
+      (await call({ evidence: retry }, { [BROWSER_GRANT_HEADER]: GRANT_ID }))
+        .status,
     ).toBe(200);
     expect(claimAgentCommand).not.toHaveBeenCalled();
-    expect(browserEvidence).toHaveBeenLastCalledWith(
-      expect.anything(),
-      retry,
-      true,
-    );
+    expect(browserEvidence).toHaveBeenLastCalledWith(expect.anything(), retry);
     expect(
       (
         await call(
@@ -908,7 +888,6 @@ describe("capture browser evidence protocol", () => {
               version: 1,
               carriers: ["ups"],
             },
-            parcelReview: true,
           },
           { [BROWSER_GRANT_HEADER]: GRANT_ID },
         )
@@ -943,16 +922,6 @@ describe("capture browser evidence protocol", () => {
         version: 1,
         trackingOrigins: ["https://track.carrier.example"],
       },
-      undefined,
-    );
-    await call(
-      { parcelReview: true, evidence: { action: "claim", version: 1 } },
-      { [BROWSER_GRANT_HEADER]: GRANT_ID },
-    );
-    expect(browserEvidence).toHaveBeenLastCalledWith(
-      expect.objectContaining({ grantId: GRANT_ID }),
-      { action: "claim", version: 1 },
-      true,
     );
     expect(parcel.body).toMatchObject({
       evidence: {
@@ -962,67 +931,5 @@ describe("capture browser evidence protocol", () => {
     });
     expect(parcel.body).not.toHaveProperty("receiptPreview");
     expect(parcel.body).not.toHaveProperty("receiptCharges");
-    expect(parcel.body).not.toHaveProperty("profilePause");
-
-    // Pre-migration Chrome builds still send deprecated `*Profile` keys inside
-    // `evidence`; strip them at the boundary so `commands/next` never 422s.
-    browserEvidence.mockResolvedValueOnce({
-      ...parcelClaim,
-      claim: { ...parcelClaim.claim, automatic: true },
-    });
-    const legacyPending = {
-      action: "claim",
-      version: 1,
-      legacyProfile: "1".repeat(64),
-    };
-    const histories = [
-      {
-        vendorAccount: "VACCT-SHP22",
-        history: { origin: "https://studio.example", key: "3".repeat(64) },
-        accountIdentityDigest: "2".repeat(64),
-      },
-    ];
-    const selected = {
-      action: "claim",
-      version: 1,
-      checkHistory: histories[0],
-    };
-    claimAgentCommand.mockClear();
-    await call({ evidence: selected }, { [BROWSER_GRANT_HEADER]: GRANT_ID });
-    expect(claimAgentCommand).not.toHaveBeenCalled();
-    expect(browserEvidence).toHaveBeenLastCalledWith(
-      expect.anything(),
-      selected,
-      undefined,
-    );
-    browserEvidence.mockResolvedValueOnce({
-      ...parcelClaim,
-      claim: { ...parcelClaim.claim, automatic: true },
-    });
-    const next = await call(
-      {
-        pendingEvidence: legacyPending,
-        histories,
-        profilePause: true,
-        receiptCharges: true,
-        parcelLinks: true,
-        parcelPaths: true,
-      },
-      { [BROWSER_GRANT_HEADER]: GRANT_ID },
-    );
-    expect(browserEvidence).toHaveBeenLastCalledWith(
-      expect.objectContaining({ grantId: GRANT_ID }),
-      {
-        action: "claim",
-        version: 1,
-        pendingOnly: true,
-        parcelLinks: "paths",
-      },
-      undefined,
-    );
-    expect(next.status).toBe(200);
-    expect(next.body).not.toHaveProperty("profilePause");
-    expect(next.body).not.toHaveProperty("receiptPreview");
-    expect(next.body).not.toHaveProperty("receiptCharges");
   });
 });

@@ -159,11 +159,10 @@ export type CaptureEndpointDeps = {
     skipImages?: boolean,
   ): Promise<BrowserAgentCommandClaimOut>;
   /** Start one purchase's own repair Run when this browser has nothing else. */
-  admitPurchaseGap?(grant: ActiveGrant, histories: GapHistories): Promise<void>;
+  admitPurchaseGap?(grant: ActiveGrant): Promise<void>;
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
-    parcelReview?: boolean,
   ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
     grant: ActiveGrant,
@@ -171,11 +170,6 @@ export type CaptureEndpointDeps = {
     input: BrowserAgentCommandResultInput,
   ): Promise<BrowserAgentCommandResultOut>;
 };
-
-/** The order histories a browser says it is signed in to. */
-export type GapHistories = NonNullable<
-  Extract<BrowserEvidenceRequest, { action: "claim" }>["histories"]
->;
 
 const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
   unauthorized: 401,
@@ -766,53 +760,21 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       },
     };
 
-  const stripDeprecatedClaimKeys = (raw: unknown) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-    // Strip one-release legacy `*Profile` digest fields sent by pre-migration
-    // Chrome builds so `commands/next` still delivers Pi commands cleanly.
-    return Object.fromEntries(
-      Object.entries(raw as Record<string, unknown>).filter(
-        ([key]) => !/^[a-z]+Profile$/u.test(key),
-      ),
-    );
-  };
-  const compatEvidenceClaim = z.preprocess(
-    stripDeprecatedClaimKeys,
-    evidenceClaimRequest,
-  );
-  const compatPendingEvidenceClaim = z.preprocess(
-    stripDeprecatedClaimKeys,
-    evidenceClaimRequest.omit({ pendingOnly: true, resumeParcel: true }),
-  );
-
   const commandsNext = tokenPost(
     z
       .object({
-        histories: evidenceClaimRequest.shape.histories,
         trackingOrigins: evidenceClaimRequest.shape.trackingOrigins,
-        parcelLinks: z.literal(true).optional(),
-        parcelPaths: z.literal(true).optional(),
-        evidence: compatEvidenceClaim.optional(),
-        pendingEvidence: compatPendingEvidenceClaim.optional(),
-        /** Sent by older browsers and ignored. */
-        profilePause: z.unknown().optional(),
-        parcelReview: z.literal(true).optional(),
+        evidence: evidenceClaimRequest.optional(),
         /** This build leaves pictures alone when a command says so. */
         skipImages: z.literal(true).optional(),
       })
       .optional(),
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
-      parcelReview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
       const skipImages = input?.skipImages;
-      const evidence =
-        input?.evidence ??
-        (input?.pendingEvidence && {
-          ...input.pendingEvidence,
-          pendingOnly: true as const,
-        });
+      const evidence = input?.evidence;
       if (
         evidence &&
         request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId
@@ -823,7 +785,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           headers,
         );
       const pending = (!evidence?.resumeParcel &&
-        !evidence?.checkHistory &&
         (await deps.claimAgentCommand?.(grant, skipImages))) || {
         command: null,
         pendingCount: 0,
@@ -835,42 +796,25 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           "Only Chrome can claim browser evidence.",
           headers,
         );
-      const histories = input?.histories ?? evidence.histories;
-      const response = await deps.browserEvidence(
-        grant,
-        {
-          ...evidence,
-          ...(input?.trackingOrigins && {
-            trackingOrigins: input.trackingOrigins,
-          }),
-          ...(input?.parcelLinks && {
-            parcelLinks: input.parcelPaths
-              ? ("paths" as const)
-              : (true as const),
-          }),
-        },
-        input?.parcelReview,
-      );
+      const response = await deps.browserEvidence(grant, {
+        ...evidence,
+        ...(input?.trackingOrigins && {
+          trackingOrigins: input.trackingOrigins,
+        }),
+      });
       // Only a full discovery that found this browser idle may start a Run.
       // The doorbell then delivers its first page.
       if (
         grant.unattended &&
         skipImages &&
         !evidence.pendingOnly &&
-        !evidence.checkHistory &&
         !evidence.resumeParcel &&
         response.action === "claim" &&
         !response.claim &&
         !response.busy
       )
-        await deps.admitPurchaseGap?.(grant, histories ?? []);
-      return {
-        ...pending,
-        evidence: response,
-        ...(input?.parcelReview &&
-          response.action === "claim" &&
-          response.claim && { parcelReview: true as const }),
-      };
+        await deps.admitPurchaseGap?.(grant);
+      return { ...pending, evidence: response };
     },
   );
 

@@ -50,13 +50,10 @@ test("ungranted tracking destination origin is refused locally before navigation
     });
 
     const options = await connect(harness);
-    const grantId = harness.mock.config.grant.id;
-    await options.evaluate(
-      (id) =>
-        chrome.storage.local.set({
-          [`trackingOrigins:${id}`]: ["https://carrier-a.example"],
-        }),
-      grantId,
+    await options.evaluate(() =>
+      chrome.storage.local.set({
+        "trackingChoice:https://carrier-a.example": "on",
+      }),
     );
     await options.close();
 
@@ -86,13 +83,10 @@ test("commands/next sends trackingOrigins as an outer field without legacy carri
     }));
 
     const options = await connect(harness);
-    const grantId = harness.mock.config.grant.id;
-    await options.evaluate(
-      (id) =>
-        chrome.storage.local.set({
-          [`trackingOrigins:${id}`]: ["https://carrier.example"],
-        }),
-      grantId,
+    await options.evaluate(() =>
+      chrome.storage.local.set({
+        "trackingChoice:https://carrier.example": "on",
+      }),
     );
     await options.close();
 
