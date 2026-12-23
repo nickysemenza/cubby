@@ -144,6 +144,10 @@ save what they prove and report the rest with citations.
      \`captcha\`, call \`ask_member\` with \`kind: "sign_in"\` or \`"captcha"\` and
      \`openUrl\`, including \`sourcePage\` for a saved link from a later page.
      Call \`browser_reread\` once the member resumes.
+   - \`browser_away\` means no browser took the page, for example because the
+     computer slept. Once something is saved, request no more pages and report
+     that the browser was away and which page is still open. With nothing saved
+     yet, \`browser_reread\` waits for the browser again.
    - Each page counts against the observation budget. Use \`url\` for full detail
      when a preview is insufficient. A result with \`truncated: false\` is the
      whole page, so asking for it again returns the same. Stop on challenges.

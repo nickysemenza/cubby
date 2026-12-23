@@ -167,7 +167,12 @@ import { repairReceiptSource } from "../repo/repair-receipt";
 import { readRunRepairWrites } from "../repo/repair-writes";
 import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
-import { loadRepairRun } from "./browser-command-lifecycle";
+import {
+  claimNextBrowserCommand,
+  enqueueBrowserCommand,
+  loadRepairRun,
+  readBrowserCommand,
+} from "./browser-command-lifecycle";
 import {
   loadPurchaseRepairContext,
   readBrowserRunStatusForGrant,
@@ -577,6 +582,102 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
     return { run: active, itemize, reads, savePage, link };
   }
+
+  describe("when no browser picks a page up", () => {
+    const setup = async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const repair = await repairRun(home, target);
+      const [grant] = await q().select().from(browserCompanionGrant);
+      const seen = (at: number) =>
+        q()
+          .update(browserCompanionGrant)
+          .set({ lastSeenAt: new Date(at) });
+      await seen(Date.now() - 60_000);
+      // Another page than the one the Run already has.
+      const url = `https://${HOST}/orders/1001`;
+      const request = async (piTaskId = "read") => {
+        const commandId = crypto.randomUUID();
+        const answer = await enqueueBrowserCommand(ctx.db, repair.run.id, {
+          commandId,
+          generation: repair.run.dispatchEventId!,
+          piTaskId,
+          kind: "reread",
+          url,
+        });
+        return { commandId, answer };
+      };
+      const expire = (commandId: string) =>
+        readBrowserCommand(ctx.db, repair.run.id, {
+          commandId,
+          expireIfPending: true,
+        });
+      const claim = () =>
+        claimNextBrowserCommand(ctx.db, {
+          grantId: grant!.id,
+          member: { userId: ctx.actor.userId, ledgerPartyId: home.party.id },
+          memberName: home.party.name,
+          deviceLabel: "Chrome",
+        });
+      return { ...repair, request, expire, claim, seen };
+    };
+
+    it("asks for no more pages once the Run has saved something", async () => {
+      const { itemize, request, expire, seen } = await setup();
+      const waited = await request();
+      expect(waited.answer.status).toBe("queued");
+      expect(await expire(waited.commandId)).toMatchObject({
+        status: "expired",
+        errorCode: "browser_away",
+      });
+      expect(await itemize()).toMatchObject({ status: "applied" });
+
+      expect((await request()).answer).toMatchObject({
+        status: "refused",
+        reason: expect.stringMatching(/^browser_away: /u),
+      });
+      // The member is at the browser, so their own request waits as before.
+      const own = await request("member:synthetic");
+      expect(own.answer.status).toBe("queued");
+      await expire(own.commandId);
+      // Back since then.
+      await seen(Date.now() + 1_000);
+      expect((await request()).answer.status).toBe("queued");
+    });
+
+    it("keeps waiting while the Run has saved nothing", async () => {
+      const { request, expire } = await setup();
+      await expire((await request()).commandId);
+      expect((await request()).answer.status).toBe("queued");
+    });
+
+    it("calls a page a browser took but never returned a timeout", async () => {
+      const { itemize, request, expire, claim } = await setup();
+      const { commandId } = await request();
+      expect((await claim()).command?.id).toBe(commandId);
+      // Its lease lapsed, which puts it back in the queue.
+      await q()
+        .update(browserAgentCommand)
+        .set({
+          status: "pending",
+          claimedByGrantId: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(browserAgentCommand.id, commandId));
+      expect((await expire(commandId)).errorCode).toBe("timeout");
+      await itemize();
+      const late = await request();
+      expect(late.answer.status).toBe("queued");
+      // A browser that is back finds this one overdue. The next need not wait.
+      await q()
+        .update(browserAgentCommand)
+        .set({ expiresAt: new Date(Date.now() - 1_000) })
+        .where(eq(browserAgentCommand.id, late.commandId));
+      expect((await claim()).command).toBeNull();
+      expect((await expire(late.commandId)).errorCode).toBe("timeout");
+      expect((await request()).answer.status).toBe("queued");
+    });
+  });
 
   /** Everything the write may touch, without bookkeeping timestamps. */
   async function stateOf(purchaseId?: PurchaseId) {
