@@ -104,6 +104,10 @@ const cardEndingsIn = (text: string) =>
 /** What a page prints above, or before, the card that paid. */
 const PAYMENT_LABEL =
   /^(?:payments?(?: (?:method|summary|details|information))?|paid with|billed to)(?= |$)/u;
+/** "Payment:" and then only "- 4242", there or on the next line. A second such
+ * line would be another card. `provenCard` needs more than this. */
+const UNNAMED_CARD =
+  /^(?:payment(?: method)?|paid with|billed to)(?: ?: ?|(?: ?:)?\n)(?:- |[*\u2022\u00B7]+ ?|x{2,} ?)(\d{4})$(?!\n\W*\d{4}$)/gmu;
 /** A card's name, a mask, or nothing before the digits but "ending in". */
 const CARD_LINE =
   /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?:\b|ending in )|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
@@ -270,20 +274,22 @@ export const timesPrinted = (page: BrowserCommandObservation, total: number) =>
 /** Plain nouns and nothing else, as in "Store Credit & Refunds". */
 const MENU_ENTRY =
   /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
-/** Refuse a page that says more than a plain paid order, menu links aside. */
+/** Refuse a page that says more than a plain paid order, menu entries aside:
+ * a link, or a line with nothing under it. Capture drops some links. */
 function refuseCues(page: BrowserCommandObservation) {
-  const isMenu = (line: string, next = "") => {
+  const isMenu = (line: string, next?: string, afterNext = "") => {
     const own = page.links.filter(({ label }) => words(label) === words(line));
+    const isLast = next === undefined ? !page.truncated : next.trim() === "---";
     return (
       MENU_ENTRY.test(words(line)) &&
-      own.length > 0 &&
+      (own.length > 0 || (isLast && !printedAmounts(afterNext).size)) &&
       own.every(({ href }) => /^\w+:\/\/[^/]+[^?\d]*$/u.test(href)) &&
-      !printedAmounts(next).size
+      !printedAmounts(next ?? "").size
     );
   };
   const body = page.text.split("\n").filter((line) => line.trim());
   const text = body
-    .filter((line, at) => !isMenu(line, body[at + 1]))
+    .filter((line, at) => !isMenu(line, body[at + 1], body[at + 2]))
     .join("\n");
   const printed = [
     ...printedLines({ ...page, text }),
@@ -448,9 +454,12 @@ export function checkStoredPage(
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
     refuse("order_unclear", "The order was paid in cash.", "payments");
+  const unnamed = [...lines.join("\n").matchAll(UNNAMED_CARD)];
   return {
     lines,
-    cardEndings: [...new Set(cardEndingsIn(text))],
+    cardEndings: [
+      ...new Set([...cardEndingsIn(text), ...unnamed.map((own) => own[1]!)]),
+    ],
     yearInferred: claimedDayIsInferred(page, order, receivedOn),
   };
 }

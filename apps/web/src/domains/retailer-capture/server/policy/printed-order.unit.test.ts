@@ -120,6 +120,7 @@ it.each([
   "Payment method\nVisa postcardending in 4242",
   "Payment method\nVisaending in 4242ABC",
   "Payment method\nVisaending in 4242-1234",
+  "Payment:\n- 4242",
 ])("takes no card from a page that does not: %j", (text) => {
   expect(provenCard([page(text)], 2000n)).toBeNull();
 });
@@ -261,6 +262,47 @@ You're saving $9.95`;
     );
   });
 
+  const paidWith = (payment: string) =>
+    check(
+      TEXT.replace("Payment method\nExample Visaending in 4242", () => payment),
+    );
+  it.each([
+    "Payment:\n- 4242",
+    "Payment: - 4242",
+    "Payment\n\u2013 4242",
+    "Payment method:\n* 4242",
+    "Paid with: \u20224242",
+    "Billed to\nxx4242",
+  ])("reads a card printed without its name: %j", (payment) => {
+    expect(paidWith(payment)).toEqual(["4242"]);
+  });
+
+  it.each([
+    "Phone: - 4242",
+    "Phone:\n- 4242",
+    "Payment phone: - 4242",
+    "Payment due - 4242",
+    "Payment due:\n- 4242",
+    "Payment - 4242",
+    "Payment: 4242",
+    "Payment:\n4242",
+    "Payment: -4242",
+    "Payment: - $4242",
+    "Payment: - 4242.00",
+    "Payment: - 4242 1111",
+    "Payment: - 4242-1111",
+    "Payment: 1111 - 4242",
+    "Payment: - 42421",
+    "Payment: - 4242 on file",
+    "Payment:\nAlex Example\n- 4242",
+    "Payment:\n- 4242\n- 1111",
+    "Order payment: - 4242",
+  ])("takes no unnamed card from %j", (payment) => {
+    expect(() => paidWith(payment)).toThrow(
+      expect.objectContaining({ reason: "not_printed", field: "payments" }),
+    );
+  });
+
   const MENU = "Store Credit & Refunds";
   const ACTIVITY = "https://shop.example/account/activity";
   const unclear = expect.objectContaining({ reason: "order_unclear" });
@@ -294,6 +336,55 @@ You're saving $9.95`;
     ["Split payment with store credit", ACTIVITY],
   ])("does not look past %j", (line, ...hrefs) => {
     expect(() => see(line, ...hrefs)).toThrow(unclear);
+  });
+
+  // Capture drops a link whose address speaks of refunds.
+  const ACCOUNT = `${TEXT}\nMy Account\nMy Orders\nAddress Book\n${MENU}`;
+  const ends = (text: string, page: object = {}, href?: string) =>
+    check(TEXT, [], href ? [{ label: MENU, href }] : [], [
+      fromPartial<BrowserCommandObservation>({
+        title: "Order details",
+        kind: "order",
+        finalUrl: "https://shop.example/orders/invoice",
+        headings: [],
+        text,
+        tables: [],
+        links: href ? [{ label: MENU, href }] : [],
+        truncated: false,
+        ...page,
+      }),
+    ]);
+  it.each(["", "\n---", "\n---\nContact us"])(
+    "looks past an unlinked menu entry with nothing under it: %j",
+    (rest) => {
+      expect(check(ACCOUNT + rest)).toEqual(["4242"]);
+      expect(ends(ACCOUNT + rest)).toEqual(["4242"]);
+    },
+  );
+  it.each([
+    "\nRefund issued",
+    "\n$5.00",
+    "\nGift card",
+    "\nMarch 9, 2026",
+    "\n---\n$5.00",
+    "\n---\nRefund issued",
+  ])("does not look past one followed by %j", (rest) => {
+    expect(() => check(ACCOUNT + rest)).toThrow(unclear);
+  });
+  it.each<[string, object, string?]>([
+    ["a table shows a refund", { tables: [{ rows: [["Refund", "$5.00"]] }] }],
+    [
+      "a table shows a return",
+      { tables: [{ rows: [["Item returned", "March 9"]] }] },
+    ],
+    ["a table is named so", { tables: [{ caption: MENU, rows: [["$5.00"]] }] }],
+    ["a folded row shows credit", { collapsedItems: ["Store credit $5.00"] }],
+    ["it is a heading of the page", { headings: [MENU] }],
+    ["the text was cut", { truncated: true }],
+    ["its link has a number", {}, "https://shop.example/refunds/1001"],
+    ["its link has a query", {}, `${ACTIVITY}?orderId=TEST-1001`],
+  ])("does not look past one when %s", (_why, page, href) => {
+    expect(() => ends(ACCOUNT, page, href)).toThrow(unclear);
   });
 
   it("reads what the Run's other pages of the order say", () => {
