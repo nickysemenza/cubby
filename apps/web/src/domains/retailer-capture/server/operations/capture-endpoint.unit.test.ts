@@ -237,6 +237,41 @@ describe("POST /api/capture/clip with a browser key", () => {
     expect(deps.clip).not.toHaveBeenCalled();
   });
 
+  it("looks nothing up for a browser that is off, unbound or another account's", async () => {
+    const lookup = async (
+      kind: GrantLookup["kind"],
+      headers: Record<string, string> = {},
+    ) => {
+      const { handlers, deps } = harness(kind);
+      const { status, body } = await read(
+        await handlers.context.POST({
+          request: new Request(`${ORIGIN}/api/capture/context`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              "content-type": "application/json",
+              ...headers,
+            },
+            body: JSON.stringify({ url: "https://shop.example.test/lamp" }),
+          }),
+          params: {},
+        }),
+      );
+      expect(deps.context).not.toHaveBeenCalled();
+      return [status, (body as { error: string }).error];
+    };
+    expect(await lookup("revoked")).toEqual([401, "grant_revoked"]);
+    expect(await lookup("binding_invalid")).toEqual([403, "binding_invalid"]);
+    expect(await lookup("missing")).toEqual([401, "unauthorized"]);
+    expect(await lookup("active", { cookie: "" })).toEqual([
+      401,
+      "unauthorized",
+    ]);
+    expect(
+      await lookup("active", { "x-cubby-browser-grant": crypto.randomUUID() }),
+    ).toEqual([409, "conflict"]);
+  });
+
   it("refuses a client-chosen account, other origins and oversize bodies", async () => {
     const { handlers, deps } = harness();
     const chosen = await post(

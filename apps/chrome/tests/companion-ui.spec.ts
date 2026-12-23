@@ -271,6 +271,85 @@ test("a changed account and an unreachable Cubby are distinct, and neither can a
   }
 });
 
+test("a page is answered while the settings still sync, and what they say wins", async () => {
+  const harness = await launch("consented");
+  try {
+    await knowOrder(harness);
+    const popup = await connect(harness);
+    const order = await visit(harness, ORDER_URL);
+    const { mock } = harness;
+    const title = popup.locator("#answer-title");
+    const fill = popup.getByRole("button", { name: "Fill in this order" });
+    const lookups = () => mock.callsTo("context").length;
+    const hold = (fails?: number) => {
+      let release = () => {};
+      const until = new Promise<void>((resolve) => (release = resolve));
+      mock.held.set("config", { until, ...(fails && { fails }) });
+      return release;
+    };
+
+    let settings = hold();
+    await popupFor(popup, order);
+    await expect(fill).toBeVisible();
+    await expect(popup.locator("#progress")).toBeHidden();
+    settings();
+    await expect.poll(() => mock.configResponses.at(-1)).toBe(304);
+    await expect(fill).toBeVisible();
+    expect(lookups()).toBe(1);
+
+    settings = hold(503);
+    await popupFor(popup, order);
+    await expect(fill).toBeVisible();
+    settings();
+    await expect(title).toHaveText("Cubby is unavailable");
+    await expect(fill).toBeHidden();
+
+    // Another account answers nothing until its own settings are here.
+    settings = hold();
+    mock.setConfig((config) => {
+      config.grant.id = crypto.randomUUID();
+    });
+    await popupFor(popup, order);
+    await expect(
+      popup.locator("#progress").getByText("Looking it up in Cubby"),
+    ).toBeVisible();
+    await expect(fill).toBeHidden();
+    await expect(title).not.toHaveText("The Cubby account changed");
+    settings();
+    await expect(fill).toBeVisible();
+    mock.held.clear();
+
+    const before = lookups();
+    await popup.evaluate(() => chrome.storage.local.set({ paused: true }));
+    await popupFor(popup, order);
+    await expect(title).toHaveText("Cubby is paused");
+    await expect.poll(() => mock.configResponses.at(-1)).toBe(304);
+    await quiet();
+    expect(lookups()).toBe(before);
+    await popup.evaluate(() => chrome.storage.local.set({ paused: false }));
+
+    // Signed out, then in again: the settings come first once more.
+    const cookies = await harness.context.cookies();
+    await harness.context.clearCookies();
+    await popupFor(popup, order);
+    await expect(title).toHaveText("Sign in to Cubby");
+    await harness.context.addCookies(cookies);
+    await popupFor(popup, order);
+    await expect(fill).toBeVisible();
+
+    mock.revoke();
+    await popupFor(popup, order);
+    await expect(title).toHaveText("Cubby is off in this browser");
+    const asked = lookups();
+    await popupFor(popup, order);
+    await expect(title).toHaveText("Cubby is off in this browser");
+    await quiet();
+    expect(lookups()).toBe(asked);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("the lines around an order never contradict its answer", async () => {
   const harness = await launch("consented");
   try {

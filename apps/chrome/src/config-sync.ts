@@ -41,13 +41,6 @@ const FRESH_MS = 60_000;
 /** The config alarm's period, so a settled page rarely syncs on its own. */
 const SETTLED_PAGE_FRESH_MS = 15 * 60_000;
 
-/** Whether `cached` is within the fresh window (`FRESH_MS`). */
-export function isConfigFresh(
-  cached: CachedConfig | null | undefined,
-): boolean {
-  return Boolean(cached && Date.now() - Date.parse(cached.syncedAt) < FRESH_MS);
-}
-
 /**
  * Whether a settled page may be checked locally under `cached`. Quiet hours
  * accept any age: a tab that reloads itself must not wake Neon overnight.

@@ -884,6 +884,29 @@ describe("Browser Companion guards", () => {
     expect(heartbeat.body).toMatchObject({ error: "grant_revoked" });
   });
 
+  it("answers a page lookup only for a live browser of the account that asked", async () => {
+    const { db, endpoint, first, second } = await setup();
+    const lookup = (as: typeof first, more: object = {}) =>
+      as.post(endpoint.context, "/api/capture/context", {
+        url: `https://${SHOP_HOST}/lamp`,
+        title: "Synthetic lamp",
+        match: "exact",
+        ...more,
+      });
+    expect((await lookup(first)).status).toBe(200);
+    expect(
+      await revokeMemberGrant(db, first.key.userId, first.grant.grantId),
+    ).toBe(true);
+    // The popup asks before it knows, so the refusal comes before the page
+    // is even parsed.
+    for (const more of [{}, { url: 1 }])
+      expect(await lookup(first, more)).toMatchObject({
+        status: 401,
+        body: { error: "grant_revoked" },
+      });
+    expect((await lookup(second)).status).toBe(200);
+  });
+
   const observationsFor = (
     db: Awaited<ReturnType<typeof setup>>["db"],
     orderId: string,

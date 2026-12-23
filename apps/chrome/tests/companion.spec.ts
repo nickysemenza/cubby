@@ -437,7 +437,6 @@ test("a slow check or save shows its real steps, and names the one that failed",
     const answerContext = hold("context");
     await popupFor(options, recipe);
     await expect(steps).toHaveText([
-      "Connecting to Cubby, done",
       "Reading the page, done",
       "Looking it up in Cubby",
     ]);
