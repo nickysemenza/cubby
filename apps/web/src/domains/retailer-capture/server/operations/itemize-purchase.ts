@@ -413,10 +413,12 @@ export async function itemizePurchase(
 ): Promise<ItemizePurchaseResult> {
   try {
     const mails = request.emailShortcode
-      ? await loadOrderMails((work) =>
-          enter(db, async (tx, dispatch) =>
-            work(tx, await lockTarget(tx, actor, dispatch, request)),
-          ),
+      ? await loadOrderMails(
+          (work) =>
+            enter(db, async (tx, dispatch) =>
+              work(tx, await lockTarget(tx, actor, dispatch, request)),
+            ),
+          request.emailShortcode,
         )
       : [];
     const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
