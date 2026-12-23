@@ -8530,7 +8530,7 @@ Manage your subscription in your account settings.`,
           status: 200,
           body: {
             summary:
-              "Filled in 2 charges. Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: 1 charge.",
+              "Filled in 2 charges. Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: Feb 2024. If the history has more pages, go to the next one and press the button again.",
             entityUrl: `/${home.vendor.shortcode}`,
           },
         });
@@ -8569,7 +8569,16 @@ Manage your subscription in your account settings.`,
           status: 409,
           body: {
             message:
-              "Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: 1 charge.",
+              "Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: Feb 2024. If the history has more pages, go to the next one and press the button again.",
+          },
+        });
+
+        // A page of the history with none of them.
+        expect(await press([{ rows: [PRINTED, MONTHS[11]!] }])).toMatchObject({
+          status: 409,
+          body: {
+            message:
+              "Not on this page: Apr 2026, Feb 2024. If the history has more pages, go to the next one and press the button again.",
           },
         });
 
@@ -8629,7 +8638,7 @@ Manage your subscription in your account settings.`,
               .set({ purchaserOverrideId: roommate.id });
           },
           page,
-          "None of your charges without details is on this page. If a charge has no purchaser, set who bought it in Cubby first.",
+          "No charge of yours here needs details. If a charge has no purchaser, set who bought it in Cubby first.",
         ],
         [
           "from a page without a list of charges",

@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import { eq } from "drizzle-orm";
 
+import { formatPlainDate } from "~/lib/date-format";
 import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
@@ -38,6 +39,7 @@ const logger = createLogger("fill-charges");
 
 /** A Worker outlives its closed request by 30 seconds. Start no charge late. */
 const START_WITHIN_MS = 15_000;
+const MONTHS_NAMED = 12;
 
 /**
  * Fill in the member's charges at a store from the billing history they have
@@ -83,10 +85,10 @@ export async function fillCharges(
   const listed = open.filter((charge) =>
     onlyTheseCharges(page, [charge]).tables.some(({ rows }) => rows.length > 1),
   );
-  if (store.kind !== "resolved" || !listed.length)
+  if (store.kind !== "resolved" || !open.length)
     throw new ClipRefusal(
       "conflict",
-      "None of your charges without details is on this page. If a charge has no purchaser, set who bought it in Cubby first.",
+      "No charge of yours here needs details. If a charge has no purchaser, set who bought it in Cubby first.",
     );
 
   const [party] = await repositoryQueries(db)
@@ -185,13 +187,19 @@ export async function fillCharges(
       ]);
   }
   const count = (n: number) => (n === 1 ? "1 charge" : `${n} charges`);
-  const absent = open.length - listed.length;
+  const months = new Set(
+    open
+      .filter((charge) => !listed.includes(charge))
+      .map(({ date }) => formatPlainDate(date).replace(/ \d+,/u, "")),
+  );
+  const named = [...months].slice(0, MONTHS_NAMED).join(", ");
   const summary = [
     filled.length && `Filled in ${count(filled.length)}.`,
     ...[...doubts].map(
       ([detail, labels]) => `Not filled in: ${labels.join("; ")}. ${detail}`,
     ),
-    absent && `Not on this page: ${count(absent)}.`,
+    months.size &&
+      `Not on this page: ${named}${months.size > MONTHS_NAMED ? " and older" : ""}. If the history has more pages, go to the next one and press the button again.`,
   ]
     .filter(Boolean)
     .join(" ");
