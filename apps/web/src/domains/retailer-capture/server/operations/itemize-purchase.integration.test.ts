@@ -4389,46 +4389,88 @@ Manage your subscription in your account settings.`,
     );
 
     const NAME = "Pine Plan: Meal Tracker";
+    const LAST = "Monthly Subscription (Monthly)";
+    const FULL = `${NAME} Subscription ${LAST}`;
     // The reader's own dash, and without the name's middle line.
-    const JOINED = `${NAME} \u2014 Monthly Subscription (Monthly)`;
-    it.each([
-      ["applied", "the name's first line", [NAME], [JOINED], ""],
+    const JOINED = `${NAME} \u2014 ${LAST}`;
+    const NAMED = `${NAME}\nSubscription\n${LAST}\nRenews March 3`;
+    const PRINTED = `${NAMED}\n$11.00`;
+    it.each<[string, string, string[], string[], string]>([
+      ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
+      ["applied", "all lines to its first", [FULL], [NAME], PRINTED],
+      ["applied", "all lines to two of them", [FULL], [JOINED], PRINTED],
+      ["applied", "the first line to all", [NAME], [FULL], PRINTED],
+      ["readings_disagree", "a name's last line", [LAST], [JOINED], PRINTED],
+      ["readings_disagree", "part of a line", ["Pine Plan"], [JOINED], PRINTED],
       [
         "readings_disagree",
-        "more of the name than the reader",
-        [`${NAME} Subscription`],
-        [NAME],
-        "",
+        "a line the reader cut off",
+        [FULL],
+        [`${NAME} Monthly Sub`],
+        PRINTED,
       ],
-      ["readings_disagree", "part of a line", ["Pine Plan"], [JOINED], ""],
+      [
+        "readings_disagree",
+        "a word less than the reader made up",
+        [NAME],
+        [`${NAME} Premium`],
+        PRINTED,
+      ],
       [
         "readings_disagree",
         "the first line of one of two items",
         [NAME, "Oak tray"],
         [JOINED, "Oak tray"],
-        "Oak tray\n$5.00\n",
+        `${NAMED}\n$6.00\nOak tray\n$5.00`,
       ],
       [
         "readings_disagree",
         "another item whose name starts the same",
         [NAME],
         [`${NAME} refill`],
-        `${NAME} refill\n`,
+        `${PRINTED}\n${NAME} refill`,
+      ],
+      [
+        "readings_disagree",
+        "another item printed whole and over two lines",
+        [NAME],
+        [`${NAME} Subscription`],
+        `${PRINTED}\n${NAME} Subscription`,
+      ],
+      [
+        "readings_disagree",
+        "a recommendation after the price",
+        [NAME],
+        [`${NAME} Oak tray`],
+        `${NAME}\n$11.00\nOak tray`,
+      ],
+      [
+        "readings_disagree",
+        "a recommendation with its own price",
+        [`${NAME} Related Oak tray`],
+        [NAME],
+        `$11.00\n${NAME}\nRelated\nOak tray\n$9.00`,
+      ],
+      [
+        "readings_disagree",
+        "a line under the name's second printing",
+        [`${NAME} Oak tray`],
+        [NAME],
+        `${NAME}\n$11.00\nRelated\n${NAME}\nOak tray`,
       ],
     ])(
       "answers %s for a receipt whose claim gives %s",
-      async (answer, _what, claimed, given, more) => {
+      async (answer, _what, claimed, given, printed) => {
         const home = await household();
         const target = await bankPurchase(home, { amount: 11 });
         const amounts = claimed.length > 1 ? [6, 5] : [11];
         const titled = (titles: string[]) =>
           titles.map((title, at) => line(title, amounts[at]!));
-        const order = { ...plan, lines: titled(claimed) };
-        const name = `${NAME}\nSubscription\nMonthly Subscription (Monthly)`;
+        const order = { ...plan, subtotal: null, lines: titled(claimed) };
         const mail = await receive(home, target, {
-          text: receipt(`$${amounts[0]}.00\n${more}Subtotal\n$11.00`).replace(
-            "Pine plan, monthly",
-            name,
+          text: receipt("", "Order total $11.00").replace(
+            "Pine plan, monthly\n",
+            printed,
           ),
         });
         const { itemize } = await repairRun(home, target, {
@@ -4448,7 +4490,9 @@ Manage your subscription in your account settings.`,
               eq(expense.lineBasis, "item_line"),
             ),
           );
-        expect(booked).toEqual(answer === "applied" ? [{ name: NAME }] : []);
+        expect(booked.map(({ name }) => name)).toEqual(
+          answer === "applied" ? claimed : [],
+        );
       },
     );
 

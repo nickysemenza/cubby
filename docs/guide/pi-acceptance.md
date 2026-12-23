@@ -529,8 +529,8 @@ the real reader then ran together five times per price. The $20 item was booked
 all ten.
 
 A name printed over three lines still failed on a real receipt: Pi gave the
-first line and the reader joined two of the three. The first printed line now
-passes for a receipt's only item. With a stubbed reader and a help page Pi may
+first line and the reader joined two of the three. The first printed line then
+passed for a receipt's only item. With a stubbed reader and a help page Pi may
 open, Pi sent the claim before any page in 7 of 10 runs. A clause that asks for
 the claim first made that 10 of 10.
 
@@ -553,6 +553,24 @@ sentence is not in use, because it booked a cut-off title.
 five runs only Pi's own rating refused it. The same rating refuses most plain
 receipts of this shape, so the command above can fail. No real receipt and no
 real Run with several help pages has been repeated.
+
+On the next real Run Pi claimed all three lines, then only the last, and rated
+both `high`. Both titles of a mail's only item may now be any of the printed
+lines right above its price, in order and from the same first one. Pi and the
+real reader ran five times per receipt. A trial prompt also said that an item's
+name starts at its first printed line:
+
+| Receipt, $20 paid            | Rule alone, booked | With the trial line |
+| ---------------------------- | ------------------ | ------------------- |
+| $20 item                     | 1 of 5             | 5 of 5              |
+| $18 item                     | 0 of 5             | 0 of 5              |
+| Title cut off with "…"       | 0 of 5             | 0 of 5              |
+| Title cut off without a mark | 0 of 5             | 1 of 5              |
+
+The trial line is not in use, because it booked a cut-off title. With the rule
+alone Pi's own `medium` confidence refused the other four $20 receipts, and no
+title did. With the line, three of the five booked claims had all three lines
+while the reader left one out. The real receipt has not been repeated.
 
 ### Saving from the order page · J1, J9 and J12
 
