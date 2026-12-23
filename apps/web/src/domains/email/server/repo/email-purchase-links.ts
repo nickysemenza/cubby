@@ -619,6 +619,8 @@ function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
     );
     const deciding =
       state === "linked" ? linking : pair.filter((row) => row.kind === state);
+    // A member's choice is kept on an order event; a parcel's link names none.
+    const choice = deciding.find((row) => row.eventId) ?? deciding[0];
     // A Link here demotes another Purchase's link on the events it touches.
     const touched = new Set(
       state === "linked"
@@ -645,13 +647,13 @@ function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
     links.push({
       purchaseId: purchaseCode,
       state,
-      choiceBasis: deciding[0]
+      choiceBasis: choice
         ? emailPurchaseChoiceBasis({
-            emailId: deciding[0].emailId,
-            purchaseId: deciding[0].purchaseId,
-            eventId: deciding[0].eventId,
-            decisionId: deciding[0].decisionId,
-            frontier: deciding[0].kind === "suggested" ? rows : undefined,
+            emailId: choice.emailId,
+            purchaseId: choice.purchaseId,
+            eventId: choice.eventId,
+            decisionId: choice.decisionId,
+            frontier: choice.kind === "suggested" ? rows : undefined,
           })
         : null,
       label: emailPurchaseLinkLabel(purchaseCode, state),

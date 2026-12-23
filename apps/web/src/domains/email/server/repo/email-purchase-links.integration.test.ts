@@ -1,4 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
+import { emailPurchaseFact } from "@cubby/schemas/email-relationship-facts";
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -13,6 +14,7 @@ import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-
 import {
   emailPurchaseChoiceBasis,
   emailInScopeSql,
+  foldScopedEmailPurchaseFacts,
   emailLinkStateSql,
   orderNumberTouchesMail,
   readExactOrderLinkCandidates,
@@ -30,6 +32,7 @@ import {
   mergePurchases,
   deletePurchases,
 } from "~/domains/purchase/server/repo/purchase";
+import { associateShipment } from "~/domains/shipment/server/repo/evidence";
 import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -39,6 +42,7 @@ import {
   emailPurchaseLink,
   shipmentSourceCapture,
   shipmentSourcePackage,
+  shipment,
   shipmentObservation,
   sourceOrderObservation,
   purchase as purchaseTable,
@@ -123,6 +127,58 @@ describe("Email Purchase link decisions", () => {
       .set({ orderMailId: f.original.id })
       .where(eq(email.id, holder.id));
     return holder;
+  }
+  /** One delivery notice of this Email, kept as a parcel's evidence. */
+  async function recordParcel(
+    holder: typeof email.$inferSelect,
+    shipmentId: typeof shipment.$inferSelect.id,
+    trackingNumber: string | null = null,
+  ) {
+    const sourceKey = `email:${holder.id}`;
+    const q = getDb(ctx.db);
+    const [capture] = await q
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey,
+        checksum: holder.checksum,
+        emailId: holder.id,
+        actorUserId: ctx.actor.userId,
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", holder.shortcode),
+          checksum: holder.checksum,
+        },
+      })
+      .returning();
+    const [pkg] = await q
+      .insert(shipmentSourcePackage)
+      .values({
+        sourceKey,
+        packageKey: "pkg-1",
+        shipmentId: shipmentId,
+      })
+      .returning();
+    await q.insert(shipmentObservation).values({
+      shipmentId: shipmentId,
+      sourceCaptureId: capture!.id,
+      sourceKey,
+      sourcePackageId: pkg!.id,
+      occurrenceKey: "occ-1",
+      fingerprint: "fp-syn-parcel-1",
+      event: {
+        sourceEventKey: null,
+        kind: "in_transit",
+        time: { kind: "date", value: "2026-06-10" },
+        timeBasis: "stated_event",
+        rawStatus: "In transit",
+        location: null,
+        carrierId: null,
+        carrierName: null,
+        trackingNumber,
+      },
+      firstSeenAt: new Date("2026-06-10T10:00:00Z"),
+      lastSeenAt: new Date("2026-06-10T10:00:00Z"),
+    });
   }
   it.each(["unanswered", "dismissed", "distinct"] as const)(
     "keeps a withdrawn event out of automatic matching after replacement (%s)",
@@ -226,50 +282,7 @@ describe("Email Purchase link decisions", () => {
         name: "Synthetic parcel",
         purpose: "incoming",
       });
-      const sourceKey = `email:${holder.id}`;
-      const [capture] = await q
-        .insert(shipmentSourceCapture)
-        .values({
-          sourceKey,
-          checksum,
-          emailId: holder.id,
-          actorUserId: ctx.actor.userId,
-          source: {
-            kind: "email",
-            emailId: parseShortcodeFor("email", holder.shortcode),
-            checksum,
-          },
-        })
-        .returning();
-      const [pkg] = await q
-        .insert(shipmentSourcePackage)
-        .values({
-          sourceKey,
-          packageKey: "pkg-1",
-          shipmentId: matched.id,
-        })
-        .returning();
-      await q.insert(shipmentObservation).values({
-        shipmentId: matched.id,
-        sourceCaptureId: capture!.id,
-        sourceKey,
-        sourcePackageId: pkg!.id,
-        occurrenceKey: "occ-1",
-        fingerprint: "fp-syn-parcel-1",
-        event: {
-          sourceEventKey: null,
-          kind: "in_transit",
-          time: { kind: "date", value: "2026-06-10" },
-          timeBasis: "stated_event",
-          rawStatus: "In transit",
-          location: null,
-          carrierId: null,
-          carrierName: null,
-          trackingNumber: orderNumber,
-        },
-        firstSeenAt: new Date("2026-06-10T10:00:00Z"),
-        lastSeenAt: new Date("2026-06-10T10:00:00Z"),
-      });
+      await recordParcel(holder, matched.id, orderNumber);
       expect(
         await resolveShipmentPurchaseFromSources(ctx.db, matched.id),
       ).toBeNull();
@@ -782,6 +795,161 @@ describe("Email Purchase link decisions", () => {
       linked: false,
       linkState: "dismissed",
     });
+  });
+  /** An Email about PRINTED whose agent link and parcel are on WRONG. */
+  async function wrongParcel() {
+    const f = await fixture();
+    const right = await insert(ctx.db, "purchase", {
+      vendorId: f.vendor.id,
+      orderId: "SYNTHETIC-PRINTED",
+      purchaserOverrideId: f.party.id,
+    });
+    const parcel = await insert(ctx.db, "shipment", {
+      name: "Synthetic misplaced parcel",
+      purpose: "incoming",
+      purchaseId: f.purchase.id,
+      orderId: f.purchase.orderId,
+    });
+    await recordParcel(f.mail, parcel.id);
+    await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: f.event.id,
+        purchaseId: f.purchase.id,
+        decision: "linked",
+        evidenceChecksum: f.checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "agent",
+      },
+      "automatic",
+    );
+    const decide = async (
+      target: { shortcode: string },
+      choice: "linked" | "dismissed" | "distinct",
+    ) => {
+      const link = (await facts(f.mail.id)).purchaseLinks.find(
+        ({ purchaseId }) => purchaseId === target.shortcode,
+      );
+      await decideEmailPurchase(
+        ctx.db,
+        {
+          ...(await command(
+            f,
+            "linked",
+            parseShortcodeFor("purchase", target.shortcode),
+          )),
+          choiceBasis: link!.choiceBasis!,
+          decision: choice,
+        },
+        ctx.actor,
+      );
+    };
+    const states = async () =>
+      (await facts(f.mail.id)).purchaseLinks.map(({ purchaseId, state }) => [
+        purchaseId,
+        state,
+      ]);
+    const move = (target: { shortcode: string }) =>
+      associateShipment(
+        ctx.db,
+        { shipmentId: parcel.shortcode, purchaseId: target.shortcode },
+        ctx.actor,
+      );
+    return { f, right, wrong: f.purchase, decide, states, move };
+  }
+  // Failure mode: the next reconcile linked the Email again through its parcel,
+  // and that link had no event a second dismissal could name.
+  it.each(["dismissed", "distinct"] as const)(
+    "keeps a member's %s choice when the Email's parcel is on that Purchase",
+    async (choice) => {
+      const { f, wrong, decide, states } = await wrongParcel();
+      await decide(wrong, choice);
+      expect(await states()).toEqual([[wrong.shortcode, choice]]);
+      expect(await facts(f.mail.id)).toMatchObject({ linked: false });
+      await decide(wrong, "linked");
+      expect(await states()).toEqual([[wrong.shortcode, "linked"]]);
+    },
+  );
+  // The two corrections a member can make, in either order, and their undo.
+  it("corrects the parcel, then the Email's link", async () => {
+    const { right, wrong, decide, states, move } = await wrongParcel();
+    await move(right);
+    await decide(wrong, "dismissed");
+    expect(await states()).toEqual([
+      [right.shortcode, "linked"],
+      [wrong.shortcode, "dismissed"],
+    ]);
+    await move(wrong);
+    expect(await states()).toEqual([[wrong.shortcode, "dismissed"]]);
+  });
+  it("corrects the Email's link, then the parcel", async () => {
+    const { f, right, wrong, decide, states, move } = await wrongParcel();
+    await decide(wrong, "dismissed");
+    const [printed] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: f.original.id,
+        event: "delivered",
+        orderId: right.orderId,
+        sourceKey: "synthetic-printed-event",
+      })
+      .returning();
+    await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: printed!.id,
+        purchaseId: right.id,
+        decision: "linked",
+        evidenceChecksum: f.checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "agent",
+      },
+      "automatic",
+    );
+    await move(right);
+    await decide(right, "linked");
+    expect(await states()).toEqual([
+      [right.shortcode, "linked"],
+      [wrong.shortcode, "dismissed"],
+    ]);
+  });
+  it("offers a choice a member can make when a parcel's link is read first", () => {
+    const ids = [1, 2, 3, 4, 5].map(
+      (n) => `0000000${n}-0000-4000-8000-000000000000`,
+    );
+    const [emailId, purchaseId, vendorId, eventId, decisionId] = ids;
+    const link = {
+      purchaseId: purchaseId!,
+      purchaseShortcode: "PUR-23456",
+      vendorId: vendorId!,
+      kind: "linked" as const,
+      changed: false,
+    };
+    const [shown] = foldScopedEmailPurchaseFacts({
+      facts: [
+        { ...link, eventId: null, decisionId: null, proposedBy: "import" },
+        {
+          ...link,
+          eventId: eventId!,
+          decisionId: decisionId!,
+          proposedBy: "agent",
+        },
+      ].map((fact) => emailPurchaseFact.parse(fact)),
+      emailId: emailId!,
+      ownerId: "synthetic-owner",
+      purchases: new Map([
+        [purchaseId!, { id: purchaseId!, vendorId: vendorId!, ownerId: null }],
+      ]),
+      scope: null,
+    });
+    expect(shown?.choiceBasis).toBe(
+      emailPurchaseChoiceBasis({
+        emailId: emailId!,
+        purchaseId: purchaseId!,
+        eventId: eventId!,
+        decisionId: decisionId!,
+      }),
+    );
   });
   it("keeps a dismissal on its event when another Email now holds the original, alone or batched", async () => {
     const f = await fixture();
