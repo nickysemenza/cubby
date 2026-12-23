@@ -370,6 +370,14 @@ jobs:
           browser-mode: no-shell
       - name: Build and test Chrome capture
         run: pnpm --dir apps/chrome test --shard=${{ matrix.shard }}/3
+      - name: Upload Playwright failure traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrome-playwright-traces-${{ matrix.shard }}
+          path: apps/chrome/test-results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 7
       # Verify the Safari extension web bundle on Linux without waking a macOS runner.
       - name: Build Safari extension bundle
         if: matrix.shard == 1
