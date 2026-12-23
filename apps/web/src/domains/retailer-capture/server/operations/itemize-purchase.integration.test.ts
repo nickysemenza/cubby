@@ -5675,6 +5675,92 @@ Manage your subscription in your account settings.`,
       },
     );
 
+    it("books a shop builder's whole mail, which prints no day", async () => {
+      const items = [6.45, 7.2, 5.1, 8.35, 4.9, 6.75, 3.6, 9.15, 5.8, 7.3].map(
+        (amount, index) => ({
+          title: `Pine spice ${"ABCDEFGHIJ"[index]}`,
+          quantity: 1,
+          unit: null,
+          unitPrice: null,
+          amount,
+        }),
+      );
+      const text = [
+        `Order #${ORDER}`,
+        "Thank you for your order!",
+        "We're getting your order ready to be shipped.",
+        "Order summary\r\n-------------",
+        ...items.flatMap(({ title, amount }) => [
+          `${title} × 1`,
+          "100g (3.5oz)",
+          `$${amount.toFixed(2)}`,
+        ]),
+        "Subtotal\r\n\r\n$64.60\r\n\r\nShipping\r\n\r\n$5.99",
+        "3.00 USD\r\n\r\n(-$3.00)",
+        "Taxes\r\n\r\n$0.00\r\n\r\nTotal\r\n\r\n$70.59 USD",
+        "You saved $3.00",
+        "Customer information\r\n--------------------",
+        "Shipping address\r\n----------------",
+        "Sample Member\r\n1 Example Street\r\nSampletown CA 90000",
+        "Payment\r\n-------",
+        "Visa\r\nending with 4242",
+        "Shipping method\r\n---------------",
+        "Standard Shipping — Duties & Taxes included",
+        "If you have any questions, reply to this email.",
+      ].join("\r\n\r\n");
+      const order: Claim = {
+        ...claim,
+        total: 70.59,
+        subtotal: 64.6,
+        lines: items,
+        charges: [
+          { kind: "shipping", label: "Shipping", amount: 5.99 },
+          { kind: "discount", label: "3.00 USD", amount: -3 },
+        ],
+        payments: [
+          {
+            tender: "card",
+            label: "Visa ending with 4242",
+            amount: null,
+            cardLastFour: "4242",
+          },
+        ],
+        tender: "not_printed",
+      };
+      const home = await household();
+      const target = await bankPurchase(home, { amount: 70.59 });
+      const mail = await receive(home, target, { text });
+      const before = await stateOf(target.id);
+      const book = async (reading: Reading) => {
+        const { itemize, reads } = await repairRun(home, target, { reading });
+        const result = await itemize({ ...mail.cite, order });
+        expect(reads).toMatchObject([{ mail: true }]);
+        return result;
+      };
+      const reading: Reading = {
+        ...claimAsExtraction(order),
+        orderedAt: null,
+        payments: order.payments,
+        tender: "not_printed",
+      };
+
+      expect(
+        await book({ ...reading, warnings: ["A doubt"], confidence: "low" }),
+      ).toMatchObject({ reason: "order_unclear" });
+      expect(await book({ ...reading, total: null })).toMatchObject({
+        reason: "readings_disagree",
+        field: "total",
+      });
+      const receipt = applied(await book(reading));
+      const booked = await lines(target.id);
+      expect(booked.map(({ name, cost }) => [name, cost])).toEqual([
+        ...items.map(({ title, amount }) => [title, moneyToMinor(amount)]),
+        ["Shipping", 599n],
+      ]);
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
     it("dates an order without a printed day by the day its mail came", async () => {
       const home = await household();
       const target = await bankPurchase(home);

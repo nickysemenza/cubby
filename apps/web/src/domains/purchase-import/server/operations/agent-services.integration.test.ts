@@ -6771,7 +6771,6 @@ describe("non-agent host service authority", () => {
       discounted: `Synthetic Store
 
 Order #TEST-1001
-Order placed February 3, 2026
 
 Thank you for your purchase!
 We're getting your order ready to be shipped.
@@ -6973,6 +6972,7 @@ Visa ending in 4242 - $61.39`.replaceAll("\n", "\r\n"),
           confidence: "medium",
           warnings: ["Grand total is missing"],
           ...(discounted && {
+            orderedAt: null,
             total: 61.39,
             subtotal: 51.4,
             lines: [
