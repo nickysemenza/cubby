@@ -469,25 +469,25 @@ export async function readRunItemizations(
     )
     .where(eq(run.id, runId));
   if (!target) return [];
-  return (await readItemizations(db, target.id)).flatMap(
-    ({ receipt, undone }) =>
-      receipt.runId === runId &&
-      (!generation || receipt.generation === generation)
-        ? [
-            {
-              kind: "itemize_purchase" as const,
-              receiptRef: receipt.receiptRef,
-              purchaseShortcode: parseShortcodeFor(
-                "purchase",
-                target.shortcode,
-              ),
-              itemCount: receipt.createdExpenseIds.length,
-              undone,
-            },
-          ]
-        : [],
+  return (await readItemizations(db, target.id)).flatMap((entry) =>
+    entry.receipt.runId === runId &&
+    (!generation || entry.receipt.generation === generation)
+      ? [itemizationWrite(target.shortcode, entry)]
+      : [],
   );
 }
+
+/** An itemization as its member sees it. */
+export const itemizationWrite = (
+  purchaseCode: string,
+  { receipt, undone }: Awaited<ReturnType<typeof readItemizations>>[number],
+): RunRepairWrite => ({
+  kind: "itemize_purchase",
+  receiptRef: receipt.receiptRef,
+  purchaseShortcode: parseShortcodeFor("purchase", purchaseCode),
+  itemCount: receipt.createdExpenseIds.length,
+  undone,
+});
 
 const same = (left: unknown, right: unknown) =>
   digestValue({ value: left }) === digestValue({ value: right });

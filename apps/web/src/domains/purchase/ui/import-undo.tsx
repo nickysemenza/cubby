@@ -1,19 +1,24 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
+import {
+  parseShortcodeFor,
+  type PurchaseShortcode,
+} from "@cubby/schemas/identifiers";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 export function ImportUndo({ id }: { id: string }) {
   const purchaseId = parseShortcodeFor("purchase", id);
-  const navigate = useNavigate();
-  const [confirm, setConfirm] = useState(false);
   const previewOptions = run.importUndoPreview.queryOptions({ purchaseId });
   const preview = useQuery({
     ...previewOptions,
@@ -29,6 +34,133 @@ export function ImportUndo({ id }: { id: string }) {
       ],
     },
   });
+  const { receiptImport, repairWrites = [] } = preview.data ?? {};
+  const undos = repairWrites.map((write) => (
+    <RepairWriteUndo key={write.receiptRef} write={write} />
+  ));
+  return (
+    <>
+      {receiptImport ? (
+        <ReceiptImportUndo purchaseId={purchaseId} receipt={receiptImport} />
+      ) : null}
+      {repairWrites.length > 1 ? (
+        <Disclosure
+          summary={`Undo what Cubby changed (${repairWrites.length})`}
+        >
+          <Stack gap="sm">{undos}</Stack>
+        </Disclosure>
+      ) : (
+        undos
+      )}
+    </>
+  );
+}
+
+const WRITES: Record<
+  RunRepairWrite["kind"] | "store_page",
+  { button: string; effect: string; confirm: string; keep: string }
+> = {
+  fill_from_billing: {
+    button: "Undo billing details",
+    effect:
+      "Give this charge back the name it had before Cubby read the store’s billing history? A Product linked with it is unlinked. Amount, date and payment stay.",
+    confirm: "Restore charge",
+    keep: "Keep details",
+  },
+  itemize_purchase: {
+    button: "Undo itemization",
+    effect:
+      "Replace the items Cubby read from the order with the charge that was here before?",
+    confirm: "Remove items",
+    keep: "Keep items",
+  },
+  save_order_page: {
+    button: "Undo order page",
+    effect: "Restore the order number and link from before Cubby saved them?",
+    confirm: "Restore order link",
+    keep: "Keep order page",
+  },
+  link_products: {
+    button: "Undo Product link",
+    effect: "Restore this item to how it was before Cubby linked it?",
+    confirm: "Undo link",
+    keep: "Keep link",
+  },
+  store_page: {
+    button: "Undo store page",
+    effect: "Remove the store page Cubby saved for this item’s Product?",
+    confirm: "Remove store page",
+    keep: "Keep store page",
+  },
+  save_product_cover: {
+    button: "Undo cover photo",
+    effect: "Remove the cover photo Cubby added to this Product?",
+    confirm: "Remove cover",
+    keep: "Keep cover",
+  },
+};
+
+/** One change Cubby made from a page. The server decides whether it can still
+ * be undone and says why not. */
+function RepairWriteUndo({ write }: { write: RunRepairWrite }) {
+  const [confirm, setConfirm] = useState(false);
+  const undo = useMutation(run.undoRepairWrite.mutationOptions());
+  if (undo.isSuccess) return null;
+  if (undo.error) return <ErrorDisplay error={undo.error} live="alert" />;
+  const { receiptRef, purchaseShortcode } = write;
+  const words = WRITES["pageOnly" in write ? "store_page" : write.kind];
+  const subject =
+    write.kind === "link_products" ? (
+      <EntityRefLink entity="expense" id={write.expenseShortcode} />
+    ) : write.kind === "save_product_cover" ? (
+      <EntityRefLink entity="product" id={write.productShortcode} />
+    ) : null;
+  if (!confirm)
+    return (
+      <Row gap="xs" align="center" wrap>
+        <Button size="sm" variant="outline" onClick={() => setConfirm(true)}>
+          {words.button}
+        </Button>
+        {subject}
+      </Row>
+    );
+  return (
+    <Stack gap="sm">
+      <p className="text-sm">{words.effect}</p>
+      <Row gap="xs" align="center" wrap>
+        <Button
+          size="sm"
+          disabled={undo.isPending}
+          onClick={() => undo.mutate({ purchaseShortcode, receiptRef })}
+        >
+          {words.confirm}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={undo.isPending}
+          onClick={() => setConfirm(false)}
+        >
+          {words.keep}
+        </Button>
+        {subject}
+      </Row>
+    </Stack>
+  );
+}
+
+function ReceiptImportUndo({
+  purchaseId,
+  receipt,
+}: {
+  purchaseId: PurchaseShortcode;
+  receipt: { lineCount: number; totalMinor: string } & Pick<
+    Parameters<typeof run.undoPrepared.call>[0],
+    "runId" | "operationId"
+  >;
+}) {
+  const navigate = useNavigate();
+  const [confirm, setConfirm] = useState(false);
   const undo = useMutation(run.undoPrepared.mutationOptions());
   if (undo.isError)
     return (
@@ -37,8 +169,7 @@ export function ImportUndo({ id }: { id: string }) {
         records.
       </p>
     );
-  const receipt = preview.data;
-  if (!receipt || undo.isSuccess) return null;
+  if (undo.isSuccess) return null;
   if (!confirm)
     return (
       <Button size="sm" variant="outline" onClick={() => setConfirm(true)}>

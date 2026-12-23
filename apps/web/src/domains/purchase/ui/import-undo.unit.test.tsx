@@ -16,10 +16,13 @@ it("shows the exact impact and only removes the original booking on confirmation
       return {
         ok: true,
         data: {
-          operationId: "op",
-          runId: "RUN-4K7M",
-          lineCount: 2,
-          totalMinor: "1234",
+          receiptImport: {
+            operationId: "op",
+            runId: "RUN-4K7M",
+            lineCount: 2,
+            totalMinor: "1234",
+          },
+          repairWrites: [],
         },
       };
     if (operation !== "run.undoPrepared")
@@ -56,14 +59,17 @@ it("reuses the cached preview across remounts and refetches immediately on purch
       previewCalls += 1;
       return {
         ok: true,
-        data: available
-          ? {
-              operationId: "op",
-              runId: "RUN-4K7M",
-              lineCount: 1,
-              totalMinor: "500",
-            }
-          : null,
+        data: {
+          receiptImport: available
+            ? {
+                operationId: "op",
+                runId: "RUN-4K7M",
+                lineCount: 1,
+                totalMinor: "500",
+              }
+            : null,
+          repairWrites: [],
+        },
       };
     }
     throw new Error(`Unexpected operation: ${operation}`);
@@ -86,6 +92,71 @@ it("reuses the cached preview across remounts and refetches immediately on purch
       expect(previewCalls).toBe(2);
       expect(screen.queryByText("Undo receipt import")).toBeNull();
     });
+  } finally {
+    restore();
+    harness.dispose();
+  }
+});
+
+it.each([
+  ["and it goes away", null],
+  [
+    "and says why a later edit blocks it",
+    "EXP-4K7M was changed after Pi named it. Undo is refused.",
+  ],
+])("undoes a charge filled in from a billing page %s", async (_, refusal) => {
+  const harness = createBrowserTestHarness();
+  const receiptRef = `repair_${"a".repeat(32)}`;
+  const at = { purchaseShortcode: "PUR-4K7M", receiptRef };
+  const calls: unknown[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "run.importUndoPreview")
+      return {
+        ok: true,
+        data: {
+          receiptImport: null,
+          repairWrites:
+            calls.length && !refusal
+              ? []
+              : [
+                  {
+                    ...at,
+                    kind: "fill_from_billing",
+                    itemCount: 1,
+                    undone: false,
+                  },
+                ],
+        },
+      };
+    if (operation !== "run.undoRepairWrite")
+      throw new Error(`Unexpected operation: ${operation}`);
+    calls.push(input);
+    return refusal
+      ? {
+          ok: false,
+          error: {
+            message: refusal,
+            code: "CONFLICT",
+            reason: "CONSTRAINT_VIOLATION",
+          },
+        }
+      : { ok: true, data: { ...at, replayed: false } };
+  });
+  try {
+    render(<ImportUndo id="PUR-4K7M" />, { wrapper: harness.wrapper });
+    fireEvent.click(await screen.findByText("Undo billing details"));
+    fireEvent.click(screen.getByText("Keep details"));
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByText("Undo billing details"));
+    fireEvent.click(screen.getByText("Restore charge"));
+    await waitFor(() =>
+      expect(screen.queryByText("Restore charge")).toBeNull(),
+    );
+    expect(screen.queryByRole("alert")?.textContent ?? "").toContain(
+      refusal ?? "",
+    );
+    expect(screen.queryByText("Undo billing details")).toBeNull();
+    expect(calls).toEqual([at]);
   } finally {
     restore();
     harness.dispose();
