@@ -225,7 +225,7 @@ export async function renderEvidenceControls(
       const site = displayDomain(origin);
       const [action, text] =
         status === "denied"
-          ? [`${site} blocked`, "This site is blocked in Capture settings."]
+          ? [`${site} not opened`, "Cubby doesn’t open this address."]
           : status === "permission_missing"
             ? [`Allow ${site}`, "Allow site access to check incoming packages."]
             : [
@@ -382,7 +382,7 @@ function wireAccess() {
 /** The account named beside the Disable button. */
 let shownGrantId: string | null = null;
 
-/** The connection controls: pause, server, blocked sites and disable. */
+/** The connection controls: pause, server, browsers and disable. */
 export function renderConnectionSettings(state: ExtensionState) {
   const { connection } = state;
   const config = state.config?.config ?? null;

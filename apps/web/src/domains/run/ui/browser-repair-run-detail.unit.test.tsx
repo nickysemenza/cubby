@@ -545,7 +545,6 @@ describe("bound order import via Chrome", () => {
                   deviceLabel: null,
                   memberName: null,
                   paused: false,
-                  deniedDomains: [],
                 },
               },
             }),

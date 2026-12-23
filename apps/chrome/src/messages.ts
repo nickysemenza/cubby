@@ -34,8 +34,6 @@ export type Detected = {
   snippet?: string;
   /** True when the page looks like a sign-in wall or CAPTCHA challenge. */
   challenge?: boolean;
-  /** True when the page looks like a multi-record inbox/workspace view (never saved by itself). */
-  multiRecord?: boolean;
   /** Read before it had finished loading. */
   partial?: boolean;
 };
@@ -117,11 +115,11 @@ export function contextRequest(detected: Detected): ContextRequest {
     .map((id) => id.trim())
     .filter((id) => id && id.length <= 64)
     .slice(0, 60);
-  // Account resolution needs only the host. History paths and canonical
-  // links may carry access credentials, even when there is no query string.
+  // The title of an order list names no product or recipe. Sent along, it would
+  // start a search for similar ones.
   if (detected.kind === "order_list")
     return {
-      url: new URL("/", detected.pageUrl).href,
+      url: detected.pageUrl,
       ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
     };
   return {

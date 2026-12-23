@@ -33,7 +33,7 @@ import {
 import { purchaseShortcodeFor } from "./mock-cubby.ts";
 
 /**
- * Passive order capture on any non-denied HTTPS store, offline knownIndex
+ * Passive order capture on any HTTPS store, offline knownIndex
  * badges, and the switches that stop capture. Every page is synthetic.
  */
 
@@ -113,7 +113,7 @@ test("without Chrome host access, a connected extension reads no store page and 
   }
 });
 
-test("any non-denied store's order page is sent once with its order number, locator, fingerprint and lines; a revisit is deduplicated and an in-page route change is captured", async () => {
+test("any store's order page is sent once with its order number, locator, fingerprint and lines; a revisit is deduplicated and an in-page route change is captured", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
   try {
@@ -295,27 +295,10 @@ test("revocation in Cubby stops collection", async () => {
 
 const orderUrlFor = (orderId: string) => `${ACCOUNT}/orders/${ORDERS[orderId]}`;
 
-test("denying a store, the local pause, or disconnecting stops collection", async () => {
+test("the local pause or disconnecting stops collection", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    harness.mock.setConfig((config) => {
-      config.settings.deniedDomains = ["shop.example"];
-      config.effectiveDeniedDomains = ["blocked.example", "shop.example"];
-    });
-    await options.reload();
-    await expect(options.locator("#connection-status")).toHaveText("Connected");
-    await visit(harness, ORDER_URL);
-    await quiet();
-    expect(harness.mock.clips).toHaveLength(0);
-
-    harness.mock.setConfig((config) => {
-      config.settings.deniedDomains = [];
-      config.effectiveDeniedDomains = ["blocked.example"];
-    });
-    await options.bringToFront();
-    await options.reload();
-    await openSettings(options);
     await options.getByLabel("Pause this browser").check();
     await expect(options.locator("#connection-status")).toHaveText(
       "Connected · Paused",

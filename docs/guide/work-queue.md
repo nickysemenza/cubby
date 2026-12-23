@@ -433,12 +433,8 @@ holds for Pi's own fills too.
 
 A page counts as a billing history when a table has a date, a description and
 an amount column, and none for orders, items or quantities. HTML tables and
-ARIA tables and grids are read. Before Cubby stores such a page for a Run, it
-drops everything but its address and the rows that fit a Purchase the Run may
-fill, and deletes the page's uploaded pictures. No other row reaches Pi, a log
-or the database. An order history whose table has no such order column is cut
-the same way, so a Run on the whole account can miss orders there. A history made of plain
-blocks is not recognized. It is stored like any other page, and fills nothing.
+ARIA tables and grids are read. A history made of plain blocks is not
+recognized and fills nothing. The page is stored for the Run like any other.
 
 The Run can also save an order page it already read as the page of its
 Purchase, with `run.save_order_page`. The link is the page's own address. A

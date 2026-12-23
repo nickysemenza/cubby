@@ -63,7 +63,6 @@ async function serveFixtures(harness: Harness) {
   await harness.serve(RECIPE_URL, recipePage);
   await harness.serve(THANKS_URL, thanksPage);
   await harness.serve(AUTH_URL, thanksPage);
-  await harness.serve("https://blocked.example/order-confirmation", thanksPage);
 }
 
 const badgeText = (harness: Harness, page: Page) =>
@@ -502,9 +501,6 @@ test("Cubby fetches a saved recipe's photo, and the browser sends its own only w
   const harness = await launch("consented");
   try {
     await serveFixtures(harness);
-    harness.mock.setConfig((config) => {
-      config.settings.deniedDomains = ["blocked.example"];
-    });
     const source = "https://recipes.example/soup.png?token=synthetic";
     await harness.serve(source, PNG, "image/png");
     const options = await connect(harness);
@@ -516,12 +512,10 @@ test("Cubby fetches a saved recipe's photo, and the browser sends its own only w
     /** Saves a recipe, up to where Cubby is asked for its photo. */
     const saveSoup = async (path: string, fails?: number) => {
       const pageUrl = `https://recipes.example/recipe/${path}`;
-      const photos = [source, "https://img.blocked.example/soup.png"].map(
-        (src) => `<meta property="og:image" content="${src}" />`,
-      );
+      const photo = `<meta property="og:image" content="${source}" />`;
       await harness.serve(
         pageUrl,
-        recipePage.replace("</head>", `${photos.join("")}</head>`),
+        recipePage.replace("</head>", `${photo}</head>`),
       );
       let release = () => {};
       const until = new Promise<void>((resolve) => (release = resolve));
@@ -574,7 +568,6 @@ test("Cubby fetches a saved recipe's photo, and the browser sends its own only w
     await expect(note).toHaveText(
       /^Saved recipe to Cubby\..* The photo wasn’t saved\.$/u,
     );
-    expect(JSON.stringify(clips())).not.toContain("blocked.example");
   } finally {
     await harness.cleanup();
   }
@@ -798,7 +791,7 @@ function pageIndependent(call: Call) {
   return true;
 }
 
-test("the deny list keeps auth and denied pages unread, and the checkout badge stays local", async () => {
+test("sign-in pages stay unread, and the checkout badge stays local", async () => {
   const harness = await launch("consented");
   try {
     await serveFixtures(harness);
@@ -809,15 +802,10 @@ test("the deny list keeps auth and denied pages unread, and the checkout badge s
     const thanks = await visit(harness, THANKS_URL);
     await expect.poll(() => badgeText(harness, thanks)).toBe("+");
 
-    // The same page on a sign-in host, or on a domain Cubby denies, does nothing.
+    // The same page on a sign-in host does nothing.
     const auth = await visit(harness, AUTH_URL);
-    const blocked = await visit(
-      harness,
-      "https://blocked.example/order-confirmation",
-    );
     await quiet();
     expect(await badgeText(harness, auth)).toBe("");
-    expect(await badgeText(harness, blocked)).toBe("");
     expect(
       harness.mock.calls
         .slice(before)
@@ -826,36 +814,34 @@ test("the deny list keeps auth and denied pages unread, and the checkout badge s
         ),
     ).toEqual([]);
 
-    for (const page of [auth, blocked]) {
-      const sent = harness.mock.calls.length;
-      await popupFor(options, page);
-      await expect(options.locator("#answer-title")).toHaveText(
-        "Cubby doesn’t read this page",
+    const sent = harness.mock.calls.length;
+    await popupFor(options, auth);
+    await expect(options.locator("#answer-title")).toHaveText(
+      "Cubby doesn’t read this page",
+    );
+    const clip = await options.evaluate(async (url) => {
+      const [tab] = (await chrome.tabs.query({})).filter(
+        (candidate) => candidate.url === url,
       );
-      const clip = await options.evaluate(async (url) => {
-        const [tab] = (await chrome.tabs.query({})).filter(
-          (candidate) => candidate.url === url,
-        );
-        return chrome.runtime.sendMessage({
-          type: "clip",
-          tabId: tab!.id,
-          destination: "auto",
-        });
-      }, page.url());
-      expect(clip).toMatchObject({
-        ok: false,
-        message: "Cubby doesn’t read this page.",
+      return chrome.runtime.sendMessage({
+        type: "clip",
+        tabId: tab!.id,
+        destination: "auto",
       });
-      expect(
-        harness.mock.calls
-          .slice(sent)
-          .filter(
-            (call) =>
-              !pageIndependent(call) &&
-              !/\/(?:config|heartbeat)$/u.test(call.path),
-          ),
-      ).toEqual([]);
-    }
+    }, auth.url());
+    expect(clip).toMatchObject({
+      ok: false,
+      message: "Cubby doesn’t read this page.",
+    });
+    expect(
+      harness.mock.calls
+        .slice(sent)
+        .filter(
+          (call) =>
+            !pageIndependent(call) &&
+            !/\/(?:config|heartbeat)$/u.test(call.path),
+        ),
+    ).toEqual([]);
   } finally {
     await harness.cleanup();
   }

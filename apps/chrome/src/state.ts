@@ -184,9 +184,6 @@ export function isCurrentConfig(value: unknown): value is CaptureConfig {
     config &&
     config.version === 2 &&
     config.grant &&
-    config.settings &&
-    Array.isArray(config.settings.deniedDomains) &&
-    Array.isArray(config.effectiveDeniedDomains) &&
     config.knownIndex &&
     Array.isArray(config.knownIndex.hashes),
   );
@@ -208,7 +205,7 @@ export async function prepareStorage() {
   const { config } = await chrome.storage.local.get("config");
   if (config !== undefined && !currentCachedConfig(config))
     await chrome.storage.local.remove("config");
-  // Order-history checks kept private store addresses here. Carriers were once
+  // Order-history checks once kept store addresses here. Carriers were
   // chosen and paused for each connection.
   const stored = await chrome.storage.local.get(null);
   const stale = Object.keys(stored).filter((key) =>

@@ -507,10 +507,6 @@ async function passiveStillValid(
   url: string,
   orderId: string,
 ): Promise<string | null> {
-  const sync = await syncConfig(binding.connection, { force: true }).catch(
-    () => null,
-  );
-  if (sync?.status !== "ok") return "disconnected";
   const state = await readState();
   if (
     !state.connection ||
@@ -541,7 +537,7 @@ async function passiveStillValid(
  * ordinary pages):
  * - Updates the offline `✓` badge from `knownIndex`.
  * - Runs a cheap `"probe"` DOM read + deterministic Rust `PassiveDecision`
- *   (no site blocklists).
+ *   on any site.
  * - `"suggest"` lights a local `+` badge (zero network).
  * - `"capture"` upgrades to a full `"evidence"` read, re-verifies eligibility,
  *   ETag-revalidates config, and clips.
@@ -569,8 +565,8 @@ async function onPageSettled(
     !onCubby(url, cached.connection.origin) &&
     !isConfigUsableForSettledPage(cached.config)
   ) {
-    // Cached config is missing or stale; refresh via ETag BEFORE reading the
-    // DOM so policy changes apply. Paths that send data revalidate again.
+    // Cached config is missing or stale; refresh via ETag before reading the
+    // DOM, so a disabled browser stops. Paths that send data revalidate again.
     const live = await usableConnection();
     if (!live) return null;
     cached = await readState();
@@ -607,8 +603,8 @@ async function onPageSettled(
       : null;
   }
 
-  // Confirmed qualifying receipt locally — now ETag-revalidate consent/deny-list
-  // fresh from Cubby before doing a full evidence read or staging any media.
+  // Confirmed qualifying receipt locally: now ask Cubby whether this browser is
+  // still enabled, before a full evidence read or staging any media.
   const connection = await usableConnection({ force: true });
   if (!connection || onCubby(url, connection.origin)) return null;
   const binding = await passiveBinding(connection);
@@ -741,20 +737,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  const deniedSignature = (value: unknown) => {
-    const config = (value as CachedConfig | undefined)?.config;
-    if (!config) return "";
-    return JSON.stringify([
-      config.settings.deniedDomains,
-      config.knownIndex.hashes.length,
-    ]);
-  };
-  const policyChanged =
+  const knownCount = (value: unknown) =>
+    (value as CachedConfig | undefined)?.config.knownIndex.hashes.length;
+  const indexChanged =
     Boolean(changes["config"]?.newValue) &&
-    deniedSignature(changes["config"]?.oldValue) !==
-      deniedSignature(changes["config"]?.newValue);
+    knownCount(changes["config"]?.oldValue) !==
+      knownCount(changes["config"]?.newValue);
   const resumed = changes["paused"]?.newValue === false;
-  if (!policyChanged && !resumed) return;
+  if (!indexChanged && !resumed) return;
   void (async () => {
     try {
       const [tab] = await chrome.tabs.query({
@@ -808,17 +798,11 @@ async function detect(tabId: number): Promise<Detected | null> {
     orderLocatorUrl: null,
   };
   if (inspection.challenge) return { ...bare, kind: "page", challenge: true };
-  // Route competing order IDs to the store account. Never send speculative
-  // candidates, a receipt snippet or a private path in context.
-  const multiRecord = Boolean(bundle.passiveContext?.multiRecordView);
+  // Competing order IDs name no one order, so the store account answers.
   if (inspection.kind === "order" && reviewKind(inspection) === "order_list")
-    return {
-      ...bare,
-      kind: "order_list",
-      title: bundle.title,
-      ...(multiRecord ? { multiRecord } : {}),
-    };
-  // Only recognized commerce and recipe pages need a short text snippet.
+    return { ...bare, kind: "order_list", title: bundle.title };
+  // The snippet only feeds the search for a similar product or recipe, so a page
+  // that is neither sends none. Cubby offers a billing page's charges only then.
   const allowSnippet =
     inspection.kind === "product" ||
     inspection.kind === "recipe" ||
@@ -845,7 +829,6 @@ async function detect(tabId: number): Promise<Detected | null> {
     ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
     passiveDecision: inspection.passiveDecision,
     ...(snippet ? { snippet } : {}),
-    ...(multiRecord ? { multiRecord: true } : {}),
   };
 }
 
@@ -1022,7 +1005,6 @@ async function handleBridgeCommand(
             deviceLabel: null,
             memberName: null,
             paused: false,
-            deniedDomains: [],
           },
         };
       }
@@ -1038,7 +1020,6 @@ async function handleBridgeCommand(
             state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
           paused: state.paused,
-          deniedDomains: config?.settings.deniedDomains ?? [],
         },
       };
     }
@@ -1152,11 +1133,7 @@ function sanitizeInvestigateUrl(
   if (isDenied(rawUrl, state) || onCubby(rawUrl, cubbyOrigin)) return undefined;
   const parsed = new URL(rawUrl);
   parsed.hash = "";
-  const denied = [
-    ...(state.config?.config.effectiveDeniedDomains ?? []),
-    ...(state.config?.config.settings.deniedDomains ?? []),
-  ];
-  if (safeOrderDetailUrl(parsed.href, parsed.href, denied)) {
+  if (safeOrderDetailUrl(parsed.href, parsed.href)) {
     return parsed.href;
   }
   return bareUrl(parsed.href) ?? undefined;
@@ -1389,7 +1366,7 @@ async function handle(
       );
     }
     case "open-url-tab": {
-      // Without a live account there is no block list to check against.
+      // A disabled browser opens nothing.
       const bound = await popupGrant();
       if (
         !bound.ok ||

@@ -26,7 +26,7 @@ import { ledgerParty, run as runTable } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createLogger } from "~/server/observability/log";
 
-import { onlyTheseCharges } from "../policy/billing-row";
+import { hasRowOf, listsCharges } from "../policy/billing-row";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { fenceGrant } from "../repo/grants";
 import { chargeLabel, memberCharges } from "../repo/open-charges";
@@ -74,7 +74,7 @@ export async function fillCharges(
     truncated: false,
     observedAt: new Date().toISOString(),
   };
-  if (onlyTheseCharges(page, []) === page)
+  if (!listsCharges(page))
     throw new ClipRefusal(
       "conflict",
       "This page has no list of charges Cubby can read. Open the store’s billing history, then try again.",
@@ -85,9 +85,7 @@ export async function fillCharges(
       ? await memberCharges(db, member, store.vendor.vendorIds)
       : [];
   timing.mark("chargesMs");
-  const listed = open.filter((charge) =>
-    onlyTheseCharges(page, [charge]).tables.some(({ rows }) => rows.length > 1),
-  );
+  const listed = open.filter((charge) => hasRowOf(page, charge));
   if (store.kind !== "resolved" || !open.length)
     throw new ClipRefusal(
       "conflict",

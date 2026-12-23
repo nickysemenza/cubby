@@ -66,14 +66,12 @@ import {
 import { loadLinkedPhotos } from "./linked-photos.ts";
 import {
   carrierEligibility,
-  deniedDomains,
   hasHostPermission,
   isCubbyOrigin,
   isDenied,
 } from "./config-sync.ts";
 import {
   displayDomain,
-  hostMatches,
   hostOf,
   isSharedCommercePage,
   safeOrderDetailUrl,
@@ -500,11 +498,7 @@ async function signInTab(site: string, landed?: string) {
   const at = tab && (tab.pendingUrl || tab.url);
   if (at && (await hash(at)) === page) return id;
   if (!landed || !agentTab) return;
-  // Sign-in addresses always count as denied. Check only whose site it is.
-  const { connection, config } = await readState();
-  const host = hostOf(landed) ?? "";
-  if (isCubbyOrigin(landed, connection)) return;
-  if (deniedDomains(config?.config).some((d) => hostMatches(host, d))) return;
+  if (isCubbyOrigin(landed, (await readState()).connection)) return;
   await chrome.storage.session.set({ [key]: [agentTab, await hash(landed)] });
   agentTab = undefined;
   await writeRunnerSession(null);
@@ -1379,18 +1373,13 @@ function sanitizeObservedUrl(rawUrl: string | undefined): string | undefined {
 function canonicalAgentHref(
   rawHref: string,
   pageUrl: string,
-  extraDenied: readonly string[],
   orderId?: string,
 ) {
-  if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied, "observed", orderId))
-    return null;
+  if (!safeOrderDetailUrl(rawHref, pageUrl, "observed", orderId)) return null;
   return verifiedPageUrl(rawHref);
 }
 
-function agentLinksFromBundle(
-  bundle: PageBundle,
-  extraDenied: readonly string[],
-) {
+function agentLinksFromBundle(bundle: PageBundle) {
   const seen = new Set<string>();
   // Document citations may include collapsed content. Only the visible
   // navigation reader checks interactivity and can grant a follow reference.
@@ -1401,7 +1390,6 @@ function agentLinksFromBundle(
     const cleanHref = canonicalAgentHref(
       link.href,
       bundle.pageUrl,
-      extraDenied,
       bundle.orderRows.find(
         (row) => !row.conflictingDetail && row.detailUrl === link.href,
       )?.orderId,
@@ -1531,14 +1519,12 @@ function observationNavigation(
   postState: ExtensionState,
   safeUrl: string,
 ) {
-  const denied = deniedDomains(postState.config?.config);
-  const links = agentLinksFromBundle(bundle, denied);
+  const links = agentLinksFromBundle(bundle);
   const visibleOrders = pairVisibleOrderLinks(
     inspection,
     links,
     postState,
     safeUrl,
-    denied,
   );
   return { links, visibleOrders };
 }
@@ -1548,7 +1534,6 @@ function pairVisibleOrderLinks(
   links: ReturnType<typeof agentLinksFromBundle>,
   postState: Awaited<ReturnType<typeof readState>>,
   pageUrl: string,
-  extraDenied: readonly string[],
 ): { orderId: string; linkRef: string }[] {
   if (inspection.kind !== "order_list" || !inspection.visibleOrders.length)
     return [];
@@ -1558,7 +1543,7 @@ function pairVisibleOrderLinks(
   const refs = new Map(links.map(({ href, ref }) => [href, ref]));
   const owners = new Map<string, string | null>();
   for (const { orderId, detailUrl } of inspection.visibleOrders) {
-    const href = canonicalAgentHref(detailUrl, pageUrl, extraDenied, orderId);
+    const href = canonicalAgentHref(detailUrl, pageUrl, orderId);
     if (!href || isDenied(href, postState) || !orderKey(orderId)) continue;
     const ref = refs.get(href);
     if (ref) owners.set(ref, owners.has(ref) ? null : orderId);
@@ -1689,7 +1674,7 @@ async function executeClaimedAgentCommand(
 }
 
 // Resolve only declared image candidates in the worker under the same
-// deny policy as media staging. The injected reader rechecks the live slot.
+// address checks as media staging. The injected reader rechecks the live slot.
 async function permittedGallery(
   tabId: number,
   documentId: string,
@@ -2240,11 +2225,7 @@ async function executeEvidenceClaim(
         !tab.active &&
         !tab.pendingUrl &&
         !isCubbyOrigin(tab.url, state.connection) &&
-        verificationDestination(
-          url,
-          tab.url,
-          deniedDomains(state.config?.config),
-        ) &&
+        verificationDestination(url, tab.url) &&
         (humanUrl(tab.url) || !isDenied(tab.url, state)) &&
         owns(ownedTab)
       ) {

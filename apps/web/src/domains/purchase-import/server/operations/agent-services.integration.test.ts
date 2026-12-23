@@ -124,7 +124,6 @@ import {
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  image as imageTable,
   email as emailTable,
   emailPurchaseLink,
   expense,
@@ -9426,104 +9425,6 @@ ending with 4242`.replaceAll("\n", "\r\n"),
     },
     180000,
   );
-
-  it("stores no row or picture of a billing history that a started Run may not fill", async () => {
-    const { party, env } = await services();
-    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    const target = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic plan",
-    });
-    const url = "https://shop.example.com/billing";
-    const instance = await resolveBrowserInstance(
-      ctx.db,
-      ctx.actor.userId,
-      crypto.randomUUID(),
-      { autoRegister: true },
-    );
-    if (instance.kind !== "active") throw new Error("Expected test grant");
-    const picture = await createPendingImageRecord(ctx.db, {
-      key: crypto.randomUUID(),
-      filename: "photo.png",
-      size: 67,
-      contentType: "image/png",
-    });
-    await getDb(ctx.db).insert(browserMediaReservation).values({
-      imageId: picture.id,
-      grantId: instance.grant.id,
-      userId: ctx.actor.userId,
-      ledgerPartyId: party.id,
-      contentType: "image/png",
-      byteLength: 67,
-    });
-    const bindings = {
-      ...env,
-      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
-        send: vi.fn(async () => {}),
-      }),
-    };
-    const header = ["Date", "Description", "Amount", "Status"];
-    const { runId } = await withCfEnv(bindings, () =>
-      startBrowserInvestigateFromGrant(
-        ctx.db,
-        {
-          grantId: instance.grant.id,
-          deviceLabel: "Chrome",
-          member: instance.member,
-          memberName: instance.memberName,
-        },
-        {
-          targetKind: "product",
-          shortcode: parseShortcodeFor("product", target.shortcode),
-          mode: "repair",
-          url,
-          initialObservation: {
-            url,
-            finalUrl: url,
-            origin: new URL(url).origin,
-            kind: "page",
-            title: "Glaze Club",
-            text: "Glaze Club",
-            headings: [],
-            tables: [
-              {
-                rows: [
-                  header,
-                  ["March 4, 2026", "Glaze Club", "$12.00", "Paid"],
-                ],
-              },
-            ],
-            identifiers: {},
-            links: [],
-            images: [
-              {
-                ref: "i1",
-                src: `${url}.png`,
-                alt: "",
-                width: 24,
-                height: 24,
-                stagedMediaKey: parseShortcodeFor("image", picture.shortcode),
-              },
-            ],
-            observedAt: new Date().toISOString(),
-            challenge: { detected: false },
-            truncated: false,
-          },
-        },
-      ),
-    );
-    const [seed] = await getDb(ctx.db)
-      .select()
-      .from(browserAgentCommand)
-      .where(eq(browserAgentCommand.runId, parseEntityId("run", runId)));
-    expect(seed!.observation).toMatchObject({
-      finalUrl: url,
-      tables: [{ rows: [header] }],
-    });
-    expect(JSON.stringify(seed)).not.toContain("Glaze");
-    expect(
-      await getDb(ctx.db).$count(imageTable, eq(imageTable.id, picture.id)),
-    ).toBe(0);
-  });
 
   it("joins repeated Capture starts and reuses only the latest fresh observation in scope", async () => {
     const { party, env } = await services();

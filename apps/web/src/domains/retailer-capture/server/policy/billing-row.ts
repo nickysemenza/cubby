@@ -6,7 +6,7 @@ import { foldTitle } from "./order-item-evidence";
 import { cardEndingsIn, FOREIGN_CURRENCY, orderIdsIn } from "./printed-order";
 
 /** A store's billing history: a table of charges with a date, a description
- * and an amount. Only the rows of open charges are ever kept. */
+ * and an amount. */
 
 export type Charge = { date: string; amountMinor: bigint };
 type Table = BrowserCommandObservation["tables"][number];
@@ -93,51 +93,15 @@ const chargeTables = (page: BrowserCommandObservation): Charges[] =>
     ? page.tables.flatMap((table) => chargesIn(table) ?? [])
     : [];
 
-/**
- * A billing history without anything but the rows of these charges. Every
- * other page is returned as it is. This runs before a page is stored, so that
- * nothing else of the history is.
- */
-export function onlyTheseCharges(
-  page: BrowserCommandObservation,
-  charges: readonly Charge[],
-): BrowserCommandObservation {
-  const tables = chargeTables(page);
-  if (!tables.length) return page;
-  const kept = tables.map(({ header, body, isOf, isCut }) => {
-    const rows = body.filter((row) =>
-      charges.some((charge) => isOf(row, charge)),
-    );
-    // Its next row, which Capture did not read, could be of the same charge.
-    const isOpen = isCut && (!rows.length || rows.at(-1) === body.at(-1));
-    return { rows: [header, ...rows.flat()], isOpen };
-  });
-  const isOpen = kept.some((table) => table.isOpen);
-  const { url, finalUrl, origin, kind, incomplete, challenge, observedAt } =
-    page;
-  return {
-    url,
-    finalUrl,
-    origin,
-    kind,
-    title: "Billing history",
-    headings: [],
-    text: [
-      "A billing history. Cubby kept only the rows with the date and amount of a purchase this Run may fill.",
-      isOpen && "The table is longer than Capture reads.",
-    ]
-      .filter(Boolean)
-      .join(" "),
-    tables: kept.map(({ rows }) => ({ rows })),
-    identifiers: {},
-    links: [],
-    images: [],
-    ...(incomplete && { incomplete }),
-    challenge,
-    truncated: isOpen,
-    observedAt,
-  };
-}
+/** Whether the page lists charges, as a store's billing history does. */
+export const listsCharges = (page: BrowserCommandObservation) =>
+  chargeTables(page).length > 0;
+
+/** Whether a row of the page has this charge's date and amount. */
+export const hasRowOf = (page: BrowserCommandObservation, charge: Charge) =>
+  chargeTables(page).some(({ body, isOf }) =>
+    body.some((row) => isOf(row, charge)),
+  );
 
 /** What the history says one charge was for, or why that is in doubt. */
 export function describeCharge(
@@ -167,7 +131,15 @@ export function describeCharge(
   const [first] = found;
   if (!first)
     return unclear("No row has the date and amount of this purchase.");
-  if (page.truncated)
+  // The next row, which Capture did not read, could be of the same charge.
+  const goesOn = tables.some(({ body, isOf, isCut }) => {
+    const last = body.at(-1);
+    return (
+      isCut &&
+      (!body.some((row) => isOf(row, charge)) || (last && isOf(last, charge)))
+    );
+  });
+  if (goesOn)
     return unclear(
       "The history is longer than Capture reads, and another row could be of this charge.",
     );

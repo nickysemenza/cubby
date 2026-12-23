@@ -83,21 +83,21 @@ remove a permission before submitting if nothing uses it.
 
 **Single purpose.** Cubby Capture saves receipts, products and recipes to a household’s Cubby account. It helps members investigate purchases and shipments using evidence from pages their browser can access.
 
-| Permission           | Justification                                                                                                                                                                |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`            | Keep the installation ID, cached policy and index, tracking-site choices, pause state and recent activity.                                                                   |
-| `scripting`          | Read compact page evidence for clips, completed receipts and authorized investigations.                                                                                      |
-| `activeTab`          | Inspect the current page when the member opens Capture.                                                                                                                      |
-| `alarms`             | Refresh policy, report browser availability and check for queued work when the service worker wakes.                                                                         |
-| `tabGroups`          | Group tabs opened for browser investigations.                                                                                                                                |
-| `contextMenus`       | Offer Capture actions from the page menu.                                                                                                                                    |
-| `nativeMessaging`    | Communicate with the local Capture companion for supported desktop commands and updates.                                                                                     |
-| `sidePanel`          | Keep the member’s investigation and recent activity available across pages.                                                                                                  |
-| `https://*/*` (host) | Read receipts on eligible sites, stage product images, fetch Cubby context and visit authorized order and shipment pages. Site restrictions and the deny policy still apply. |
+| Permission           | Justification                                                                                                                                                                                 |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`            | Keep the installation ID, cached settings and index, tracking-site choices, pause state and recent activity.                                                                                  |
+| `scripting`          | Read compact page evidence for clips, completed receipts and authorized investigations.                                                                                                       |
+| `activeTab`          | Inspect the current page when the member opens Capture.                                                                                                                                       |
+| `alarms`             | Refresh settings, report browser availability and check for queued work when the service worker wakes.                                                                                        |
+| `tabGroups`          | Group tabs opened for browser investigations.                                                                                                                                                 |
+| `contextMenus`       | Offer Capture actions from the page menu.                                                                                                                                                     |
+| `nativeMessaging`    | Communicate with the local Capture companion for supported desktop commands and updates.                                                                                                      |
+| `sidePanel`          | Keep the member’s investigation and recent activity available across pages.                                                                                                                   |
+| `https://*/*` (host) | Read receipts on eligible sites, stage product images, fetch Cubby context and visit authorized order and shipment pages. Chrome site access still applies, and sign-in pages are never read. |
 
 **Remote code.** Review the packaged scripts and bundled WebAssembly. The extension page policy permits `'wasm-unsafe-eval'` to compile the bundled reader. The native installer is a separate macOS distribution path.
 
-**Data usage.** Review website content, browsing activity, purchase history, account identifiers, images and any personal information in receipts against the current build and privacy policy. Include automatic receipt detection, background checks and any processing of selected evidence by configured AI providers. Describe the Cubby session and installation grant. See [Capture behavior and storage](../../apps/chrome/README.md) before completing the disclosure.
+**Data usage.** Recheck the saved answers before the next submission: Capture now sends whole billing histories and the address of an order history. Review website content, browsing activity, purchase history, account identifiers, images and any personal information in receipts against the current build and privacy policy. Include automatic receipt detection, background checks and any processing of selected evidence by configured AI providers. Describe the Cubby session and installation grant. See [Capture behavior and storage](../../apps/chrome/README.md) before completing the disclosure.
 
 ## Updates
 

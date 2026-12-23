@@ -1,3 +1,4 @@
+import { billingLookup } from "@cubby/schemas/testing/capture";
 import {
   connect,
   fireAlarm,
@@ -34,13 +35,13 @@ function queueRead(
   });
 }
 
-test("a Run can revisit a visible section beyond the text limit without widening private access", async ({
+test("a Run can revisit a visible section beyond the text limit without reading hidden parts", async ({
   page,
 }) => {
   await page.route("https://fixture.test/**", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<main><h1>Overview</h1><p>${"intro ".repeat(100)}</p><section data-private><h2>Statement</h2>private note</section><h2>Statement</h2><p data-sensitive>secret</p><p>Amount paid</p><h3>Taxes</h3><h3>Taxes</h3></main>`,
+      body: `<main><h1>Overview</h1><p>${"intro ".repeat(100)}</p><section aria-hidden="true"><h2>Statement</h2>private note</section><h2>Statement</h2><p aria-hidden="true">secret</p><p>Amount paid</p><h3>Taxes</h3><h3>Taxes</h3></main>`,
     }),
   );
   await page.goto("https://fixture.test/records");
@@ -80,7 +81,7 @@ test("rereading a heading can reach links beyond the initial page budget", async
       <a title="Delete item" href="/dossier/23">Dossier 23</a>
       <div onclick="return false"><a href="/dossier/24">Dossier 24</a></div>
       <a href="/dossier/25"><span style="opacity:0">Dossier 25</span></a>
-      <a data-private href="/dossier/27">Private</a>
+      <a aria-hidden="true" href="/dossier/27">Private</a>
       <a href="/dossier/28" inert>Inactive</a>
       <a href="/dossier/29">Dossier 29</a>
       <h3>Repeated</h3><h3>Repeated</h3></main>`,
@@ -878,7 +879,7 @@ test("identical visible links keep the correct position after navigation reorder
     route.fulfill({
       contentType: "text/html",
       body: `<main>
-    <article><h2>Record Alpha</h2><span data-private>private</span> Paid   🟦 <a href="/docs/81"><span style="opacity:0">Hidden</span><span>View</span> details</a></article>
+    <article><h2>Record Alpha</h2><span data-private data-sensitive>marked</span> Paid   🟦 <a href="/docs/81"><span style="opacity:0">Hidden</span><span>View</span> details</a></article>
     <article><h2>Record Beta</h2><a onclick="return false" href="/invalid">View details</a> <a href="/docs/92" style="display:inline-flex"><span>View</span><span>details</span></a></article>
     <nav><a href="/index">Index</a></nav></main>`,
     }),
@@ -892,7 +893,7 @@ test("identical visible links keep the correct position after navigation reorder
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
   const full = await read(500);
-  expect(full.compactText).not.toContain("private");
+  expect(full.compactText).toContain("marked");
   const offsets = (bundle: typeof full) =>
     bundle.links
       ?.filter((link) => link.text === "View details")
@@ -993,7 +994,7 @@ for (const [name, title, table] of [
   test(`a billing page of ${name} rows gets one button, which sends them even when the popup closes`, async () => {
     const harness = await launch("consented");
     const { mock } = harness;
-    const url = "https://account.store.example/billing";
+    const { url } = billingLookup;
     const charges = {
       title: "2 charges here need details",
       detail: "Open this store’s billing history to fill them in.",
@@ -1010,12 +1011,10 @@ for (const [name, title, table] of [
       await popupFor(options, tab);
       await expect(options.locator("#answer-title")).toHaveText(charges.title);
       await expect(options.locator("#answer")).toContainText(charges.detail);
-      expect(mock.callsTo("context").at(-1)!.body).toMatchObject({
-        url,
+      expect(mock.callsTo("context").at(-1)!.body).toEqual({
+        ...billingLookup,
         title,
-        match: "exact",
       });
-      expect(JSON.stringify(mock.calls)).not.toContain("Kiln");
 
       const button = options.getByRole("button", { name: charges.button });
       await button.click();
@@ -1619,7 +1618,7 @@ test("deep order cards require one visible printed number before the list bounda
       body: `<main>
    <article><p>Order number: SYN-1001</p>${nested("SYN-1001")}</article>
    <article><p>Order number: SYN-1002</p><p>Order number: SYN-1003</p>${nested("SYN-1002")}</article>
-   <article><p data-private>Order number: SYN-1004</p>${nested("SYN-1004")}</article>
+   <article><p aria-hidden="true">Order number: SYN-1004</p>${nested("SYN-1004")}</article>
    <article><p>Order number: SYN-1005</p>${nested("SYN-1006")}</article>
    <p>Order number: SYN-1007</p>${nested("SYN-1007")}
   </main>`,
@@ -2511,7 +2510,7 @@ test("investigation and evidence retain all collapsed details order lines on pro
           )
           .join("")}
         <details><summary>Account</summary>
-          <div data-private><a href="/products/private">Private item</a> $85.00</div>
+          <div aria-hidden="true"><a href="/products/private">Private item</a> $85.00</div>
         </details>
         <h2>Recommended for you</h2>
         <details><summary>Suggestions</summary>
@@ -2588,13 +2587,13 @@ test("investigation backfills missing image alt from exact visible matches witho
       body: `<title>Stoneware Mug</title>
       <meta property="og:image" content="https://fixture.test/img/cover.png?v=1">
       <main><h1>Stoneware Mug</h1>
-      <img data-private src="/img/cover.png?v=1" alt="Private cover" width="40" height="40">
+      <img hidden src="/img/cover.png?v=1" alt="Private cover" width="40" height="40">
       <img src="/img/cover.png?v=2" alt="Other query cover" width="40" height="40">
       <img src="/img/cover.png?v=1" alt="Stoneware mug cover" width="40" height="40">
       <img src="/img/detail.png?v=1" alt="" width="240" height="240">
       <img src="/img/detail.png?v=1" alt="Mug handle detail" width="40" height="40">
       <img src="/img/isolated.png?v=1" alt="" width="220" height="220">
-      <img data-private src="/img/isolated.png?v=1" alt="Private detail" width="40" height="40">
+      <img hidden src="/img/isolated.png?v=1" alt="Private detail" width="40" height="40">
       <img src="/img/isolated.png?v=2" alt="Other query detail" width="40" height="40">
       </main>`,
     });
@@ -2645,7 +2644,7 @@ test("repair keeps visible columns, blank cells and same-row product and image r
       url,
       `<title>Order #1042</title><main><h1>Order #1042</h1><table>
  <tr><th>Item</th><th>SKU</th><th>Price</th><th>Qty</th><th>Total</th></tr>
- <tr><td style="display:none">copy</td><td><a href="/private" aria-hidden="true" tabindex="-1"><img data-private src="https://cdn.shop.example/private.png" alt="Private"><img style="opacity:0" src="https://cdn.shop.example/hidden.png" alt="Hidden"><img src="https://cdn.shop.example/cup.png" alt="Blue cup" width="80" height="80"></a><a href="/products/hand-painted-blue-coffee-cup-1">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
+ <tr><td style="display:none">copy</td><td><a href="/private" aria-hidden="true" tabindex="-1"><img hidden src="https://cdn.shop.example/private.png" alt="Private"><img style="opacity:0" src="https://cdn.shop.example/hidden.png" alt="Hidden"><img src="https://cdn.shop.example/cup.png" alt="Blue cup" width="80" height="80"></a><a href="/products/hand-painted-blue-coffee-cup-1">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
  </table><a href="/products/abcdef0123456789abcdef0123456789">Private</a><p>Order total $10.00</p></main>`,
     );
     queueRead(mock, url, "store.example");
@@ -2743,7 +2742,7 @@ test("repair stages linked compact receipt photos beyond the gallery preview", a
           <img width="90" height="90" alt="Lid back" src="https://cdn.shop.example/photos/lid-back.png">
           <div><a href="/products/lid">Lid</a> Qty: 1 $6.00</div>
         </div>
-        <div data-private>
+        <div aria-hidden="true">
           <img width="90" height="90" alt="Private tray" src="https://cdn.shop.example/photos/private.png">
           <div><a href="/products/private">Private tray</a> Qty: 1 $7.00</div>
         </div>

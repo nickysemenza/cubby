@@ -1,10 +1,8 @@
 //! The strict JSON-LD allowlist of the extension's page reader
 //! (`compact-bundle.ts` `scrubLd`), applied again after
 //! the page: only schema.org types that describe a product, order, invoice or
-//! recipe, each with only the fields named for it, so contact, address,
-//! account, customer and loyalty fields and untyped objects never pass. URLs
-//! keep only origin and path; every other string is redacted. Scrubbing
-//! scrubbed output changes nothing.
+//! recipe, each with only the fields named for it, which bounds its size. URLs
+//! keep only origin and path. Scrubbing scrubbed output changes nothing.
 
 use crate::redact::{decode_strict, resolve};
 use crate::{js, lazy_regex};
@@ -782,9 +780,9 @@ mod tests {
             ),
             [json!({"@type": "Order", "orderStatus": {"@id": "https://schema.org/OrderReturned"}})]
         );
-        // Non-URL text in a URL field drops; email in text redacts; double-encoded
-        // email URLs drop, `@context` and `@type` strip query secrets, and enum URLs
-        // reject encoded emails.
+        // Non-URL text in a URL field drops; double-encoded email URLs drop,
+        // `@context` and `@type` strip query secrets, and enum URLs reject encoded
+        // emails.
         assert_eq!(
             scrub_json_ld(
                 &[json!({

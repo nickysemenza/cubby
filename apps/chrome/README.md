@@ -15,15 +15,15 @@ load `apps/chrome/dist` instead.
 Open the extension and sign in to Cubby in the same Chrome profile. Capture
 uses the existing Cubby session cookie and a non-secret installation ID. Use
 **Settings → Connections → Browser Companion** in Cubby to see connected
-browsers and manage excluded domains. The extension caches config with an
+browsers or turn one off. The extension caches config with an
 ETag and reports its version and Chrome host permissions in a heartbeat.
 
 The manifest requests HTTPS host access (`https://*/*`) for reading eligible
 pages and opening inactive evidence tabs. It also requests `activeTab`,
 `scripting`, `storage`, `alarms`, `tabGroups`, `contextMenus`,
-`nativeMessaging` and `sidePanel`. Chrome site access and Cubby's deny policy
-both apply. Cubby's own pages and sensitive sites such as bank, mail and
-sign-in pages are excluded. Development builds also allow local Cubby origins.
+`nativeMessaging` and `sidePanel`. Capture reads any HTTPS page Chrome lets it
+reach, mail and bank pages included. It never opens or reads Cubby's own pages,
+sign-in and CAPTCHA pages, IP addresses or internal hosts. Development builds also allow local Cubby origins.
 Scripts and WebAssembly ship in the extension.
 
 ## Clip and capture
@@ -40,7 +40,8 @@ of those can go to a project or task. Capture offers nothing to save on bank
 pages. Clips use `POST /api/capture/clip`.
 The page reader collects bounded text and tables, selected metadata, links
 and image candidates. It excludes form values, cookies and arbitrary script
-state. Images can be staged through `/api/capture/media-upload`.
+state. Text a page shows is sent as it is, a card number included. Images can
+be staged through `/api/capture/media-upload`.
 
 With a connected, unpaused browser and host access, passive capture probes
 settled pages locally. It requires a coherent receipt for a single order
@@ -100,7 +101,7 @@ number printed on the same card. It keeps both identifiers when the link
 also carries a purchase order ID.
 
 Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
-permission, deny policy and the landing page. The browser claims commands
+permission, blocked addresses and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to
 `/api/capture/commands/:id/result`. Cubby allows up to eight pages per Run
 or 64 for account reconciliation, including a page attached at launch.
@@ -262,7 +263,7 @@ release** to leave the local override.
 
 ### Local feedback loop
 
-Run a focused check with `pnpm --dir apps/chrome test tests/capture.spec.ts -g "any non-denied store" --workers=1`.
+Run a focused check with `pnpm --dir apps/chrome test tests/capture.spec.ts -g "any store" --workers=1`.
 This builds Capture, connects a disposable Chrome profile to a loopback
 mock and checks what the server received. For test-only edits, use
 `pnpm --dir apps/chrome exec playwright test` with the same filters to
@@ -319,8 +320,8 @@ file may contain private data, embedded frames and signed URLs. Keep it
 private and out of the corpus viewer.
 
 On a background investigation page, Capture can load a labelled placeholder's
-declared photo anonymously without a referrer. The URL must pass the browser
-deny policy and match a visible photo on the same CDN except for one path
+declared photo anonymously without a referrer. The URL must be one Capture
+may open and match a visible photo on the same CDN except for one path
 segment. Capture doesn't scroll the page.
 
 To check one or more saved photo pages against the current source, pass

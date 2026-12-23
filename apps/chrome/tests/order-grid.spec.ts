@@ -11,7 +11,7 @@ import {
 } from "./harness.ts";
 import { shopAccount } from "./mock-cubby.ts";
 
-test("a store order grid uses the host and visible order numbers and uploads nothing by itself", async () => {
+test("a store order grid sends its address and visible order numbers, and uploads nothing by itself", async () => {
   const harness = await launch("consented");
   try {
     const historyUrl = `${ACCOUNT}/account/orders`;
@@ -22,7 +22,7 @@ test("a store order grid uses the host and visible order numbers and uploads not
       total: "$" + (41 + i) + ".00",
     }));
     await harness.serve(
-      historyUrl,
+      new RegExp(`^${historyUrl}\\?`, "u"),
       `<!doctype html><html><head><meta charset="utf-8" /><title>Order History - Example Shop</title></head><body>
         <nav aria-label="My account" data-account-id="customer-42">
           <a rel="me" href="/members/customer-42">My profile</a>
@@ -42,7 +42,7 @@ test("a store order grid uses the host and visible order numbers and uploads not
     );
 
     const options = await connect(harness);
-    const history = await visit(harness, historyUrl);
+    const history = await visit(harness, `${historyUrl}?session=SECRET`);
     await popupFor(options, history);
 
     await expect
@@ -63,7 +63,7 @@ test("a store order grid uses the host and visible order numbers and uploads not
     expect(contextCalls.length).toBeGreaterThanOrEqual(1);
     for (const call of contextCalls) {
       expect(call.body).toEqual({
-        url: ACCOUNT + "/",
+        url: historyUrl,
         match: "exact",
         visibleOrderIds: rows.map((row) => row.printed),
       });
@@ -74,7 +74,7 @@ test("a store order grid uses the host and visible order numbers and uploads not
     expect(harness.mock.investigations).toEqual([]);
 
     const serializedCalls = JSON.stringify(harness.mock.calls);
-    expect(serializedCalls).not.toContain("/account/orders");
+    expect(serializedCalls).not.toContain("SECRET");
     expect(serializedCalls).not.toContain("Order History");
 
     for (const row of rows) {

@@ -81,7 +81,6 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
-import { onlyTheseCharges } from "../policy/billing-row";
 import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
 import { provenCard, provesTotal } from "../policy/printed-order";
@@ -98,7 +97,6 @@ import {
   withGrantFence,
 } from "../repo/grants";
 import { searchedPage, searchInput, searchStopped } from "../repo/history-walk";
-import { openCharges } from "../repo/open-charges";
 import { orderListings } from "../repo/order-listings";
 import { repairProductSources } from "../repo/product-evidence";
 import {
@@ -219,32 +217,6 @@ type BrowserTarget = {
   member: CaptureMember;
 };
 
-/** A page as a Run may keep it: of a billing history, only the rows of its
- * purchases that still wait for what they were. */
-export async function withoutOtherCharges(
-  db: Database,
-  { input, member }: BrowserTarget,
-  page: BrowserCommandObservation,
-) {
-  if (onlyTheseCharges(page, []) === page) return page;
-  const target =
-    input.targetKind === "product"
-      ? sql`false`
-      : input.targetKind === "vendor_account"
-        ? and(
-            eq(
-              purchase.vendorAccountId,
-              parseEntityId("vendorAccount", input.vendorAccountId),
-            ),
-            purchaseWindow(input.reconciliation),
-          )
-        : eq(purchase.id, parseEntityId("purchase", input.purchaseId));
-  return onlyTheseCharges(
-    page,
-    await openCharges(db, and(target, memberOwnsPurchase(member))),
-  );
-}
-
 const releasePictures = (
   db: Database,
   { member, grantId }: ActiveGrant,
@@ -257,16 +229,6 @@ const releasePictures = (
   ).catch(() => {
     // SILENT: the daily cleanup deletes what is left here.
   });
-
-/** No picture of a billing history is stored, so its uploads go at once. */
-export async function releaseHistoryPictures(
-  db: Database,
-  grant: ActiveGrant,
-  page: BrowserCommandObservation,
-) {
-  if (onlyTheseCharges(page, []) !== page)
-    await releasePictures(db, grant, page);
-}
 
 // A detail URL seen on a history page can name an order outside the
 // requested dates. Revisit and redirect paths must honor that binding too.
@@ -1852,8 +1814,7 @@ export async function reportBrowserCommandResult(
 
       const sanitizedObservation = {
         ...scopeObservationLinks(
-          (kept && kept.page) ||
-            (await withoutOtherCharges(tx, loaded, input.observation)),
+          (kept && kept.page) || input.observation,
           loaded.input.allowedOrigins,
         ),
         ...(input.captureMs && { captureMs: input.captureMs }),
@@ -1946,7 +1907,6 @@ export async function reportBrowserCommandResult(
     // A Run nobody asked for keeps no picture but those of a listing it kept.
     if (owner && isUnattended(owner) && !owner.kept?.images.length)
       await releasePictures(db, grant, input.observation);
-    else await releaseHistoryPictures(db, grant, input.observation);
   }
 
   const signal = settled.signal;

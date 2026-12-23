@@ -181,7 +181,7 @@ export function defaultConfig(): MockConfig {
     settings: {
       deniedDomains: [],
     },
-    effectiveDeniedDomains: ["blocked.example"],
+    effectiveDeniedDomains: [],
     knownIndex: { hashes: [] },
     quietHours: { timeZone: "UTC", startHour: 0, endHour: 0 },
   };

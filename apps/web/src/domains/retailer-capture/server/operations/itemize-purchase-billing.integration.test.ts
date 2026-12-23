@@ -5,7 +5,8 @@ import {
   type EntityId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { billingLookup } from "@cubby/schemas/testing/capture";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -312,10 +313,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         tables: [{ rows: [PRINTED, ...MONTHS] }],
       });
       expect(stored!.observation!.tables).toEqual([
-        { rows: [PRINTED, MONTHS[4]] },
+        { rows: [PRINTED, ...MONTHS] },
       ]);
-      expect(stored!.observation!.images).toEqual([]);
-      expect(pictures).toBe(0);
+      expect(stored!.observation!.images).toHaveLength(1);
+      expect(pictures).toBe(1);
 
       const receipt = filled(await repair.fill());
       expect(receipt).toMatchObject({
@@ -331,17 +332,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect([await stateOf(target.id), await lineOf(target.id)]).toEqual(
         before,
       );
-    });
-
-    it("keeps the pictures of any other page a member's Run reads", async () => {
-      const home = await household();
-      const repair = await repairRun(home, await bankPurchase(home));
-      const { stored, pictures } = await arrive(home, repair, {
-        kind: "page",
-        text: "A page without charges",
-      });
-      expect(stored!.observation!.images).toHaveLength(1);
-      expect(pictures).toBe(1);
     });
 
     it("starts on no charge without a purchaser and a store account", async () => {
@@ -508,85 +498,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await stateOf()).toEqual(before);
     });
 
-    it.each(["purchase", "vendor_account"] as const)(
-      "stores only the rows of the open charges of a %s Run",
-      async (targetKind) => {
-        const home = await household();
-        const target = await bankPurchase(home);
-        const second = await bankPurchase(home, {
-          date: "2026-01-03",
-          amount: 15,
-        });
-        const [account] = await q()
-          .select()
-          .from(vendorAccount)
-          .where(eq(vendorAccount.vendorId, home.vendor.id));
-        await q()
-          .update(purchase)
-          .set({ vendorAccountId: account!.id })
-          .where(inArray(purchase.id, [target.id, second.id]));
-        const repair = await repairRun(home, target);
-        const url = `https://${HOST}/billing`;
-        const shared = {
-          kind: "purchase_repair" as const,
-          mode: "repair" as const,
-          initialUrl: url,
-          allowedOrigins: [HOST],
-        };
-        const { id: accountId, shortcode } = account!;
-        await q()
-          .update(run)
-          .set({
-            input:
-              targetKind === "purchase"
-                ? {
-                    ...shared,
-                    purchaseId: target.id,
-                    purchaseShortcode: parseShortcodeFor(
-                      "purchase",
-                      target.shortcode,
-                    ),
-                  }
-                : {
-                    ...shared,
-                    targetKind,
-                    vendorAccountId: accountId,
-                    vendorAccountShortcode: parseShortcodeFor(
-                      "vendorAccount",
-                      shortcode,
-                    ),
-                    vendorId: home.vendor.id,
-                    vendorName: home.vendor.name,
-                  },
-          })
-          .where(eq(run.id, repair.run.id));
-        const { stored } = await arrive(home, repair, {
-          ...history(
-            billed({ 0: "March 3, 2026", 1: "Glaze Club" }),
-            billed(),
-            billed({ 0: "January 3, 2026", 2: "$15.00" }),
-          ),
-          title: "Glaze Club",
-        });
-        expect(stored!.status).toBe("completed");
-        expect(stored!.observation!.tables).toEqual([
-          {
-            rows: [
-              HEADER,
-              billed(),
-              ...(targetKind === "purchase"
-                ? []
-                : [billed({ 0: "January 3, 2026", 2: "$15.00" })]),
-            ],
-          },
-        ]);
-        expect(JSON.stringify(stored)).not.toContain("Glaze");
-        expect(filled(await repair.fill()).name).toBe("Kiln Watch Plan");
-      },
-    );
-
     describe("from Capture", () => {
-      const url = `https://${HOST}/billing`;
+      const { url } = billingLookup;
       const page = [{ rows: [PRINTED, ...MONTHS] }];
       const instance = crypto.randomUUID();
       const noAccounts = () =>
@@ -621,14 +534,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         };
         return {
           look: async (more: object = {}) =>
-            (
-              await post(context, {
-                url,
-                title: "Billing",
-                match: "exact",
-                ...more,
-              })
-            ).body,
+            (await post(context, { ...billingLookup, ...more })).body,
           press: (tables: object[] = page) =>
             post(quickAction, { action: "fill_charges", url, tables }),
         };
@@ -715,7 +621,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ]);
         expect(runs.every(({ endedAt }) => endedAt !== null)).toBe(true);
         expect(runs.map((one) => one.page!.tables[0]!.rows.length)).toEqual([
-          2, 2,
+          13, 13,
         ]);
         expect(await q().$count(runOperation)).toBe(0);
 

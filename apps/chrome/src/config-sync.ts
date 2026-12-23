@@ -164,14 +164,6 @@ export async function sendHeartbeat(connection: Connection) {
   }
 }
 
-/** Built-in deny list plus Cubby's effective list. */
-export function deniedDomains(config: CaptureConfig | null | undefined) {
-  return [
-    ...(config?.effectiveDeniedDomains ?? []),
-    ...(config?.settings.deniedDomains ?? []),
-  ];
-}
-
 /**
  * Whether `url` belongs to any configured Cubby origin (or the currently
  * connected Cubby deployment), even while disconnected.
@@ -197,10 +189,7 @@ export function isCubbyOrigin(
 }
 
 export function isDenied(url: string | undefined, state: ExtensionState) {
-  return (
-    isCubbyOrigin(url, state.connection) ||
-    isDeniedUrl(url, deniedDomains(state.config?.config))
-  );
+  return isCubbyOrigin(url, state.connection) || isDeniedUrl(url);
 }
 
 /** Whether Chrome lets this profile read pages at `url`. */
