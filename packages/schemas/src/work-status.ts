@@ -146,6 +146,8 @@ export const workDiagnostics = z.object({
       unknown: z.boolean(),
       error: z.string(),
       failureClass: z.string().nullable().default(null),
+      /** Set on Runs only: whether the member reading this controls the Run. */
+      controlledByViewer: z.boolean().optional(),
       at: z.iso.datetime(),
     }),
   ),

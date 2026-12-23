@@ -154,6 +154,8 @@ const runDetail = z
     source: z.object({ kind: z.string(), vendorName: z.string().nullable() }),
     actor: runController,
     controllingMembers: z.array(runController),
+    /** Whether the member reading the Run may act on it; absent when no member is reading. */
+    controlledByViewer: z.boolean().optional(),
     controlHistory: z.array(
       runController.extend({
         action: z.string().min(1),

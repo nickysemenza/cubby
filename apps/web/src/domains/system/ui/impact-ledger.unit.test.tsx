@@ -211,6 +211,7 @@ describe("A · Impact Ledger operator UI", () => {
           label: "account sync run",
           unknown: false,
           failureClass: "agent_authorization_required",
+          controlledByViewer: true,
           error: "Waiting for agent authorization",
           at: "2026-12-17T17:40:00.000Z",
         },

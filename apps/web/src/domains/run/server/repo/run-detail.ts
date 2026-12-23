@@ -27,6 +27,7 @@ import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { RunDetail, RunLogEntry } from "~/domains/run/run.contract";
+import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import {
   buildRunHealth,
@@ -42,6 +43,7 @@ import {
   importPreparedOrder,
   importPreparedLine,
   auditLog,
+  ledgerParty,
   purchase,
   run as runTable,
   runControlEvent,
@@ -257,6 +259,7 @@ export async function loadRunDetail(
   shortcode: string,
   preparedHeader?: ReturnType<typeof getRunHeaderByShortcode>,
   resolveExternalGate?: RunExternalGateResolver,
+  viewerUserId?: string,
 ): Promise<RunDetail> {
   const publicId = parseInput(runShortcode, shortcode);
   const database = getDb(db);
@@ -276,8 +279,22 @@ export async function loadRunDetail(
         actorLedgerPartyShortcode: runTable.actorLedgerPartyShortcode,
         actorLedgerPartyName: runTable.actorLedgerPartyName,
         input: runTable.input,
+        controlledByViewer: viewerUserId
+          ? workflowRunControlledBy(
+              runTable.actorUserId,
+              ledgerParty.userId,
+              viewerUserId,
+            )
+          : sql<null>`NULL`,
       })
       .from(runTable)
+      .leftJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, runTable.ledgerPartyId),
+          notDeleted(ledgerParty),
+        ),
+      )
       .where(and(eq(runTable.shortcode, publicId), notDeleted(runTable)))
       .limit(1),
   ]);
@@ -586,6 +603,9 @@ export async function loadRunDetail(
           .map((event) => [event.userId, controller(event)]),
       ).values(),
     ],
+    ...(viewerUserId && {
+      controlledByViewer: run.controlledByViewer === true,
+    }),
     controlHistory: controlHistory.map((event) => ({
       action: event.action,
       ...controller(event),

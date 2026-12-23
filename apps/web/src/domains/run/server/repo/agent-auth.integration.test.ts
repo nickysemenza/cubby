@@ -12,6 +12,7 @@ import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/pu
 import { runHandlers } from "~/domains/run/server/operations/run.server";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
+import { readKernelDiagnostics } from "~/domains/work/server/repo/kernel-diagnostics";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import {
   oauthClient,
@@ -35,6 +36,7 @@ import {
   pauseRunForAuthorization,
   resumeAuthorizedRuns,
 } from "./run-control";
+import { loadRunDetail } from "./run-detail";
 
 const LONG_AGO = new Date("2026-01-01T00:00:00.000Z");
 
@@ -215,6 +217,35 @@ describe("purchase agent permission", () => {
     const { groups } = await readBackgroundWork(ctx.db, ctx.actor, {});
     expect(groups.map((group) => group.reason)).toEqual([
       AGENT_AUTHORIZATION_WAIT,
+    ]);
+  });
+
+  it("offers to authorize only to the member who controls the Run", async () => {
+    const { runId } = await authorizedMember();
+    await pauseRunForAuthorization(ctx.db, runId);
+    const [row] = await getDb(ctx.db)
+      .select({ shortcode: runTable.shortcode })
+      .from(runTable)
+      .where(eq(runTable.id, runId));
+    const controls = async (viewerUserId: string) => {
+      const detail = await loadRunDetail(
+        ctx.db,
+        row!.shortcode,
+        undefined,
+        undefined,
+        viewerUserId,
+      );
+      expect(detail.health.waitingOn?.detail).toBe(AGENT_AUTHORIZATION_WAIT);
+      return detail.controlledByViewer;
+    };
+    expect(await controls(ctx.actor.userId)).toBe(true);
+    expect(await controls("synthetic-other-member")).toBe(false);
+
+    const { failures } = await readKernelDiagnostics(ctx.db, ctx.actor);
+    expect(
+      failures.filter(({ record }) => record?.id === row!.shortcode),
+    ).toMatchObject([
+      { failureClass: AGENT_AUTHORIZATION_REQUIRED, controlledByViewer: true },
     ]);
   });
 });

@@ -1,3 +1,5 @@
+import type { RunDetail } from "~/domains/run/run.contract";
+
 /** Starts the agent's permission flow; its callback resumes the member's paused Runs. */
 export function AuthorizeAgentLink() {
   return (
@@ -8,4 +10,12 @@ export function AuthorizeAgentLink() {
       Authorize agent
     </a>
   );
+}
+
+/** The link authorizes whoever presses it, so only the Run's own member gets it. */
+export function RunAuthorizeAgentLink({ run }: { run: RunDetail }) {
+  return run.health.waitingOn?.cause === "authorization" &&
+    run.controlledByViewer ? (
+    <AuthorizeAgentLink />
+  ) : null;
 }

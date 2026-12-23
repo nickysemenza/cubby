@@ -21,7 +21,7 @@ import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Pill } from "~/ui/primitives/pill";
 
-import { AuthorizeAgentLink } from "./authorize-agent-link";
+import { RunAuthorizeAgentLink } from "./authorize-agent-link";
 import type {
   AnnunciatorTile,
   AnnunciatorTileId,
@@ -286,9 +286,7 @@ export function RunDeck({
               AI funding
             </Link>
           ) : null}
-          {health.waitingOn?.cause === "authorization" ? (
-            <AuthorizeAgentLink />
-          ) : null}
+          <RunAuthorizeAgentLink run={run} />
           {health.lastWatchdogNudgeAt ? (
             <Pill className="border-border text-muted-foreground">
               Nudged {clockTime(health.lastWatchdogNudgeAt)}

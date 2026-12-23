@@ -417,9 +417,13 @@ describe("RunConsoleSummary (Orchard Console)", () => {
     expect(details.queryByText("Model")).toBeNull();
   });
 
-  it("offers the permission a paused Run waits for", async () => {
+  it.each([
+    { reader: "the member who controls it", controlledByViewer: true },
+    { reader: "another member", controlledByViewer: false },
+  ])("tells $reader why a Run waits for permission", async (viewer) => {
     currentRun = {
       ...syntheticRun,
+      controlledByViewer: viewer.controlledByViewer,
       status: "paused_auth",
       failureCode: AGENT_AUTHORIZATION_REQUIRED,
       health: {
@@ -442,8 +446,16 @@ describe("RunConsoleSummary (Orchard Console)", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    const link = await screen.findByRole("link", { name: "Authorize agent" });
-    expect(link.getAttribute("href")).toBe("/api/import/agent/oauth/start");
+    expect(
+      (await screen.findAllByText(new RegExp(AGENT_AUTHORIZATION_WAIT))).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen
+        .queryAllByRole("link", { name: "Authorize agent" })
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(
+      viewer.controlledByViewer ? ["/api/import/agent/oauth/start"] : [],
+    );
   });
 
   it("renders sticky deck, 2-step armed control confirmation, timeline drawer, and outcomes rail", async () => {

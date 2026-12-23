@@ -728,8 +728,12 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   work: async (context, input) => {
     await memberParty(context);
-    return loadRunDetail(context.db, input.runId, undefined, (run) =>
-      readExternalGateForRun(context.db, run),
+    return loadRunDetail(
+      context.db,
+      input.runId,
+      undefined,
+      (run) => readExternalGateForRun(context.db, run),
+      context.auth.userId,
     );
   },
   importUndoPreview: async (context, { purchaseId }) =>

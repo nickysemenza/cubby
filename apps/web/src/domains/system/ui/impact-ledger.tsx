@@ -304,7 +304,8 @@ function StuckItem({
             {kindLabel(failure.failureClass)}
           </span>
         ) : null}
-        {failure.failureClass === AGENT_AUTHORIZATION_REQUIRED ? (
+        {failure.failureClass === AGENT_AUTHORIZATION_REQUIRED &&
+        failure.controlledByViewer ? (
           <AuthorizeAgentLink />
         ) : null}
         {retry.data ? (
