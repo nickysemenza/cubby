@@ -37,11 +37,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { parseInput } from "~/server/errors/parse-input";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 
-import {
-  announceMailDiscoveryVacancy,
-  launchWorkflowRun,
-  recordRunProgress,
-} from "./lifecycle";
+import { launchWorkflowRun, recordRunProgress } from "./lifecycle";
 
 /**
  * Clean up parked Shop account fetches after a Postgres pause or cancellation
@@ -258,11 +254,6 @@ export async function controlWorkflowRun(
           eq(runStep.state, runStepState.enum.running),
         ),
       );
-    // A cancelled discovery frees its slot or its place in line, either of
-    // which can admit a waiter; announced under the admission lock after
-    // commit, since the gate is this transaction's first lock.
-    if (purpose === "mail_discovery")
-      await announceMailDiscoveryVacancy(tx, row.id);
   });
   await recordRunProgress(db, row.id, "cancelled", MEMBER_CANCELLED_AI_WORK, {
     attempt: row.attempt,

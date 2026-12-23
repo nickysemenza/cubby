@@ -1,4 +1,4 @@
-import type { LedgerPartyId, RunId, UserId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import {
   agentImportRunPurpose,
   type AgentImportRunPurpose,
@@ -38,20 +38,6 @@ export async function runPurposeLifecycle(
 ): Promise<RunPurposeLifecycle | null> {
   const agent = agentImportRunPurpose.safeParse(purpose);
   return agent.success ? lifecycles[agent.data]() : null;
-}
-
-/**
- * A funding stop paused this Run in `tx`. Mail discovery gives up its mailbox
- * admission slot so a waiting discovery can start.
- */
-export async function runPurposePaused(
-  tx: Database,
-  run: { id: RunId; purpose: string },
-): Promise<void> {
-  if (run.purpose !== "mail_discovery") return;
-  await (
-    await import("~/domains/purchase-import/server/repo/gmail/mail-admission-release")
-  ).queueMailAdmissionRelease(tx, run.id);
 }
 
 type RunOwner = { userId: UserId; ledgerPartyId: LedgerPartyId } | null;

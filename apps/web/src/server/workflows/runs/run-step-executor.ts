@@ -865,9 +865,6 @@ async function executeMailDiscoveryStep(
             detail: "mail_admission",
           };
         }
-        if (wait === "vacancy") {
-          return { status: "paused", detail: "mail_admission_vacancy" };
-        }
       }
 
       const conflict = await recheckRunningMailDiscoveryAdmission(db, params);
@@ -882,9 +879,6 @@ async function executeMailDiscoveryStep(
           delaySeconds,
           detail: "mail_admission_conflict",
         };
-      }
-      if (conflict === "vacancy") {
-        return { status: "paused", detail: "mail_admission_vacancy" };
       }
 
       const savedCursor: z.JSONType | null =

@@ -7,7 +7,6 @@ import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
 } from "@cubby/schemas/mailbox-research";
 import {
-  RUN_ASK_OUTCOME_WAIT,
   runCause,
   runStatus,
   runPurpose,
@@ -18,16 +17,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
-import {
-  and,
-  eq,
-  inArray,
-  sql,
-  or,
-  isNull,
-  notExists,
-  type SQL,
-} from "drizzle-orm";
+import { and, eq, sql, or, isNull, notExists, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings";
@@ -102,8 +92,6 @@ export function retainedMailDiscoveryScope(
   const declared = mailboxDiscoveryInput.parse(input.input);
   const progress = mailboxDiscoveryProgress.parse(input.progress);
   if (declared.controlled) return { kind: "mailbox" };
-  if (input.failureCode === RUN_ASK_OUTCOME_WAIT && progress.page?.scopedKey)
-    return { kind: "query", key: progress.page.scopedKey };
   if (progress.discoveryScope) {
     if (
       input.status === "paused" &&
@@ -196,20 +184,6 @@ const compareWaiterOrder = (left: WaiterOrder, right: WaiterOrder) =>
           ? 1
           : 0;
 
-function parkedAskOwnsScope(
-  owner: MailboxDiscoveryRun,
-  scope: MailboxDiscoveryScope,
-): boolean {
-  if (owner.status !== "paused" || owner.failureCode !== RUN_ASK_OUTCOME_WAIT)
-    return false;
-  const declared = owner.progress?.discoveryScope;
-  const queryKey =
-    owner.pageScopedKey ?? (declared?.kind === "query" ? declared.key : null);
-  return scope.kind === "query"
-    ? queryKey === scope.key
-    : queryKey === null && broadScope(declared) === broadScope(scope);
-}
-
 async function readMailboxDiscoveryRuns(
   db: Database,
   input: { ledgerPartyId: string; mailboxId: string; now?: Date },
@@ -275,10 +249,7 @@ async function readMailboxDiscoveryRuns(
               ),
               and(
                 eq(run.status, runStatus.enum.paused),
-                inArray(run.failureCode, [
-                  MAIL_DISCOVERY_ADMISSION_WAIT,
-                  RUN_ASK_OUTCOME_WAIT,
-                ]),
+                eq(run.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
                 runHasLivePass(execution),
               ),
               and(
@@ -322,7 +293,6 @@ export async function findQueuedDiscoveryScope(
       const scope = owner.progress?.discoveryScope;
       return (
         (broad ? owner.live : owner.status !== "running") &&
-        owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
         (broad || owner.progress?.admissionClass === "automatic") &&
         (input.scope.kind === "query"
           ? scope?.kind === "query" && scope.key === input.scope.key
@@ -339,23 +309,12 @@ type AdmissionRequest = {
   memberRequested?: boolean;
 };
 
-type AdmissionDecision =
-  | "available"
-  | "capacity"
-  | "broad_busy"
-  | typeof RUN_ASK_OUTCOME_WAIT;
+type AdmissionDecision = "available" | "capacity" | "broad_busy";
 
 function decideAdmission(
   owners: MailboxDiscoveryRun[],
   input: AdmissionRequest,
 ): AdmissionDecision {
-  if (
-    owners.some(
-      (owner) =>
-        owner.id !== input.runId && parkedAskOwnsScope(owner, input.scope),
-    )
-  )
-    return RUN_ASK_OUTCOME_WAIT;
   const active = owners.filter(
     (owner) => owner.id !== input.runId && owner.status === "running",
   );
@@ -385,8 +344,6 @@ function decideAdmission(
       owner.status !== "running" &&
       owner.admissionReady &&
       (owner.progress?.databaseRetry?.until ?? "") <= observedAt &&
-      owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
-      !owners.some((parked) => parkedAskOwnsScope(parked, scopeOf(owner))) &&
       compareWaiterOrder(waiterOrder(owner), selfOrder) < 0,
   );
   return ahead ? "capacity" : "available";
@@ -426,71 +383,6 @@ export async function mailDiscoveryActiveConflict(
   if (running.length <= 1 || running[0]?.id === input.runId) return null;
   const winner = running[0]!;
   return winner.live && broadScope(scopeOf(winner)) ? "broad_busy" : "capacity";
-}
-
-/**
- * Return the next queued waiter to wake when this mailbox becomes idle (at most
- * one active sync per mailbox), plus quiet-hours waiters waiting on broad mail.
- */
-export async function mailDiscoveryWaitersToRelease(
-  db: Database,
-  input: {
-    ledgerPartyId: string;
-    mailboxId: string;
-    except?: RunId;
-    now?: Date;
-  },
-): Promise<RunId[]> {
-  const owners = await readMailboxDiscoveryRuns(db, input);
-  const observedAt = (input.now ?? new Date()).toISOString();
-  const waiting = owners.filter(
-    (owner) =>
-      owner.id !== input.except &&
-      owner.status === "paused" &&
-      owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
-      (owner.progress?.databaseRetry?.until ?? "") <= observedAt,
-  );
-  const ready = waiting
-    .filter((owner) => owner.admissionReady)
-    .sort((left, right) =>
-      compareWaiterOrder(waiterOrder(left), waiterOrder(right)),
-    );
-  const released: RunId[] = [];
-  let admittedBroad = false;
-  for (const waiter of ready) {
-    const scope = scopeOf(waiter);
-    if (
-      decideAdmission(owners, {
-        scope,
-        runId: waiter.id,
-        recovery: waiter.progress?.admissionClass !== "automatic",
-      }) !== "available"
-    )
-      continue;
-    released.push(waiter.id);
-    admittedBroad = broadScope(scope);
-    break;
-  }
-  if (
-    !admittedBroad &&
-    !owners.some(
-      (owner) =>
-        owner.id !== input.except &&
-        owner.status === "running" &&
-        broadScope(scopeOf(owner)),
-    )
-  ) {
-    released.push(
-      ...waiting
-        .filter(
-          (owner) =>
-            !owner.admissionReady &&
-            owner.progress?.admissionRecovery?.reason === "broad_busy",
-        )
-        .map((owner) => owner.id),
-    );
-  }
-  return released;
 }
 
 /** Place `runId` at the front of this mailbox's admission queue. */

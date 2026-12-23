@@ -78,7 +78,6 @@ import {
 } from "~/domains/purchase-import/server/repo/email-review-intent";
 import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-import-settings";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   CLASSIFICATION_RUN_PURPOSES,
   countImportAttempt,
@@ -1454,7 +1453,7 @@ export async function admitMailImport(
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
         for (const [transferFrom, transferred] of transferredSources) {
-          const assigned = await transferMailRunSources(
+          await transferMailRunSources(
             tx,
             transferFrom,
             id,
@@ -1466,7 +1465,6 @@ export async function admitMailImport(
               : undefined,
             { exactAdmission: Boolean(wait?.group) },
           );
-          await emitEmailRunAssignment(tx, assigned);
           const receipt = mailSourceTransferReceipt.parse({
             toRunId: id,
             sources: transferred.map((source) => ({
@@ -1528,10 +1526,6 @@ export async function admitMailImport(
             });
           if (assigned.length !== freshSources.length)
             throw new Error("Mail source ownership assignment is incomplete.");
-          await emitEmailRunAssignment(
-            tx,
-            assigned.map((row) => row.id),
-          );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
         await scheduleCoordinatorExecution(databaseForTransaction(tx), {

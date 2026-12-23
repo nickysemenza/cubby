@@ -10,7 +10,7 @@ import {
   imageProcessingJobKind,
   imageProcessingJobState,
 } from "@cubby/schemas/image-processing";
-import { RUN_ASK_OUTCOME_WAIT, runStatus } from "@cubby/schemas/run-fields";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -85,8 +85,6 @@ function runReason(
     case runStatus.enum.paused_offline:
       return "Waiting for its device to come online";
     default:
-      if (row.failureCode === RUN_ASK_OUTCOME_WAIT)
-        return "Waiting for the provider result or a member decision on the Run";
       return row.failureCode
         ? `Waiting for ${row.failureCode.replaceAll("_", " ")}`
         : "Paused";

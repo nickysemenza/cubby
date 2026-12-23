@@ -289,10 +289,10 @@ export const mailboxDiscoveryProgress = z.object({
   /** Stable across page removal; the frozen query roster remains in Run input. */
   discoveryScope: mailboxDiscoveryScope.optional(),
   admissionClass: z.enum(["automatic", "recovery"]).optional(),
-  /** An existing Ask or funding pause survives suspending acquisition. */
+  /** A funding pause survives suspending acquisition. */
   historyPause: z
     .object({
-      kind: z.enum(["funding", "ask_outcome"]),
+      kind: z.literal("funding"),
       dispatchError: z.string().nullable(),
     })
     .optional(),
@@ -307,7 +307,7 @@ export const mailboxDiscoveryProgress = z.object({
   /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
   admissionRecovery: z
     .object({
-      reason: z.enum(["capacity", "scope_busy", "ask_outcome", "broad_busy"]),
+      reason: z.enum(["capacity", "scope_busy", "broad_busy"]),
       checks: z.number().int().min(1).max(4),
       memberRequestedAt: z.string().optional(),
     })

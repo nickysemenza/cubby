@@ -8,10 +8,7 @@ import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { eq, inArray } from "drizzle-orm";
 
 import { waitForMailImportPermission } from "~/domains/purchase-import/server/repo/controlled-mail-import";
-import {
-  emitEmailRunAssignment,
-  reconcileReleasedMail,
-} from "~/domains/purchase-import/server/repo/mail-run-kernel";
+import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   holdCancelledMailRunSources,
   MAIL_TRANSIENT_RETRIES_PER_REVISION,
@@ -204,16 +201,13 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
     decisionRevision: locked.decisionRevision + 1,
     agentSessionId: importRunAgentIdentity(successorId, "mail_import"),
   });
-  await emitEmailRunAssignment(
+  await transferMailRunSources(
     tx,
-    await transferMailRunSources(
-      tx,
-      runId,
-      successorId,
-      unsettled.map((source) => source.orderMailId),
-      undefined,
-      { transient: true },
-    ),
+    runId,
+    successorId,
+    unsettled.map((source) => source.orderMailId),
+    undefined,
+    { transient: true },
   );
   const retry =
     1 +
@@ -240,14 +234,11 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
 export const mailRunLifecycle: RunPurposeLifecycle = {
   targets: mailRunTargets,
   handOff: async (tx, { from, to, carried, restart }) => {
-    await emitEmailRunAssignment(
+    await transferMailRunSources(
       tx,
-      await transferMailRunSources(
-        tx,
-        from,
-        to,
-        restart ? undefined : carried.map((target) => target.workKey),
-      ),
+      from,
+      to,
+      restart ? undefined : carried.map((target) => target.workKey),
     );
   },
   retryInput: (input, carried) => {

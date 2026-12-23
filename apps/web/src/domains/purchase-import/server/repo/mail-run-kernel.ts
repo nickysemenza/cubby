@@ -2,17 +2,9 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, or } from "drizzle-orm";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
-import type { Database, DrizzleTransaction } from "~/server/db";
+import type { DrizzleTransaction } from "~/server/db";
 import { runAfterCommit, getDb } from "~/server/db/helpers/core";
 import { email } from "~/server/db/schema";
-
-/** Retired under ADR 0036: `emailState` reconciler dirtying is replaced by direct `reconcileEmail`. */
-export async function emitEmailRunAssignment(
-  _db: Database | DrizzleTransaction,
-  _ids: readonly string[],
-): Promise<void> {
-  return;
-}
 
 // Include both released Emails and those already unsettled before the Run
 // ended. Reconcile after commit to avoid taking Email advisory locks while

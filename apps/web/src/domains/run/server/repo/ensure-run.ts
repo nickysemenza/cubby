@@ -54,11 +54,7 @@ const isHostedRunStepPurpose = (
   purpose: string,
 ): purpose is HostedRunStepPurpose =>
   hostedRunStepPurposeSchema.safeParse(purpose).success;
-import {
-  buildRunActorInput,
-  startOrResumeRunActor,
-  toRunActorTrigger,
-} from "~/server/workflows/runs/lifecycle";
+import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
 
 import { sampleRunWork } from "./work-progress";
 
@@ -239,19 +235,10 @@ export async function ensureRun(
       row.status === runStatus.enum.running
     ) {
       const actorPurpose = input.purpose;
-      const actorInput = buildRunActorInput(row);
-      const actorTrigger = toRunActorTrigger(row.trigger);
-      const commitSeqBase = 0;
-      const storedGeneration = readProgressAttempt(row.progress);
       await runAfterCommit(tx, async () => {
         await startOrResumeRunActor({
           runId: row.id,
           purpose: actorPurpose,
-          generation: storedGeneration,
-          trigger: actorTrigger,
-          memberRequested,
-          commitSeqBase,
-          actorInput,
           preferStart: true,
           reason: "ensure_run",
         });

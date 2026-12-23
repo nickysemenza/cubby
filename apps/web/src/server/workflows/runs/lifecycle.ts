@@ -7,7 +7,6 @@ import {
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
 } from "@cubby/schemas/mailbox-research";
 import {
-  RUN_ASK_OUTCOME_WAIT,
   runStatus,
   runWorkClass,
   type ExecutedRunPurpose,
@@ -25,10 +24,6 @@ import {
   retainedMailDiscoveryScope,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import {
-  releaseMailDiscoveryAdmission,
-  queueMailAdmissionRelease,
-} from "~/domains/purchase-import/server/repo/gmail/mail-admission-release";
-import {
   runPassMemberRequested,
   type PassRunPurpose,
 } from "~/domains/run/server/repo/run-execution";
@@ -40,7 +35,6 @@ import {
 } from "~/domains/run/server/repo/run-timing";
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
-import { nextMailCheck } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { related, outer } from "~/server/db/helpers/related";
@@ -51,7 +45,6 @@ import {
   findPgError,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
-import { reportServerError } from "~/server/errors/report-error";
 import {
   WorkDeferredError,
   WorkPausedError,
@@ -70,18 +63,11 @@ import {
 } from "~/server/workflows/runs/execution";
 
 import { type WorkflowRunParams } from "./contract";
-import {
-  buildRunActorInput,
-  startOrResumeRunActor,
-  toRunActorTrigger,
-} from "./run-actor";
+import { startOrResumeRunActor } from "./run-actor";
 
-export { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger };
+export { startOrResumeRunActor };
 
 const log = createLogger("workflow");
-
-/** Runs `work` in a transaction of the caller's choosing. */
-type RunTransaction = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 
 /**
  * Whether a failure stops the page instead of failing it: a pause, a deferral,
@@ -106,7 +92,7 @@ function stopsRunPage(error: UnparsedError): boolean {
 }
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
 
-/** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
+/** A freed mailbox wakes no waiter, so each one checks again. Repeated denials back off with jitter. */
 const mailAdmissionRecoveryAt = (checks = 1): Date =>
   new Date(
     Date.now() +
@@ -114,45 +100,6 @@ const mailAdmissionRecoveryAt = (checks = 1): Date =>
         60_000 *
         (0.9 + Math.random() * 0.2),
   );
-
-/**
- * Announce the vacancy a transition of this Run out of `running` leaves, once
- * the caller's transaction commits (the outermost one when nested; nothing on
- * rollback), in a transaction of its own: admission lock, waiters, their
- * Passes. A transition under the household gate cannot take the admission
- * lock itself. A failed fast announcement is reported, never thrown into
- * the caller; the committed release Pass retries it.
- */
-export async function announceMailDiscoveryVacancy(
-  db: Database,
-  runId: RunId,
-  transaction?: RunTransaction,
-): Promise<void> {
-  // Persist before the transition commits. Abrupt termination or a failed
-  // fast announcement leaves a claimable retry in the existing kernel.
-  const [owner] = await getDb(db)
-    .select({ purpose: runTable.purpose })
-    .from(runTable)
-    .where(eq(runTable.id, runId));
-  if (owner?.purpose !== "mail_discovery") return;
-  await queueMailAdmissionRelease(db, runId);
-  await repositoryAfterCommit(db, async (committed) => {
-    const runTransaction: RunTransaction =
-      transaction ?? ((work) => withTransactionDatabase(committed, work));
-    try {
-      await runTransaction(async (tx) => {
-        const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
-        if (mailbox) await releaseMailDiscoveryAdmission(tx, mailbox);
-      });
-    } catch (error) {
-      log.warn("Mail discovery vacancy announcement failed", {
-        runId,
-        error: String(error),
-      });
-      reportServerError(error, { operation: "mail_discovery.vacancy" });
-    }
-  });
-}
 
 export const runFailureText = (
   error: Error | string,
@@ -248,27 +195,12 @@ type LaunchWorkflowRunInput = {
   memberRequested?: boolean;
 };
 
-function launchWaitsOnAsk(
-  owner: Pick<typeof runTable.$inferSelect, "status" | "failureCode">,
-  automatic: boolean | undefined,
-): boolean {
-  if (owner.status !== "paused" || owner.failureCode !== RUN_ASK_OUTCOME_WAIT)
-    return false;
-  if (!automatic)
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "Settle the request with an unknown outcome in the Run's machinery",
-    );
-  return true;
-}
 async function canLaunchMailDiscovery(
   tx: Database,
   owner: typeof runTable.$inferSelect,
   input: LaunchWorkflowRunInput,
   historyParked: boolean,
 ) {
-  if (launchWaitsOnAsk(owner, input.automatic)) return false;
-
   if (
     owner.purpose === "mail_discovery" &&
     (await historyDisabledForRun(tx, owner.id))
@@ -301,16 +233,10 @@ function mailDiscoveryLaunchState(
     typeof mailboxDiscoveryProgress.parse
   >["historyPause"],
 ) {
-  if (historyPause?.kind === "funding")
+  if (historyPause)
     return {
       status: runStatus.enum.paused_auth,
       failureCode: "execution_limit",
-      dispatchError: historyPause.dispatchError,
-    };
-  if (historyPause)
-    return {
-      status: runStatus.enum.paused,
-      failureCode: RUN_ASK_OUTCOME_WAIT,
       dispatchError: historyPause.dispatchError,
     };
   if (admitted)
@@ -337,7 +263,6 @@ async function launchMailDiscoveryRunActor(
     >["historyPause"];
     admitted: boolean;
     admissionProgress: Record<string, unknown>;
-    scope: ReturnType<typeof retainedMailDiscoveryScope> | undefined;
   },
 ): Promise<LaunchedWorkflowRun | null> {
   const {
@@ -347,7 +272,6 @@ async function launchMailDiscoveryRunActor(
     historyPause,
     admitted,
     admissionProgress,
-    scope,
   } = ctx;
   const currentAttempt =
     progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
@@ -385,16 +309,10 @@ async function launchMailDiscoveryRunActor(
     .where(eq(runTable.id, input.runId));
   // Always enqueue an idempotent run_step job after commit so a previously
   // lost enqueue is recovered cleanly.
-  const actorInput = buildRunActorInput(owner, scope);
-  const actorTrigger = toRunActorTrigger(owner.trigger);
   await repositoryAfterCommit(tx, async () => {
     await startOrResumeRunActor({
       runId: input.runId,
       purpose: "mail_discovery",
-      generation,
-      trigger: actorTrigger,
-      memberRequested: effectiveMemberRequested,
-      actorInput,
       preferStart: currentAttempt === 0 || actorLive,
       reason: input.automatic ? "launch" : "member_launch",
     });
@@ -493,7 +411,6 @@ export async function launchWorkflowRun(
       historyPause,
       admitted,
       admissionProgress,
-      scope,
     });
   }).catch((error: unknown) => {
     if (input.purpose === "mail_discovery") {
@@ -556,9 +473,6 @@ async function launchHostedPassRunActor(
     hasMemberRequestProgress(owner.progress) ||
     (!input.automatic && owner.status !== "running"),
   );
-  const actorInput = buildRunActorInput(owner);
-  const actorTrigger = toRunActorTrigger(owner.trigger);
-
   if (input.automatic) {
     if (!actorLive && currentAttempt > 0) return null;
     if (actorLive) {
@@ -605,10 +519,6 @@ async function launchHostedPassRunActor(
     await startOrResumeRunActor({
       runId: input.runId,
       purpose: input.purpose,
-      generation,
-      trigger: actorTrigger,
-      memberRequested: effectiveMemberRequested,
-      actorInput,
       preferStart: currentAttempt === 0 || actorLive,
       reason: input.automatic ? "launch" : "member_launch",
     });
@@ -633,7 +543,6 @@ async function launchPassRun(
       .where(eq(runTable.id, input.runId))
       .for("update");
     if (!owner) throw new Error("Run no longer exists");
-    if (launchWaitsOnAsk(owner, input.automatic)) return null;
     if (
       input.automatic &&
       ["completed", "failed", "cancelled"].includes(owner.status)
@@ -684,9 +593,7 @@ export async function parkHistoricalMailDiscovery(
     const historyPause =
       row.status === "paused_auth" && row.failureCode === "execution_limit"
         ? { kind: "funding", dispatchError: row.dispatchError }
-        : row.status === "paused" && row.failureCode === RUN_ASK_OUTCOME_WAIT
-          ? { kind: "ask_outcome", dispatchError: row.dispatchError }
-          : null;
+        : null;
     if (
       !historyPause &&
       row.status !== "running" &&
@@ -714,10 +621,6 @@ export async function parkHistoricalMailDiscovery(
           || ${JSON.stringify(historyPause ? { historyPause } : {})}::jsonb`,
       })
       .where(eq(runTable.id, runId));
-    // Parking a paused/woken historical Run (for example one promoted ahead of
-    // a new-mail waiter parked on vacancy) also removes it from the queue, so
-    // always release the mailbox admission vacancy.
-    await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
     return true;
   });
 }
@@ -731,7 +634,7 @@ export async function parkHistoricalMailDiscovery(
 export async function recheckRunningMailDiscoveryAdmission(
   db: Database,
   params: WorkflowRunParams,
-): Promise<Date | "vacancy" | null> {
+): Promise<Date | null> {
   const current = currentRunClaim(params);
   if (!current) return null;
   const runId = runEntityId.parse(params.runId);
@@ -811,7 +714,6 @@ export async function recheckRunningMailDiscoveryAdmission(
         .returning({ id: runTable.id });
       if (!queued) return null;
       await assertWorkflowEffect(tx);
-      if (conflict === "broad_busy") return "vacancy" as const;
       return mailAdmissionRecoveryAt(1);
     });
   } catch (error) {
@@ -906,7 +808,6 @@ export async function releaseRoutineMailDiscovery(
       .returning({ id: runTable.id });
     if (!queued) return null;
     await fence(tx);
-    await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
     return retryAt;
   });
   if (outcome !== "exhausted") return outcome;
@@ -935,7 +836,6 @@ export async function releaseRoutineMailDiscovery(
       .returning({ id: runTable.id });
     if (!failed) return null;
     await queueRunSummary(tx, runId);
-    await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
   });
 }
@@ -966,12 +866,8 @@ function promotedDuringDiscoveryRetry(
 export async function resumeClaimedWorkflowRun(
   db: Database,
   params: WorkflowRunParams & { purpose: RunPurpose },
-  reason:
-    | "job_failed"
-    | "funding_ready"
-    | "mail_admission"
-    | "ask_outcome" = "job_failed",
-): Promise<Date | "vacancy" | null> {
+  reason: "job_failed" | "funding_ready" | "mail_admission" = "job_failed",
+): Promise<Date | null> {
   const current = currentRunClaim(params);
   if (!current || (reason === "job_failed" && !current.recovered)) return null;
   const runId = runEntityId.parse(params.runId);
@@ -980,7 +876,6 @@ export async function resumeClaimedWorkflowRun(
       job_failed: ["failed", "job_failed"],
       funding_ready: ["paused_auth", "execution_limit"],
       mail_admission: ["paused", MAIL_DISCOVERY_ADMISSION_WAIT],
-      ask_outcome: ["paused", RUN_ASK_OUTCOME_WAIT],
     } as const
   )[reason];
   try {
@@ -1024,14 +919,8 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      if (mailOwner && (await historyDisabledForRun(tx, mailOwner.id))) {
-        if (mailbox)
-          await releaseMailDiscoveryAdmission(tx, {
-            ...mailbox,
-            except: runId,
-          });
+      if (mailOwner && (await historyDisabledForRun(tx, mailOwner.id)))
         return null;
-      }
       const retry = discoveryProgress?.databaseRetry;
       const promotedDuringRetry = promotedDuringDiscoveryRetry(
         scope,
@@ -1082,11 +971,9 @@ export async function resumeClaimedWorkflowRun(
             status: "paused",
             failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
             dispatchError:
-              decision === "ask_outcome"
-                ? "Mail discovery is waiting for a member to settle its shared cursor"
-                : decision === "broad_busy"
-                  ? "Waiting for the broad mailbox crawl to release its slot"
-                  : "Mail discovery is queued for shared search capacity",
+              decision === "broad_busy"
+                ? "Waiting for the broad mailbox crawl to release its slot"
+                : "Mail discovery is queued for shared search capacity",
             // The attempt names the generation that waits: admission counts
             // a waiter only while its Pass is live at that generation, and one
             // it cannot see has no place in line.
@@ -1112,11 +999,7 @@ export async function resumeClaimedWorkflowRun(
           .returning({ id: runTable.id });
         await assertWorkflowEffect(tx);
         if (!queued) return null;
-        if (decision === "broad_busy") return "vacancy" as const;
-        const at =
-          decision === "ask_outcome"
-            ? nextMailCheck()
-            : mailAdmissionRecoveryAt(admissionRecovery.checks);
+        const at = mailAdmissionRecoveryAt(admissionRecovery.checks);
         log.info("Mail discovery admission waiting", {
           admissionReason: decision,
           recoveryCheck: admissionRecovery.checks,

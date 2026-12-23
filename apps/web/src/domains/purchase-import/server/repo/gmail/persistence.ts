@@ -60,7 +60,6 @@ import type {
   GmailOrderMailAttachment,
   GmailOrderMailEvent,
 } from "~/domains/purchase-import/server/repo/gmail/types";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   assertMailSourceIdentityReady,
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
@@ -95,7 +94,6 @@ import {
   orderMailAttachmentKey,
   type OrderMailAttachmentStorage,
 } from "./attachment-storage";
-import { wakeRetainedMailClassification } from "./execution-policy";
 import { joinGmailPublication } from "./publication-context";
 import type { GmailAccountTokenRecord, GmailAccountTokenStore } from "./tokens";
 
@@ -373,7 +371,6 @@ export async function markEmailRemoved(
       .update(emailTable)
       .set({ status: input.status })
       .where(eq(emailTable.id, row.id));
-    await emitEmailRunAssignment(tx, [row.id]);
   });
 }
 
@@ -1204,13 +1201,6 @@ export const upsertOrderMail = async (
         .update(emailTable)
         .set({ orderMailId: id })
         .where(eq(emailTable.id, email.id));
-      if (id !== email.orderMailId) {
-        await wakeRetainedMailClassification(databaseForTransaction(tx), {
-          ledgerPartyId: ownerId,
-          mailboxId: email.mailboxId,
-          messageId: email.messageId,
-        });
-      }
       await recordChange(tx, { kind: "source", categories: ["email"] });
       return id;
     });
