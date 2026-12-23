@@ -40,7 +40,10 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
-import { pendingPurchaseLinkQuestion } from "~/domains/email/server/repo/email-purchase-decision";
+import {
+  answeredPurchaseLink,
+  pendingPurchaseLinkQuestion,
+} from "~/domains/email/server/repo/email-purchase-decision";
 import {
   readRetainedMail,
   type RetainedMail,
@@ -60,18 +63,24 @@ import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-id
 import {
   bookUnconfirmedOrder,
   readKeyedOrderTargets,
+  readSoleOwnOrder,
   ORDER_REVIEW_CANDIDATES_MAX,
   readOrderReviewCandidates,
   type OrderReviewCandidate,
 } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { type MailRuleCandidate } from "~/domains/purchase-money/server/repo/order-purchase-review";
-import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import {
+  senderProofVendor,
+  senderWebsiteVendors,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
+import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
 import { runPassMemberRequested } from "~/domains/run/server/repo/run-execution";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { shipmentIdentityCandidatesSql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { householdLocalDate } from "~/lib/household-date";
+import { senderAddress, senderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
@@ -1004,9 +1013,40 @@ type UnsettledRuleResult =
       knownBase: Omit<KnownForEmail, "products" | "linkablePurchaseIds">;
       attemptContext: string;
       loadKnown: () => Promise<KnownForEmail>;
+      /** Its order number proves only a link to the Purchase that has it. */
+      linkOnly: boolean;
       mail: RetainedMail;
       content: ReturnType<typeof mailReadContent>;
     };
+
+/**
+ * The Vendor of an Email from a website domain that several Vendors share: the
+ * one whose order it prints, when that order is the owner's only match and the
+ * member's mail provider proved the sender. A subdomain can relay other
+ * people's mail, so only the domain itself counts.
+ */
+async function orderSenderProof(
+  db: Database,
+  mail: RetainedMail,
+  text: string,
+  orderKeys: readonly string[],
+) {
+  const address = senderAddress(mail.sender);
+  if (
+    !address ||
+    address.split("@")[1] !== senderDomain(address) ||
+    senderDoubt(mail, text)
+  )
+    return null;
+  const vendors = await senderWebsiteVendors(db, address);
+  const order = await readSoleOwnOrder(db, {
+    ledgerPartyId: mail.ledgerPartyId,
+    vendorIds: vendors.map(({ id }) => id),
+    orderKeys,
+  });
+  const vendor = vendors.find(({ id }) => id === order?.vendorId);
+  return vendor ? { vendor, address, linkOnly: true } : null;
+}
 
 /**
  * `settled` when a rule settled the Email; otherwise it goes to the
@@ -1028,10 +1068,13 @@ async function settleByRule(
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
   const emailEntityId = parseEntityId("email", source.email.id);
   const cachedKeys = cachedEmailMailKeys(source.email, mail.rawChecksum);
-  const proofPromise = senderProofVendor(db, mail.sender);
   const keysPromise = cachedKeys
     ? Promise.resolve(cachedKeys)
     : readEmailMailKeys(db, mail);
+  const proofPromise = senderProofVendor(db, mail.sender).then(
+    async (proof) =>
+      proof ?? orderSenderProof(db, mail, text, (await keysPromise).orderKeys),
+  );
   // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
   const candidatesPromise = Promise.all([proofPromise, keysPromise]).then(
     ([proof, keys]) =>
@@ -1067,13 +1110,23 @@ async function settleByRule(
       }),
     )
     .then((page) => page.items[0]);
-  const pendingQuestionPromise = newestPromise.then((newest) =>
-    newest?.checksum === mail.rawChecksum &&
-    newest.judgment.kind === "unresolved" &&
-    newest.judgment.question === "purchase_link"
-      ? pendingPurchaseLinkQuestion(db, emailEntityId, mail.rawChecksum)
-      : false,
-  );
+  const questionPromise = Promise.all([
+    newestPromise,
+    proofPromise,
+    keysPromise,
+  ]).then(async ([newest, proof, keys]) => {
+    if (
+      newest?.checksum !== mail.rawChecksum ||
+      newest.judgment.kind !== "unresolved" ||
+      newest.judgment.question !== "purchase_link" ||
+      !(await pendingPurchaseLinkQuestion(db, emailEntityId, mail.rawChecksum))
+    )
+      return null;
+    return proof &&
+      (await answeredPurchaseLink(db, mail, proof.vendor.id, keys.orderKeys))
+      ? "answered"
+      : "pending";
+  });
   const attachmentsPromise =
     content.truncated || content.nextByteOffset !== null
       ? Promise.resolve(0)
@@ -1084,7 +1137,7 @@ async function settleByRule(
     candidates,
     existingOrders,
     newest,
-    hasPendingQuestion,
+    question,
     retainedAttachments,
   ] = await Promise.all([
     proofPromise,
@@ -1092,7 +1145,7 @@ async function settleByRule(
     candidatesPromise,
     existingOrdersPromise,
     newestPromise,
-    pendingQuestionPromise,
+    questionPromise,
     attachmentsPromise,
   ]);
   // Keep shared order references visible. Only expand the Email owner's
@@ -1124,7 +1177,7 @@ async function settleByRule(
           !candidates.some((keyed) => keyed.purchaseId === candidate.id),
       ),
     ],
-    ...(hasPendingQuestion
+    ...(question === "pending"
       ? { pendingQuestion: "purchase_link" as const }
       : {}),
     waitingOn:
@@ -1187,6 +1240,7 @@ async function settleByRule(
     knownBase: known,
     attemptContext,
     loadKnown: knownForCoordinator,
+    linkOnly: question === "answered" || Boolean(proof && "linkOnly" in proof),
     mail,
     content,
   });
@@ -1457,6 +1511,11 @@ export async function claimMailImportWork(db: Database, runId: string) {
     return {
       kind: "email" as const,
       evidenceVersion,
+      ...("linkOnly" in ruled &&
+        ruled.linkOnly && {
+          orderImportHold:
+            "This Email's order number identifies one existing Purchase, which allows a link and no import. Use purchase_import.mail_resolve to link it to the Purchase in known.linkablePurchaseIds.",
+        }),
       // Delegated preparation cannot provide a seller other than the
       // proven sender. Without a Run default there is no legal fallback.
       ...(known?.senderVendor === null &&

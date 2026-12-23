@@ -35,7 +35,6 @@ import {
   matchesPreloadedMail,
   retainedMailJoin,
 } from "~/domains/mail/server/repo/retained-mail";
-import { hasMailForwardingEvidence } from "~/domains/purchase-import/server/policy/mail-owner";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { exactName } from "~/domains/purchase-import/server/repo/import-vendor";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -49,11 +48,7 @@ import {
   householdLocalDate,
   shiftPlainDate,
 } from "~/lib/household-date";
-import {
-  distinctSenderDomain,
-  isOrderingPlatform,
-  senderAddress,
-} from "~/lib/vendor/domains";
+import { isOrderingPlatform, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -69,7 +64,7 @@ import {
 import { createLogger } from "~/server/observability/log";
 
 import type { RepairScope } from "../operations/repair-target";
-import { senderAuthentication } from "../policy/mail-authentication";
+import { senderDoubt } from "../policy/mail-authentication";
 import { printsAmount, printsName, refuse } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
@@ -380,46 +375,6 @@ export async function loadOrderMails(
     comparedMails((await storeMails(tx, scope)).mails, scope, cited),
   );
   return hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1));
-}
-
-/** Why a mail does not prove that its store sent it, or null. */
-function senderDoubt(
-  mail: LoadedMail,
-  text: string,
-  mayBePlatform = false,
-): [reason: "sender_unproven" | "wrong_store", detail: string] | null {
-  // Only the full stored copy keeps the provider's result.
-  const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
-  // On a forwarded copy the result speaks for the forwarder.
-  if (
-    hasMailForwardingEvidence({
-      headers,
-      subject: mail.subject,
-      bodyText: mail.content.bodyText,
-      htmlText: text,
-    })
-  )
-    return ["sender_unproven", "This mail is a forwarded copy."];
-  const address = senderAddress(mail.sender);
-  if (!address || !(mayBePlatform || distinctSenderDomain(address)))
-    return [
-      "sender_unproven",
-      "The mail came through a service that many senders share.",
-    ];
-  switch (senderAuthentication(headers, address)) {
-    case "missing":
-      return [
-        "sender_unproven",
-        "The stored mail has no result from the member's mail provider about who sent it.",
-      ];
-    case "fail":
-      return [
-        "wrong_store",
-        "The member's mail provider could not confirm that the store sent this mail.",
-      ];
-    case "pass":
-      return null;
-  }
 }
 
 /** Whether the store itself sent this mail. An ordering platform's never counts,

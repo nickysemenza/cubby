@@ -35,6 +35,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import {
+  answeredPurchaseLink,
   assertMemberDistinctForImport,
   assertPurchaseLinkQuestion,
   decideEmailPurchase,
@@ -42,6 +43,8 @@ import {
   pendingPurchaseLinkQuestion,
   readPurchaseLinkResolutionHistory,
 } from "~/domains/email/server/repo/email-purchase-decision";
+import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
+import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   createPurchaseEventRecord,
@@ -1295,7 +1298,15 @@ describe("public mail tool", () => {
 
     const cursors = () => getDb(ctx.db).select().from(mailboxCursor);
 
-    it.each(["signed page", "accepted receipt", "reused order number"])(
+    it.each([
+      "signed page",
+      "accepted receipt",
+      "member's order number",
+      "another total",
+      "a sister store's same number",
+      "unconfirmed order number",
+      "reused order number",
+    ])(
       "checks %s against an exact order wait without a prior agent link",
       async (proof) => {
         const party = await member();
@@ -1310,7 +1321,8 @@ describe("public mail tool", () => {
           mailboxId,
           messageId: "ambiguous-order-link",
           checksum: "a".repeat(64),
-          bodyText: "Order SYN-LINK-41 confirmation.",
+          bodyText:
+            "Order SYN-LINK-41 confirmation.\nRefund $3.00\nOrder total: $12.00",
         });
         expect(
           await readSenderAttributions(ctx.db, ["orders@shop.example"]),
@@ -1356,7 +1368,7 @@ describe("public mail tool", () => {
           agentActor,
         );
         const target =
-          proof !== "signed page"
+          proof === "accepted receipt" || proof === "reused order number"
             ? (
                 await importOrderHistory(ctx.db, ctx.actor, {
                   ledgerPartyId: party.id,
@@ -1379,6 +1391,45 @@ describe("public mail tool", () => {
                 })
               ).shortcode;
         if (!target) throw new Error("Missing synthetic order");
+        const [row] = await getDb(ctx.db)
+          .update(purchase)
+          .set({ statedTotal: proof === "another total" ? 1300n : 1200n })
+          .where(eq(purchase.shortcode, target))
+          .returning({ id: purchase.id });
+        if (
+          proof === "member's order number" ||
+          proof === "another total" ||
+          proof === "a sister store's same number"
+        )
+          await appendDecisionFixtures(ctx.db, ctx.actor, [
+            {
+              channel: "assignment",
+              kind: "set",
+              subject: `purchase:${row!.id}`,
+              field: "orderId",
+              value: "SYN-LINK-41",
+            },
+          ]);
+        if (proof === "a sister store's same number") {
+          const sister = await insertWithShortcode(ctx.db, "vendor", {
+            name: "Synthetic subscription seller books",
+            website: "https://shop.example",
+          });
+          await createPurchaseEventRecord(ctx.db, "purchase", {
+            vendorId: sister.id,
+            orderId: "SYN-LINK-41",
+          });
+        }
+        const refused = ![
+          "signed page",
+          "accepted receipt",
+          "member's order number",
+        ].includes(proof);
+        expect(
+          await answeredPurchaseLink(ctx.db, source, vendor.id, [
+            "SYN-LINK-41",
+          ]),
+        ).toBe(refused || proof === "signed page" ? null : row!.id);
         const held = await readMail(ctx.db, ref, ctx.actor);
         const link = (quote?: string) =>
           resolveMail(
@@ -1406,7 +1457,6 @@ describe("public mail tool", () => {
         await expect(link("Order #SYN-LINK-410")).rejects.toThrow(
           /same-original/,
         );
-        const reused = proof === "reused order number";
         const result = await link(
           proof === "signed page" ? "Order #SYN-LINK-41" : undefined,
         ).then(
@@ -1414,9 +1464,32 @@ describe("public mail tool", () => {
           (error: unknown) =>
             error instanceof Error ? error.message : String(error),
         );
-        expect(result).toMatch(reused ? /same-original/ : /^linked$/);
+        expect(result).toMatch(refused ? /same-original/ : /^linked$/);
         expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual(
-          reused ? [] : [target],
+          refused ? [] : [target],
+        );
+        if (proof !== "member's order number") return;
+        // The member undoes it like any other link.
+        const [email] = await getDb(ctx.db)
+          .select({ id: emailTable.id, shortcode: emailTable.shortcode })
+          .from(emailTable)
+          .where(eq(emailTable.id, source.emailId));
+        const [choice] = (
+          await readEmailPurchaseLinks(ctx.db, [email!.id], null)
+        ).get(email!.id)!;
+        await decideEmailPurchase(
+          ctx.db,
+          emailPurchaseDecisionInput.parse({
+            id: email!.shortcode,
+            purchaseId: target,
+            choiceBasis: choice!.choiceBasis,
+            expectedChecksum: source.rawChecksum,
+            decision: "dismissed",
+          }),
+          ctx.actor,
+        );
+        expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual(
+          [],
         );
       },
     );
@@ -1473,6 +1546,15 @@ describe("public mail tool", () => {
         },
         agentActor,
       );
+      // The order's own arrival can reopen it.
+      expect(
+        (await loadEmailImportOutcomes(ctx.db, [{ id: source.emailId }])).get(
+          source.emailId,
+        ),
+      ).toMatchObject({
+        category: "identity_ambiguity",
+        waitingOn: { kind: "order", orderId: "SYN-LINK-41" },
+      });
       const [identity] = await getDb(ctx.db)
         .select({ shortcode: entityIdentity.shortcode })
         .from(entityIdentity)

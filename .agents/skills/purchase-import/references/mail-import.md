@@ -37,8 +37,8 @@ recovery when Code Mode is unavailable.
    Check `known.pendingQuestion` first. For `purchase_link`, skip extraction,
    prepare and escalation. Use `purchase_import.mail_resolve` to link a proven
    target. A pending question is not an answer. Retry the link when the sole
-   order on direct mail now has an accepted receipt at the same seller and
-   member account. Preserve explicit member choices. Otherwise keep the member_decision with `disposition.question`
+   order on direct mail now has an accepted receipt, or an order number the
+   member set, at the same seller and member account. Preserve explicit member choices. Otherwise keep the member_decision with `disposition.question`
    set to `purchase_link` and the same `disposition.waitingOn`. Explain the
    evidence gap. Otherwise follow `importTool` when extracting.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`
@@ -104,10 +104,12 @@ recovery when Code Mode is unavailable.
        save a supported answer. Mark distinct returns the unchanged
        source to Agent research and authorizes a later import as a new Purchase;
        it does not authorize linking to that candidate or resolving the Email
-       unrelated. A link remains blocked until an accepted source observation
-       independently proves the exact order ID and purchaser for one unique
-       live Purchase at that Vendor. The editable Purchase orderId alone is not
-       proof. A stale checksum, stale link, missing immediate same-checksum
+       unrelated. A link remains blocked until an accepted source observation,
+       or the member's own order number, proves the exact order ID for one
+       unique live Purchase on the member's account at that Vendor. An orderId
+       that neither supports is not proof, nor is one whose Purchase has
+       another total than the Email prints. While no Purchase has the order,
+       Cubby stores the question as a wait for that order. A stale checksum, stale link, missing immediate same-checksum
        ambiguity or any member link/outcome/purchaser decision refuses automatic
        correction and preserves the member's decision.
 

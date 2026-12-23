@@ -146,6 +146,12 @@ const totalsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
     return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
   });
 
+/** Whether a text labels the order's total, but never as this one. */
+export function contradictsTotal(text: string, total: number) {
+  const printed = totalsIn(text.split("\n").map(words).filter(Boolean));
+  return printed.length > 0 && !printed.includes(toCents(total));
+}
+
 /** Whether a page prints this total, or names one in some other way. */
 export function printsTotal({ lines }: PageFacts, total: number | null) {
   const printed = totalsIn(lines);

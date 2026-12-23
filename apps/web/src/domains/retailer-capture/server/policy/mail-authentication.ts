@@ -1,8 +1,14 @@
+import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import {
+  hasMailForwardingEvidence,
   headerAddresses,
   normalizeMailAddress,
 } from "~/domains/purchase-import/server/policy/mail-owner";
-import { senderDomain } from "~/lib/vendor/domains";
+import {
+  distinctSenderDomain,
+  senderAddress,
+  senderDomain,
+} from "~/lib/vendor/domains";
 
 /**
  * Whether the member's mail provider proved that this address sent the mail.
@@ -39,4 +45,47 @@ export function senderAuthentication(
     )
     ? "pass"
     : "fail";
+}
+
+/** Why a mail does not prove that its store sent it, or null. */
+export function senderDoubt(
+  mail: Pick<
+    RetainedMail,
+    "sender" | "subject" | "content" | "contentObjectKey"
+  >,
+  text: string,
+  mayBePlatform = false,
+): [reason: "sender_unproven" | "wrong_store", detail: string] | null {
+  // Only the full stored copy keeps the provider's result.
+  const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
+  // On a forwarded copy the result speaks for the forwarder.
+  if (
+    hasMailForwardingEvidence({
+      headers,
+      subject: mail.subject,
+      bodyText: mail.content.bodyText,
+      htmlText: text,
+    })
+  )
+    return ["sender_unproven", "This mail is a forwarded copy."];
+  const address = senderAddress(mail.sender);
+  if (!address || !(mayBePlatform || distinctSenderDomain(address)))
+    return [
+      "sender_unproven",
+      "The mail came through a service that many senders share.",
+    ];
+  switch (senderAuthentication(headers, address)) {
+    case "missing":
+      return [
+        "sender_unproven",
+        "The stored mail has no result from the member's mail provider about who sent it.",
+      ];
+    case "fail":
+      return [
+        "wrong_store",
+        "The member's mail provider could not confirm that the store sent this mail.",
+      ];
+    case "pass":
+      return null;
+  }
 }

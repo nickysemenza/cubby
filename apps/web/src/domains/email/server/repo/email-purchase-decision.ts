@@ -38,20 +38,31 @@ import {
 import { writeEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/domains/email/server/repo/missing-original-disposition";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { settleableExpenseTotal } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import { ORDER_ID_REUSE_DAYS } from "~/domains/purchase-money/server/policy/order-identity";
+import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   mailOutcomeOfEmailSql,
   storedMailOutcome,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { findVendorOrderOwner } from "~/domains/purchase-money/server/repo/order-identity";
+import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { readSoleOwnOrder } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
+import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   decision,
+  decisionCurrentState,
   email,
   ledgerParty,
   orderMailEvent,
@@ -408,6 +419,74 @@ export async function reopenAmbiguousAgentLink(
   return true;
 }
 
+/**
+ * The Purchase that answers a Purchase-link question without the member: the
+ * only one across the store's sibling Vendors with the Email's one order
+ * number, on its owner's own account and dated near it. An accepted source or
+ * the member's own choice proves the number, and no order total the Email
+ * prints contradicts the Purchase's.
+ */
+export async function answeredPurchaseLink(
+  db: Database,
+  mail: RetainedMail,
+  vendorId: VendorId,
+  orderKeys: readonly string[],
+): Promise<PurchaseId | null> {
+  const [siblings, sameSite] = await Promise.all([
+    loadSiblingVendorIds(db, vendorId),
+    senderWebsiteVendors(db, mail.sender),
+  ]);
+  const target = await readSoleOwnOrder(db, {
+    ledgerPartyId: mail.ledgerPartyId,
+    vendorIds: [vendorId, ...siblings, ...sameSite.map(({ id }) => id)],
+    orderKeys,
+  });
+  if (
+    target?.vendorId !== vendorId ||
+    !target.date ||
+    !mail.receivedAt ||
+    Math.abs(
+      plainDateDaysBetween(target.date, householdLocalDate(mail.receivedAt)),
+    ) > ORDER_ID_REUSE_DAYS
+  )
+    return null;
+  const links = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
+  const q = repositoryQueries(db);
+  const orderId = sql`${orderKeys[0]}::text`;
+  const [[decided], [proven]] = await Promise.all([
+    q
+      .select({ id: links.id })
+      .from(links)
+      .where(eq(links.active, true))
+      .limit(1),
+    q
+      .select({
+        id: purchase.id,
+        total: sql<number>`coalesce(${purchase.statedTotal}::numeric / 100, ${settleableExpenseTotal(sql`${purchase.id}`)})`,
+      })
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.shortcode, target.purchaseId),
+          sql`(EXISTS (
+            SELECT 1 FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} receipt
+            WHERE receipt."vendorId" = ${vendorId}::uuid
+              AND ${matchingOrderIdSql(sql`receipt.extraction#>>'{candidate,orderId}'`, orderId)}
+          ) OR EXISTS (
+            SELECT 1 FROM ${decisionCurrentState} choice
+            WHERE choice.subject = 'purchase:' || ${purchase.id}::text AND choice.channel = ${"assignment"}
+              AND choice.slot = ${"orderId"} AND choice.kind = ${"set"} AND choice."actorKind" = ${"member"}
+              AND ${matchingOrderIdSql(sql`choice.value#>>'{}'`, orderId)}
+          ))`,
+        ),
+      ),
+  ]);
+  if (decided || !proven) return null;
+  const total = Number(proven.total ?? 0);
+  const { bodyText } = mailReadContent(mail.content, {});
+  return total && contradictsTotal(bodyText ?? "", total) ? null : proven.id;
+}
+
 async function assertNoAcceptedAssociations(db: Database, emailId: EmailId) {
   if (
     (await readEmailAcceptedSourceOrders(db, emailId)).length ||
@@ -441,43 +520,42 @@ export async function assertPurchaseLinkQuestion(
   if (!wait) return;
   // The question already names the sole retained order and verified seller.
   // A later signed receipt can answer it without an earlier agent link.
-  if (!wait.validPrevious) {
-    const held = wait.judgment.waitingOn;
+  const held = wait.judgment.waitingOn;
+  if (
+    input.verifyOrderEvidence &&
+    input.purchaseIds.length === 1 &&
+    held?.kind === "order" &&
+    held.vendorId &&
+    input.history[0]?.producer?.kind !== "member"
+  ) {
+    const owner = await findVendorOrderOwner(db, {
+      vendorId: held.vendorId,
+      orderId: held.orderId,
+    });
     if (
-      input.verifyOrderEvidence &&
-      input.purchaseIds.length === 1 &&
-      held?.kind === "order" &&
-      held.vendorId &&
-      input.history[0]?.producer?.kind !== "member"
+      owner.kind === "one" &&
+      owner.purchase.id === input.purchaseIds[0] &&
+      (await input.verifyOrderEvidence(held.vendorId, held.orderId))
     ) {
-      const owner = await findVendorOrderOwner(db, {
-        vendorId: held.vendorId,
-        orderId: held.orderId,
-      });
-      if (
-        owner.kind === "one" &&
-        owner.purchase.id === input.purchaseIds[0] &&
-        (await input.verifyOrderEvidence(held.vendorId, held.orderId))
-      ) {
-        const decisions = emailLinkDecisionsReadForEmail(
-          sql`${input.mail.emailId}::uuid`,
-        );
-        const [existing] = await repositoryQueries(db)
-          .select({ id: decisions.id })
-          .from(decisions)
-          .where(eq(decisions.active, true))
-          .limit(1);
-        if (!existing) {
-          await assertNoAcceptedAssociations(db, input.mail.emailId);
-          return;
-        }
+      const decisions = emailLinkDecisionsReadForEmail(
+        sql`${input.mail.emailId}::uuid`,
+      );
+      const [existing] = await repositoryQueries(db)
+        .select({ id: decisions.id })
+        .from(decisions)
+        .where(eq(decisions.active, true))
+        .limit(1);
+      if (!existing) {
+        await assertNoAcceptedAssociations(db, input.mail.emailId);
+        return;
       }
     }
+  }
+  if (!wait.validPrevious)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The current Purchase-link wait has no same-original identity research and Agent link receipt; a Member must review it.",
     );
-  }
   const waitingOn = wait.judgment.waitingOn;
   if (waitingOn?.kind === "order" && waitingOn.vendorId) {
     const exact = await readExactOrderLinkCandidates(

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
-  paymentNoticeIssuerVendors,
+  senderWebsiteVendors,
   senderProofVendor,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
@@ -553,16 +553,14 @@ describe("member prepare and commit identity fences", () => {
       expect((await senderProofVendor(ctx.db, paymentSender))?.vendor.id).toBe(
         betaId,
       );
-      expect(await paymentNoticeIssuerVendors(ctx.db, paymentSender)).toEqual(
-        [],
-      );
+      expect(await senderWebsiteVendors(ctx.db, paymentSender)).toEqual([]);
       const issuer = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Payment Issuer",
         website: "https://synthetic-issuer.example",
       });
-      expect(
-        await paymentNoticeIssuerVendors(ctx.db, paymentSender),
-      ).toMatchObject([{ id: issuer.id }]);
+      expect(await senderWebsiteVendors(ctx.db, paymentSender)).toMatchObject([
+        { id: issuer.id },
+      ]);
       await importReceipt("contradictory-seller", first, beta.id);
       expect(await senderProofVendor(ctx.db, first)).toBeNull();
       expect((await readSenderAttributions(ctx.db, [first]))[0]).toMatchObject({

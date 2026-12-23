@@ -39,8 +39,10 @@ const senderVendorColumns = {
   aliases: vendor.aliases,
 };
 
-async function senderWebsiteVendors(db: Db, address: string) {
-  const domain = distinctSenderDomain(address);
+/** Every Vendor whose website is on the sender's domain, unless policy rules the sender out. */
+export async function senderWebsiteVendors(db: Db, sender: string | null) {
+  const address = (await eligibleSender(db, sender))?.address;
+  const domain = address && distinctSenderDomain(address);
   if (!domain) return [];
   // SQL narrows to websites naming the domain; the registrable-domain match
   // stays in `vendorWebsiteDomain`, which SQL cannot reproduce. URL parsing
@@ -132,13 +134,4 @@ export async function senderProofVendor(db: Db, sender: string | null) {
   if (!address) return null;
   const vendor = (await senderProofVendors(db, [address])).get(address);
   return vendor ? { vendor, address } : null;
-}
-
-/** Payment notices require a website-domain match after sender-policy checks. */
-export async function paymentNoticeIssuerVendors(
-  db: Db,
-  sender: string | null,
-) {
-  const eligible = await eligibleSender(db, sender);
-  return eligible ? senderWebsiteVendors(db, eligible.address) : [];
 }

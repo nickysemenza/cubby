@@ -428,7 +428,7 @@ describe("MCP catalog", () => {
     });
   });
 
-  async function liveMailClaim() {
+  async function liveMailClaim(orderImportHold?: string) {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic member",
       kind: "member",
@@ -509,6 +509,7 @@ describe("MCP catalog", () => {
       result: {
         kind: "email",
         email: source,
+        ...(orderImportHold && { orderImportHold }),
         known: {
           // A stale claim hint must never authorize a thread-only target.
           linkablePurchaseIds: ["PUR-ABCD"],
@@ -562,6 +563,45 @@ describe("MCP catalog", () => {
       );
     return { call, source, posting, party, vendor, target, orderId };
   }
+
+  it("refuses an import from a claim that allows only a link", async () => {
+    const hold = "Synthetic link-only hold.";
+    const { call, source, vendor, orderId } = await liveMailClaim(hold);
+    const order = {
+      itemOperationId: "synthetic-order",
+      stableOrderId: "synthetic-order",
+      evidenceChecksum: source.checksum,
+      extractionRevision: "synthetic",
+      lineIds: ["synthetic-line"],
+      vendorId: vendor.shortcode,
+      source: {
+        kind: "mail_message",
+        externalKey: `gmail:${source.mailboxId}:${source.messageId}`,
+        checksum: source.checksum,
+      },
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId,
+          orderedAt: "2026-09-02",
+          merchant: vendor.name,
+          currency: "USD",
+          printedGrandTotal: 5,
+          lines: [
+            { title: "Synthetic item", amount: 5, lineKind: "principal" },
+          ],
+          payments: [],
+        },
+      },
+    };
+    for (const [action, input] of [
+      ["prepare", { orders: [order] }],
+      ["commit", { prepareOperationId: "synthetic-prepare", resolutions: [] }],
+    ] satisfies [string, AgentToolArguments][])
+      expect(
+        JSON.stringify(await call("purchase_import", action, input)),
+      ).toContain(hold);
+  });
 
   it("fences member controls, hard removal and unproved targets under a live Pi claim", async () => {
     const { call, source, posting } = await liveMailClaim();

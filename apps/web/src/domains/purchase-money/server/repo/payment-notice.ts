@@ -25,7 +25,7 @@ import {
   writeMailOutcomeReceipt,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { provePaymentNotice } from "~/domains/purchase-money/server/repo/payment-notice-proof";
-import { paymentNoticeIssuerVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -139,7 +139,7 @@ export async function previewBankPaymentNotice(
   return provePaymentNotice(
     db,
     id,
-    await paymentNoticeIssuerVendors(db, sender),
+    await senderWebsiteVendors(db, sender),
     event,
     actor.userId,
     expectedCard,
