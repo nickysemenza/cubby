@@ -10,6 +10,7 @@ import type {
   LinkProductsRequest,
   LinkProductsResult,
 } from "@cubby/schemas/repair-writes";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { untrackedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -31,18 +32,26 @@ import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-
 import {
   loadItemizationGraph,
   partyCents,
+  readItemizations,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   needsProductBrandReview,
   resolveProductBrandName,
 } from "~/domains/vendor/server/repo/product-brand";
+import { browserExtractedOrderSchema } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, expense, product } from "~/server/db/schema";
+import {
+  decisionCurrentState,
+  expense,
+  product,
+  runOperation,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -50,6 +59,7 @@ import { AppError, constraintViolation } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 
+import { withWholePayment } from "../policy/ai-receipt-extraction";
 import {
   codesDiffer,
   codeText,
@@ -97,6 +107,9 @@ import {
 type Line = LinkProductsRequest["lines"][number];
 type LineResult = LinkProductsResult["lines"][number];
 type Cited = Awaited<ReturnType<typeof readOrderPage>>;
+/** What the second reader of an order page answered, kept with its Run. */
+export const ORDER_READING = "browser.order_reading";
+const orderReading = z.object({ order: browserExtractedOrderSchema });
 
 /**
  * Link item lines of a repair Run's purchase to the Products whose listings
@@ -319,16 +332,22 @@ async function linkLine(
     (await saveListing(tx, member, cited, productShortcode, listing));
   const rows =
     created || taught ? await productRows(tx, [productShortcode]) : [];
-  if (!item.linked)
+  if (!item.linked) {
+    const count = await agreedCount(tx, target.id, item, decisionsBefore);
     await executeEntity(
       kernel,
       entityBrowserMutationCommandSchema.parse({
         action: "update",
         entity: "expense",
         id: expenseShortcode,
-        data: { productId: productShortcode },
+        // Left out, not null, which would replace what a member decided.
+        data: {
+          productId: productShortcode,
+          ...(count && { productQuantity: count }),
+        },
       }),
     );
+  }
   const [linked] = await repositoryQueries(tx)
     .select({
       productId: product.id,
@@ -501,6 +520,7 @@ async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
       productId: expense.productId,
       linked: product.shortcode,
       productQuantity: expense.productQuantity,
+      cost: expense.cost,
       takenBack: repairLinkTakenBack,
       cleared: memberClearedProductLink,
       expected: captureProductExpectedSql(memberClearedProductLink),
@@ -951,6 +971,66 @@ async function booksWithout(
       ),
     },
   });
+}
+
+/**
+ * How many of the item its order printed, when a Run booked the line and both
+ * readings gave that count. The order as booked calls an unprinted count one
+ * and drops the unit, so the second reader's stored answer has to print it.
+ * Null for a weight, a fraction, an edited line or a quantity decided before.
+ */
+async function agreedCount(
+  tx: Database,
+  purchaseId: PurchaseId,
+  { id, name, cost }: Awaited<ReturnType<typeof openLine>>,
+  decided: Awaited<ReturnType<typeof lineDecisions>>,
+) {
+  const isDecided = decided.some(
+    ({ slot, kind }) =>
+      slot === "productQuantity" && kind !== null && kind !== "release",
+  );
+  const booked = (await readItemizations(tx, purchaseId)).find(
+    ({ receipt, undone }) => !undone && receipt.createdExpenseIds.includes(id),
+  )?.receipt;
+  if (isDecided || !booked || cost === null || cost < 0n) return null;
+  const costs = (amount: number | null) =>
+    amount !== null && moneyToMinor(amount) === cost;
+  // One Run may have several readings. The one that agreed has this line.
+  const rows = await repositoryQueries(tx)
+    .select({
+      booked: sourceOrderObservation.extraction,
+      read: runOperation.result,
+    })
+    .from(runOperation)
+    .innerJoin(
+      sourceOrderObservation,
+      sql`${sourceOrderObservation.id}::text = ${booked.observationId}`,
+    )
+    .where(
+      and(
+        eq(runOperation.runId, parseEntityId("run", booked.runId)),
+        eq(runOperation.kind, ORDER_READING),
+        eq(runOperation.state, "completed"),
+      ),
+    );
+  const own = rows.flatMap(({ booked: { candidate } }) =>
+    (candidate?.lines ?? []).flatMap(({ title, amount, quantity }) =>
+      title.slice(0, 200) === name && costs(amount) ? [quantity] : [],
+    ),
+  );
+  const counts = new Set(
+    rows.flatMap(({ read }) => {
+      const { data } = orderReading.safeParse(read);
+      return (data ? withWholePayment(data.order).lines : []).flatMap(
+        ({ amount, quantity, unit }) =>
+          costs(amount) && own.includes(quantity ?? 1)
+            ? [unit?.trim() ? null : quantity]
+            : [],
+      );
+    }),
+  );
+  const [count = null] = counts;
+  return counts.size === 1 && Number.isInteger(count) ? count : null;
 }
 
 /** The line's Product and quantity decisions, which a link and its undo

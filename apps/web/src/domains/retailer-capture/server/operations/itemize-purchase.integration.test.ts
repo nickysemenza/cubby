@@ -7044,6 +7044,13 @@ Manage your subscription in your account settings.`,
         .where(eq(expense.shortcode, line.shortcode));
       return { ...row!, shortcode: line.shortcode };
     };
+    const countOf = async (id: EntityId<"expense">) => {
+      const [row] = await q()
+        .select({ count: expense.productQuantity })
+        .from(expense)
+        .where(eq(expense.id, id));
+      return row!.count;
+    };
     const memberChoice = {
       channel: "assignment" as const,
       actorKind: "member" as const,
@@ -7102,6 +7109,8 @@ Manage your subscription in your account settings.`,
           await link([{ expenseShortcode: mug.shortcode, choices: [choice] }]),
         );
         expect(receipt.created).toBe(kind === "created");
+        // The count both readings gave, unless a member decided one.
+        expect(await countOf(mug.id)).toBe(kind === "decided" ? null : 2);
         await expect(undo(target.id, items.receiptRef)).rejects.toThrow(
           "changed after the itemization",
         );
@@ -7143,6 +7152,93 @@ Manage your subscription in your account settings.`,
         );
       },
     );
+
+    const [MUG, TRAY] = claim.lines as [Ordered, Ordered];
+    type Ordered = Claim["lines"][number];
+    it.each<
+      [string, number | null, Partial<Ordered>, Partial<Ordered>?, Ordered?]
+    >([
+      ["a printed one", 1, { quantity: 1 }],
+      [
+        "one that only the claim gives",
+        null,
+        { quantity: 1 },
+        { quantity: null },
+      ],
+      ["one that neither gives", null, { quantity: null }],
+      ["a fraction", null, { quantity: 1.5 }],
+      ["a whole weight", null, { quantity: 2, unit: "lb" }],
+      [
+        "one beside an unprinted one of the same price",
+        null,
+        { quantity: 1, amount: 10 },
+        {},
+        { ...TRAY, quantity: null, amount: 10 },
+      ],
+      [
+        "two beside one of the same price",
+        2,
+        { amount: 10 },
+        {},
+        { ...TRAY, amount: 10 },
+      ],
+    ])(
+      "counts a linked item only as printed: %s",
+      async (_, count, item, read = {}, other = TRAY) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const order = { ...claim, lines: [{ ...MUG, ...item }, other] };
+        const { itemize, link } = await repairRun(home, target, {
+          page: {
+            text: `${pageText()}\n$10.00`,
+            // A weighed item is booked under its measure too.
+            links: [listed(), listed(LISTING, "Pine mug (2 lb)", "link_2")],
+          },
+          reading: {
+            lines: claimAsExtraction({
+              ...order,
+              lines: [{ ...MUG, ...item, ...read }, other],
+            }).lines,
+          },
+        });
+        applied(await itemize({ order }));
+        const mug = (await lines(target.id)).find(({ name }) =>
+          name.startsWith("Pine mug"),
+        )!;
+        const existing = await stocked(home, mug.name, { seen: LISTING });
+        const result = await link([
+          { expenseShortcode: mug.shortcode, choices: [{ existing }] },
+        ]);
+        expect(result.lines).toEqual([
+          expect.objectContaining({ status: "applied" }),
+        ]);
+        expect(await lines(target.id)).toMatchObject([
+          { quantity: null },
+          { quantity: count },
+        ]);
+      },
+    );
+
+    it("does not count an item whose price was edited since", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const { itemize, link } = await repairRun(home, target, {
+        page: { links: [listed()] },
+      });
+      applied(await itemize());
+      const mug = await mugOf(target.id);
+      await q()
+        .update(expense)
+        .set({ cost: 800n })
+        .where(eq(expense.id, mug.id));
+      const existing = await stocked(home, "Pine mug", { seen: LISTING });
+      linked(
+        await link([
+          { expenseShortcode: mug.shortcode, choices: [{ existing }] },
+        ]),
+      );
+      expect(await countOf(mug.id)).toBeNull();
+    });
 
     const GOODS = [
       ["Pine mug", "MUG-1", LISTING],
