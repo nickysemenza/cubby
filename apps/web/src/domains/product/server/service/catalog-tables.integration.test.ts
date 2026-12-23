@@ -328,6 +328,24 @@ describe("catalog tables", () => {
         .columns.map((c) => c.key),
     ).toEqual(["thread", "length", "unused", "head"]);
 
+    // A relayout whose rows could not all be read changes nothing.
+    const shown = await readProductCatalog(ctx.db, catA.id);
+    const failed = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [catA.shortcode], relayout: true },
+      {
+        layout: evolving.layout,
+        rows: () => Promise.reject(new Error("no answer")),
+      },
+    );
+    expect(failed).toMatchObject({
+      changed: 0,
+      categories: [],
+      failures: [{ productIds: [p1.shortcode], message: "no answer" }],
+    });
+    expect(await readProductCatalog(ctx.db, catA.id)).toEqual(shown);
+
     await patch(p1.id, { categoryId: catB.id });
     expect((await readProductCatalog(ctx.db, catA.id)).productCount).toBe(0);
     expect(

@@ -399,6 +399,7 @@ export async function layoutCatalogCategories(
     }
 
     const raw: RawCatalogPlacement<CatalogInput>[] = [];
+    const failedBefore = failures.length;
     await mapConcurrently(
       batchCategoryProducts(cat.rows),
       MODEL_CONCURRENCY,
@@ -423,6 +424,11 @@ export async function layoutCatalogCategories(
         }
       },
     );
+
+    // A category is written whole or not at all: a replaced table would drop
+    // the unread Products out of it with nothing for undo to restore. The
+    // answers already read are stored, so asking again only asks the rest.
+    if (failures.length > failedBefore) continue;
 
     const verified = enforceGroupTableCohesion(raw, planned);
     let applied = verified;
