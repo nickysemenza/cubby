@@ -19,6 +19,7 @@ import {
   holdForReview,
   importExtractionOutcome,
   isBrowserReviewHeld,
+  withoutBrowserReviewHold,
   type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
 import {
@@ -615,6 +616,32 @@ const heldCopyDigest = async (tx: Database, id: string) => {
   return digestValue({ copy: copy ? heldCopyState(copy) : null });
 };
 
+/** Booking a page again also answers the undo that holds an older reading. */
+async function settleUndoneReadings(
+  tx: Database,
+  purchaseId: PurchaseId,
+  observationId: string,
+) {
+  const held = await ownUndoneHolds(tx, await readItemizations(tx, purchaseId));
+  if (!held.length) return [];
+  const { id, sourceExternalKey: page } = sourceOrderObservation;
+  const copies = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        inArray(id, held),
+        sql`${page} = (SELECT booked."sourceExternalKey" FROM ${sourceOrderObservation} booked WHERE booked.id = ${observationId}::uuid)`,
+      ),
+    );
+  for (const copy of copies)
+    await repositoryQueries(tx)
+      .update(sourceOrderObservation)
+      .set({ extraction: withoutBrowserReviewHold(copy.extraction) })
+      .where(eq(id, copy.id));
+  return copies.map((copy) => ({ copy, question: null }));
+}
+
 /**
  * Record the receipt, or return null when the write touched anything its undo
  * could not put back: the caller then rolls the whole write back.
@@ -649,7 +676,11 @@ export async function recordItemization(
     after: ItemizationGraph;
   },
 ): Promise<ItemizationReceipt | null> {
-  const { purchaseId, heldCopies, before: prior, after, ...identity } = input;
+  const { purchaseId, before: prior, after, ...identity } = input;
+  const heldCopies = [
+    ...input.heldCopies,
+    ...(await settleUndoneReadings(tx, purchaseId, input.observationId)),
+  ];
   const before = withParts(prior);
   const created = new Set(input.createdExpenseIds);
   const kept = new Set(after.expenses.map((line) => line.id));

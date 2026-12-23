@@ -13,6 +13,7 @@ import {
   type RecipeShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
 import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { sourceMinorToMajor } from "@cubby/schemas/values/money";
@@ -72,9 +73,8 @@ import type { CaptureMember } from "../repo/grants";
 import {
   classifyOrder,
   findMemberPurchasesByOrder,
-  heldOrderKeys,
   locatorsByUrl,
-  observedOrderKeys,
+  observedOrders,
   readMemberPurchase,
   type KnownPurchase,
 } from "../repo/order-memory";
@@ -86,6 +86,7 @@ import {
   resolveStoreVendor,
   type StoreResolution,
 } from "../repo/store-resolver";
+import { findOpenHold } from "./answered-holds";
 
 const RECENT_LIMIT = 8;
 const recipeSourceType = z.enum(recipeSourceValues);
@@ -999,22 +1000,22 @@ async function matchOrder(
       ? { purchase: only, status: orderStatusOf(only.state) }
       : { purchase: null, status: null };
   }
-  const [held, observed] = await Promise.all([
-    heldOrderKeys(db, member, vendorIds),
-    observedOrderKeys(db, member, vendorIds, [key]),
-  ]);
+  const observed =
+    (await observedOrders(db, member, vendorIds, [key])).get(key) ?? [];
+  const holds = observed.filter((row) => isBrowserReviewHeld(row.extraction));
+  const isHeld = !!(await findOpenHold(db, member, vendorIds, holds));
   const status = classifyOrder({
     purchases,
-    held: held.has(key),
-    observed: observed.has(key),
+    held: isHeld,
+    observed: observed.length > 0,
   });
   if (status === "ambiguous") return { purchase: null, status: null };
   const only = purchases[0] ?? null;
-  if (only && held.has(key) && !only.state.hasHeldEvidence)
+  if (only && isHeld && !only.state.hasHeldEvidence)
     only.state = { ...only.state, hasHeldEvidence: true };
   return {
     purchase: only,
-    status: only && held.has(key) ? "held" : status,
+    status: only && isHeld ? "held" : status,
   };
 }
 
@@ -1039,7 +1040,7 @@ async function computeOrderListDiff(
       [...dedupedByKey.values()],
       "history",
     ),
-    heldOrderKeys(db, member, vendorIds),
+    observedOrders(db, member, vendorIds, [...dedupedByKey.values()], true),
   ]);
   let recordedCount = 0;
   let missingCount = 0;
@@ -1054,7 +1055,9 @@ async function computeOrderListDiff(
     if (matches.length > 0) {
       recordedCount++;
       const only = matches[0]!;
-      const isHeld = held.has(key) || only.state.hasHeldEvidence;
+      const isHeld =
+        only.state.hasHeldEvidence ||
+        !!(await findOpenHold(db, member, vendorIds, held.get(key) ?? []));
       if (isHeld) {
         heldCount++;
       } else if (

@@ -1146,6 +1146,240 @@ describe("Browser Companion guards", () => {
     });
   });
 
+  describe("a receipt held while its order is complete in Cubby", () => {
+    const card = (amount: number | null) => ({
+      tender: "card" as const,
+      label: "Synthetic card",
+      amount,
+      cardLastFour: null,
+    });
+    const doubt = { warnings: ["Synthetic doubt"] };
+    type Hold = typeof sourceOrderObservation.$inferSelect;
+
+    /** Saves the order, then its page again while the charge is pending, so
+     * that the second reading is held. Then the charge posts. */
+    async function holdComplete(
+      orderId: string,
+      patch: Partial<BrowserExtractedOrder> = {},
+    ) {
+      const t = await setup();
+      const { db, first: a } = t;
+      const q = repositoryQueries(db);
+      const charge = await a.charge(23, "2026-02-01", "Synthetic shop");
+      const order = { orderId, total: "23.00" };
+      const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
+      const save = async (read: Partial<BrowserExtractedOrder> = patch) => {
+        extractedOverrides.set(pageUrl, {
+          ...mockOrder(orderId, [
+            {
+              title: `Synthetic gadget ${orderId}`,
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 23,
+              sku: null,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+          ]),
+          orderedAt: "2026-02-01",
+          ...read,
+        });
+        const out = await clipOrder(t.endpoint, a, order);
+        extractedOverrides.delete(pageUrl);
+        return out;
+      };
+      const settle = (status: "pending" | "posted") =>
+        q
+          .update(financialTransaction)
+          .set({
+            status,
+            postedDate: status === "posted" ? "2026-02-02" : null,
+          })
+          .where(eq(financialTransaction.id, charge.id));
+      expect(await clipOrder(t.endpoint, a, order)).toMatchObject({
+        reviewReasons: [],
+      });
+      const [saved] = await q
+        .select()
+        .from(purchase)
+        .where(eq(purchase.orderId, orderId));
+      await settle("pending");
+      const { reviewReasons } = await save();
+      const holds = async () =>
+        (await q.select().from(sourceOrderObservation)).filter(
+          ({ extraction }) => extraction.browserReviewHold,
+        );
+      expect(await holds()).toMatchObject([{ purchaseId: null }]);
+      await settle("posted");
+      const look = async (body: object) =>
+        (await a.post(t.endpoint.context, "/api/capture/context", body))
+          .body as BrowserContextOut;
+      return {
+        db,
+        saved: saved!,
+        reviewReasons,
+        holds,
+        save,
+        seen: () => look({ url: pageUrl, orderId }),
+        listed: () =>
+          look({
+            url: `https://${SHOP_HOST}/orders`,
+            visibleOrderIds: [orderId],
+          }),
+      };
+    }
+
+    it.each<[string, string, Partial<BrowserExtractedOrder>, string[]]>([
+      ["no paid amount", "SYN-1321", {}, ["ambiguous_tender"]],
+      [
+        "a doubt",
+        "SYN-1322",
+        { ...doubt, payments: [card(23)], tender: "single_payment" },
+        ["extraction_warnings"],
+      ],
+      ["both", "SYN-1323", doubt, ["ambiguous_tender", "extraction_warnings"]],
+    ])(
+      "answers with the purchase when held for %s, until the purchase changes",
+      async (_, orderId, patch, reasons) => {
+        const t = await holdComplete(orderId, patch);
+        expect(t.reviewReasons).toEqual(reasons);
+        const held = await t.holds();
+        const answer = {
+          deduped: true,
+          entity: { kind: "purchase", shortcode: t.saved.shortcode },
+          reviewReasons: [],
+        };
+        expect(await t.seen()).toMatchObject({
+          orderStatus: expect.not.stringMatching("held"),
+          purchase: { shortcode: t.saved.shortcode, hasHeldEvidence: false },
+        });
+        expect((await t.listed()).orderListDiff).toMatchObject({
+          recordedCount: 1,
+          heldCount: 0,
+        });
+        expect(await t.save()).toMatchObject(answer);
+        // A page that leaves nothing open does not wait for that hold either.
+        expect(
+          await t.save({ payments: [card(23)], tender: "single_payment" }),
+        ).toMatchObject(answer);
+        expect(await t.holds()).toEqual(held);
+
+        await repositoryQueries(t.db)
+          .update(expense)
+          .set({ name: "Synthetic other thing" })
+          .where(eq(expense.purchaseId, t.saved.id));
+        expect(await t.seen()).toMatchObject({ orderStatus: "held" });
+        expect((await t.listed()).orderListDiff).toMatchObject({
+          heldCount: 1,
+        });
+        expect(await t.save()).toMatchObject({
+          stage: "needs_review",
+          reviewReasons: ["existing_browser_hold"],
+        });
+      },
+    );
+
+    const detail = (reasons: string) => (hold: Hold) => ({
+      ...hold.extraction,
+      detail: `Held by the Browser Companion: ${reasons}.`,
+      browserReviewHold: {
+        ...hold.extraction.browserReviewHold,
+        detail: `Held by the Browser Companion: ${reasons}.`,
+      },
+    });
+    const candidate = (change: object) => (hold: Hold) => ({
+      ...hold.extraction,
+      candidate: { ...hold.extraction.candidate, ...change },
+    });
+    const line = { title: "Synthetic gadget", amount: 23, quantity: 1 };
+    const paid = { tender: "card", description: "Synthetic card" };
+
+    it.each<[string, (hold: Hold) => object]>([
+      ["another reason", detail("ambiguous_tender, page_conflict_cue")],
+      ["a refund", detail("ambiguous_tender, refund_present")],
+      [
+        "a refund it only records",
+        candidate({
+          storedValueRefunds: [
+            { reference: "SYNREF1", amount: 5, creditedAt: "2026-02-03" },
+          ],
+        }),
+      ],
+      [
+        "an undone itemization",
+        (hold) => ({
+          ...hold.extraction,
+          browserReviewHold: {
+            detail: "Held because its itemization was undone.",
+          },
+        }),
+      ],
+      ["another total", candidate({ printedGrandTotal: 24 })],
+      ["no total", candidate({ printedGrandTotal: null })],
+      [
+        "another item",
+        candidate({
+          lines: [{ ...line, title: "Other thing", lineKind: "principal" }],
+        }),
+      ],
+      [
+        "another paid amount",
+        candidate({ payments: [{ ...paid, amount: 20 }] }),
+      ],
+      [
+        "a gift card",
+        candidate({
+          payments: [{ ...paid, tender: "stored_value", amount: 23 }],
+        }),
+      ],
+    ])("stays held with %s", async (_, change) => {
+      const t = await holdComplete("SYN-1324");
+      const [hold] = await t.holds();
+      await repositoryQueries(t.db)
+        .update(sourceOrderObservation)
+        .set({ extraction: change(hold!) as Hold["extraction"] })
+        .where(eq(sourceOrderObservation.id, hold!.id));
+      expect(await t.seen()).toMatchObject({ orderStatus: "held" });
+      expect(await t.save()).toMatchObject({
+        stage: "needs_review",
+        reviewReasons: ["existing_browser_hold"],
+      });
+    });
+
+    it("stays held while the purchase states another total", async () => {
+      const t = await holdComplete("SYN-1326");
+      await repositoryQueries(t.db)
+        .update(purchase)
+        .set({ statedTotal: 2400n })
+        .where(eq(purchase.id, t.saved.id));
+      expect(await t.seen()).toMatchObject({ orderStatus: "held" });
+      expect(await t.save()).toMatchObject({
+        reviewReasons: ["existing_browser_hold"],
+      });
+    });
+
+    it("stays held while another copy of the order needs its member", async () => {
+      const t = await holdComplete("SYN-1325");
+      const [{ id: _, ...hold }] = (await t.holds()) as [Hold];
+      await repositoryQueries(t.db)
+        .insert(sourceOrderObservation)
+        .values({
+          ...hold,
+          sourceExternalKey: "clip:synthetic-copy",
+          checksum: "c".repeat(64),
+          extraction: detail("refund_present")(
+            hold as Hold,
+          ) as Hold["extraction"],
+        });
+      expect(await t.seen()).toMatchObject({ orderStatus: "held" });
+      expect(await t.save()).toMatchObject({
+        reviewReasons: ["existing_browser_hold"],
+      });
+    });
+  });
+
   it("keeps a re-clipped held receipt held until its member releases it", async () => {
     const t = await setup();
     const { db, actor, shop, first: a } = t;

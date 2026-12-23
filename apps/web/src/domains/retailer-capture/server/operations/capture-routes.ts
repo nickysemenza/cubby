@@ -118,7 +118,11 @@ import {
   withGrantFence,
   type CaptureMember,
 } from "../repo/grants";
-import { addToHeldReceipt, findUnreleasedHold } from "../repo/held-receipts";
+import {
+  addToHeldReceipt,
+  findUnreleasedHold,
+  findUnreleasedHolds,
+} from "../repo/held-receipts";
 import { buildKnownIndex } from "../repo/known-index";
 import {
   consumeMediaReservation,
@@ -127,9 +131,9 @@ import {
 } from "../repo/media-reservations";
 import {
   findMemberPurchasesByOrder,
-  heldOrderKeys,
   locatorsByKey,
   locatorsByUrl,
+  observedOrders,
   orderMemoryKey,
   readMemberPurchase,
   readMemberPurchaseByShortcode,
@@ -144,6 +148,7 @@ import { readMemberSettings } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import { admitPurchaseGap } from "./admit-purchase-gap";
+import { findOpenHold } from "./answered-holds";
 import {
   claimNextBrowserCommand,
   readBrowserRunStatusForGrant,
@@ -514,31 +519,36 @@ function clipPorts(
             : null;
         found = only ? [only] : [];
       }
-      const [held, memory] = await Promise.all([
-        effective
-          ? heldOrderKeys(db, member, vendorIds).then((keys) =>
-              keys.has(normalizeOrderKey(effective)),
-            )
-          : Promise.resolve(false),
+      const [holds, memory] = await Promise.all([
+        observedOrders(
+          db,
+          member,
+          vendorIds,
+          effective ? [effective] : [],
+          true,
+        ).then((held) => [...held.values()].flat()),
         locatorsByKey(db, member, vendorIds, [key]),
       ]);
+      const held = !!(await findOpenHold(db, member, vendorIds, holds));
       return {
         locatedOrderId,
         purchase: found.length === 1 ? clipPurchaseOf(found[0]!) : null,
         ambiguous: found.length > 1,
         held,
+        holdAnswered: holds.length > 0 && !held,
         fingerprint:
           memory.find((row) => row.receiptFingerprint)?.receiptFingerprint ??
           null,
       };
     },
     findHold: async ({ vendorIds, orderId, aliases, reasons }) => {
-      const held = await findUnreleasedHold(db, member, {
+      const holds = await findUnreleasedHolds(db, member, {
         vendorIds,
         externalKey: null,
         orderId,
         aliases,
       });
+      const held = await findOpenHold(db, member, vendorIds, holds);
       if (held)
         await withMoneyLock(db, async (tx) => {
           await fenceGrant(tx, grant);

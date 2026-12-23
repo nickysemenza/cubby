@@ -6,7 +6,8 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import {
   normalizeOrderKey,
@@ -164,57 +165,24 @@ export async function readMemberPurchaseByShortcode(
   return row ? readMemberPurchase(db, member, row.id) : null;
 }
 
-const MAX_HELD = 500;
-
 /**
- * Normalized order keys of the member's unreleased Browser Companion holds
- * at these Vendors: a held receipt has no Purchase yet, so it is found by
- * its order key.
+ * What the member's clips, mail or other imports observed of these orders at
+ * these Vendors, or only the unreleased Browser Companion holds, by normalized
+ * order key. An observed order is not missing: it is held, or unitemized until
+ * a Purchase with lines exists.
  */
-export async function heldOrderKeys(
-  db: Database,
-  member: CaptureMember,
-  vendorIds: readonly VendorId[],
-): Promise<Set<string>> {
-  if (!vendorIds.length) return new Set();
-  const rows = await repositoryQueries(db)
-    .select({ orderKey: sourceOrderObservation.orderKey })
-    .from(sourceOrderObservation)
-    .where(
-      and(
-        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
-        inArray(sourceOrderObservation.vendorId, [...vendorIds]),
-        browserHoldSql(),
-      ),
-    )
-    .orderBy(desc(sourceOrderObservation.createdAt))
-    .limit(MAX_HELD);
-  return new Set(
-    rows.flatMap((row) => {
-      const marker = row.orderKey.indexOf("/order/");
-      if (marker < 0) return [];
-      const key = normalizeOrderKey(row.orderKey.slice(marker + 7));
-      return key ? [key] : [];
-    }),
-  );
-}
-
-/**
- * Order numbers the member's mail or other imports already observed at these
- * Vendors without a Purchase yet: an observed order is not missing, it is
- * unitemized until a Purchase with lines exists.
- */
-export async function observedOrderKeys(
+export async function observedOrders(
   db: Database,
   member: CaptureMember,
   vendorIds: readonly VendorId[],
   orderIds: readonly string[],
-): Promise<Set<string>> {
+  onlyHeld = false,
+) {
   const keys = [...new Set(orderIds.map(normalizeOrderKey).filter(Boolean))];
-  if (!keys.length || !vendorIds.length) return new Set();
+  if (!keys.length || !vendorIds.length) return new Map<string, never[]>();
   const suffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
   const rows = await repositoryQueries(db)
-    .select({ orderKey: sourceOrderObservation.orderKey })
+    .select()
     .from(sourceOrderObservation)
     .where(
       and(
@@ -222,16 +190,13 @@ export async function observedOrderKeys(
         inArray(sourceOrderObservation.vendorId, [...vendorIds]),
         sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
         vendorOrderIdsSql(suffix, keys),
+        onlyHeld ? browserHoldSql() : undefined,
       ),
-    )
-    .limit(keys.length * 4 + 10);
-  return new Set(
-    rows.map((row) =>
-      normalizeOrderKey(
-        row.orderKey.slice(row.orderKey.indexOf("/order/") + 7),
-      ),
-    ),
+    );
+  const byKey = groupBy(rows, ({ orderKey }) =>
+    normalizeOrderKey(orderKey.slice(orderKey.indexOf("/order/") + 7)),
   );
+  return new Map(Object.entries(byKey));
 }
 
 export type OrderLocatorRow = typeof browserOrderLocator.$inferSelect;

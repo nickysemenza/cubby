@@ -1415,6 +1415,44 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(changed[0]![1].status).toBe("ready");
   });
 
+  it("releases the undo's hold when the same page reads differently, and undo puts it back", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const first = await repairRun(home, target);
+    await undo(target.id, applied(await first.itemize()).receiptRef);
+    const before = await stateOf(target.id);
+    const [[undone, held]] = [...(await extractions())] as [[string, unknown]];
+    // The page prints another title now, so Cubby stores a second reading.
+    const text = pageText().replace("Pine mug", "Pine mug, tall");
+    const order = {
+      ...claim,
+      lines: claim.lines.map((line) =>
+        line.title === "Pine mug" ? { ...line, title: "Pine mug, tall" } : line,
+      ),
+    };
+    for (const requestKey of ["second", "third"]) {
+      const { itemize } = await repairRun(home, target, {
+        page: { text },
+        reading: { lines: claimAsExtraction(order).lines },
+      });
+      const receipt = applied(await itemize({ requestKey, order }));
+      const booked = await extractions();
+      expect(booked.size).toBe(2);
+      expect([...booked.values()].map(({ status }) => status)).toEqual([
+        "ready",
+        "ready",
+      ]);
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toMatchObject({
+        purchases: before.purchases,
+        allocations: before.allocations,
+      });
+      const back = await extractions();
+      expect(back.get(undone)).toEqual(held);
+      expect([...back.values()].every(isBrowserReviewHeld)).toBe(true);
+    }
+  });
+
   describe("with a copy of the order held for review", () => {
     const observations = () =>
       q()

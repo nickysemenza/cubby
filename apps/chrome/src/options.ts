@@ -995,13 +995,7 @@ function purchaseAnswer(
     return {
       ...answer,
       link: null,
-      actions: [
-        primary(
-          "review",
-          "Review in Cubby",
-          open(purchase.hasHeldEvidence ? REVIEW_PATH : answer.link!.href).href,
-        ),
-      ],
+      actions: [primary("review", "Review in Cubby", answer.link!.href)],
     };
   if (next === "view") return answer;
   return {

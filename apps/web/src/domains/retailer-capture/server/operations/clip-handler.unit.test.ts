@@ -250,62 +250,82 @@ describe("order clips", () => {
   };
   const unpaid = { ...extracted, payments: [], tender: "not_printed" as const };
 
-  it("answers a page of a complete order with its purchase, saving nothing", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => known),
-      extractOrder: vi.fn(async () => unpaid),
-    });
-    expect(await run(input(), p)).toMatchObject({
-      stage: "settled",
-      deduped: true,
-      entity: { kind: "purchase", shortcode: PURCHASE },
-      reviewReasons: [],
-    });
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-    expect(p.enrichOrder).not.toHaveBeenCalled();
-    expect(p.rememberOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ purchaseId: known.purchase.id }),
-    );
-  });
+  it.each([
+    ["no payment", unpaid],
+    ["a doubt", { ...extracted, warnings: ["Synthetic doubt"] }],
+    ["no payment and a doubt", { ...unpaid, warnings: ["Synthetic doubt"] }],
+  ])(
+    "answers a complete order's page with %s, saving nothing",
+    async (_, read) => {
+      const p = ports({
+        orderMemory: vi.fn(async () => known),
+        extractOrder: vi.fn(async () => read),
+      });
+      expect(await run(input(), p)).toMatchObject({
+        stage: "settled",
+        deduped: true,
+        entity: { kind: "purchase", shortcode: PURCHASE },
+        reviewReasons: [],
+      });
+      expect(p.ingestOrder).not.toHaveBeenCalled();
+      expect(p.enrichOrder).not.toHaveBeenCalled();
+      expect(p.rememberOrder).toHaveBeenCalledWith(
+        expect.objectContaining({ purchaseId: known.purchase.id }),
+      );
+    },
+  );
 
-  it.each<[string, Partial<ClipOrderMemory>, Partial<typeof unpaid>?, string?]>(
+  it.each<
+    [string, Partial<ClipOrderMemory>, Partial<typeof extracted>?, string?]
+  >([
+    ["a new order", { purchase: null }],
+    ["two purchases for the order", { ambiguous: true }],
     [
-      ["a new order", { purchase: null }],
-      ["two purchases for the order", { ambiguous: true }],
-      [
-        "another recorded total",
-        { purchase: { ...known.purchase, totalMinor: 1300n } },
-      ],
-      [
-        "no recorded total",
-        { purchase: { ...known.purchase, totalMinor: null } },
-      ],
-      [
-        "a purchase without items",
-        { purchase: { ...known.purchase, state: state({ itemized: false }) } },
-      ],
-      [
-        "a purchase waiting for review",
-        {
-          purchase: {
-            ...known.purchase,
-            state: state({ hasHeldEvidence: true }),
-          },
-        },
-      ],
-      [
-        "a purchase whose last reading needs review",
-        {
-          purchase: {
-            ...known.purchase,
-            state: state({ stage: "needs_review" }),
-          },
-        },
-      ],
-      ["a doubt about the page", {}, { warnings: ["Synthetic doubt"] }],
-      ["a page conflict", {}, {}, "Refund issued $5.00"],
+      "another recorded total",
+      { purchase: { ...known.purchase, totalMinor: 1300n } },
     ],
-  )("still holds a page with %s", async (_, memory, read = {}, text = "") => {
+    [
+      "no recorded total",
+      { purchase: { ...known.purchase, totalMinor: null } },
+    ],
+    [
+      "a purchase without items",
+      { purchase: { ...known.purchase, state: state({ itemized: false }) } },
+    ],
+    [
+      "a purchase waiting for review",
+      {
+        purchase: {
+          ...known.purchase,
+          state: state({ hasHeldEvidence: true }),
+        },
+      },
+    ],
+    [
+      "a purchase whose last reading needs review",
+      {
+        purchase: {
+          ...known.purchase,
+          state: state({ stage: "needs_review" }),
+        },
+      },
+    ],
+    [
+      "a doubt about how it was paid",
+      {},
+      { warnings: ["Paid in part by gift card"] },
+    ],
+    [
+      "a paid amount other than its total",
+      {},
+      {
+        tender: "single_payment",
+        payments: [{ ...extracted.payments[0]!, amount: 12 }],
+      },
+    ],
+    ["a doubtful reading", {}, { confidence: "medium" }],
+    ["a page conflict", {}, {}, "Refund issued $5.00"],
+  ])("still holds a page with %s", async (_, memory, read = {}, text = "") => {
     const p = ports({
       orderMemory: vi.fn(async () => ({ ...known, ...memory })),
       extractOrder: vi.fn(async () => ({ ...unpaid, ...read })),
