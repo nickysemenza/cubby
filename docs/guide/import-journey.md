@@ -355,9 +355,11 @@ the member’s connected Chrome browsers. Capture requests work through
 `/api/capture/commands/next` with its browser grant and
 posts each result to `/api/capture/commands/{id}/result`. If the store asks
 for sign-in, the member handles it in Chrome. In **Investigate** mode the
-Run keeps the findings. In **Investigate & repair**, Cubby can apply a
-verified missing cover with Undo while holding ambiguous changes, overwrites
-and financial edits for approval.
+Run keeps the findings. In **Investigate & repair**, Cubby can also add the
+order's items, save its order page, link items to Products and fill a missing
+cover. Each change passes [its own checks](work-queue.md#session-authority)
+and has Undo. If a Product match or order page needs a choice, Cubby asks the
+Purchase's owner. The Run reports what else it could not save as findings.
 
 **Background checks** can use the same poll. An authorized order lookup can
 return a receipt preview, and a carrier check can send tracking text for Pi
