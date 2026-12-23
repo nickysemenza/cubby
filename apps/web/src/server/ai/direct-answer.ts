@@ -26,7 +26,8 @@ const declaredRevisionSchema = z.object({ revision: z.json() });
  * Direct replacement for `kernel/api.withAsk` (ADR 0036):
  * 1. Returns a cached `Answer` if `inputHash` is already stored.
  * 2. Otherwise runs `spec.produce` inside `runProduce(...)`.
- * 3. Persists the resulting `Answer` row directly in Postgres with zero `Ask`/`AskScope` rows.
+ * 3. Persists the resulting `Answer` row directly in Postgres with zero `Ask`/`AskScope` rows,
+ *    or returns the one a concurrent call stored first.
  */
 export async function withDirectAnswer<I, O>(
   db: Database,
@@ -40,14 +41,16 @@ export async function withDirectAnswer<I, O>(
 ): Promise<O> {
   const envelope = buildAnswerEnvelope(spec, input);
   const inputHash = await answerInputHashOf(envelope);
-  const [existing] = await repositoryQueries(db)
-    .select({ output: answer.output })
-    .from(answer)
-    .where(eq(answer.inputHash, inputHash))
-    .limit(1);
-  if (existing) {
-    return spec.output.parse(existing.output);
-  }
+  const readStored = async () => {
+    const [stored] = await repositoryQueries(db)
+      .select({ output: answer.output })
+      .from(answer)
+      .where(eq(answer.inputHash, inputHash))
+      .limit(1);
+    return stored ? { output: spec.output.parse(stored.output) } : null;
+  };
+  const existing = await readStored();
+  if (existing) return existing.output;
 
   const parsedInput = spec.input.parse(input);
   const outcome = await runProduce(() =>
@@ -73,7 +76,7 @@ export async function withDirectAnswer<I, O>(
 
   // Re-resolve the query handle after `produce`: a long model send may have
   // released and closed the background pool via `withInvocationDbReleased`.
-  await insertAnswer(db, {
+  const saved = await insertAnswer(db, {
     inputHash,
     feature: spec.feature,
     producer: spec.producer,
@@ -89,6 +92,8 @@ export async function withDirectAnswer<I, O>(
     costMicros: outcome.costMicros,
     raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
   });
+  // A concurrent call can win the insert. Every caller returns the stored output.
+  if (!saved) return (await readStored())?.output ?? parsedOutput;
 
   return parsedOutput;
 }
