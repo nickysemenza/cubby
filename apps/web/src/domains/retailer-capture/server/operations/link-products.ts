@@ -38,6 +38,7 @@ import {
 } from "~/domains/vendor/server/repo/product-brand";
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -63,6 +64,7 @@ import {
 } from "../policy/order-item-evidence";
 import {
   amountsDiffer,
+  hasFirstWord,
   sharesTitleWord,
   titleHasProduct,
 } from "../policy/repair-title-proof";
@@ -259,14 +261,19 @@ async function linkLine(
     evidence,
     line.choices.flatMap((one) => nameOf(one) ?? []),
   );
+  // An address another item is linked to as well proves neither.
+  const listing = scope.shared ? null : found.listing;
+  const isNew = listing && line.choices.some((one) => "create" in one);
   const its = line.choices.filter((one) => found.isIts(nameOf(one)));
   const fitting = its.length
     ? its
-    : line.choices.filter((one) => !found.deniedBy(nameOf(one)));
+    : line.choices.filter(
+        (one) =>
+          !found.deniedBy(nameOf(one)) &&
+          !(isNew && found.isStandIn(nameOf(one))),
+      );
   const [choice, ...more] = fitting.length ? fitting : line.choices;
   if (!choice) return constraintViolation("Name a Product for this item.");
-  // An address another item is linked to as well proves neither.
-  const listing = scope.shared ? null : found.listing;
   const doubts = [
     item.doubt ?? [],
     more.length ? "Several Products could be this item." : [],
@@ -623,6 +630,7 @@ async function weighListing(
     named: boolean;
     printed: boolean;
     otherBrand: boolean | null;
+    standIn: boolean;
   }>(sql`
     WITH maker AS (
       SELECT id, ' ' || btrim(
@@ -673,7 +681,12 @@ async function weighListing(
           OR (held.barcode AND strpos(${printed.digits}::text, held.digits) > 0),
           false) AS printed,
         item."brandId" NOT IN (SELECT id FROM brand)
-          AND EXISTS (SELECT FROM brand) AS "otherBrand"
+          AND EXISTS (SELECT FROM brand) AS "otherBrand",
+        item."ingredientId" IS NOT NULL AND item."brandId" IS NULL
+          AND held.id IS NULL AND NOT item.commodity
+          AND ${effectiveFieldSql("productCategory", "commodity", { id: sql`item."categoryId"` })} IS NOT TRUE
+          AND NOT EXISTS (SELECT FROM "Expense" bought
+            WHERE bought."productId" = item.id AND ${notDeleted("bought")}) AS "standIn"
       FROM "Product" item LEFT JOIN held ON held.id = item.id
       WHERE ${notDeleted("item")}
     )
@@ -906,6 +919,14 @@ async function weighListing(
     /** Whether the listing, or its code, leaves only this Product. */
     isIts: (existing: string | null) =>
       holder ? !holders[1] && holder[0] === existing : isRepeat(existing),
+    /** Whether this only stands for a recipe's ingredient: never bought, with
+     * no brand, code or listing. A name with the title's first word, mostly
+     * the brand, can still be the item, and so can loose goods. */
+    isStandIn: (existing: string | null) =>
+      rows.some(
+        ({ shortcode, standIn, name }) =>
+          shortcode === existing && standIn && !hasFirstWord(item.name, name),
+      ),
     doubtsOf,
     deniedBy,
     rows,

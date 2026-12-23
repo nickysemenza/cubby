@@ -9831,6 +9831,85 @@ Manage your subscription in your account settings.`,
       },
     );
 
+    describe("offered beside a new Product", () => {
+      type Beside = { home: Household; id: EntityId<"product"> };
+      const change =
+        (values: Partial<typeof product.$inferInsert>) =>
+        ({ id }: Beside) =>
+          q().update(product).set(values).where(eq(product.id, id));
+      const beside = async (
+        name: string,
+        arrange?: (item: Beside) => Promise<unknown>,
+      ) => {
+        const item = await itemized();
+        const existing = await stocked(item.home, name);
+        const [{ id }] = (await q()
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.shortcode, existing))) as [{ id: Beside["id"] }];
+        const ingredient = await insert(ctx.db, "ingredient", { name });
+        await change({ ingredientId: ingredient.id })({ home: item.home, id });
+        await arrange?.({ home: item.home, id });
+        const choices = [{ existing }, newMug];
+        return item.link([{ expenseShortcode: item.code, choices }]);
+      };
+
+      it("passes over a recipe's ingredient and creates the item", async () => {
+        expect(linked(await beside("Mug"))).toMatchObject({ created: true });
+      });
+
+      it.each<[string, string, ((item: Beside) => Promise<unknown>)?]>([
+        ["has the title's first word", "Pine cup"],
+        ["is no ingredient", "Mug", change({ ingredientId: null })],
+        ["is a commodity", "Mug", change({ commodity: true })],
+        [
+          "is in a commodity category",
+          "Mug",
+          async (item) => {
+            const { id } = await insert(ctx.db, "productCategory", {
+              name: "Loose goods",
+              commodity: true,
+            });
+            await change({ categoryId: id })(item);
+          },
+        ],
+        [
+          "has a brand",
+          "Mug",
+          async (item) => {
+            const { id } = await insert(ctx.db, "vendor", { name: "Fernhill" });
+            await change({ brandId: id })(item);
+          },
+        ],
+        [
+          "has a listing",
+          "Mug",
+          ({ home, id }) =>
+            q()
+              .insert(browserProductEvidence)
+              .values({
+                ledgerPartyId: home.party.id,
+                vendorId: home.vendor.id,
+                productId: id,
+                url: `${LISTING}-old`,
+              }),
+        ],
+        [
+          "was bought before",
+          "Mug",
+          async ({ home, id }) => {
+            const earlier = await bankPurchase(home);
+            await q()
+              .update(expense)
+              .set({ productId: id, lineBasis: "item_line" })
+              .where(eq(expense.purchaseId, earlier.id));
+          },
+        ],
+      ])("asks when it %s", async (_, name, arrange) => {
+        expect(reasons(await beside(name, arrange))).toEqual(["needs_choice"]);
+      });
+    });
+
     it("finds the page's title for a cut name, and leaves the item's name", async () => {
       const { home, target, code, link } = await itemized();
       await cutName(code);

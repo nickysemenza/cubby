@@ -457,6 +457,10 @@ keeps its cut name, because the order's next mail has to find it by that name.
 - Of several choices Cubby takes the Product with the listing, or with its code
   as above. Without one it takes the choice that is left when the title denies
   the size, version or brand of every other.
+- When the Run also offers a new Product, and no Product has the item's listing,
+  a Product that only stands for a recipe's ingredient is no choice. Nobody ever
+  bought it, and it has no brand, code or listing. If it is a commodity, or its
+  name has the first word of the item's title, mostly the brand, Cubby asks.
 
 Two unlinked items with one title also give `needs_choice`. An item a member
 left without a Product stays that way. Each item is written or refused by
