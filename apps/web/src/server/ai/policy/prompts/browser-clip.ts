@@ -1,4 +1,7 @@
-import { WEIGHED_ITEM_RULE } from "@cubby/schemas/purchase-itemization";
+import {
+  SUBSCRIPTION_TITLE_RULE,
+  WEIGHED_ITEM_RULE,
+} from "@cubby/schemas/purchase-itemization";
 import { z } from "zod";
 
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
@@ -149,6 +152,7 @@ const ORDER_EXTRACTION_RULES = [
   "orderId is the number the page labels as the order, order number or confirmation number. Never use a tracking, shipment, invoice-only, card or phone number, and never a number taken from the page URL.",
   "Format orderedAt and refund creditedAt as ISO YYYY-MM-DD (convert printed dates like 'April 5, 2026' or 'Mar 9, 2026' to '2026-04-05' or '2026-03-09'). Use null if no order date is printed.",
   "Lines: one per purchased item, with its printed line total as amount. When the items have a Total heading, a lone price is the line total, never a unit price: '3' then '$7.50' is quantity 3, unitPrice null, amount 7.5. Without that heading, when a page prints only a unit price and an integer count (quantity > 1) without printing a line total, set quantity to the count, unitPrice to the printed unit price, unit to null, and amount to null — never copy a unit price into amount when quantity > 1. For non-weighed items, set unit to null. For a substituted item, use the item actually delivered and its charged amount. Omit items printed as unavailable, removed or not charged.",
+  SUBSCRIPTION_TITLE_RULE,
   WEIGHED_ITEM_RULE,
   "A whole number above 1 that stands alone on its own line directly above an item's title is that item's count, and the price printed below that item is the price of one: set quantity and unitPrice, with amount null. This does not apply under a Total heading, to a weighed item, or to a count printed on the same line as the title or price.",
   "Provenance and asset IDs: when `evidence` is present, cite the exact block IDs (`b1`, `b2`, ...) in `sourceBlockIds` where each purchased item appears, and set `productLinkId` (`L1`, ...) and `imageId` (`I1`, ...) to the exact link and image ID attached to that item's own block or `g#` group (or null if none). Never invent an ID or borrow an ID from another item or group. When `evidence` is absent, set `sourceBlockIds` to [] and `productLinkId` / `imageId` to null.",

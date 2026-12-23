@@ -46,6 +46,7 @@ import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-orde
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { closeOrderSourceReviews } from "~/domains/run/server/repo/import-review-gaps";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
+import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import type {
   BrowserClipBundle,
@@ -131,6 +132,8 @@ export type OrderReader = (
     db: Database;
     runId: RunId;
     includedOnly: boolean;
+    /** Ask a stronger model afresh. It is not told why. */
+    again?: boolean;
     /** Throws once the Run may send nothing more. Ask before every send. */
     beforeSend: () => Promise<void>;
   },
@@ -298,7 +301,7 @@ function settledLines(
 /** The second reader: the order extraction every Chrome clip uses. */
 const readClipOrder: OrderReader = async (
   page,
-  { includedOnly, beforeSend, ...owner },
+  { includedOnly, again, beforeSend, ...owner },
 ) => {
   let model: string = BROWSER_ORDER_EXTRACTION_FEATURE.model;
   const admit = (route: "paid" | "included_cover") => async () => {
@@ -306,7 +309,13 @@ const readClipOrder: OrderReader = async (
     await beforeSend();
   };
   const order = await runStructuredFeature(
-    BROWSER_ORDER_EXTRACTION_FEATURE,
+    again
+      ? {
+          ...BROWSER_ORDER_EXTRACTION_FEATURE,
+          tier: "standard",
+          model: MODEL_FOR_TIER.standard,
+        }
+      : BROWSER_ORDER_EXTRACTION_FEATURE,
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
     {
       ...owner,
@@ -314,6 +323,10 @@ const readClipOrder: OrderReader = async (
       interactive: true,
       // `readPageOnce` owns the durable reading of this page.
       ownAsk: true,
+      // No cache may answer the second ask.
+      ...(again
+        ? { minTier: "standard", force: true, applicationCache: false }
+        : {}),
       ...(includedOnly
         ? {
             funding: "included" as const,
@@ -328,10 +341,21 @@ const readClipOrder: OrderReader = async (
   return { order, model };
 };
 
+/** Its own lines and charges are not its own total. A refund, a split tender, a
+ * missing amount or a doubt it names can each explain that, so those stand. */
+const contradictsItself = (order: BrowserExtractedOrder) =>
+  conservationRefusal(order) === "sum_mismatch" &&
+  !order.refunds.length &&
+  !order.warnings.length &&
+  order.tender !== "split_or_stored_value";
+/** Two reads must fit in the 180 seconds Pi waits for the tool. */
+const REREAD_WITHIN_MS = 60_000;
+
 /**
  * One reading per page per Run, however often the Run read that page. A
  * corrected claim is held to the reading already made, so nothing is gained
- * by asking again.
+ * by asking again. Only a reading that contradicts itself is replaced, once,
+ * by whatever the second one says.
  */
 async function readPageOnce(
   db: Database,
@@ -348,7 +372,14 @@ async function readPageOnce(
         kind: "browser.order_reading",
         payload: { page: digestValue(page) },
       },
-      () => read(page, { db, ...owner }),
+      async () => {
+        const started = Date.now();
+        const first = await read(page, { db, ...owner });
+        return contradictsItself(first.order) &&
+          Date.now() - started < REREAD_WITHIN_MS
+          ? read(page, { db, ...owner, again: true })
+          : first;
+      },
     );
   } catch (error) {
     log.warn("second reading unavailable", { runId, commandId, error });

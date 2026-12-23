@@ -11,7 +11,10 @@ import {
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
-import { WEIGHED_ITEM_RULE } from "@cubby/schemas/purchase-itemization";
+import {
+  SUBSCRIPTION_TITLE_RULE,
+  WEIGHED_ITEM_RULE,
+} from "@cubby/schemas/purchase-itemization";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
 import settlementRules from "cubby/agent-skills/purchase-import/references/financial-settlement.md?raw";
@@ -187,6 +190,7 @@ save what they prove and report the rest with citations.
       as printed. Never compute or guess a value. Use null when the page prints
       none. Leave out items printed as unavailable, out of stock, removed or not
       charged. ${WEIGHED_ITEM_RULE}
+      ${SUBSCRIPTION_TITLE_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
       \`total\` is then its one card payment and \`quantity\` null.
       A total or quantity the receipt does not print does not lower

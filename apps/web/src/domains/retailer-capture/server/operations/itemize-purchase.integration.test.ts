@@ -97,6 +97,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase";
 import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import * as runFeature from "~/server/ai/run-feature";
 import * as mediaStore from "~/server/clients/s3";
 import type { Database } from "~/server/db";
@@ -2462,6 +2463,74 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     // A replay needs no model.
     expect(await itemize()).toEqual({ ...receipt, replayed: true });
     expect(reads).toHaveLength(1);
+  });
+
+  describe("when the second reading contradicts itself", () => {
+    // An item whose price the page takes back, listed as if it was bought.
+    const misread = {
+      ...readingOf().order,
+      lines: [
+        ...readingOf().order.lines,
+        { ...readingOf().order.lines[0]!, title: "Oat crackers", amount: 4.99 },
+      ],
+    };
+
+    it("asks a stronger model afresh, once, and keeps what it says", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { itemize } = await repairRun(home, target);
+      using ask = vi
+        .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+        .mockResolvedValueOnce(misread)
+        .mockResolvedValueOnce({ ...misread, orderId: "1002" })
+        .mockResolvedValue(readingOf().order);
+      const answer = () => itemize({}, {}, { read: undefined });
+      expect(await answer()).toMatchObject({
+        reason: "readings_disagree",
+        field: "orderId",
+      });
+      expect(await answer()).toMatchObject({ field: "orderId" });
+      expect(ask).toHaveBeenCalledTimes(2);
+      const [first, second] = ask.mock.calls;
+      expect(second![1]).toEqual(first![1]);
+      expect(first![2]).not.toHaveProperty("force");
+      expect(second![0]).toMatchObject({ model: MODEL_FOR_TIER.standard });
+      expect(second![2]).toMatchObject({
+        minTier: "standard",
+        force: true,
+        applicationCache: false,
+        beforePaidRequest: expect.any(Function),
+      });
+    });
+
+    it.each<[string, Reading]>([
+      ["adds up", {}],
+      [
+        "prints a refund",
+        {
+          ...misread,
+          refunds: claimAsExtraction({
+            ...claim,
+            refunds: [{ label: "Refund", amount: 4.99 }],
+          }).refunds,
+        },
+      ],
+      ["is paid in parts", { ...misread, tender: "split_or_stored_value" }],
+      ["names a doubt", { ...misread, warnings: ["A price is illegible"] }],
+      [
+        "misses an amount",
+        {
+          ...misread,
+          lines: misread.lines.map((l) => ({ ...l, amount: null })),
+        },
+      ],
+    ])("does not ask again when a reading %s", async (_what, reading) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { itemize, reads } = await repairRun(home, target, { reading });
+      await itemize();
+      expect(reads).toHaveLength(1);
+    });
   });
 
   it("tries again when another writer keeps the money lock too long", async () => {
