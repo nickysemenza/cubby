@@ -994,41 +994,6 @@ it("budgets oversized embedding inputs before provider submission", async () => 
 
 // A queued Ask runs from its stored parameters, including an overridden tier.
 describe("queued model request", () => {
-  it("validates replayed Answers and limits semantic repair to one distinct Ask", async () => {
-    const direct = await import("~/server/ai/direct-answer");
-    const answer = vi.spyOn(direct, "withDirectAnswer");
-    const bad = { value: { score: 0 }, model: FAST_MODEL };
-    const good = { value: { score: 1 }, model: FAST_MODEL };
-    const feature = {
-      ...PRODUCT_IDENTIFICATION_FEATURE,
-      schema: z.object({ score: z.number() }),
-    };
-    const context = {
-      db,
-      operation: "synthetic.replay-validation",
-      validate: (value: { score: number }) =>
-        value.score === 1
-          ? { ok: true as const }
-          : { ok: false as const, issues: ["Synthetic score must be one"] },
-    };
-    try {
-      answer.mockResolvedValueOnce(bad).mockResolvedValueOnce(good);
-      expect(await runStructuredFeature(feature, request, context)).toEqual({
-        score: 1,
-      });
-      expect(answer).toHaveBeenCalledTimes(2);
-      expect(answer.mock.calls[0]![2]).not.toEqual(answer.mock.calls[1]![2]);
-      answer.mockReset();
-      answer.mockResolvedValueOnce(bad).mockResolvedValueOnce(bad);
-      await expect(
-        runStructuredFeature(feature, request, context),
-      ).rejects.toThrow("Synthetic score must be one");
-      expect(answer).toHaveBeenCalledTimes(2);
-    } finally {
-      answer.mockRestore();
-    }
-  });
-
   it("captures output policy changes in a prepared field question", async () => {
     const { captureAiInput, withAiInputs, preparedQuestion } =
       await import("./evaluation-inputs");

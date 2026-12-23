@@ -142,13 +142,16 @@ describe("withInvocationDbReleased", () => {
         }),
         insert: () => ({
           values: () => ({
-            onConflictDoNothing: async () => {
-              if (ended)
-                throw new Error(
-                  "Cannot use a pool after calling end on the pool",
-                );
-              inserts += 1;
-            },
+            onConflictDoNothing: () => ({
+              returning: async () => {
+                if (ended)
+                  throw new Error(
+                    "Cannot use a pool after calling end on the pool",
+                  );
+                inserts += 1;
+                return [{ inputHash: "synthetic" }];
+              },
+            }),
           }),
         }),
       });
