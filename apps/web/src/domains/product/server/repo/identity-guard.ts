@@ -7,9 +7,11 @@ import {
   type ProductHit,
 } from "~/domains/product/server/repo/find-by-external-ids";
 import {
-  packageConflicts,
-  type ProvenIdentityFields,
-} from "~/domains/product/server/repo/proven-identity";
+  isSeparatePackage,
+  normalizeTitle,
+  titleNamesBrand,
+  type PackageFields,
+} from "~/domains/product/server/repo/separate-package";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   productBrandNameSql,
@@ -103,27 +105,16 @@ export const findExactProductNameMatchesByName = async (
     ),
   );
 
-/** What an incoming item says about itself: its title and any separate package fields. */
-export type ProductReviewFields = { name: string } & Pick<
-  ProvenIdentityFields,
-  "size" | "sizeSystem" | "fit"
->;
-
 /**
  * Live lexical review fence, one candidate list per entry in order. Brand and
- * item words can suggest a duplicate for review; a Product that declares a
- * different net quantity or flavor is another item, not a duplicate.
+ * item words can suggest a duplicate for review; a Product of a clearly
+ * different size or flavor is another item, not a duplicate.
  */
 export async function findProductIdentityReviewCandidates(
   db: Database | DrizzleTransaction,
-  entries: readonly ProductReviewFields[],
+  entries: readonly PackageFields[],
 ) {
-  const normalize = (value: string) =>
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/gu, " ")
-      .trim();
-  const titles = [...new Set(entries.map(({ name }) => normalize(name)))];
+  const titles = [...new Set(entries.map(({ name }) => normalizeTitle(name)))];
   const brandToken = sql<string>`trim(regexp_replace(lower(${productBrandNameSql(product.brandId)}), '[^a-z0-9]+', ' ', 'g'))`;
   const rows = titles.length
     ? await unwrapDb(db)
@@ -138,7 +129,6 @@ export async function findProductIdentityReviewCandidates(
           size: product.size,
           sizeSystem: product.sizeSystem,
           fit: product.fit,
-          brandToken,
         })
         .from(product)
         .where(
@@ -150,16 +140,15 @@ export async function findProductIdentityReviewCandidates(
           ),
         )
     : [];
-  const candidatesFor = (entry: ProductReviewFields) => {
+  const candidatesFor = (entry: PackageFields) => {
     const { name } = entry;
-    const title = ` ${normalize(name)} `;
     return rows
       .filter((row) => {
-        if (!title.includes(` ${row.brandToken} `)) return false;
-        const brand = new Set(normalize(row.brandName ?? "").split(" "));
+        if (!titleNamesBrand(name, row.brandName)) return false;
+        const brand = new Set(normalizeTitle(row.brandName ?? "").split(" "));
         const words = (value: string) =>
           new Set(
-            normalize(value)
+            normalizeTitle(value)
               .split(" ")
               .filter(
                 (word) =>
@@ -178,12 +167,7 @@ export async function findProductIdentityReviewCandidates(
             shared >= 2 && shared / Math.min(candidate.size, wanted.size) >= 0.6
           );
         });
-        return (
-          resembles &&
-          // The title carries this Brand, so its words are not flavors either.
-          packageConflicts({ ...entry, brandName: row.brandName }, row)
-            .length === 0
-        );
+        return resembles && !isSeparatePackage(entry, row);
       })
       .map(({ id, shortcode, name, brandCode, brandName, model }) => ({
         id,
@@ -224,7 +208,7 @@ export type IdentityGuardFacts = {
   exact: ProductHit[];
   review: ProductHit[];
 };
-export type ProductCreationEntry = ProductReviewFields & {
+export type ProductCreationEntry = PackageFields & {
   identifiers: readonly ExternalIdPair[];
 };
 export type PendingOwner = { request: ExternalIdPair; shortcode: string };

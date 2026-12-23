@@ -1055,11 +1055,13 @@ describe("member prepare and commit identity fences", () => {
   // A new size or flavor waits for a member as if it were a duplicate, or a
   // line that never states its size forks the Product it describes.
   describe("package size and flavor", () => {
-    type Existing = Omit<Parameters<typeof existingProduct>[0], "brandId">;
-    const acme = async (existing: Existing) =>
+    type Existing = Omit<Parameters<typeof existingProduct>[0], "brandId"> & {
+      brand?: string;
+    };
+    const acme = async ({ brand = "Acme", ...existing }: Existing) =>
       existingProduct({
         ...existing,
-        brandId: await findOrCreateVendor(ctx.db, "Acme"),
+        brandId: await findOrCreateVendor(ctx.db, brand),
       });
     const prepareLine = async (line: { title: string; size?: string }) => {
       const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
@@ -1100,6 +1102,36 @@ describe("member prepare and commit identity fences", () => {
         difference: "flavor",
         existing: { name: "Acme Protein Powder Vanilla" },
         line: { title: "Acme Protein Powder Chocolate" },
+      },
+      {
+        difference: "weight, 8 or 16 oz",
+        existing: { name: "Acme Oat Bars 8 oz" },
+        line: { title: "Acme Oat Bars 16 oz" },
+      },
+      {
+        difference: "weight, 5.3 or 24 oz",
+        existing: { name: "Acme Oat Pudding 5.3 oz" },
+        line: { title: "Acme Oat Pudding 24 oz" },
+      },
+      {
+        difference: "weight, 2 or 5 lb",
+        existing: { name: "Acme Rolled Barley Flakes 2 lb" },
+        line: { title: "Acme Rolled Barley Flakes 5 lb" },
+      },
+      {
+        difference: "count, 12 or 18",
+        existing: { name: "Acme Beeswax Tea Candles 12 ct" },
+        line: { title: "Acme Beeswax Tea Candles 18 CT" },
+      },
+      {
+        difference: "count of one size, 32 or 64",
+        existing: { name: "Acme Yard Sacks 30 Gal (32-Count)" },
+        line: { title: "Acme Yard Sacks 30 Gal (64-Count)" },
+      },
+      {
+        difference: "roast, though Medium reads as a clothing size",
+        existing: { name: "Acme Dark Roast Coffee Beans" },
+        line: { title: "Acme Medium Roast Coffee Beans" },
       },
     ])(
       "creates a Product without review for a different $difference",
@@ -1162,6 +1194,86 @@ describe("member prepare and commit identity fences", () => {
         },
         line: { title: "Acme Citric Acid 5 lb" },
       },
+      {
+        reason: "a multipack states one unit",
+        existing: { name: "Acme Oat Bars, 12 oz" },
+        line: { title: "Acme Oat Bars 6-2 oz" },
+      },
+      {
+        reason: "one side weighs the pair and the other each",
+        existing: { name: "Acme Pepper Spread 10.8 oz/2pk" },
+        line: { title: "Acme Pepper Spread 5.4 oz/2pk" },
+      },
+      {
+        reason: "the weights multiply to one total",
+        existing: { name: "Acme Fruit Leathers (0.5 oz, 5-Pack)" },
+        line: { title: "Acme Fruit Leathers 2.5 oz" },
+      },
+      {
+        reason: "the contents equal the count",
+        existing: { name: "Acme Paper Napkins (200 Count)" },
+        line: { title: "Acme Paper Napkins 1 Pack, 200 Sheets" },
+      },
+      {
+        reason: "the count sits in a pack of one",
+        existing: { name: "Acme Paper Towels (8 Pack)" },
+        line: { title: "Acme Paper Towels 8 Count (Pack of 1)" },
+      },
+      {
+        reason: "the packs multiply to the count",
+        existing: { name: "Acme Paper Towels (8 Pack)" },
+        line: { title: "Acme Paper Towels 4 Packs of 2 = 8 Rolls" },
+      },
+      {
+        reason: "the count is a stated total",
+        existing: { name: "Acme Cork Coasters 24 ct" },
+        line: { title: "Acme Cork Coasters 24 Total (2 Packs of 12)" },
+      },
+      {
+        reason: "the weights are 5 and 5.3 oz",
+        existing: { name: "Acme Pepper Spread 5 oz" },
+        line: { title: "Acme Pepper Spread 5.3 oz" },
+      },
+      {
+        reason: "the weights are 10.1 and 11 oz",
+        existing: { name: "Acme Pretzel Twists 10.1 oz" },
+        line: { title: "Acme Pretzel Twists 11 oz" },
+      },
+      {
+        reason: "the weights are 13 and 14 oz",
+        existing: { name: "Acme Black Beans 14 oz" },
+        line: { title: "Acme Black Beans 13 oz" },
+      },
+      {
+        reason: "the weights are 8 and 8.68 oz",
+        existing: { name: "Acme Rice Crackers 8.68 oz" },
+        line: { title: "Acme Rice Crackers 8 oz" },
+      },
+      {
+        reason: "one side writes the size as a fraction",
+        existing: { name: "Acme Water Jug 1.5 gal" },
+        line: { title: "Acme Water Jug 1-1/2 Gal" },
+      },
+      {
+        reason: "the line's only weight is a nutrition claim",
+        existing: { name: "Acme Lentil Crackers 12 oz" },
+        line: { title: "Acme Lentil Crackers 11g of Protein" },
+      },
+      {
+        reason: "a part number precedes CT",
+        existing: { name: "Acme Lamp Wicks 730519 CT" },
+        line: { title: "Acme Lamp Wicks 5-pack" },
+      },
+      {
+        reason: "the title spells the Brand without its hyphen",
+        existing: { brand: "Pine-Acme", name: "Pine-Acme Hand Soap Rose" },
+        line: { title: "Pine Acme Hand Soap Bar" },
+      },
+      {
+        reason: "the flavor words are clothing colors",
+        existing: { name: "Acme Camp Shirt Lavender", size: "M" },
+        line: { title: "Acme Camp Shirt Mint", size: "M" },
+      },
     ])(
       "still refuses a new Product when $reason",
       async ({ existing, line }) => {
@@ -1178,6 +1290,22 @@ describe("member prepare and commit identity fences", () => {
         expect(await liveProductIds()).toEqual([held.id]);
       },
     );
+
+    // The line has no brand field, so only the Product says "honey" is a Brand.
+    it("keeps a shared style number for review when the Brand is a flavor word", async () => {
+      const held = await acme({
+        brand: "Honey Acme",
+        name: "HM100 Countertop Oven Chocolate",
+        model: "HM100",
+      });
+      const { prepared } = await prepareLine({
+        title: "Honey Acme HM100 Slow Cooker",
+      });
+      expect(prepared.orders[0]?.lines[0]).toMatchObject({
+        requiresProductResolution: true,
+        candidates: [expect.objectContaining({ productId: held.shortcode })],
+      });
+    });
 
     it("creates only the different size from a structured receipt", async () => {
       const { vendor } = await memberImportWorld(ctx.db, ctx.actor);

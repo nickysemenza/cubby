@@ -890,7 +890,7 @@ function identitySize(fields: ProvenIdentityFields) {
   return extractSizeFromText(identityNames(fields).join(" "));
 }
 
-const hasApparelSignals = (fields: ProvenIdentityFields) =>
+export const hasApparelSignals = (fields: ProvenIdentityFields) =>
   Boolean(fields.fit?.trim()) ||
   normalizeSizeSystem(fields.sizeSystem) !== null ||
   (Boolean(fields.size?.trim()) && !isNetQuantityText(fields.size));
@@ -901,7 +901,7 @@ const netQuantitiesOf = (fields: ProvenIdentityFields) =>
     isNetQuantityText(fields.size) ? fields.size : null,
   ]);
 
-const flavorQualifiersOf = (fields: ProvenIdentityFields) =>
+export const flavorQualifiersOf = (fields: ProvenIdentityFields) =>
   extractVariantQualifiers(
     identityNames(fields).map((name) =>
       stripBrandFromText(name, fields.brandName),
@@ -1024,31 +1024,6 @@ function explicitShadeOrCompoundColorConflict(
   return false;
 }
 
-/**
- * Package facts both sides declare and disagree on. A missing, unparseable or
- * covered value (an alias naming the other side's size) is never a conflict.
- */
-export function packageConflicts(
-  a: ProvenIdentityFields,
-  b: ProvenIdentityFields,
-): string[] {
-  const conflicts: string[] = [];
-  if (
-    compareNetQuantities(netQuantitiesOf(a), netQuantitiesOf(b)) === "different"
-  ) {
-    conflicts.push("net quantity");
-  }
-  if (
-    !hasApparelSignals(a) &&
-    !hasApparelSignals(b) &&
-    compareVariantQualifiers(flavorQualifiersOf(a), flavorQualifiersOf(b)) ===
-      "different"
-  ) {
-    conflicts.push("flavor");
-  }
-  return conflicts;
-}
-
 function identityConflicts(
   a: ProvenIdentityFields,
   b: ProvenIdentityFields,
@@ -1092,7 +1067,22 @@ function identityConflicts(
   if (compareNormalizedSize(aSize, bSize) === "different") {
     conflicts.push("size");
   }
-  if (!barcodeMatch) conflicts.push(...packageConflicts(a, b));
+  if (!barcodeMatch) {
+    if (
+      compareNetQuantities(netQuantitiesOf(a), netQuantitiesOf(b)) ===
+      "different"
+    ) {
+      conflicts.push("net quantity");
+    }
+    if (
+      !hasApparelSignals(a) &&
+      !hasApparelSignals(b) &&
+      compareVariantQualifiers(flavorQualifiersOf(a), flavorQualifiersOf(b)) ===
+        "different"
+    ) {
+      conflicts.push("flavor");
+    }
+  }
   return conflicts;
 }
 

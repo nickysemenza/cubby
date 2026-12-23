@@ -72,6 +72,11 @@ import {
   findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/domains/product/server/repo/resolve-names";
+import {
+  isSeparatePackage,
+  titleNamesBrand,
+  type PackageFields,
+} from "~/domains/product/server/repo/separate-package";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
   type ImportScope,
@@ -545,15 +550,7 @@ export async function prepareProductCandidates(
   ] = await Promise.all([
     requestsAndExactHitsPromise,
     findProductNameCandidatesByName(db, titles),
-    findProductIdentityReviewCandidates(
-      db,
-      principal.map(({ title, size, sizeSystem, fit }) => ({
-        name: title,
-        size,
-        sizeSystem,
-        fit,
-      })),
-    ),
+    findProductIdentityReviewCandidates(db, principal.map(linePackage)),
     sellerVendorPromise,
     proofsPromise,
     modelRowsPromise,
@@ -658,6 +655,19 @@ function orderLineConvergenceIdentity(
     },
   };
 }
+
+/** The line's package as the commit guard reads it: its own fields, no guesses. */
+const linePackage = ({
+  title,
+  size,
+  sizeSystem,
+  fit,
+}: ExtractedPurchaseLine): PackageFields => ({
+  name: title,
+  size,
+  sizeSystem,
+  fit,
+});
 
 /** A pooled catalog candidate as a convergence identity. */
 function candidateConvergenceIdentity(candidate: {
@@ -821,12 +831,25 @@ function rankProductCandidates({
         provenIdentifier: proven?.matchedIdentifier ?? null,
       },
     );
-    // Sibling sizes and flavors share a style number; a declared difference
-    // leaves nothing to confirm.
-    const isModelRanked =
-      modelRankedIds.has(candidate.id) &&
-      evaluation.quantityRelation !== "different" &&
-      evaluation.flavorRelation !== "different";
+    // The commit guard lets the line create beside a clearly different package
+    // of a Brand its title names, so nothing weaker holds it for review here.
+    if (
+      !proven &&
+      !exactIdentifier &&
+      !exactName &&
+      evaluation.proofTier !== "proven" &&
+      titleNamesBrand(line.title, candidate.brandName) &&
+      isSeparatePackage(linePackage(line), {
+        name: candidate.name,
+        aliases: candidateIdentity?.aliases,
+        size: candidateIdentity?.size,
+        sizeSystem: candidateIdentity?.sizeSystem,
+        fit: candidateIdentity?.fit,
+        brandName: candidate.brandName,
+      })
+    )
+      continue;
+    const isModelRanked = modelRankedIds.has(candidate.id);
     const legacyOverlap =
       !exactIdentifier &&
       !exactName &&
