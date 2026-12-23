@@ -1,6 +1,10 @@
 import { expect, it } from "vite-plus/test";
 
-import { corroboratesOrderId, mailLinkTargets } from "./mail-order-proof";
+import {
+  corroboratesOrderId,
+  linksNameAnotherOrder,
+  mailLinkTargets,
+} from "./mail-order-proof";
 const id = "SYN-1001";
 const body = "Reference · SYN-1001";
 const original = {
@@ -79,4 +83,25 @@ it("derives targets from live links, unique sender orders and parcel evidence on
       shipments: [],
     }),
   ]).toEqual([]);
+});
+
+it.each([
+  ["https://shop.example/track?orderId=123-7654321-0000002", true],
+  ["https://shop.example/your-orders/123-7654321-0000002", true],
+  [
+    "https://shop.example/r?U=https%3A%2F%2Fshop.example%2Ft%3ForderID%3D123-7654321-0000002%26p%3D0",
+    true,
+  ],
+  [
+    "https://shop.example/r?U=https%253A%252F%252Fshop.example%252Ft%253Forder_id%253D123-7654321-0000002",
+    true,
+  ],
+  ["https://shop.example/track?orderId=123-7654321-0000001", false],
+  ["https://shop.example/orders/2f9c1b7e4a", false],
+  ["https://shop.example/order-history?ref_=123-7654321-0000002", false],
+  ["https://shop.example/product?itemId=123-7654321-0000002", false],
+])("reads another order's number from a link: %s", (href, expected) => {
+  expect(linksNameAnotherOrder([{ href }], "123-7654321-0000001")).toBe(
+    expected,
+  );
 });

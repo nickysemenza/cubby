@@ -48,7 +48,10 @@ import {
   readRetainedMail,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
-import { mailLinkTargets } from "~/domains/purchase-import/server/policy/mail-order-proof";
+import {
+  linksNameAnotherOrder,
+  mailLinkTargets,
+} from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readMailAttemptRecovery } from "~/domains/purchase-import/server/repo/mail-attempts";
 import {
   readMailClaimContext,
@@ -105,6 +108,7 @@ import {
   hasUnrecognisedTracking,
   readEmailMailKeys,
   readMailProductCandidates,
+  retainedLinks,
   type MailKeys,
   type MailProductEvidence,
 } from "../repo/mail-rule-evidence";
@@ -1023,7 +1027,8 @@ type UnsettledRuleResult =
  * The Vendor of an Email from a website domain that several Vendors share: the
  * one whose order it prints, when the member's mail provider proved the sender.
  * The address may write for stores elsewhere too, so no other Purchase of any
- * Vendor may have that number. A subdomain can relay other people's mail, so
+ * Vendor may have that number. A delivery can cover two orders and print one,
+ * so no link may name another. A subdomain can relay other people's mail, so
  * only the domain itself counts.
  */
 async function orderSenderProof(
@@ -1036,7 +1041,8 @@ async function orderSenderProof(
   if (
     !address ||
     address.split("@")[1] !== senderDomain(address) ||
-    senderDoubt(mail, text)
+    senderDoubt(mail, text) ||
+    linksNameAnotherOrder(retainedLinks(mail), orderKeys[0] ?? "")
   )
     return null;
   const [vendors, order] = await Promise.all([
