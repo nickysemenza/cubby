@@ -1,9 +1,6 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { type ExpenseId, parseEntityId } from "@cubby/schemas/identifiers";
-import {
-  generateShortcode,
-  parseShortcodeFor,
-} from "@cubby/schemas/values/shortcode";
+import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import {
   and,
   eq,
@@ -225,7 +222,6 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       for (const raw of purchaseInputs) {
         const created = await repositoryTransaction(tx, async (innerTx) =>
           insertPurchaseWithIdentity(innerTx, {
-            shortcode: generateShortcode("purchase"),
             ...raw,
           }),
         );
@@ -256,7 +252,6 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       for (const raw of expenseInputs) {
         const created = await repositoryTransaction(tx, async (innerTx) =>
           insertPayloadWithIdentity(innerTx, expense, "expense", {
-            shortcode: generateShortcode("expense"),
             ...raw,
           }),
         );

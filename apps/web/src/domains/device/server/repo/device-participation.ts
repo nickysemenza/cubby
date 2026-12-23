@@ -26,7 +26,6 @@ import type {
   LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import { COMPANION_DEVICE_SYNC_MS } from "@cubby/schemas/values/client-constants";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
@@ -43,17 +42,12 @@ import {
   deviceInstall,
   deviceMachineKey,
 } from "~/server/db/retained-tables";
-import {
-  insertPayloadWithIdentity,
-  isEntityShortcodeCollision,
-} from "~/server/entity-kernel/repo/entity-identity-writer";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
-/** How many fresh shortcodes to try before giving up — mirrors
- * `shortcode-utils.ts`'s `MAX_RETRIES`, which this intentionally does not
- * import (see the module doc comment). */
-const MAX_SHORTCODE_RETRIES = 10;
+/** How often to start over when another registration wins the machine key. */
+const MAX_REGISTRATION_ATTEMPTS = 10;
 
 type DeviceParticipation = { automaticWork: boolean; remotePaused: boolean };
 
@@ -315,7 +309,7 @@ export async function registerDeviceInstall(
       if (held) keyForNewDevice = null;
     }
 
-    for (let attempt = 0; attempt < MAX_SHORTCODE_RETRIES; attempt++) {
+    for (let attempt = 0; attempt < MAX_REGISTRATION_ATTEMPTS; attempt++) {
       const outcome = await repositoryTransaction(
         transactionDb,
         async (savepoint) => {
@@ -331,7 +325,6 @@ export async function registerDeviceInstall(
               device,
               "device",
               {
-                shortcode: generateShortcode("device"),
                 name,
                 platform: input.platform,
                 ledgerPartyId: input.ledgerPartyId ?? null,
@@ -358,7 +351,6 @@ export async function registerDeviceInstall(
             deviceInstall,
             "deviceInstall",
             {
-              shortcode: generateShortcode("deviceInstall"),
               deviceId: resolvedParent.deviceId,
               installationId,
               bundle: input.bundle ?? null,
@@ -413,12 +405,6 @@ export async function registerDeviceInstall(
             if (!parent) keyForNewDevice = null;
             return null;
           }
-        }
-        if (
-          isEntityShortcodeCollision(error, "Device") ||
-          isEntityShortcodeCollision(error, "DeviceInstall")
-        ) {
-          return null;
         }
         throw error;
       });

@@ -145,6 +145,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { shortcodeGenerator } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { withDatabaseWriteOutcome } from "~/server/errors/db-errors";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -736,6 +737,65 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
     },
   );
+
+  describe("when a drawn code is taken", () => {
+    const draw = shortcodeGenerator.generate;
+    /** Every new item draws the code of an unrelated one `times` times. */
+    async function colliding(times: number) {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const sibling = await bankPurchase(home, { date: "2026-05-20" });
+      const taken = (await lines(sibling.id))[0]!.shortcode;
+      const { itemize } = await repairRun(home, target);
+      let drawn = 0;
+      const spy = vi
+        .spyOn(shortcodeGenerator, "generate")
+        .mockImplementation((entity) =>
+          entity === "expense" && drawn++ % (times + 1) < times
+            ? parseShortcodeFor(entity, taken)
+            : draw(entity),
+        );
+      return { target, itemize, taken, spy };
+    }
+    afterEach(() => void vi.restoreAllMocks());
+
+    it.each([
+      ["one item", claim.lines.slice(0, 1).map((l) => ({ ...l, amount: 20 }))],
+      ["several items", claim.lines],
+    ])("itemizes %s under other codes", async (_, items) => {
+      const { target, itemize, taken } = await colliding(1);
+      const before = await stateOf(target.id);
+      const order = { ...claim, lines: items };
+      const receipt = applied(
+        await itemize(
+          { order },
+          {},
+          {
+            read: async () => readingOf(claimAsExtraction(order)),
+          },
+        ),
+      );
+      const stored = (await lines(target.id)).map((line) => line.shortcode);
+      expect(stored).toHaveLength(items.length);
+      expect(stored).not.toContain(taken);
+      // The receipt names the codes that were stored.
+      expect(receipt.expenseShortcodes.toSorted()).toEqual(stored.toSorted());
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    it("saves nothing and can be retried when no code is free", async () => {
+      const { target, itemize, spy } = await colliding(Infinity);
+      const before = await stateOf(target.id);
+      await expect(itemize()).rejects.toMatchObject({
+        reason: "DATABASE_WRITE_BUSY",
+      });
+      expect(await stateOf(target.id)).toEqual(before);
+      spy.mockRestore();
+      applied(await itemize());
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+  });
 
   describe("with a placeholder a member edited", () => {
     const TAXED = pageText("22.00").replace("Grand", "Sales tax $2.00\nGrand");

@@ -4,9 +4,8 @@
  * A shortcode is non-null and immutable. Entity identities reserve codes,
  * including tombstones. Payload indexes and the Entity identity index reject
  * collisions while those identities exist.
- * Inserts mint a candidate directly and retry a rejected collision inside a
- * savepoint. An advisory preflight SELECT costs a round trip without closing
- * the race; only callers that need a free code before inserting use it.
+ * Inserts leave the code to `entity-identity-writer`, which draws it and draws
+ * again when it is taken.
  *
  * The read half — resolving a code back to a row — lives in `shortcode-resolver`.
  */
@@ -17,21 +16,14 @@ import type {
   ShortcodeFor,
   ShortcodeType,
 } from "@cubby/schemas/values/shortcode";
+import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import {
-  generateShortcode,
-  parseShortcodeFor,
-} from "@cubby/schemas/values/shortcode";
-import {
-  eq,
   getTableColumns,
-  getTableName,
   type InferInsertModel,
   type InferSelectModel,
   type SQL,
-  sql,
 } from "drizzle-orm";
 
-import { entityIdentity } from "~/server/db/entity-identity-schema";
 import type {
   RepositoryQueryInput,
   RepositoryQueryTransaction,
@@ -43,9 +35,12 @@ import {
   loadShipmentIdentityGuard,
 } from "~/server/entity-kernel/plugins";
 import {
-  insertEntityIdentities,
+  type DrawnIdentity,
+  type EntityPayloadValues,
   insertPayloadsWithIdentities,
-  isEntityShortcodeCollision,
+  reserveDrawnIdentities,
+  shortcodeGenerator,
+  type ShortcodeGeneratorPort,
 } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { findPgError } from "~/server/errors/db-errors";
 
@@ -57,9 +52,7 @@ import {
 
 export { SHORTCODE_TABLE } from "./shortcode-tables";
 export type { ShortcodeTable, ShortcodeTableFor } from "./shortcode-tables";
-
-/** How many fresh codes to try before giving up. */
-const MAX_RETRIES = 10;
+export type { ShortcodeGeneratorPort };
 
 /**
  * Serialize savepoint-bearing shortcode writes sharing an active transaction.
@@ -108,14 +101,6 @@ const runSerializedOnTransaction = async <R>(
   }
 };
 
-export interface ShortcodeGeneratorPort {
-  readonly generate: typeof generateShortcode;
-}
-
-const productionShortcodeGeneratorPort: ShortcodeGeneratorPort = {
-  generate: generateShortcode,
-};
-
 export type ShortcodeRowFor<T extends ShortcodeType> = Omit<
   InferSelectModel<ShortcodeTableFor<T>>,
   "shortcode"
@@ -131,51 +116,9 @@ const parseShortcodeRow = <T extends ShortcodeType>(
 });
 
 /**
- * Whether any identity — live, soft-deleted, or hard-deleted — ever held this
- * code. Reads `Entity` rather than the payload table because a hard-deleted
- * payload's code survives only there.
- */
-const shortcodeTaken = async (
-  db: RepositoryQueryInput,
-  code: string,
-): Promise<boolean> => {
-  const existing = await unwrapDb(db)
-    .select({ one: sql<number>`1` })
-    .from(entityIdentity)
-    .where(eq(entityIdentity.shortcode, code))
-    .limit(1);
-  return existing.length > 0;
-};
-
-/**
- * Generate a shortcode not yet held by any row of `entity`'s table.
- *
- * Advisory only — see the file header. Callers that insert should prefer
- * {@link insertWithShortcode}, which also survives losing the race.
- *
- * @throws if no free code is found after MAX_RETRIES attempts.
- */
-export async function generateUniqueShortcode<T extends ShortcodeType>(
-  db: RepositoryQueryInput,
-  entity: T,
-  generator: ShortcodeGeneratorPort = productionShortcodeGeneratorPort,
-): Promise<ShortcodeFor<T>> {
-  for (let i = 0; i < MAX_RETRIES; i++) {
-    const code = generator.generate(entity);
-    if (!(await shortcodeTaken(db, code))) {
-      return code;
-    }
-  }
-  throw new Error(
-    `Failed to generate a unique ${entity} shortcode after ${MAX_RETRIES} attempts`,
-  );
-}
-
-/**
  * Find a payload first; otherwise create identity and payload atomically.
  * A name/alias race rolls back our candidate identity before re-reading the
- * winner. Only shortcode collisions are retried; unrelated SQL failures retain
- * their original diagnostics.
+ * winner. Unrelated SQL failures retain their original diagnostics.
  */
 export async function findOrCreateWithShortcode<T extends ShortcodeType>(
   db: RepositoryQueryInput,
@@ -189,7 +132,7 @@ export async function findOrCreateWithShortcode<T extends ShortcodeType>(
       | Omit<InferInsertModel<ShortcodeTableFor<T>>, "shortcode">
       | Promise<Omit<InferInsertModel<ShortcodeTableFor<T>>, "shortcode">>;
   },
-  generator: ShortcodeGeneratorPort = productionShortcodeGeneratorPort,
+  generator: ShortcodeGeneratorPort = shortcodeGenerator,
 ): Promise<{ row: ShortcodeRowFor<T>; created: boolean }> {
   // SAFETY: Drizzle cannot retain the correlation between generic entity T and
   // the generated table map's indexed union, while every generated member is
@@ -242,7 +185,7 @@ export async function insertWithShortcode<T extends ShortcodeType>(
   db: RepositoryQueryInput,
   entity: T,
   values: ShortcodeInsertValues<T>,
-  generator: ShortcodeGeneratorPort = productionShortcodeGeneratorPort,
+  generator: ShortcodeGeneratorPort = shortcodeGenerator,
 ): Promise<ShortcodeRowFor<T>> {
   const [created] = await insertManyWithShortcode(
     db,
@@ -256,115 +199,87 @@ export async function insertWithShortcode<T extends ShortcodeType>(
 
 /**
  * Multi-row {@link insertWithShortcode}: one identity insert and one payload
- * insert, returned in input order. A collision on any code retries the whole
- * set with fresh codes inside a new savepoint.
+ * insert, returned in input order.
  */
 export async function insertManyWithShortcode<T extends ShortcodeType>(
   db: RepositoryQueryInput,
   entity: T,
   values: readonly ShortcodeInsertValues<T>[],
-  generator: ShortcodeGeneratorPort = productionShortcodeGeneratorPort,
+  generator: ShortcodeGeneratorPort = shortcodeGenerator,
 ): Promise<ShortcodeRowFor<T>[]> {
   if (!values.length) return [];
   // SAFETY: Drizzle cannot retain the correlation between generic entity T and
   // the generated table map's indexed union, while every generated member is
   // checked against ShortcodeTable at the declaration above.
   const table = SHORTCODE_TABLE[entity] as ShortcodeTable;
-  const tableName = getTableName(table);
 
   return runSerializedOnTransaction(db, async () => {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      const rows = values.map((value) => ({
-        ...value,
-        shortcode: generator.generate(entity),
-      }));
-      try {
-        // Standalone writes also need a transaction: a rejected payload must
-        // release its identity. Nested transactions isolate retries in savepoints.
-        const created = await repositorySavepoint(db, async (tx) => {
-          const shipmentGuard =
-            entity === "shipment" ? await loadShipmentIdentityGuard() : null;
-          const rowsToInsert = shipmentGuard
-            ? rows.map((row) => ({
-                ...row,
-                id:
-                  "id" in row && typeof row.id === "string"
-                    ? row.id
-                    : crypto.randomUUID(),
-              }))
-            : rows;
-          if (shipmentGuard) {
-            await shipmentGuard.prepareShipmentInsertGuard(
-              tx,
-              rowsToInsert.map((row) => ({
-                id:
-                  "id" in row && typeof row.id === "string"
-                    ? row.id
-                    : crypto.randomUUID(),
-                trackingNumber:
-                  "trackingNumber" in row &&
-                  typeof row.trackingNumber === "string"
-                    ? row.trackingNumber
-                    : null,
-                extraTrackingNumbers:
-                  "extraTrackingNumbers" in row ? row.extraTrackingNumbers : [],
-              })),
-            );
-          }
-          const inserted = await insertPayloadsWithIdentities(
-            tx,
-            table,
-            entity,
-            rowsToInsert,
-          );
-          if (entity === "purchase" && inserted.length > 0) {
-            const { deferPurchaseVendorOrderIdentity } =
-              await loadPurchaseOrderIdentityGuard();
-            await deferPurchaseVendorOrderIdentity(
-              tx,
-              inserted.map((row) => ({
-                purchaseId: String(row.id),
-                baseline: { kind: "insert" },
-              })),
-            );
-          }
-          if (shipmentGuard && inserted.length > 0) {
-            await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-              changedIds: inserted.map((row) => String(row.id)),
-              syncTrackingKeys: true,
-              validate: true,
-            });
-          }
-          return inserted;
-        });
-        // SAFETY: The insert used SHORTCODE_TABLE[entity], so the selected
-        // rows remain correlated with the same generic entity T.
-        return (created as InferSelectModel<ShortcodeTableFor<T>>[]).map(
-          (row) => parseShortcodeRow(entity, row),
+    // Standalone writes also need a transaction: a rejected payload must
+    // release its identity.
+    const created = await repositorySavepoint(db, async (tx) => {
+      const shipmentGuard =
+        entity === "shipment" ? await loadShipmentIdentityGuard() : null;
+      const rowsToInsert: readonly EntityPayloadValues<ShortcodeTable>[] =
+        shipmentGuard
+          ? values.map((row) => ({
+              ...row,
+              id:
+                "id" in row && typeof row.id === "string"
+                  ? row.id
+                  : crypto.randomUUID(),
+            }))
+          : values;
+      if (shipmentGuard) {
+        await shipmentGuard.prepareShipmentInsertGuard(
+          tx,
+          rowsToInsert.map((row) => ({
+            id:
+              "id" in row && typeof row.id === "string"
+                ? row.id
+                : crypto.randomUUID(),
+            trackingNumber:
+              "trackingNumber" in row && typeof row.trackingNumber === "string"
+                ? row.trackingNumber
+                : null,
+            extraTrackingNumbers:
+              "extraTrackingNumbers" in row ? row.extraTrackingNumbers : [],
+          })),
         );
-      } catch (error) {
-        if (!isEntityShortcodeCollision(error, tableName)) throw error;
-        lastError = error;
       }
-    }
-    throw new Error(
-      `Failed to insert ${entity} after ${MAX_RETRIES} shortcode collisions`,
-      { cause: lastError },
+      const inserted = await insertPayloadsWithIdentities(
+        tx,
+        table,
+        entity,
+        rowsToInsert,
+        generator,
+      );
+      if (entity === "purchase" && inserted.length > 0) {
+        const { deferPurchaseVendorOrderIdentity } =
+          await loadPurchaseOrderIdentityGuard();
+        await deferPurchaseVendorOrderIdentity(
+          tx,
+          inserted.map((row) => ({
+            purchaseId: String(row.id),
+            baseline: { kind: "insert" },
+          })),
+        );
+      }
+      if (shipmentGuard && inserted.length > 0) {
+        await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+          changedIds: inserted.map((row) => String(row.id)),
+          syncTrackingKeys: true,
+          validate: true,
+        });
+      }
+      return inserted;
+    });
+    // SAFETY: The insert used SHORTCODE_TABLE[entity], so the selected
+    // rows remain correlated with the same generic entity T.
+    return (created as InferSelectModel<ShortcodeTableFor<T>>[]).map((row) =>
+      parseShortcodeRow(entity, row),
     );
   });
 }
-
-type StagedIdentity = {
-  entity: ShortcodeType;
-  row: {
-    id: string;
-    shortcode: string;
-    createdAt: Date;
-    deletedAt: Date | null;
-  };
-  reserved: boolean;
-};
 
 /** A staged row: its identity is assigned, its payload not yet inserted. */
 export type StagedRowFor<T extends ShortcodeType> = ShortcodeInsertValues<T> & {
@@ -382,11 +297,11 @@ export type StagedRowFor<T extends ShortcodeType> = ShortcodeInsertValues<T> & {
  * code. The caller owns the transaction and abandons it on any other failure.
  */
 export class EntityInsertLayer {
-  private readonly identities: StagedIdentity[] = [];
+  private readonly pending: DrawnIdentity[] = [];
 
   constructor(
     readonly tx: RepositoryQueryTransaction,
-    private readonly generator: ShortcodeGeneratorPort = productionShortcodeGeneratorPort,
+    private readonly generator: ShortcodeGeneratorPort = shortcodeGenerator,
   ) {}
 
   stage<T extends ShortcodeType>(
@@ -415,7 +330,7 @@ export class EntityInsertLayer {
         ...(hasUpdatedAt ? { updatedAt: base.updatedAt ?? createdAt } : {}),
         deletedAt: base.deletedAt ?? null,
       } as StagedRowFor<T>;
-      this.identities.push({ entity, row, reserved: false });
+      this.pending.push({ kind: entity, row });
       return row;
     });
   }
@@ -426,7 +341,11 @@ export class EntityInsertLayer {
     rows: readonly StagedRowFor<T>[],
   ): Promise<ShortcodeRowFor<T>[]> {
     if (!rows.length) return [];
-    await this.reserveIdentities();
+    await reserveDrawnIdentities(
+      this.tx,
+      this.pending.splice(0),
+      this.generator,
+    );
     // SAFETY: Drizzle cannot retain the correlation between generic entity T
     // and the generated table map's indexed union (see insertManyWithShortcode).
     const table = SHORTCODE_TABLE[entity] as ShortcodeTable;
@@ -476,34 +395,5 @@ export class EntityInsertLayer {
       });
     }
     return stored.map((row) => parseShortcodeRow(entity, row));
-  }
-
-  private async reserveIdentities() {
-    let pending = this.identities.filter((identity) => !identity.reserved);
-    for (let attempt = 0; pending.length; attempt++) {
-      if (attempt === MAX_RETRIES)
-        throw new Error(
-          `Failed to reserve entity codes after ${MAX_RETRIES} shortcode collisions`,
-        );
-      const reserved = new Set(
-        (
-          await insertEntityIdentities(
-            this.tx,
-            pending.map(({ entity, row }) => ({
-              id: row.id,
-              kind: entity,
-              shortcode: row.shortcode,
-              createdAt: row.createdAt,
-              deletedAt: row.deletedAt,
-            })),
-            { onConflictDoNothing: "shortcode" },
-          )
-        ).map((row) => row.id),
-      );
-      for (const identity of pending)
-        if (reserved.has(identity.row.id)) identity.reserved = true;
-        else identity.row.shortcode = this.generator.generate(identity.entity);
-      pending = pending.filter((identity) => !identity.reserved);
-    }
   }
 }

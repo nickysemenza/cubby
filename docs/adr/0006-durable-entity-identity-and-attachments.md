@@ -22,8 +22,9 @@ durable row per shortcode entity. Payload tables keep their `shortcode` and
 so a payload cannot disagree with its canonical code or change it. Shared
 transactional repositories insert the identity before the payload, with the
 same id, kind, code and lifecycle timestamps. Both writes roll back together
-on a payload rejection; shortcode collisions alone retry in a fresh
-transaction or savepoint. Find-or-create also rolls back a losing candidate
+on a payload rejection. The identity insert draws the code and skips a taken
+one, so a collision draws again inside the same transaction; a code the caller
+supplies fails instead. Find-or-create also rolls back a losing candidate
 identity before re-reading the concurrent winner. Noncollision failures retain
 their SQL diagnostics.
 
