@@ -485,21 +485,6 @@ const browserRepairAction = z.discriminatedUnion("kind", [
 ]);
 export type BrowserRepairAction = z.infer<typeof browserRepairAction>;
 
-/** Read by the extension for reports that older Runs saved. */
-const NON_FINANCIAL_REPAIR_ACTION_KINDS = new Set<BrowserRepairAction["kind"]>([
-  "link_expense_product",
-  "attach_product_cover",
-  "update_product_metadata",
-  "record_browser_evidence",
-  "update_purchase_metadata",
-]);
-
-export function isNonFinancialRepairAction(
-  action: Pick<BrowserRepairAction, "kind">,
-): boolean {
-  return NON_FINANCIAL_REPAIR_ACTION_KINDS.has(action.kind);
-}
-
 export const browserRepairProposalStatus = z.enum([
   "proposed",
   "approved",

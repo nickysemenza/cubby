@@ -3,20 +3,15 @@ import type {
   BrowserInvestigateOut,
   BrowserRunInterventionInput,
   BrowserRunInterventionOut,
-  BrowserRunScreenshotInput,
-  BrowserRunScreenshotOut,
   BrowserRunStatusOut,
-  BrowserRunUndoInput,
   BrowserRunUndoOut,
 } from "@cubby/schemas/browser-companion";
 import {
-  browserEvidenceRef,
   browserInterventionKind,
   savedOrderProgress,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionDecisionInput,
   browserUndoDecisionInput,
-  isNonFinancialRepairAction,
   productRepairKind,
   purchaseRepairRunInput,
   startPurchaseRepairInput,
@@ -76,7 +71,6 @@ import {
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import {
   and,
@@ -119,11 +113,9 @@ import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-life
 import {
   controlRun,
   findRunScopeByShortcode,
-  loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
 import { applyReviewedParcelLine } from "~/domains/shipment/server/repo/evidence";
-import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import {
   INCLUDED_COVER_FEATURE,
@@ -131,12 +123,7 @@ import {
 } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
-import {
-  deleteS3Object,
-  getS3Object,
-  getS3ObjectRange,
-  uploadToS3,
-} from "~/server/clients/s3";
+import { getS3Object, getS3ObjectRange } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
@@ -3108,15 +3095,7 @@ export async function computeStagedMediaDigests(
     set.add(expectedProduct);
   };
   for (const action of actions) {
-    if (
-      action.kind === "link_expense_product" &&
-      action.createProduct?.stagedMediaKey
-    ) {
-      addRequirement(
-        action.createProduct.stagedMediaKey,
-        action.createProduct.name,
-      );
-    } else if (action.kind === "attach_product_cover") {
+    if (action.kind === "attach_product_cover") {
       // Always verify against the live persisted Product name rather than an
       // optional rename action that the member may decline at approval time.
       const expectedName = productNameByCode.get(action.productShortcode);
@@ -3245,12 +3224,7 @@ export async function prebindValidatedStagedImages(
   const requestedKeys = new Set<ImageShortcode>();
   for (const action of actions) {
     if (!approvedSet.has(action.id)) continue;
-    if (
-      action.kind === "link_expense_product" &&
-      action.createProduct?.stagedMediaKey
-    ) {
-      requestedKeys.add(action.createProduct.stagedMediaKey);
-    } else if (action.kind === "attach_product_cover") {
+    if (action.kind === "attach_product_cover") {
       requestedKeys.add(action.stagedMediaKey);
     }
   }
@@ -3805,7 +3779,6 @@ export async function undoBrowserRepairProposal(
   party: CurrentParty,
   runShortcodeValue: string,
   rawInput: BrowserUndoDecisionInput,
-  options?: { beforeWrite?: (tx: Database) => Promise<void> },
 ): Promise<BrowserRunUndoOut> {
   const input = browserUndoDecisionInput.parse(rawInput);
   const scope = await findRunScopeByShortcode(db, runShortcodeValue);
@@ -3823,9 +3796,6 @@ export async function undoBrowserRepairProposal(
 
   return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
-    if (options?.beforeWrite) {
-      await options.beforeWrite(txDb);
-    }
     const [row] = await tx
       .select()
       .from(browserRepairProposal)
@@ -4330,87 +4300,49 @@ export async function readBrowserRunStatusForGrant(
     row.status === "running" ||
     (row.status === "completed" && canReadSavedOrders);
 
-  const [latestProposal, commands, progress, attachedScreenshots] =
-    await Promise.all([
-      q
-        .select({
-          id: browserRepairProposal.id,
-          generation: browserRepairProposal.generation,
-          status: browserRepairProposal.status,
-          proposal: browserRepairProposal.proposal,
-          applyResult: browserRepairProposal.applyResult,
-        })
-        .from(browserRepairProposal)
-        .where(eq(browserRepairProposal.runId, row.id))
-        .orderBy(
-          desc(browserRepairProposal.createdAt),
-          desc(browserRepairProposal.id),
-        )
-        .limit(1)
-        .then(async ([saved]) =>
-          saved
-            ? {
-                ...saved,
-                proposal: await reviewedProposal(
-                  db,
-                  row.id,
-                  saved.generation,
-                  saved.proposal,
-                ),
-              }
-            : null,
-        ),
-      q
-        .select({
-          id: browserAgentCommand.id,
-          kind: browserAgentCommand.kind,
-          url: browserAgentCommand.url,
-          status: browserAgentCommand.status,
-          title: sql<
-            string | null
-          >`${browserAgentCommand.observation}->>'title'`,
-          observed: sql<boolean>`${browserAgentCommand.observation} is not null`,
-          completedAt: browserAgentCommand.completedAt,
-        })
-        .from(browserAgentCommand)
-        .where(eq(browserAgentCommand.runId, row.id))
-        .orderBy(
-          asc(browserAgentCommand.createdAt),
-          asc(browserAgentCommand.id),
-        ),
-      shouldReadProgress
-        ? readBrowserProgressFromAgent(row.id)
-        : Promise.resolve(null),
-      q
-        .select({
-          imageShortcode: browserRunScreenshot.imageShortcode,
-          pageUrl: browserRunScreenshot.pageUrl,
-          title: browserRunScreenshot.title,
-          note: browserRunScreenshot.note,
-          createdAt: browserRunScreenshot.createdAt,
-        })
-        .from(browserRunScreenshot)
-        .where(eq(browserRunScreenshot.runId, row.id))
-        .orderBy(desc(browserRunScreenshot.createdAt))
-        .limit(10),
-    ]);
+  const [latestProposal, commands, progress] = await Promise.all([
+    q
+      .select({
+        generation: browserRepairProposal.generation,
+        status: browserRepairProposal.status,
+        proposal: browserRepairProposal.proposal,
+      })
+      .from(browserRepairProposal)
+      .where(eq(browserRepairProposal.runId, row.id))
+      .orderBy(
+        desc(browserRepairProposal.createdAt),
+        desc(browserRepairProposal.id),
+      )
+      .limit(1)
+      .then(async ([saved]) =>
+        saved
+          ? {
+              ...saved,
+              proposal: await reviewedProposal(
+                db,
+                row.id,
+                saved.generation,
+                saved.proposal,
+              ),
+            }
+          : null,
+      ),
+    q
+      .select({
+        id: browserAgentCommand.id,
+        url: browserAgentCommand.url,
+        status: browserAgentCommand.status,
+        title: sql<string | null>`${browserAgentCommand.observation}->>'title'`,
+      })
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, row.id))
+      .orderBy(asc(browserAgentCommand.createdAt), asc(browserAgentCommand.id)),
+    shouldReadProgress
+      ? readBrowserProgressFromAgent(row.id)
+      : Promise.resolve(null),
+  ]);
   const pendingIntervention =
     row.status === "running" ? progress?.pendingIntervention : null;
-  let targetShortcode: string | null = null;
-  let targetLabel: string | null = null;
-  if (parsedInput.success) {
-    if ("purchaseShortcode" in parsedInput.data) {
-      targetShortcode = parsedInput.data.purchaseShortcode;
-      targetLabel = `Purchase ${parsedInput.data.purchaseShortcode}`;
-    } else if ("vendorAccountShortcode" in parsedInput.data) {
-      targetShortcode = parsedInput.data.vendorAccountShortcode;
-      targetLabel = parsedInput.data.vendorName;
-    } else {
-      targetShortcode = parsedInput.data.productShortcode;
-      targetLabel = parsedInput.data.productName;
-    }
-  }
-
   const pendingCommand = commands.find(
     (c) => c.status === "pending" || c.status === "claimed",
   );
@@ -4419,97 +4351,22 @@ export async function readBrowserRunStatusForGrant(
       ? row.status
       : pendingIntervention
         ? "awaiting_member"
-        : latestProposal?.status === "proposed"
-          ? "awaiting_approval"
-          : latestProposal &&
-              (latestProposal.status === "applied" ||
-                latestProposal.status === "partially_applied" ||
-                latestProposal.status === "findings_only")
-            ? "completed"
-            : pendingCommand
-              ? "waiting_for_chrome"
-              : "investigating";
+        : latestProposal?.status === "findings_only"
+          ? "completed"
+          : pendingCommand
+            ? "waiting_for_chrome"
+            : "investigating";
 
   const sc = parseShortcodeFor("run", row.shortcode);
-  const outcomeByActionId = new Map(
-    (latestProposal?.applyResult?.outcomes ?? []).map((o) => [o.actionId, o]),
-  );
-  const pendingReviewActionIds =
-    latestProposal?.applyResult?.pendingReviewActionIds ??
-    (latestProposal?.status === "proposed"
-      ? (latestProposal.proposal.actions ?? []).map((a) => a.id)
-      : []);
-  const pendingReviewSet = new Set(pendingReviewActionIds);
-  const proposalActions = (latestProposal?.proposal.actions ?? []).map(
-    (action) => {
-      const outcome = outcomeByActionId.get(action.id);
-      const stagedMediaKey =
-        action.kind === "attach_product_cover"
-          ? action.stagedMediaKey
-          : action.kind === "link_expense_product"
-            ? (action.createProduct?.stagedMediaKey ?? null)
-            : null;
-      return {
-        id: action.id,
-        kind: action.kind,
-        label: action.label,
-        rationale: action.rationale,
-        nonFinancial: isNonFinancialRepairAction(action),
-        purchaseShortcode: action.purchaseShortcode ?? null,
-        outcomeStatus: outcome?.status ?? null,
-        outcomeDetail: outcome?.detail ?? null,
-        entityShortcode: outcome?.entityShortcode ?? null,
-        reversible: Boolean(
-          outcome?.status === "applied" &&
-          outcome.undo?.reversible &&
-          !outcome.undo.undoneAt,
-        ),
-        landedCostAttribution: Boolean(outcome?.landedCostAttribution),
-        stagedMediaKey,
-      };
-    },
-  );
-  const hasFinancialActions = proposalActions.some(
-    (a) => !a.nonFinancial && pendingReviewSet.has(a.id),
-  );
-
   return {
     runShortcode: sc,
     status: captureRunStatus(row),
-    ...(row.currentTarget &&
-      parsedInput.success &&
-      parsedInput.data.targetKind !== "product" && {
-        reconciliation: parsedInput.data.reconciliation,
-        savedOrders:
-          parsedInput.data.targetKind === "vendor_account"
-            ? progress?.savedOrders
-            : undefined,
-      }),
+    ...(canReadSavedOrders && { savedOrders: progress?.savedOrders }),
     stage,
     summary: stoppedEarly(row)
       ? "Pi stopped before it finished. What it saved is kept."
       : (latestProposal?.proposal.summary ?? row.notes ?? null),
-    targetLabel,
-    targetShortcode,
-    steps: await Promise.all(
-      commands.map(async (cmd) => ({
-        ...(cmd.status === "completed" &&
-          cmd.observed && { evidenceRef: await browserEvidenceRef(cmd.id) }),
-        id: cmd.id,
-        kind: cmd.kind,
-        url: cmd.url,
-        title: cmd.title,
-        status: cmd.status,
-        capturedAt: cmd.completedAt?.toISOString() ?? null,
-      })),
-    ),
-    screenshots: attachedScreenshots.map((s) => ({
-      imageShortcode: s.imageShortcode,
-      pageUrl: s.pageUrl,
-      title: s.title,
-      capturedAt: s.createdAt.toISOString(),
-      note: s.note ?? null,
-    })),
+    steps: commands,
     pendingIntervention: pendingIntervention
       ? {
           interventionId: pendingIntervention.interventionId,
@@ -4521,202 +4378,7 @@ export async function readBrowserRunStatusForGrant(
           openUrl: pendingIntervention.openUrl ?? null,
         }
       : null,
-    pendingProposal: latestProposal
-      ? {
-          proposalId: latestProposal.id,
-          status: latestProposal.status,
-          summary: latestProposal.proposal.summary,
-          actionCount: latestProposal.proposal.actions.length,
-          findingCount: latestProposal.proposal.findings.length,
-          hasFinancialActions,
-          decisionSource: latestProposal.applyResult?.decisionSource ?? null,
-          pendingReviewActionIds,
-          actions: proposalActions,
-          findings: latestProposal.proposal.findings.map((finding) => ({
-            id: finding.id,
-            severity: finding.severity,
-            title: finding.title,
-            detail: finding.detail,
-            sourceUrl: finding.sourceUrl ?? null,
-            missingOrderId: finding.missingOrder?.orderId ?? null,
-          })),
-        }
-      : null,
     runUrl: `/runs/${sc}`,
-  };
-}
-
-/** Bearer-authenticated instant Undo from the Chrome Side Panel. */
-export async function undoBrowserRunProposalForGrant(
-  db: Database,
-  grant: ActiveGrant,
-  runShortcodeValue: string,
-  input: BrowserRunUndoInput,
-): Promise<BrowserRunUndoOut> {
-  const party = await resolveGrantParty(db, grant);
-  return undoBrowserRepairProposal(
-    db,
-    { userId: grant.member.userId },
-    party,
-    runShortcodeValue,
-    input,
-    { beforeWrite: (tx) => fenceGrant(tx, grant) },
-  );
-}
-
-const SCREENSHOT_MAX_BYTES = 4_000_000;
-
-function decodeScreenshotDataUrl(dataUrl: string): {
-  bytes: Uint8Array;
-  contentType: "image/png" | "image/jpeg" | "image/webp";
-  ext: "png" | "jpg" | "webp";
-} {
-  const match =
-    /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/u.exec(dataUrl);
-  if (!match) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Screenshot must be a valid PNG, JPEG, or WebP data URL.",
-    );
-  }
-  const contentType = match[1] as "image/png" | "image/jpeg" | "image/webp";
-  const binary = atob(match[2]!);
-  if (binary.length < 12 || binary.length > SCREENSHOT_MAX_BYTES) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Screenshot payload is empty or exceeds the 4 MB limit.",
-    );
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const isPng =
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a;
-  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  const isWebp =
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50;
-  if (
-    (contentType === "image/png" && !isPng) ||
-    (contentType === "image/jpeg" && !isJpeg) ||
-    (contentType === "image/webp" && !isWebp)
-  ) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Screenshot bytes do not match declared image content type.",
-    );
-  }
-  const ext =
-    contentType === "image/jpeg"
-      ? "jpg"
-      : contentType === "image/webp"
-        ? "webp"
-        : "png";
-  return { bytes, contentType, ext };
-}
-
-/**
- * Explicit opt-in foreground screenshot attachment for visual disputes or
- * failed extraction on a `purchase_repair` Run. Strictly scoped to the Run
- * (never attached to shared Vendors or other Runs), restricted to the Run's
- * allowed origins, and fenced atomically with the bearer grant.
- */
-export async function attachBrowserRunScreenshotForGrant(
-  db: Database,
-  grant: ActiveGrant,
-  runShortcodeValue: string,
-  input: BrowserRunScreenshotInput,
-): Promise<BrowserRunScreenshotOut> {
-  const scope = await loadRunScopeByShortcode(db, runShortcodeValue);
-  if (
-    scope.public.purpose !== "purchase_repair" ||
-    scope.actorUserId !== grant.member.userId ||
-    scope.ledgerPartyId !== grant.member.ledgerPartyId
-  ) {
-    throw createAppError(
-      "FOREIGN_ORIGIN",
-      "Only the initiating member can attach screenshot evidence to this Run.",
-    );
-  }
-  const [settings, runRow] = await Promise.all([
-    readMemberSettings(db, grant.member),
-    repositoryQueries(db)
-      .select({ input: runTable.input })
-      .from(runTable)
-      .where(eq(runTable.id, scope.public.runId))
-      .limit(1)
-      .then((rows) => rows[0] ?? null),
-  ]);
-  const parsedRunInput = purchaseRepairRunInput.safeParse(runRow?.input);
-  if (!parsedRunInput.success) {
-    throw createAppError("RUN_NOT_FOUND", "Purchase repair Run input missing.");
-  }
-  const parsedUrl = parseVerifiedBrowserUrl(input.pageUrl);
-  if (
-    !parsedUrl ||
-    !isOriginAllowedForRun(
-      parsedUrl.hostname,
-      parsedRunInput.data.allowedOrigins,
-      settings,
-    )
-  ) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Screenshot URL must be on an approved origin for this Run.",
-    );
-  }
-  const decoded = decodeScreenshotDataUrl(input.dataUrl);
-  const shortcode = generateShortcode("image");
-  const storageKey = `${env.R2_KEY_PREFIX}/browser-run-screenshots/${scope.public.runId}/${shortcode}.${decoded.ext}`;
-  const title = input.title?.trim() || parsedUrl.hostname;
-  const now = new Date();
-
-  await uploadToS3({
-    key: storageKey,
-    body: decoded.bytes,
-    contentType: decoded.contentType,
-  });
-  try {
-    await withTransaction(db, async (tx) => {
-      const txDb = databaseForTransaction(tx);
-      await fenceGrant(txDb, grant);
-      await tx.insert(browserRunScreenshot).values({
-        runId: scope.public.runId,
-        ledgerPartyId: grant.member.ledgerPartyId,
-        userId: grant.member.userId,
-        imageShortcode: shortcode,
-        storageKey,
-        contentType: decoded.contentType,
-        pageUrl: parsedUrl.toString(),
-        title,
-        note: input.note?.trim() || null,
-        createdAt: now,
-      });
-    });
-  } catch (error) {
-    await deleteS3Object(storageKey).catch(() => undefined);
-    throw error;
-  }
-
-  return {
-    imageShortcode: shortcode,
-    pageUrl: parsedUrl.toString(),
-    title,
-    capturedAt: now.toISOString(),
   };
 }
 

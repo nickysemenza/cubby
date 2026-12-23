@@ -236,11 +236,8 @@ test("a Run rereads the loaded document and follows an observed link in its own 
         status: state,
         stage: null,
         summary: null,
-        targetLabel: null,
-        targetShortcode: null,
         steps: [],
         pendingIntervention: null,
-        pendingProposal: null,
         runUrl: "/runs/" + run,
       });
     }
@@ -1628,11 +1625,8 @@ async function setupRetainedRunWithExpiredBurst(harness: Harness, url: string) {
       status: "running",
       stage,
       summary: null,
-      targetLabel: null,
-      targetShortcode: null,
       steps,
       pendingIntervention: null,
-      pendingProposal: null,
       runUrl: "/runs/" + run,
     });
   };

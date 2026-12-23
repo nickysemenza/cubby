@@ -524,7 +524,6 @@ describe("non-agent host service authority", () => {
     await db.update(run).set({ input: dated }).where(eq(run.id, owned.id));
     const active = await status();
     expect(active?.savedOrders).toEqual({ loaded: 25, total: 77 });
-    expect(active?.reconciliation).toEqual(dated.reconciliation);
     savedOrders = { loaded: 78, total: 77 };
     expect((await status())?.savedOrders).toBeUndefined();
     expect((await status())?.pendingIntervention?.interventionId).toBe(
@@ -645,7 +644,6 @@ describe("non-agent host service authority", () => {
     const completed = await status();
     expect(completed?.status).toBe("completed");
     expect(completed?.stage).toBe("completed");
-    expect(completed?.reconciliation).toEqual(accountInput.reconciliation);
     expect(completed?.savedOrders).toEqual({ loaded: 77, total: 77 });
     expect(completed?.pendingIntervention).toBeNull();
     expect(readProgress).toHaveBeenCalledTimes(1);
@@ -655,7 +653,6 @@ describe("non-agent host service authority", () => {
       .set({ deletedAt: new Date() })
       .where(eq(vendorAccount.id, account.id));
     const fenced = await status();
-    expect(fenced?.reconciliation).toBeUndefined();
     expect(fenced?.savedOrders).toBeUndefined();
     expect(fenced?.pendingIntervention).toBeNull();
     expect(readProgress).toHaveBeenCalledTimes(1);
@@ -3005,46 +3002,29 @@ describe("non-agent host service authority", () => {
         pendingIntervention: null,
         latestProposal: null,
       });
-      const chrome = await readBrowserRunStatusForGrant(
-        ctx.db,
-        {
-          grantId: crypto.randomUUID(),
-          deviceLabel: "Companion",
-          memberName: "Member",
-          member: { userId: ctx.actor.userId, ledgerPartyId: member.id },
-        },
-        owned.shortcode,
-      );
-      return [
-        web.latestProposal?.proposal.findings[0],
-        chrome?.pendingProposal?.findings[0],
-      ];
+      return web.latestProposal?.proposal.findings[0];
     };
     const reviewed = await read();
-    const [webFinding] = reviewed;
     expect(await snapshot()).toEqual({
       status: "findings_only",
       summary: expect.stringContaining("No import offers remain"),
       findings: [
         {
           severity: "warning",
-          title: webFinding?.title,
-          detail: webFinding?.detail,
+          title: reviewed?.title,
+          detail: reviewed?.detail,
         },
       ],
     });
-    expect(reviewed).toMatchObject([
-      { severity: "warning" },
-      { severity: "warning", missingOrderId: null },
-    ]);
+    expect(reviewed).toMatchObject({ severity: "warning" });
+    expect(reviewed).not.toHaveProperty("missingOrder");
     await db
       .update(browserAgentCommand)
       .set({ generation: "different" })
       .where(eq(browserAgentCommand.runId, owned.id));
-    expect(await read()).toMatchObject([
-      { missingOrder: { orderId: "TEST-495" } },
-      { missingOrderId: "TEST-495" },
-    ]);
+    expect(await read()).toMatchObject({
+      missingOrder: { orderId: "TEST-495" },
+    });
     expect(await snapshot()).toMatchObject({ findings: [{ severity: "gap" }] });
     const other = await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "guest",
@@ -4389,7 +4369,7 @@ describe("non-agent host service authority", () => {
     });
     expect(
       status?.steps.find((step) => step.status === "completed"),
-    ).toMatchObject({ title: "Order", evidenceRef: expect.any(String) });
+    ).toMatchObject({ title: "Order" });
     expect(status?.stage).toBe("waiting_for_chrome");
     await failures(50);
     expect(
@@ -5164,36 +5144,30 @@ describe("non-agent host service authority", () => {
         },
         owned.shortcode,
       );
+      const finding = web.latestProposal?.proposal.findings[0];
       const expected = stale
         ? "Run the investigation again before importing orders."
-        : chrome?.pendingProposal?.findings[0]?.missingOrderId
+        : finding?.missingOrder
           ? "Available for import"
           : "Review order #" +
             number +
             " before importing. No import offers remain.";
-      expect([
-        web.latestProposal?.proposal.summary,
-        chrome?.summary,
-        chrome?.pendingProposal?.summary,
-      ]).toEqual([expected, expected, expected]);
-      return [
-        web.latestProposal?.proposal.findings[0],
-        chrome?.pendingProposal?.findings[0],
-      ];
+      expect([web.latestProposal?.proposal.summary, chrome?.summary]).toEqual([
+        expected,
+        expected,
+      ]);
+      return finding;
     };
     const projected = await review();
-    for (const finding of projected)
-      expect(finding?.detail).toContain(empty.shortcode);
-    expect(projected[0]).not.toHaveProperty("missingOrder");
-    expect(projected[1]).toMatchObject({ missingOrderId: null });
+    expect(projected?.detail).toContain(empty.shortcode);
+    expect(projected).not.toHaveProperty("missingOrder");
     await db
       .update(run)
       .set({ dispatchEventId: crypto.randomUUID() })
       .where(eq(run.id, owned.id));
-    for (const finding of await review(true)) {
-      expect(finding?.detail).toBe("Check original.");
-      expect(finding).not.toHaveProperty("missingOrder");
-    }
+    const stale = await review(true);
+    expect(stale?.detail).toBe("Check original.");
+    expect(stale).not.toHaveProperty("missingOrder");
     await db
       .update(run)
       .set({ dispatchEventId: generation })
@@ -5203,8 +5177,7 @@ describe("non-agent host service authority", () => {
       .set({ purchaserOverrideId: other.id })
       .where(eq(purchase.id, empty.id));
     expect((await read()).unassignedOrders).toBeUndefined();
-    for (const finding of await review())
-      expect(finding?.detail).toBe("Check original.");
+    expect((await review())?.detail).toBe("Check original.");
     await db
       .update(browserRepairProposal)
       .set({
@@ -5222,8 +5195,7 @@ describe("non-agent host service authority", () => {
         },
       })
       .where(eq(browserRepairProposal.id, proposalId));
-    for (const finding of await review(false, "70003"))
-      expect(finding?.detail).toContain("tracking number");
+    expect((await review(false, "70003"))?.detail).toContain("tracking number");
     for (const finding of findings!.slice(1, 3)) {
       expect(finding.severity).toBe("warning");
       expect(finding.detail).toContain("tracking number");
@@ -9265,26 +9237,6 @@ describe("non-agent host service authority", () => {
       .update(browserAgentCommand)
       .set({ observation })
       .where(eq(browserAgentCommand.id, seed.id));
-    const status = await withCfEnv(bindings, () =>
-      readBrowserRunStatusForGrant(
-        ctx.db,
-        {
-          grantId: instance.grant.id,
-          deviceLabel: instance.grant.deviceLabel,
-          member: instance.member,
-          memberName: instance.memberName,
-        },
-        first.runShortcode,
-      ),
-    );
-    expect(status?.steps).toMatchObject([
-      {
-        evidenceRef: await sha256CanonicalJson([
-          "browserAgentCommand",
-          seed.id,
-        ]),
-      },
-    ]);
     const read = (kind: "read" | "reread" = "read", sectionHint?: string) =>
       enqueueBrowserCommand(ctx.db, runId, {
         kind,

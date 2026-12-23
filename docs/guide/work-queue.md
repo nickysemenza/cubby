@@ -525,8 +525,8 @@ vendor.
 The same setting has an `unattended` flag. It is off until a member
 turns it on, and covers only that member and their own browsers. The household
 stop stays above it. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
-items. It needs one of two permits, both tied to one browser. Either that
-browser's own history check found the order, or the Purchase has a recorded payment
+items. It needs one of two permits, both tied to one browser. Either a
+history check that an earlier Capture ran in that browser found the order, or the Purchase has a recorded payment
 and the order page itself shows whose login it is: its number, date, total and
 card must all match before anything is saved. The page has to print one card
 in the payment itself and one clear total, and the order's day may be at most a week before the recorded date. If
@@ -556,8 +556,8 @@ account. A later check by the same browser that finds an order there ends
 that stop, and so does a repair the member starts at that store. Their start also ends a
 stop by a browser that is disconnected. It proves no login, so a Run Cubby starts there
 still has to show whose login it is before it saves anything.
-A Run Cubby starts never tests or ends one. The
-member's **Check now** may look for a known order again for that.
+A Run Cubby starts never tests or ends one. Capture has stopped making history
+checks. The ones earlier releases finished still count.
 
 When nothing else is left to start, Cubby may search a store's order history for
 Purchases with a recorded payment and no order number. It first opens an order

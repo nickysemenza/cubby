@@ -145,13 +145,11 @@ import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
-  attachBrowserRunScreenshotForGrant,
   claimNextBrowserCommand,
   readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
   respondBrowserInterventionForGrant,
   startBrowserInvestigateFromGrant,
-  undoBrowserRunProposalForGrant,
 } from "./browser-repair";
 import {
   createCaptureHandlers,
@@ -1526,10 +1524,6 @@ export function captureDepsForDatabase(
       readBrowserRunStatusForGrant(db, grant, shortcode),
     runIntervention: (grant, shortcode, input) =>
       respondBrowserInterventionForGrant(db, grant, shortcode, input),
-    runUndo: (grant, shortcode, input) =>
-      undoBrowserRunProposalForGrant(db, grant, shortcode, input),
-    runScreenshot: (grant, shortcode, input) =>
-      attachBrowserRunScreenshotForGrant(db, grant, shortcode, input),
     search: async (grant, input) => {
       const pattern = `%${input.query.replace(/[%_\\]/gu, "\\$&")}%`;
       const requestedKinds = input.kinds ?? [

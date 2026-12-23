@@ -2,6 +2,7 @@ import {
   browserCommandObservation,
   browserPageReference,
   type BrowserCommandObservation,
+  type BrowserEvidenceRunInput,
   type PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -32,7 +33,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
@@ -102,8 +103,12 @@ import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-q
 import { captureWasm } from "~/server/wasm-capture";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
-import { handleBrowserEvidence, signedInSince } from "../repo/browser-evidence";
-import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
+import { orderCheckBinding, signedInSince } from "../repo/browser-evidence";
+import {
+  memberAccounts,
+  resolveBrowserInstance,
+  revokeMemberGrant,
+} from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { updateMemberSettings } from "../repo/settings";
@@ -132,6 +137,7 @@ const HOST = "store.example";
 const ORIGIN = `https://${HOST}`;
 const pageOf = (orderId: string) => `${ORIGIN}/orders/${orderId}`;
 const today = () => householdLocalDate(new Date());
+type HistoryStop = { reason?: "challenge" | "identity"; paused?: boolean };
 
 /** Move the kernel's household clock. The harness puts it back. */
 const setHouseholdClock = (iso: string) =>
@@ -249,39 +255,32 @@ describe("a repair Run that Cubby starts by itself", () => {
         ...(change.cancelled && { lifecycleDisposition: "cancelled" }),
       });
 
-    /** Let this browser run every history check that is due. */
+    /** The checks an older browser left behind, one for each order there. */
     async function check(
       found = true,
       grant = home.primary,
       profile = home.profile,
     ) {
-      const checked: string[] = [];
-      for (;;) {
-        const claimed = await handleBrowserEvidence(db, grant, {
-          action: "claim",
-          version: 1,
-          histories: [profile],
+      const orders = await q()
+        .select({ id: purchase.id, orderId: purchase.orderId })
+        .from(purchase)
+        .where(
+          and(
+            isNotNull(purchase.orderId),
+            or(
+              eq(purchase.purchaserOverrideId, grant.member.ledgerPartyId),
+              sql`${purchase.vendorAccountId} IN (SELECT ${vendorAccount.id} FROM ${vendorAccount}
+                WHERE ${vendorAccount.shortcode} = ${profile.vendorAccount})`,
+            ),
+            sql`NOT EXISTS (SELECT 1 FROM ${run}
+              WHERE ${run.input}->'approval'->>'orderNumber' = ${purchase.orderId})`,
+          ),
+        );
+      for (const order of orders)
+        await pastCheck(grant, profile, order, {
+          result: { kind: "missing_order", orderFound: found, pagesRead: 1 },
         });
-        if (claimed.action !== "claim" || !claimed.claim) return checked;
-        const { run: code, lease, target } = claimed.claim;
-        if (target.kind !== "missing_order") throw new Error("Wrong check");
-        checked.push(target.orderNumber);
-        expect(
-          await handleBrowserEvidence(db, grant, {
-            action: "report",
-            version: 1,
-            run: code,
-            lease,
-            result: {
-              kind: "missing_order",
-              accountIdentityDigest: profile.accountIdentityDigest,
-              finalUrl: `${ORIGIN}/`,
-              orderFound: found,
-              hasNextPage: false,
-            },
-          }),
-        ).toMatchObject({ accepted: true });
-      }
+      return orders.map(({ orderId }) => orderId!);
     }
 
     const admit = (
@@ -295,6 +294,76 @@ describe("a repair Run that Cubby starts by itself", () => {
   const load = async (code: RunShortcode | null) => {
     if (!code) throw new Error("No Run was started");
     const [row] = await q().select().from(run).where(eq(run.shortcode, code));
+    return row!;
+  };
+  /** A finished history check, as browsers ran them before. The newest one of
+   * an order holds its key. */
+  async function pastCheck(
+    grant: ActiveGrant,
+    profile: Awaited<ReturnType<typeof member>>["profile"],
+    order: { id: string; orderId: string | null },
+    outcome: Pick<
+      BrowserEvidenceRunInput,
+      "result" | "challengedAt" | "otherLoginAt"
+    >,
+  ) {
+    const [account] = await memberAccounts(ctx.db, grant.member, {
+      shortcodes: [profile.vendorAccount],
+    });
+    if (!account || !order.orderId) throw new Error("No order to check");
+    const clientKey = `browser-evidence:${profile.vendorAccount}:${order.orderId}`;
+    await q()
+      .update(run)
+      .set({ clientKey: null })
+      .where(eq(run.clientKey, clientKey));
+    const now = new Date();
+    const status = !outcome.result
+      ? ("paused_offline" as const)
+      : outcome.result.kind === "refused"
+        ? ("failed" as const)
+        : ("completed" as const);
+    await insert(ctx.db, "run", {
+      actorUserId: grant.member.userId,
+      ledgerPartyId: grant.member.ledgerPartyId,
+      actorName: grant.memberName,
+      actorEmail: "",
+      purpose: "background",
+      trigger: "scheduled",
+      status,
+      clientKey,
+      endedAt: outcome.result ? now : null,
+      input: {
+        kind: "browser_evidence",
+        version: 1,
+        automatic: true,
+        grantId: grant.grantId,
+        approval: {
+          kind: "missing_order",
+          ...profile,
+          orderNumber: order.orderId,
+        },
+        binding: await orderCheckBinding(account, profile, [order.id]),
+        approvedUntil: new Date(now.getTime() + 86_400_000).toISOString(),
+        nextPage: 1,
+        attempts: 1,
+        leaseUntil: null,
+        retryAfter: null,
+        ...outcome,
+      },
+    });
+  }
+  const found: Parameters<typeof pastCheck>[3] = {
+    result: { kind: "missing_order", orderFound: true, pagesRead: 1 },
+  };
+  /** The purchase a repair Run is about. */
+  const orderOf = async (code: RunShortcode | null) => {
+    const { purchaseShortcode } = (await load(code)).input as {
+      purchaseShortcode: string;
+    };
+    const [row] = await q()
+      .select({ id: purchase.id, orderId: purchase.orderId })
+      .from(purchase)
+      .where(eq(purchase.shortcode, purchaseShortcode));
     return row!;
   };
   const finish = async (
@@ -859,13 +928,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       });
     });
 
-    it("checks no unassigned purchase while the flag is off", async () => {
-      const home = await household();
-      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
-      await home.order("SYN-1001", { account: "none", pinned: true });
-      expect(await home.check()).toEqual([]);
-    });
-
     it("replays no page once the order number changes", async () => {
       const { home, code } = await started();
       await visit(code, pageOf("SYN-1001"));
@@ -1248,31 +1310,23 @@ describe("a repair Run that Cubby starts by itself", () => {
     );
 
     describe("a store that asks for a sign-in or a check", () => {
-      /** A history check for a second order meets the store's challenge. */
+      /** A history check for a second order met the store's challenge. */
       async function historyChallenge(
         home: Awaited<ReturnType<typeof household>>,
-        change: {
-          off?: boolean;
-          paused?: boolean;
-          reason?: "challenge" | "identity";
-        },
+        { reason = "challenge", paused }: HistoryStop,
       ) {
-        await home.order("SYN-1002");
-        const next = await handleBrowserEvidence(ctx.db, home.primary, {
-          action: "claim",
-          version: 1,
-          histories: [home.profile],
-        });
-        if (next.action !== "claim" || !next.claim) throw new Error("No check");
-        if (change.off) await endings.switch();
-        return handleBrowserEvidence(ctx.db, home.primary, {
-          action: "report",
-          version: 1,
-          lease: next.claim.lease,
-          run: next.claim.run,
-          ...(change.paused && { profilePaused: true }),
-          result: { kind: "refused", reason: change.reason ?? "challenge" },
-        });
+        const at = new Date().toISOString();
+        await pastCheck(
+          home.primary,
+          home.profile,
+          await home.order("SYN-1002"),
+          paused
+            ? {
+                result: null,
+                [reason === "identity" ? "otherLoginAt" : "challengedAt"]: at,
+              }
+            : { result: { kind: "refused", reason } },
+        );
       }
       const again = async (code: RunShortcode | null) => {
         await setRepairWritesSwitch(ctx.db, {
@@ -1283,21 +1337,23 @@ describe("a repair Run that Cubby starts by itself", () => {
       };
 
       it.each([
-        { paused: true },
         {},
-        { off: true },
-        { off: true, paused: true },
-        { reason: "identity" as const },
-        { reason: "identity" as const, paused: true },
-      ])("is left alone after a history check: %j", async (change) => {
-        const { home, code } = await started();
-        await historyChallenge(home, change);
-        expect(await again(code)).toBe("refused");
-      });
+        { paused: true },
+        { reason: "identity" },
+        { reason: "identity", paused: true },
+      ] satisfies HistoryStop[])(
+        "is left alone after a history check: %j",
+        async (change) => {
+          const { home, code } = await started();
+          await historyChallenge(home, change);
+          expect(await again(code)).toBe("refused");
+        },
+      );
 
       it("stays closed for another person's login until a check there finds an order", async () => {
         const { home, code } = await started();
         await historyChallenge(home, { reason: "identity", paused: true });
+        const order = await orderOf(code);
         await finish(code);
         const open = () =>
           q().$count(
@@ -1305,28 +1361,8 @@ describe("a repair Run that Cubby starts by itself", () => {
             signedInSince({ vendorAccountId: home.account.id }),
           );
         expect(await open()).toBe(0);
-        const check = async (grant: ActiveGrant) => {
-          const next = await handleBrowserEvidence(ctx.db, grant, {
-            action: "claim",
-            version: 1,
-            checkHistory: home.profile,
-          });
-          if (next.action !== "claim" || !next.claim)
-            throw new Error("No check");
-          await handleBrowserEvidence(ctx.db, grant, {
-            action: "report",
-            version: 1,
-            run: next.claim.run,
-            lease: next.claim.lease,
-            result: {
-              kind: "missing_order",
-              accountIdentityDigest: home.profile.accountIdentityDigest,
-              finalUrl: `${ORIGIN}/`,
-              orderFound: true,
-              hasNextPage: false,
-            },
-          });
-        };
+        const check = (grant: ActiveGrant) =>
+          pastCheck(grant, home.profile, order, found);
         // Another browser's login says nothing about this one's.
         await check(await browser(ctx.actor.userId));
         expect(await open()).toBe(0);
@@ -1348,19 +1384,10 @@ describe("a repair Run that Cubby starts by itself", () => {
         expect(await again(code)).toBe("refused");
       });
 
-      it("is asked again after the member's own check finds an order", async () => {
+      it("is asked again after a later check found an order", async () => {
         const { home, code } = await started();
         await visit(code, pageOf("SYN-1001"));
         const { id, claimToken } = await claimed(home.primary);
-        const checkNow = async () => {
-          const next = await handleBrowserEvidence(ctx.db, home.primary, {
-            action: "claim",
-            version: 1,
-            checkHistory: home.profile,
-          });
-          return next.action === "claim" ? next.claim : null;
-        };
-        expect(await checkNow()).toBeNull();
         await reportBrowserCommandResult(ctx.db, home.primary, id, {
           claimToken,
           outcome: "failed",
@@ -1368,32 +1395,8 @@ describe("a repair Run that Cubby starts by itself", () => {
           errorMessage: "Sign in",
         });
         expect(await again(code)).toBe("refused");
-        // While these Runs are off, a found order is not looked for again.
-        await endings.switch();
-        expect(await checkNow()).toBeNull();
-        await setRepairWritesSwitch(ctx.db, {
-          enabled: true,
-          unattended: true,
-        });
-
-        const claim = await checkNow();
-        if (!claim) throw new Error("No check");
-        expect(claim.target).toMatchObject({ orderNumber: "SYN-1001" });
-        await handleBrowserEvidence(ctx.db, home.primary, {
-          action: "report",
-          version: 1,
-          run: claim.run,
-          lease: claim.lease,
-          result: {
-            kind: "missing_order",
-            accountIdentityDigest: home.profile.accountIdentityDigest,
-            finalUrl: `${ORIGIN}/`,
-            orderFound: true,
-            hasNextPage: false,
-          },
-        });
+        await pastCheck(home.primary, home.profile, await orderOf(code), found);
         expect(await again(code)).toBe("queued");
-        expect(await checkNow()).toBeNull();
       });
     });
 
@@ -1535,24 +1538,8 @@ describe("a repair Run that Cubby starts by itself", () => {
         errorCode: "captcha",
         errorMessage: "Challenge",
       });
-      const next = await handleBrowserEvidence(ctx.db, home.primary, {
-        action: "claim",
-        version: 1,
-        checkHistory: home.profile,
-      });
-      if (next.action !== "claim" || !next.claim) throw new Error("No check");
-      await handleBrowserEvidence(ctx.db, home.primary, {
-        action: "report",
-        version: 1,
-        run: next.claim.run,
-        lease: next.claim.lease,
-        result: {
-          kind: "missing_order",
-          accountIdentityDigest: home.profile.accountIdentityDigest,
-          finalUrl: `${ORIGIN}/`,
-          orderFound: false,
-          hasNextPage: false,
-        },
+      await pastCheck(home.primary, home.profile, await orderOf(code), {
+        result: { kind: "missing_order", orderFound: false, pagesRead: 1 },
       });
       // Another order ends the challenge, and says nothing about this one.
       await home.order("SYN-1002", { daysAgo: 5 });

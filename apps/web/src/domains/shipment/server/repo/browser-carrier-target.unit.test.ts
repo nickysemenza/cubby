@@ -6,7 +6,6 @@ import {
   trackingTemplateOrigin,
   type BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 describe("data-driven browser evidence URLs", () => {
@@ -140,26 +139,4 @@ describe("data-driven browser evidence URLs", () => {
       }
     },
   );
-
-  it("binds order history destinations strictly to the enrolled HTTPS origin", () => {
-    const target: BrowserEvidenceTarget = {
-      kind: "missing_order",
-      vendorAccount: parseShortcodeFor("vendorAccount", "VACCT-SHP22"),
-      history: { origin: "https://shop.example", key: "b".repeat(64) },
-      accountIdentityDigest: "a".repeat(64),
-      orderNumber: "ORD-9001",
-      page: 2,
-    };
-    const url = browserEvidenceDestination(target)!;
-    expect(url.href).toBe("https://shop.example/");
-    expect(browserEvidenceUrlMatches(target, "https://shop.example/")).toBe(
-      true,
-    );
-    expect(browserEvidenceUrlMatches(target, "https://other.example/")).toBe(
-      false,
-    );
-    expect(
-      browserEvidenceUrlMatches(target, "https://shop.example/#hash"),
-    ).toBe(false);
-  });
 });
