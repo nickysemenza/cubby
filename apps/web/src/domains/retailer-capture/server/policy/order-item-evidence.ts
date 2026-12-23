@@ -74,6 +74,38 @@ function rowTexts(rows: readonly (readonly string[])[]) {
   );
 }
 
+/** Whether a mail cut this name short of the title, as in "Pine mug r...". */
+const isCutOf = (name: string, title: string) =>
+  /(?:\.{2}|\u2026)\s*$/u.test(name) &&
+  tokenSetCorroboratesTitle(titleEvidenceTokenSet(name), name) &&
+  foldTitle(title).startsWith(foldTitle(name));
+
+/**
+ * The title an order page links for an item whose saved name was cut short: the
+ * one thing the page prints that starts with it. Any other name stays, also one
+ * the page prints with its dots, and one that could be another item's.
+ */
+export function uncutTitle(
+  { links, text, tables }: BrowserCommandObservation,
+  name: string,
+  otherNames: readonly string[],
+) {
+  const labels = links.map(({ label }) => label);
+  const cells = tables.flatMap(({ rows }) => rows.flat());
+  const found = [...labels, ...[text, ...cells].flatMap((it) => it.split("\n"))]
+    .filter((line) => isCutOf(name, line))
+    .map(foldTitle);
+  const label = labels.find((one) => foldTitle(one) === found[0]);
+  return !label ||
+    new Set(found).size > 1 ||
+    found[0] === foldTitle(name) ||
+    otherNames.some(
+      (other) => foldTitle(other) === found[0] || isCutOf(other, label),
+    )
+    ? name
+    : label.replace(/\s+/gu, " ").trim();
+}
+
 /**
  * What a Run's pages say about one item of the order page it cites. The one
  * destination of the item's exact label can prove a Product. The text around

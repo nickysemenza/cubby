@@ -420,6 +420,11 @@ item's title. The proof is one listing at the Purchase's store that the page
 links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
+Some mails cut an item's name short and end it in dots. The page's title then
+stands for it, if that is the one thing the page prints that starts with the
+name, and no other item could be it. A new Product gets the full title. The item
+keeps its cut name, because the order's next mail has to find it by that name.
+
 - An existing Product must already have exactly that listing, and be the only
   one that does. If the title or page contradicts it, Cubby asks. That includes
   the size, amount or color in the parts below the title, such as "S / Blue".
