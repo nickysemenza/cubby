@@ -132,6 +132,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { withDatabaseWriteOutcome } from "~/server/errors/db-errors";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -1884,6 +1885,44 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await itemize()).toEqual({ ...receipt, replayed: true });
     expect(reads).toHaveLength(1);
   });
+
+  it("tries again when another writer keeps the money lock too long", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const { itemize, reads } = await repairRun(home, target);
+    const before = await stateOf();
+    const release = Promise.withResolvers<void>();
+    const taken = Promise.withResolvers<void>();
+    let holder: Promise<void> | undefined;
+    let waited: Awaited<ReturnType<typeof stateOf>> | undefined;
+    // The reading before it is stored, which made this refusal look uncertain.
+    const result = await withDatabaseWriteOutcome(() =>
+      itemize(
+        {},
+        {},
+        {
+          read: async (page) => {
+            reads.push(page);
+            holder = withMoneyLock(ctx.db, async () => {
+              taken.resolve();
+              await release.promise;
+            });
+            await taken.promise;
+            return readingOf();
+          },
+          wait: async () => {
+            waited = await stateOf();
+            release.resolve();
+            await holder;
+          },
+        },
+      ),
+    );
+    applied(result);
+    expect(waited).toEqual(before);
+    expect(reads).toHaveLength(1);
+    expect(await lines(target.id)).toMatchObject(ITEMS);
+  }, 15_000);
 
   it("checks the Run and the switch again after the second reading", async () => {
     const home = await household();

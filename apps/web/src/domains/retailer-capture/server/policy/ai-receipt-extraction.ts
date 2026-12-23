@@ -774,6 +774,24 @@ export function conservationRefusal(
 
 const TENDER_PATTERN =
   /\b(gift ?cards?|e-?gift|vouchers?|rewards?|points?|store ?credit|(?:account |gift )?balance (?:applied|used)|promo(?:tional)? credit|refund|pending|split (?:payment|tender)|partial(?:ly)? paid|partial payment)\b/iu;
+const LOYALTY_WORDS = /\b(?:rewards?|points?)\b/giu;
+const ONLY_LOYALTY =
+  /^(?:[^\p{L}]|\b(?:rewards?|points?|loyalty|member|my|your|cash|certificates?|discount|applied|used|redeemed|redemption|earned)\b)+$/iu;
+const LOYALTY_PAYMENT =
+  /\b(?:rewards?|points?) (?:payment|credit|balance|applied|used|redeemed)\b|\b(?:paid|pay|redeemed) (?:with|by|using) .*\b(?:rewards?|points?)\b/iu;
+
+/** Rewards and points also name ordinary goods: a priced line called after
+ * them is tender only when its title says nothing else, or that they paid. */
+const isTenderLine = ({
+  title,
+  amount,
+}: BrowserExtractedOrder["lines"][number]) =>
+  TENDER_PATTERN.test(title) &&
+  (amount === null ||
+    amount <= 0 ||
+    ONLY_LOYALTY.test(title) ||
+    LOYALTY_PAYMENT.test(title) ||
+    TENDER_PATTERN.test(title.replace(LOYALTY_WORDS, " ")));
 
 /**
  * Why an extracted order is only a preview, never an observation: no lines,
@@ -823,7 +841,7 @@ export function tenderClean(order: BrowserExtractedOrder): boolean {
     order.tenderNotes.length === 0 &&
     !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
-    !order.lines.some((line) => TENDER_PATTERN.test(line.title))
+    !order.lines.some(isTenderLine)
   );
 }
 

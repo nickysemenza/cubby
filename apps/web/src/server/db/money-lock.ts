@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 
+import { sleep } from "~/lib/retry";
 import type { Database } from "~/server/db/database";
 import {
   MONEY_LOCK_KEY,
@@ -16,6 +17,11 @@ import {
   type MoneyLockHold,
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
+import {
+  canRetryGateRefusal,
+  translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
 
 export { MoneyLockUpgradeError };
 
@@ -294,6 +300,51 @@ export function withMoneyLock<T>(
   options: MoneyLockOptions = {},
 ): Promise<T> {
   return withMoneyHold(db, { mode: "exclusive" }, fn, options);
+}
+
+/**
+ * Waits before re-running a queued write whose money lock or row lock timed
+ * out (`55P03`) before it wrote anything. Background convergence holds
+ * `cubby:money` in short chunks, so a few spaced attempts outlast it.
+ */
+const GATE_RETRY_DELAYS_MS = [400, 1_000, 2_000] as const;
+const GATE_RETRY_JITTER_MS = 250;
+
+/**
+ * {@link withMoneyLock} for a queued write, run again when it was refused a
+ * lock before it wrote anything. Each attempt proves its own outcome, so what
+ * the caller wrote earlier never makes such a refusal look uncertain.
+ */
+export async function withRetriedMoneyLock<T>(
+  db: Database,
+  fn: (tx: Database) => Promise<T>,
+  { wait = sleep }: { wait?: (ms: number) => Promise<void> } = {},
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const outcome = await withDatabaseWriteOutcome(
+      async (): Promise<{ done: true; value: T } | { done: false }> => {
+        try {
+          return {
+            done: true,
+            value: await withMoneyLock(db, fn, { limits: "queued" }),
+          };
+        } catch (error) {
+          if (
+            attempt < GATE_RETRY_DELAYS_MS.length &&
+            canRetryGateRefusal(error)
+          )
+            return { done: false };
+          throw translateDatabaseWriteFailure(error) ?? error;
+        }
+      },
+      true,
+    );
+    if (outcome.done) return outcome.value;
+    await wait(
+      GATE_RETRY_DELAYS_MS[attempt]! +
+        Math.floor(Math.random() * GATE_RETRY_JITTER_MS),
+    );
+  }
 }
 
 /**

@@ -185,7 +185,8 @@ save what they prove and report the rest with citations.
    a. Items. For a \`purchase\` target with \`missing_items\`, call
       \`itemize_purchase\`. Copy every item, charge, payment and refund exactly
       as printed. Never compute or guess a value. Use null when the page prints
-      none. ${WEIGHED_ITEM_RULE}
+      none. Leave out items printed as unavailable, out of stock, removed or not
+      charged. ${WEIGHED_ITEM_RULE}
       When no order page can be read, for example behind a sign-in, and a
       receipt mail linked to the purchase prints the whole order, send its
       \`emailShortcode\` instead of \`pageRef\`.
