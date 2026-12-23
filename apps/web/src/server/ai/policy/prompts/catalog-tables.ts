@@ -64,7 +64,8 @@ export const catalogLayoutRequest = (
 ) => ({
   systemPrompts: [
     `Design 1 to 8 McMaster-Carr style catalog tables for one product category. Each table has a concise plural title and 0 to 6 spec columns (lowercase snake_case key, Title Case label, kind: text|number|length|mass|volume|count).
-Never repeat Product, Name, Brand, Maker or Price. Only include specs stated in product names/fields, and leave out a spec that only one or two products of a larger table state. When products are bought by one overall size (a shoe 10.5, a shirt M, a 5 oz bag), add a column with key size and label Size; use specific columns such as thread_size or length for parts with several dimensions. Give every kind of product a table that fits it. Few or similar products get 1 table; sparse is fine.${
+Never repeat Product, Name, Brand, Maker or Price. Only include specs stated in product names/fields, and leave out a spec that only one or two products of a larger table state. When products are bought by one overall size (a shoe 10.5, a shirt M, a 5 oz bag), add a column with key size and label Size; use specific columns such as thread_size or length for parts with several dimensions. Add a Color, Finish or Flavor column when names state one.
+Split tables only by kind of product, and use as few as fit every product. A value that varies within one kind, such as a size, a battery size or a thread, is a column and never its own table. Do not make a table for a single product when it fits a broader one. Few or similar products get 1 table; sparse is fine.${
       existingTables.length
         ? "\nExisting tables are listed below: keep every existing title and column in order; only add new columns (up to 6) or new tables (up to 8)."
         : ""
