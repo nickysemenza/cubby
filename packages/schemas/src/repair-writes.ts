@@ -37,6 +37,18 @@ export const saveOrderPageInput = saveOrderPageRequest.extend({
   runId: runShortcode.optional(),
 });
 
+export const fillFromBillingRequest = z.strictObject({
+  requestKey: repairRequestKey,
+  purchaseShortcode,
+  pageRef: browserPageRef.describe(
+    "The completed page this Run read that is the store's billing history.",
+  ),
+});
+export type FillFromBillingRequest = z.output<typeof fillFromBillingRequest>;
+export const fillFromBillingInput = fillFromBillingRequest.extend({
+  runId: runShortcode.optional(),
+});
+
 /** Why nothing was written. A refusal leaves the Purchase, or the one line it
  * names, as it was. */
 const repairRefusal = z.enum([
@@ -60,6 +72,9 @@ const repairRefusal = z.enum([
   "wrong_listing",
   "has_cover",
   "photo_unusable",
+  // A row of a billing history.
+  "not_one_charge",
+  "row_unclear",
 ]);
 export type RepairRefusal = z.infer<typeof repairRefusal>;
 
@@ -82,6 +97,27 @@ export const saveOrderPageResult = z.discriminatedUnion("status", [
   }),
 ]);
 export type SaveOrderPageResult = z.infer<typeof saveOrderPageResult>;
+
+export const fillFromBillingResult = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("applied"),
+    receiptRef: repairWriteRef,
+    purchaseShortcode,
+    expenseShortcode,
+    /** What the row says the charge was for. */
+    name: z.string(),
+    /** The Product another charge of the same plan and price has. */
+    productShortcode: productShortcode.nullable(),
+    replayed: z.boolean(),
+    undone: z.boolean(),
+  }),
+  z.object({
+    status: z.literal("refused"),
+    reason: repairRefusal,
+    detail: z.string(),
+  }),
+]);
+export type FillFromBillingResult = z.infer<typeof fillFromBillingResult>;
 
 /** The Product an item should have: one there is, or a new one. */
 export const productChoice = z.union([

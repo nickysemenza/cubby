@@ -178,13 +178,16 @@ import {
   enqueueBrowserCommand,
   loadRepairRun,
   readBrowserCommand,
+  reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
 import {
   loadPurchaseRepairContext,
   readBrowserRunStatusForGrant,
   undoBrowserRepairProposal,
+  startPurchaseRepairRun,
 } from "./browser-repair";
 import { replayAliases } from "./clip-handler";
+import { fillFromBilling } from "./fill-from-billing";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import { linkProducts } from "./link-products";
 import { storeOlderRepair } from "./older-repair.fixtures";
@@ -586,7 +589,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           lines,
         },
       );
-    return { run: active, itemize, reads, savePage, link };
+    const fill = (requestKey = "fill") =>
+      fillFromBilling(
+        ctx.db,
+        { ...ctx.actor, writeSource: "pi_repair" },
+        (db, work) =>
+          withTransactionDatabase(db, (tx) =>
+            work(tx, { runId: active.id, generation }),
+          ),
+        {
+          requestKey,
+          purchaseShortcode: request.purchaseShortcode,
+          pageRef: request.pageRef,
+        },
+      );
+    return { run: active, itemize, reads, savePage, link, fill };
   }
 
   describe("when no browser picks a page up", () => {
@@ -7876,6 +7893,534 @@ Manage your subscription in your account settings.`,
       );
       expect(await evidence()).toEqual(settled);
     });
+  });
+
+  describe("filling from a billing history", () => {
+    const HEADER = [
+      "Date",
+      "Description",
+      "Amount",
+      "Status",
+      "Payment Method",
+      "Credits Used",
+    ];
+    const billed = (over: Record<number, string> = {}) =>
+      [
+        "February 3, 2026",
+        "Kiln Watch Plan",
+        "$20.00",
+        "Paid",
+        "Visa 4242 (4/2030)",
+        "$0.00",
+      ].map((cell, index) => over[index] ?? cell);
+    const history = (...rows: string[][]) => ({
+      kind: "page" as const,
+      title: "Billing",
+      text: "Billing",
+      headings: [],
+      tables: [{ rows: [HEADER, ...rows] }],
+    });
+    const filled = (result: Awaited<ReturnType<typeof fillFromBilling>>) => {
+      if (result.status !== "applied") throw new Error(JSON.stringify(result));
+      return result;
+    };
+    const lineOf = async (purchaseId: PurchaseId) => {
+      const [line, ...more] = await q()
+        .select({
+          name: expense.name,
+          lineBasis: expense.lineBasis,
+          productId: expense.productId,
+          cost: expense.cost,
+          date: expense.date,
+        })
+        .from(expense)
+        .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+      expect(more).toEqual([]);
+      return line!;
+    };
+    /** Another month of a plan, at the store account, with its Product. */
+    const filledMonth = async (
+      home: Household,
+      name: string,
+      productName = "Synthetic plan",
+      date = "2026-01-03",
+      known?: { id: EntityId<"product">; shortcode: string },
+    ) => {
+      const plan =
+        known ?? (await insert(ctx.db, "product", { name: productName }));
+      const month = await bankPurchase(home, { date });
+      await q()
+        .update(expense)
+        .set({ name, lineBasis: "item_line", productId: plan.id })
+        .where(eq(expense.purchaseId, month.id));
+      const [account] = await q()
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(eq(vendorAccount.vendorId, home.vendor.id));
+      await q()
+        .update(purchase)
+        .set({ vendorAccountId: account!.id, purchaserOverrideId: null })
+        .where(eq(purchase.id, month.id));
+      return plan;
+    };
+
+    /** Capture reports the Run's page, with one uploaded picture. */
+    const arrive = async (
+      home: Household,
+      repair: Awaited<ReturnType<typeof repairRun>>,
+      page: Partial<BrowserCommandObservation>,
+    ) => {
+      const url = `https://${HOST}/billing`;
+      await q()
+        .update(run)
+        .set({
+          input: sql`${run.input} || ${JSON.stringify({ initialUrl: url })}::jsonb`,
+        })
+        .where(eq(run.id, repair.run.id));
+      const [command] = await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, repair.run.id));
+      const claimToken = crypto.randomUUID();
+      await q()
+        .update(browserAgentCommand)
+        .set({
+          url,
+          status: "claimed",
+          claimToken,
+          claimedByGrantId: command!.targetGrantId,
+          claimExpiresAt: new Date(Date.now() + 60_000),
+          observation: null,
+        })
+        .where(eq(browserAgentCommand.id, command!.id));
+      const picture = await createPendingImageRecord(ctx.db, {
+        key: crypto.randomUUID(),
+        filename: "photo.png",
+        size: 67,
+        contentType: "image/png",
+      });
+      await q().insert(browserMediaReservation).values({
+        imageId: picture.id,
+        grantId: command!.targetGrantId!,
+        userId: ctx.actor.userId,
+        ledgerPartyId: home.party.id,
+        contentType: "image/png",
+        byteLength: 67,
+      });
+      await reportBrowserCommandResult(
+        ctx.db,
+        {
+          grantId: command!.targetGrantId!,
+          member: { userId: ctx.actor.userId, ledgerPartyId: home.party.id },
+          memberName: home.party.name,
+          deviceLabel: "Chrome",
+        },
+        command!.id,
+        {
+          outcome: "completed",
+          claimToken,
+          observation: {
+            ...command!.observation!,
+            ...page,
+            url,
+            finalUrl: url,
+            images: [
+              {
+                ref: "i1",
+                src: `${url}.png`,
+                alt: "",
+                width: 24,
+                height: 24,
+                stagedMediaKey: parseShortcodeFor("image", picture.shortcode),
+              },
+            ],
+          },
+        },
+      );
+      const [stored] = await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.id, command!.id));
+      const pictures = await q().$count(image, eq(image.id, picture.id));
+      return { stored, pictures };
+    };
+
+    it("names the charge, links the plan's Product, replays, and undoes both", async () => {
+      const home = await household();
+      const plan = await filledMonth(home, "Kiln Watch Plan (monthly)");
+      const target = await bankPurchase(home);
+      const { run: active, fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      const before = await stateOf(target.id);
+      const line = await lineOf(target.id);
+
+      const receipt = filled(await fill());
+      expect(receipt).toMatchObject({
+        name: "Kiln Watch Plan",
+        productShortcode: plan.shortcode,
+        replayed: false,
+      });
+      expect(await lineOf(target.id)).toEqual({
+        ...line,
+        name: "Kiln Watch Plan",
+        lineBasis: "item_line",
+        productId: plan.id,
+      });
+      expect(await fill()).toEqual({ ...receipt, replayed: true });
+      expect(await fill("again")).toMatchObject({ reason: "not_one_charge" });
+      expect(await readRunRepairWrites(ctx.db, active.id)).toMatchObject([
+        { kind: "fill_from_billing", itemCount: 1, undone: false },
+      ]);
+
+      const back = () => undoWrite(home, target.id, receipt.receiptRef);
+      expect(await back()).toEqual({ replayed: false });
+      expect(await stateOf(target.id)).toEqual(before);
+      expect(await lineOf(target.id)).toEqual(line);
+      expect(await back()).toEqual({ replayed: true });
+      expect(await fill()).toEqual({
+        ...receipt,
+        replayed: true,
+        undone: true,
+      });
+      // The member unlinked the Product. A new request names the charge only.
+      expect(await fill("anew")).toMatchObject({
+        status: "applied",
+        productShortcode: null,
+      });
+    });
+
+    it("fills a plan's month from the page as a store prints it, between months with a Product", async () => {
+      const home = await household();
+      const PLAN = "Kiln AI Pro Plan";
+      await filledMonth(home, "Kiln Home Plan (monthly monitoring)", "Old");
+      const plan = await filledMonth(
+        home,
+        `${PLAN} (monthly monitoring)`,
+        "Plan",
+        "2026-03-03",
+      );
+      await filledMonth(
+        home,
+        `${PLAN} (monthly monitoring)`,
+        "Plan",
+        "2026-04-03",
+        plan,
+      );
+      const target = await bankPurchase(home);
+      expect(target.vendorAccountId).toBeNull();
+      await q()
+        .update(expense)
+        .set({ name: "Kiln Ai Pro Plan" })
+        .where(eq(expense.purchaseId, target.id));
+      const before = [await stateOf(target.id), await lineOf(target.id)];
+      const header = [
+        "Date",
+        "Description",
+        "Charge Amount",
+        "Status",
+        "Payment Method",
+        "Reason",
+        "Credits Used",
+        "Invoice Details",
+      ];
+      const rows = [
+        ...["Jun", "May", "Apr", "Mar", "Feb", "Jan"].map(
+          (m) => `${m} 3, 2026`,
+        ),
+        ...["Dec", "Nov", "Oct", "Sep", "Aug", "Jul"].map(
+          (m) => `${m} 3, 2025`,
+        ),
+      ].map((date) => [
+        date,
+        PLAN,
+        "$20.00 USD",
+        "Paid",
+        "AMEX 4242 (4/2030)",
+        "Subscription",
+        "$0 USD",
+        "Download Invoice",
+      ]);
+      const repair = await repairRun(home, target);
+      const { stored, pictures } = await arrive(home, repair, {
+        kind: "page",
+        title: "Billing",
+        text: "Credits apply before tax. Download invoice. Bought your subscription in another store? Manage it there.",
+        tables: [{ rows: [header, ...rows] }],
+      });
+      expect(stored!.observation!.tables).toEqual([
+        { rows: [header, rows[4]] },
+      ]);
+      expect(stored!.observation!.images).toEqual([]);
+      expect(pictures).toBe(0);
+
+      const receipt = filled(await repair.fill());
+      expect(receipt).toMatchObject({
+        name: PLAN,
+        productShortcode: plan.shortcode,
+      });
+      expect(await lineOf(target.id)).toMatchObject({
+        name: PLAN,
+        lineBasis: "item_line",
+        productId: plan.id,
+      });
+      await undoWrite(home, target.id, receipt.receiptRef);
+      expect([await stateOf(target.id), await lineOf(target.id)]).toEqual(
+        before,
+      );
+    });
+
+    it("keeps the pictures of any other page a member's Run reads", async () => {
+      const home = await household();
+      const repair = await repairRun(home, await bankPurchase(home));
+      const { stored, pictures } = await arrive(home, repair, {
+        kind: "page",
+        text: "A page without charges",
+      });
+      expect(stored!.observation!.images).toHaveLength(1);
+      expect(pictures).toBe(1);
+    });
+
+    it("starts on no charge without a purchaser and a store account", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      await q()
+        .update(purchase)
+        .set({ purchaserOverrideId: null })
+        .where(eq(purchase.id, target.id));
+      await expect(fill()).rejects.toThrow("no longer");
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      await expect(
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: home.party.name, email: null },
+          {
+            ...home.party,
+            shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+          },
+          {
+            mode: "repair",
+            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          },
+        ),
+      ).rejects.toThrow("set who bought it");
+    });
+
+    it.each([
+      ["another plan", ["Kiln Alarm Plan"]],
+      ["two Products", ["Kiln Watch Plan", "Kiln Watch Plan (monthly)"]],
+    ])("links no Product by %s", async (_, names) => {
+      const home = await household();
+      for (const name of names) await filledMonth(home, name, name);
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      expect(filled(await fill()).productShortcode).toBeNull();
+      expect((await lineOf(target.id)).productId).toBeNull();
+    });
+
+    it("refuses undo once the line was changed", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      const receipt = filled(await fill());
+      await updateExpense(
+        ctx.db,
+        receipt.expenseShortcode,
+        { name: "Kiln plan" },
+        ctx.actor,
+      );
+      await expect(
+        undoWrite(home, target.id, receipt.receiptRef),
+      ).rejects.toThrow("changed after");
+      expect((await lineOf(target.id)).name).toBe("Kiln plan");
+    });
+
+    type Setup = {
+      home: Household;
+      target: Awaited<ReturnType<typeof bankPurchase>>;
+    };
+    it.each<
+      [
+        string,
+        string,
+        Parameters<typeof repairRun>[2],
+        ((setup: Setup) => Promise<unknown>)?,
+      ]
+    >([
+      [
+        "another day",
+        "row_unclear",
+        { page: history(billed({ 0: "May 1, 2026" })) },
+      ],
+      [
+        "a card the account does not have",
+        "account_conflict",
+        { page: history(billed({ 4: "Visa 1111 (4/2030)" })) },
+      ],
+      [
+        "another store's page",
+        "wrong_store",
+        { page: history(billed()), host: "other.example" },
+      ],
+      ["an order page", "page_unusable", {}],
+      [
+        "a second purchase of that day and amount",
+        "row_unclear",
+        { page: history(billed()) },
+        ({ home }) => bankPurchase(home),
+      ],
+      [
+        "an order number",
+        "not_one_charge",
+        { page: history(billed()) },
+        ({ target }) =>
+          q()
+            .update(purchase)
+            .set({ orderId: ORDER })
+            .where(eq(purchase.id, target.id)),
+      ],
+      [
+        "a second line",
+        "not_one_charge",
+        { page: history(billed()) },
+        ({ target }) =>
+          createPurchaseEventRecords(
+            ctx.db,
+            "expense",
+            [
+              {
+                purchaseId: target.id,
+                name: "Synthetic fee",
+                cost: 0n,
+                date: DAY,
+                lineBasis: "allocation",
+                lineKind: "principal",
+                costType: "materials",
+                trade: "other",
+              },
+            ],
+            systemActor(),
+          ),
+      ],
+      [
+        "a foreign currency",
+        "not_one_charge",
+        { page: history(billed()) },
+        ({ target }) =>
+          q()
+            .update(purchase)
+            .set({ sourceCurrency: "CAD" })
+            .where(eq(purchase.id, target.id)),
+      ],
+      [
+        "a payment of only a part",
+        "not_one_charge",
+        { page: history(billed()) },
+        ({ target }) =>
+          q()
+            .update(financialTransactionAllocation)
+            .set({ amountMinor: 1500n })
+            .where(eq(financialTransactionAllocation.purchaseId, target.id)),
+      ],
+      [
+        "the household's stop",
+        "stopped",
+        { page: history(billed()) },
+        () => setRepairWritesSwitch(ctx.db, { enabled: false }),
+      ],
+    ])("changes nothing with %s", async (_, reason, options, change) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, options);
+      await change?.({ home, target });
+      const before = await stateOf();
+      expect(await fill()).toMatchObject({ status: "refused", reason });
+      expect(await stateOf()).toEqual(before);
+    });
+
+    it.each(["purchase", "vendor_account"] as const)(
+      "stores only the rows of the open charges of a %s Run",
+      async (targetKind) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const second = await bankPurchase(home, {
+          date: "2026-01-03",
+          amount: 15,
+        });
+        const [account] = await q()
+          .select()
+          .from(vendorAccount)
+          .where(eq(vendorAccount.vendorId, home.vendor.id));
+        await q()
+          .update(purchase)
+          .set({ vendorAccountId: account!.id })
+          .where(inArray(purchase.id, [target.id, second.id]));
+        const repair = await repairRun(home, target);
+        const url = `https://${HOST}/billing`;
+        const shared = {
+          kind: "purchase_repair" as const,
+          mode: "repair" as const,
+          initialUrl: url,
+          allowedOrigins: [HOST],
+        };
+        const { id: accountId, shortcode } = account!;
+        await q()
+          .update(run)
+          .set({
+            input:
+              targetKind === "purchase"
+                ? {
+                    ...shared,
+                    purchaseId: target.id,
+                    purchaseShortcode: parseShortcodeFor(
+                      "purchase",
+                      target.shortcode,
+                    ),
+                  }
+                : {
+                    ...shared,
+                    targetKind,
+                    vendorAccountId: accountId,
+                    vendorAccountShortcode: parseShortcodeFor(
+                      "vendorAccount",
+                      shortcode,
+                    ),
+                    vendorId: home.vendor.id,
+                    vendorName: home.vendor.name,
+                  },
+          })
+          .where(eq(run.id, repair.run.id));
+        const { stored } = await arrive(home, repair, {
+          ...history(
+            billed({ 0: "March 3, 2026", 1: "Glaze Club" }),
+            billed(),
+            billed({ 0: "January 3, 2026", 2: "$15.00" }),
+          ),
+          title: "Glaze Club",
+        });
+        expect(stored!.status).toBe("completed");
+        expect(stored!.observation!.tables).toEqual([
+          {
+            rows: [
+              HEADER,
+              billed(),
+              ...(targetKind === "purchase"
+                ? []
+                : [billed({ 0: "January 3, 2026", 2: "$15.00" })]),
+            ],
+          },
+        ]);
+        expect(JSON.stringify(stored)).not.toContain("Glaze");
+        expect(filled(await repair.fill()).name).toBe("Kiln Watch Plan");
+      },
+    );
   });
 
   describe("saving the order page", () => {

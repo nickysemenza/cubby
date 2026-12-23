@@ -82,6 +82,7 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
+import { onlyTheseCharges } from "../policy/billing-row";
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
@@ -102,6 +103,7 @@ import {
   withGrantFence,
 } from "../repo/grants";
 import { searchedPage, searchInput, searchStopped } from "../repo/history-walk";
+import { openCharges } from "../repo/open-charges";
 import { orderListings } from "../repo/order-listings";
 import { repairProductSources } from "../repo/product-evidence";
 import {
@@ -228,6 +230,55 @@ type BrowserTarget = {
   input: z.output<typeof purchaseRepairRunInput>;
   member: CaptureMember;
 };
+
+/** A page as a Run may keep it: of a billing history, only the rows of its
+ * purchases that still wait for what they were. */
+export async function withoutOtherCharges(
+  db: Database,
+  { input, member }: BrowserTarget,
+  page: BrowserCommandObservation,
+) {
+  if (onlyTheseCharges(page, []) === page) return page;
+  const target =
+    input.targetKind === "product"
+      ? sql`false`
+      : input.targetKind === "vendor_account"
+        ? and(
+            eq(
+              purchase.vendorAccountId,
+              parseEntityId("vendorAccount", input.vendorAccountId),
+            ),
+            purchaseWindow(input.reconciliation),
+          )
+        : eq(purchase.id, parseEntityId("purchase", input.purchaseId));
+  return onlyTheseCharges(
+    page,
+    await openCharges(db, and(target, memberOwnsPurchase(member))),
+  );
+}
+
+const releasePictures = (
+  db: Database,
+  { member, grantId }: ActiveGrant,
+  { images }: BrowserCommandObservation,
+) =>
+  releaseUnusedBrowserUploads(
+    db,
+    { ...member, grantId },
+    images.flatMap((image) => image.stagedMediaKey ?? []),
+  ).catch(() => {
+    // SILENT: the daily cleanup deletes what is left here.
+  });
+
+/** No picture of a billing history is stored, so its uploads go at once. */
+export async function releaseHistoryPictures(
+  db: Database,
+  grant: ActiveGrant,
+  page: BrowserCommandObservation,
+) {
+  if (onlyTheseCharges(page, []) !== page)
+    await releasePictures(db, grant, page);
+}
 
 // A detail URL seen on a history page can name an order outside the
 // requested dates. Revisit and redirect paths must honor that binding too.
@@ -1652,6 +1703,13 @@ export async function claimNextBrowserCommand(
         kind: chosen.command.kind,
         url: chosen.command.url,
         expectedHost: chosen.command.expectedHost,
+        storeDomain: isUnattended(run)
+          ? undefined
+          : runInput.allowedOrigins
+              .filter((domain) =>
+                browserHostMatchesDomain(chosen.command.expectedHost, domain),
+              )
+              .toSorted((a, b) => a.length - b.length)[0],
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
         ...(isUnattended(run) &&
@@ -1833,7 +1891,8 @@ export async function reportBrowserCommandResult(
 
       const sanitizedObservation = {
         ...scopeObservationLinks(
-          (kept && kept.page) || input.observation,
+          (kept && kept.page) ||
+            (await withoutOtherCharges(tx, loaded, input.observation)),
           loaded.input.allowedOrigins,
           settings,
         ),
@@ -1912,11 +1971,10 @@ export async function reportBrowserCommandResult(
     };
   });
 
-  const staged =
-    input.outcome === "completed"
-      ? input.observation.images.flatMap((image) => image.stagedMediaKey ?? [])
-      : [];
-  if (staged.length) {
+  if (
+    input.outcome === "completed" &&
+    input.observation.images.some((image) => image.stagedMediaKey)
+  ) {
     const [owner] = await repositoryQueries(db)
       .select({
         trigger: runTable.trigger,
@@ -1927,11 +1985,8 @@ export async function reportBrowserCommandResult(
       .where(eq(browserAgentCommand.id, commandId));
     // A Run nobody asked for keeps no picture but those of a listing it kept.
     if (owner && isUnattended(owner) && !owner.kept?.images.length)
-      await releaseUnusedBrowserUploads(
-        db,
-        { ...grant.member, grantId: grant.grantId },
-        staged,
-      ).catch(() => undefined);
+      await releasePictures(db, grant, input.observation);
+    else await releaseHistoryPictures(db, grant, input.observation);
   }
 
   const signal = settled.signal;

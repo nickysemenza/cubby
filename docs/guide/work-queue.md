@@ -405,6 +405,31 @@ unavailable or over budget, retry the same request later. Two readers can
 still make the same mistake, so undo remains the last safeguard.
 Investigations and scripts cannot itemize.
 
+A plan or subscription has charges but no orders. When the store's billing
+history names what a charge was for, `run.fill_from_billing` turns the
+Purchase's one bank placeholder into that item. Pi gives only the page. Cubby
+finds the row by the Purchase's exact date and amount. The row must be `Paid`,
+in US dollars, without a credit, discount, refund or tax, and a card it prints
+must be a known card of the paying account. Several fitting rows count as one
+answer when they say the same. Cubby refuses when they differ, when there are
+fewer rows than Purchases with that date and amount, or when the table may go
+on past the 40 rows Capture reads. The reason is in the Run's result, and the
+Purchase stays without its items. A Purchase with neither a purchaser nor a
+store account is nobody's, so no Run can start on it until a member sets who
+bought it. Amount, date and payment never change. The
+item gets the Product of the store's other charges with the same plan name and
+price, before or after it, if there is exactly one. Undo restores the line, and no Run links a Product to
+it again.
+
+A page counts as a billing history when a table has a date, a description and
+an amount column, and none for orders, items or quantities. HTML tables and
+ARIA tables and grids are read. Before Cubby stores such a page for a Run, it
+drops everything but its address and the rows that fit a Purchase the Run may
+fill, and deletes the page's uploaded pictures. No other row reaches Pi, a log
+or the database. An order history whose table has no such order column is cut
+the same way, so a Run on the whole account can miss orders there. A history made of plain
+blocks is not recognized. It is stored like any other page, and fills nothing.
+
 The Run can also save an order page it already read as the page of its
 Purchase, with `run.save_order_page`. The link is the page's own address. A
 missing order number is added only when a link saved earlier for this

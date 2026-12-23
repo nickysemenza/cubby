@@ -184,6 +184,7 @@ describe("agent tool catalog", () => {
     );
     const writes = [
       "itemize_purchase",
+      "fill_from_billing",
       "save_order_page",
       "link_products",
       "save_product_cover",

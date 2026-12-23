@@ -8,6 +8,7 @@ import { browserCaptureMs, repairAdmission } from "./browser-evidence";
 import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
 
+import { expenseLineBasisSchema } from "./expense-line-kind";
 import {
   expenseShortcode,
   imageShortcode,
@@ -207,6 +208,13 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
     undone: z.boolean(),
   }),
   z.object({
+    kind: z.literal("fill_from_billing"),
+    receiptRef: repairWriteRef,
+    purchaseShortcode,
+    itemCount: z.literal(1),
+    undone: z.boolean(),
+  }),
+  z.object({
     kind: z.literal("save_order_page"),
     receiptRef: repairWriteRef,
     purchaseShortcode,
@@ -243,7 +251,7 @@ export function repairWritesLabel(
   const count = (kind: RunRepairWrite["kind"]) =>
     live.filter((write) => write.kind === kind).length;
   const items = live.map((write) =>
-    write.kind === "itemize_purchase" ? write.itemCount : 0,
+    "itemCount" in write ? write.itemCount : 0,
   );
   const pages = live.filter((write) => "pageOnly" in write).length;
   const parts = [
@@ -314,6 +322,8 @@ const browserAgentCommandClaim = z.object({
   kind: browserCommandKind,
   url: z.string().url().max(2_048),
   expectedHost: z.string().min(1).max(255),
+  /** The store's own approved domain. The page may move to any host of it. */
+  storeDomain: z.string().min(1).max(255).optional(),
   sectionHint: z.string().max(200).nullable(),
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */
@@ -583,6 +593,8 @@ export const browserRepairUndoRecord = z.object({
       productId: z.string().nullable().optional(),
       productShortcode: z.string().nullable().optional(),
       productQuantity: z.number().nullable().optional(),
+      name: z.string().optional(),
+      lineBasis: expenseLineBasisSchema.optional(),
       notes: z.string().nullable().optional(),
       orderId: z.string().nullable().optional(),
       locatorDetailUrl: z.string().nullable().optional(),
@@ -596,6 +608,8 @@ export const browserRepairUndoRecord = z.object({
     .object({
       productId: z.string().nullable().optional(),
       productQuantity: z.number().nullable().optional(),
+      name: z.string().optional(),
+      lineBasis: expenseLineBasisSchema.optional(),
       notes: z.string().nullable().optional(),
       orderId: z.string().nullable().optional(),
       locatorDetailUrl: z.string().nullable().optional(),

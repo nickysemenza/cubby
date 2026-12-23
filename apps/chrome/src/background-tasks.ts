@@ -25,6 +25,7 @@ import type {
   BrowserCommandLink,
 } from "@cubby/schemas/browser-repair";
 import type { WorkerRequest } from "./messages.ts";
+import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
@@ -898,6 +899,7 @@ async function openGuardedBackgroundTab(options: {
     return { ok: false, kind: "open_failed" };
   const requestedUrl = new URL(options.url);
   const requestedIsRoot = isPlainHomepageUrl(requestedUrl);
+  const storeDomain = options.command?.storeDomain;
 
   const checkUrl = async (
     candidateUrl: string,
@@ -923,7 +925,10 @@ async function openGuardedBackgroundTab(options: {
     if (
       !parsed ||
       parsed.protocol !== "https:" ||
-      bareHost(parsed.hostname) !== bareHost(expectedHost)
+      (bareHost(parsed.hostname) !== bareHost(expectedHost) &&
+        !(
+          storeDomain && browserHostMatchesDomain(parsed.hostname, storeDomain)
+        ))
     ) {
       return {
         ok: false,
@@ -1060,7 +1065,7 @@ async function openGuardedBackgroundTab(options: {
   return {
     ok: true,
     tabId,
-    expectedHost,
+    expectedHost: settledCheck.parsed.hostname,
     loadMs,
     settleMs,
     settledTab: settled,
