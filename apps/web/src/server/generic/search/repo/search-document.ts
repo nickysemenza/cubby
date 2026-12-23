@@ -46,7 +46,7 @@ import {
   withTransactionOn,
 } from "~/server/db/helpers/core";
 import { retryTopLevelDeadlock } from "~/server/db/helpers/deadlock-retry";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import {
   requested as requestedRecords,
@@ -1440,10 +1440,10 @@ export async function loadProductGroupMembershipsByShortcode(
         entry."groupKey"::text AS "groupKey",
         coalesce(entry.facts, '{}'::jsonb) AS facts
       FROM "Product" p
+      JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMakerSql("brand")}
       JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
       WHERE p.shortcode = ANY(${textArrayParam(shortcodes)})
         AND ${notDeleted("p")}
-        AND p."brandId" IS NOT NULL
         AND entry."groupKey" IS NOT NULL
     `,
   );

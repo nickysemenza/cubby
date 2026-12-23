@@ -174,11 +174,7 @@ import {
   rowsPrepare,
   type RowsSqlArg,
 } from "./field-compiler";
-import {
-  groupOrderBy,
-  type GroupedQueryFoldSql,
-  readGroupedQuery,
-} from "./grouped-query";
+import { groupOrderBy, readGroupedQuery } from "./grouped-query";
 import { listBatchSummary } from "./list-batch-summary";
 import {
   listReadPlan,
@@ -349,12 +345,23 @@ const listFoldFromFilters = (filters: unknown) =>
  * Opt-in sibling folding supplied by an entity's own repository (Product
  * groups). Flat reads never invoke this.
  */
-export interface ListFoldConfig extends GroupedQueryFoldSql {
+export interface ListFoldConfig {
+  /** Join the catalog/maker tables needed to compute fold keys and facts. */
+  joins: (query: PgAsyncSelect, alias: string) => PgAsyncSelect;
+  partitionBrand: (alias: string) => SQL;
+  partitionKey: (alias: string) => SQL;
+  sizeDiffFields: (alias: string) => readonly SQL[];
+  nonSizeDiffFields: (alias: string) => readonly SQL[];
   /** Restrict a flat read to the live members of the group led by `leaderCode`. */
   membersWhere: (
     db: Database | DrizzleTransaction,
     leaderCode: string,
   ) => Promise<SQL | null>;
+  /** Short differing fact labels for a group's expanded member rows. */
+  memberDiffs: (
+    db: Database | DrizzleTransaction,
+    ids: readonly string[],
+  ) => Promise<ReadonlyMap<string, string>>;
 }
 
 const foldedLeaderRowSchema = z.object({
@@ -674,15 +681,21 @@ function attachFoldMetadata<Row, Out>(
   data: readonly Row[],
   hydrated: Out[],
   foldMap: ReadonlyMap<string, NonNullable<ListGroupFold>>,
+  diffMap: ReadonlyMap<string, string>,
 ): Out[] {
-  if (foldMap.size === 0) return hydrated;
+  if (foldMap.size === 0 && diffMap.size === 0) return hydrated;
   return hydrated.map((row, index) => {
     const raw = data[index];
     const id = raw ? listRowIdSchema.parse(raw).id : null;
     const groupFold = id ? foldMap.get(id) : undefined;
-    return groupFold === undefined
-      ? row
-      : (Object.assign({}, row as object, { groupFold }) as Out);
+    const groupDiff = id ? diffMap.get(id) : undefined;
+    if (groupFold === undefined && groupDiff === undefined) return row;
+    return Object.assign(
+      {},
+      row as object,
+      groupFold === undefined ? {} : { groupFold },
+      groupDiff === undefined ? {} : { groupDiff },
+    ) as Out;
   });
 }
 
@@ -2659,30 +2672,80 @@ export function listScaffold<
         storedMeta?.catch(() => undefined); // Hydration surfaces the rejection.
         prefetched = spec.prefetch?.(ids, projection, storedMeta);
       };
+      // Folding is disabled whenever the list is grouped by a dimension so
+      // sections never leak counts or duplicate rows across sections.
+      const activeFold = group.length === 0 ? fold : undefined;
       const useEntityKindCount =
         includeCount &&
-        !fold &&
+        !activeFold &&
         foldGroupLeaderId === undefined &&
         !("where" in spec) &&
         !spec.count &&
         scaffold.countsAllLiveRows(request.filters);
-      const countFoldedLeaders = async (): Promise<number> => {
-        if (!fold) throw new Error("Missing fold config");
+      const foldedLeadersCte = (orderBy: readonly SQL[]) => {
+        if (!activeFold) throw new Error("Missing fold config");
         const foldAlias = "fold_entry";
-        const base = unwrapDb(db)
+        const sizeFields = activeFold.sizeDiffFields(foldAlias);
+        const nonSizeFields = activeFold.nonSizeDiffFields(foldAlias);
+        const sizeCols = sizeFields.map((_, index) =>
+          sql.identifier(`fold_s${index}`),
+        );
+        const nonSizeCols = nonSizeFields.map((_, index) =>
+          sql.identifier(`fold_n${index}`),
+        );
+        const matchedBase = unwrapDb(db)
           .select({
-            fold_brand: fold.partitionBrand(foldAlias),
-            fold_key: fold.partitionKey(foldAlias),
+            id: sql<string>`${table.id}`,
+            ordinal: orderBy.length
+              ? sql<number>`row_number() OVER (ORDER BY ${sql.join([...orderBy], sql`, `)})`
+              : sql<number>`1`,
+            fold_brand: activeFold.partitionBrand(foldAlias),
+            fold_key: activeFold.partitionKey(foldAlias),
+            ...Object.fromEntries(
+              sizeFields.map((expr, index) => [`fold_s${index}`, expr]),
+            ),
+            ...Object.fromEntries(
+              nonSizeFields.map((expr, index) => [`fold_n${index}`, expr]),
+            ),
           })
           .from(source)
-          .leftJoin(fold.table(foldAlias), fold.on(foldAlias))
-          .where(where)
-          .groupBy(
-            fold.partitionBrand(foldAlias),
-            fold.partitionKey(foldAlias),
-          );
+          .$dynamic();
+        const matched = activeFold.joins(matchedBase, foldAlias).where(where);
+        const sizeDiffSql = sizeCols.length
+          ? sql`(${sql.join(
+              sizeCols.map((col) => sql`min(${col}) <> max(${col})`),
+              sql` OR `,
+            )})`
+          : sql`false`;
+        const nonSizeDiffSql = nonSizeCols.length
+          ? sql`(${sql.join(
+              nonSizeCols.map((col) => sql`min(${col}) <> max(${col})`),
+              sql` OR `,
+            )})`
+          : sql`false`;
+        const matchedCols = [
+          sql.identifier("id"),
+          sql.identifier("ordinal"),
+          sql.identifier("fold_brand"),
+          sql.identifier("fold_key"),
+          ...sizeCols,
+          ...nonSizeCols,
+        ];
+        return sql`
+          WITH matched(${sql.join(matchedCols, sql`, `)}) AS (${matched}),
+          leaders AS (
+            SELECT
+              (array_agg(id ORDER BY ordinal ASC))[1] AS id,
+              min(ordinal) AS ordinal,
+              count(*)::int AS member_count,
+              (${sizeDiffSql} AND NOT ${nonSizeDiffSql}) AS is_sizes_only
+            FROM matched
+            GROUP BY fold_brand, fold_key
+          )`;
+      };
+      const countFoldedLeaders = async (): Promise<number> => {
         const { rows } = await unwrapDb(db).execute<{ count: number }>(
-          sql`SELECT count(*)::int AS count FROM (${base}) folded_leader_count`,
+          sql`${foldedLeadersCte([])} SELECT count(*)::int AS count FROM leaders`,
         );
         return rows[0]?.count ?? 0;
       };
@@ -2718,66 +2781,10 @@ export function listScaffold<
         hasNextPage: boolean;
         folds: ReadonlyMap<string, NonNullable<ListGroupFold>>;
       }> => {
-        if (!fold) throw new Error("Missing fold config");
-        const foldAlias = "fold_entry";
-        const sizeFields = fold.sizeDiffFields(foldAlias);
-        const nonSizeFields = fold.nonSizeDiffFields(foldAlias);
-        const sizeCols = sizeFields.map((_, index) =>
-          sql.identifier(`fold_s${index}`),
-        );
-        const nonSizeCols = nonSizeFields.map((_, index) =>
-          sql.identifier(`fold_n${index}`),
-        );
-        const matched = unwrapDb(db)
-          .select({
-            id: sql<string>`${table.id}`,
-            ordinal: sql<number>`row_number() OVER (ORDER BY ${sql.join(page.orderBy, sql`, `)})`,
-            fold_brand: fold.partitionBrand(foldAlias),
-            fold_key: fold.partitionKey(foldAlias),
-            ...Object.fromEntries(
-              sizeFields.map((expr, index) => [`fold_s${index}`, expr]),
-            ),
-            ...Object.fromEntries(
-              nonSizeFields.map((expr, index) => [`fold_n${index}`, expr]),
-            ),
-          })
-          .from(source)
-          .leftJoin(fold.table(foldAlias), fold.on(foldAlias))
-          .where(page.where);
-        const sizeDiffSql = sizeCols.length
-          ? sql`(${sql.join(
-              sizeCols.map((col) => sql`min(${col}) <> max(${col})`),
-              sql` OR `,
-            )})`
-          : sql`false`;
-        const nonSizeDiffSql = nonSizeCols.length
-          ? sql`(${sql.join(
-              nonSizeCols.map((col) => sql`min(${col}) <> max(${col})`),
-              sql` OR `,
-            )})`
-          : sql`false`;
-        const isSizesOnlySql = sql`(${sizeDiffSql} AND NOT ${nonSizeDiffSql})`;
-        const matchedCols = [
-          sql.identifier("id"),
-          sql.identifier("ordinal"),
-          sql.identifier("fold_brand"),
-          sql.identifier("fold_key"),
-          ...sizeCols,
-          ...nonSizeCols,
-        ];
         const { rows: rawLeaders } = await unwrapDb(db).execute<
           Record<string, unknown>
         >(sql`
-          WITH matched(${sql.join(matchedCols, sql`, `)}) AS (${matched}),
-          leaders AS (
-            SELECT
-              (array_agg(id ORDER BY ordinal ASC))[1] AS id,
-              min(ordinal) AS ordinal,
-              count(*)::int AS member_count,
-              ${isSizesOnlySql} AS is_sizes_only
-            FROM matched
-            GROUP BY fold_brand, fold_key
-          )
+          ${foldedLeadersCte(page.orderBy)}
           SELECT
             id::text AS id,
             member_count AS "memberCount",
@@ -2880,57 +2887,59 @@ export function listScaffold<
           withListReadTracing(
             { entity, fields: projection.length },
             async () => {
-              const groupedPage =
-                readIntent === "page" &&
-                (group.length > 0 ||
-                  (request.includeMetrics !== false &&
-                    generatedEntityListFields[entity].evidenceMetrics.length >
-                      0))
-                  ? await readGroupedQuery({
-                      db,
-                      source,
-                      id: sql`${table.id}`,
-                      code: sql`${table.shortcode}`,
-                      where,
-                      joins: spec.joins,
-                      groups: group,
-                      evidence: compileEvidenceMetrics({
+              const needsEvidenceMetrics =
+                request.includeMetrics !== false &&
+                generatedEntityListFields[entity].evidenceMetrics.length > 0;
+              const runGroupedQuery = (limit: number, offset: number) =>
+                readGroupedQuery({
+                  db,
+                  source,
+                  id: sql`${table.id}`,
+                  code: sql`${table.shortcode}`,
+                  where,
+                  joins: spec.joins,
+                  groups: group,
+                  evidence: compileEvidenceMetrics({
+                    entity,
+                    groupBy: listGroupByFromFilters(request.filters),
+                    rows: rowsSql,
+                    context,
+                  }),
+                  // Evidence refinements own their sums and coverage; do not
+                  // compute the replaced root rollup over the full population.
+                  metrics: generatedEntityListFields[entity].metrics
+                    .filter(
+                      ({ key }) =>
+                        !generatedEntityListFields[entity].evidenceMetrics.some(
+                          (metric) => metric.key === key,
+                        ),
+                    )
+                    .map(({ key }) => ({
+                      key,
+                      value: listMetricSql(
                         entity,
-                        groupBy: listGroupByFromFilters(request.filters),
-                        rows: rowsSql,
+                        key,
+                        derivedSql,
+                        table,
                         context,
-                      }),
-                      fold,
-                      // Evidence refinements own their sums and coverage; do not
-                      // compute the replaced root rollup over the full population.
-                      metrics: generatedEntityListFields[entity].metrics
-                        .filter(
-                          ({ key }) =>
-                            !generatedEntityListFields[
-                              entity
-                            ].evidenceMetrics.some(
-                              (metric) => metric.key === key,
-                            ),
-                        )
-                        .map(({ key }) => ({
-                          key,
-                          value: listMetricSql(
-                            entity,
-                            key,
-                            derivedSql,
-                            table,
-                            context,
-                          ),
-                        })),
-                      order: recordOrder,
-                      limit: take,
-                      offset: skip,
-                    })
-                  : null;
+                      ),
+                    })),
+                  order: recordOrder,
+                  limit,
+                  offset,
+                });
+              const [groupedPage, foldedMetricsPage] =
+                readIntent === "page" && activeFold
+                  ? [
+                      null,
+                      needsEvidenceMetrics ? await runGroupedQuery(0, 0) : null,
+                    ]
+                  : readIntent === "page" &&
+                      (group.length > 0 || needsEvidenceMetrics)
+                    ? [await runGroupedQuery(take, skip), null]
+                    : [null, null];
               if (groupedPage?.ids.length) prefetchPage(groupedPage.ids);
-              const foldMap = new Map<string, NonNullable<ListGroupFold>>(
-                Object.entries(groupedPage?.folds ?? {}),
-              );
+              const foldMap = new Map<string, NonNullable<ListGroupFold>>();
               const result = groupedPage
                 ? {
                     count:
@@ -2942,13 +2951,13 @@ export function listScaffold<
                       take > 0 && skip + take < groupedPage.membershipCount,
                     data: await loadRowsByIds(groupedPage.ids),
                   }
-                : fold && readIntent === "count"
+                : activeFold && readIntent === "count"
                   ? {
                       data: [] as Row[],
                       count: await countFoldedLeaders(),
                       hasNextPage: false,
                     }
-                  : fold
+                  : activeFold
                     ? await readFoldedPage().then((folded) => {
                         for (const [id, info] of folded.folds)
                           foldMap.set(id, info);
@@ -2985,9 +2994,8 @@ export function listScaffold<
                   : count !== undefined && skip + take < count;
               const batches = await batchRows;
               const grouped = {
-                ...(groupedPage === null
-                  ? {}
-                  : {
+                ...(groupedPage
+                  ? {
                       metrics: groupedPage.metrics,
                       ...(group.length
                         ? {
@@ -2997,7 +3005,10 @@ export function listScaffold<
                             membershipCount: groupedPage.membershipCount,
                           }
                         : {}),
-                    }),
+                    }
+                  : foldedMetricsPage
+                    ? { metrics: foldedMetricsPage.metrics }
+                    : {}),
                 ...(batches === undefined ? {} : { batches }),
               };
               if (readIntent === "count" || data.length === 0) {
@@ -3061,10 +3072,18 @@ export function listScaffold<
                       demand,
                     })
                   : { data: await hydrate(), fieldReads: undefined };
+                const diffMap =
+                  foldGroupLeaderId !== undefined && options.fold
+                    ? await options.fold.memberDiffs(
+                        db,
+                        data.map((row) => listRowIdSchema.parse(row).id),
+                      )
+                    : new Map<string, string>();
                 const hydrated = attachFoldMetadata(
                   data,
                   complete.data,
                   foldMap,
+                  diffMap,
                 );
                 if (!parent)
                   return {

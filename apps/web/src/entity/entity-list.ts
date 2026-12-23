@@ -81,7 +81,8 @@ export function compileEntityListInput<E extends ListEntity>(
   const dimensions = options.groupBy ?? listGroupBy(validatedSearch);
   if (dimensions?.length) input.groupBy = dimensions;
   if (options.nesting) input.nesting = options.nesting;
-  if (options.foldGroups) input.foldGroups = true;
+  // Folding turns off whenever the list is grouped by a dimension.
+  if (options.foldGroups && !dimensions?.length) input.foldGroups = true;
   return entityListParamsFromParsed(
     entity,
     parseEntityListInput(entity, input),

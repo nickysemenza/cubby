@@ -694,6 +694,7 @@ function DesktopDataRowInner<TItem extends RowData>({
   return (
     <TableRow
       ref={rowElement}
+      data-row-id={row.id}
       data-cell-row={rowIndex}
       data-virtual-key={virtualKey}
       data-row-nested={row.depth > 0 ? "" : undefined}

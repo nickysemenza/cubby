@@ -34,7 +34,7 @@ import {
 } from "~/server/ai/fields/repo/append-decisions";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
@@ -96,7 +96,7 @@ const inputRow = z.object({
 export type GroupInput = z.infer<typeof inputRow>;
 
 /** Generic / Unbranded is a system Vendor that names no maker to group by. */
-const namesMaker = sql`brand."systemKey" IS NULL`;
+const namesMaker = namesMakerSql("brand");
 
 /**
  * Products as grouping reads them: `brandId` is null without a maker, so every

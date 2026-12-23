@@ -83,7 +83,13 @@ export const productPresentation = defineEntityPresentation({
     // instead of what type it is.
     hero: {
       breadcrumb: "primaryPlacement",
-      extraActions: ["addToInventory", "linkArtists", "recordSale", "discard"],
+      extraActions: [
+        "addToInventory",
+        "groupWithProduct",
+        "linkArtists",
+        "recordSale",
+        "discard",
+      ],
     },
     sections: [
       {

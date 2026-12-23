@@ -51,9 +51,9 @@ import {
 import { relationshipFieldProvenance } from "~/entity/fields/field-provenance";
 import { recordFilterOption } from "~/entity/filter-option-presentation";
 import { useFilterOptions } from "~/entity/hooks/use-filter-options";
-import type { LoadedFoldedMembers } from "~/entity/hooks/use-folded-group-members";
 import { useNameEditable } from "~/entity/hooks/use-name-editable";
 import { useProductCategories } from "~/entity/hooks/use-product-categories";
+import type { LoadedFoldedMembers } from "~/entity/hooks/use-server-tree-children";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import {
   defineListOverride,
@@ -624,6 +624,12 @@ export const productListOverride = defineListOverride<
         filterOptions,
         nameClassName: "w-72",
         nameEditable,
+        namePrefix: (row: ProductTreeRow) =>
+          row.foldedMemberDiff ? (
+            <span className="shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 text-2xs font-medium text-foreground">
+              {row.foldedMemberDiff}
+            </span>
+          ) : null,
         initialColumnVisibility: productInitialColumnVisibility(queryClient),
       }),
       [filterOptions, nameEditable, queryClient],

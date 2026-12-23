@@ -57,12 +57,11 @@ import {
 } from "~/entity/filters";
 import { loadSelectionRecords } from "~/entity/hooks/selection-records";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
-import {
-  type LoadedFoldedMembers,
-  useFoldedGroupMembers,
-} from "~/entity/hooks/use-folded-group-members";
 import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
 import {
+  foldedGroupRowKey,
+  type LoadedFoldedMembers,
+  rowGroupFoldOf,
   serverTreeRowCanExpand,
   type ServerTreeRow,
   serverTreeBatchId,
@@ -81,7 +80,10 @@ import { useBatchCommands } from "~/entity/table/batch-command";
 import type { RowLinkResolver } from "~/entity/table/column-helpers";
 import type { ServerListWorkbenchModel } from "~/entity/table/list-workbench";
 import { problemWorklistState } from "~/entity/table/problem-worklist";
-import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
+import type {
+  ListQueryOptionsFn,
+  ListQueryPlan,
+} from "~/entity/table/use-paginated-table-core";
 import {
   overlayTableStateOptions,
   type TableStateOptions,
@@ -489,7 +491,6 @@ function buildTreeTableOptions<
   tree: EntityListTreeConfig<TData, TRow> | undefined,
   serverTree: boolean,
   foldGroups: boolean,
-  foldedMembers: ReturnType<typeof useFoldedGroupMembers<TRow>>,
   treeChildren: {
     expanded: Record<string, boolean> | true;
     onExpandedChange: React.Dispatch<
@@ -508,8 +509,8 @@ function buildTreeTableOptions<
       autoResetExpanded: false,
       ...(foldGroups
         ? {
-            expanded: foldedMembers.expanded,
-            onExpandedChange: foldedMembers.onExpandedChange,
+            expanded: treeChildren.expanded,
+            onExpandedChange: treeChildren.onExpandedChange,
           }
         : {}),
     };
@@ -527,6 +528,73 @@ function buildTreeTableOptions<
     };
   }
   return undefined;
+}
+
+function resolveEntityListFold<TRow>(
+  foldGroups: boolean,
+  groupBy: readonly ListGroupBy[] | undefined,
+  serverTree: boolean,
+  memberPlanFor: (leaderId: string, pageIndex: number) => ListQueryPlan<TRow>,
+) {
+  const effectiveFoldGroups = foldGroups && (groupBy?.length ?? 0) === 0;
+  return {
+    effectiveFoldGroups,
+    treeEnabled: serverTree || effectiveFoldGroups,
+    memberPlanFor: effectiveFoldGroups ? memberPlanFor : undefined,
+  };
+}
+
+function collectAvailableRowIds<TData extends BaseListRow>(input: {
+  tableData: readonly TData[];
+  getRowId: (row: TData) => string;
+  getSubRows?: (row: TData) => TData[] | undefined;
+  rowActionsGuard?: (row: TData) => boolean;
+  matchingIds?: ReadonlySet<string>;
+  loadedIdsByLeader?: ReadonlyMap<string, ReadonlySet<string>>;
+}): Set<string> {
+  const ids = new Set<string>();
+  if (input.matchingIds) {
+    for (const id of input.matchingIds) ids.add(id);
+  }
+  if (input.loadedIdsByLeader) {
+    for (const known of input.loadedIdsByLeader.values()) {
+      for (const id of known) ids.add(id);
+    }
+  }
+  const visit = (rows: readonly TData[]) => {
+    for (const row of rows) {
+      if (!input.rowActionsGuard || input.rowActionsGuard(row)) {
+        ids.add(input.getRowId(row));
+      }
+      const children = input.getSubRows?.(row);
+      if (children) visit(children);
+    }
+  };
+  visit(input.tableData);
+  return ids;
+}
+
+function countClosedGroupUnselected<TRow extends BaseListRow>(
+  rows: readonly TRow[],
+  expanded: Readonly<Record<string, boolean>>,
+  loadedIdsByLeader: ReadonlyMap<string, ReadonlySet<string>>,
+  rowSelection: Readonly<Record<string, boolean>>,
+): number {
+  let total = 0;
+  for (const row of rows) {
+    const fold = rowGroupFoldOf(row);
+    if (!fold) continue;
+    if (expanded[foldedGroupRowKey(row.id)]) continue;
+    const known = loadedIdsByLeader.get(row.id);
+    let selectedInGroup = 0;
+    if (known) {
+      for (const memberId of known) {
+        if (rowSelection[memberId]) selectedInGroup += 1;
+      }
+    }
+    total += Math.max(0, fold.count - selectedInGroup);
+  }
+  return total;
 }
 
 export function useEntityList<
@@ -775,6 +843,15 @@ export function useEntityList<
     primarySearchKey,
     tableState.columnFilters.map((filter) => filter.id),
   );
+  // Folding turns off whenever the list is grouped by a dimension.
+  const effectiveFoldGroups = resolveEntityListFold(
+    foldGroups,
+    groupBy,
+    serverTree,
+    () => {
+      throw new Error("unreachable");
+    },
+  ).effectiveFoldGroups;
   const infiniteResult = useInfiniteTableList<TFilters, TRow>({
     queryOptions: pageQueryOptions,
     buildFilters: effectiveBuildFilters,
@@ -783,7 +860,7 @@ export function useEntityList<
     nesting: serverTree
       ? listRootsScope(queryClient, entity, groupBy ?? [])
       : undefined,
-    foldGroups,
+    foldGroups: effectiveFoldGroups,
     resultMembership,
     summaryOnly,
     // A counted page reports its unresolved membership, and only a result filter
@@ -1166,27 +1243,29 @@ export function useEntityList<
     [treeRowKey],
   );
 
-  // A server tree's children arrive per expanded parent under the list's
-  // own filters and sort; the loaded root pages are never nested locally.
+  const foldConfig = resolveEntityListFold(
+    foldGroups,
+    groupBy,
+    serverTree,
+    infiniteResult.memberPlanFor,
+  );
+  // A server tree's children (or a folded Product group's members) arrive per
+  // expanded parent under the list's own filters and sort.
   const treeChildren = useServerTreeChildren<TRow>({
-    enabled: serverTree,
+    enabled: foldConfig.treeEnabled,
     batches: listTreeBatches(queryClient, entity, groupBy ?? []),
     scope: infiniteResult.scope,
     planFor: infiniteResult.scopedPlan,
-  });
-  const foldedMembers = useFoldedGroupMembers<TRow>({
-    enabled: foldGroups,
-    scope: infiniteResult.scope,
-    planFor: infiniteResult.memberPlanFor,
+    memberPlanFor: foldConfig.memberPlanFor,
   });
   const foldedMemberRows = useMemo(
     () =>
-      foldGroups
-        ? [...foldedMembers.membersByLeader.values()].flatMap(
+      effectiveFoldGroups
+        ? [...treeChildren.childrenByParent.values()].flatMap(
             (entry) => entry.items,
           )
         : [],
-    [foldGroups, foldedMembers.membersByLeader],
+    [effectiveFoldGroups, treeChildren.childrenByParent],
   );
   // Previews, mappings and matching counts read the root rows. A module
   // tree's `nest` may return a different row shape.
@@ -1200,7 +1279,7 @@ export function useEntityList<
       tree
         ? tree.nest(
             data,
-            foldGroups ? foldedMembers.membersByLeader : undefined,
+            effectiveFoldGroups ? treeChildren.childrenByParent : undefined,
           )
         : serverTree
           ? attachChildren(data, rootBatches)
@@ -1208,8 +1287,8 @@ export function useEntityList<
     [
       data,
       tree,
-      foldGroups,
-      foldedMembers.membersByLeader,
+      effectiveFoldGroups,
+      treeChildren.childrenByParent,
       serverTree,
       attachChildren,
       rootBatches,
@@ -1235,28 +1314,32 @@ export function useEntityList<
     setMatchingSelection(null);
     return () => selectionController.current?.abort();
   }, [selectionScope]);
-  const availableRowIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (matchingSelection?.scope === selectionScope) {
-      for (const id of matchingSelection.ids) ids.add(id);
-    }
-    const visit = (rows: readonly TData[]) => {
-      for (const row of rows) {
-        if (!rowActionsGuard || rowActionsGuard(row)) ids.add(getRowId(row));
-        const children = getSubRows?.(row);
-        if (children) visit(children);
-      }
-    };
-    visit(tableData);
-    return ids;
-  }, [
-    getRowId,
-    getSubRows,
-    rowActionsGuard,
-    tableData,
-    matchingSelection,
-    selectionScope,
-  ]);
+  const availableRowIds = useMemo(
+    () =>
+      collectAvailableRowIds({
+        tableData,
+        getRowId,
+        getSubRows,
+        rowActionsGuard,
+        matchingIds:
+          matchingSelection?.scope === selectionScope
+            ? matchingSelection.ids
+            : undefined,
+        loadedIdsByLeader: effectiveFoldGroups
+          ? treeChildren.loadedIdsByLeader
+          : undefined,
+      }),
+    [
+      effectiveFoldGroups,
+      getRowId,
+      getSubRows,
+      rowActionsGuard,
+      tableData,
+      treeChildren.loadedIdsByLeader,
+      matchingSelection,
+      selectionScope,
+    ],
+  );
   useEffect(() => {
     presentationState.listBulkActions.onRowSelectionChange?.((current) =>
       reconcileRowSelection(current, availableRowIds),
@@ -1264,11 +1347,29 @@ export function useEntityList<
     // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
   }, [availableRowIds, presentationState.listBulkActions.onRowSelectionChange]);
 
+  const closedGroupUnselectedCount = useMemo(
+    () =>
+      effectiveFoldGroups
+        ? countClosedGroupUnselected(
+            data,
+            treeChildren.expanded,
+            treeChildren.loadedIdsByLeader,
+            presentationState.listBulkActions.rowSelection ?? {},
+          )
+        : 0,
+    [
+      data,
+      effectiveFoldGroups,
+      presentationState.listBulkActions.rowSelection,
+      treeChildren.expanded,
+      treeChildren.loadedIdsByLeader,
+    ],
+  );
+
   const treeTableOptions = buildTreeTableOptions(
     tree,
     serverTree,
-    foldGroups,
-    foldedMembers,
+    effectiveFoldGroups,
     treeChildren,
   );
   const sortFields = useMemo(
@@ -1306,6 +1407,7 @@ export function useEntityList<
     adaptiveColumns: fitColumns,
     scrollRestorationId: entity,
     serverTotals,
+    closedGroupUnselectedCount,
     filterFields,
     grouping: tableGrouping || undefined,
     sortFields,
@@ -1428,6 +1530,7 @@ export function useEntityList<
       config={presentationState.listBulkActions.config}
       state={presentationState.listBulkActions.state}
       resolveSelectedRows={resolveSelectedRows}
+      closedGroupUnselectedCount={closedGroupUnselectedCount}
       selectAllMatching={
         selectionEntity && !tree && !subject && !rowActionsGuard
           ? {

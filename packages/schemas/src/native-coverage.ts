@@ -377,6 +377,10 @@ export const nativeCoverage = {
       { section: "identity", label: "Link artists on web" },
       "Linking artists on a product uses the web artist picker.",
     ),
+    groupWithProduct: handoff(
+      { section: "product-group", label: "Group with another product on web" },
+      "Product grouping corrections ship on web first.",
+    ),
   },
   /**
    * `implemented` slots are the generated `ImplementedDetailSlotID`, which `DetailSlotRegistry`

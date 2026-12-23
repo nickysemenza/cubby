@@ -1,3 +1,4 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
 import type { ListGroupFold } from "@cubby/schemas/pagination";
 import type { ProductGroupFacts } from "@cubby/schemas/product-group";
@@ -5,6 +6,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { productScaffold } from "~/domains/product/server/repo/crud";
+import { attachProductComponents } from "~/domains/product/server/repo/product-components";
+import { readProductGroup } from "~/domains/product/server/repo/product-group-read";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { productCatalogEntry } from "~/server/db/schema";
@@ -436,7 +439,7 @@ describe("product list server-side group folding", () => {
     expect(pastEnd.data).toHaveLength(0);
     expect(pastEnd.hasNextPage).toBe(false);
 
-    // 12. Grouped by brandId + folded counts leaders per section
+    // 12. Grouped by brandId turns folding OFF so sections never leak or duplicate rows
     const groupedByBrand = await list({
       filters: {},
       foldGroups: true,
@@ -445,9 +448,184 @@ describe("product list server-side group folding", () => {
       pagination: { pageIndex: 0, pageSize: 50 },
       includeCount: true,
     });
-    expect(groupedByBrand.meta.totalCount).toBe(5);
+    expect(groupedByBrand.meta.totalCount).toBe(8);
+    expect(groupedByBrand.items).toHaveLength(8);
+    expect(
+      groupedByBrand.items.every((item) => item.groupFold === undefined),
+    ).toBe(true);
+
+    // 13. Relation sort (brandId -> Vendor.name) with ties and nulls across pages: zero duplicates or gaps
+    for (const direction of ["asc", "desc"] as const) {
+      const seen: string[] = [];
+      let pageIndex = 0;
+      let hasNextPage = true;
+      while (hasNextPage) {
+        const page = await list({
+          filters: {},
+          foldGroups: true,
+          sort: [{ orderBy: "brandId", direction }],
+          pagination: { pageIndex, pageSize: 2 },
+          includeCount: true,
+        });
+        expect(page.meta.totalCount).toBe(5);
+        for (const item of page.items) seen.push(item.id);
+        hasNextPage = page.meta.hasNextPage;
+        pageIndex += 1;
+        expect(pageIndex).toBeLessThanOrEqual(4);
+      }
+      expect(seen).toHaveLength(5);
+      expect(new Set(seen).size).toBe(5);
+    }
 
     expect(unbranded.shortcode).toMatch(/^PRD-/);
+  });
+
+  it("never folds Generic / Unbranded (systemKey) Products even with stale catalog entries", async () => {
+    const generic = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Generic",
+      systemKey: "synthetic-generic",
+    });
+    const staleKey = crypto.randomUUID();
+    const first = await seedProduct(ctx.db, {
+      name: "Generic Parchment Roll 12 in",
+      brandId: generic.id,
+      size: "12 in",
+    });
+    const second = await seedProduct(ctx.db, {
+      name: "Generic Parchment Roll 18 in",
+      brandId: generic.id,
+      size: "18 in",
+    });
+    await putCatalogEntry(ctx.db, first.id, staleKey, {
+      size: { value: "12 in", from: "size" },
+    });
+    await putCatalogEntry(ctx.db, second.id, staleKey, {
+      size: { value: "18 in", from: "size" },
+    });
+    await refreshSearchDocuments(ctx.db, [
+      { entityKind: "product", entityId: first.id },
+      { entityKind: "product", entityId: second.id },
+    ]);
+
+    // 1. Product detail group read returns empty
+    const detail = await readProductGroup(ctx.db, first.id);
+    expect(detail.members).toEqual([]);
+
+    // 2. Folded list stays flat for system-brand Products
+    const folded = await productScaffold.read(ctx.db, {
+      filters: { foldGroups: true },
+      sorts: [{ orderBy: "name", direction: "asc" }],
+      pagination: { pageIndex: 0, pageSize: 50 },
+      projection: ["id", "name"],
+      includeCount: true,
+      includeMetrics: false,
+    });
+    expect(folded.count).toBe(2);
+    expect(folded.data).toHaveLength(2);
+    expect(
+      folded.data.every(
+        (row) => !("groupFold" in row && row.groupFold !== undefined),
+      ),
+    ).toBe(true);
+
+    // 3. Grouped web search stays flat for system-brand Products
+    const search = await findGroupedSearchHits(ctx.db, {
+      query: "Generic Parchment Roll",
+      limit: 10,
+    });
+    const productGroups = search.groups.filter(
+      (group) =>
+        group.kind === "product" || group.primary.entityKind === "product",
+    );
+    expect(productGroups).toHaveLength(2);
+    expect(productGroups.every((g) => g.foldedSiblings === undefined)).toBe(
+      true,
+    );
+  });
+
+  it("folds and expands a kit that is itself a member of a Product group", async () => {
+    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const kitGroupKey = crypto.randomUUID();
+    const brush = await seedProduct(ctx.db, {
+      name: "Bramble Replacement Brush Head",
+      brandId: bramble.id,
+    });
+    const kitSmall = await seedProduct(ctx.db, {
+      name: "Bramble Starter Kit 2-Pack",
+      brandId: bramble.id,
+      price: 25,
+      size: "2-Pack",
+    });
+    const kitLarge = await seedProduct(ctx.db, {
+      name: "Bramble Starter Kit 4-Pack",
+      brandId: bramble.id,
+      price: 45,
+      size: "4-Pack",
+    });
+    await attachProductComponents(
+      ctx.db,
+      kitSmall.id,
+      [{ productId: brush.id, quantity: 2 }],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      kitLarge.id,
+      [{ productId: brush.id, quantity: 4 }],
+      ctx.actor,
+    );
+    await putCatalogEntry(ctx.db, kitSmall.id, kitGroupKey, {
+      count: { value: "2-Pack", from: "size" },
+    });
+    await putCatalogEntry(ctx.db, kitLarge.id, kitGroupKey, {
+      count: { value: "4-Pack", from: "size" },
+    });
+
+    const ops = await listOperations("product");
+    const kernelCtx = buildKernelContext(ctx.db);
+    const folded = await ops.listFields(
+      kernelCtx,
+      {
+        filters: {},
+        foldGroups: true,
+        sort: [{ orderBy: "price", direction: "asc" }],
+        pagination: { pageIndex: 0, pageSize: 50 },
+        includeCount: true,
+      },
+      ["id", "name", "componentCount"],
+    );
+    expect(folded.meta.totalCount).toBe(2); // kit group leader + standalone brush
+    const leader = folded.items.find(
+      (item) => (item as Record<string, unknown>).id === kitSmall.shortcode,
+    ) as Record<string, unknown> | undefined;
+    expect(leader?.groupFold).toEqual({ count: 2, kind: "sizes" });
+
+    const expanded = await ops.listFields(
+      kernelCtx,
+      {
+        filters: {},
+        foldGroupLeaderId: kitSmall.shortcode,
+        sort: [{ orderBy: "price", direction: "asc" }],
+        pagination: { pageIndex: 0, pageSize: 50 },
+        includeCount: true,
+      },
+      ["id", "name", "componentCount"],
+    );
+    expect(expanded.items).toHaveLength(2);
+    expect(
+      expanded.items.map((item) => (item as Record<string, unknown>).groupDiff),
+    ).toEqual(["2-Pack", "4-Pack"]);
+    expect(
+      expanded.items.map((item) => {
+        const fields = (item as Record<string, unknown>).fields as Record<
+          string,
+          Parameters<typeof fieldValueOf>[0] | undefined
+        >;
+        return fields.componentCount
+          ? fieldValueOf(fields.componentCount)
+          : undefined;
+      }),
+    ).toEqual([1, 1]);
   });
 
   it("folds web search results post-retrieval while keeping flat search unchanged", async () => {

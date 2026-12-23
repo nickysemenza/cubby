@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   foldSearchResultGroups,
+  unfoldSearchGroupsForCommandMenu,
   type ProductGroupMembership,
 } from "./product-group-fold";
 
@@ -147,5 +148,15 @@ describe("foldSearchResultGroups", () => {
     expect(folded[0]?.foldedSiblings?.map((s) => s.primary.title)).toEqual([
       "Bramble Tea Ginger",
     ]);
+
+    // Command menu unfolds siblings back into directly selectable items
+    const unfolded = unfoldSearchGroupsForCommandMenu(folded);
+    expect(unfolded.map((item) => item.primary.title)).toEqual([
+      "Bramble Tea Mint",
+      "Bramble Tea Ginger",
+    ]);
+    expect(unfolded.every((item) => item.foldedSiblings === undefined)).toBe(
+      true,
+    );
   });
 });

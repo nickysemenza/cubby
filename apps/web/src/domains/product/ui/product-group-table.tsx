@@ -49,25 +49,94 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
   differingGroupFactKeys,
+  formatGroupMemberDiff,
   hasAnyGroupUnitPrice,
   PRODUCT_GROUP_FACT_LABELS,
   productGroupTitle,
   removeMemberCorrection,
-  sortProductGroupMembers,
   type ProductGroupMember,
 } from "./product-group-model";
+
+const EMPTY_MEMBERS: readonly ProductGroupMember[] = [];
 
 function memberFactSummary(
   member: ProductGroupMember,
   factKeys: readonly (keyof ProductGroupMember["facts"])[],
 ): string | undefined {
-  const parts = factKeys
-    .map((key) => member.facts[key]?.value)
-    .filter((value): value is string => Boolean(value));
-  return parts.length > 0 ? parts.join(" · ") : undefined;
+  return formatGroupMemberDiff(member.facts, factKeys) ?? undefined;
+}
+
+function MemberName({
+  member,
+  isCurrent,
+  wrap = false,
+}: {
+  member: ProductGroupMember;
+  isCurrent: boolean;
+  wrap?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center",
+        wrap ? "flex-wrap gap-1.5" : "gap-2",
+      )}
+    >
+      {isCurrent ? (
+        <>
+          <span
+            className={cn(
+              "min-w-0 font-medium text-foreground",
+              wrap ? "text-sm/snug break-words" : "truncate text-sm",
+            )}
+          >
+            {member.name}
+          </span>
+          <span className="shrink-0 rounded-chip border border-border bg-background px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+            Current
+          </span>
+        </>
+      ) : (
+        <EntityRefLink
+          entity="product"
+          id={member.id}
+          name={member.name}
+          bare
+          className={
+            wrap ? "text-sm/snug break-words" : "min-w-0 truncate text-sm"
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+function MemberActionsMenu({
+  member,
+  disabled,
+  onRemove,
+}: {
+  member: ProductGroupMember;
+  disabled: boolean;
+  onRemove: (member: ProductGroupMember) => void;
+}) {
+  return (
+    <LazyMoreMenu
+      aria-label={`Actions for ${member.name}`}
+      size="icon-sm"
+      disabled={disabled}
+      stopPropagation
+      items={() => (
+        <DropdownMenuItem onClick={() => onRemove(member)}>
+          Not the same item
+        </DropdownMenuItem>
+      )}
+    />
+  );
 }
 
 function MemberThumbnail({
@@ -101,20 +170,21 @@ function MemberThumbnail({
   );
 }
 
-function AddSizePopover({
+export function SameBrandProductPicker({
   productId,
   brandId,
   existingIds,
+  open,
   disabled,
   onPick,
 }: {
   productId: ProductShortcode;
   brandId: VendorShortcode;
-  existingIds: ReadonlySet<string>;
+  existingIds?: ReadonlySet<string>;
+  open: boolean;
   disabled: boolean;
   onPick: (pickedId: ProductShortcode) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [pickerValue, setPickerValue] =
     useState<ComboboxItem<ProductShortcode> | null>(null);
@@ -135,13 +205,14 @@ function AddSizePopover({
     const out: ComboboxItem<ProductShortcode>[] = [];
     for (const page of candidates.data?.pages ?? []) {
       for (const row of page.items) {
-        if (row.id === productId || existingIds.has(row.id) || seen.has(row.id))
+        if (
+          row.id === productId ||
+          existingIds?.has(row.id) ||
+          seen.has(row.id)
+        )
           continue;
         seen.add(row.id);
-        out.push({
-          id: row.id,
-          name: row.name,
-        });
+        out.push({ id: row.id, name: row.name });
       }
     }
     return out;
@@ -150,16 +221,42 @@ function AddSizePopover({
   const queryState = pickerQueryState(candidates);
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          setSearchQuery("");
-          setPickerValue(null);
-        }
+    <Picker
+      entity="product"
+      label="Same-brand product"
+      placeholder="Search same-brand products..."
+      disabled={disabled}
+      items={items}
+      value={pickerValue}
+      setValue={(next) => {
+        if (!next) return;
+        setPickerValue(null);
+        setSearchQuery("");
+        onPick(next.id);
       }}
-    >
+      onSearchChange={setSearchQuery}
+      {...queryState}
+    />
+  );
+}
+
+function AddSizePopover({
+  productId,
+  brandId,
+  existingIds,
+  disabled,
+  onPick,
+}: {
+  productId: ProductShortcode;
+  brandId: VendorShortcode;
+  existingIds: ReadonlySet<string>;
+  disabled: boolean;
+  onPick: (pickedId: ProductShortcode) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button
@@ -178,22 +275,16 @@ function AddSizePopover({
         <PopoverHeader>
           <PopoverTitle>Add a size from the same brand</PopoverTitle>
         </PopoverHeader>
-        <Picker
-          entity="product"
-          label="Same-brand product"
-          placeholder="Search same-brand products..."
+        <SameBrandProductPicker
+          productId={productId}
+          brandId={brandId}
+          existingIds={existingIds}
+          open={open}
           disabled={disabled}
-          items={items}
-          value={pickerValue}
-          setValue={(next) => {
-            if (!next) return;
-            setPickerValue(null);
+          onPick={(pickedId) => {
             setOpen(false);
-            setSearchQuery("");
-            onPick(next.id);
+            onPick(pickedId);
           }}
-          onSearchChange={setSearchQuery}
-          {...queryState}
         />
       </PopoverContent>
     </Popover>
@@ -211,11 +302,7 @@ export function ProductGroupSection({
   const groupQuery = useQuery(
     productOperations.group.queryOptions({ id: productId }),
   );
-  const rawMembers = groupQuery.data?.members;
-  const members = useMemo(
-    () => sortProductGroupMembers(rawMembers ?? []),
-    [rawMembers],
-  );
+  const members = groupQuery.data?.members ?? EMPTY_MEMBERS;
   const isEmpty = members.length < 2;
   useSectionEmpty(isEmpty);
 
@@ -308,31 +395,9 @@ export function ProductGroupSection({
         header: "Product",
         headClassName: "min-w-44",
         cellClassName: "py-2",
-        cell: (member) => {
-          const isCurrent = member.id === productId;
-          return (
-            <div className="flex min-w-0 items-center gap-2">
-              {isCurrent ? (
-                <>
-                  <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                    {member.name}
-                  </span>
-                  <span className="shrink-0 rounded-chip border border-border bg-background px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                    Current
-                  </span>
-                </>
-              ) : (
-                <EntityRefLink
-                  entity="product"
-                  id={member.id}
-                  name={member.name}
-                  bare
-                  className="min-w-0 truncate text-sm"
-                />
-              )}
-            </div>
-          );
-        },
+        cell: (member) => (
+          <MemberName member={member} isCurrent={member.id === productId} />
+        ),
       },
       ...factKeys.map((key): StaticTableColumn<ProductGroupMember> => ({
         id: `fact-${key}`,
@@ -396,16 +461,10 @@ export function ProductGroupSection({
       headClassName: "px-2",
       cellClassName: "w-10 px-2 py-2",
       cell: (member) => (
-        <LazyMoreMenu
-          aria-label={`Actions for ${member.name}`}
-          size="icon-sm"
+        <MemberActionsMenu
+          member={member}
           disabled={correctMutation.isPending}
-          stopPropagation
-          items={() => (
-            <DropdownMenuItem onClick={() => handleRemoveMember(member)}>
-              Not the same item
-            </DropdownMenuItem>
-          )}
+          onRemove={handleRemoveMember}
         />
       ),
     });
@@ -488,26 +547,7 @@ export function ProductGroupSection({
             >
               <MemberThumbnail member={member} factSummary={summary} />
               <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {isCurrent ? (
-                    <>
-                      <span className="min-w-0 text-sm/snug font-medium break-words text-foreground">
-                        {member.name}
-                      </span>
-                      <span className="shrink-0 rounded-chip border border-border bg-background px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                        Current
-                      </span>
-                    </>
-                  ) : (
-                    <EntityRefLink
-                      entity="product"
-                      id={member.id}
-                      name={member.name}
-                      bare
-                      className="text-sm/snug break-words"
-                    />
-                  )}
-                </div>
+                <MemberName member={member} isCurrent={isCurrent} wrap />
                 {factKeys.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5 text-xs text-foreground">
                     {factKeys.map((key) => {
@@ -548,22 +588,69 @@ export function ProductGroupSection({
                   ) : null}
                 </div>
               </div>
-              <LazyMoreMenu
-                aria-label={`Actions for ${member.name}`}
-                size="icon-sm"
+              <MemberActionsMenu
+                member={member}
                 disabled={correctMutation.isPending}
-                stopPropagation
-                items={() => (
-                  <DropdownMenuItem onClick={() => handleRemoveMember(member)}>
-                    Not the same item
-                  </DropdownMenuItem>
-                )}
+                onRemove={handleRemoveMember}
               />
             </li>
           );
         })}
       </ul>
     </section>
+  );
+}
+
+export function SameItemAsDialog({
+  open,
+  onOpenChange,
+  productId,
+  productName,
+  brandId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  productId: ProductShortcode;
+  productName: string;
+  brandId: VendorShortcode;
+}) {
+  const queryClient = useQueryClient();
+  const groupMutation = useMutation({
+    ...productOperations.correctGroup.mutationOptions(),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(
+        productOperations.group.queryKey({ id: productId }),
+        updated,
+      );
+      void invalidateOperationTags(queryClient, ripple.product);
+      toast.success("Grouped products");
+      onOpenChange(false);
+    },
+    onError: (error) => showErrorToast(error),
+  });
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Same item as..."
+      description={`Pick another product of the same brand to group with ${productName}.`}
+      size="sm"
+      pending={groupMutation.isPending}
+    >
+      <SameBrandProductPicker
+        productId={productId}
+        brandId={brandId}
+        open={open}
+        disabled={groupMutation.isPending}
+        onPick={(pickedId) =>
+          groupMutation.mutate({
+            id: productId,
+            correction: { kind: "with", productId: pickedId },
+          })
+        }
+      />
+    </Overlay>
   );
 }
 

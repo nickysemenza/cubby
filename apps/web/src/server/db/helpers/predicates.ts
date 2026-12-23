@@ -37,3 +37,7 @@ export const actualExpenseSql = (alias: string): string =>
   `${alias}."future" = false`;
 export const plannedExpenseSql = (alias: string): string =>
   `${alias}."future" = true`;
+
+/** Generic / Unbranded is a system Vendor that names no maker to group by. */
+export const namesMakerSql = (alias = "brand") =>
+  sql`${sql.identifier(alias)}."systemKey" IS NULL`;

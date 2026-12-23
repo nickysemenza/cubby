@@ -5,13 +5,12 @@ import type { KitComponentRowOut } from "@cubby/schemas/product-components";
 
 import {
   attachFoldedGroupMeta,
+  attachTreeStatus,
   foldedGroupRowKey,
   foldedGroupRowOf,
   type LoadedFoldedMembers,
+  rowGroupDiffOf,
   rowGroupFoldOf,
-} from "~/entity/hooks/use-folded-group-members";
-import {
-  attachTreeStatus,
   serverTreeStatusOf,
 } from "~/entity/hooks/use-server-tree-children";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
@@ -39,6 +38,8 @@ export type ProductTreeRow = ProductListItem & {
   componentQuantity?: number;
   /** Present only on a read-only folded product-group header row. */
   foldedGroup?: NonNullable<ListGroupFold>;
+  /** Present on an opened folded-group member: what distinguishes it (e.g. "16 oz", "Blue"). */
+  foldedMemberDiff?: string;
   subRows?: ProductTreeRow[];
 };
 
@@ -76,9 +77,14 @@ export const groupComponentsByParent = (
 function ordinaryProductRow(
   item: ProductListItem,
   componentsByParent: Map<string, KitComponentRowOut[]>,
+  foldedMemberDiff?: string,
 ): ProductTreeRow {
   const components = componentsByParent.get(item.id);
-  const row: ProductTreeRow = { ...item, rowKey: item.id };
+  const row: ProductTreeRow = {
+    ...item,
+    rowKey: item.id,
+    ...(foldedMemberDiff ? { foldedMemberDiff } : {}),
+  };
   if (!components || components.length === 0) return row;
   return {
     ...row,
@@ -112,7 +118,13 @@ export const buildProductTreeRows = (
     const memberRows: ProductTreeRow[] = [];
     if (loaded) {
       for (const member of loaded.items) {
-        memberRows.push(ordinaryProductRow(member, componentsByParent));
+        memberRows.push(
+          ordinaryProductRow(
+            member,
+            componentsByParent,
+            rowGroupDiffOf(member),
+          ),
+        );
       }
       if (loaded.status) {
         const statusRow: ProductTreeRow = {

@@ -64,6 +64,8 @@ interface UseTableConfigOptions<TData extends RowData> {
    * renderers via table meta — client rows only cover loaded pages.
    */
   serverTotals?: ServerTotals;
+  /** Unselected matching records inside collapsed folded Product groups. */
+  closedGroupUnselectedCount?: number;
   /** Filters-menu fields for declared filters no column hosts. */
   filterFields?: readonly FilterBarField[];
   /**
@@ -119,6 +121,7 @@ export function useTableConfig<TData extends RowData>({
   adaptiveColumns,
   scrollRestorationId,
   serverTotals,
+  closedGroupUnselectedCount,
   filterFields,
   rowContentVersion,
   valueChangeScope,
@@ -220,6 +223,9 @@ export function useTableConfig<TData extends RowData>({
     };
     if (serverTotals) {
       Object.assign(meta, { serverTotals });
+    }
+    if (closedGroupUnselectedCount) {
+      Object.assign(meta, { closedGroupUnselectedCount });
     }
     if (filterFields?.length) {
       Object.assign(meta, { filterFields });
@@ -334,6 +340,7 @@ export function useTableConfig<TData extends RowData>({
     enableSorting,
     totalCount,
     serverTotals,
+    closedGroupUnselectedCount,
     filterFields,
     rowContentVersion,
     valueChangeScope,

@@ -1,6 +1,5 @@
 import {
-  productGroupFactKey,
-  type ProductGroupFactKey,
+  productGroupFoldKind,
   type ProductGroupFacts,
 } from "@cubby/schemas/product-group";
 import type {
@@ -12,35 +11,6 @@ export interface ProductGroupMembership {
   brandId: string;
   groupKey: string;
   facts: ProductGroupFacts;
-}
-
-const SIZE_ONLY_KEYS = new Set<ProductGroupFactKey>([
-  "amount",
-  "count",
-  "size",
-]);
-
-const normalizeFact = (value: string | undefined): string =>
-  (value ?? "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-
-function foldKindForFacts(
-  factsList: readonly ProductGroupFacts[],
-): "sizes" | "versions" {
-  const differing: ProductGroupFactKey[] = [];
-  for (const key of productGroupFactKey.options) {
-    let anyPresent = false;
-    const distinct = new Set<string>();
-    for (const facts of factsList) {
-      const normalized = normalizeFact(facts[key]?.value);
-      if (normalized) anyPresent = true;
-      distinct.add(normalized);
-    }
-    if (anyPresent && distinct.size > 1) differing.push(key);
-  }
-  return differing.length > 0 &&
-    differing.every((key) => SIZE_ONLY_KEYS.has(key))
-    ? "sizes"
-    : "versions";
 }
 
 /** Extract the Product shortcode of a search result group, or null for non-Products. */
@@ -113,9 +83,37 @@ export function foldSearchResultGroups(
     out[slot.index] = {
       ...leader,
       foldedSiblings: slot.siblings,
-      foldedKind: foldKindForFacts(slot.factsList),
+      foldedKind: productGroupFoldKind(slot.factsList),
     };
   }
 
+  return out;
+}
+
+/**
+ * Command menu has no inline disclosure, so keep folded siblings as separate
+ * directly selectable results right after their leader.
+ */
+export function unfoldSearchGroupsForCommandMenu(
+  groups: readonly SearchResultGroup[],
+): SearchResultGroup[] {
+  const out: SearchResultGroup[] = [];
+  for (const group of groups) {
+    const siblings = group.foldedSiblings;
+    if (!siblings || siblings.length === 0) {
+      out.push(group);
+      continue;
+    }
+    const { foldedSiblings: _, foldedKind: __, ...leader } = group;
+    out.push(leader);
+    for (const sibling of siblings) {
+      out.push({
+        kind: "entity",
+        key: `${sibling.primary.entityKind}:${sibling.primary.id}`,
+        primary: sibling.bestMatch,
+        linkedProduct: null,
+      });
+    }
+  }
   return out;
 }

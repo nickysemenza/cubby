@@ -1,6 +1,7 @@
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import {
   listGroupByDimensionsSchema,
+  listGroupDiffSchema,
   listGroupFoldSchema,
   listResultMembership,
   listChildCountSchema,
@@ -82,7 +83,10 @@ const withChildCount = (schema: SelectedEnvelopeSchema) => {
   return nested;
 };
 const extendGroupFold = (schema: SelectedEnvelopeSchema) =>
-  schema.extend({ groupFold: listGroupFoldSchema });
+  schema.extend({
+    groupFold: listGroupFoldSchema,
+    groupDiff: listGroupDiffSchema,
+  });
 const foldedSchemas = new WeakMap<
   SelectedEnvelopeSchema,
   ReturnType<typeof extendGroupFold>
@@ -179,8 +183,11 @@ export function defineListOperations<
         rows,
         fields,
       );
-      const selectedWithFold =
-        input.foldGroups === true ? withGroupFolds(selected, rows) : selected;
+      const wantsFoldFields =
+        input.foldGroups === true || input.foldGroupLeaderId !== undefined;
+      const selectedWithFold = wantsFoldFields
+        ? withGroupFolds(selected, rows)
+        : selected;
       const selectedSchema = selectedFieldEnvelopeSchema(
         binding.schemas.list,
         fields,
@@ -191,10 +198,9 @@ export function defineListOperations<
         parseNesting(binding, input.nesting).scope === "flat"
           ? selectedSchema
           : withChildCount(selectedSchema);
-      const outputSchema =
-        input.foldGroups === true
-          ? withGroupFoldSchema(baseOutputSchema)
-          : baseOutputSchema;
+      const outputSchema = wantsFoldFields
+        ? withGroupFoldSchema(baseOutputSchema)
+        : baseOutputSchema;
       const enveloped = await publicFieldEnvelopeRows({
         db: context.db,
         entity: binding.entity,

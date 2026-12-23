@@ -89,9 +89,9 @@ import {
   useEntityActions,
 } from "../actions/entity-actions";
 import { EntityDisplayImagesProvider } from "../entity-media/entity-display-images";
-import { foldedGroupRowOf } from "../hooks/use-folded-group-members";
 import type { InfiniteScrollControls } from "../hooks/use-infinite-table-list";
 import {
+  foldedGroupRowOf,
   serverTreeBatchOf,
   serverTreeStatusOf,
 } from "../hooks/use-server-tree-children";

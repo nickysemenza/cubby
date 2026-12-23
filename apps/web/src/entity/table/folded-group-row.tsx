@@ -1,8 +1,9 @@
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
+import type { ReactNode } from "react";
 
 import { EntityIcon } from "~/entity/entities";
-import type { FoldedGroupMeta } from "~/entity/hooks/use-folded-group-members";
+import type { FoldedGroupMeta } from "~/entity/hooks/use-server-tree-children";
 import { rowLineClasses } from "~/ui/data-ink/table/density";
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
@@ -34,11 +35,10 @@ export function FoldedGroupRow<TItem extends RowData>({
   const toggleLabel = `${expanded ? "Collapse" : "Expand"} ${group.name}, ${countLabel}`;
   const toggle = () => row.getToggleExpandedHandler()();
 
-  const content = (columnId: string) => {
-    const meta = row
-      .getVisibleCells()
-      .find((cell) => cell.column.id === columnId)?.column.columnDef.meta;
+  type Cell = ReturnType<typeof row.getVisibleCells>[number];
 
+  const renderCell = (cell: Cell): ReactNode => {
+    const columnId = cell.column.id;
     if (columnId === "image" || columnId === "images") {
       return group.imageUrl ? (
         <Image
@@ -57,8 +57,7 @@ export function FoldedGroupRow<TItem extends RowData>({
         </span>
       );
     }
-
-    if (meta?.entityColumnRole === "identity") {
+    if (cell.column.columnDef.meta?.entityColumnRole === "identity") {
       return (
         <div
           className="flex min-w-0 items-center gap-1.5"
@@ -93,62 +92,38 @@ export function FoldedGroupRow<TItem extends RowData>({
         </div>
       );
     }
-
-    if (
-      (columnId === "brandName" || columnId === "brandId") &&
-      group.brandName
-    ) {
-      return (
-        <span className="block truncate text-xs text-muted-foreground">
-          {group.brandName}
-        </span>
-      );
-    }
-
-    if (columnId === "categoryId" && group.categoryLabel) {
-      return (
-        <span className="block truncate text-xs text-muted-foreground">
-          {group.categoryLabel}
-        </span>
-      );
-    }
-
-    return null;
+    const secondary =
+      columnId === "brandName" || columnId === "brandId"
+        ? group.brandName
+        : columnId === "categoryId"
+          ? group.categoryLabel
+          : null;
+    return secondary ? (
+      <span className="block truncate text-xs text-muted-foreground">
+        {secondary}
+      </span>
+    ) : null;
   };
 
   const visibleCells = [
     ...row.getStartVisibleCells(),
     ...row.getCenterVisibleCells(),
-  ].filter((cell) => !unpaintedColumns.has(cell.column.id));
-  const endCells = row.getEndVisibleCells();
-
-  const hasContent = (columnId: string) => {
-    const meta = row
-      .getVisibleCells()
-      .find((cell) => cell.column.id === columnId)?.column.columnDef.meta;
-    if (columnId === "image" || columnId === "images") return true;
-    if (meta?.entityColumnRole === "identity") return true;
-    if (
-      (columnId === "brandName" || columnId === "brandId") &&
-      group.brandName
-    ) {
-      return true;
-    }
-    if (columnId === "categoryId" && group.categoryLabel) return true;
-    return false;
-  };
+  ]
+    .filter((cell) => !unpaintedColumns.has(cell.column.id))
+    .map((cell) => ({ cell, node: renderCell(cell) }));
+  const endCells = row
+    .getEndVisibleCells()
+    .map((cell) => ({ cell, node: renderCell(cell) }));
 
   const identityIdx = visibleCells.findIndex(
-    (cell) => cell.column.columnDef.meta?.entityColumnRole === "identity",
+    ({ cell }) => cell.column.columnDef.meta?.entityColumnRole === "identity",
   );
-  // Span the leader title + count pill across immediately following empty cells
-  // (plus the trailing spacer and empty end cells when nothing sits after it)
-  // so long names stay legible at both 1280px and 390px without summing data.
+  // Span leader title + count pill across immediately following empty cells.
   let spanEndExclusive = identityIdx >= 0 ? identityIdx + 1 : -1;
   if (identityIdx >= 0) {
     while (
       spanEndExclusive < visibleCells.length &&
-      !hasContent(visibleCells[spanEndExclusive]!.column.id)
+      visibleCells[spanEndExclusive]!.node === null
     ) {
       spanEndExclusive += 1;
     }
@@ -156,7 +131,7 @@ export function FoldedGroupRow<TItem extends RowData>({
   const spansThroughSpacer =
     identityIdx >= 0 && spanEndExclusive === visibleCells.length;
   const spansThroughEnd =
-    spansThroughSpacer && endCells.every((cell) => !hasContent(cell.column.id));
+    spansThroughSpacer && endCells.every(({ node }) => node === null);
   const identityColSpan =
     identityIdx >= 0
       ? spanEndExclusive -
@@ -166,7 +141,7 @@ export function FoldedGroupRow<TItem extends RowData>({
       : 1;
 
   const paint = (
-    cell: ReturnType<typeof row.getVisibleCells>[number],
+    { cell, node }: { cell: Cell; node: ReactNode },
     colSpan?: number,
   ) => (
     <TableCell
@@ -181,7 +156,7 @@ export function FoldedGroupRow<TItem extends RowData>({
       )}
     >
       <div className={lines.cellContentClass}>
-        <div className="min-w-0">{content(cell.column.id)}</div>
+        <div className="min-w-0">{node}</div>
       </div>
     </TableCell>
   );
@@ -206,15 +181,15 @@ export function FoldedGroupRow<TItem extends RowData>({
         }
       }}
     >
-      {visibleCells.map((cell, index) => {
-        if (identityIdx >= 0 && index > identityIdx && index < spanEndExclusive)
-          return null;
-        return paint(cell, index === identityIdx ? identityColSpan : undefined);
-      })}
+      {visibleCells.map((entry, index) =>
+        identityIdx >= 0 && index > identityIdx && index < spanEndExclusive
+          ? null
+          : paint(entry, index === identityIdx ? identityColSpan : undefined),
+      )}
       {spansThroughSpacer ? null : (
         <TableCell data-spacer aria-hidden className={cellClassName} />
       )}
-      {spansThroughEnd ? null : endCells.map((cell) => paint(cell))}
+      {spansThroughEnd ? null : endCells.map((entry) => paint(entry))}
     </TableRow>
   );
 }

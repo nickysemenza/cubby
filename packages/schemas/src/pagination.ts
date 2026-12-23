@@ -404,6 +404,9 @@ export const listGroupFoldSchema = z
   .optional();
 export type ListGroupFold = z.infer<typeof listGroupFoldSchema>;
 
+/** Short differing fact label (e.g. "16 oz", "Blue") attached to opened folded-group members. */
+export const listGroupDiffSchema = z.string().min(1).optional();
+
 export function buildPaginatedResponse<T>(
   pagination: PaginationParams,
   data: T[],

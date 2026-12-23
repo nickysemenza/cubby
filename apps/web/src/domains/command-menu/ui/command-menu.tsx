@@ -14,10 +14,7 @@ import * as React from "react";
 import { z } from "zod";
 
 import { installFeatures } from "~/domains/registry";
-import {
-  foldedSiblingsLabel,
-  productFamilySummary,
-} from "~/domains/search/ui/product-family";
+import { productFamilySummary } from "~/domains/search/ui/product-family";
 import {
   buildVisibleSearchScopes,
   searchScopeCounts,
@@ -52,6 +49,7 @@ import {
 } from "~/entity/presentation/search-utils";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { unfoldSearchGroupsForCommandMenu } from "~/server/generic/search/service/product-group-fold";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EqualsIcon } from "~/ui/icons/equals.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
@@ -954,15 +952,17 @@ function SearchResultsList({
   }
   if (!hasResults || isLoading || !results) return null;
 
+  const visibleResults = unfoldSearchGroupsForCommandMenu(results);
+
   return (
     <CommandGroup
       heading={
         scopeLabel
-          ? `${scopeLabel} (${results.length})`
-          : `Best matches (${results.length})`
+          ? `${scopeLabel} (${visibleResults.length})`
+          : `Best matches (${visibleResults.length})`
       }
     >
-      {results.map((group) => (
+      {visibleResults.map((group) => (
         <UnifiedSearchRow
           key={group.key}
           group={group}
@@ -990,7 +990,6 @@ function UnifiedSearchRow({
   const item = group.primary;
   const matchHit = group.kind === "product" ? group.bestMatch : group.primary;
   const entityLabel = entities[item.entityKind].label;
-  const foldLabel = foldedSiblingsLabel(group);
   const contextText = formatSearchContextText(
     [
       item.typeHint,
@@ -1012,15 +1011,8 @@ function UnifiedSearchRow({
     >
       <SearchResultMedia item={item} />
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate text-sm font-medium text-foreground">
-            <HighlightMatch text={item.title} terms={matchHit.matchTerms} />
-          </span>
-          {foldLabel ? (
-            <span className="shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums">
-              {foldLabel}
-            </span>
-          ) : null}
+        <div className="truncate text-sm font-medium text-foreground">
+          <HighlightMatch text={item.title} terms={matchHit.matchTerms} />
         </div>
         <div className="truncate text-xs text-muted-foreground">
           <span>{entityLabel}</span>

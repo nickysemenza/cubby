@@ -1,11 +1,12 @@
 import {
   LIST_BATCH_COMMAND_LIMIT,
   type ListBatch,
+  type ListGroupFold,
   type ListNesting,
 } from "@cubby/schemas/pagination";
 import { useQueries, type QueryFunctionContext } from "@tanstack/react-query";
 import type { ExpandedState, OnChangeFn, RowData } from "@tanstack/react-table";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 
 import type {
@@ -97,6 +98,66 @@ function batchScopeOf(id: string): ListNesting | null {
     : null;
 }
 
+/** Metadata attached by identity to a read-only folded Product group header row. */
+export interface FoldedGroupMeta {
+  leaderId: string;
+  count: number;
+  kind: "sizes" | "versions";
+  name: string;
+  brandName: string | null;
+  categoryLabel: string | null;
+  imageUrl: string | null;
+}
+
+const foldedRows = new WeakMap<object, FoldedGroupMeta>();
+
+export const attachFoldedGroupMeta = <T extends object>(
+  row: T,
+  meta: FoldedGroupMeta,
+): T => {
+  foldedRows.set(row, meta);
+  return row;
+};
+
+export const foldedGroupRowOf = (row: RowData): FoldedGroupMeta | undefined =>
+  typeof row === "object" && row !== null ? foldedRows.get(row) : undefined;
+
+const FOLDED_ROW_KEY_PREFIX = "group:";
+
+export const foldedGroupRowKey = (leaderId: string): string =>
+  `${FOLDED_ROW_KEY_PREFIX}${leaderId}`;
+
+const foldedLeaderIdFromRowKey = (rowKey: string): string | null =>
+  rowKey.startsWith(FOLDED_ROW_KEY_PREFIX)
+    ? rowKey.slice(FOLDED_ROW_KEY_PREFIX.length)
+    : null;
+
+const groupFoldFieldSchema = z.object({
+  groupFold: z
+    .object({
+      count: z.number().int().min(2),
+      kind: z.enum(["sizes", "versions"]),
+    })
+    .optional(),
+});
+
+export const rowGroupFoldOf = (
+  row: unknown,
+): NonNullable<ListGroupFold> | undefined =>
+  groupFoldFieldSchema.safeParse(row).data?.groupFold;
+
+const groupDiffFieldSchema = z.object({
+  groupDiff: z.string().min(1).optional(),
+});
+
+export const rowGroupDiffOf = (row: unknown): string | undefined =>
+  groupDiffFieldSchema.safeParse(row).data?.groupDiff;
+
+export interface LoadedFoldedMembers<TData> {
+  items: TData[];
+  status?: ServerTreeChildStatus;
+}
+
 const NO_PAGES: Readonly<Record<string, number>> = {};
 const NO_EXPANDED: Readonly<Record<string, boolean>> = {};
 
@@ -120,6 +181,7 @@ export function useServerTreeChildren<TData extends { id: string }>({
   batches = false,
   scope,
   planFor,
+  memberPlanFor,
 }: {
   enabled: boolean;
   /** The entity declares `list.tree.batch`: scopes fold automatic siblings. */
@@ -131,16 +193,26 @@ export function useServerTreeChildren<TData extends { id: string }>({
     pageIndex: number,
     narrow?: ScopedPlanNarrowing,
   ) => ListQueryPlan<TData>;
+  /** When set, row keys prefixed with `group:` load folded Product group members. */
+  memberPlanFor?: (leaderId: string, pageIndex: number) => ListQueryPlan<TData>;
 }) {
   const [state, setState] = useState({
     scope,
     expanded: NO_EXPANDED,
     pages: NO_PAGES,
   });
+  // Cache of loaded member IDs per leader under the active scope so collapsing
+  // a folded group keeps its ticked members selected until filters/sort change.
+  const [loadedIdsState, setLoadedIdsState] = useState<{
+    scope: string;
+    byLeader: ReadonlyMap<string, ReadonlySet<string>>;
+  }>({ scope, byLeader: new Map() });
   // Reset during render, not in an effect: the stale expansion must never
   // issue a children read under the new filters.
   if (state.scope !== scope)
     setState({ scope, expanded: NO_EXPANDED, pages: NO_PAGES });
+  if (loadedIdsState.scope !== scope)
+    setLoadedIdsState({ scope, byLeader: new Map() });
 
   const expandedIds = useMemo(
     () =>
@@ -153,25 +225,39 @@ export function useServerTreeChildren<TData extends { id: string }>({
   );
   const requests = useMemo(
     () =>
-      expandedIds.flatMap((parentId) =>
-        Array.from({ length: state.pages[parentId] ?? 1 }, (_, pageIndex) => ({
-          parentId,
-          pageIndex,
-          plan: planFor(
-            batchScopeOf(parentId) ??
-              (batches
-                ? { scope: "children", parentId, batches: true }
-                : { scope: "children", parentId }),
+      expandedIds.flatMap((parentId) => {
+        const leaderId = memberPlanFor
+          ? foldedLeaderIdFromRowKey(parentId)
+          : null;
+        if (memberPlanFor && leaderId === null) return [];
+        return Array.from(
+          { length: state.pages[parentId] ?? 1 },
+          (_, pageIndex) => ({
+            parentId,
+            leaderId,
             pageIndex,
-          ),
-        })),
-      ),
-    [batches, expandedIds, planFor, state.pages],
+            plan:
+              leaderId !== null && memberPlanFor
+                ? memberPlanFor(leaderId, pageIndex)
+                : planFor(
+                    batchScopeOf(parentId) ??
+                      (batches
+                        ? { scope: "children", parentId, batches: true }
+                        : { scope: "children", parentId }),
+                    pageIndex,
+                  ),
+          }),
+        );
+      }),
+    [batches, expandedIds, memberPlanFor, planFor, state.pages],
   );
   const combine = useCallback((results: ChildResult<TData>[]) => results, []);
   const results = useQueries({
-    queries: requests.map(({ plan }) => ({
-      queryKey: [...plan.queryKey, "__tree_children__"],
+    queries: requests.map(({ plan, leaderId }) => ({
+      queryKey: [
+        ...plan.queryKey,
+        leaderId !== null ? "__folded_group__" : "__tree_children__",
+      ],
       meta: plan.meta,
       queryFn: ({ signal, client, queryKey }: QueryFunctionContext) =>
         plan.execute(
@@ -243,7 +329,9 @@ export function useServerTreeChildren<TData extends { id: string }>({
                   loadMore: () => loadMore(parentId),
                 }
               : undefined;
-      byParent.set(parentId, {
+      const leaderId = foldedLeaderIdFromRowKey(parentId);
+      const storageKey = leaderId ?? parentId;
+      byParent.set(storageKey, {
         items,
         ...(status ? { status } : {}),
         ...(meta?.batches ? { batches: meta.batches } : {}),
@@ -251,6 +339,30 @@ export function useServerTreeChildren<TData extends { id: string }>({
     }
     return byParent;
   }, [loadMore, requests, results]);
+
+  useEffect(() => {
+    if (!memberPlanFor || childrenByParent.size === 0) return;
+    setLoadedIdsState((current) => {
+      let next: Map<string, Set<string>> | null = null;
+      for (const [leaderId, entry] of childrenByParent) {
+        if (entry.items.length === 0) continue;
+        const existing = current.byLeader.get(leaderId);
+        const missing = entry.items.some((item) => !existing?.has(item.id));
+        if (!missing) continue;
+        if (!next) {
+          next = new Map(
+            [...current.byLeader].map(([key, ids]) => [key, new Set(ids)]),
+          );
+        }
+        const set = next.get(leaderId) ?? new Set<string>();
+        for (const item of entry.items) set.add(item.id);
+        next.set(leaderId, set);
+      }
+      return next ? { scope: current.scope, byLeader: next } : current;
+    });
+  }, [childrenByParent, memberPlanFor]);
+
+  const loadedIdsByLeader = loadedIdsState.byLeader;
 
   const onExpandedChange = useCallback<OnChangeFn<ExpandedState>>(
     (updater) =>
@@ -337,6 +449,8 @@ export function useServerTreeChildren<TData extends { id: string }>({
   return {
     expanded: state.expanded,
     onExpandedChange,
+    childrenByParent,
+    loadedIdsByLeader,
     attach,
     readBatchMembers,
   };

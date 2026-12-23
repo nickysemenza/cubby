@@ -1,7 +1,11 @@
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
-import { comparableUnitPrices, verifiedFacts } from "./product-group-facts";
+import {
+  comparableUnitPrices,
+  sortProductGroupMembers,
+  verifiedFacts,
+} from "./product-group-facts";
 import {
   candidateSets,
   cleanSplit,
@@ -268,5 +272,75 @@ describe("product group plan", () => {
     const sets = candidateSets(items, () => false);
     expect(sets.every((set) => set.length <= MAX_CANDIDATES)).toBe(true);
     expect(sets.flat()).toHaveLength(60);
+  });
+
+  it("orders group members by comparable net quantity or apparel size, falling back to name", () => {
+    const masses = sortProductGroupMembers([
+      {
+        id: "3",
+        name: "Bramble Oats 2 lb",
+        size: "2 lb",
+        color: null,
+        facts: { amount: { value: "2 lb", from: "size" } },
+      },
+      {
+        id: "1",
+        name: "Bramble Oats 8 oz",
+        size: "8 oz",
+        color: null,
+        facts: { amount: { value: "8 oz", from: "size" } },
+      },
+      {
+        id: "2",
+        name: "Bramble Oats 1 lb",
+        size: "1 lb",
+        color: null,
+        facts: { amount: { value: "1 lb", from: "size" } },
+      },
+    ]);
+    expect(masses.map((m) => m.id)).toEqual(["1", "2", "3"]);
+
+    const apparel = sortProductGroupMembers([
+      {
+        id: "xl",
+        name: "Bramble Apron XL",
+        size: "XL",
+        color: null,
+        facts: { size: { value: "XL", from: "size" } },
+      },
+      {
+        id: "s",
+        name: "Bramble Apron S",
+        size: "S",
+        color: null,
+        facts: { size: { value: "S", from: "size" } },
+      },
+      {
+        id: "m",
+        name: "Bramble Apron M",
+        size: "M",
+        color: null,
+        facts: { size: { value: "M", from: "size" } },
+      },
+    ]);
+    expect(apparel.map((m) => m.id)).toEqual(["s", "m", "xl"]);
+
+    const colors = sortProductGroupMembers([
+      {
+        id: "s",
+        name: "Bramble Mug Slate",
+        size: null,
+        color: "Slate",
+        facts: { color: { value: "Slate", from: "color" } },
+      },
+      {
+        id: "b",
+        name: "Bramble Mug Blue",
+        size: null,
+        color: "Blue",
+        facts: { color: { value: "Blue", from: "color" } },
+      },
+    ]);
+    expect(colors.map((m) => m.id)).toEqual(["b", "s"]);
   });
 });

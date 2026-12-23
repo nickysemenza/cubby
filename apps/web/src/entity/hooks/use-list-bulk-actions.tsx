@@ -217,6 +217,7 @@ export function ListBulkActionBar<TData extends { id: string }>({
   selectAllMatching,
   resolveSelectedRows,
   disabled = false,
+  closedGroupUnselectedCount = 0,
 }: {
   table: Table<TData>;
   config?: BulkActionsConfig<TData>;
@@ -224,6 +225,7 @@ export function ListBulkActionBar<TData extends { id: string }>({
   selectAllMatching?: BulkActionBarProps<TData>["selectAllMatching"];
   resolveSelectedRows?: (ids: string[]) => Promise<Row<TData>[]>;
   disabled?: boolean;
+  closedGroupUnselectedCount?: number;
 }) {
   const [isResolving, setIsResolving] = useState(false);
   const selectionKey = JSON.stringify(
@@ -243,6 +245,7 @@ export function ListBulkActionBar<TData extends { id: string }>({
     <BulkActionBar
       selectedCount={state.selectedCount}
       selectedRows={selectedRows}
+      closedGroupUnselectedCount={closedGroupUnselectedCount}
       moneyTotals={
         incomplete
           ? undefined

@@ -101,6 +101,7 @@ export const actionVerbs = {
   importPhotos: { label: "Import photos...", icon: PhotosIcon },
   setProjectUses: { label: "Set project uses...", icon: MaintenanceIcon },
   linkArtists: { label: "Link artists...", icon: ArtistIcon },
+  groupWithProduct: { label: "Same item as...", icon: LinkIcon },
   setTradeCost: { label: "Set trade cost...", icon: ReimbursementIcon },
   reclassify: { label: "Reclassify selected...", icon: SyncIcon },
   linkToPurchase: { label: "Link to this Purchase", icon: LinkIcon },

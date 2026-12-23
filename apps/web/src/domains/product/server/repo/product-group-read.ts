@@ -15,11 +15,14 @@ import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/r
 import { loadProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
-import { comparableUnitPrices } from "./product-group-facts";
+import {
+  comparableUnitPrices,
+  sortProductGroupMembers,
+} from "./product-group-facts";
 
 const memberRow = z.object({
   id: productId,
@@ -43,18 +46,21 @@ export async function readProductGroup(
   >(sql`
     SELECT p.id, p.shortcode, p.name, p.size, p.color, coalesce(entry.facts, '{}'::jsonb) AS facts
     FROM "Product" own
+    LEFT JOIN "Vendor" brand ON brand.id = own."brandId" AND ${namesMakerSql("brand")}
     LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
     JOIN "Product" p ON p.id = own.id OR (
-      p."brandId" = own."brandId" AND ${notDeleted("p")} AND p.id IN (
+      brand.id IS NOT NULL AND p."brandId" = own."brandId" AND ${notDeleted("p")} AND p.id IN (
         SELECT peer."productId" FROM "ProductCatalogEntry" peer
         WHERE peer."groupKey" = held."groupKey"))
     LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
     WHERE own.id = ${id}::uuid AND ${notDeleted("own")}
     ORDER BY p.name, p.id`);
-  const members = z.array(memberRow).parse(rows);
-  const own = members.find((member) => member.id === id);
+  const parsedMembers = z.array(memberRow).parse(rows);
+  const own = parsedMembers.find((member) => member.id === id);
   if (!own) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-  if (members.length < 2) return { productId: own.shortcode, members: [] };
+  if (parsedMembers.length < 2)
+    return { productId: own.shortcode, members: [] };
+  const members = sortProductGroupMembers(parsedMembers);
 
   const ids = members.map((member) => member.id);
   const [covers, quantities, paid] = await Promise.all([

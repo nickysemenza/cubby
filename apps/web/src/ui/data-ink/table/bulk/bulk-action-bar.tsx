@@ -49,6 +49,8 @@ export interface BulkActionBarProps<TData extends RowData> {
   disabled?: boolean;
   /** Eligibility is checked against resolved records before any action runs. */
   selectionIncomplete?: boolean;
+  /** Unselected matching records inside collapsed folded Product groups. */
+  closedGroupUnselectedCount?: number;
 }
 
 /** Ghost-on-ink chips: the bar's verbs sit on the inverted Sunroom pill. */
@@ -77,6 +79,7 @@ export function BulkActionBar<TData extends RowData>({
   selectAllMatching,
   disabled = false,
   selectionIncomplete = false,
+  closedGroupUnselectedCount = 0,
 }: BulkActionBarProps<TData>) {
   if (selectedCount === 0) return null;
 
@@ -135,6 +138,13 @@ export function BulkActionBar<TData extends RowData>({
     >
       <span className="min-w-0 shrink font-mono text-xs font-normal tabular-nums max-sm:whitespace-normal">
         {formatCount(selectedCount)} selected
+        {closedGroupUnselectedCount > 0 ? (
+          <span className="text-background/75">
+            {" "}
+            · {formatCount(closedGroupUnselectedCount)} in closed groups not
+            selected
+          </span>
+        ) : null}
         {moneyTotals?.map((total) => (
           <span key={total.columnId}>
             {" "}

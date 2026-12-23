@@ -1,6 +1,7 @@
 import { displayImagesField } from "@cubby/schemas/display-images";
 import {
   listChildCountSchema,
+  listGroupDiffSchema,
   listGroupFoldSchema,
 } from "@cubby/schemas/pagination";
 import { z } from "zod";
@@ -22,21 +23,30 @@ export const withChildCounts = <Row>(
       : Object.assign({}, row, { childCount });
   });
 
-const groupFoldRowSchema = z.object({ groupFold: listGroupFoldSchema });
+const groupFoldRowSchema = z.object({
+  groupFold: listGroupFoldSchema,
+  groupDiff: listGroupDiffSchema,
+});
 /**
- * A folded product-group leader's `groupFold` rollup is a list-row fact only
- * present on opt-in folded web reads; carry it from each source row onto its
- * parsed row.
+ * A folded product-group leader's `groupFold` rollup (or an opened member's
+ * `groupDiff` label) is a list-row fact only present on opt-in folded web
+ * reads; carry it from each source row onto its parsed row.
  */
 export const withGroupFolds = <Row>(
   parsed: readonly Row[],
   source: readonly unknown[],
 ): Row[] =>
   parsed.map((row, index) => {
-    const { groupFold } = groupFoldRowSchema.parse(source[index] ?? {});
-    return groupFold === undefined
-      ? row
-      : Object.assign({}, row, { groupFold });
+    const { groupFold, groupDiff } = groupFoldRowSchema.parse(
+      source[index] ?? {},
+    );
+    if (groupFold === undefined && groupDiff === undefined) return row;
+    return Object.assign(
+      {},
+      row,
+      groupFold === undefined ? {} : { groupFold },
+      groupDiff === undefined ? {} : { groupDiff },
+    );
   });
 
 const displayImagesRowSchema = z.object({

@@ -1,6 +1,9 @@
-import { productListItemOut } from "@cubby/schemas/entities/product";
+import {
+  productDetailOut,
+  productListItemOut,
+} from "@cubby/schemas/entities/product";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { productShortcode } from "@cubby/schemas/identifiers";
+import { productShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
 import { productArtistRefOut } from "@cubby/schemas/product-read-fields";
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
@@ -55,6 +58,9 @@ const ProductDiscardDialog = lazy(() =>
 const ProductArtistsDialog = lazy(() =>
   named(import("./product-artists-editor"), "ProductArtistsDialog"),
 );
+const SameItemAsDialog = lazy(() =>
+  named(import("./product-group-table"), "SameItemAsDialog"),
+);
 
 const addToInventory = lazyEntityActionModule(
   () => import("./add-to-inventory-action"),
@@ -62,6 +68,74 @@ const addToInventory = lazyEntityActionModule(
 
 const singleRow = (rows: readonly EntityActionRow[]) =>
   rows.length === 1 ? rows[0] : undefined;
+
+function brandIdOfRow(
+  row: EntityActionRow,
+): z.infer<typeof vendorShortcode> | null {
+  if (!("fields" in row) || !row.fields || typeof row.fields !== "object") {
+    return null;
+  }
+  const parsed = productDetailOut.shape.fields.shape.brandId.safeParse(
+    (row.fields as Record<string, unknown>).brandId,
+  );
+  return parsed.success ? (fieldValueOf(parsed.data) ?? null) : null;
+}
+
+function useSameItemAsAction(): EntityActionHandles {
+  const [target, setTarget] = useState<{
+    id: z.infer<typeof productShortcode>;
+    name: string;
+    brandId: z.infer<typeof vendorShortcode>;
+  } | null>(null);
+
+  const stage = (row: EntityActionRow) => {
+    const parsedId = productShortcode.safeParse(row.id);
+    const brandId = brandIdOfRow(row);
+    if (!parsedId.success || !brandId) return false;
+    const rawName =
+      typeof row.name === "string" && row.name.trim()
+        ? row.name
+        : parsedId.data;
+    setTarget({ id: parsedId.data, name: rawName, brandId });
+    return true;
+  };
+
+  return {
+    availability: ({ rows }: EntityActionResolutionContext) => {
+      const row = singleRow(rows);
+      return row && brandIdOfRow(row)
+        ? { status: "available" }
+        : { status: "hidden" };
+    },
+    run: async (rows) => {
+      const row = singleRow(rows);
+      return { success: row !== undefined && stage(row) };
+    },
+    rowMenuItem: (row) =>
+      brandIdOfRow(row) ? (
+        <VerbMenuItem
+          verb="groupWithProduct"
+          onSelect={(event) => {
+            event.stopPropagation();
+            stage(row);
+          }}
+        />
+      ) : null,
+    dialog: target !== null && (
+      <Suspense fallback={null}>
+        <SameItemAsDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setTarget(null);
+          }}
+          productId={target.id}
+          productName={target.name}
+          brandId={target.brandId}
+        />
+      </Suspense>
+    ),
+  };
+}
 
 function useLinkArtistsAction(): EntityActionHandles {
   const [target, setTarget] = useState<{
@@ -304,6 +378,15 @@ export const plugin = defineEntityWebPlugin("product")({
       ...addToInventory((m) => m.useAddToInventoryAction),
     }),
     ...productRosterEntityActionDefinitions,
+    defineEntityAction({
+      verb: "groupWithProduct",
+      entities: ["product"],
+      arity: "single",
+      surfaces: ["detail"],
+      group: "lifecycle",
+      priority: 35,
+      use: useSameItemAsAction,
+    }),
     defineEntityAction({
       verb: "linkArtists",
       entities: ["product"],
