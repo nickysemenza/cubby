@@ -13,7 +13,7 @@ import { externalSource } from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, vendorAccount } from "~/server/db/schema";
 
-import { buildKnownIndex } from "./known-index";
+import { buildKnownIndex, knownIndexVersion } from "./known-index";
 
 // Every member, Vendor, order number, and URL here is synthetic.
 describe("buildKnownIndex", () => {
@@ -243,5 +243,61 @@ describe("buildKnownIndex", () => {
       ),
     ).toBe(true);
     expect(hashes.has(await knownIndexHash(`url:${evictedUrl}`))).toBe(false);
+  });
+
+  it("changes version exactly when the member's index rows change", async () => {
+    const { db, actor } = ctx;
+    const party = await insert(db, "ledgerParty", {
+      kind: "member",
+      userId: actor.userId,
+      name: "Synthetic member",
+    });
+    const other = await insert(db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other member",
+    });
+    const shop = await insert(db, "vendor", { name: "Synthetic shop" });
+    const order = async (ledgerPartyId: typeof party.id, orderId: string) => {
+      const account = await insert(db, "vendorAccount", {
+        ledgerPartyId,
+        vendorId: shop.id,
+      });
+      return insert(db, "purchase", {
+        displayLabel: "Synthetic order",
+        date: "2026-12-01",
+        vendorId: shop.id,
+        vendorAccountId: account.id,
+        orderId,
+      });
+    };
+    const version = () =>
+      knownIndexVersion(db, {
+        userId: actor.userId,
+        ledgerPartyId: party.id,
+      });
+    const empty = await version();
+    const own = await order(party.id, "SYN-1");
+    const added = await version();
+    expect(added).not.toBe(empty);
+    expect(await version()).toBe(added);
+    await order(other.id, "SYN-2");
+    expect(await version()).toBe(added);
+
+    const edit = (values: { orderId?: string; deletedAt?: Date }) =>
+      repositoryQueries(db)
+        .update(purchase)
+        .set(values)
+        .where(eq(purchase.id, own.id));
+    await edit({ orderId: "SYN-3" });
+    const renamed = await version();
+    expect(renamed).not.toBe(added);
+    await edit({ deletedAt: new Date("2026-12-04T00:00:00Z") });
+    expect(await version()).toBe(empty);
+
+    await insert(db, "recipe", {
+      name: "Synthetic recipe",
+      sourceUrl: "https://recipes.example/one",
+    });
+    expect(await version()).not.toBe(empty);
   });
 });

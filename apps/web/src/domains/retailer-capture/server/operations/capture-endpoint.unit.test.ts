@@ -1,7 +1,6 @@
 import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserClipOut,
-  type BrowserCompanionConfig,
 } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
@@ -80,13 +79,14 @@ const clipped = (deduped: boolean): BrowserClipOut => ({
   enrichment: null,
 });
 
-const config: BrowserCompanionConfig = {
+const buildIndex = vi.fn(async () => ({ hashes: [] }));
+const config: Awaited<ReturnType<CaptureEndpointDeps["config"]>> = {
   version: 2,
   member: { name: "Synthetic member" },
   grant: { id: GRANT_ID, deviceLabel: grantRow.deviceLabel },
   settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
   effectiveDeniedDomains: [],
-  knownIndex: { hashes: [] },
+  knownIndex: { version: "1", build: buildIndex },
   quietHours: { timeZone: "America/Los_Angeles", startHour: 23, endHour: 7 },
 };
 
@@ -405,9 +405,12 @@ describe("GET /api/capture/config", () => {
     expect(etag).toMatch(/^W\/"[0-9a-f]{32}"$/u);
     expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
     expect(first.body).toMatchObject({ version: 2, grant: { id: GRANT_ID } });
+    buildIndex.mockClear();
     const again = await get(handlers, { "if-none-match": etag! });
     expect(again.status).toBe(304);
     expect(again.body).toBeNull();
+    // An unchanged config never pays for building the index.
+    expect(buildIndex).not.toHaveBeenCalled();
     expect(again.headers.get("etag")).toBe(etag);
   });
 
@@ -421,6 +424,11 @@ describe("GET /api/capture/config", () => {
     const changed = await get(handlers, { "if-none-match": etag });
     expect(changed.status).toBe(200);
     expect(changed.headers.get("etag")).not.toBe(etag);
+    deps.config.mockResolvedValueOnce({
+      ...config,
+      knownIndex: { ...config.knownIndex, version: "2" },
+    });
+    expect((await get(handlers, { "if-none-match": etag })).status).toBe(200);
   });
 
   it("passes automaticSetup through when present and validates when omitted", async () => {
