@@ -812,18 +812,17 @@ async function writeItemization(
   if (!observation || isBrowserReviewHeld(observation.extraction))
     return refuse("needs_member", "The order needs a member's review.");
 
-  const parts =
-    amounts &&
-    (await joinItemizationParts(tx, actor, observation, {
-      target,
-      before,
-      orderSubjects,
-      amounts,
-      cardLastFour: facts.cardEndings.length === 1 ? facts.cardEndings[0]! : "",
-    }));
+  const parts = await joinItemizationParts(tx, actor, observation, {
+    target,
+    orderSubjects,
+    amounts,
+    cardLastFour: facts.cardEndings.length === 1 ? facts.cardEndings[0]! : "",
+  });
   if (parts && "refused" in parts) return refuse(parts.refused, parts.detail);
+  let placeholderId = placeholderOf(before)?.id;
   if (parts) {
     ({ others, parties } = parts);
+    ({ placeholderId } = parts.joined);
     await checkMoney(await loadItemizationGraph(tx, target.id, orderSubjects));
   }
   const partIds = parts?.purchaseIds ?? [];
@@ -833,7 +832,7 @@ async function writeItemization(
 
   const [outcome] = await settle(tx, [observation], {
     actor,
-    placeholderId: placeholderOf(before)?.id,
+    placeholderId,
   });
   const createdExpenseIds = settledLines(
     outcome,

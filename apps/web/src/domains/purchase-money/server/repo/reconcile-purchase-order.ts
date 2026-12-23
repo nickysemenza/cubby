@@ -883,6 +883,9 @@ export async function loadProtectedExpenseIds(
   tx: Database,
   expenseIds: readonly ExpenseId[],
   placeholderId = "",
+  /** On these, no merge of their Purchases is an edit, nor is the mark that
+   * the undo of an itemization leaves. */
+  placeholderIds: readonly string[] = [placeholderId],
 ): Promise<Set<string>> {
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
@@ -907,6 +910,9 @@ export async function loadProtectedExpenseIds(
           // a member edit. The undo leaves its own decision on the Expense.
           sql`NOT coalesce(jsonb_exists(${auditLog.changes}, 'replacedByItemization'), false)`,
           sql`NOT (${auditLog.entityId}::text = ${placeholderId} AND coalesce(${auditLog.changes} - ARRAY${harmless} = '{}', false))`,
+          sql`NOT (${auditLog.entityId}::text = ANY(${textArrayParam(placeholderIds)}) AND ${auditLog.changes} - 'purchaseId' = '{}' AND EXISTS (
+            SELECT 1 FROM ${entityIdentity} WHERE ${entityIdentity.id}::text = ${auditLog.changes} #>> '{purchaseId,from}'
+              AND ${entityIdentity.mergedIntoId}::text = ${auditLog.changes} #>> '{purchaseId,to}'))`,
         ),
       ),
     q
@@ -918,6 +924,7 @@ export async function loadProtectedExpenseIds(
           inArray(decisionCurrentState.subject, subjects),
           ne(decisionCurrentState.kind, "release"),
           sql`NOT (${decisionCurrentState.subject} = ${`expense:${placeholderId}`} AND ${decisionCurrentState.slot} IN ${harmless})`,
+          sql`NOT (${decisionCurrentState.subjectKey} = ANY(${textArrayParam(placeholderIds)}) AND ${decisionCurrentState.slot} = ${"itemization"})`,
         ),
       ),
     q

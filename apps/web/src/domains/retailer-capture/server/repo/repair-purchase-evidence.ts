@@ -7,6 +7,7 @@ import {
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
+import { withSeveralPlaceholders } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { verifiedPosting } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
@@ -339,6 +340,7 @@ export async function repairPurchaseEvidence(
     repairSources(db, member, purchaseIds),
     orderListings(db, member, inArray(purchase.id, purchaseIds)),
   ]);
+  const several = await withSeveralPlaceholders(db, purchaseIds);
   const ids = [
     ...new Set(
       [...expenses, ...links, ...contents].flatMap((row) =>
@@ -448,9 +450,10 @@ export async function repairPurchaseEvidence(
       });
       return {
         forGaps,
-        // Nothing booked, or only the one line a bank charge left behind.
+        // Nothing booked, or only the lines its bank charges left behind.
         itemsMissing:
           !lines.length ||
+          several.has(id) ||
           isReplaceableBankLumpPurchase(
             lines.map((row) => ({
               ...row,
