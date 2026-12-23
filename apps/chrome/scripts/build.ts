@@ -17,6 +17,7 @@ import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { commitUrl } from "@cubby/schemas/values/repository";
 import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,20 +54,19 @@ function gitBuildLabel() {
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repo, ...args], {
       encoding: "utf8",
+      env: { ...process.env, TZ: "America/Los_Angeles" },
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   try {
     const hash = git("rev-parse", "HEAD");
-    const date = new Date(git("show", "-s", "--format=%cI")).toLocaleString(
-      "en-US",
-      {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: "America/Los_Angeles",
-      },
+    const date = git(
+      "show",
+      "-s",
+      "--format=%cd",
+      "--date=format-local:%b %-d, %Y, %-I:%M %p",
     );
     const dirty = git("status", "--porcelain", "--untracked-files=normal");
-    return `<a href="https://github.com/nickysemenza/cubby/commit/${hash}" target="_blank" rel="noreferrer">${hash.slice(0, 8)}</a>${dirty ? " · dirty" : ""} · ${date}`;
+    return `<a href="${commitUrl(hash)}" target="_blank" rel="noreferrer">${hash.slice(0, 8)}</a>${dirty ? " · dirty" : ""} · ${date}`;
   } catch {
     return "source archive";
   }

@@ -3,11 +3,12 @@ import { existsSync } from "node:fs";
 import { glob, readFile } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 
+import { sourceFileUrl } from "@cubby/schemas/values/repository";
+
 import { type EntityArtifacts, tsModule } from "./artifacts.ts";
 
 import { PLAYBOOK_SKILLS, SKILLS_ROOT } from "./playbook-skills.ts";
 
-const GITHUB_BLOB = "https://github.com/nickysemenza/cubby/blob/main/";
 const LINK = /(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/gu;
 const PLAYBOOK_SKILL_SET = new Set<string>(PLAYBOOK_SKILLS);
 
@@ -237,7 +238,7 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
         const target = targets.get(raw);
         if (!target) return whole;
         if (!sources.has(target.path)) {
-          return `[${text}](${GITHUB_BLOB}${target.path}${target.anchor})`;
+          return `[${text}](${sourceFileUrl(target.path)}${target.anchor})`;
         }
         if (owner && ownerPrefix && fromRel) {
           if (target.path.startsWith(ownerPrefix)) {

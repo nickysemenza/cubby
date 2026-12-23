@@ -1,4 +1,5 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
+import { commitUrl, REPOSITORY_URL } from "@cubby/schemas/values/repository";
 import { cn } from "cn";
 import type { RefObject } from "react";
 
@@ -17,8 +18,6 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { Row } from "~/ui/surfaces/row";
-
-const repositoryUrl = "https://github.com/nickysemenza/cubby";
 
 export function SidebarBuildPopover({
   metadata,
@@ -85,7 +84,7 @@ export function SidebarBuildPopover({
             <dd className="font-mono text-xs">
               {hasCommit ? (
                 <a
-                  href={`${repositoryUrl}/commit/${commit}`}
+                  href={commitUrl(commit)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className={linkClass}
@@ -119,7 +118,7 @@ export function SidebarBuildPopover({
           </Button>
         )}
         <a
-          href={repositoryUrl}
+          href={REPOSITORY_URL}
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Open repository on GitHub"
@@ -157,7 +156,7 @@ export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
             {buildDate && `${buildDate} · `}
             <span>{metadata.branch}</span>@
             <a
-              href={`${repositoryUrl}/commit/${metadata.commit}`}
+              href={commitUrl(metadata.commit)}
               target="_blank"
               rel="noopener noreferrer"
               title={`View ${metadata.branch}@${metadata.commit} on GitHub`}
@@ -187,7 +186,7 @@ export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
         </Row>
         <Row align="center" gap="sm">
           <a
-            href={repositoryUrl}
+            href={REPOSITORY_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="-m-2 inline-flex min-h-11 min-w-11 items-center justify-center p-2 text-muted-foreground transition-colors hover:text-foreground sm:m-0 sm:min-h-0 sm:min-w-0 sm:p-0"
