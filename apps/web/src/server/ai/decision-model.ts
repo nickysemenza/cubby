@@ -68,7 +68,6 @@ import {
 import { call, runEffect, Thrown, traced } from "~/server/lib/effect-runtime";
 
 import { buildClairicRequest, runClairicExtraction } from "./clairic-model";
-import { aiWorkDeferral, withCooperativeAiWork } from "./cooperative-work";
 import {
   DECISION_CONTEXT_BYTE_LIMIT,
   type BatchedChoiceResponse,
@@ -83,7 +82,7 @@ import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import {
   gatewayProviderStop,
   nativeInferenceFunding,
-  isGatewayAdmissionWait,
+  waitsForCapacity,
 } from "./gateway-egress-client";
 import { modelAskSpecFor } from "./model-ask-spec";
 import { retainModelMedia } from "./model-media";
@@ -709,10 +708,9 @@ async function sendDecisionRequest(
           operation: ctx.operation,
           gatewayLogId: gateway?.gatewayLogId,
         });
-        return recordUsage(
-          undefined,
-          isGatewayAdmissionWait(thrown) || aiWorkDeferral(thrown) !== null,
-        ).pipe(Effect.andThen(refused(failure)));
+        return recordUsage(undefined, waitsForCapacity(thrown)).pipe(
+          Effect.andThen(refused(failure)),
+        );
       }),
       Effect.tap((parsed) => recordUsage(parsed)),
       Effect.withSpan("ai.decision.request", {
@@ -854,7 +852,6 @@ async function settleDecisionChoices<T>(
   items: readonly T[],
   questionFor: (item: T) => DecisionChoiceArgs,
   options: {
-    cooperative?: boolean;
     runInContext?: (
       item: T,
       execute: () => Promise<DecisionChoiceResult>,
@@ -865,31 +862,24 @@ async function settleDecisionChoices<T>(
   const batch = new DecisionRequestBatch(args.length);
   const cache = new AiResponseCacheBatch(args.length);
   const usages = new Map<AiRunContext, number>();
-  const settle = async () => {
-    const run = () =>
-      Promise.allSettled(
-        args.map((item, index) => {
-          if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
-          const execute = () =>
-            runDecisionChoiceInternal(item, {
-              batch,
-              cache,
-              index,
-              usageGroup: usages.get(item.usage)!,
-            }).finally(() => {
-              cache.ready(index);
-              batch.ready(index);
-            });
-          return options.runInContext
-            ? options.runInContext(items[index]!, execute)
-            : execute();
-        }),
-      );
-    return run();
-  };
-  const settled = await (options.cooperative
-    ? withCooperativeAiWork(settle)
-    : settle());
+  const settled = await Promise.allSettled(
+    args.map((item, index) => {
+      if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
+      const execute = () =>
+        runDecisionChoiceInternal(item, {
+          batch,
+          cache,
+          index,
+          usageGroup: usages.get(item.usage)!,
+        }).finally(() => {
+          cache.ready(index);
+          batch.ready(index);
+        });
+      return options.runInContext
+        ? options.runInContext(items[index]!, execute)
+        : execute();
+    }),
+  );
   return settled.map((result, index) => ({ ...result, item: items[index]! }));
 }
 
