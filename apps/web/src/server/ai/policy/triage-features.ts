@@ -4,6 +4,7 @@
  * (a repo) and the triage funnel both read these, and only the funnel places
  * a call.
  */
+import { HIGH_CONFIDENCE_PROBABILITY } from "@cubby/schemas/ai-evaluation";
 import {
   financialTransactionKind,
   type FinancialTransactionKind,
@@ -23,7 +24,6 @@ export const DEFAULT_TRIAGE_MAX_COST_MICROS = 2_000_000;
 export const SPENDING_AUTO_APPLY_CAP_MINOR = 100_000n;
 /** Non-spending movements auto-apply strictly below $5,000.00. */
 export const NON_SPENDING_AUTO_APPLY_CAP_MINOR = 500_000n;
-export const HIGH_CONFIDENCE_THRESHOLD = 0.85;
 
 /**
  * Kinds held to the spending cap. A distinct duplicate verdict books a new
@@ -55,7 +55,7 @@ export function isAutoApplyEligible(input: {
   threshold?: number;
   allowAnyAmount?: boolean;
 }): boolean {
-  if (input.confidence < (input.threshold ?? HIGH_CONFIDENCE_THRESHOLD))
+  if (input.confidence < (input.threshold ?? HIGH_CONFIDENCE_PROBABILITY))
     return false;
   if (input.allowAnyAmount || input.kind === "duplicate_attach") return true;
   const amount =
