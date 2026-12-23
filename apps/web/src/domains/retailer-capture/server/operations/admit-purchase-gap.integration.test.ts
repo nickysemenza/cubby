@@ -2064,6 +2064,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       home: Awaited<ReturnType<typeof household>>,
       purchaseId: PurchaseId,
       text: string,
+      linked = true,
     ) {
       const checksum = "a".repeat(64);
       const mail = await syntheticRetainedMail(ctx.db, {
@@ -2087,9 +2088,15 @@ describe("a repair Run that Cubby starts by itself", () => {
       });
       const [stored] = await q()
         .update(email)
-        .set({ classification: "related", status: "completed" })
+        .set({
+          classification: "related",
+          status: "completed",
+          orderKeys: ["SYN-1001"],
+          mailKeysChecksum: checksum,
+        })
         .where(eq(email.id, mail.emailId))
         .returning({ shortcode: email.shortcode });
+      if (!linked) return parseShortcodeFor("email", stored!.shortcode);
       const event = await insertAndReturn(ctx.db, orderMailEvent, {
         orderMailId: mail.id,
         event: "placed",
@@ -2266,6 +2273,17 @@ ${printed}`;
         await expect(saveFrom(ready)).rejects.toThrow(
           /Itemize this purchase first/,
         );
+      });
+
+      it("takes no receipt mail that nothing links, though it carries the number", async () => {
+        const ready = await readyToItemize({ checked: false });
+        const { home, target, text, itemize } = ready;
+        const cited = await receiptMail(home, target.id, text, false);
+        const asked = () => itemize("first", undefined, cited);
+        expect(await asked()).toMatchObject({ reason: "wrong_store" });
+        // The same mail serves a Run the member started.
+        await q().update(run).set({ trigger: "manual" });
+        expect(await asked()).toMatchObject({ status: "applied" });
       });
 
       it.each([

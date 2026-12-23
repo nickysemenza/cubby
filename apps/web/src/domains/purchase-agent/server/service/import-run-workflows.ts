@@ -187,9 +187,10 @@ save what they prove and report the rest with citations.
       as printed. Never compute or guess a value. Use null when the page prints
       none. Leave out items printed as unavailable, out of stock, removed or not
       charged. ${WEIGHED_ITEM_RULE}
-      When no order page can be read, for example behind a sign-in, and a
-      receipt mail linked to the purchase prints the whole order, send its
-      \`emailShortcode\` instead of \`pageRef\`.
+      When no order page is known, read the receipts in \`emails\` before
+      browsing. When no order page is known or can be read, and one of them
+      prints the whole order, send its \`emailShortcode\` instead of
+      \`pageRef\`. One marked unlinked may be another order's.
       Once it is applied, call \`inspect_target_purchase\` once for the new
       Expense shortcodes. When it is refused, that is
       the result: skip b, and still do c and d.

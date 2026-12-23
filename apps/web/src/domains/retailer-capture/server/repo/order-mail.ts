@@ -1,13 +1,29 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import {
   mailboxClassification,
   type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
-import { and, eq, isNotNull, or, sql } from "drizzle-orm";
+import { moneyToMinor } from "@cubby/schemas/values/money";
+import {
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import {
   hydrateRetainedMailRows,
@@ -17,6 +33,9 @@ import {
 import { hasMailForwardingEvidence } from "~/domains/purchase-import/server/policy/mail-owner";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import {
@@ -28,45 +47,74 @@ import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { email, orderMail, vendor, vendorAccount } from "~/server/db/schema";
+import {
+  email,
+  orderMail,
+  purchase,
+  vendor,
+  vendorAccount,
+} from "~/server/db/schema";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderAuthentication } from "../policy/mail-authentication";
 import { printsAmount, refuse } from "../policy/printed-order";
-import { repairReceiptSourcesSql, unboundReceipt } from "./repair-receipt";
+import { isUnattended } from "../policy/unattended-repair";
+import { memberOwnsPurchase } from "./purchase-scope";
+import {
+  freeReceipt,
+  repairReceiptSourcesSql,
+  settledReceipt,
+} from "./repair-receipt";
 
 /** A receipt mail as the evidence for an itemization, in place of a page. */
 
-type Scope = Pick<RepairScope, "loaded" | "target">;
+type Scope = Pick<RepairScope, "target"> & {
+  loaded: Pick<RepairScope["loaded"], "member" | "run">;
+};
 
 /** More mails than this near a purchase are too many to tell apart. */
 const MAX_MAILS = 12;
 
+/** The order numbers read from a mail's current text. */
+const currentKeys = sql<
+  string[] | null
+>`CASE WHEN ${email.mailKeysChecksum} = ${email.checksum} AND jsonb_typeof(${email.orderKeys}) = 'array' THEN ${email.orderKeys} END`;
+
 /**
- * The mails linked to a purchase and, when it has no order number, the store's
- * other mails near its date, any of which could be its receipt instead.
+ * The mails linked to a purchase, and the store's free mails near its date
+ * that could be its receipt: those with its order number or, when it has none,
+ * those without another purchase's.
  */
 async function storeMails(tx: Database, { loaded, target }: Scope) {
-  const { member } = loaded;
+  const { member, run } = loaded;
   const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source)`;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
-  const near =
-    target.orderId === null && target.date
-      ? and(
-          sql`${email.receivedAt} >= ${day(-ORDER_BANK_MATCH_WINDOW_DAYS)} AND ${email.receivedAt} < ${day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)}`,
-          sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
-          unboundReceipt,
-        )
-      : sql`false`;
-  const own = and(
-    eq(email.ledgerPartyId, member.ledgerPartyId),
-    notDeleted(email),
-  );
   const vendorIds = [
     target.vendorId,
     ...(await loadSiblingVendorIds(tx, target.vendorId)),
   ];
+  const names = (key: SQL) => sql`coalesce(${currentKeys} ? (${key}), false)`;
+  const unbound = target.date
+    ? and(
+        gte(email.receivedAt, day(-ORDER_BANK_MATCH_WINDOW_DAYS)),
+        lt(email.receivedAt, day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)),
+        target.orderId
+          ? names(sql`${normalizeOrderKey(target.orderId)}`)
+          : sql`NOT EXISTS (SELECT 1 FROM ${purchase} WHERE ${notDeleted("Purchase")} AND ${and(
+              ne(purchase.id, target.id),
+              inArray(purchase.vendorId, vendorIds),
+              isNotNull(purchase.orderId),
+              names(normalizedOrderIdSql(purchase.orderId)),
+            )})`,
+        sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
+        freeReceipt,
+      )
+    : sql`false`;
+  const own = and(
+    eq(email.ledgerPartyId, member.ledgerPartyId),
+    notDeleted(email),
+  );
   const rows = await repositoryQueries(tx)
     .select({
       emailId: email.id,
@@ -77,28 +125,42 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
       subject: email.subject,
       receivedAt: email.receivedAt,
       shortcode: email.shortcode,
-      orderKeys: email.orderKeys,
+      orderKeys: currentKeys,
+      status: email.status,
       linked,
+      /** Fit to be cited though nothing links it. Others are only rivals. A
+       * Run Cubby starts itself takes none. */
+      offered: sql<
+        boolean | null
+      >`${!isUnattended(run)} AND ${currentKeys} IS NOT NULL AND ${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
       stored: orderMail,
     })
     .from(email)
     .leftJoin(orderMail, retainedMailJoin)
     .where(
-      and(own, or(and(linked, isNotNull(orderMail.contentObjectKey)), near)),
+      and(own, or(and(linked, isNotNull(orderMail.contentObjectKey)), unbound)),
     )
     .orderBy(email.id);
   const senders = await senderProofVendors(
     tx,
     rows.map(({ sender }) => sender),
   );
-  const sent = rows.filter(({ sender }) => {
-    const proven = senders.get(senderAddress(sender) ?? "");
-    return !!proven && vendorIds.includes(proven.id);
-  });
+  const sent: typeof rows = [];
+  for (const row of rows) {
+    const proven = senders.get(senderAddress(row.sender) ?? "");
+    if (!proven || !vendorIds.includes(proven.id)) continue;
+    // A parcel can make it another purchase's, as `reconcileEmail` links them.
+    const shipped = row.linked
+      ? []
+      : await findPurchasesForEmailViaShipment(tx, row.emailId, true);
+    if (shipped.every((id) => id === target.id)) sent.push(row);
+  }
   return {
     vendorIds,
     mails: sent.flatMap(({ stored, ...mail }) =>
-      stored?.contentObjectKey ? [{ ...stored, ...mail }] : [],
+      stored?.contentObjectKey
+        ? [{ ...stored, ...mail, contentObjectKey: stored.contentObjectKey }]
+        : [],
     ),
     /** Mails that could be its receipt too, but have no stored copy. */
     unread: sent.filter(({ stored }) => !stored?.contentObjectKey),
@@ -106,6 +168,87 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
 }
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
 export type LoadedMail = StoreMail & { content: RetainedMailContent };
+
+/** The mails a Run may read and cite though nothing links them to its
+ * purchase. */
+export async function offeredMails(
+  db: Database,
+  { member, run }: Pick<RepairScope["loaded"], "member" | "run">,
+  purchaseId: string,
+) {
+  const [target] = await repositoryQueries(db)
+    .select()
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", purchaseId)),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      ),
+    );
+  if (!target) return [];
+  const { mails } = await storeMails(db, { loaded: { member, run }, target });
+  if (mails.length > MAX_MAILS) return [];
+  return mails
+    .filter(({ linked, offered }) => offered && !linked)
+    .map((mail) => ({
+      emailId: mail.emailId,
+      shortcode: mail.shortcode,
+      subject: mail.subject?.slice(0, 240) ?? null,
+      orderMailId: mail.id,
+      checksum: mail.rawChecksum,
+      contentObjectKey: mail.contentObjectKey,
+    }));
+}
+
+/**
+ * Whether another purchase of the store, with the same amount and no other
+ * order number, was made or paid nearer to the day a mail came. Renewals can
+ * share a number, an amount and the printed day. Either order's tip may have
+ * been charged apart. A purchase whose own mails all name another order is of
+ * that one.
+ */
+async function nearerPurchase(
+  tx: Database,
+  { loaded, target }: Scope,
+  vendorIds: VendorId[],
+  order: ItemizePurchaseRequest["order"],
+  rest: bigint | undefined,
+  came: string,
+) {
+  const day = sql`${came}::date`;
+  const key = normalizeOrderKey(order.orderId);
+  const total = sql`${String(moneyToMinor(order.total))}::numeric`;
+  const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
+    WITH facts AS (
+      SELECT p.id, p."orderId" AS number, p."statedTotalMinor" AS stated, sum(a."amountMinor") AS paid,
+        (SELECT sum(e."costMinor") FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")}) AS spent,
+        least(abs(p.date - ${day}), min(abs(coalesce(t."transactionDate", t."postedDate") - ${day}))) AS off
+      FROM "Purchase" p
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      LEFT JOIN "FinancialTransactionAllocation" a ON a."purchaseId" = p.id AND ${notDeleted("a")}
+      LEFT JOIN "FinancialTransaction" t ON t.id = a."transactionId"
+      WHERE ${notDeleted("p")} AND ${inArray(sql`p."vendorId"`, vendorIds)}
+        AND (p."orderId" IS NULL OR ${normalizedOrderIdSql(sql`p."orderId"`)} = ${key})
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`account."ledgerPartyId"`,
+          partyId: sql`${loaded.member.ledgerPartyId}::uuid`,
+        })}
+      GROUP BY p.id
+    )
+    SELECT other.id FROM facts own JOIN facts other
+      ON other.off < own.off AND ARRAY[other.stated, other.spent, other.paid]
+        && ARRAY[own.paid, ${total}, CASE WHEN own.paid = ${total} THEN ${rest === undefined ? null : String(rest)}::numeric END]
+    WHERE own.id = ${target.id}::uuid AND (other.number IS NOT NULL OR other.id NOT IN (
+      SELECT source."purchaseId"
+      FROM (${repairReceiptSourcesSql(sql`SELECT id FROM facts`, loaded.member, "navigate")}) source
+      JOIN "Email" ON "Email".id = source."emailId" AND ${notDeleted("Email")}
+      GROUP BY source."purchaseId"
+      HAVING bool_and(jsonb_array_length(coalesce(${currentKeys}, '[]')) > 0 AND NOT ${currentKeys} ? ${key})
+    )) LIMIT 1`);
+  return rows.length > 0;
+}
 
 /** Read the mails a request needs. Runs outside every transaction and lock. */
 export async function loadOrderMails(
@@ -124,6 +267,8 @@ export async function citedOrderMail(
   scope: Scope,
   { emailShortcode, order }: ItemizePurchaseRequest,
   loaded: readonly LoadedMail[],
+  /** The order's total without its tip, if it has one. */
+  rest: bigint | undefined,
   writing: boolean,
 ) {
   const { target } = scope;
@@ -146,16 +291,22 @@ export async function citedOrderMail(
     mails.some((row, at) => !matchesPreloadedMail(row, loaded[at]!))
   )
     refuse("page_unusable", "The purchase's mails changed while being read.");
-  const at = mails.findIndex(
-    ({ shortcode, linked }) => linked && shortcode === emailShortcode,
+  // Only the text was read before the lock. The rest is as it is now.
+  const current = mails.map((row, index) => ({
+    ...row,
+    content: loaded[index]!.content,
+  }));
+  const at = current.findIndex(
+    ({ shortcode, linked, offered }) =>
+      (linked || offered) && shortcode === emailShortcode,
   );
-  const mail = loaded[at];
+  const mail = current[at];
   if (!mail)
     return refuse(
       "wrong_store",
-      "This is not a receipt mail linked to this purchase that its store is proven to have sent.",
+      "This is not a receipt mail of this purchase that its store is proven to have sent.",
     );
-  const pages = loaded.map((entry) => mailPage(entry));
+  const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
   // Only the full stored copy keeps the provider's result.
   const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
@@ -193,7 +344,7 @@ export async function citedOrderMail(
   if (
     target.orderId === null &&
     (unread.some((other) => !sameOrder(other)) ||
-      loaded.some(
+      current.some(
         (other, index) =>
           index !== at &&
           !sameOrder(other) &&
@@ -203,6 +354,12 @@ export async function citedOrderMail(
     refuse(
       "several_matches",
       "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
+    );
+  const receivedOn = page.observedAt.slice(0, 10);
+  if (await nearerPurchase(tx, scope, vendorIds, order, rest, receivedOn))
+    refuse(
+      "several_matches",
+      "Another purchase of the same amount is nearer to the day this mail came, so it may be a renewal's.",
     );
   const [store] = await repositoryQueries(tx)
     .select({
@@ -227,10 +384,12 @@ export async function citedOrderMail(
     );
   return {
     page,
-    receivedOn: page.observedAt.slice(0, 10),
+    receivedOn,
+    linked: mail.linked,
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,
+      status: mail.status,
       externalKey: `${mail.provider}:${mail.mailboxId}:${mail.messageId}`,
     },
     vendor: {

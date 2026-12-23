@@ -118,6 +118,7 @@ export async function checkRecordedPayment(
     cardEndings,
     yearInferred,
     mailedOn,
+    mailLinked,
     tenderInferred,
     proof,
   }: {
@@ -125,6 +126,8 @@ export async function checkRecordedPayment(
     yearInferred: boolean;
     /** The day the mail came, when a mail is the evidence. */
     mailedOn?: string | undefined;
+    /** Whether the member or the import tied that mail to this purchase. */
+    mailLinked?: boolean | undefined;
     tenderInferred: boolean;
     proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
@@ -169,21 +172,30 @@ export async function checkRecordedPayment(
       "payments",
     );
   // Anyone can write a mail, and a stated total may come from this very one.
-  // One well before the payment only announces a charge.
+  // One well before the payment only announces a charge. One of an order placed
+  // after every payment is of a later order, such as a renewal. So may be one
+  // long after them, unless it is linked: a preorder ships late.
   if (
     mailedOn &&
     !(
-      payments.length &&
       payments.every(
         ({ paidAt }) =>
           paidAt &&
           plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
+      ) &&
+      payments.some(
+        ({ paidAt }) =>
+          paidAt &&
+          plainDateDaysBetween(paidAt, orderedAt) <= POSTING_WINDOW_DAYS &&
+          (mailLinked ||
+            plainDateDaysBetween(paidAt, mailedOn) <=
+              ORDER_BANK_MATCH_WINDOW_DAYS),
       )
     )
   )
     refuse(
       "needs_member",
-      "Cubby has no recorded payment for this mail, or only one from days after it came.",
+      "Cubby has no recorded payment for this mail, or only one from too long before or after it.",
     );
   if (
     (yearInferred || tenderInferred) &&

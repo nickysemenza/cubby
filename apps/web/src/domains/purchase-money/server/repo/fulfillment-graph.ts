@@ -1197,6 +1197,8 @@ export async function propagateShipmentPurchaseToShopOrders(
 export async function findPurchasesForEmailViaShipment(
   db: RepositoryQueryInput,
   emailId: EmailId,
+  /** Also those of another member, or deleted since. */
+  anyPurchase = false,
 ): Promise<PurchaseId[]> {
   const rows = await repositoryQueries(db).execute<{ purchaseId: string }>(sql`
     WITH email_shipments AS (
@@ -1270,15 +1272,17 @@ export async function findPurchasesForEmailViaShipment(
     SELECT DISTINCT sp."purchaseId"
     FROM shipment_purchases sp
     JOIN "Email" e ON e.id = sp."emailId" AND ${notDeleted("e")}
-    JOIN "Purchase" p ON p.id = sp."purchaseId" AND ${notDeleted("p")}
+    JOIN "Purchase" p ON p.id = sp."purchaseId"
     LEFT JOIN "VendorAccount" account
       ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE ${purchaseOwnerMatchesPartySql({
-      purchaserOverrideId: sql`p."purchaserOverrideId"`,
-      accountPartyId: sql`account."ledgerPartyId"`,
-      partyId: sql`e."ledgerPartyId"`,
-      mode: "allowUnowned",
-    })}
+    WHERE ${anyPurchase} OR (${notDeleted("p")} AND ${purchaseOwnerMatchesPartySql(
+      {
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+        mode: "allowUnowned",
+      },
+    )})
   `);
 
   return rows.rows.map((row) => parseEntityId("purchase", row.purchaseId));

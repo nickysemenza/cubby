@@ -211,6 +211,7 @@ import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import { provenLeads, searchInput } from "../repo/history-walk";
+import { offeredMails } from "../repo/order-mail";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
@@ -1921,6 +1922,19 @@ export async function loadPurchaseRepairContext(
       hasConnectedBrowser,
     },
   );
+  if (context.purchase) {
+    const { emails } = context.purchase;
+    const known = new Set(emails.map(({ shortcode }) => shortcode));
+    const offered = await offeredMails(db, loaded, input.purchaseId);
+    for (const { shortcode, subject } of offered)
+      if (!known.has(shortcode))
+        emails.push({
+          shortcode,
+          subject,
+          receiptAvailable: true,
+          unlinked: true,
+        });
+  }
   if (
     !context.initialUrl &&
     !context.purchase?.orderUrl &&
