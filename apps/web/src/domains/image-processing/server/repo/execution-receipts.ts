@@ -1,5 +1,5 @@
 import { activityExecutor } from "@cubby/schemas/activity";
-import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -70,7 +70,7 @@ export const imageExecutionReceipts = new QueryBuilder()
  * Execution receipts scoped to a known set of job IDs so Postgres filters via
  * `ImageProcessingEvent_job_time_idx` before `DISTINCT ON`.
  */
-export function imageExecutionReceiptsForJobs(jobIds: readonly string[]) {
+export function imageExecutionReceiptsForJobs(jobIds: readonly string[] | SQL) {
   return new QueryBuilder()
     .selectDistinctOn([text("id")], receiptColumns)
     .from(imageProcessingEvent)
