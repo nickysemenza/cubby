@@ -392,6 +392,10 @@ test("knownIndex lights up a green checkmark badge offline with zero network cal
       `<!doctype html><title>Known Mug</title><h1>Known Mug</h1><p>$24.00</p>`,
     );
     await connect(harness);
+    // The last call of a new connection, sent once its heartbeat is answered.
+    await expect
+      .poll(() => harness.mock.callsTo("commands/next").length)
+      .toBe(1);
     const callsBefore = harness.mock.calls.length;
     await visit(harness, `${knownUrl}?utm_source=newsletter&ref=home`);
     await expect
