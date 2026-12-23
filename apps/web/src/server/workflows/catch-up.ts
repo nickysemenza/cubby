@@ -143,7 +143,14 @@ async function hasPhaseActivitySince(
       case "shipments":
         return ["Shipment", "Purchase", "Vendor"];
       case "shop_orders":
-        return ["ShopOrder", "Purchase", "Email"];
+        // An order can also link through a Shipment that names it.
+        return [
+          "ShopOrder",
+          "Purchase",
+          "Email",
+          "Shipment",
+          "ShipmentSourceCapture",
+        ];
       case "shipment_emails":
         return ["Shipment", "Email"];
       case "photo_proposals":
@@ -177,6 +184,9 @@ async function hasPhaseActivitySince(
 
   const checks = tables.map((table) => {
     const quoted = sql.raw(`"${table}"`);
+    if (table === "ShipmentSourceCapture") {
+      return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "createdAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
+    }
     if (table === "Email") {
       return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz OR "projectionComputedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
     }

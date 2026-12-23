@@ -1,5 +1,7 @@
 import type { DerivedStoredInput } from "./definition/primitives";
 
+type PathStep = NonNullable<DerivedStoredInput["path"]>[number];
+
 const EMAIL_VIA_PURCHASE = {
   table: "EmailPurchaseLink",
   from: "purchaseId",
@@ -122,6 +124,120 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     targetWhere: { deletedAt: null },
     path: sourceClaimPurchases,
     columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
+  },
+];
+
+const REIMPORT = {
+  channel: "assignment",
+  field: "reimport-purchase",
+  kind: "set",
+};
+
+// Evidence keeps naming an absorbed Purchase, so reach every Purchase that
+// shares the written one's survivor. Entity itself is not captured: a merge or
+// its undo also writes the absorbed Purchase's deletedAt.
+const MERGED_PURCHASES: PathStep[] = [
+  {
+    table: "Entity",
+    from: "id",
+    to: "mergedIntoId",
+    recursive: { maxDepth: 1 },
+  },
+  {
+    table: "Entity",
+    from: "mergedIntoId",
+    to: "id",
+    recursive: { maxDepth: 1 },
+  },
+];
+
+/** Every way a Purchase supplies an Email's accepted order or mail link. */
+const EMAILS_LINKED_TO_PURCHASE: PathStep[][] = [
+  [
+    ...MERGED_PURCHASES,
+    { table: "SourceOrderObservation", from: "purchaseId", to: "emailId" },
+  ],
+  [
+    ...MERGED_PURCHASES,
+    {
+      table: "Decision",
+      from: "value",
+      fromJsonKey: "purchaseId",
+      to: "value",
+      jsonKey: "observationId",
+      where: REIMPORT,
+    },
+    { table: "SourceOrderObservation", from: "id", to: "emailId" },
+  ],
+  [
+    ...MERGED_PURCHASES,
+    {
+      table: "Decision",
+      from: "value",
+      fromJsonKey: "purchaseId",
+      to: "value",
+      jsonKey: "originalId",
+      where: { channel: "assignment" },
+      prefix: { field: "link:" },
+    },
+    { table: "Email", from: "orderMailId", to: "id" },
+  ],
+];
+
+/**
+ * What `emailLinkedSql` reads beyond the Email. Reach only the Emails whose
+ * evidence names the Purchase: a path through the household member reaches the
+ * whole mailbox and turns one Purchase edit into a sweep.
+ */
+export const EMAIL_LINKED_QUALITY_INPUTS: DerivedStoredInput[] = [
+  {
+    table: "SourceOrderObservation",
+    match: { emailId: "id" },
+    columns: ["emailId", "purchaseId", "ledgerPartyId"],
+  },
+  {
+    table: "Purchase",
+    match: { id: "id" },
+    columns: ["purchaserOverrideId", "vendorAccountId", "deletedAt"],
+    paths: EMAILS_LINKED_TO_PURCHASE,
+  },
+  {
+    table: "VendorAccount",
+    match: { id: "id" },
+    columns: ["ledgerPartyId", "deletedAt"],
+    paths: EMAILS_LINKED_TO_PURCHASE.map((path) => [
+      { table: "Purchase", from: "vendorAccountId", to: "id" },
+      ...path,
+    ]),
+  },
+  {
+    table: "Decision",
+    match: { id: "id" },
+    path: [
+      {
+        table: "Decision",
+        from: "id",
+        to: "value",
+        jsonKey: "observationId",
+        where: REIMPORT,
+      },
+      { table: "SourceOrderObservation", from: "id", to: "emailId" },
+    ],
+  },
+  // A link binds through its original; a member's link can outlive its event.
+  {
+    table: "Decision",
+    match: { id: "orderMailId" },
+    path: [
+      {
+        table: "Decision",
+        from: "id",
+        to: "value",
+        jsonKey: "originalId",
+        where: { channel: "assignment" },
+        prefix: { field: "link:" },
+      },
+    ],
   },
 ];
 

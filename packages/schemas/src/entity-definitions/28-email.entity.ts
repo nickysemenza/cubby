@@ -8,6 +8,7 @@ import {
 } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import {
+  EMAIL_LINKED_QUALITY_INPUTS,
   EMAIL_RELATIONSHIP_INPUTS,
   EMAIL_SHIPMENT_QUALITY_INPUTS,
 } from "./email-relationship-inputs";
@@ -1411,92 +1412,13 @@ const { definition, readSchemas } = defineEntityModel({
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
         {
-          table: "Purchase",
-          match: { id: "id" },
-          columns: ["vendorAccountId", "deletedAt"],
-          path: [
-            {
-              table: "Decision",
-              from: "value",
-              fromJsonKey: "purchaseId",
-              to: "value",
-              jsonKey: "eventId",
-              where: { channel: "assignment" },
-              prefix: { field: "link:" },
-            },
-            { table: "OrderMailEvent", from: "id", to: "orderMailId" },
-            { table: "Email", from: "orderMailId", to: "id" },
-          ],
-        },
-        {
-          table: "VendorAccount",
-          match: { id: "id" },
-          columns: ["ledgerPartyId", "deletedAt"],
-          path: [
-            { table: "Purchase", from: "vendorAccountId", to: "id" },
-            {
-              table: "Decision",
-              from: "value",
-              fromJsonKey: "purchaseId",
-              to: "value",
-              jsonKey: "eventId",
-              where: { channel: "assignment" },
-              prefix: { field: "link:" },
-            },
-            { table: "OrderMailEvent", from: "id", to: "orderMailId" },
-            { table: "Email", from: "orderMailId", to: "id" },
-          ],
-        },
-
-        {
           table: "Decision",
           match: { value: "orderMailId" },
           json: { key: "eventId" },
           where: { channel: "assignment" },
           path: [{ table: "OrderMailEvent", from: "id", to: "orderMailId" }],
         },
-
-        {
-          table: "ImportSourceClaim",
-          match: { ledgerPartyId: "ledgerPartyId" },
-        },
-        { table: "LedgerParty", match: { id: "ledgerPartyId" } },
-        {
-          table: "ImportSourceOrder",
-          match: { sourceClaimId: "id" },
-          path: [
-            { table: "ImportSourceClaim", from: "id", to: "ledgerPartyId" },
-            { table: "Email", from: "ledgerPartyId", to: "id" },
-          ],
-        },
         { table: "OrderMailEvent", match: { orderMailId: "orderMailId" } },
-        {
-          table: "Purchase",
-          match: { id: "id" },
-          path: [
-            {
-              table: "ImportSourceOrder",
-              from: "purchaseId",
-              to: "sourceClaimId",
-            },
-            { table: "ImportSourceClaim", from: "id", to: "ledgerPartyId" },
-            { table: "Email", from: "ledgerPartyId", to: "id" },
-          ],
-        },
-        {
-          table: "VendorAccount",
-          match: { id: "id" },
-          path: [
-            { table: "Purchase", from: "vendorAccountId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "purchaseId",
-              to: "sourceClaimId",
-            },
-            { table: "ImportSourceClaim", from: "id", to: "ledgerPartyId" },
-            { table: "Email", from: "ledgerPartyId", to: "id" },
-          ],
-        },
         { table: "OrderMail", match: { id: "orderMailId" } },
         {
           table: "OrderMailAttachment",
@@ -1504,6 +1426,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         { table: "EmailCandidateObservation", match: { emailId: "id" } },
         { table: "EmailClassificationObservation", match: { emailId: "id" } },
+        ...EMAIL_LINKED_QUALITY_INPUTS,
         ...EMAIL_SHIPMENT_QUALITY_INPUTS,
         // A completed mail import names its originals in `input.sources`.
         {

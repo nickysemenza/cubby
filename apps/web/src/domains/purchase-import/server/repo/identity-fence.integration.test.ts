@@ -1,6 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -28,6 +28,7 @@ import {
   inventoryEntry,
   product,
   purchase,
+  sourceOrderObservation,
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -657,6 +658,185 @@ describe("member prepare and commit identity fences", () => {
           ),
         ),
       ).rejects.toThrow("changed");
+    });
+
+    it("detects a conflicting vendor beyond the 20-row evidence preview and preserves distinct evidenceCount", async () => {
+      const { party, vendor: alpha } = await memberImportWorld(
+        ctx.db,
+        ctx.actor,
+      );
+      const { output: beta, entityId: betaId } = await createRepoEntity(
+        ctx,
+        "vendor",
+        {
+          name: "Synthetic Overflow Conflict Seller",
+          website: "https://overflow-conflict.example.test",
+        },
+      );
+      const sender = "orders@high-volume.example";
+      const q = getDb(ctx.db);
+      const mails: Array<{
+        id: typeof emailTable.$inferSelect.id;
+        shortcode: string;
+        checksum: string;
+      }> = [];
+      for (let index = 0; index < 21; index++) {
+        const retained = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: party.id,
+          messageId: `high-volume-${index}`,
+          checksum: checksum("e"),
+          sender: `"High Volume" <${sender.toUpperCase()}>`,
+        });
+        const [emailRow] = await q
+          .select({
+            id: emailTable.id,
+            shortcode: emailTable.shortcode,
+            checksum: emailTable.checksum,
+          })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, retained.id));
+        mails.push({
+          id: emailRow!.id,
+          shortcode: emailRow!.shortcode,
+          checksum: emailRow!.checksum,
+        });
+      }
+      // Sort by email.shortcode ascending so index 20 is guaranteed to fall
+      // after the 20-row preview ordered by (emailId, purchaseId, ...).
+      mails.sort((left, right) =>
+        left.shortcode < right.shortcode
+          ? -1
+          : left.shortcode > right.shortcode
+            ? 1
+            : 0,
+      );
+
+      let conflictPurchaseId: typeof purchase.$inferSelect.id | null = null;
+      let firstAlphaPurchaseId: typeof purchase.$inferSelect.id | null = null;
+      for (let index = 0; index < mails.length; index++) {
+        const mail = mails[index]!;
+        const isConflict = index === 20;
+        const sellerId = isConflict ? betaId : alpha.id;
+        const created = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: sellerId,
+          orderId: `HV-ORDER-${index}`,
+          purchaserOverrideId: party.id,
+        });
+        if (index === 0) firstAlphaPurchaseId = created.id;
+        if (isConflict) conflictPurchaseId = created.id;
+        await q.insert(sourceOrderObservation).values({
+          ledgerPartyId: party.id,
+          emailId: mail.id,
+          purchaseId: created.id,
+          vendorId: sellerId,
+          orderKey: `hv-order-${index}`,
+          sourceKind: "email",
+          sourceExternalKey: `hv-mail-${index}`,
+          checksum: mail.checksum,
+          contentFingerprint: checksum("f"),
+          productBindings: [],
+          extraction: {
+            status: "ready",
+            candidate: candidate(`HV-ORDER-${index}`),
+          },
+        });
+      }
+      // A second observation for the same (email, purchase) must not inflate
+      // the distinct 5-column evidenceCount.
+      await q.insert(sourceOrderObservation).values({
+        ledgerPartyId: party.id,
+        emailId: mails[0]!.id,
+        purchaseId: firstAlphaPurchaseId!,
+        vendorId: alpha.id,
+        orderKey: "hv-order-0-duplicate",
+        sourceKind: "email",
+        sourceExternalKey: "hv-mail-0-dup",
+        checksum: mails[0]!.checksum,
+        contentFingerprint: checksum("1"),
+        productBindings: [],
+        extraction: {
+          status: "ready",
+          candidate: candidate("HV-ORDER-0"),
+        },
+      });
+
+      const scopedShared = await readSenderAttributions(ctx.db, [sender]);
+      const unscopedShared = (await readSenderAttributions(ctx.db)).find(
+        (row) => row.sender === sender,
+      );
+      for (const attribution of [scopedShared[0], unscopedShared]) {
+        expect(attribution).toMatchObject({
+          sender,
+          state: "shared",
+          vendorId: null,
+          evidenceCount: 21,
+        });
+        expect(attribution?.evidence).toHaveLength(20);
+        // Confirm the conflicting vendor fell strictly outside the preview.
+        expect(
+          attribution?.evidence.every(
+            (item) => item.vendorId === alpha.shortcode,
+          ),
+        ).toBe(true);
+        expect(
+          attribution?.evidence.some((item) => item.vendorId === beta.id),
+        ).toBe(false);
+      }
+      expect(
+        await withTransaction(ctx.db, (tx) =>
+          learnAcceptedSenders(tx, ctx.actor, scopedShared),
+        ),
+      ).toEqual([]);
+
+      // Assigning alpha as owner must still report disputed despite alpha
+      // occupying all 20 preview rows, including under SERIALIZABLE isolation.
+      await q
+        .update(vendorTable)
+        .set({
+          orderEmailSenders: [sender],
+          orderEmailSenderPolicies: { [sender]: "confirmed" },
+        })
+        .where(eq(vendorTable.id, alpha.id));
+      const [serializableDisputed] = await withTransaction(
+        ctx.db,
+        async (tx) => {
+          await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`);
+          return readSenderAttributions(tx, [sender]);
+        },
+      );
+      const unscopedDisputed = (await readSenderAttributions(ctx.db)).find(
+        (row) => row.sender === sender,
+      );
+      for (const attribution of [serializableDisputed, unscopedDisputed]) {
+        expect(attribution).toMatchObject({
+          sender,
+          state: "disputed",
+          origin: "member",
+          vendorId: null,
+          evidenceCount: 21,
+        });
+        expect(attribution?.evidence).toHaveLength(20);
+        expect(
+          attribution?.evidence.every(
+            (item) => item.vendorId === alpha.shortcode,
+          ),
+        ).toBe(true);
+      }
+
+      // Soft-deleting the 21st conflicting purchase resolves the dispute.
+      await q
+        .update(purchase)
+        .set({ deletedAt: new Date() })
+        .where(eq(purchase.id, conflictPurchaseId!));
+      const [resolved] = await readSenderAttributions(ctx.db, [sender]);
+      expect(resolved).toMatchObject({
+        sender,
+        state: "verified",
+        origin: "member",
+        vendorId: alpha.shortcode,
+        evidenceCount: 20,
+      });
+      expect(resolved?.evidence).toHaveLength(20);
     });
 
     it("refuses a new Vendor beside a similar name until it is marked distinct", async () => {

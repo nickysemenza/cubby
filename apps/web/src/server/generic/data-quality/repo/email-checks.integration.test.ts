@@ -2,27 +2,54 @@ import { type QualityTerm, qualityStatusOf } from "@cubby/schemas/data-quality";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import {
+  publishEmailLinkDecision,
+  retractAutomaticEmailLinks,
+} from "~/domains/email/server/repo/email-link-write";
+import { restoreFoldedPurchases } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  deletePurchases,
+  mergePurchases,
+} from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { storedDerived } from "~/server/db/derived-declarations";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import {
   email,
   emailPurchaseLink,
+  importSourceClaim,
+  importSourceOrder,
+  orderMailEvent,
+  purchase as purchaseTable,
+  qualitySnapshot,
   shipmentSourceCapture,
   shipmentSourcePackage,
   shipmentObservation,
   shipmentObservationCapture,
   orderMail,
   run as runTable,
+  sourceOrderObservation,
+  vendorAccount,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
+import {
+  derivedSink,
+  isDerivedSink,
+} from "~/server/generic/derived/repo/compute";
 import {
   resolveInputTargets,
   writtenInputs,
   type DerivedWrite,
 } from "~/server/generic/derived/repo/write-targets";
+import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
+import { requireActor } from "~/server/http/request-context";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import { fixtureComputes } from "~/server/testing/derived-refresh";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { emailChecks } from "./checks/email";
 import { qualityStateCode, statusFromStates } from "./sql";
@@ -342,6 +369,485 @@ describe("Email data quality", () => {
         state: expected,
       });
     }
+  });
+});
+
+/**
+ * Failure modes: a write the evaluator reads leaves its Email stale until the
+ * daily rebuild, or a routine edit reaches every Email of the household member
+ * and sweeps the mailbox. Writes go through the capture triggers and the drain.
+ */
+describe("Email data quality refresh scope", () => {
+  const ctx = withTestDb();
+  let queue: ReturnType<typeof captureBackgroundQueue>;
+  beforeEach(() => {
+    queue = captureBackgroundQueue();
+  });
+  afterEach(() => queue.restore());
+
+  /** Drain captured writes; report the Emails re-evaluated and broad targets. */
+  async function drain() {
+    const evaluated = new Set<string>();
+    const sink = fixtureComputes["quality.email"];
+    if (!sink || !isDerivedSink(sink))
+      throw new Error("Email quality is not a sink");
+    const computes = {
+      ...fixtureComputes,
+      "quality.email": derivedSink({
+        ...sink,
+        prepare: (db, ids) => {
+          for (const id of ids) evaluated.add(id);
+          return sink.prepare(db, ids);
+        },
+      }),
+    };
+    const broad = new Set<string>();
+    for (let batch = 0; batch < 20; batch++) {
+      const outcome = await drainDerivedWrites(ctx.db, computes);
+      expect(outcome.failure).toBeUndefined();
+      for (const target of outcome.broad) broad.add(target);
+      if (!outcome.more)
+        return {
+          emails: [...evaluated].sort(),
+          broad: broad.has("email.dataQuality"),
+        };
+    }
+    throw new Error("Captured writes exceeded 20 drains");
+  }
+
+  const only = (...ids: string[]) => ({ emails: ids.sort(), broad: false });
+
+  const imported = async (id: string) => {
+    const [row] = await getDb(ctx.db)
+      .select({ checks: qualitySnapshot.checks })
+      .from(qualitySnapshot)
+      .where(eq(qualitySnapshot.entityId, id));
+    return row?.checks.email_not_imported;
+  };
+
+  async function household() {
+    const q = getDb(ctx.db);
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic mailbox owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other buyer",
+      kind: "member",
+    });
+    const third = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic third buyer",
+      kind: "member",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic scoped store",
+    });
+    const account = (ledgerPartyId: typeof owner.id) =>
+      insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId,
+      });
+    const run = await insertWithShortcode(ctx.db, "run", {
+      ledgerPartyId: owner.id,
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic member",
+      actorEmail: "member@example.test",
+      actorLedgerPartyShortcode: owner.shortcode,
+      actorLedgerPartyName: owner.name,
+      actorLedgerPartyKind: owner.kind,
+      purpose: "mail_import",
+      trigger: "manual",
+      status: "failed",
+    });
+
+    /** One retained related Email of the owner. */
+    const message = async (key: string) => {
+      const checksum = "a".repeat(64);
+      const [original] = await q
+        .insert(orderMail)
+        .values({
+          ledgerPartyId: owner.id,
+          vendorId: vendor.id,
+          rawChecksum: checksum,
+        })
+        .returning();
+      const holder = await insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: owner.id,
+        mailboxId: "synthetic-scope-mailbox",
+        messageId: key,
+        checksum,
+        classification: "related",
+        status: "pending",
+        orderMailId: original!.id,
+      });
+      return { id: holder.id, checksum, originalId: original!.id };
+    };
+
+    /** A Purchase the member imported, so its import claim names the member. */
+    const importedPurchase = async (
+      key: string,
+      vendorAccountId: typeof vendorAccount.$inferSelect.id | null = null,
+    ) => {
+      const row = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: vendorAccountId ? key : null,
+        vendorAccountId,
+      });
+      const [claim] = await q
+        .insert(importSourceClaim)
+        .values({
+          ledgerPartyId: owner.id,
+          kind: "mail_message",
+          externalKey: `gmail:synthetic-scope-mailbox:${key}`,
+          checksum: "a".repeat(64),
+          firstRunId: run.id,
+          lastRunId: run.id,
+        })
+        .returning();
+      await q.insert(importSourceOrder).values({
+        sourceClaimId: claim!.id,
+        orderKey: key,
+        purchaseId: row.id,
+        checksum: "a".repeat(64),
+        outputFingerprint: "b".repeat(64),
+      });
+      return row;
+    };
+
+    const observe = async (
+      mail: Awaited<ReturnType<typeof message>>,
+      key: string,
+      purchaseId: typeof purchaseTable.$inferSelect.id | null,
+    ) => {
+      const [row] = await q
+        .insert(sourceOrderObservation)
+        .values({
+          ledgerPartyId: owner.id,
+          emailId: mail.id,
+          purchaseId,
+          vendorId: vendor.id,
+          orderKey: key,
+          sourceKind: "mail_message",
+          sourceExternalKey: `gmail:synthetic-scope-mailbox:${key}`,
+          checksum: mail.checksum,
+          contentFingerprint: "b".repeat(64),
+          productBindings: [],
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: key,
+              orderedAt: "2026-10-01",
+              merchant: "Synthetic scoped store",
+              currency: "USD",
+              printedGrandTotal: 10,
+              lines: [
+                { title: "Synthetic item", amount: 10, lineKind: "principal" },
+              ],
+              payments: [],
+            },
+          },
+        })
+        .returning();
+      return row!;
+    };
+
+    const reimport = (observationId: string, purchaseId: string) =>
+      q.insert(decision).values({
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${observationId}`,
+        slot: "reimport-purchase:synthetic-prior",
+        field: "reimport-purchase",
+        value: {
+          purchaseId,
+          observationId,
+          priorPurchaseId: crypto.randomUUID(),
+        },
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+
+    const link = async (
+      mail: Awaited<ReturnType<typeof message>>,
+      purchaseId: typeof purchaseTable.$inferSelect.id,
+    ) => {
+      const [event] = await q
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: mail.originalId,
+          event: "placed",
+          sourceKey: `synthetic-scope-${mail.id}`,
+        })
+        .returning();
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: event!.id,
+          purchaseId,
+          decision: "linked",
+          evidenceChecksum: mail.checksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "agent",
+          emailId: mail.id,
+        },
+        "automatic",
+      );
+    };
+
+    return {
+      owner,
+      other,
+      third,
+      account,
+      message,
+      importedPurchase,
+      observe,
+      reimport,
+      link,
+    };
+  }
+
+  /** How an Email reaches the Purchase its import check reads. */
+  const routes = ["accepted", "reimport", "link"] as const;
+
+  /** One Email supplied by `route`, beside a sibling Email with its own order. */
+  async function supplied(route: (typeof routes)[number]) {
+    const home = await household();
+    const ownAccount = await home.account(home.owner.id);
+    const otherAccount = await home.account(home.other.id);
+    const target = await home.importedPurchase("SYN-TARGET", ownAccount.id);
+    const mail = await home.message("synthetic-target");
+    const sibling = await home.message("synthetic-sibling");
+    const siblingOrder = await home.importedPurchase("SYN-SIBLING");
+    await home.observe(sibling, "SYN-SIBLING", siblingOrder.id);
+    if (route === "accepted") await home.observe(mail, "SYN-TARGET", target.id);
+    if (route === "reimport") {
+      const observation = await home.observe(mail, "SYN-TARGET", null);
+      await home.reimport(observation.id, target.id);
+    }
+    if (route === "link") await home.link(mail, target.id);
+    // The link projection is itself an input and would mask a missing path.
+    await getDb(ctx.db).delete(emailPurchaseLink);
+    await drain();
+    expect(await imported(mail.id)).toBe("pass");
+    expect(await imported(sibling.id)).toBe("pass");
+    return { ...home, ownAccount, otherAccount, target, mail, sibling };
+  }
+
+  it("keeps a routine edit of an imported Purchase off every Email", async () => {
+    const { target } = await supplied("accepted");
+    await executeEntityAs(
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      "update",
+      {
+        entity: "purchase",
+        id: parseShortcodeFor("purchase", target.shortcode),
+        data: { notes: "Synthetic routine note" },
+      },
+    );
+    expect(await drain()).toEqual(only());
+  });
+
+  it("resolves a mailbox past the target limit to the affected Email", async () => {
+    const { target, mail, owner, third, ownAccount } =
+      await supplied("accepted");
+    for (let index = 0; index < 260; index++)
+      await insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: owner.id,
+        mailboxId: "synthetic-scope-mailbox",
+        messageId: `synthetic-bulk-${index}`,
+        checksum: "c".repeat(64),
+        classification: "unrelated",
+        status: "completed",
+      });
+    await drain();
+    const q = getDb(ctx.db);
+    await q
+      .update(purchaseTable)
+      .set({ notes: "Synthetic routine note" })
+      .where(eq(purchaseTable.id, target.id));
+    expect(await drain()).toEqual(only());
+    await q
+      .update(purchaseTable)
+      .set({ purchaserOverrideId: third.id })
+      .where(eq(purchaseTable.id, target.id));
+    expect(await drain()).toEqual(only(mail.id));
+    expect(await imported(mail.id)).toBe("gap");
+    await q
+      .update(purchaseTable)
+      .set({ purchaserOverrideId: null })
+      .where(eq(purchaseTable.id, target.id));
+    await drain();
+    await q
+      .update(vendorAccount)
+      .set({ ledgerPartyId: third.id })
+      .where(eq(vendorAccount.id, ownAccount.id));
+    expect(await drain()).toEqual(only(mail.id));
+    expect(await imported(mail.id)).toBe("gap");
+  }, 60_000);
+
+  it.each(routes)(
+    "refreshes only the Email a Purchase supplies by %s",
+    async (route) => {
+      const f = await supplied(route);
+      const { target, mail, third, ownAccount, otherAccount } = f;
+      const q = getDb(ctx.db);
+      const editPurchase = (
+        values: Partial<typeof purchaseTable.$inferInsert>,
+      ) =>
+        q
+          .update(purchaseTable)
+          .set(values)
+          .where(eq(purchaseTable.id, target.id));
+      const settles = async (state: "pass" | "gap") => {
+        // Purchase writers may republish link rows; measure the direct path.
+        await q.delete(emailPurchaseLink);
+        expect(await drain()).toEqual(only(mail.id));
+        expect(await imported(mail.id)).toBe(state);
+      };
+
+      await editPurchase({ purchaserOverrideId: third.id });
+      await settles("gap");
+      await editPurchase({ purchaserOverrideId: null });
+      await settles("pass");
+
+      await editPurchase({ vendorAccountId: otherAccount.id });
+      await settles("gap");
+      await editPurchase({ vendorAccountId: ownAccount.id });
+      await settles("pass");
+
+      const ownedBy = (ledgerPartyId: typeof third.id) =>
+        q
+          .update(vendorAccount)
+          .set({ ledgerPartyId })
+          .where(eq(vendorAccount.id, ownAccount.id));
+      await ownedBy(third.id);
+      await settles("gap");
+      await ownedBy(f.owner.id);
+      await settles("pass");
+
+      await deletePurchases(
+        ctx.db,
+        [parseShortcodeFor("purchase", target.shortcode)],
+        ctx.actor,
+      );
+      await settles("gap");
+      await restoreFoldedPurchases(ctx.db, {
+        purchaseIds: [target.id],
+        redirects: [],
+        expenseIds: [],
+        now: new Date(),
+      });
+      await settles("pass");
+    },
+  );
+
+  it.each(routes)(
+    "follows a Purchase supplied by %s to its merge survivor",
+    async (route) => {
+      const { target, mail, third, importedPurchase, otherAccount } =
+        await supplied(route);
+      const q = getDb(ctx.db);
+      const survivor = await importedPurchase("SYN-SURVIVOR");
+      const last = await importedPurchase("SYN-LAST");
+      const merge = async (
+        keep: { shortcode: string },
+        gone: { shortcode: string },
+      ) => {
+        await mergePurchases(
+          ctx.db,
+          {
+            keepId: parseShortcodeFor("purchase", keep.shortcode),
+            mergeIds: [parseShortcodeFor("purchase", gone.shortcode)],
+          },
+          ctx.actor,
+        );
+      };
+      await drain();
+      await merge(survivor, target);
+      await q.delete(emailPurchaseLink);
+      expect(await drain()).toEqual(only(mail.id));
+      expect(await imported(mail.id)).toBe("pass");
+
+      // The evidence still names the absorbed Purchase.
+      await q
+        .update(purchaseTable)
+        .set({ purchaserOverrideId: third.id })
+        .where(eq(purchaseTable.id, survivor.id));
+      expect(await drain()).toEqual(only(mail.id));
+      expect(await imported(mail.id)).toBe("gap");
+      await q
+        .update(purchaseTable)
+        .set({ purchaserOverrideId: null, vendorAccountId: otherAccount.id })
+        .where(eq(purchaseTable.id, survivor.id));
+      await drain();
+      expect(await imported(mail.id)).toBe("gap");
+      await q
+        .update(vendorAccount)
+        .set({ deletedAt: new Date() })
+        .where(eq(vendorAccount.id, otherAccount.id));
+      expect(await drain()).toEqual(only(mail.id));
+      expect(await imported(mail.id)).toBe("pass");
+
+      // A later merge repoints the first redirect past the Purchase it retires.
+      await q
+        .update(purchaseTable)
+        .set({ purchaserOverrideId: third.id })
+        .where(eq(purchaseTable.id, last.id));
+      expect(await drain()).toEqual(only());
+      await merge(last, survivor);
+      await q.delete(emailPurchaseLink);
+      expect(await drain()).toEqual(only(mail.id));
+      expect(await imported(mail.id)).toBe("gap");
+    },
+  );
+
+  it("refreshes the Email whose accepted order, reimport or link changes", async () => {
+    const home = await household();
+    const order = await home.importedPurchase("SYN-NEW");
+    const [accepted, reimported, linked, moved] = [
+      await home.message("synthetic-accepted"),
+      await home.message("synthetic-reimported"),
+      await home.message("synthetic-linked"),
+      await home.message("synthetic-moved"),
+    ];
+    const pending = await home.observe(reimported, "SYN-REIMPORT", null);
+    await drain();
+    for (const mail of [accepted, reimported, linked, moved])
+      expect(await imported(mail.id)).toBe("gap");
+
+    const observation = await home.observe(accepted, "SYN-NEW", order.id);
+    expect(await drain()).toEqual(only(accepted.id));
+    expect(await imported(accepted.id)).toBe("pass");
+
+    // Rebinding an observation refreshes the Email it left, too.
+    await getDb(ctx.db)
+      .update(sourceOrderObservation)
+      .set({ emailId: moved.id })
+      .where(eq(sourceOrderObservation.id, observation.id));
+    expect(await drain()).toEqual(only(accepted.id, moved.id));
+    expect(await imported(accepted.id)).toBe("gap");
+    expect(await imported(moved.id)).toBe("pass");
+
+    await home.reimport(pending.id, order.id);
+    expect(await drain()).toEqual(only(reimported.id));
+    expect(await imported(reimported.id)).toBe("pass");
+
+    await home.link(linked, order.id);
+    expect(await drain()).toEqual(only(linked.id));
+    expect(await imported(linked.id)).toBe("pass");
+    await retractAutomaticEmailLinks(ctx.db, {
+      emailId: linked.id,
+      evidenceChecksum: linked.checksum,
+      decidedByUserId: ctx.actor.userId,
+    });
+    expect(await drain()).toEqual(only(linked.id));
+    expect(await imported(linked.id)).toBe("gap");
   });
 });
 
