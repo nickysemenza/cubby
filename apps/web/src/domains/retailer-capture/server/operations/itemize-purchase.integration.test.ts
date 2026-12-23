@@ -344,6 +344,78 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     return target!;
   }
 
+  /** One bank charge on a Purchase of its own, as its import leaves it. */
+  async function chargedPart(
+    home: Household,
+    amount: number,
+    {
+      category,
+      status = "posted",
+      ...options
+    }: {
+      category?: EntityId<"spendingCategory">;
+      status?: "posted" | "observed";
+      date?: string;
+      orderId?: string;
+    } = {},
+  ) {
+    const part = await bankPurchase(home, { amount, ...options });
+    await q()
+      .update(purchase)
+      .set({ statedTotal: null, spendingCategoryId: category ?? null })
+      .where(eq(purchase.id, part.id));
+    const [link] = await q()
+      .select({ id: financialTransactionAllocation.transactionId })
+      .from(financialTransactionAllocation)
+      .where(eq(financialTransactionAllocation.purchaseId, part.id));
+    await verifiedByBank(home, link!.id, { amount, status, ...options });
+    return { ...part, transactionId: link!.id };
+  }
+  /** Give a charge the bank record that proves it is a charge of its own. */
+  async function verifiedByBank(
+    { card }: Household,
+    transactionId: EntityId<"financialTransaction">,
+    {
+      amount,
+      status = "posted",
+      date = DAY,
+    }: { amount: number; status?: "posted" | "observed"; date?: string },
+  ) {
+    await q()
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const batch = await insert(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "Synthetic import",
+      fingerprint: crypto.randomUUID(),
+    });
+    const id = parseEntityId("sourceTransactionRecord", crypto.randomUUID());
+    await insert(ctx.db, "sourceTransactionRecord", {
+      id,
+      eventId: id,
+      source: "monarch",
+      batchId: batch.id,
+      identityScope: `monarch:${card.id}`,
+      identityKind: "provider",
+      providerIdentity: id,
+      providerTransactionId: id,
+      accountId: card.id,
+      accountDescriptor: "Synthetic card",
+      statementDate: date,
+      amount: moneyToMinor(amount),
+      providerAmount: moneyToMinor(amount),
+      rawDescription: "Synthetic ceramics",
+      providerStatus: status === "observed" ? null : status,
+      factFingerprint: id,
+      acceptedTransactionId: transactionId,
+    });
+    if (status === "observed")
+      await q()
+        .update(financialTransaction)
+        .set({ status })
+        .where(eq(financialTransaction.id, transactionId));
+  }
   /** An active repair Run that already read one page. */
   async function repairRun(
     { party }: Household,
@@ -3597,6 +3669,109 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    const TIP = { kind: "tip", label: "Tip", amount: 2 } as const;
+    const tipped: Claim = {
+      ...claim,
+      total: 22,
+      charges: [TIP],
+      payments: [{ ...claim.payments[0]!, amount: 22 }],
+    };
+    const inParts = async (
+      home: Household,
+      options: { date?: string; orderId?: string } = {},
+    ) => {
+      const rest = await chargedPart(home, 20, options);
+      await chargedPart(home, 2, { date: options.date ?? DAY });
+      return rest;
+    };
+    const whole = (home: Household, options: { date?: string } = {}) =>
+      bankPurchase(home, { amount: 22, orderId: ORDER, ...options });
+    it.each<
+      [
+        string,
+        string,
+        string,
+        (home: Household) => ReturnType<typeof bankPurchase>,
+        ((home: Household) => unknown)?,
+      ]
+    >([
+      [
+        "several_matches",
+        "a week later than an order charged in two parts, beside one charge of its total",
+        WEEK_LATER,
+        (home) => inParts(home, { orderId: ORDER }),
+        beside({ amount: 22, date: WEEK_LATER }),
+      ],
+      [
+        "several_matches",
+        "a week later than an order charged at once, beside its two parts",
+        WEEK_LATER,
+        whole,
+        (home) => inParts(home, { date: WEEK_LATER }),
+      ],
+      [
+        "applied",
+        "a week later than an order charged in two parts, alone",
+        WEEK_LATER,
+        (home) => inParts(home, { orderId: ORDER }),
+      ],
+      [
+        "applied",
+        "of the day of the order's charge, from its later tip's purchase",
+        DAY,
+        async (home) => {
+          await chargedPart(home, 20);
+          return chargedPart(home, 2, { date: "2026-02-04" });
+        },
+      ],
+    ])(
+      "answers %s for a receipt with a tip %s",
+      async (answer, _what, came, bought, renewal) => {
+        const home = await household();
+        const target = await bought(home);
+        await renewal?.(home);
+        const mail = await receive(home, target, {
+          text: pageText("22.00").replace("Grand", "Tip $2.00\nGrand"),
+          receivedAt: new Date(`${came}T20:00:00Z`),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: claimAsExtraction(tipped),
+        });
+        const result = await itemize({ ...mail.cite, order: tipped });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    it.each<[string, string, string[], string?]>([
+      ["applied", "another order's number", ["TEST-1002"]],
+      ["several_matches", "this number too", ["TEST-1002", ORDER]],
+      ["several_matches", "no number", []],
+      [
+        "several_matches",
+        "a number read from older text",
+        ["TEST-1002"],
+        "c".repeat(64),
+      ],
+    ])(
+      "answers %s beside a nearer unnumbered purchase whose own mail names %s",
+      async (answer, _what, orderKeys, mailKeysChecksum = "b".repeat(64)) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const other = await bankPurchase(home, { date: "2026-02-06" });
+        await receive(home, other, {
+          mark: "b",
+          receivedAt: new Date("2026-02-06T20:00:00Z"),
+          stored: { orderKeys, mailKeysChecksum },
+        });
+        const mail = await receive(home, target, {
+          receivedAt: new Date("2026-02-05T20:00:00Z"),
+        });
+        const { itemize } = await repairRun(home, target);
+        const result = await itemize(mail.cite);
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
     it("takes two receipts of one amount and day, each by its own number", async () => {
       const home = await household();
       for (const [mark, orderId] of [
@@ -4035,78 +4210,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       reading: claimAsExtraction(tipped),
     };
 
-    /** One bank charge on a Purchase of its own, as its import leaves it. */
-    async function chargedPart(
-      home: Household,
-      amount: number,
-      {
-        category,
-        status = "posted",
-        ...options
-      }: {
-        category?: EntityId<"spendingCategory">;
-        status?: "posted" | "observed";
-        date?: string;
-        orderId?: string;
-      } = {},
-    ) {
-      const part = await bankPurchase(home, { amount, ...options });
-      await q()
-        .update(purchase)
-        .set({ statedTotal: null, spendingCategoryId: category ?? null })
-        .where(eq(purchase.id, part.id));
-      const [link] = await q()
-        .select({ id: financialTransactionAllocation.transactionId })
-        .from(financialTransactionAllocation)
-        .where(eq(financialTransactionAllocation.purchaseId, part.id));
-      await verifiedByBank(home, link!.id, { amount, status, ...options });
-      return { ...part, transactionId: link!.id };
-    }
-    /** Give a charge the bank record that proves it is a charge of its own. */
-    async function verifiedByBank(
-      { card }: Household,
-      transactionId: EntityId<"financialTransaction">,
-      {
-        amount,
-        status = "posted",
-        date = DAY,
-      }: { amount: number; status?: "posted" | "observed"; date?: string },
-    ) {
-      await q()
-        .insert(externalSource)
-        .values({ slug: "monarch", label: "Monarch" })
-        .onConflictDoNothing();
-      const batch = await insert(ctx.db, "transactionImport", {
-        source: "monarch",
-        label: "Synthetic import",
-        fingerprint: crypto.randomUUID(),
-      });
-      const id = parseEntityId("sourceTransactionRecord", crypto.randomUUID());
-      await insert(ctx.db, "sourceTransactionRecord", {
-        id,
-        eventId: id,
-        source: "monarch",
-        batchId: batch.id,
-        identityScope: `monarch:${card.id}`,
-        identityKind: "provider",
-        providerIdentity: id,
-        providerTransactionId: id,
-        accountId: card.id,
-        accountDescriptor: "Synthetic card",
-        statementDate: date,
-        amount: moneyToMinor(amount),
-        providerAmount: moneyToMinor(amount),
-        rawDescription: "Synthetic ceramics",
-        providerStatus: status === "observed" ? null : status,
-        factFingerprint: id,
-        acceptedTransactionId: transactionId,
-      });
-      if (status === "observed")
-        await q()
-          .update(financialTransaction)
-          .set({ status })
-          .where(eq(financialTransaction.id, transactionId));
-    }
     /** An order's charge and its tip's, and a Run on the order's page. */
     async function tippedOrder(
       options: Parameters<typeof chargedPart>[2] = {},

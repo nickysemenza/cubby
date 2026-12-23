@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import {
   and,
   eq,
@@ -201,21 +202,26 @@ export async function offeredMails(
 }
 
 /**
- * Whether another purchase of the store, with the same recorded total and no
- * other order number, was made or paid nearer to the day a mail came. Renewals
- * can share a number, an amount and the printed day.
+ * Whether another purchase of the store, with the same amount and no other
+ * order number, was made or paid nearer to the day a mail came. Renewals can
+ * share a number, an amount and the printed day. Either order's tip may have
+ * been charged apart. A purchase whose own mails all name another order is of
+ * that one.
  */
 async function nearerPurchase(
   tx: Database,
   { loaded, target }: Scope,
   vendorIds: VendorId[],
-  orderId: string,
+  order: ItemizePurchaseRequest["order"],
+  rest: bigint | undefined,
   came: string,
 ) {
   const day = sql`${came}::date`;
+  const key = normalizeOrderKey(order.orderId);
+  const total = sql`${String(moneyToMinor(order.total))}::numeric`;
   const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
     WITH facts AS (
-      SELECT p.id, p."statedTotalMinor" AS stated, sum(a."amountMinor") AS paid,
+      SELECT p.id, p."orderId" AS number, p."statedTotalMinor" AS stated, sum(a."amountMinor") AS paid,
         (SELECT sum(e."costMinor") FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")}) AS spent,
         least(abs(p.date - ${day}), min(abs(coalesce(t."transactionDate", t."postedDate") - ${day}))) AS off
       FROM "Purchase" p
@@ -223,7 +229,7 @@ async function nearerPurchase(
       LEFT JOIN "FinancialTransactionAllocation" a ON a."purchaseId" = p.id AND ${notDeleted("a")}
       LEFT JOIN "FinancialTransaction" t ON t.id = a."transactionId"
       WHERE ${notDeleted("p")} AND ${inArray(sql`p."vendorId"`, vendorIds)}
-        AND (p."orderId" IS NULL OR ${normalizedOrderIdSql(sql`p."orderId"`)} = ${normalizeOrderKey(orderId)})
+        AND (p."orderId" IS NULL OR ${normalizedOrderIdSql(sql`p."orderId"`)} = ${key})
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
           accountPartyId: sql`account."ledgerPartyId"`,
@@ -232,8 +238,15 @@ async function nearerPurchase(
       GROUP BY p.id
     )
     SELECT other.id FROM facts own JOIN facts other
-      ON other.off < own.off AND own.paid IN (other.stated, other.spent, other.paid)
-    WHERE own.id = ${target.id}::uuid LIMIT 1`);
+      ON other.off < own.off AND ARRAY[other.stated, other.spent, other.paid]
+        && ARRAY[own.paid, ${total}, CASE WHEN own.paid = ${total} THEN ${rest === undefined ? null : String(rest)}::numeric END]
+    WHERE own.id = ${target.id}::uuid AND (other.number IS NOT NULL OR other.id NOT IN (
+      SELECT source."purchaseId"
+      FROM (${repairReceiptSourcesSql(sql`SELECT id FROM facts`, loaded.member, "navigate")}) source
+      JOIN "Email" ON "Email".id = source."emailId" AND ${notDeleted("Email")}
+      GROUP BY source."purchaseId"
+      HAVING bool_and(jsonb_array_length(coalesce(${currentKeys}, '[]')) > 0 AND NOT ${currentKeys} ? ${key})
+    )) LIMIT 1`);
   return rows.length > 0;
 }
 
@@ -254,6 +267,8 @@ export async function citedOrderMail(
   scope: Scope,
   { emailShortcode, order }: ItemizePurchaseRequest,
   loaded: readonly LoadedMail[],
+  /** The order's total without its tip, if it has one. */
+  rest: bigint | undefined,
   writing: boolean,
 ) {
   const { target } = scope;
@@ -341,7 +356,7 @@ export async function citedOrderMail(
       "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
     );
   const receivedOn = page.observedAt.slice(0, 10);
-  if (await nearerPurchase(tx, scope, vendorIds, order.orderId, receivedOn))
+  if (await nearerPurchase(tx, scope, vendorIds, order, rest, receivedOn))
     refuse(
       "several_matches",
       "Another purchase of the same amount is nearer to the day this mail came, so it may be a renewal's.",

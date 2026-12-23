@@ -459,7 +459,14 @@ async function checkRequest(
     );
   const cited = pageRef
     ? null
-    : await citedOrderMail(tx, scope, request, mails, writing);
+    : await citedOrderMail(
+        tx,
+        scope,
+        request,
+        mails,
+        tipAndRest(order)[0],
+        writing,
+      );
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
   const facts = checkStoredPage(page, order, read?.pages, cited?.receivedOn);
