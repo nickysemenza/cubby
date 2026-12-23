@@ -3,6 +3,7 @@ import {
   runEntityId,
 } from "@cubby/schemas/identifiers";
 import { runSummary } from "@cubby/schemas/run";
+import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -45,7 +46,7 @@ describe("import run summary pricing", () => {
           costs.map((chargedCost): typeof aiUsage.$inferInsert => ({
             feature: "synthetic",
             provider: "openai",
-            model: "gpt-6.2-sol",
+            model: QUALITY_MODEL,
             operation: "synthetic.summary",
             runId: runEntityId.parse(run.id),
             durationMs: 1,

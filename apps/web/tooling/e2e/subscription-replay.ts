@@ -9,6 +9,7 @@ import {
 } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import { REPLAY_PEER_MODEL } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 const decision = z.strictObject({
@@ -425,7 +426,7 @@ export function checkReplayScope({
 export async function startSubscriptionReplay({
   synthetic,
   captureCase,
-  model = "gpt-6.3-astra",
+  model = REPLAY_PEER_MODEL,
   maxTurns = 64,
 }: {
   synthetic?: true;

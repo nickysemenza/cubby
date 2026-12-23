@@ -1,4 +1,8 @@
-import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
+import {
+  supportedChatModelSchema,
+  CHAT_CLASSIFIER_MODEL,
+  INCLUDED_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -411,10 +415,10 @@ describe("Product field review and correction", () => {
     expect(retry?.result).toBe("review");
     expect(await run()).toEqual([retry]);
     expect(models).toEqual([
-      "gemini-decision-2",
-      "classifier:gpt-6-luna",
-      "gemini-decision-2",
-      "classifier:gpt-6-luna",
+      INCLUDED_DECISION_MODEL,
+      CHAT_CLASSIFIER_MODEL,
+      INCLUDED_DECISION_MODEL,
+      CHAT_CLASSIFIER_MODEL,
     ]);
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(
@@ -477,9 +481,9 @@ describe("Product field review and correction", () => {
     ).toBeNull();
     expect(await run()).toMatchObject([{ result: "review" }]);
     expect(attempts).toEqual([
-      "gemini-decision-2",
-      "classifier:gpt-6-luna",
-      "gemini-decision-2",
+      INCLUDED_DECISION_MODEL,
+      CHAT_CLASSIFIER_MODEL,
+      INCLUDED_DECISION_MODEL,
     ]);
     expect(enqueue).toHaveBeenCalledTimes(1);
   });

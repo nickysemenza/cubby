@@ -1,3 +1,8 @@
+import {
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  getChatModelConfig,
+} from "@cubby/schemas/values/ai/models";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -21,7 +26,7 @@ const egressRequest = (headers: Record<string, string>) =>
       provider: "anthropic",
       endpoint: "v1/messages",
       query: {
-        model: "claude-sonnet-5-6",
+        model: CHAT_PROVIDERS.anthropic.models.standard,
         messages: [],
         thinking: { type: "adaptive" },
       },
@@ -519,7 +524,7 @@ describe("shared Gateway admission", () => {
             provider: "anthropic",
             endpoint: "v1/messages",
             query: {
-              model: "claude-sonnet-5-6",
+              model: CHAT_PROVIDERS.anthropic.models.standard,
               messages: [],
               thinking: { type: "adaptive" },
             },
@@ -545,7 +550,8 @@ describe("shared Gateway admission", () => {
         expect(calls[0]?.headers.has("cf-aig-authorization")).toBe(false);
         expect(calls[0]?.headers.get("cf-aig-gateway-id")).toBe("cubby");
         expect(await calls[0]?.json()).toEqual({
-          model: "anthropic/claude-sonnet-5.6",
+          model: getChatModelConfig(CHAT_PROVIDERS.anthropic.models.standard)
+            .unifiedModelId,
           messages: [],
           thinking: { type: "adaptive" },
         });
@@ -589,7 +595,7 @@ describe("Jev BYOK egress", () => {
           method: "POST",
           body: JSON.stringify({
             provider: "workers-ai",
-            endpoint: "run/typesafe/jev",
+            endpoint: `run/${DECISION_MODEL}`,
             query: { state: "synthetic", questions: {} },
             controls: {
               metadata: {
@@ -615,7 +621,7 @@ describe("Jev BYOK egress", () => {
           "true",
         );
         expect(JSON.parse(String(init?.body))).toEqual({
-          model: "typesafe/jev",
+          model: DECISION_MODEL,
           input: { state: "synthetic", questions: {} },
         });
         expect((await instance.admit("unified")).kind).toBe("wait");

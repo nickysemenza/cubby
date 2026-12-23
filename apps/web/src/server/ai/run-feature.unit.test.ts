@@ -5,6 +5,7 @@ import {
   DEFAULT_EMBEDDING_MODEL,
   FAST_MODEL,
   getChatModelConfig,
+  CHAT_PROVIDERS,
 } from "@cubby/schemas/values/ai/models";
 import {
   createModels,
@@ -132,7 +133,7 @@ it("reports the answering model to the caller", async () => {
         ...target,
         complete: async (context, options) => ({
           ...(await target.complete(context, options)),
-          model: "claude-sonnet-5-6",
+          model: CHAT_PROVIDERS.anthropic.models.standard,
         }),
       };
     },
@@ -150,9 +151,11 @@ it("reports the answering model to the caller", async () => {
     },
     answering,
   );
-  expect(answered).toEqual(["claude-sonnet-5-6"]);
+  expect(answered).toEqual([CHAT_PROVIDERS.anthropic.models.standard]);
   expect(raw).toHaveLength(1);
-  expect(JSON.parse(raw[0]!)).toMatchObject({ model: "claude-sonnet-5-6" });
+  expect(JSON.parse(raw[0]!)).toMatchObject({
+    model: CHAT_PROVIDERS.anthropic.models.standard,
+  });
 });
 
 // Regression: answers stored under one output schema replayed indefinitely
@@ -332,7 +335,7 @@ it("reports a laddered failure against its answering model, not a recovered refu
           content: [],
           api: "anthropic-messages" as const,
           provider: "anthropic",
-          model: "claude-sonnet-5-6",
+          model: CHAT_PROVIDERS.anthropic.models.standard,
           timestamp: Date.now(),
           usage: {
             input: 0,
@@ -359,7 +362,7 @@ it("reports a laddered failure against its answering model, not a recovered refu
           { ...answer, stopReason: "error" },
           {
             route: "openai",
-            model: "gpt-6-luna",
+            model: FAST_MODEL,
             funding: "subscription",
             status: 429,
             refusal: {
@@ -385,7 +388,10 @@ it("reports a laddered failure against its answering model, not a recovered refu
     ports,
   );
   await expect(failure).rejects.toThrow(
-    /model: claude-sonnet-5-6, provider: anthropic.*: Synthetic invalid answer; recovered refusals: 429/u,
+    new RegExp(
+      `model: ${CHAT_PROVIDERS.anthropic.models.standard}, provider: anthropic.*: Synthetic invalid answer; recovered refusals: 429`,
+      "u",
+    ),
   );
 });
 
@@ -450,7 +456,7 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
           { ...respondWith({}), stopReason: "error" },
           {
             route: "openai",
-            model: "gpt-6-luna",
+            model: FAST_MODEL,
             funding: "subscription",
             status: 429,
             refusal: {
@@ -795,7 +801,7 @@ describe("runStructuredFeature repair", () => {
 
     const overridden = {
       ...PRODUCT_IDENTIFICATION_FEATURE,
-      model: "claude-sonnet-5-6" as const,
+      model: CHAT_PROVIDERS.anthropic.models.standard,
     };
     expect(
       planStructuredRun(overridden, {

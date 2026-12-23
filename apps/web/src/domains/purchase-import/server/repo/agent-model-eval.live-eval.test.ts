@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { Queue } from "@cloudflare/workers-types";
 import { runEntityId, parseEntityId } from "@cubby/schemas/identifiers";
+import { FAST_MODEL, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { and, eq, inArray } from "drizzle-orm";
 import {
   type EvalCandidate,
@@ -58,7 +59,7 @@ import { scoreProposals } from "../service/agent-model-eval.score";
  * `pnpm --dir apps/web eval:agent-models`.
  */
 const candidates = evalCandidates(
-  "gpt-6-luna:medium,gpt-6-luna:high,gpt-6.2-sol:medium,gpt-6.2-sol:high",
+  `${FAST_MODEL}:medium,${FAST_MODEL}:high,${QUALITY_MODEL}:medium,${QUALITY_MODEL}:high`,
 );
 const caseFilter = process.env.AGENT_EVAL_CASES?.split(",");
 const cases = agentModelEvalCases.filter(

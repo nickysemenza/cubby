@@ -1,3 +1,4 @@
+import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -21,7 +22,7 @@ describe("ChatGPT inference request ownership", () => {
         });
       },
     );
-    const pending = requests.infer({}, "gpt-6.2-sol", {
+    const pending = requests.infer({}, QUALITY_MODEL, {
       requestId: "first",
       timeoutMs: 1000,
     });
@@ -31,7 +32,7 @@ describe("ChatGPT inference request ownership", () => {
     expect(signal?.aborted).toBe(true);
     requests.cancel("early");
     await expect(
-      requests.infer({}, "gpt-6.2-sol", {
+      requests.infer({}, QUALITY_MODEL, {
         requestId: "early",
         timeoutMs: 1000,
       }),
@@ -47,7 +48,7 @@ describe("ChatGPT inference request ownership", () => {
         return new Response(new ReadableStream<Uint8Array>());
       },
     );
-    const response = await requests.infer({}, "gpt-6.2-sol", {
+    const response = await requests.infer({}, QUALITY_MODEL, {
       requestId: "stream",
       timeoutMs: 50,
     });
@@ -64,7 +65,7 @@ describe("ChatGPT inference request ownership", () => {
         return new Response("done");
       },
     );
-    const done = await completed.infer({}, "gpt-6.2-sol", {
+    const done = await completed.infer({}, QUALITY_MODEL, {
       requestId: "done",
       timeoutMs: 50,
     });
@@ -82,13 +83,13 @@ it("passes the request deadline to the token owner", async () => {
   const upstream = vi.fn(async () => new Response("example"));
   const requests = new ChatGptInferenceRequests(upstream);
   const deadlineAt = Date.now() + 5000;
-  const response = await requests.infer({}, "gpt-6.2-sol", {
+  const response = await requests.infer({}, QUALITY_MODEL, {
     requestId: "example",
     timeoutMs: 5000,
   });
   expect(upstream).toHaveBeenCalledWith(
     {},
-    "gpt-6.2-sol",
+    QUALITY_MODEL,
     expect.any(AbortSignal),
     deadlineAt,
   );

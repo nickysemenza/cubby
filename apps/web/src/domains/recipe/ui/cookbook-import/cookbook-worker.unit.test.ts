@@ -8,6 +8,7 @@ import type {
   StructuredCallRequest,
   StructuredCallResponse,
 } from "@cubby/recipebridge/cookbook";
+import { FAST_MODEL, STANDARD_MODEL } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -110,7 +111,7 @@ const sampleEstimate: Estimate = {
   wall_ms_high: 9000,
   cost_usd_low: 0.02,
   cost_usd_high: 0.05,
-  ladder: ["gpt-6-luna", "gpt-6.1-terra"],
+  ladder: [FAST_MODEL, STANDARD_MODEL],
   concurrency: 4,
   assumptions: ["Synthetic estimate"],
 };
@@ -130,7 +131,7 @@ const sampleProgress: Progress = {
     remaining_high_ms: 4000,
     projected_cost_usd: 0.03,
   },
-  active_models: ["gpt-6-luna"],
+  active_models: [FAST_MODEL],
 };
 
 describe("cookbook worker protocol helpers", () => {
@@ -257,7 +258,7 @@ describe("CookbookExtractionWorker", () => {
     const structuredResponse: StructuredCallResponse = {
       input: { items: [] },
       usage: { input_tokens: 100, output_tokens: 50 },
-      actual_model: "gpt-6-luna",
+      actual_model: FAST_MODEL,
     };
     const decideResponse: DecisionResponse = {
       kind: "image",
@@ -281,7 +282,7 @@ describe("CookbookExtractionWorker", () => {
     });
 
     const structuredReq: StructuredCallRequest = {
-      model: "gpt-6-luna",
+      model: FAST_MODEL,
       system: "Extract recipes",
       user: "Chunk text",
       tool_name: "emit_chunk",
@@ -395,7 +396,7 @@ describe("CookbookExtractionWorker", () => {
       kind: "rpc_structured",
       rpcId: 21,
       request: {
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         system: "s",
         user: "u",
         tool_name: "t",
@@ -470,7 +471,7 @@ describe("CookbookExtractionWorker", () => {
         input: { items: [] },
         usage: undefined,
         truncated: undefined,
-        actual_model: "gpt-6-luna",
+        actual_model: FAST_MODEL,
       }),
       decide: async () => ({ kind: "qa", verdict: "pass" }),
       onProgress: () => undefined,
@@ -480,7 +481,7 @@ describe("CookbookExtractionWorker", () => {
       kind: "rpc_structured",
       rpcId: 42,
       request: {
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         system: "s",
         user: "u",
         tool_name: "emit_items",
@@ -502,7 +503,7 @@ describe("CookbookExtractionWorker", () => {
     expect(reply.kind).toBe("rpc_structured_reply");
     expect(reply.response).toEqual({
       input: { items: [] },
-      actual_model: "gpt-6-luna",
+      actual_model: FAST_MODEL,
     });
     expect(Object.hasOwn(reply.response, "usage")).toBe(false);
     expect(Object.hasOwn(reply.response, "truncated")).toBe(false);

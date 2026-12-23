@@ -1,5 +1,6 @@
 import type { Progress } from "@cubby/recipebridge/cookbook";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { FAST_MODEL } from "@cubby/schemas/values/ai/models";
 import { cleanup, render, screen } from "@testing-library/react";
 import {
   afterEach,
@@ -63,7 +64,7 @@ const sampleExtractProgress: Progress = {
     remaining_high_ms: 60_000,
     projected_cost_usd: 0.12,
   },
-  active_models: ["gpt-6-luna"],
+  active_models: [FAST_MODEL],
 };
 
 let harness: ReturnType<typeof createBrowserTestHarness>;

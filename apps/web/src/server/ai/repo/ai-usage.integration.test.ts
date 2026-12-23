@@ -1,4 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import type { AiModelPricing } from "@cubby/schemas/values/ai/pricing";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
@@ -44,7 +45,7 @@ vi.hoisted(() => {
       ? Response.json({
           openai: {
             models: {
-              "gpt-6.2-sol": {
+              [QUALITY_MODEL]: {
                 cost: { input: 2, output: 10, cache_read: 0.2 },
               },
             },
@@ -68,7 +69,7 @@ beforeEach(() =>
   stubPricingCatalog({
     openai: {
       models: {
-        "gpt-6.2-sol": { cost: { input: 2, output: 10, cache_read: 0.2 } },
+        [QUALITY_MODEL]: { cost: { input: 2, output: 10, cache_read: 0.2 } },
       },
     },
   }),
@@ -413,7 +414,7 @@ describe("AiUsage transport", () => {
         calls.map(({ minute, ...call }) => ({
           feature: "field-suggestion",
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: QUALITY_MODEL,
           operation: "suggestFields.product.categoryId",
           runId,
           status: "succeeded" as const,
@@ -465,7 +466,7 @@ describe("AiUsage transport", () => {
     stubPricingCatalog({
       openai: {
         models: {
-          "gpt-6.2-sol": { cost: { input: 2, output: 10, cache_read: 0.2 } },
+          [QUALITY_MODEL]: { cost: { input: 2, output: 10, cache_read: 0.2 } },
         },
       },
     });
@@ -526,7 +527,7 @@ describe("daily context tier pricing", () => {
     stubPricingCatalog({
       openai: {
         models: {
-          "gpt-6.2-sol": {
+          [QUALITY_MODEL]: {
             cost: {
               input: 2,
               output: 10,
@@ -553,7 +554,7 @@ describe("daily context tier pricing", () => {
           feature: "synthetic-tier",
           operation: "price",
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: QUALITY_MODEL,
           transport: "gateway" as const,
           inputTokens: 150_000,
           outputTokens: 0,

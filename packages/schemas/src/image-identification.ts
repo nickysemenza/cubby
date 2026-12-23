@@ -1,11 +1,15 @@
 import { z } from "zod";
 import { productShortcode } from "./identifier-fields";
+import {
+  RETIRED_VISION_DECISION_MODEL,
+  VISION_DECISION_MODEL,
+} from "./values/ai/models";
 
-export const IMAGE_IDENTIFICATION_MODEL = "@cf/cloudflare/clef-2";
+export const IMAGE_IDENTIFICATION_MODEL = VISION_DECISION_MODEL;
 /** Models whose stored suggestions stay readable. New work runs the current one. */
 export const READABLE_IMAGE_IDENTIFICATION_MODELS = [
   IMAGE_IDENTIFICATION_MODEL,
-  "@cf/cloudflare/clef",
+  RETIRED_VISION_DECISION_MODEL,
 ] as const;
 export const IMAGE_IDENTIFICATION_PROMPT_REVISION = 3;
 export const IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION = 3;

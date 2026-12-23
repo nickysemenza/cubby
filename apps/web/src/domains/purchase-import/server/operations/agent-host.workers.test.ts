@@ -1,5 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
+import { CHAT_PROVIDERS, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -1656,13 +1657,17 @@ describe("coordinator idle settlement", () => {
     // remote subscriber_credit, google_credit, and paid 401 recorded 3 failed rows.
     // Note: pi-durable retry settings only retry retryable errors; 401 stops after 1 round.
     expect(nonFunding401.usageEvents).toEqual([
-      { provider: "anthropic", model: "claude-sonnet-5-6", status: "failed" },
       {
-        provider: "google-ai-studio",
-        model: "gemini-4-carbon",
+        provider: "anthropic",
+        model: CHAT_PROVIDERS.anthropic.models.standard,
         status: "failed",
       },
-      { provider: "openai", model: "gpt-6.2-sol", status: "failed" },
+      {
+        provider: "google-ai-studio",
+        model: CHAT_PROVIDERS["google-ai-studio"].models.quality,
+        status: "failed",
+      },
+      { provider: "openai", model: QUALITY_MODEL, status: "failed" },
     ]);
     expect(nonFunding401.fundingUnavailable).toBe("");
 
@@ -1677,13 +1682,17 @@ describe("coordinator idle settlement", () => {
       ),
     );
     expect(paid403BalanceEmpty.usageEvents).toEqual([
-      { provider: "anthropic", model: "claude-sonnet-5-6", status: "failed" },
       {
-        provider: "google-ai-studio",
-        model: "gemini-4-carbon",
+        provider: "anthropic",
+        model: CHAT_PROVIDERS.anthropic.models.standard,
         status: "failed",
       },
-      { provider: "openai", model: "gpt-6.2-sol", status: "failed" },
+      {
+        provider: "google-ai-studio",
+        model: CHAT_PROVIDERS["google-ai-studio"].models.quality,
+        status: "failed",
+      },
+      { provider: "openai", model: QUALITY_MODEL, status: "failed" },
     ]);
     expect(paid403BalanceEmpty.fundingUnavailable).toBe("op-funding-check");
   });

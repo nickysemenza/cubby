@@ -1,4 +1,5 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
+import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   ConversationId,
@@ -47,7 +48,7 @@ const entries: EntryRecord[] = [
         role: "assistant",
         api: "openai-responses",
         provider: "openai",
-        model: "gpt-6.2-sol",
+        model: QUALITY_MODEL,
         responseId: "resp-1",
         usage,
         stopReason: "toolUse",
@@ -108,7 +109,7 @@ describe("projectConversation", () => {
         role: "assistant",
         api: "openai-responses",
         provider: "openai",
-        model: "gpt-6.2-sol",
+        model: QUALITY_MODEL,
         usage,
         stopReason: "error",
         errorMessage:
@@ -305,7 +306,7 @@ describe("projectConversation", () => {
               role: "assistant",
               api: "openai-responses",
               provider: "openai",
-              model: "gpt-6.2-sol",
+              model: QUALITY_MODEL,
               usage,
               stopReason: "toolUse",
               timestamp: Date.parse("2026-10-04T10:10:00Z"),

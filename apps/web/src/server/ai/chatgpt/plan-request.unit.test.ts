@@ -1,3 +1,4 @@
+import { FAST_MODEL, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { createModels } from "@earendil-works/pi-ai";
 import { expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -35,7 +36,7 @@ const completed = () =>
 
 // Regression: pi-ai carried reasoning effort as a `configuration_update` input
 // item, which the plan refuses with subscription_sharing_unsupported_capability.
-it.each(["gpt-6.2-sol", "gpt-6-luna"] as const)(
+it.each([QUALITY_MODEL, FAST_MODEL] as const)(
   "sends %s a plan request with only input items subscription sharing accepts",
   async (id) => {
     const sent: unknown[] = [];

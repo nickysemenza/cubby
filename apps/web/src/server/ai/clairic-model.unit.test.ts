@@ -1,3 +1,7 @@
+import {
+  EXTRACTION_ESCALATION_MODEL,
+  EXTRACTION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -123,7 +127,7 @@ describe("clairic-model", () => {
       port,
     });
 
-    expect(result.model).toBe("@cf/cloudflare/clairic-flash");
+    expect(result.model).toBe(EXTRACTION_MODEL);
     expect(result.usage).toEqual({ inputTokens: 420, outputTokens: 0 });
     expect(result.answers.title).toEqual({
       value: "Tomato Soup",
@@ -268,7 +272,7 @@ describe("clairic-model", () => {
     const calledModels: string[] = [];
     const port: ClairicPort = vi.fn(async ({ model }) => {
       calledModels.push(model);
-      if (model === "@cf/cloudflare/clairic-flash") {
+      if (model === EXTRACTION_MODEL) {
         return {
           body: {
             answers: {
@@ -324,12 +328,12 @@ describe("clairic-model", () => {
     });
 
     expect(calledModels).toEqual([
-      "@cf/cloudflare/clairic-flash",
-      "@cf/cloudflare/clairic",
+      EXTRACTION_MODEL,
+      EXTRACTION_ESCALATION_MODEL,
     ]);
     expect(escalated.escalated).toBe(true);
     expect(escalated.escalatedFields).toEqual(["title"]);
-    expect(escalated.model).toBe("@cf/cloudflare/clairic");
+    expect(escalated.model).toBe(EXTRACTION_ESCALATION_MODEL);
     expect(escalated.answers.title.value).toBe("Sourdough Boule");
 
     // When all required slots are confident and non-null, optional low-confidence slots do not escalate.
@@ -370,10 +374,10 @@ describe("clairic-model", () => {
       port: confidentPort,
     });
 
-    expect(calledModels).toEqual(["@cf/cloudflare/clairic-flash"]);
+    expect(calledModels).toEqual([EXTRACTION_MODEL]);
     expect(accepted.escalated).toBe(false);
     expect(accepted.escalatedFields).toEqual([]);
-    expect(accepted.model).toBe("@cf/cloudflare/clairic-flash");
+    expect(accepted.model).toBe(EXTRACTION_MODEL);
   });
 
   it("respects escalateOnNull: false for a confident null required slot", async () => {
@@ -517,7 +521,7 @@ describe("clairic-model", () => {
     expect(featureUsageSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         feature: SYNTHETIC_FEATURE.feature,
-        model: "@cf/cloudflare/clairic-flash",
+        model: EXTRACTION_MODEL,
       }),
       args.usage,
       expect.objectContaining({
@@ -541,7 +545,7 @@ describe("clairic-model", () => {
     expect(cacheHitSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         feature: SYNTHETIC_FEATURE.feature,
-        model: "@cf/cloudflare/clairic-flash",
+        model: EXTRACTION_MODEL,
       }),
       args.usage,
       expect.any(Number),
@@ -586,9 +590,7 @@ describe("clairic-model", () => {
     expect(result.answers.title.value).toBe("Gateway Soup");
     expect(fetchSpy).toHaveBeenCalledOnce();
     const [url, init] = fetchSpy.mock.calls[0]!;
-    expect(String(url)).toContain(
-      "/workers-ai/run/@cf/cloudflare/clairic-flash",
-    );
+    expect(String(url)).toContain(`/workers-ai/run/${EXTRACTION_MODEL}`);
     expect(JSON.parse(String(init?.body))).toEqual({
       state: "Gateway Soup recipe",
       fields: { title: { type: "text" } },

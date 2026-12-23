@@ -4,6 +4,7 @@ import {
   parseShortcodeFor,
   spendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
+import { INCLUDED_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -221,7 +222,7 @@ describe("reviewed finance suggestions", () => {
       },
       {
         produce: async (input) => {
-          expect(input.includedModel).toBe("gemini-decision-2");
+          expect(input.includedModel).toBe(INCLUDED_DECISION_MODEL);
           return {
             proposal: {
               value: "required",
@@ -438,7 +439,7 @@ describe("scoped itemization reviews", () => {
             const [prepared] = await prepareFieldQuestions(ctx.db, [input]);
             const [question] = prepared?.questions ?? [];
             if (!question) throw new Error("Missing prepared question");
-            expect(question.model).toBe("gemini-decision-2");
+            expect(question.model).toBe(INCLUDED_DECISION_MODEL);
             asked.push({ ...input, questions: prepared?.questions });
             states.push(
               fromPartial<{ state: string }>(question.input as object).state,
@@ -610,7 +611,7 @@ describe("scoped itemization reviews", () => {
         .mockImplementation(async (input) => {
           if (preparingAiInputs()) return original(input);
           expect(input.usage).toMatchObject({ funding: "included" });
-          expect(input.decisionModel).toBe("gemini-decision-2");
+          expect(input.decisionModel).toBe(INCLUDED_DECISION_MODEL);
           sent.push(input.subject);
           return original({ ...input, port: modelPicking("required:") });
         });

@@ -5,6 +5,12 @@
  * audit — with scenario-configured outputs, so the server's extraction,
  * validation, writer, and audit code all run unmodified.
  */
+import {
+  DECISION_MODEL,
+  FAST_MODEL,
+  QUALITY_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 import { imageDescriptionResult } from "@cubby/schemas/image-processing";
 
@@ -226,7 +232,7 @@ export default {
         openai: {
           id: "openai",
           models: Object.fromEntries(
-            ["gpt-6.2-sol", "gpt-6-luna"].map((model) => [
+            [QUALITY_MODEL, FAST_MODEL].map((model) => [
               model,
               {
                 id: model,
@@ -239,8 +245,8 @@ export default {
         "cloudflare-ai-gateway": {
           id: "cloudflare-ai-gateway",
           models: {
-            "typesafe/jev": {
-              id: "typesafe/jev",
+            [DECISION_MODEL]: {
+              id: DECISION_MODEL,
               cost: { input: 0.5, output: 0 },
               limit: { context: 10_000, input: 9_000, output: 0 },
             },
@@ -249,8 +255,8 @@ export default {
         "cloudflare-workers-ai": {
           id: "cloudflare-workers-ai",
           models: {
-            "@cf/cloudflare/clef-2": {
-              id: "@cf/cloudflare/clef-2",
+            [VISION_DECISION_MODEL]: {
+              id: VISION_DECISION_MODEL,
               cost: { input: 0.5, output: 0 },
               limit: { context: 10_000, input: 9_000, output: 0 },
             },
@@ -274,8 +280,8 @@ export default {
     if (url.pathname === "/calls") return Response.json(calls);
     const feature = requestFeature(request);
     if (
-      url.pathname === "/workers-ai/run/typesafe/jev" ||
-      url.pathname === "/workers-ai/run/@cf/cloudflare/clef-2"
+      url.pathname === `/workers-ai/run/${DECISION_MODEL}` ||
+      url.pathname === `/workers-ai/run/${VISION_DECISION_MODEL}`
     ) {
       const choice = jevChoice(feature, await request.json());
       calls.push({
@@ -284,7 +290,7 @@ export default {
         model: url.pathname.slice("/workers-ai/run/".length),
       });
       return Response.json(
-        url.pathname.endsWith("/run/@cf/cloudflare/clef-2")
+        url.pathname.endsWith(`/run/${VISION_DECISION_MODEL}`)
           ? choice.response
           : { result: choice.response },
       );

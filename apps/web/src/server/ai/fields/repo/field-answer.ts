@@ -1,7 +1,11 @@
 /** The saved Answer shape shared by field producers and review readers. */
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
+import {
+  CHAT_CLASSIFIER_MODEL,
+  INCLUDED_DECISION_MODEL,
+  type SupportedDecisionModel,
+} from "@cubby/schemas/values/ai/models";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
@@ -153,8 +157,8 @@ export async function fieldQuestionInput(
 // Included background predictions. Only a funding refusal may advance
 // to the other provider. Neither route grants permission to edit a field.
 export const fieldPredictionModels = [
-  "gemini-decision-2",
-  "classifier:gpt-6-luna",
+  INCLUDED_DECISION_MODEL,
+  CHAT_CLASSIFIER_MODEL,
 ] as const satisfies readonly SupportedDecisionModel[];
 
 function usesBestGuess(entity: string, field: string): boolean {

@@ -1,3 +1,9 @@
+import {
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  getChatModelConfig,
+  QUALITY_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
@@ -45,7 +51,7 @@ it("returns bounded error diagnostics without waiting for an open upstream body 
 // reservations must finish before every actual paid request, including peers
 // and retries. Response/transport observers do not authorize a transmission.
 describe("gateway paid-route admission", () => {
-  const decisionUrl = `${gatewayBaseURL("workers-ai")}/run/typesafe/jev`;
+  const decisionUrl = `${gatewayBaseURL("workers-ai")}/run/${DECISION_MODEL}`;
   const decisionInit = {
     method: "POST",
     body: JSON.stringify({
@@ -106,7 +112,7 @@ describe("gateway paid-route admission", () => {
       const send = gatewayFetchThrough({
         provider: "workers-ai",
         beforePaidRequest: async (request) => {
-          expect(request.endpoint).toBe("run/typesafe/jev");
+          expect(request.endpoint).toBe(`run/${DECISION_MODEL}`);
           expect(request.headers.get("x-synthetic-request")).toBe("preserved");
           controller.abort("Synthetic caller cancellation");
           expect(request.signal?.reason).toBe("Synthetic caller cancellation");
@@ -156,7 +162,7 @@ describe("gateway required subscription", () => {
   const url = `${gatewayBaseURL("openai")}/responses`;
   const init = {
     method: "POST",
-    body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
+    body: JSON.stringify({ model: QUALITY_MODEL, input: [] }),
   };
 
   it.each([16_384, 16_385])(
@@ -884,22 +890,24 @@ describe("runProviderGateway paid chat routing", () => {
     });
 
   it.each([
-    ["openai", "responses", "gpt-6.2-sol", "responses", "gpt-6.2-sol"],
+    ["openai", "responses", QUALITY_MODEL, "responses"],
     [
       "anthropic",
       "v1/messages?beta=true",
-      "claude-sonnet-5-6",
+      CHAT_PROVIDERS.anthropic.models.standard,
       "messages?beta=true",
-      "claude-sonnet-5.6",
     ],
   ])(
     "translates %s %s to its registered paid path",
-    async (provider, endpoint, model, path, alias) => {
+    async (provider, endpoint, model, path) => {
       expect(await (await dispatch(provider, endpoint, model)).json()).toEqual({
         url: `https://api.cloudflare.com/client/v4/accounts/example/ai/v1/${path}`,
         auth: "Bearer example-token",
         gatewayAuth: null,
-        body: { model: `${provider}/${alias}`, messages: [] },
+        body: {
+          model: getChatModelConfig(model).unifiedModelId,
+          messages: [],
+        },
       });
     },
   );
@@ -911,20 +919,20 @@ describe("runProviderGateway paid chat routing", () => {
     const response = await dispatch(
       "openai",
       "responses",
-      "gpt-6.2-sol",
+      QUALITY_MODEL,
       new Headers({ [header]: value }),
     );
     expect(await response.json()).toEqual({
       url: "https://gateway.ai.cloudflare.com/v1/example/cubby/openai/responses",
       auth: null,
       gatewayAuth: "Bearer example-token",
-      body: { model: "gpt-6.2-sol", messages: [] },
+      body: { model: QUALITY_MODEL, messages: [] },
     });
   });
 
   it("rejects a paid route whose model belongs to another provider", async () => {
     await expect(
-      dispatch("openai", "responses", "claude-sonnet-5-6"),
+      dispatch("openai", "responses", CHAT_PROVIDERS.anthropic.models.standard),
     ).rejects.toThrow(
       "Paid gateway model does not match its declared provider",
     );

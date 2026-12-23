@@ -5,6 +5,7 @@ import type {
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
+import { VISION_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -307,8 +308,8 @@ describe("resolveIngredientLinesBatch", () => {
       async (args: readonly DecisionChoiceArgs[]) => {
         decisionCalls.push([...args]);
         return args.map((arg) => {
-          // Escalated call uses @cf/cloudflare/clef-2
-          if (arg.decisionModel === "@cf/cloudflare/clef-2") {
+          // Escalated call uses VISION_DECISION_MODEL
+          if (arg.decisionModel === VISION_DECISION_MODEL) {
             return makeDecision(0, 0.93);
           }
           if (arg.subject.includes("coriander leaf")) {
@@ -420,9 +421,9 @@ describe("resolveIngredientLinesBatch", () => {
       "confectioners sugar",
     );
 
-    // Escalation call ran once with @cf/cloudflare/clef-2 for the borderline case.
+    // Escalation call ran once with VISION_DECISION_MODEL for the borderline case.
     const escalatedCall = decisionCalls.find((batch) =>
-      batch.some((arg) => arg.decisionModel === "@cf/cloudflare/clef-2"),
+      batch.some((arg) => arg.decisionModel === VISION_DECISION_MODEL),
     );
     expect(escalatedCall).toHaveLength(1);
     expect(escalatedCall?.[0]?.subject).toContain("confectioners sugar");

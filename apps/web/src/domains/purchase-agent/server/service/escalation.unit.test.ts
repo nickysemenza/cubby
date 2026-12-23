@@ -3,7 +3,12 @@
 // non-reasoning blockers, and a conversation an
 // earlier coordinator switched to its escalation model returns to the primary.
 // Web research shares the per-Email shape: two calls, cited answers only.
-import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
+import {
+  type SupportedChatModel,
+  FAST_MODEL,
+  QUALITY_MODEL,
+  STANDARD_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -14,14 +19,14 @@ function harness() {
   const state = new Map<string, string>();
   const asked: SupportedChatModel[] = [];
   const escalation = coordinatorEscalation({
-    models: { primary: "gpt-6-luna", escalation: "gpt-6.1-terra" },
+    models: { primary: FAST_MODEL, escalation: STANDARD_MODEL },
     store: {
       read: (key) => state.get(key),
       write: (key, value) => {
         state.set(key, value);
       },
     },
-    ladder: ["gpt-6.1-terra", "gpt-6.2-sol"],
+    ladder: [STANDARD_MODEL, QUALITY_MODEL],
     ask: async (model) => {
       asked.push(model);
       return { text: `answer from ${model}` };
@@ -64,17 +69,17 @@ describe("coordinator escalation", () => {
     await claim("synthetic-1");
     expect(await escalation.escalate(question, "call-1")).toEqual({
       answered: true,
-      model: "gpt-6.1-terra",
-      answer: "answer from gpt-6.1-terra",
+      model: STANDARD_MODEL,
+      answer: `answer from ${STANDARD_MODEL}`,
     });
     // A recovered call returns its recorded answer without new inference.
     expect(await escalation.escalate(question, "call-1")).toMatchObject({
-      model: "gpt-6.1-terra",
+      model: STANDARD_MODEL,
     });
     await claim("synthetic-1");
     expect(await escalation.escalate(question, "call-2")).toMatchObject({
       answered: true,
-      model: "gpt-6.2-sol",
+      model: QUALITY_MODEL,
     });
     expect(await escalation.escalate(question, "call-3")).toMatchObject({
       answered: false,
@@ -83,9 +88,9 @@ describe("coordinator escalation", () => {
     await claim("synthetic-2");
     expect(escalation.escalated()).toBe(false);
     expect(await escalation.escalate(question, "call-4")).toMatchObject({
-      model: "gpt-6.1-terra",
+      model: STANDARD_MODEL,
     });
-    expect(asked).toEqual(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(asked).toEqual([STANDARD_MODEL, QUALITY_MODEL, STANDARD_MODEL]);
   });
 
   it("refuses non-reasoning blockers without asking", async () => {

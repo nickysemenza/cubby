@@ -1,3 +1,9 @@
+import {
+  CHAT_PROVIDERS,
+  FAST_MODEL,
+  QUALITY_MODEL,
+  getChatModelConfig,
+} from "@cubby/schemas/values/ai/models";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -70,14 +76,14 @@ describe("inference funding", () => {
       const query: GatewayQuery =
         provider === "openai"
           ? {
-              model: "gpt-6.2-sol",
+              model: QUALITY_MODEL,
               input: [],
               stream: true,
               reasoning: { effort: "high" },
               tools: [{ type: "function", name: "synthetic" }],
             }
           : {
-              model: "claude-sonnet-5-6",
+              model: CHAT_PROVIDERS.anthropic.models.standard,
               messages: [],
               stream: true,
               thinking: { type: "adaptive" },
@@ -129,7 +135,9 @@ describe("inference funding", () => {
         funding === "paid" ? "cubby" : null,
       );
       expect(query.model).toBe(
-        provider === "openai" ? "gpt-6.2-sol" : "claude-sonnet-5-6",
+        provider === "openai"
+          ? QUALITY_MODEL
+          : CHAT_PROVIDERS.anthropic.models.standard,
       );
       expect(await sent?.json()).toEqual(
         funding === "paid"
@@ -137,8 +145,9 @@ describe("inference funding", () => {
               ...query,
               model:
                 provider === "openai"
-                  ? "openai/gpt-6.2-sol"
-                  : "anthropic/claude-sonnet-5.6",
+                  ? getChatModelConfig(QUALITY_MODEL).unifiedModelId
+                  : getChatModelConfig(CHAT_PROVIDERS.anthropic.models.standard)
+                      .unifiedModelId,
             }
           : query,
       );
@@ -314,7 +323,12 @@ describe("inference funding", () => {
         },
       })(
         `https://ai-gateway.invalid/${funding === "openai_credit" ? "openai/responses" : "anthropic/v1/messages"}`,
-        { method: "POST", body: '{"model":"claude-sonnet-5-6"}' },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            model: CHAT_PROVIDERS.anthropic.models.standard,
+          }),
+        },
       );
       expect(response.status).toBe(200);
       expect(sent).toEqual(["credit"]);
@@ -339,7 +353,12 @@ describe("inference funding", () => {
           },
         })(
           `https://ai-gateway.invalid/${funding === "openai_credit" ? "openai/responses" : "anthropic/v1/messages"}`,
-          { method: "POST", body: '{"model":"claude-sonnet-5-6"}' },
+          {
+            method: "POST",
+            body: JSON.stringify({
+              model: CHAT_PROVIDERS.anthropic.models.standard,
+            }),
+          },
         ),
       ).rejects.toThrow("Synthetic workflow no longer current");
       expect(sent).toEqual([]);
@@ -368,7 +387,7 @@ describe("inference funding", () => {
         },
       })("https://ai-gateway.invalid/openai/responses", {
         method: "POST",
-        body: '{"model":"gpt-6-luna"}',
+        body: JSON.stringify({ model: FAST_MODEL }),
       });
     const refused = await send("subscription");
     const body = await refused.text();

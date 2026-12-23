@@ -425,6 +425,27 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
   }
 });
 
+test("model ids are named through the registry in code, templates, comments and patterns", () => {
+  const root = join(repoRoot, "apps/web/src/server");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.test.ts");
+  writeFileSync(
+    fixture,
+    readFileSync(join(fixtureDirectory, "no-model-id-literal.txt"), "utf8"),
+  );
+  try {
+    assert.deepEqual(
+      runOxlint(fixture)
+        .filter(({ code }) => code === "cubby(no-model-id-literal)")
+        .map(({ labels }) => labels[0]?.span.line)
+        .sort((a = 0, b = 0) => a - b),
+      [3, 4, 5, 6],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("hygiene rule rejects spawning pnpm inside tests", () => {
   const root = join(repoRoot, "apps", "web", "tests", "e2e");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));

@@ -8,7 +8,10 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import { mailAttributionHeaders } from "@cubby/schemas/mailbox-research";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
+import {
+  REPLAY_PEER_MODEL,
+  supportedChatModelSchema,
+} from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, count, eq, inArray, or } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
@@ -740,7 +743,7 @@ const primary = supportedChatModelSchema.parse(
 );
 // The subscription peer uses the local Codex login, never Gateway fallback.
 const subscriptionModel =
-  subscription && process.env.MAIL_REPLAY_MODEL ? primary : "gpt-6.3-astra";
+  subscription && process.env.MAIL_REPLAY_MODEL ? primary : REPLAY_PEER_MODEL;
 if (subscription && !subscriptionModel.startsWith("gpt-"))
   throw new Error("Subscription replay needs a Codex model");
 const escalation = supportedChatModelSchema.parse(

@@ -4,6 +4,7 @@ import {
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-identification";
 import { rawImageDetail } from "@cubby/schemas/image-raw-read";
+import { RETIRED_VISION_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -57,7 +58,7 @@ it("lists current observations and removes deleted targets and replaced sources"
       feature: "image-identification",
       provider: "cloudflare",
       // The previous model: its suggestions stay visible but aren't reused.
-      model: "@cf/cloudflare/clef",
+      model: RETIRED_VISION_DECISION_MODEL,
       promptVersion: String(IMAGE_IDENTIFICATION_PROMPT_REVISION),
       resultSchemaRevision: IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
       inputFingerprint: JSON.stringify({

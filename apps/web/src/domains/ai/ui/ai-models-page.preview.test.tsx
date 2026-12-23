@@ -1,4 +1,9 @@
 import type { AiModelPricingItem } from "@cubby/schemas/ai";
+import {
+  DECISION_MODEL,
+  EXTRACTION_MODEL,
+  STANDARD_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -15,7 +20,7 @@ it("shows unused models and distinguishes an unknown rate from an explicit zero"
   try {
     const rate: AiModelPricingItem = {
       provider: "cloudflare",
-      model: "@cf/cloudflare/clairic-flash",
+      model: EXTRACTION_MODEL,
       role: "extraction",
       inputPerMillion: 0.1,
       outputPerMillion: 0,
@@ -70,7 +75,7 @@ it("extrapolates per-run-type and per-1k-decision costs for unused models", asyn
   try {
     const frontier: AiModelPricingItem = {
       provider: "openai",
-      model: "gpt-6.1-terra",
+      model: STANDARD_MODEL,
       role: "chat",
       inputPerMillion: 1,
       outputPerMillion: 5,
@@ -84,7 +89,7 @@ it("extrapolates per-run-type and per-1k-decision costs for unused models", asyn
     };
     const decision: AiModelPricingItem = {
       provider: "typesafe",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       role: "decision",
       inputPerMillion: 0.042,
       outputPerMillion: 0,
@@ -111,7 +116,7 @@ it("extrapolates per-run-type and per-1k-decision costs for unused models", asyn
             day: "2026-12-20",
             feature: "field-suggestion",
             provider: "typesafe",
-            model: "typesafe/jev",
+            model: DECISION_MODEL,
             transport: "gateway",
             operation: "suggestFields.product.brandId",
             jobKind: null,

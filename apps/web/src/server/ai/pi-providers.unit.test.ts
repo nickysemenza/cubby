@@ -1,4 +1,13 @@
 import { isCreditFunding } from "@cubby/schemas/values/ai/funding";
+import {
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  FAST_MODEL,
+  FAST_VISION_DECISION_MODEL,
+  QUALITY_MODEL,
+  STANDARD_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { createModels, type Context } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -49,7 +58,7 @@ it("restarts a credit-refused generation on the subscription with its actual mod
     { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6.2-sol");
+  const model = models.getModel("openai", QUALITY_MODEL);
   if (!model) throw new Error("Missing Sol");
   const response = await models.completeSimple(
     model,
@@ -57,7 +66,7 @@ it("restarts a credit-refused generation on the subscription with its actual mod
     { maxTokens: 512 },
   );
   expect(response.errorMessage).toBeUndefined();
-  expect(response.model).toBe("gpt-6.2-sol");
+  expect(response.model).toBe(QUALITY_MODEL);
   expect(attempts).toEqual([
     "openai:openai_credit",
     "anthropic:subscriber_credit",
@@ -91,7 +100,7 @@ it("advances past an OpenAI credit refusal that only carries the billing sentenc
     { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6.2-sol");
+  const model = models.getModel("openai", QUALITY_MODEL);
   if (!model) throw new Error("Missing Sol");
   const response = await models.completeSimple(
     model,
@@ -137,7 +146,7 @@ it("advances past a credit attempt the egress object refuses from its recorded r
     { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6.2-sol");
+  const model = models.getModel("openai", QUALITY_MODEL);
   if (!model) throw new Error("Missing Sol");
   const response = await models.completeSimple(
     model,
@@ -145,7 +154,7 @@ it("advances past a credit attempt the egress object refuses from its recorded r
     { maxTokens: 512 },
   );
   expect(response.errorMessage).toBeUndefined();
-  expect(response.model).toBe("gpt-6.2-sol");
+  expect(response.model).toBe(QUALITY_MODEL);
   expect(attempts).toEqual([
     "openai:openai_credit",
     "anthropic:subscriber_credit",
@@ -157,9 +166,9 @@ it("advances past a credit attempt the egress object refuses from its recorded r
 // fast request must never be answered by a quality model.
 describe("a ladder that keeps the requested tier on every source", () => {
   it.each([
-    ["gpt-6-luna", "claude-haiku-5-5"],
-    ["gpt-6.1-terra", "claude-sonnet-5-6"],
-    ["gpt-6.2-sol", "claude-sonnet-5-6"],
+    [FAST_MODEL, CHAT_PROVIDERS.anthropic.models.fast],
+    [STANDARD_MODEL, CHAT_PROVIDERS.anthropic.models.standard],
+    [QUALITY_MODEL, CHAT_PROVIDERS.anthropic.models.standard],
   ] as const)("funds %s as %s on Claude credit", async (requested, credit) => {
     const attempts: string[] = [];
     const local: boolean[] = [];
@@ -211,19 +220,21 @@ describe("a ladder that keeps the requested tier on every source", () => {
   // and an Anthropic model outside the tier table still runs.
   it.each([
     [
-      "gpt-6-luna",
+      FAST_MODEL,
       { mode: "pinned", funding: () => "included" as const },
-      ["openai:openai_credit:gpt-6-luna"],
+      [`openai:openai_credit:${FAST_MODEL}`],
     ],
     [
-      "claude-sonnet-5-6",
+      CHAT_PROVIDERS.anthropic.models.standard,
       { mode: "pinned", funding: "included" },
-      ["anthropic:subscriber_credit:claude-sonnet-5-6"],
+      [
+        `anthropic:subscriber_credit:${CHAT_PROVIDERS.anthropic.models.standard}`,
+      ],
     ],
     [
-      "gpt-6-luna",
+      FAST_MODEL,
       { mode: "tier", funding: "plan-and-paid" },
-      ["openai:subscription:gpt-6-luna"],
+      [`openai:subscription:${FAST_MODEL}`],
     ],
   ] as const satisfies readonly [
     string,
@@ -260,17 +271,17 @@ describe("a ladder that keeps the requested tier on every source", () => {
 it.each([
   {
     route: "openai",
-    modelId: "gpt-6.2-sol",
+    modelId: QUALITY_MODEL,
     fundingOrder: ["openai_credit", "subscription", "paid"],
   },
   {
     route: "anthropic",
-    modelId: "claude-sonnet-5-6",
+    modelId: CHAT_PROVIDERS.anthropic.models.standard,
     fundingOrder: ["subscriber_credit", "paid"],
   },
   {
     route: "google-ai-studio",
-    modelId: "gemini-4-carbon",
+    modelId: CHAT_PROVIDERS["google-ai-studio"].models.quality,
     fundingOrder: ["google_credit"],
   },
 ])(
@@ -340,7 +351,7 @@ const anthropicStart = {
     type: "message",
     role: "assistant",
     content: [],
-    model: "claude-sonnet-5-6",
+    model: CHAT_PROVIDERS.anthropic.models.standard,
     stop_reason: null,
     usage: { input_tokens: 100, output_tokens: 0 },
   },
@@ -371,7 +382,7 @@ it("records subscriber-credit cost separately and skips later funding on success
     { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6.2-sol");
+  const model = models.getModel("openai", QUALITY_MODEL);
   if (!model) throw new Error("Missing Sol");
   const response = await models.completeSimple(model, { messages: [] });
   expect(response.errorMessage).toBeUndefined();
@@ -393,9 +404,9 @@ const geminiDepleted = () =>
   );
 
 it.each([
-  ["gpt-6-luna", "gemini-4-hydrogen"],
-  ["gpt-6.1-terra", "gemini-4-neon"],
-  ["gpt-6.2-sol", "gemini-4-carbon"],
+  [FAST_MODEL, CHAT_PROVIDERS["google-ai-studio"].models.fast],
+  [STANDARD_MODEL, CHAT_PROVIDERS["google-ai-studio"].models.standard],
+  [QUALITY_MODEL, CHAT_PROVIDERS["google-ai-studio"].models.quality],
 ])(
   "answers %s with %s after the ChatGPT plan refuses",
   async (requested, gemini) => {
@@ -523,7 +534,7 @@ it("discards a partial tool call before falling through both included funding ro
     },
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6.2-sol");
+  const model = models.getModel("openai", QUALITY_MODEL);
   if (!model) throw new Error("Missing Sol");
   const stream = models.streamSimple(model, syntheticContext);
   const emitted: string[] = [];
@@ -538,10 +549,10 @@ it("discards a partial tool call before falling through both included funding ro
     "paid",
   ]);
   expect(refused).toEqual([
-    "gpt-6.2-sol",
-    "claude-sonnet-5-6",
-    "gpt-6.2-sol",
-    "gemini-4-carbon",
+    QUALITY_MODEL,
+    CHAT_PROVIDERS.anthropic.models.standard,
+    QUALITY_MODEL,
+    CHAT_PROVIDERS["google-ai-studio"].models.quality,
   ]);
   expect(emitted).not.toContain("toolcall_start");
   expect(piTokenUsage(result).costEvidence?.billingReason).toBe("standard");
@@ -595,7 +606,7 @@ it.each(["error", "response.failed", "named_error"])(
       { policy: { mode: "tier" } },
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
+    const model = models.getModel("openai", QUALITY_MODEL);
     if (!model) throw new Error("Missing Sol");
     const response = await models.completeSimple(model, syntheticContext);
     expect(response.errorMessage).toBeUndefined();
@@ -629,7 +640,7 @@ it.each([
       { policy: { mode: "tier", funding: "plan-and-paid" } },
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6-luna");
+    const model = models.getModel("openai", FAST_MODEL);
     if (!model) throw new Error("Missing Luna");
     const result = await models.completeSimple(model, syntheticContext);
     expect(result.stopReason).toBe("error");
@@ -688,11 +699,13 @@ it.each([
       { policy: { mode: "tier", funding: paid ? undefined : "included" } },
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6-luna");
+    const model = models.getModel("openai", FAST_MODEL);
     if (!model) throw new Error("Missing Luna");
     const response = await models.completeSimple(model, syntheticContext);
     expect(attempts).toEqual(expected);
-    expect(response.model).toBe(paid ? "gpt-6-luna" : "gemini-4-hydrogen");
+    expect(response.model).toBe(
+      paid ? FAST_MODEL : CHAT_PROVIDERS["google-ai-studio"].models.fast,
+    );
     expect(Boolean(response.errorMessage)).toBe(!paid);
   },
 );
@@ -705,7 +718,10 @@ it("sends PDF user content and nested tool results as Anthropic documents", asyn
     return anthropicStream(anthropicDone);
   }))
     models.setProvider(provider);
-  const model = models.getModel("anthropic", "claude-sonnet-5-6");
+  const model = models.getModel(
+    "anthropic",
+    CHAT_PROVIDERS.anthropic.models.standard,
+  );
   if (!model) throw new Error("Missing Sonnet");
   const pdf = {
     type: "image",
@@ -788,7 +804,7 @@ it("relaxes a forced tool call to auto on the credit attempt", async () => {
     { policy: { mode: "tier", funding: "included" } },
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6-luna");
+  const model = models.getModel("openai", FAST_MODEL);
   if (!model) throw new Error("Missing Luna");
   await models.complete(
     model,
@@ -808,7 +824,7 @@ it("relaxes a forced tool call to auto on the credit attempt", async () => {
     },
   );
   expect(body).toMatchObject({
-    model: "claude-haiku-5-5",
+    model: CHAT_PROVIDERS.anthropic.models.fast,
     tool_choice: { type: "auto" },
     max_tokens: 512,
     thinking: { type: "adaptive" },
@@ -833,8 +849,8 @@ describe("cubbyPiProviders OpenAI route", () => {
       return new Response("synthetic refusal", { status: 400 });
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6-luna");
-    if (!model) throw new Error("gpt-6-luna is not declared");
+    const model = models.getModel("openai", FAST_MODEL);
+    if (!model) throw new Error(`${FAST_MODEL} is not declared`);
     await models.complete(model, {
       messages: [
         {
@@ -893,8 +909,8 @@ describe("cubbyPiProviders cost normalization", () => {
       () => async () => completed(headers),
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
-    if (!model) throw new Error("gpt-6.2-sol is not declared");
+    const model = models.getModel("openai", QUALITY_MODEL);
+    if (!model) throw new Error(`${QUALITY_MODEL} is not declared`);
     const message = await models.complete(model, { messages: [] });
     return {
       cost: message.usage.cost.total,
@@ -967,7 +983,7 @@ it("rejects an incomplete Responses turn before handing tools to the coordinator
       ),
   ))
     models.setProvider(provider);
-  const model = models.getModel("openai", "gpt-6.2-sol");
+  const model = models.getModel("openai", QUALITY_MODEL);
   if (!model) throw new Error("Missing Sol");
   const stream = models.streamSimple(model, { messages: [] });
   const terminal: string[] = [];
@@ -1047,19 +1063,19 @@ describe("cubbyPiClassifierProviders", () => {
     const jev = models.getModelOfType(
       "classifier",
       "workers-ai",
-      "typesafe/jev",
+      DECISION_MODEL,
     );
     const clef = models.getModelOfType(
       "classifier",
       "workers-ai",
-      "@cf/cloudflare/clef-2",
+      VISION_DECISION_MODEL,
     );
     const clefFlash = models.getModelOfType(
       "classifier",
       "workers-ai",
-      "@cf/cloudflare/clef-flash",
+      FAST_VISION_DECISION_MODEL,
     );
-    const luna = models.getModelOfType("classifier", "openai", "gpt-6-luna");
+    const luna = models.getModelOfType("classifier", "openai", FAST_MODEL);
     expect(jev).toBeDefined();
     expect(clef).toBeDefined();
     expect(clefFlash).toBeDefined();
@@ -1138,14 +1154,14 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
         { policy: { mode: "tier" } },
       ))
         models.setProvider(provider);
-      const model = models.getModel("openai", "gpt-6-luna");
+      const model = models.getModel("openai", FAST_MODEL);
       if (!model) throw new Error("Missing Luna");
       const result = await models.completeSimple(model, syntheticContext);
       expect(result.stopReason).toBe("error");
       expect(seen).toEqual(["openai:openai_credit"]);
       expect(chatAttemptOutcome(result)).toEqual({
         route: "openai",
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         funding: "openai_credit",
         status,
         refusal: null,
@@ -1181,13 +1197,13 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       },
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
+    const model = models.getModel("openai", QUALITY_MODEL);
     if (!model) throw new Error("Missing Sol");
     const result = await models.completeSimple(model, syntheticContext);
     expect(refusedOutcomes).toMatchObject([
       {
         route: "openai",
-        model: "gpt-6.2-sol",
+        model: QUALITY_MODEL,
         funding: "openai_credit",
         status: 429,
         refusal: { funding: "openai_credit", kind: "credit_exhausted" },
@@ -1195,7 +1211,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
     ]);
     expect(chatAttemptOutcome(result)).toEqual({
       route: "anthropic",
-      model: "claude-sonnet-5-6",
+      model: CHAT_PROVIDERS.anthropic.models.standard,
       funding: "subscriber_credit",
       status: 500,
       refusal: null,
@@ -1216,14 +1232,14 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
         { policy: { mode: "direct" } },
       ))
         models.setProvider(provider);
-      const model = models.getModel("openai", "gpt-6.2-sol");
+      const model = models.getModel("openai", QUALITY_MODEL);
       if (!model) throw new Error("Missing Sol");
       const result = await models.complete(model, syntheticContext, {
         maxRetries: 0,
       });
       expect(chatAttemptOutcome(result)).toEqual({
         route: "openai",
-        model: "gpt-6.2-sol",
+        model: QUALITY_MODEL,
         funding: selectedTransport === "chatgpt" ? "subscription" : "paid",
         status: 200,
         refusal: null,
@@ -1256,7 +1272,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       geminiModels.setProvider(provider);
     const gemini = geminiModels.getModel(
       "google-ai-studio",
-      "gemini-4-hydrogen",
+      CHAT_PROVIDERS["google-ai-studio"].models.fast,
     );
     if (!gemini) throw new Error("Missing Hydrogen");
     const geminiResult = await geminiModels.completeSimple(
@@ -1265,7 +1281,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
     );
     expect(chatAttemptOutcome(geminiResult)).toEqual({
       route: "google-ai-studio",
-      model: "gemini-4-hydrogen",
+      model: CHAT_PROVIDERS["google-ai-studio"].models.fast,
       funding: "google_credit",
       status: 200,
       refusal: null,
@@ -1285,7 +1301,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       { policy: { mode: "direct" } },
     ))
       paidLocalModels.setProvider(provider);
-    const paidModel = paidLocalModels.getModel("openai", "gpt-6-luna");
+    const paidModel = paidLocalModels.getModel("openai", FAST_MODEL);
     if (!paidModel) throw new Error("Missing Luna");
     const paidRefused = await paidLocalModels.complete(
       paidModel,
@@ -1295,7 +1311,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
     expect(chatAttemptOutcome(paidRefused)?.refusal?.local).toBe(true);
     expect(chatAttemptOutcome(paidRefused)).toMatchObject({
       route: "openai",
-      model: "gpt-6-luna",
+      model: FAST_MODEL,
       funding: "paid",
       status: 402,
       refusal: {
@@ -1325,7 +1341,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       { policy: { mode: "direct", funding: "openai_credit" } },
     ))
       observedModels.setProvider(provider);
-    const luna = observedModels.getModel("openai", "gpt-6-luna");
+    const luna = observedModels.getModel("openai", FAST_MODEL);
     if (!luna) throw new Error("Missing Luna");
     const nonRefusal = await observedModels.completeSimple(
       luna,
@@ -1360,7 +1376,10 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       { policy: { mode: "direct", funding: "subscriber_credit" } },
     ))
       lateModels.setProvider(provider);
-    const sonnet = lateModels.getModel("anthropic", "claude-sonnet-5-6");
+    const sonnet = lateModels.getModel(
+      "anthropic",
+      CHAT_PROVIDERS.anthropic.models.standard,
+    );
     if (!sonnet) throw new Error("Missing Sonnet");
     const lateRefusal = await lateModels.completeSimple(
       sonnet,

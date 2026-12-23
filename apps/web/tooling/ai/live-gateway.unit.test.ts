@@ -1,3 +1,9 @@
+import {
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  FAST_MODEL,
+  QUALITY_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,11 +25,11 @@ const env = {
 const GATEWAY_BASE_URL = `https://gateway.ai.cloudflare.com/v1/${env.ACCOUNT_ID}/cubby`;
 const agentEnv = {
   ...env,
-  RESPONSES_MODEL: "gpt-6-luna",
+  RESPONSES_MODEL: FAST_MODEL,
   RESPONSES_EFFORT: "high",
 };
 const responsesBody = {
-  model: "gpt-6.2-sol",
+  model: QUALITY_MODEL,
   input: [{ role: "user", content: "synthetic" }],
   reasoning: { effort: "medium", summary: "auto" },
   stream: true,
@@ -64,8 +70,8 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
         name: "Synthetic OpenAI",
         doc: "",
         models: {
-          "gpt-6-luna": {
-            id: "gpt-6-luna",
+          [FAST_MODEL]: {
+            id: FAST_MODEL,
             name: "Synthetic Luna",
             description: "",
             attachment: false,
@@ -94,7 +100,7 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
         ? [
             {
               id: "synthetic-held",
-              model: "gpt-6-luna",
+              model: FAST_MODEL,
               maxCostUsd: options.held,
               refused: true,
             },
@@ -142,7 +148,7 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
               "cf-aig-byok-alias": "subscriber-credit",
               "cf-aig-no-wholesale": "true",
             },
-        body: JSON.stringify({ model: "gpt-6-luna" }),
+        body: JSON.stringify({ model: FAST_MODEL }),
       }),
       gatewayEnv,
     );
@@ -155,7 +161,7 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
     if (!id) throw new Error("Synthetic physical receipt missing");
     rows.push({
       gatewayLogId: id,
-      model: "gpt-6-luna",
+      model: FAST_MODEL,
       status,
       standardCost: status === "succeeded" ? 0.01 : null,
       inputTokens: status === "succeeded" ? 1 : null,
@@ -228,7 +234,7 @@ it("never transmits paid frontier calls under the replay guard", async () => {
     new Request("https://model.test/openai/responses", {
       method: "POST",
       headers: { "x-cubby-inference-funding": "paid" },
-      body: JSON.stringify({ model: "gpt-6-luna" }),
+      body: JSON.stringify({ model: FAST_MODEL }),
     }),
     { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
   );
@@ -244,7 +250,7 @@ it("never transmits paid frontier calls under the replay guard", async () => {
         "cf-aig-byok-alias": "subscriber-credit",
         "cf-aig-no-wholesale": "true",
       },
-      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
+      body: JSON.stringify({ model: CHAT_PROVIDERS.anthropic.models.standard }),
     }),
     { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
   );
@@ -407,7 +413,7 @@ it("admits authorized paid calls while retaining earlier full-window reservation
         "cf-aig-byok-alias": "subscriber-credit",
         "cf-aig-no-wholesale": "true",
       },
-      body: JSON.stringify({ model: "gpt-6-luna" }),
+      body: JSON.stringify({ model: FAST_MODEL }),
     }),
     peer.gatewayEnv,
   );
@@ -416,7 +422,7 @@ it("admits authorized paid calls while retaining earlier full-window reservation
     new Request("https://model.test/anthropic/v1/messages", {
       method: "POST",
       headers: { "x-cubby-inference-funding": "paid" },
-      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
+      body: JSON.stringify({ model: CHAT_PROVIDERS.anthropic.models.standard }),
     }),
     peer.gatewayEnv,
   );
@@ -493,7 +499,7 @@ it("releases a fully read credit refusal only after its exact failed no-usage re
     reservations: [
       {
         id: response.headers.get("cf-aig-log-id"),
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         maxCostUsd: 0.6,
         refused: true,
       },
@@ -616,7 +622,7 @@ it("serves the live catalog snapshot without outbound inference or another catal
   const catalog = JSON.stringify({
     openai: {
       models: {
-        "gpt-6-luna": {
+        [FAST_MODEL]: {
           cost: { input: 1, output: 2 },
           limit: { context: 10_000, input: 9_000, output: 1_000 },
         },
@@ -679,7 +685,7 @@ async function usage(gatewayEnv: Parameters<typeof liveGateway.fetch>[1]) {
 it("swaps the configured model and effort into Responses calls", async () => {
   const swapped = {
     ...responsesBody,
-    model: "gpt-6-luna",
+    model: FAST_MODEL,
     reasoning: { effort: "high", summary: "auto" },
   };
   const sent = await send(
@@ -690,7 +696,7 @@ it("swaps the configured model and effort into Responses calls", async () => {
   expect(sent.url).toBe(`${GATEWAY_BASE_URL}/openai/responses`);
   expect(JSON.parse(sent.body)).toEqual(swapped);
   expect(await usage(agentEnv)).toMatchObject({
-    openai: { requests: 1, models: { "gpt-6-luna": 1 } },
+    openai: { requests: 1, models: { [FAST_MODEL]: 1 } },
   });
   // Media types are case-insensitive; the swap must not depend on them.
   const mixedCase = await send(
@@ -707,7 +713,7 @@ it("refuses a swap the Responses protocol cannot carry", async () => {
   // would be sent upstream on the wrong protocol.
   await expect(
     send(
-      { ...agentEnv, RESPONSES_MODEL: "claude-haiku-5-5" },
+      { ...agentEnv, RESPONSES_MODEL: CHAT_PROVIDERS.anthropic.models.fast },
       "/openai/responses",
       JSON.stringify(responsesBody),
     ),
@@ -741,7 +747,7 @@ it("forwards unconfigured peers and other routes unchanged", async () => {
     unchanged,
   );
   expect(await usage(env)).toMatchObject({
-    openai: { models: { "gpt-6.2-sol": 1 } },
+    openai: { models: { [QUALITY_MODEL]: 1 } },
   });
   const messages = JSON.stringify({
     model: "synthetic-messages-model",
@@ -790,7 +796,7 @@ it("runs Workers AI through the account run route, scoped to evaluation", async 
   const input = { state: "synthetic", questions: {} };
   const sent = await send(
     env,
-    "/workers-ai/run/typesafe/jev",
+    `/workers-ai/run/${DECISION_MODEL}`,
     JSON.stringify(input),
     "application/json",
     JSON.stringify({ feature: "field-suggestion", operation: "decide" }),
@@ -807,13 +813,13 @@ it("runs Workers AI through the account run route, scoped to evaluation", async 
     operation: "decide",
   });
   expect(JSON.parse(sent.body)).toEqual({
-    model: "typesafe/jev",
+    model: DECISION_MODEL,
     input,
   });
 
   upstream.mockClear();
   const response = await liveGateway.fetch(
-    new Request("https://ai-gateway.invalid/workers-ai/run/typesafe/jev", {
+    new Request(`https://ai-gateway.invalid/workers-ai/run/${DECISION_MODEL}`, {
       method: "POST",
       body: "{not json",
     }),

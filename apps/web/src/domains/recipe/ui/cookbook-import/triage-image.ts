@@ -1,8 +1,8 @@
 /**
  * Browser-side image downscaling for cookbook vision triage (`recipe.cookbookDecide`).
  *
- * Vision classifiers (`classifier:gpt-6-luna`, `@cf/cloudflare/clef-flash`,
- * `@cf/cloudflare/clef-2`) enforce a 4 MiB / 16 MP decoded image limit and bill
+ * Vision classifiers (`CHAT_CLASSIFIER_MODEL`, `FAST_VISION_DECISION_MODEL`,
+ * `VISION_DECISION_MODEL`) enforce a 4 MiB / 16 MP decoded image limit and bill
  * tokens proportionally to image dimensions. EPUBs routinely embed 5–12 MiB
  * print-resolution photos, which both tripped the 4 MiB validation cap and
  * burned ~3.5K vision tokens per image.

@@ -527,7 +527,7 @@ function mergeRepairedLine(
  * Two-pass hybrid ingredient line parser:
  * - Pass A ($0): Rust WASM `parse_ingredient_lines` on every line.
  * - Pass B: Batches only ambiguous/hard lines (chunks of up to 30) into
- *   `INGREDIENT_BATCH_PARSE_FEATURE` (`gpt-6-luna`, `effort: "none"`), merging
+ *   `INGREDIENT_BATCH_PARSE_FEATURE` (`FAST_MODEL`, `effort: "none"`), merging
  *   cleanly back into v2 `WIngredient`. Falls back gracefully to Pass A if AI
  *   is absent or fails.
  */

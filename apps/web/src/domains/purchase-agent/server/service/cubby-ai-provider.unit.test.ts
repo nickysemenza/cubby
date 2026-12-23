@@ -1,4 +1,9 @@
 import { AdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
+import {
+  CHAT_PROVIDERS,
+  QUALITY_MODEL,
+  STANDARD_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -75,7 +80,7 @@ describe("createCubbyGatewayFetch", () => {
         },
       }))
         models.setProvider(provider);
-      const selected = cubbyAgentModel("gpt-6.1-terra", "openai-responses");
+      const selected = cubbyAgentModel(STANDARD_MODEL, "openai-responses");
       const model = models.getModel(selected.provider, selected.modelId);
       if (!model) throw new Error("Missing test model");
       const result = await models.complete(
@@ -87,7 +92,7 @@ describe("createCubbyGatewayFetch", () => {
       expect(requests).toEqual([
         {
           path: "/openai/responses",
-          body: expect.objectContaining({ model: "gpt-6.2-sol", input: [] }),
+          body: expect.objectContaining({ model: QUALITY_MODEL, input: [] }),
           credit: null,
         },
       ]);
@@ -114,7 +119,7 @@ describe("createCubbyGatewayFetch", () => {
         recorder: createContextRecorder(),
       }))
         models.setProvider(provider);
-      const selected = cubbyAgentModel("gpt-6.2-sol");
+      const selected = cubbyAgentModel(QUALITY_MODEL);
       const model = models.getModel(selected.provider, selected.modelId);
       if (!model) throw new Error("Missing test model");
 
@@ -207,7 +212,7 @@ describe("createCubbyGatewayFetch", () => {
       }))
         models.setProvider(provider);
       allowPaid = !includedOnly;
-      const selected = cubbyAgentModel("gpt-6.2-sol");
+      const selected = cubbyAgentModel(QUALITY_MODEL);
       const model = models.getModel(selected.provider, selected.modelId);
       if (!model) throw new Error("Missing test model");
       for (const search of [false, true]) {
@@ -281,7 +286,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const selected = cubbyAgentModel("gpt-6.2-sol");
+    const selected = cubbyAgentModel(QUALITY_MODEL);
     const model = models.getModel(selected.provider, selected.modelId);
     if (!model) throw new Error("Missing test model");
     const result = await models.completeSimple(
@@ -372,7 +377,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const selected = cubbyAgentModel("gpt-6.2-sol");
+    const selected = cubbyAgentModel(QUALITY_MODEL);
     const model = models.getModel(selected.provider, selected.modelId);
     if (!model) throw new Error("Missing test model");
     const result = await models.complete(
@@ -400,7 +405,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     })("https://api.openai.com/v1/responses", {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-6-sol", input: [] }),
+      body: JSON.stringify({ model: "synthetic-model", input: [] }),
     });
     expect(response.status).toBe(502);
     expect(await response.text()).toMatch(/cubby_transport_failed/);
@@ -418,7 +423,7 @@ describe("createCubbyGatewayFetch", () => {
       "https://api.openai.com/v1/responses",
       {
         method: "POST",
-        body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
+        body: JSON.stringify({ model: QUALITY_MODEL, input: [] }),
       },
     );
     expect(response.status).toBe(429);
@@ -457,7 +462,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
+    const model = models.getModel("openai", QUALITY_MODEL);
     if (!model) throw new Error("Missing test model");
     const stream = models.stream(model, { messages: [] });
     let terminalCost: number | undefined;
@@ -553,7 +558,7 @@ describe("createCubbyGatewayFetch", () => {
         onTransport: (transport) => transports.push(transport),
       }))
         models.setProvider(provider);
-      const model = models.getModel("openai", "gpt-6.2-sol");
+      const model = models.getModel("openai", QUALITY_MODEL);
       if (!model) throw new Error("Missing test model");
       const stream = models.stream(model, {
         messages: [
@@ -599,7 +604,7 @@ describe("createCubbyGatewayFetch", () => {
       onResponse: (info) => observed.push(info),
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
+    const model = models.getModel("openai", QUALITY_MODEL);
     if (!model) throw new Error("Missing test model");
     const message = await models.complete(model, { messages: [] });
     expect(message.usage.cost.total).toBe(0);
@@ -648,7 +653,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
+    const model = models.getModel("openai", QUALITY_MODEL);
     if (!model) throw new Error("Missing test model");
     const failed = await models.complete(
       model,
@@ -681,7 +686,7 @@ describe("createCubbyGatewayFetch", () => {
     });
     const response = await gatewayFetch(
       "https://ai-gateway.invalid/openai/responses",
-      { method: "POST", body: JSON.stringify({ model: "gpt-6.2-sol" }) },
+      { method: "POST", body: JSON.stringify({ model: QUALITY_MODEL }) },
     );
     expect(response.status).toBe(502);
     expect(await response.text()).toMatch(/connection reset/);
@@ -691,22 +696,21 @@ describe("createCubbyGatewayFetch", () => {
 
   it.each([
     {
-      modelId: "gpt-6.1-terra" as const,
+      modelId: STANDARD_MODEL,
       funding: "subscription" as const,
       expectedPath: "/openai/responses",
       expectedAlias: null,
     },
     {
-      modelId: "claude-sonnet-5-6" as const,
+      modelId: CHAT_PROVIDERS.anthropic.models.standard,
       funding: "subscriber_credit" as const,
       expectedPath: "/anthropic/v1/messages",
       expectedAlias: "subscriber-credit",
     },
     {
-      modelId: "gemini-4-neon" as const,
+      modelId: CHAT_PROVIDERS["google-ai-studio"].models.standard,
       funding: "google_credit" as const,
-      expectedPath:
-        "/google-ai-studio/v1beta/models/gemini-4-neon:streamGenerateContent",
+      expectedPath: `/google-ai-studio/v1beta/models/${CHAT_PROVIDERS["google-ai-studio"].models.standard}:streamGenerateContent`,
       expectedAlias: "subscriber-credit",
     },
   ])(

@@ -23,7 +23,7 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("search-rerank");
 
-// `@cf/baai/bge-reranker-base` accepts up to 512 tokens across (query + context).
+// `DEFAULT_RERANKER_MODEL` accepts up to 512 tokens across (query + context).
 // Bounding query + context in characters keeps every pair comfortably inside
 // the window without loading a tokenizer on interactive search paths.
 const MAX_QUERY_CHARS = 320;
@@ -88,7 +88,7 @@ function parseRerankResponse(json: unknown, contextCount: number): RerankHit[] {
 
 /**
  * Cross-encoder rerank over candidate document texts using Workers AI
- * `@cf/baai/bge-reranker-base`. Returns `null` when unavailable or if the
+ * `DEFAULT_RERANKER_MODEL`. Returns `null` when unavailable or if the
  * upstream call fails so interactive callers fall back to ANN cosine order.
  */
 export async function rerankContexts(

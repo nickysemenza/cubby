@@ -1,4 +1,12 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import {
+  DECISION_MODEL,
+  DEFAULT_EMBEDDING_MODEL,
+  EXTRACTION_MODEL,
+  FAST_MODEL,
+  RETIRED_EMBEDDING_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,
@@ -44,7 +52,7 @@ describe("recordAiUsage", () => {
           {
             feature: "embeddings",
             provider: "openai",
-            model: "text-embedding-3-small",
+            model: RETIRED_EMBEDDING_MODEL,
             operation: "embed",
             runId,
             durationMs: 1,
@@ -64,7 +72,7 @@ describe("recordAiUsage", () => {
       {
         feature: "embeddings",
         provider: "openai",
-        model: "text-embedding-3-small",
+        model: RETIRED_EMBEDDING_MODEL,
         operation: "embed",
         runId,
         jobKind: "purchase_import",
@@ -114,7 +122,7 @@ describe("recordAiUsage", () => {
       {
         feature: "location-description",
         provider: "openai",
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         operation: "locationDescription",
         runId,
         durationMs: 3,
@@ -196,7 +204,7 @@ describe("recordAiUsage", () => {
       pricingSource: "models.dev" as const,
       pricingSnapshot: {
         provider: "openai",
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         capturedAt: "2026-01-01T00:00:00Z",
         rates: { input: 2, output: 0 },
       },
@@ -243,7 +251,7 @@ describe("recordAiUsage", () => {
       pricingSource: "models.dev" as const,
       pricingSnapshot: {
         provider: "openai",
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         capturedAt: "2026-01-01T00:00:00Z",
         rates: { input: 2, output: 0 },
       },
@@ -311,7 +319,7 @@ describe("recordAiUsage", () => {
     // 1. Clef consumes 400k tokens -> 8,727.2 neurons (all within 10,000 free).
     const clef = await emitted({
       provider: "cloudflare",
-      model: "@cf/cloudflare/clef-2",
+      model: VISION_DECISION_MODEL,
       inputTokens: 400_000,
       outputTokens: 0,
     });
@@ -324,7 +332,7 @@ describe("recordAiUsage", () => {
     //    Remaining free = 1,272.8 neurons; overage = 545.4 neurons * ($0.011 / 1,000).
     const clairicFlash = await emitted({
       provider: "cloudflare",
-      model: "@cf/cloudflare/clairic-flash",
+      model: EXTRACTION_MODEL,
       inputTokens: 200_000,
       outputTokens: 0,
     });
@@ -336,7 +344,7 @@ describe("recordAiUsage", () => {
     // 3. EmbeddingGemma-2 consumes 10k tokens -> 1.54 neurons (now fully overage).
     const embedding = await emitted({
       provider: "cloudflare",
-      model: "@cf/google/embeddinggemma-2",
+      model: DEFAULT_EMBEDDING_MODEL,
       inputTokens: 10_000,
       outputTokens: 0,
     });
@@ -353,7 +361,7 @@ describe("recordAiUsage", () => {
         pricingSource: "models.dev",
         pricingSnapshot: {
           provider: "typesafe",
-          model: "typesafe/jev",
+          model: DECISION_MODEL,
           capturedAt: "2026-12-05T00:00:00Z",
           rates: { input: 0.042, output: 0 },
         },
@@ -361,7 +369,7 @@ describe("recordAiUsage", () => {
     });
     const jev = await emitted({
       provider: "typesafe",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       inputTokens: 1_000_000,
       outputTokens: 0,
     });
@@ -375,7 +383,7 @@ describe("recordAiUsage", () => {
     // `db` throws if accessed: proving a local refusal exits before any write.
     await expect(
       recordFeatureUsage(
-        { feature: "location-description", model: "gpt-6-luna" },
+        { feature: "location-description", model: FAST_MODEL },
         { db, runId, ownAsk: true, operation: "locationDescription" },
         {
           transport: "gateway",

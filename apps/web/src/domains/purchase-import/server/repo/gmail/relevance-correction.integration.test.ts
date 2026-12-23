@@ -1,8 +1,9 @@
-/** Member correction must retain only the exact reviewed original, preserve prediction
- * history and disposition, refuse authority/content races, and clean only new cache keys. */
 import { emailId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { MAIL_ATTACHMENT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
+/** Member correction must retain only the exact reviewed original, preserve prediction
+ * history and disposition, refuse authority/content races, and clean only new cache keys. */
+import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -175,7 +176,7 @@ describe("member-only exact original relevance correction", () => {
       stage: "decision",
       reason: "Synthetic reviewed prediction",
       classificationVersion: "synthetic",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
     });
     const review = {
       kind: "email_relevance" as const,
@@ -393,7 +394,7 @@ describe("member-only exact original relevance correction", () => {
       stage: "decision",
       reason: "Synthetic reviewed prediction",
       classificationVersion: "synthetic",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
     });
     expect(
       await reviewEmailEvidence(ctx.db, kernelCtx(ctx), {

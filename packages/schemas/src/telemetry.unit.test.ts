@@ -21,7 +21,7 @@ const aiUsageEvent = {
   type: "ai_usage" as const,
   feature: "suggest",
   provider: "openai",
-  model: "gpt-5-mini",
+  model: "synthetic-model",
   operation: "suggestCategory",
   inputTokens: 100,
   outputTokens: 20,

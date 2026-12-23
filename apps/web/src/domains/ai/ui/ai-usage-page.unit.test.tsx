@@ -1,4 +1,10 @@
 import type { AiUsageSummaryRow, AiModelPricingItem } from "@cubby/schemas/ai";
+import {
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  FAST_MODEL,
+  STANDARD_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { fireEvent, render, screen } from "@testing-library/react";
 import {
   afterEach,
@@ -88,7 +94,7 @@ it("keeps distinct SQL job groups separate in the table row model", () => {
     day: "2026-01-01",
     feature: "synthetic",
     provider: "openai",
-    model: "gpt-6-luna",
+    model: FAST_MODEL,
     transport: "gateway",
     operation: "synthetic.generate",
     jobKind: "synthetic-job",
@@ -107,7 +113,7 @@ function usageFixture(): AiUsageSummaryRow {
     day: today,
     feature: "receipt-parse",
     provider: "openai",
-    model: "gpt-5",
+    model: "synthetic-model",
     transport: "gateway",
     operation: "receipt.parse",
     jobKind: null,
@@ -188,7 +194,7 @@ it("compares like operations using priced calls and distinguishes credits from m
 it("extrapolates per-run-type and per-1k-decision costs with cache-write fallback and context tiers", () => {
   const row = usageFixture();
   const openaiFrontier: AiModelPricingItem = {
-    model: "gpt-6.1-terra",
+    model: STANDARD_MODEL,
     provider: "openai",
     role: "chat",
     inputPerMillion: 1,
@@ -211,7 +217,7 @@ it("extrapolates per-run-type and per-1k-decision costs with cache-write fallbac
   };
   const geminiFrontier: AiModelPricingItem = {
     ...openaiFrontier,
-    model: "gemini-4-hydrogen",
+    model: CHAT_PROVIDERS["google-ai-studio"].models.fast,
     provider: "google-ai-studio",
     inputPerMillion: 1.5,
     outputPerMillion: 7.5,
@@ -220,7 +226,7 @@ it("extrapolates per-run-type and per-1k-decision costs with cache-write fallbac
     tiers: [],
   };
   const decision: AiModelPricingItem = {
-    model: "typesafe/jev",
+    model: DECISION_MODEL,
     provider: "typesafe",
     role: "decision",
     inputPerMillion: 0.042,

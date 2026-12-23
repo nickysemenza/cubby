@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/ai";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { Trade } from "@cubby/schemas/project";
+import { INCLUDED_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -671,7 +672,9 @@ describe("reviewed linked finance category suggestions", () => {
                 throw new Error("Missing prepared finance question");
               expect(input.row).not.toHaveProperty(field);
               expect(
-                request.questions.every((q) => q.model === "gemini-decision-2"),
+                request.questions.every(
+                  (q) => q.model === INCLUDED_DECISION_MODEL,
+                ),
               ).toBe(true);
               prepared.push(JSON.stringify(request.questions));
               return {
@@ -690,7 +693,7 @@ describe("reviewed linked finance category suggestions", () => {
       expect(open?.result).toBe("review");
       expect(await guess()).toMatchObject({
         value: f.category.shortcode,
-        model: "gemini-decision-2",
+        model: INCLUDED_DECISION_MODEL,
         predictedAt: expect.any(String),
       });
       if (entity === "vendor") {

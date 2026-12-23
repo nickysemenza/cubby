@@ -1,3 +1,4 @@
+import { EXTRACTION_MODEL } from "@cubby/schemas/values/ai/models";
 import { expect, it } from "vite-plus/test";
 
 it("does not adopt model-invented zero nutrients or foreign image attribution", async () => {
@@ -132,7 +133,7 @@ it("keeps chat description prompts focused on visual description without Nutriti
   expect(NUTRITION_FACTS_EXTRACTION_FEATURE).toMatchObject({
     feature: "nutrition-facts-extraction",
     tier: "extraction",
-    model: "@cf/cloudflare/clairic-flash",
+    model: EXTRACTION_MODEL,
   });
   expect(AI_FEATURES).toContain(NUTRITION_FACTS_EXTRACTION_FEATURE);
 });

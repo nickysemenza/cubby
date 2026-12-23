@@ -1,8 +1,9 @@
+import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 /** Failure: the cap measurement skips an original attachment's descriptor
  * while the adapter re-emits it as text, so a long filename pushes the
  * agent's text past the cap and Pi cuts the read. */
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
-import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
+import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   codemodeSection,
@@ -164,7 +165,7 @@ describe("cubbyToolResult Email reads", () => {
     const gatewayError = wrapAiGatewayError(
       new Error("Synthetic upstream outage"),
       {
-        model: "typesafe/jev",
+        model: DECISION_MODEL,
         provider: "typesafe",
         route: "typesafe-byok",
         feature: "mail-attribution",

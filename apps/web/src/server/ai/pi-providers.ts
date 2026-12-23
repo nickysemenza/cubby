@@ -458,8 +458,8 @@ export function getPiModelStandardCost(
 
 /**
  * Cubby's decision models as pi-ai classifier providers, one per AI Gateway
- * route: Workers AI System One (`typesafe/jev`, `@cf/cloudflare/clef-2`,
- * `@cf/cloudflare/clef-flash`) and OpenAI Decisions (`gpt-6-luna`, API-key
+ * route: Workers AI System One (`DECISION_MODEL`, `VISION_DECISION_MODEL`,
+ * `FAST_VISION_DECISION_MODEL`) and OpenAI Decisions (`FAST_MODEL`, API-key
  * route only, never ChatGPT plan).
  */
 export function cubbyPiClassifierProviders(

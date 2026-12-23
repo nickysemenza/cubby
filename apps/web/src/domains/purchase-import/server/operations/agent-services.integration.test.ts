@@ -26,6 +26,7 @@ import {
   type repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
 import { linkProductsResult } from "@cubby/schemas/repair-writes";
+import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -207,7 +208,7 @@ beforeEach(() => {
     String(input).includes("models.dev")
       ? Response.json({
           openai: {
-            models: { "gpt-6.2-sol": { cost: { input: 2, output: 10 } } },
+            models: { [QUALITY_MODEL]: { cost: { input: 2, output: 10 } } },
           },
         })
       : realFetch(input, init),
@@ -10766,7 +10767,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       },
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.2-sol");
+    const model = models.getModel("openai", QUALITY_MODEL);
     if (!model) throw new Error("The fixture model must be declared");
     const message = await models.complete(model, { messages: [] });
     const accounting = piTokenUsage(message);
@@ -11044,7 +11045,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       const usageInput = (eventId: string) => ({
         eventId,
         provider: "openai" as const,
-        model: "gpt-6.2-sol",
+        model: QUALITY_MODEL,
         feature: "purchase_import_agent" as const,
         operation: "agent.generation",
         attempt: 1,

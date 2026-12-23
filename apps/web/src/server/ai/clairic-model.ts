@@ -1,6 +1,6 @@
 /**
  * The extraction-tier runner: typed slot extraction placed with Cloudflare
- * Workers AI Clairic (`@cf/cloudflare/clairic-flash` / `@cf/cloudflare/clairic`)
+ * Workers AI Clairic (`EXTRACTION_MODEL` / `EXTRACTION_ESCALATION_MODEL`)
  * through shared AI Gateway egress, with application response caching, strict
  * response validation, `p_null` thresholding, and flash -> 27B escalation.
  */
@@ -191,7 +191,7 @@ export interface ClairicExtractionArgs<Fields extends ClairicFieldsSchema> {
   fields: Fields;
   images?: readonly DecisionImage[];
   usage: AiRunContext;
-  /** Override the feature's model (e.g. `@cf/cloudflare/clairic` for 27B). */
+  /** Override the feature's model (e.g. `EXTRACTION_ESCALATION_MODEL` for 27B). */
   model?: SupportedExtractionModel;
   /**
    * Answers with `p_null > nullThreshold` are coerced to `value: null`.
@@ -223,9 +223,9 @@ export interface ClairicEscalationArgs<
    * slot also triggers escalation. Default: `true`.
    */
   escalateOnNull?: boolean;
-  /** Fast initial model. Default: `@cf/cloudflare/clairic-flash`. */
+  /** Fast initial model. Default: `EXTRACTION_MODEL`. */
   initialModel?: SupportedExtractionModel;
-  /** Escalation model. Default: `@cf/cloudflare/clairic`. */
+  /** Escalation model. Default: `EXTRACTION_ESCALATION_MODEL`. */
   escalationModel?: SupportedExtractionModel;
 }
 
@@ -660,8 +660,8 @@ export async function runClairicExtraction<Fields extends ClairicFieldsSchema>(
 }
 
 /**
- * Run typed slot extraction on `@cf/cloudflare/clairic-flash` first, escalating
- * to `@cf/cloudflare/clairic` (27B) if any required slot returns low confidence
+ * Run typed slot extraction on `EXTRACTION_MODEL` first, escalating
+ * to `EXTRACTION_ESCALATION_MODEL` (27B) if any required slot returns low confidence
  * (or `null` when `escalateOnNull` is enabled).
  */
 export async function runClairicWithEscalation<
