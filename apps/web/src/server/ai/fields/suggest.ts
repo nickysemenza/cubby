@@ -49,7 +49,6 @@ import {
   prepareSuggestionClassification,
   type SuggestionClassification,
 } from "~/domains/spending-category/server/repo/classification-field-policy";
-import type { UnparsedError } from "~/lib/error-utils";
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import {
   DecisionChoiceViolationError,
@@ -400,42 +399,24 @@ function skipped(
   };
 }
 
-/** A cached answer whose call went out with no known outcome, or was given up. */
-const UNKNOWN_OUTCOME_ERRORS = new Set([
-  "AskUnknownError",
-  "AskAbandonedError",
-]);
-
-/** The target's resolution, or `failedDecision`'s answer when it throws. */
+/**
+ * The target's resolution. A question with no usable answer fails its own
+ * target, so its siblings keep theirs. A background producer propagates the
+ * error instead.
+ */
 async function resolveOrFail(
   resolve: () => Promise<TargetResolution>,
 ): Promise<TargetResolution> {
   try {
     return await resolve();
   } catch (error) {
-    return failedDecision(error);
+    if (insideProduce() || !(error instanceof DecisionChoiceViolationError))
+      throw error;
+    return {
+      suggestion: null,
+      outcome: { kind: "failed", reason: "invalid_choice" },
+    };
   }
-}
-
-/**
- * A question with no usable answer fails its own target, so its siblings keep
- * theirs. A background producer propagates instead: its Ask records the error
- * and the raw answers.
- */
-async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
-  if (insideProduce()) throw error;
-  // A member giving up on a stuck question fails only that target too.
-  const reason =
-    error instanceof DecisionChoiceViolationError
-      ? "invalid_choice"
-      : error instanceof Error && UNKNOWN_OUTCOME_ERRORS.has(error.name)
-        ? "unknown_outcome"
-        : null;
-  if (!reason) throw error;
-  return {
-    suggestion: null,
-    outcome: { kind: "failed", reason },
-  };
 }
 
 /** The decision tier answered but declined every candidate — every fill
