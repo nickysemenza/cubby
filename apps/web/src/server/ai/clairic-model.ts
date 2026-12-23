@@ -43,12 +43,11 @@ import {
 } from "~/server/ai/usage";
 import { call, runEffect, Thrown } from "~/server/lib/effect-runtime";
 
-import { aiWorkDeferral } from "./cooperative-work";
 import { decisionRetryDelay } from "./decision-retry";
 import {
   gatewayProviderStop,
   nativeInferenceFunding,
-  isGatewayAdmissionWait,
+  waitsForCapacity,
 } from "./gateway-egress-client";
 import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
 
@@ -567,10 +566,9 @@ async function sendClairicRequest(
           operation: ctx.operation,
           gatewayLogId: gateway?.gatewayLogId,
         });
-        return recordUsage(
-          undefined,
-          isGatewayAdmissionWait(thrown) || aiWorkDeferral(thrown) !== null,
-        ).pipe(Effect.andThen(refused(failure)));
+        return recordUsage(undefined, waitsForCapacity(thrown)).pipe(
+          Effect.andThen(refused(failure)),
+        );
       }),
       Effect.tap((parsed) => recordUsage(parsed)),
       Effect.withSpan("ai.clairic.request", {
