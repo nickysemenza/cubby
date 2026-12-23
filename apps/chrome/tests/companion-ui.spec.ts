@@ -271,6 +271,61 @@ test("a changed account and an unreachable Cubby are distinct, and neither can a
   }
 });
 
+test("the lines around an order never contradict its answer", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = "https://shop.example/receipt";
+    await harness.serve(page, "<h1>Receipt</h1>");
+    harness.mock.contexts.set(page, { purchase });
+    await harness.serve(OTHER_URL, "<h1>Reading list</h1>");
+    const popup = await connect(harness);
+    const order = await visit(harness, page);
+    await popupFor(popup, order);
+    await popup.getByRole("button", { name: "Fill in this order" }).click();
+    const status = await startedRun(harness);
+    const settled = {
+      ...purchase,
+      stage: "settled" as const,
+      openGapCount: 0,
+      unlinkedItemCount: 0,
+    };
+    harness.mock.contexts.set(page, {
+      purchase: { ...settled, recommendedAction: "view" },
+    });
+    status.status = "failed";
+    const title = popup.locator("#answer-title");
+    await expect(title).toHaveText("This order is complete");
+    await expect(popup.locator("#answer-facts")).toContainText(
+      "Payment matches",
+    );
+    const latest = popup.locator("#latest-activity");
+    await expect(popup.locator("#answer-note")).toBeHidden();
+    await expect(latest).toBeHidden();
+    await openSettings(popup);
+    await expect(popup.locator("#captures")).toContainText("Couldn’t finish");
+
+    await popupFor(popup, await visit(harness, OTHER_URL));
+    await expect(latest).toHaveText(
+      "Last: Couldn’t finish · Synthetic desk lamp",
+    );
+
+    harness.mock.contexts.set(page, {
+      purchase: {
+        ...settled,
+        hasHeldEvidence: true,
+        recommendedAction: "review",
+      },
+    });
+    await popupFor(popup, order);
+    await expect(title).toHaveText("This order needs a check");
+    await expect(popup.locator("#answer-facts")).not.toContainText(
+      "Payment matches",
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("overlapping requests send one page seed and recheck a changed scope", async () => {
   const harness = await launch("consented");
   try {

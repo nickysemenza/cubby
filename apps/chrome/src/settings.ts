@@ -186,9 +186,7 @@ export async function renderEvidenceControls(
     );
     controls.querySelector("span")!.textContent = packagesPaused
       ? `Package checks paused (${names.join(", ") || "No sites selected"})`
-      : active
-        ? count(active, "On for # site", "On for # sites")
-        : "No sites active";
+      : count(active, "On for # site", "On for # sites") || "No sites active";
     const boxes = () => [...siteList.querySelectorAll("input")];
     redraw(
       siteList,

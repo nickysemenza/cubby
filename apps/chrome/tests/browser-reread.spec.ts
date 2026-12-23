@@ -3100,7 +3100,7 @@ test("an open popup shows a Run Cubby started and the sign-in it left", async ()
     });
     await fireAlarm(harness, "cubby-tasks");
     await expect(popup.locator("#latest-activity")).toHaveText(
-      "Working · Synthetic shop",
+      "Last: Working · Synthetic shop",
     );
     await expect(waiting).toContainText("shop.example needs you first");
     expect(
@@ -3128,8 +3128,43 @@ test("an open popup shows a Run Cubby started and the sign-in it left", async ()
     status.status = "failed";
     await popup.reload();
     await expect(popup.locator("#latest-activity")).toHaveText(
-      "Couldn’t finish · Synthetic shop",
+      "Last: Couldn’t finish · Synthetic shop",
     );
+
+    // The page that needs the member says so itself.
+    const challenged = await visit(harness, list);
+    await popupFor(popup, challenged);
+    const answer = popup.locator("#answer-title");
+    await expect(answer).toHaveText("This site needs you first");
+    await expect(waiting).toBeHidden();
+    // A complete order needs nothing from its site.
+    const order = "https://www.shop.example/orders/1";
+    await harness.serve(order, "<h1>Order</h1>");
+    mock.contexts.set(order, {
+      purchase: {
+        shortcode: "PUR-SYN42",
+        title: "Synthetic desk lamp",
+        date: null,
+        amount: 40.1,
+        stage: "settled",
+        completenessScore: 1,
+        openGapCount: 0,
+        openGaps: [],
+        itemized: true,
+        unlinkedItemCount: 0,
+        missingCoverCount: 0,
+        hasHeldEvidence: false,
+        recommendedAction: "view",
+      },
+    });
+    const complete = await visit(harness, order);
+    await popupFor(popup, complete);
+    await expect(answer).toHaveText("This order is complete");
+    await expect(waiting).toBeHidden();
+    await popupFor(popup, elsewhere);
+    await expect(waiting).toBeVisible();
+    await challenged.close();
+    await complete.close();
 
     // Another address of the same store finds the same tab.
     await waiting.getByRole("button", { name: "Open the site" }).click();

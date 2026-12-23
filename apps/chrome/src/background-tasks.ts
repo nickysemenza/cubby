@@ -483,11 +483,15 @@ async function keepAgentTab(
   scheduleRunCheck(runPage);
 }
 
-/** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
-async function signInTab(site: string, landed?: string) {
+function signInKey(site: string) {
   const store = isSharedCommercePage(site) ? site.split(/[/?#]/u)[3] : "";
   const domain = displayDomain(site);
-  const key = `${SIGN_IN_TAB}${storeSite(domain) ?? domain}/${store}`;
+  return `${SIGN_IN_TAB}${storeSite(domain) ?? domain}/${store}`;
+}
+
+/** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
+async function signInTab(site: string, landed?: string) {
+  const key = signInKey(site);
   const hash = (url: string) => sha256Hex(url.replace(/[?#].*/u, ""));
   const { [key]: saved } = await chrome.storage.session.get(key);
   const [id, page] = (saved ?? []) as [number, string] | [];
@@ -506,10 +510,11 @@ async function signInTab(site: string, landed?: string) {
 }
 
 /** A site whose sign-in page waits in a tab the member is not looking at. */
-export async function waitingSite() {
+export async function waitingSite(except: string | null) {
   const state = await readState();
   for (const key of Object.keys(await chrome.storage.session.get(null))) {
     if (!key.startsWith(SIGN_IN_TAB)) continue;
+    if (except && key === signInKey(except)) continue;
     const site = `https://${key.slice(SIGN_IN_TAB.length)}`;
     const id = !isDenied(site, state) && (await signInTab(site));
     if (id && !(await chrome.tabs.get(id)).active) return site;

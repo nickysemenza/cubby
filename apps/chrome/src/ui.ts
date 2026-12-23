@@ -34,10 +34,11 @@ export function button(
   return node;
 }
 
-/** `one` or `many`, whichever this count takes, with `#` as the number. */
+/** `one` or `many`, with `#` as the number, or 0 for none. */
 const plurals = new Intl.PluralRules("en-US");
 const numbers = new Intl.NumberFormat("en-US");
 export const count = (value: number, one: string, many: string) =>
+  value &&
   (plurals.select(value) === "one" ? one : many).replace(
     "#",
     numbers.format(value),
