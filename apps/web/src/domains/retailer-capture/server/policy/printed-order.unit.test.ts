@@ -558,3 +558,106 @@ it("reads a mail's 12/30 as the year before when it came in January", () => {
   for (const day of ["2026-12-30", "2026-01-02"])
     expect(() => inferred(day)).toThrow("does not print this order date");
 });
+
+describe("an item's option on the line of its name", () => {
+  const BOWL = "Garden Bowl  LARGE   No onion";
+  const SIDE = "Side of Beans  Red";
+  const MAIL = `Your order\n1x\n${BOWL}\n$12.00\n1x\n${SIDE}\n$8.00`;
+  /** Two items by title, as one reader gave them. */
+  const reading = (bowl: string, side = SIDE) =>
+    fromPartial<BrowserExtractedOrder>({
+      orderId: "TEST-1001",
+      orderedAt: "2026-03-06",
+      currency: "USD",
+      total: 20,
+      subtotal: null,
+      lines: [
+        { title: bowl, quantity: 1, unit: null, amount: 12 },
+        { title: side, quantity: 1, unit: null, amount: 8 },
+      ],
+      charges: [],
+      payments: [
+        { tender: "card", label: "Visa", amount: 20, cardLastFour: "4242" },
+      ],
+    });
+  const agree = (
+    claimed: BrowserExtractedOrder,
+    read: BrowserExtractedOrder,
+    text = MAIL,
+    mailed = true,
+  ) =>
+    checkReadingsAgree(
+      claimed,
+      read,
+      {
+        lines: text
+          .split("\n")
+          .map((line) => line.toLowerCase().replace(/\s+/gu, " ")),
+        cardEndings: ["4242"],
+        yearInferred: false,
+      },
+      mailed,
+    );
+  const refused = expect.objectContaining({
+    reason: "readings_disagree",
+    field: "lines",
+  });
+
+  it.each([
+    ["Garden Bowl", "Side of Beans"],
+    ["Garden Bowl LARGE", SIDE],
+    ["garden", "Side"],
+  ])("takes the whole line when the reader stops at %j, %j", (bowl, side) => {
+    expect(() => agree(reading(BOWL), reading(bowl, side))).not.toThrow();
+  });
+
+  const short = reading("Garden Bowl");
+  it.each<[string, BrowserExtractedOrder, BrowserExtractedOrder, string?]>([
+    ["a claim that stops short", short, reading(BOWL)],
+    ["half a line", reading("Garden Bowl LARGE"), short],
+    ["half a word", reading(BOWL), reading("Garden Bo")],
+    ["the option alone", reading(BOWL), reading("No onion")],
+    ["another item", reading(BOWL), reading("Garden Soup")],
+    ["the other item's words", reading(BOWL), reading("Side of Beans")],
+    [
+      "a second line of those words",
+      reading(BOWL),
+      short,
+      `${MAIL}\nGarden Bowl SMALL\n$9.00`,
+    ],
+    [
+      "those words alone on a line",
+      reading(BOWL),
+      short,
+      `Garden Bowl\n${MAIL}`,
+    ],
+    [
+      "a line between name and price",
+      reading(BOWL),
+      short,
+      MAIL.replace("$12.00", "Extra sauce\n$12.00"),
+    ],
+    [
+      "another price under it",
+      reading(BOWL),
+      short,
+      MAIL.replace("$12.00", "$11.00"),
+    ],
+    ...["Garden Bowl x2", "Garden Bowl 12 oz", "Garden Bowl No 7"].map(
+      (
+        line,
+      ): [string, BrowserExtractedOrder, BrowserExtractedOrder, string] => [
+        `the number in "${line}"`,
+        reading(line),
+        short,
+        MAIL.replace(BOWL, line),
+      ],
+    ),
+  ])("refuses %s", (_what, claimed, read, text) => {
+    expect(() => agree(claimed, read, text)).toThrow(refused);
+  });
+
+  it("refuses it on a store's page", () => {
+    expect(() => agree(reading(BOWL), short, MAIL, false)).toThrow(refused);
+  });
+});

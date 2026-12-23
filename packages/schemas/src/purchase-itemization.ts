@@ -81,7 +81,9 @@ const itemizedOrderClaim = z.strictObject({
   charges: z
     .array(
       z.strictObject({
-        kind: z.enum(["shipping", "tax", "discount", "fee", "tip"]),
+        kind: z
+          .enum(["shipping", "tax", "discount", "fee", "tip"])
+          .describe("A shipping or delivery fee is `shipping`, never `fee`."),
         label: printedText.describe("The charge label as printed."),
         amount: dollars.describe(
           "Signed. A discount is negative, also when the page prints no minus sign.",

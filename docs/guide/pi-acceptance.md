@@ -846,6 +846,19 @@ Postgres tests cover each condition and the undo.
 mail prints a total but no item price, so the receipt it links is better evidence.
 A same-total order that Cubby has not imported yet cannot be seen.
 
+### An item's option printed on its name's line · J1, G1
+
+23 December 2026 · Baseline `7752253f4d`. Some receipt mails print an item's name
+and option on one line. The claim must give the whole line, while the second reader
+gives the name alone, so the readings never agreed. In a mail they now do when the
+claim is that whole line, the price is right under it, no other line starts with
+the reader's words and the rest has no number. The claim is also told that a
+delivery fee is `shipping`, as the second reader is. The readers, models and
+limits are the same. Tests cover each condition and the undo.
+
+**Proof gap.** Two production Runs were refused this way. Replaying their stored
+readings is no proof that a new Run words its claim the same.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.
