@@ -77,7 +77,8 @@ export const distinctSenderDomain = (address: string): string | null =>
 
 /** These provider-wide endpoints cannot become exclusive seller identities. */
 export const broadcastSender = (address: string): boolean =>
-  GENERIC_SENDER_ADDRESSES.has(address.trim().toLowerCase());
+  GENERIC_SENDER_ADDRESSES.has(address.trim().toLowerCase()) ||
+  isOrderingPlatform(address.trim().toLowerCase());
 
 export const vendorWebsiteDomain = (website: string | null): string | null => {
   if (!website) return null;
