@@ -9,11 +9,7 @@ import {
 import { z } from "zod";
 
 import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
-import {
-  AI_FEATURES,
-  RUN_SUMMARY_FEATURE,
-  historyFeatures,
-} from "~/server/ai/policy/features";
+import { AI_FEATURES, RUN_SUMMARY_FEATURE } from "~/server/ai/policy/features";
 import type {
   AiFeature,
   AiStructuredFeature,
@@ -119,12 +115,9 @@ export const modelAskFeatureName = (feature: AiFeature) =>
   feature.feature === "field-suggestion"
     ? "field-suggestion.choice"
     : feature.feature;
-const isHistoryFeature = (feature: AiFeature) =>
-  historyFeatures.some((f) => f.feature === feature.feature);
 export const modelAskFunding = (
-  feature: AiFeature,
-): FundingPolicy | undefined =>
-  isHistoryFeature(feature) ? "plan-and-paid" : undefined;
+  _feature: AiFeature,
+): FundingPolicy | undefined => undefined;
 const isModelAskFeature = (feature: AiFeature) =>
   feature.tier !== "embedding" && feature.tier !== "extraction";
 
@@ -138,7 +131,7 @@ const modelAskSpecs = modelAskDeclarations.map((feature) => ({
   maxAttempts: 5,
   feature: modelAskFeatureName(feature),
   producer: "model" as const,
-  hosted: isHistoryFeature(feature),
+  hosted: false,
   promptVersion: feature.promptVersion,
   input: modelInput,
   output: modelOutput,

@@ -9,7 +9,7 @@ export const SENTRY_IGNORED_ERRORS: (string | RegExp)[] = [
   // `/_serverFn` request (compat flag `enable_request_signal`). Fired 1k+
   // times in 30 days; carries no stack and isn't actionable.
   "The client has disconnected",
-  // AI Gateway "Wholesale Rate limited" (HTTP 429) after `src/server/ai/jev.ts`
+  // AI Gateway "Wholesale Rate limited" (HTTP 429) after `src/server/ai/decision-model.ts`
   // exhausts its retries. Fired 1k+ times in 30 days; expected backpressure —
   // the client already treats suggestion failures as silent.
   /^Decision request failed \(429\)/,
