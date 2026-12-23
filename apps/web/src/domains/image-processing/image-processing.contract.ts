@@ -99,7 +99,7 @@ export const imageProcessingContract = defineContract(
     schedule: mutation({
       exposure: "capability",
       description:
-        "Ensure work exists for the current verified image. Omitting kinds requests a cloud description, subject-lift cutout, and Clef Product identification. Retained current results are reused. Cloud descriptions use included funding by default. Clef uses the Workers AI allowance and approved overage. Identification saves unconfirmed suggestions without changing inventory.",
+        "Ensure work exists for the current verified image. Omitting kinds requests a cloud description, subject-lift cutout, and Clef Product identification. Retained results are reused, except that a Product identification from an earlier model runs again on the current one; the earlier suggestions stay readable until it finishes. Cloud descriptions use included funding by default. Clef uses the Workers AI allowance and approved overage. Identification saves unconfirmed suggestions without changing inventory.",
       input: scheduleImageProcessingInput,
       output: scheduleImageProcessingOutput,
       invalidates: ["image"],
