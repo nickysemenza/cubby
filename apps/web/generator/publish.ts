@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
-import { renderAgentPromptArtifact } from "./agent-prompts.ts";
 import {
   CONTRACT_SNAPSHOT,
   removeExtraArtifacts,
@@ -50,12 +49,11 @@ async function readSnapshot() {
   }
 }
 
-const [contracts, prompt, playbooks] = await Promise.all([
+const [contracts, playbooks] = await Promise.all([
   readSnapshot(),
-  renderAgentPromptArtifact(ROOT),
   renderPlaybookArtifact(ROOT),
 ]);
-const artifacts = [...contracts, prompt, playbooks];
+const artifacts = [...contracts, playbooks];
 const changed = await writeArtifacts(ROOT, artifacts);
 const removed = await removeExtraArtifacts(ROOT, artifacts);
 console.log(`Published ${changed.length} changed artifacts.`);
