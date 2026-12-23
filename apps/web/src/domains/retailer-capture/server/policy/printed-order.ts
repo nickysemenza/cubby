@@ -9,10 +9,12 @@ import { escapeRegExp } from "es-toolkit";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { shiftPlainDate } from "~/lib/household-date";
+import { formatDecimal } from "~/lib/number-format";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import {
   claimAsExtraction,
+  conservationRefusal,
   jsonLdConflicts,
   jsonLdOrderIds,
   normalizeExtractedDate,
@@ -418,6 +420,56 @@ export function isLabelled({ lines }: PageFacts, id: string) {
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
 
+/**
+ * Refuse a claim whose own amounts disagree, and say by how much. It tells the
+ * agent nothing but its own numbers. A refund or a split tender can explain a
+ * difference, so the gates before booking answer those.
+ */
+function checkOwnSums(claim: ItemizedOrderClaim) {
+  const order = claimAsExtraction(claim);
+  if (order.refunds.length || order.tender === "split_or_stored_value") return;
+  const cents = (value: number | null) => toCents(value ?? 0);
+  const sum = (rows: readonly { amount: number | null }[]) =>
+    rows.reduce((total, { amount }) => total + cents(amount), 0);
+  const money = (value: number) => formatDecimal(value / 100, 2);
+  const wrong = (field: ItemizationField, what: string) =>
+    refuse(
+      "does_not_add_up",
+      `The claim's own amounts disagree: ${what} Check them against the page and change only what you misread.`,
+      field,
+    );
+  const items = sum(order.lines);
+  switch (conservationRefusal(order)) {
+    case "sum_mismatch": {
+      const all = items + sum(order.charges);
+      const off = all - cents(order.total);
+      const extra = [
+        ...order.lines.map((line) => ({ ...line, field: "lines" as const })),
+        ...order.charges.map(({ label, amount }) => ({
+          title: label,
+          amount,
+          field: "charges" as const,
+        })),
+      ].filter(({ amount }) => cents(amount) === off);
+      return wrong(
+        extra.at(-1)?.field ?? "total",
+        `items of ${money(items)} and charges of ${money(all - items)} make ${money(all)}, which is ${money(Math.abs(off))} ${off > 0 ? "more" : "less"} than the total of ${money(cents(order.total))}.${extra.length ? ` Without ${extra.map(({ title }) => `"${title}"`).join(" or ")} (${money(off)}) the rest reaches the total.` : ""}`,
+      );
+    }
+    case "subtotal_mismatch":
+      return wrong(
+        "subtotal",
+        `the items make ${money(items)}, not the subtotal of ${money(cents(order.subtotal))}.`,
+      );
+    case "line_arithmetic":
+      return wrong(
+        "lines",
+        "an item's count times its unit price is not its amount.",
+      );
+    default:
+  }
+}
+
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
@@ -461,6 +513,7 @@ export function checkStoredPage(
 
   if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
+  checkOwnSums(order);
   const amounts = printedAmounts(text);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)

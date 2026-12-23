@@ -1939,9 +1939,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const target = await bankPurchase(home, { amount: 20.01 });
     const { itemize } = await repairRun(home, target);
     expect(await refusal(() => itemize())).toBe("total_differs");
-    expect(
-      await refusal(() => itemize({ order: { ...claim, total: 20.01 } })),
-    ).toBe("not_printed");
+    const order = {
+      ...claim,
+      total: 20.01,
+      lines: [claim.lines[0]!, { ...claim.lines[1]!, amount: 8.01 }],
+    };
+    const again = await repairRun(home, target);
+    expect(await refusal(() => again.itemize({ order }))).toBe("not_printed");
   });
 
   it("never matches on the amount alone", async () => {
@@ -1979,8 +1983,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   it("refuses a value the stored page does not print without a second reading", async () => {
     const home = await household();
     const target = await bankPurchase(home);
-    const { itemize, reads } = await repairRun(home, target);
     const [mug, tray] = claim.lines;
+    const answer = async (change: Partial<Claim>, asked: number) => {
+      const { itemize, reads } = await repairRun(home, target);
+      const order = { ...claim, ...change };
+      const reason = await refusal(() => itemize({ order }));
+      expect(reads).toHaveLength(asked);
+      return reason;
+    };
     for (const stated of [
       [{ ...mug!, title: "Birch bowl" }, tray!],
       [
@@ -1988,20 +1998,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { ...tray!, amount: 7 },
       ],
     ])
-      expect(
-        await refusal(() => itemize({ order: { ...claim, lines: stated } })),
-      ).toBe("not_printed");
-    expect(
-      await refusal(() =>
-        itemize({ order: { ...claim, orderId: "TEST-9999" } }),
-      ),
-    ).toBe("order_unclear");
-    expect(reads).toEqual([]);
+      expect(await answer({ lines: stated }, 0)).toBe("not_printed");
+    expect(await answer({ orderId: "TEST-9999" }, 0)).toBe("order_unclear");
     // A count has no label of its own, so only the second reading settles it.
     const miscounted = [{ ...mug!, quantity: 5 }, tray!];
-    expect(
-      await refusal(() => itemize({ order: { ...claim, lines: miscounted } })),
-    ).toBe("readings_disagree");
+    expect(await answer({ lines: miscounted }, 1)).toBe("readings_disagree");
   });
 
   /** A receipt around these items, in the wording most stores share. */
@@ -2371,7 +2372,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         lines: [item("Pine mug", 14)],
         charges: [charge("discount", "Shipping", -6)],
       },
-      refused: disagree("charges"),
+      refused: { reason: "does_not_add_up", field: "total" },
       honest: {
         lines: [item("Pine mug", 14)],
         charges: [charge("shipping", "Shipping", 6)],
@@ -2399,10 +2400,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     async (_what, { page, bank, reading, wrong, refused, honest }) => {
       const home = await household();
       const target = await bankPurchase(home, { amount: bank });
-      const { itemize, reads } = await repairRun(home, target, {
-        page: { text: page },
-        reading,
-      });
+      const options = { page: { text: page }, reading };
+      const { itemize } = await repairRun(home, target, options);
       const before = await evidence();
       expect(await itemize({ order: { ...claim, ...wrong } })).toMatchObject({
         status: "refused",
@@ -2411,7 +2410,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await evidence()).toEqual(before);
       if (!honest) return;
       const order = { ...claim, ...honest };
-      applied(await itemize({ order }));
+      const again = await repairRun(home, target, options);
+      applied(await again.itemize({ order }));
       const booked = await lines(target.id);
       expect(booked.map(({ name }) => name)).toEqual(
         expect.arrayContaining(
@@ -2421,8 +2421,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(booked).toHaveLength(
         order.lines.length + order.charges.filter((row) => row.amount).length,
       );
-      // The corrected claim met the reading already made of this page.
-      expect(reads).toHaveLength(1);
     },
   );
 
@@ -2446,7 +2444,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       pageText(),
       { lines: [item("Pine mug", 12, 2)] },
       20,
-      "order_unclear",
+      "does_not_add_up",
     ],
     [
       "a title nobody printed",
@@ -2991,13 +2989,175 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       .insert(browserAgentCommand)
       .values(copy)
       .returning({ id: browserAgentCommand.id });
-    applied(
-      await itemize({
-        requestKey: "second",
-        pageRef: await browserPageReference(again!.id),
-      }),
-    );
+    const pageRef = await browserPageReference(again!.id);
+    expect(
+      await refusal(() =>
+        itemize({ order: wrong, requestKey: "second", pageRef }),
+      ),
+    ).toBe("readings_disagree");
     expect(reads).toHaveLength(1);
+  });
+
+  describe("when a claim is wrong", () => {
+    // The mail prints what was saved, and the items have their lower price.
+    const SAVED = `Order details
+Order # ${ORDER}
+Order placed February 3, 2026
+Pine mug
+$31.40
+Oak tray
+$20.00
+Shipping $9.99
+Total $61.39
+You saved $3.00
+Payment method
+Visa ending in 4242 $61.39`;
+    const [mug, tray] = claim.lines;
+    const unpriced = { quantity: null, unitPrice: null };
+    const honest: Claim = {
+      ...claim,
+      total: 61.39,
+      subtotal: null,
+      lines: [
+        { ...mug!, ...unpriced, amount: 31.4 },
+        { ...tray!, ...unpriced, amount: 20 },
+      ],
+      charges: [{ kind: "shipping", label: "Shipping", amount: 9.99 }],
+      payments: [{ ...claim.payments[0]!, amount: 61.39 }],
+    };
+    const saved: Claim = {
+      ...honest,
+      charges: [
+        ...honest.charges,
+        { kind: "discount", label: "You saved", amount: -3 },
+      ],
+    };
+    const start = async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { amount: 61.39 });
+      const begin = () =>
+        repairRun(home, target, {
+          page: { text: SAVED },
+          reading: claimAsExtraction(honest),
+        });
+      return { target, begin, ...(await begin()) };
+    };
+    const claims = (order: Claim, requestKey = "second") => ({
+      order,
+      requestKey,
+    });
+
+    it("says which sum is off, and takes one correction", async () => {
+      const { target, itemize, reads } = await start();
+      const before = await evidence();
+      const refused = await itemize({ order: saved });
+      expect(refused).toMatchObject({
+        reason: "does_not_add_up",
+        field: "charges",
+      });
+      expect("detail" in refused && refused.detail).toContain(
+        'items of 51.40 and charges of 6.99 make 58.39, which is 3.00 less than the total of 61.39. Without "You saved" (−3.00) the rest reaches the total.',
+      );
+      expect(await evidence()).toEqual(before);
+      expect(reads).toEqual([]);
+      applied(await itemize(claims(honest)));
+      expect(reads).toHaveLength(1);
+      expect(await lines(target.id)).toHaveLength(3);
+    });
+
+    it("takes no third claim, and a new Run starts afresh", async () => {
+      const { begin, itemize, reads } = await start();
+      const birch = {
+        ...honest,
+        lines: [{ ...honest.lines[0]!, title: "Birch bowl" }, honest.lines[1]!],
+      };
+      expect(await refusal(() => itemize({ order: birch }))).toBe(
+        "not_printed",
+      );
+      expect(await refusal(() => itemize(claims(saved)))).toBe(
+        "does_not_add_up",
+      );
+      for (const order of [honest, birch])
+        expect(await refusal(() => itemize(claims(order, "third")))).toBe(
+          "already_answered",
+        );
+      expect(reads).toEqual([]);
+      applied(await (await begin()).itemize({ order: honest }));
+    });
+
+    it("takes one of two corrections sent together", async () => {
+      const { itemize, reads } = await start();
+      await itemize({ order: saved });
+      const other = { ...honest, orderedAt: "2026-02-04" };
+      const answers = await Promise.all([
+        refusal(() => itemize(claims(other))),
+        refusal(() => itemize(claims({ ...other, subtotal: 1 }, "third"))),
+      ]);
+      expect(answers.filter((one) => one === "already_answered")).toHaveLength(
+        1,
+      );
+      expect(reads).toEqual([]);
+    });
+
+    it("takes a correction only for the page that was claimed", async () => {
+      const { run: active, itemize } = await start();
+      await itemize({ order: saved });
+      const [{ id: _, ...copy }] = (await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, active.id))) as [
+        typeof browserAgentCommand.$inferSelect,
+      ];
+      const [again] = await q()
+        .insert(browserAgentCommand)
+        .values(copy)
+        .returning({ id: browserAgentCommand.id });
+      const pageRef = await browserPageReference(again!.id);
+      expect(await refusal(() => itemize({ ...claims(honest), pageRef }))).toBe(
+        "already_answered",
+      );
+    });
+
+    it.each<[string, string, Partial<Claim>, object?]>([
+      [
+        "a count only the second reader settles",
+        "readings_disagree",
+        {
+          lines: [{ ...honest.lines[0]!, quantity: 5 }, honest.lines[1]!],
+        },
+      ],
+      ["another order's number", "order_unclear", { orderId: "TEST-9999" }],
+      [
+        "a card the page does not print",
+        "readings_disagree",
+        {
+          payments: [{ ...honest.payments[0]!, cardLastFour: "9999" }],
+        },
+      ],
+      [
+        "a payment the page does not print",
+        "not_printed",
+        {
+          payments: [{ ...honest.payments[0]!, amount: 60 }],
+        },
+      ],
+      [
+        "a refund that explains the sum",
+        "readings_disagree",
+        {
+          charges: saved.charges,
+          refunds: [{ label: "You saved", amount: 3 }],
+        },
+      ],
+    ])("takes no correction after %s", async (_what, reason, wrong) => {
+      const { itemize } = await start();
+      expect(
+        await refusal(() => itemize({ order: { ...honest, ...wrong } })),
+      ).toBe(reason);
+      expect(await refusal(() => itemize(claims(honest)))).toBe(
+        "already_answered",
+      );
+    });
   });
 
   it("refuses a Run bound to another store account", async () => {
