@@ -1566,7 +1566,10 @@ export function captureDepsForDatabase(
     quickAction: async (grant, input, request) => {
       const actor = actorFor(grant.member, request);
       if (input.action === "fill_charges") {
-        const work = fillCharges(db, grant, actor, input);
+        const timing = phaseLog("fill charges");
+        const work = fillCharges(db, grant, actor, input, timing).finally(() =>
+          timing.done(),
+        );
         // iOS can close the popup, and with it this request, at any time.
         getExecutionCtx()?.waitUntil(Promise.allSettled([work]));
         return work;

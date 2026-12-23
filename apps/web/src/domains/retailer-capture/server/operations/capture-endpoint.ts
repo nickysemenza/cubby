@@ -60,6 +60,7 @@ import {
 } from "~/server/errors/app-error";
 import { reportServerError } from "~/server/errors/report-error";
 import { isCaptureExtensionOrigin } from "~/server/http/capture-origin";
+import { setLogContext } from "~/server/observability/log";
 
 import {
   browserBaseLabel,
@@ -426,6 +427,9 @@ async function parseBody<T>(
       };
 }
 
+/** Requests this Worker instance has served since it loaded this code. */
+let uses = 0;
+
 export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   const preflight = ({ request }: { request: Request }) =>
     new Response(null, { status: 204, headers: corsHeaders(request) });
@@ -456,9 +460,14 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         ),
       };
     }
+    // A first use includes loading this code.
+    const timing = { captureUse: ++uses, sessionMs: 0, browserMs: 0 };
+    let from = performance.now();
     const session = await deps.authenticateSession(request, {
       fresh: options.fresh,
     });
+    timing.sessionMs = Math.round(performance.now() - from);
+    from = performance.now();
     if (!session) {
       return {
         ok: false as const,
@@ -476,6 +485,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       autoRegister: options.autoRegister,
       deviceLabel: presentedBrowserLabel(request.headers),
     });
+    timing.browserMs = Math.round(performance.now() - from);
+    setLogContext(timing);
     return {
       ok: true as const,
       userId: session.userId,

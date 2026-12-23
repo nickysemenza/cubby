@@ -41,6 +41,7 @@ type ActivityState = {
 
 type StoredDatabaseOperationMetrics = DatabaseOperationMetrics & {
   requestId?: string;
+  startedAt: number;
   acquireStartedCount: number;
   /** Operations the request ran, for `Server-Timing`; request collector only. */
   operations: string[];
@@ -66,6 +67,7 @@ const emptyMetrics = (): StoredDatabaseOperationMetrics => {
   return {
     isIdle: () =>
       Object.values(activity).every((state) => state.activeCount === 0),
+    startedAt: performance.now(),
     acquireStartedCount: 0,
     operations: [],
     queryCount: 0,
@@ -244,6 +246,23 @@ export const noteRequestOperation = (
  */
 export const requestOperations = (): readonly string[] =>
   operationMetricsStore.getStore()?.[0]?.operations ?? [];
+
+/**
+ * What this request has spent so far. Code that ran before the first
+ * connection counts as connecting, because a Worker's clock stands still
+ * until there is I/O; the platform's `cpuTimeMs` says how much that can be.
+ */
+export const requestTimings = () => {
+  const request = operationMetricsStore.getStore()?.[0];
+  return (
+    request && {
+      elapsedMs: Math.round(performance.now() - request.startedAt),
+      connectMs: Math.round(request.acquireActiveWallMs),
+      queryMs: Math.round(request.queryActiveWallMs),
+      queries: request.queryCount,
+    }
+  );
+};
 
 /** Request order stays shared across binding pools and nested collectors. */
 export const nextDatabaseAcquireOrdinal = (): number | undefined => {

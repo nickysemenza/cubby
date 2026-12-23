@@ -1,17 +1,22 @@
+import { requestTimings } from "~/server/db/db-observability";
 import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("capture-timing");
 
 /** Logs how long each step of one Capture request took, with no page content. */
 export function phaseLog(request: string) {
+  const before = requestTimings();
   const start = performance.now();
   let last = start;
   const steps: Record<string, number> = {};
   return {
     mark(step: string) {
       const now = performance.now();
-      steps[step] = Math.round(now - last);
+      steps[step] = (steps[step] ?? 0) + Math.round(now - last);
       last = now;
+    },
+    count(name: string) {
+      steps[name] = (steps[name] ?? 0) + 1;
     },
     /** The same functions, each adding its own time under its name. */
     timed<T extends object>(calls: T): T {
@@ -37,6 +42,9 @@ export function phaseLog(request: string) {
         ...extra,
         ...steps,
         totalMs: Math.round(performance.now() - start),
+        // `request` is the whole request, `before` its part ahead of the steps.
+        before,
+        request: requestTimings(),
       });
     },
   };
