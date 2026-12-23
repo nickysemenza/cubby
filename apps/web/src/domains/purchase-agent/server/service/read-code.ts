@@ -67,6 +67,10 @@ export function readCodeExtension(
   return {
     ...extension,
     name: "cubby.read-code",
+    // Pi's one hook here answers a direct call of an unloaded tool with "call it
+    // from a codemode script". It checks every callable tool, so it would send
+    // the model to a script for writes that scripts refuse.
+    hooks: [],
     tools: extension.tools?.map((tool) =>
       boundedReadCodeTool(tool, purpose, save),
     ),
