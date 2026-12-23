@@ -2553,6 +2553,70 @@ describe("round 2 containment", () => {
       expect(pWrongMatch.importRecipe).not.toHaveBeenCalled();
     });
 
+    it("saves a recipe before its photo, then asks for the photo alone", async () => {
+      const page = {
+        destination: "recipe" as const,
+        pageUrl: "https://recipes.example.test/soup",
+        title: "Synthetic Soup",
+        coverUrls: ["https://recipes.example.test/soup.jpg"],
+      };
+      const text = { compactText: "Boil the water." };
+      const known = (hasCover: boolean) =>
+        vi.fn(async () => ({
+          kind: "matched" as const,
+          recipe: { shortcode: "RCP-EXST", title: page.title, hasCover },
+        }));
+      const queued = async (overrides: Partial<ClipPorts>) => {
+        const p = ports({
+          queueRecipeCover: vi.fn(async () => undefined),
+          ...overrides,
+        });
+        const out = await run(input({ ...page, ...text }), p);
+        expect(out.attachedMedia).toEqual([]);
+        return { ...p, shortcode: out.entity!.shortcode };
+      };
+
+      const created = await queued({});
+      expect(created.queueRecipeCover).toHaveBeenCalledExactlyOnceWith({
+        recipeShortcode: created.shortcode,
+        coverUrls: page.coverUrls,
+      });
+      // The page's own photo is not fetched while the member waits.
+      expect(created.importRecipe).toHaveBeenCalledWith(
+        expect.objectContaining({ hasStagedImages: true }),
+      );
+      const bare = await queued({ findRecipeByUrl: known(false) });
+      expect(bare.queueRecipeCover).toHaveBeenCalledTimes(1);
+      const covered = await queued({ findRecipeByUrl: known(true) });
+      expect(covered.queueRecipeCover).not.toHaveBeenCalled();
+
+      const ask = async (
+        added: Awaited<ReturnType<NonNullable<ClipPorts["addRecipeCover"]>>>,
+      ) => {
+        const p = ports({ addRecipeCover: vi.fn(async () => added) });
+        const targetRecipeId = parseShortcodeFor("recipe", "RCP-EXST");
+        const out = run(input({ ...page, targetRecipeId }), p);
+        await out.catch(() => undefined);
+        expect(p.importRecipe).not.toHaveBeenCalled();
+        return out;
+      };
+      expect(await ask({ outcome: "saved", imageId: STAGED })).toMatchObject({
+        stage: "updated",
+        attachedMedia: [STAGED],
+      });
+      for (const outcome of ["present", "unsuitable"] as const)
+        expect(await ask({ outcome })).toMatchObject({
+          attachedMedia: [],
+          deduped: true,
+        });
+      await expect(ask({ outcome: "unfetched" })).rejects.toMatchObject({
+        code: "conflict",
+      });
+      await expect(ask({ outcome: "gone" })).rejects.toMatchObject({
+        code: "not_found",
+      });
+    });
+
     it("records same-store listing evidence, ignores foreign canonical URLs, and only mints URL ASINs on Amazon retail hosts", async () => {
       const pForeign = ports();
       const outForeign = await run(

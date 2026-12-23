@@ -1,5 +1,9 @@
 import { auditChannelSchema } from "@cubby/schemas/context";
-import { runEntityId, userId } from "@cubby/schemas/identifier-fields";
+import {
+  ledgerPartyId,
+  runEntityId,
+  userId,
+} from "@cubby/schemas/identifier-fields";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
@@ -123,6 +127,17 @@ const productCoverLookupJobSchema = z.strictObject({
   productId: z.string().min(1).optional(),
 });
 
+/** A recipe saved from a web page still needs one of the page's photos. */
+const recipeCoverJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("recipe_cover"),
+  recipeShortcode: z.string().min(1),
+  coverUrls: z.array(z.url()).min(1),
+  grantId: z.string().min(1),
+  userId,
+  ledgerPartyId,
+});
+
 const locationInventoryJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("location_inventory"),
@@ -215,6 +230,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   imageMetadataJobSchema,
   cloudImageJobsSchema,
   productCoverLookupJobSchema,
+  recipeCoverJobSchema,
   locationInventoryJobSchema,
   scheduledJobSchema,
   z

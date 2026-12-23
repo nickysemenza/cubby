@@ -189,6 +189,7 @@ import {
   matchesOrderVariant,
 } from "./order-enrichment";
 import { phaseLog } from "./phase-log";
+import { addRecipeCover, queueRecipeCover } from "./recipe-cover";
 
 const gapLog = createLogger("purchase-gap");
 
@@ -1077,6 +1078,8 @@ function clipPorts(
       });
       return { shortcode: saved.id, title: parsed.meta.title };
     },
+    queueRecipeCover: (input) => queueRecipeCover(grant, input),
+    addRecipeCover: (input) => addRecipeCover(db, grant, input, "popup"),
     saveOuting: ({ targetOutingId, extracted }) =>
       withGrantFence(db, grant, async (tx) => {
         const q = repositoryQueries(tx);

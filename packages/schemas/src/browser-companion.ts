@@ -407,6 +407,12 @@ export const browserClipInput = z
     /** Preserved recipe markup for `recipe` clips. */
     recipeHtml: z.string().max(600_000).optional(),
     stagedMediaKeys: z.array(imageShortcode).max(10).optional(),
+    /**
+     * Where a recipe page shows its photos, best first. The recipe is saved
+     * without waiting and Cubby fetches one after; with `targetRecipeId`, for a
+     * recipe just saved, Cubby fetches it now and refuses when it can't.
+     */
+    coverUrls: z.array(z.url().max(2_000)).min(1).max(4).optional(),
     targetProductId: productShortcode.optional(),
     targetProjectId: projectShortcode.optional(),
     targetPurchaseId: purchaseShortcode.optional(),

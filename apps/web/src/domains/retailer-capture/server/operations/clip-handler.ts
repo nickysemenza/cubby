@@ -273,8 +273,22 @@ export type ClipPorts = {
     html?: string;
     text?: string;
     url: string;
+    /** The photo comes later or from the browser: the page's is not fetched. */
     hasStagedImages?: boolean;
   }): Promise<{ shortcode: string; title: string }>;
+  /** Fetches a photo for a saved recipe once this request is long over. */
+  queueRecipeCover?(input: {
+    recipeShortcode: string;
+    coverUrls: readonly string[];
+  }): Promise<void>;
+  /** Fetches it now; `unfetched` when the site gives Cubby none. */
+  addRecipeCover?(input: {
+    recipeShortcode: string;
+    coverUrls: readonly string[];
+  }): Promise<{
+    outcome: "saved" | "present" | "unsuitable" | "unfetched" | "gone";
+    imageId?: ImageShortcode;
+  }>;
   saveOuting?(input: {
     targetOutingId?: string;
     extracted: BrowserExtractedOuting;
@@ -779,10 +793,11 @@ const PRIVATE_IMAGE_HOST_SUFFIX =
 /**
  * A verified public HTTPS image URL on any non-denied host: rejects IPs,
  * custom ports, loopback/private suffixes (`localhost`, `.local`, `.internal`,
- * `.arpa`, etc.) and denied domains. The server never fetches it (the browser
- * staged verified image bytes to R2 with `credentials: "omit"`).
+ * `.arpa`, etc.) and denied domains. The server fetches only a recipe's
+ * `coverUrls`; for the rest the browser staged verified image bytes to R2 with
+ * `credentials: "omit"`.
  */
-function safeImageUrl(
+export function safeImageUrl(
   value: string | undefined,
   deniedDomains: readonly string[],
 ): string | null {
@@ -1880,10 +1895,38 @@ async function clipProduct(
   };
 }
 
+/** Adds the photo to a recipe just saved; one deleted since stays deleted. */
+async function clipRecipeCover(
+  ports: ClipPorts,
+  recipeShortcode: string,
+  coverUrls: readonly string[],
+  title: string,
+): Promise<ClipBody> {
+  const added = await ports.addRecipeCover?.({ recipeShortcode, coverUrls });
+  if (!added || added.outcome === "gone")
+    throw new ClipRefusal(
+      "not_found",
+      "No recipe with that shortcode was found.",
+    );
+  if (added.outcome === "unfetched")
+    throw new ClipRefusal("conflict", "Cubby couldn’t fetch the page’s photo.");
+  return {
+    stage: "updated",
+    entity: { kind: "recipe", shortcode: recipeShortcode, title },
+    preview: { summary: title },
+    attachedMedia: added.imageId ? [added.imageId] : [],
+    reviewReasons: [],
+    deduped: !added.imageId,
+  };
+}
+
 async function clipRecipe(
   { ports }: ClipContext,
   input: BrowserClipInput,
 ): Promise<ClipBody> {
+  const { coverUrls, targetRecipeId } = input;
+  if (coverUrls && targetRecipeId)
+    return clipRecipeCover(ports, targetRecipeId, coverUrls, input.title);
   if (!input.recipeHtml && !input.compactText)
     throw new ClipRefusal(
       "invalid_payload",
@@ -1964,6 +2007,11 @@ async function clipRecipe(
             input,
           )
         : [];
+    if (coverUrls && !existing.hasCover)
+      await ports.queueRecipeCover?.({
+        recipeShortcode: existing.shortcode,
+        coverUrls,
+      });
     return {
       stage: "updated",
       entity: {
@@ -1981,8 +2029,13 @@ async function clipRecipe(
     ...(input.recipeHtml ? { html: input.recipeHtml } : {}),
     ...(input.compactText ? { text: input.compactText } : {}),
     url: input.canonicalUrl ?? input.pageUrl,
-    hasStagedImages,
+    hasStagedImages: hasStagedImages || Boolean(coverUrls),
   });
+  if (coverUrls)
+    await ports.queueRecipeCover?.({
+      recipeShortcode: recipe.shortcode,
+      coverUrls,
+    });
   const attachedMedia = hasStagedImages
     ? await attachSelectedCover(
         ports,

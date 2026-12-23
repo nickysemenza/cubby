@@ -1284,16 +1284,16 @@ function resetAction() {
 function act(
   info: PageInfo,
   text: string,
-  work: () => Promise<
-    (Note & { shortcode?: string | null; saved?: boolean }) | null
-  >,
+  work: (
+    live: () => boolean,
+  ) => Promise<(Note & { shortcode?: string | null; saved?: boolean }) | null>,
 ) {
   if (busy || page !== info) return;
   const at = { url: info.url, connKey: info.connKey };
   note = text ? { ...at, text } : null;
   once(info, async (live) => {
     void render();
-    const done = await work().catch(() => null);
+    const done = await work(live).catch(() => null);
     if (!live()) return;
     note = {
       ...at,
@@ -1387,22 +1387,25 @@ function savePage(
   if (busy || page !== info) return;
   beginSteps(0);
   if (waiting) beginStep("similar");
-  act(info, "", async () => {
+  const clip = (to: ClipTargets) =>
+    sendToWorker<ClipResult | null>({
+      type: "clip",
+      tabId,
+      destination,
+      targets: to,
+      intent,
+      ...(info.detected ? { expectedPageUrl: info.detected.pageUrl } : {}),
+      expectedTabUrl: info.url,
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
+    }).catch(() => null);
+  act(info, "", async (live) => {
     const checked = await similarChecked(info);
     if (waiting && (info.context?.fuzzyProduct || info.context?.fuzzyRecipe)) {
       endSteps();
       return { text: "Not saved yet. Check this match first." };
     }
-    const res = await sendToWorker<ClipResult | null>({
-      type: "clip",
-      tabId,
-      destination,
-      targets,
-      ...(intent ? { intent } : {}),
-      ...(info.detected ? { expectedPageUrl: info.detected.pageUrl } : {}),
-      expectedTabUrl: info.url,
-      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
-    }).catch(() => null);
+    const res = await clip(targets);
+    if (!live()) return null;
     const stopped = endSteps();
     if (!res || (stopped && !res.ok && res.reason === "unavailable"))
       return {
@@ -1410,14 +1413,35 @@ function savePage(
         problem: true,
       };
     if (!res.ok) return { text: res.message, problem: true };
-    const { response } = res;
-    return {
+    const { response, cover } = res;
+    const saved = {
       text: `${clipSummary(response)}${checked === false ? " Similar items weren’t checked." : ""}`,
       problem:
         response.stage === "needs_review" || response.reviewReasons.length > 0,
       shortcode: response.entity?.shortcode ?? null,
       saved: true,
     };
+    const { connection } = await readState();
+    if (!cover || !saved.shortcode || !connection) return saved;
+    note = { ...saved, url: info.url, connKey: info.connKey };
+    beginSteps(0);
+    beginStep("photos");
+    void render();
+    const targetRecipeId = saved.shortcode;
+    const fetched = await cubby(connection, "clip", {
+      body: { ...cover, targetRecipeId },
+      expectedGrantId: info.grantId,
+    }).catch(() => null);
+    if (!live()) return null;
+    // Only a site that gives Cubby no photo needs this browser's own copy.
+    const own = fetched?.status === 409 ? await clip({ targetRecipeId }) : null;
+    if (!live()) return null;
+    endSteps();
+    if (!fetched || fetched.status >= 500)
+      saved.text += " Cubby is still getting the photo.";
+    else if (!fetched.ok && !(own?.ok && own.response.attachedMedia.length))
+      saved.text += " The photo wasn’t saved.";
+    return saved;
   });
 }
 

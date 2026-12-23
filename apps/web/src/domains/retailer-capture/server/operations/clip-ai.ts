@@ -245,6 +245,101 @@ export async function classifyOrderRefundSignal(
 }
 
 /**
+ * The best cover among up to four photos, read one at a time: a confident
+ * first hit spares the rest. `read` counts the photos that could be read.
+ */
+export async function pickHeroImage<Candidate, Key extends string>(options: {
+  db: Database;
+  expectedTitle: string;
+  kind: "product" | "recipe";
+  candidates: readonly Candidate[];
+  load: (
+    candidate: Candidate,
+  ) => Promise<{ key: Key; contentType: string; bytes: Uint8Array }>;
+}): Promise<{ best: Key | null; read: number }> {
+  const subjectLabel =
+    options.kind === "recipe"
+      ? `Expected recipe dish: ${options.expectedTitle}`
+      : `Expected product: ${options.expectedTitle}`;
+  const rules =
+    options.kind === "recipe"
+      ? "Classify the attached image as a cover photo for the expected recipe. Choose `hero_photo` ONLY when the image clearly shows the finished dish or recipe food. Choose `wrong_subject` for an unrelated dish or portrait. Choose `logo_or_banner` for a blog logo, badge, ad, or UI graphic. Choose `unusable` for blurry, blank, placeholder, or text-only images."
+      : "Classify the attached image as a catalog cover photo for the expected product. Choose `hero_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_subject` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo banner, shipping badge, or UI graphic. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.";
+
+  let first: Key | null = null;
+  let read = 0;
+  let best: { key: Key; score: number } | null = null;
+  let verdictsObtained = 0;
+
+  for (const candidate of options.candidates.slice(0, MAX_HERO_CANDIDATES)) {
+    // SILENT: a photo that can't be read leaves the choice to the others.
+    const photo = await options.load(candidate).catch(() => null);
+    if (!photo) continue;
+    const { key, contentType, bytes } = photo;
+    read += 1;
+    first ??= key;
+    if (bytes.byteLength > CLEF_MAX_BYTES) continue;
+    const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
+      contentType === "image/png"
+        ? "image/png"
+        : contentType === "image/jpeg"
+          ? "image/jpeg"
+          : contentType === "image/webp"
+            ? "image/webp"
+            : null;
+    if (!clefMime) continue;
+
+    const images = [{ content_type: clefMime, base64: bytesToBase64(bytes) }];
+    const models: readonly SupportedDecisionModel[] = [
+      FAST_VISION_DECISION_MODEL,
+      VISION_DECISION_MODEL,
+    ];
+    for (const model of models) {
+      try {
+        const result = await runDecisionChoice({
+          feature: BROWSER_HERO_PHOTO_PICK_FEATURE,
+          subject: subjectLabel,
+          rules,
+          choices: HERO_IMAGE_VERDICTS,
+          images,
+          decisionModel: model,
+          usage: {
+            db: options.db,
+            operation: "browser_clip.pick_hero_photo",
+          },
+        });
+        const verdict =
+          result.selectedIndex !== null
+            ? (HERO_IMAGE_VERDICTS[result.selectedIndex] ?? "unusable")
+            : "unusable";
+        if (
+          result.probability === null ||
+          (model === FAST_VISION_DECISION_MODEL && result.probability < 0.65)
+        ) {
+          continue;
+        }
+        verdictsObtained += 1;
+        if (verdict === "hero_photo") {
+          if (!best || result.probability > best.score) {
+            best = { key, score: result.probability };
+          }
+          // High-confidence first hit: no need to inspect remaining candidates.
+          if (result.probability >= 0.85) return { best: key, read };
+        }
+        break;
+      } catch {
+        // SILENT: fall through to full Clef if clef-flash fails transiently.
+      }
+    }
+  }
+
+  if (best) return { best: best.key, read };
+  // If Clef ran and rejected every candidate (logos/banners/unusable), return
+  // null; if Clef was completely unavailable, fall back to the first validated image.
+  return { best: verdictsObtained > 0 ? null : first, read };
+}
+
+/**
  * Uses `FAST_VISION_DECISION_MODEL` (escalating to `VISION_DECISION_MODEL` on low
  * confidence) to pick the single best real product/recipe cover photo from up
  * to 4 staged candidate images, rejecting store logos, promo banners, icons,
@@ -259,15 +354,6 @@ export async function pickBestStagedHeroImage(options: {
   kind: "product" | "recipe";
 }): Promise<ImageShortcode | null> {
   if (options.stagedMediaKeys.length === 0) return null;
-
-  const subjectLabel =
-    options.kind === "recipe"
-      ? `Expected recipe dish: ${options.expectedTitle}`
-      : `Expected product: ${options.expectedTitle}`;
-  const rules =
-    options.kind === "recipe"
-      ? "Classify the attached image as a cover photo for the expected recipe. Choose `hero_photo` ONLY when the image clearly shows the finished dish or recipe food. Choose `wrong_subject` for an unrelated dish or portrait. Choose `logo_or_banner` for a blog logo, badge, ad, or UI graphic. Choose `unusable` for blurry, blank, placeholder, or text-only images."
-      : "Classify the attached image as a catalog cover photo for the expected product. Choose `hero_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_subject` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo banner, shipping badge, or UI graphic. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.";
 
   type ValidatedCandidate = {
     uploadId: ImageShortcode;
@@ -356,71 +442,16 @@ export async function pickBestStagedHeroImage(options: {
   const pdf = validated.find((item) => item.contentType === "application/pdf");
   if (pdf) return pdf.uploadId;
 
-  const candidates = validated.slice(0, MAX_HERO_CANDIDATES);
-  const firstValidKey = candidates[0]?.uploadId ?? null;
-  let best: { key: ImageShortcode; score: number } | null = null;
-  let verdictsObtained = 0;
-
-  for (const { uploadId, contentType, bytes } of candidates) {
-    if (bytes.byteLength > CLEF_MAX_BYTES) continue;
-    const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
-      contentType === "image/png"
-        ? "image/png"
-        : contentType === "image/jpeg"
-          ? "image/jpeg"
-          : contentType === "image/webp"
-            ? "image/webp"
-            : null;
-    if (!clefMime) continue;
-
-    const images = [{ content_type: clefMime, base64: bytesToBase64(bytes) }];
-    const models: readonly SupportedDecisionModel[] = [
-      FAST_VISION_DECISION_MODEL,
-      VISION_DECISION_MODEL,
-    ];
-    for (const model of models) {
-      try {
-        const result = await runDecisionChoice({
-          feature: BROWSER_HERO_PHOTO_PICK_FEATURE,
-          subject: subjectLabel,
-          rules,
-          choices: HERO_IMAGE_VERDICTS,
-          images,
-          decisionModel: model,
-          usage: {
-            db: options.db,
-            operation: "browser_clip.pick_hero_photo",
-          },
-        });
-        const verdict =
-          result.selectedIndex !== null
-            ? (HERO_IMAGE_VERDICTS[result.selectedIndex] ?? "unusable")
-            : "unusable";
-        if (
-          result.probability === null ||
-          (model === FAST_VISION_DECISION_MODEL && result.probability < 0.65)
-        ) {
-          continue;
-        }
-        verdictsObtained += 1;
-        if (verdict === "hero_photo") {
-          if (!best || result.probability > best.score) {
-            best = { key: uploadId, score: result.probability };
-          }
-          // High-confidence first hit: no need to inspect remaining candidates.
-          if (result.probability >= 0.85) return uploadId;
-        }
-        break;
-      } catch {
-        // SILENT: fall through to full Clef if clef-flash fails transiently.
-      }
-    }
-  }
-
-  if (best) return best.key;
-  // If Clef ran and rejected every candidate (logos/banners/unusable), return
-  // null; if Clef was completely unavailable, fall back to the first validated image.
-  return verdictsObtained > 0 ? null : firstValidKey;
+  const { best } = await pickHeroImage({
+    ...options,
+    candidates: validated,
+    load: async ({ uploadId, contentType, bytes }) => ({
+      key: uploadId,
+      contentType,
+      bytes,
+    }),
+  });
+  return best;
 }
 
 const PRODUCT_CLAIRIC_FIELDS = {
