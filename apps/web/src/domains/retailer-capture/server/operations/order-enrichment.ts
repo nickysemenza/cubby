@@ -15,12 +15,14 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
+import { bookedLineTitle } from "../policy/ai-receipt-extraction";
 import { sameStoreOrigin } from "../policy/domain-scope";
 import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
@@ -32,6 +34,7 @@ import {
   listingSkuConflict,
   recordProductEvidence,
 } from "../repo/product-evidence";
+import { recordedPayments } from "../repo/recorded-payments";
 import {
   titlesMatch,
   type ClipPurchase,
@@ -92,7 +95,7 @@ function unitPriceFor(
  * ambiguous or unmatched and is left alone, never guessed.
  */
 function pairLines(
-  rows: readonly BrowserLineEvidence[],
+  rows: readonly Pick<BrowserLineEvidence, "title" | "amount">[],
   lines: readonly Pick<OrderLine, "name" | "cost">[],
 ): { pairs: Map<number, number>; ambiguous: number; unmatched: number } {
   return pairMutuallyUnique(
@@ -103,6 +106,50 @@ function pairLines(
       (row.amount === undefined ||
         line.cost === null ||
         centsOf(row.amount) === line.cost),
+  );
+}
+
+const itemLinesOf = (purchase: ClipPurchase) =>
+  and(
+    eq(expense.purchaseId, parseEntityId("purchase", purchase.id)),
+    isNull(expense.deletedAt),
+    eq(expense.lineBasis, expenseLineBasisSchema.enum.item_line),
+    inArray(expense.lineKind, ["principal", "unclassified"]),
+  );
+
+/**
+ * Whether the page prints exactly the Purchase's item lines, and one posted
+ * bank charge paid exactly the page's total, on the card if it prints one.
+ */
+export async function isRecordedInFull(
+  db: Database,
+  purchase: ClipPurchase,
+  order: BrowserExtractedOrder,
+): Promise<boolean> {
+  const lines = await repositoryQueries(db)
+    .select({ name: expense.name, cost: expense.cost })
+    .from(expense)
+    .where(itemLinesOf(purchase));
+  const rows = order.lines.map((line) => ({
+    title: bookedLineTitle(line),
+    amount: line.amount ?? undefined,
+  }));
+  const [paid, ...more] = await recordedPayments(
+    db,
+    parseEntityId("purchase", purchase.id),
+  );
+  const total = centsOf(order.total ?? 0);
+  const card = order.payments[0]?.cardLastFour;
+  return (
+    order.lines.every((line) => line.amount !== null) &&
+    lines.every((line) => line.cost !== null) &&
+    rows.length === lines.length &&
+    pairLines(rows, lines).pairs.size === lines.length &&
+    more.length === 0 &&
+    paid?.status === "posted" &&
+    paid.amountMinor === total &&
+    paid.chargeMinor === total &&
+    (!card || !paid.known.length || paid.known.includes(card))
   );
 }
 
@@ -221,14 +268,7 @@ export async function enrichOrderLines(
       product,
       and(eq(product.id, expense.productId), isNull(product.deletedAt)),
     )
-    .where(
-      and(
-        eq(expense.purchaseId, parseEntityId("purchase", input.purchase.id)),
-        isNull(expense.deletedAt),
-        eq(expense.lineBasis, expenseLineBasisSchema.enum.item_line),
-        inArray(expense.lineKind, ["principal", "unclassified"]),
-      ),
-    );
+    .where(itemLinesOf(input.purchase));
   const lines: OrderLine[] = rows.map((row) => ({
     expenseId: row.expenseId,
     name: row.name,

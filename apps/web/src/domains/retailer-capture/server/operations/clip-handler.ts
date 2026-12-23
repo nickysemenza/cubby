@@ -33,6 +33,7 @@ import {
   hasOnlyRefundReturnCancelConflictCues,
   jsonLdConflicts,
   jsonLdOrderIds,
+  lacksOnlyPaidAmount,
   normalizeCountedLineAmounts,
   normalizeExtractedDate,
   orderFromJsonLd,
@@ -165,6 +166,11 @@ export type ClipPorts = {
   }): Promise<void>;
   /** The member-owned Purchase with this shortcode, or null. */
   readPurchase(purchaseShortcode: string): Promise<ClipPurchase | null>;
+  /** Whether the Purchase has exactly this order's lines, paid in full. */
+  isRecordedInFull(
+    purchase: ClipPurchase,
+    order: BrowserExtractedOrder,
+  ): Promise<boolean>;
   /**
    * Bind browser-observed line evidence to an itemized Purchase's existing
    * lines: Product listing URLs, staged thumbnails as missing covers, and
@@ -943,7 +949,7 @@ async function enrichExisting(
   };
 }
 
-/** A passive revisit with unchanged receipt facts, answered without a read. */
+/** A page that adds nothing to what Cubby already has. */
 function dedupedRevisit(memory: ClipOrderMemory): ClipBody {
   const held = memory.held || !memory.purchase;
   return {
@@ -1335,6 +1341,23 @@ async function readAndEnrichOrder(
   );
 }
 
+/** Whether the page leaves out only what was paid for an itemized Purchase of
+ * the same order and total, so there may be nothing to review. */
+const addsNothingTo = (
+  existing: ClipPurchase | null,
+  order: BrowserExtractedOrder,
+  gateReasons: readonly string[],
+): existing is ClipPurchase =>
+  !!existing?.orderId &&
+  !!order.orderId &&
+  sameOrder(existing.orderId, order.orderId) &&
+  existing.state.itemized &&
+  !existing.state.hasHeldEvidence &&
+  existing.state.stage !== "needs_review" &&
+  existing.totalMinor === BigInt(Math.round(order.total! * 100)) &&
+  gateReasons.join() === "ambiguous_tender" &&
+  lacksOnlyPaidAmount(order);
+
 async function clipOrder(
   { ports, deniedDomains }: ClipContext,
   input: BrowserClipInput,
@@ -1538,6 +1561,28 @@ async function clipOrder(
     warnings: extracted.warnings,
     refundPresent: extracted.refunds.length > 0,
   });
+  // Deterministic conflicts hold the receipt whichever tier read it.
+  const gateReasons = [...new Set([...decision.reasons, ...cues])];
+  const remember = (purchaseId: string | null) =>
+    ports.rememberOrder({
+      vendorId: account.vendor.vendorId,
+      orderKey: extracted.orderId
+        ? `order:${normalizeOrderKey(extracted.orderId)}`
+        : pageKey,
+      orderId: extracted.orderId,
+      purchaseId,
+      detailUrl: extracted.orderId ? detailUrl : null,
+      // Recorded under the order number the read established, as a revisit
+      // through the now-recorded locator will compute it.
+      fingerprint: effectiveFingerprint,
+    });
+  if (
+    addsNothingTo(existing, extracted, gateReasons) &&
+    (await ports.isRecordedInFull(existing, extracted))
+  ) {
+    await remember(existing.id);
+    return dedupedRevisit({ ...memory, purchase: existing });
+  }
   const outcome = await ports.ingestOrder({
     vendor: account,
     order: extracted,
@@ -1553,27 +1598,12 @@ async function clipOrder(
         ...(await replayAliases([], [extracted.orderId])),
       ]),
     ].toSorted(),
-    // Deterministic conflicts hold the receipt whichever tier read it.
-    gateReasons: [
-      ...decision.reasons,
-      ...cues.filter((cue) => !decision.reasons.includes(cue)),
-    ],
+    gateReasons,
     lineLinks,
   });
   if (outcome.kind === "refused")
     throw new ClipRefusal(outcome.reason, refusalMessage(outcome.reason));
-  await ports.rememberOrder({
-    vendorId: account.vendor.vendorId,
-    orderKey: extracted.orderId
-      ? `order:${normalizeOrderKey(extracted.orderId)}`
-      : pageKey,
-    orderId: extracted.orderId,
-    purchaseId: outcome.purchaseId,
-    detailUrl: extracted.orderId ? detailUrl : null,
-    // Recorded under the order number the read established, as a revisit
-    // through the now-recorded locator will compute it.
-    fingerprint: effectiveFingerprint,
-  });
+  await remember(outcome.purchaseId);
   const { attachedMedia, enrichment } = await afterBooking(
     ports,
     input,

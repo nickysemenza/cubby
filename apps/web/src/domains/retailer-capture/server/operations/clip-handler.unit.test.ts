@@ -139,6 +139,7 @@ function ports(overrides: Partial<ClipPorts> = {}) {
     findHold: vi.fn(async () => false),
     rememberOrder: vi.fn(async () => undefined),
     readPurchase: vi.fn(async (): Promise<ClipPurchase | null> => null),
+    isRecordedInFull: vi.fn(async () => true),
     enrichOrder: vi.fn(async () => ({
       matchedLineCount: 1,
       ambiguousLineCount: 0,
@@ -241,6 +242,83 @@ describe("order clips", () => {
       expect(out.reviewReasons).toContain(reason);
     },
   );
+
+  // The page of a known order prints no payment. Cubby has its lines and charge.
+  const known = {
+    ...NO_MEMORY,
+    purchase: { ...booked(), totalMinor: 1250n },
+  };
+  const unpaid = { ...extracted, payments: [], tender: "not_printed" as const };
+
+  it("answers a page of a complete order with its purchase, saving nothing", async () => {
+    const p = ports({
+      orderMemory: vi.fn(async () => known),
+      extractOrder: vi.fn(async () => unpaid),
+    });
+    expect(await run(input(), p)).toMatchObject({
+      stage: "settled",
+      deduped: true,
+      entity: { kind: "purchase", shortcode: PURCHASE },
+      reviewReasons: [],
+    });
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+    expect(p.enrichOrder).not.toHaveBeenCalled();
+    expect(p.rememberOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ purchaseId: known.purchase.id }),
+    );
+  });
+
+  it.each<[string, Partial<ClipOrderMemory>, Partial<typeof unpaid>?, string?]>(
+    [
+      ["a new order", { purchase: null }],
+      ["two purchases for the order", { ambiguous: true }],
+      [
+        "another recorded total",
+        { purchase: { ...known.purchase, totalMinor: 1300n } },
+      ],
+      [
+        "no recorded total",
+        { purchase: { ...known.purchase, totalMinor: null } },
+      ],
+      [
+        "a purchase without items",
+        { purchase: { ...known.purchase, state: state({ itemized: false }) } },
+      ],
+      [
+        "a purchase waiting for review",
+        {
+          purchase: {
+            ...known.purchase,
+            state: state({ hasHeldEvidence: true }),
+          },
+        },
+      ],
+      [
+        "a purchase whose last reading needs review",
+        {
+          purchase: {
+            ...known.purchase,
+            state: state({ stage: "needs_review" }),
+          },
+        },
+      ],
+      ["a doubt about the page", {}, { warnings: ["Synthetic doubt"] }],
+      ["a page conflict", {}, {}, "Refund issued $5.00"],
+    ],
+  )("still holds a page with %s", async (_, memory, read = {}, text = "") => {
+    const p = ports({
+      orderMemory: vi.fn(async () => ({ ...known, ...memory })),
+      extractOrder: vi.fn(async () => ({ ...unpaid, ...read })),
+    });
+    const page = input();
+    const out = await run(
+      { ...page, compactText: `${page.compactText} ${text}` },
+      p,
+    );
+    expect(out.stage).toBe("needs_review");
+    expect(out.deduped).not.toBe(true);
+    expect(p.ingestOrder).toHaveBeenCalled();
+  });
 
   it("holds a foreign-currency read and never assumes USD", async () => {
     const foreign = ports({

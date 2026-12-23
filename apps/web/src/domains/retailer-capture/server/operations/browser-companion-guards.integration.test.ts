@@ -8,6 +8,8 @@ import {
 import {
   parseEntityId,
   parseShortcodeFor,
+  type FinancialTransactionId,
+  type PurchaseId,
   type UserId,
 } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
@@ -55,6 +57,8 @@ import {
   entityExternalId,
   externalSource,
   expense,
+  financialAccount,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   qualitySnapshot,
@@ -911,6 +915,236 @@ describe("Browser Companion guards", () => {
     )
       .filter((row) => row.value === accountId)
       .map((row) => row.subject);
+
+  describe("a page of an order Cubby already has, with no paid amount", () => {
+    const item = (title: string, amount: number) => ({
+      title,
+      quantity: 1,
+      unit: null,
+      unitPrice: null,
+      amount,
+      sku: null,
+      sourceBlockIds: [],
+      productLinkId: null,
+      imageId: null,
+    });
+    const page = (orderId: string, patch: Partial<BrowserExtractedOrder>) => ({
+      ...mockOrder(orderId, [item(`Synthetic gadget ${orderId}`, 23)]),
+      orderedAt: "2026-02-01",
+      charges: [
+        { kind: "shipping" as const, label: "Synthetic delivery", amount: 0 },
+      ],
+      ...patch,
+    });
+
+    /** Saves the order with its card, then its page again as `patch` reads. */
+    async function saveAgain(
+      orderId: string,
+      patch: Partial<BrowserExtractedOrder> = {},
+      change?: (
+        t: Awaited<ReturnType<typeof setup>>,
+        ids: { purchaseId: PurchaseId; chargeId: FinancialTransactionId },
+      ) => Promise<unknown>,
+    ) {
+      const t = await setup();
+      const { db, first: a } = t;
+      const charge = await a.charge(23, "2026-02-01", "Synthetic shop");
+      const order = { orderId, total: "23.00" };
+      expect(await clipOrder(t.endpoint, a, order)).toMatchObject({
+        reviewReasons: [],
+      });
+      const [saved] = await repositoryQueries(db)
+        .select()
+        .from(purchase)
+        .where(eq(purchase.orderId, orderId));
+      await change?.(t, { purchaseId: saved!.id, chargeId: charge.id });
+      const recorded = async () => ({
+        purchases: await repositoryQueries(db).select().from(purchase),
+        expenses: await repositoryQueries(db)
+          .select()
+          .from(expense)
+          .orderBy(expense.id),
+        allocations: await repositoryQueries(db)
+          .select()
+          .from(financialTransactionAllocation),
+        observations: await repositoryQueries(db)
+          .select()
+          .from(sourceOrderObservation)
+          .orderBy(sourceOrderObservation.id),
+      });
+      const before = await recorded();
+      const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
+      extractedOverrides.set(pageUrl, page(orderId, patch));
+      const out = await clipOrder(t.endpoint, a, order);
+      extractedOverrides.delete(pageUrl);
+      return { out, saved: saved!, before, after: await recorded() };
+    }
+
+    it.each([
+      ["no card", []],
+      [
+        "a card without its amount",
+        [
+          {
+            tender: "card" as const,
+            label: "Synthetic card",
+            amount: null,
+            cardLastFour: "0000",
+          },
+        ],
+      ],
+    ])("answers with the purchase when it prints %s", async (_, payments) => {
+      const { out, saved, before, after } = await saveAgain("SYN-1301", {
+        payments,
+      });
+      expect(out).toMatchObject({
+        deduped: true,
+        entity: { kind: "purchase", shortcode: saved.shortcode },
+        reviewReasons: [],
+      });
+      expect(out.stage).not.toBe("needs_review");
+      expect(after).toEqual(before);
+    });
+
+    it.each<[string, ...Parameters<typeof saveAgain>]>([
+      [
+        "another total",
+        "SYN-1302",
+        {
+          total: 24,
+          charges: [{ kind: "tax", label: "Synthetic tax", amount: 1 }],
+        },
+        ({ first }) => first.charge(24, "2026-02-01", "Synthetic shop"),
+      ],
+      [
+        "another item",
+        "SYN-1303",
+        { lines: [item("Synthetic other thing", 23)] },
+      ],
+      [
+        "another item price",
+        "SYN-1304",
+        {
+          subtotal: 22,
+          lines: [item("Synthetic gadget SYN-1304", 22)],
+          charges: [{ kind: "tax", label: "Synthetic tax", amount: 1 }],
+        },
+      ],
+      [
+        "one more item",
+        "SYN-1305",
+        {
+          lines: [
+            item("Synthetic gadget SYN-1305", 23),
+            item("Synthetic free sample", 0),
+          ],
+        },
+      ],
+      ["a gift card", "SYN-1306", { tenderNotes: ["Gift card applied"] }],
+      ["a split payment", "SYN-1307", { tender: "split_or_stored_value" }],
+      [
+        "a charge that has not posted",
+        "SYN-1308",
+        {},
+        ({ db }, { chargeId }) =>
+          repositoryQueries(db)
+            .update(financialTransaction)
+            .set({ status: "pending", postedDate: null })
+            .where(eq(financialTransaction.id, chargeId)),
+      ],
+      [
+        "a charge of another amount",
+        "SYN-1309",
+        {},
+        async ({ db, first }, { chargeId }) => {
+          await repositoryQueries(db)
+            .update(financialTransaction)
+            .set({ amount: 2500n })
+            .where(eq(financialTransaction.id, chargeId));
+          await first.charge(23, "2026-02-01", "Synthetic shop");
+        },
+      ],
+      [
+        "a refund since",
+        "SYN-1312",
+        {},
+        async ({ db, first }, { purchaseId }) => {
+          const refund = await seedBankTransaction(db, {
+            accountId: first.card.id,
+            kind: "refund",
+            status: "posted",
+            amount: -500n,
+            transactionDate: "2026-02-03",
+            postedDate: "2026-02-03",
+            merchant: "Synthetic shop",
+          });
+          await repositoryQueries(db)
+            .insert(financialTransactionAllocation)
+            .values({
+              transactionId: refund.id,
+              purchaseId,
+              amountMinor: -500n,
+            });
+        },
+      ],
+      [
+        "another card",
+        "SYN-1313",
+        {
+          payments: [
+            {
+              tender: "card",
+              label: "Synthetic card",
+              amount: null,
+              cardLastFour: "0000",
+            },
+          ],
+        },
+        ({ db, first }) =>
+          repositoryQueries(db)
+            .update(financialAccount)
+            .set({
+              cardNumbers: [
+                {
+                  last4: "1111",
+                  kind: "primary",
+                  note: null,
+                  validFrom: null,
+                  validTo: null,
+                },
+              ],
+            })
+            .where(eq(financialAccount.id, first.card.id)),
+      ],
+      [
+        "no charge",
+        "SYN-1310",
+        {},
+        ({ db }, { purchaseId }) =>
+          repositoryQueries(db)
+            .update(financialTransactionAllocation)
+            .set({ deletedAt: new Date() })
+            .where(eq(financialTransactionAllocation.purchaseId, purchaseId)),
+      ],
+      [
+        "no itemized lines",
+        "SYN-1311",
+        {},
+        ({ db }, { purchaseId }) =>
+          repositoryQueries(db)
+            .update(expense)
+            .set({ lineKind: "unclassified" })
+            .where(eq(expense.purchaseId, purchaseId)),
+      ],
+    ])("still holds it with %s", async (_, ...again) => {
+      const { out } = await saveAgain(...again);
+      expect(out).toMatchObject({
+        stage: "needs_review",
+        reviewReasons: ["ambiguous_tender"],
+      });
+      expect(out.deduped).not.toBe(true);
+    });
+  });
 
   it("keeps a re-clipped held receipt held until its member releases it", async () => {
     const t = await setup();

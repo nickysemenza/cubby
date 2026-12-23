@@ -1166,6 +1166,16 @@ export const withWholePayment = (
         : order.payments,
   });
 
+/** Whether all that is unclear about the tender is what its one card paid: the
+ * page prints no payment, or one without an amount. */
+export const lacksOnlyPaidAmount = (order: BrowserExtractedOrder): boolean => {
+  const card = { tender: "card" as const, label: "", cardLastFour: null };
+  const payments = order.payments.length
+    ? order.payments
+    : [{ ...card, amount: null }];
+  return tenderClean(withWholePayment({ ...order, payments }));
+};
+
 /**
  * The claim in the clip extraction's shape, for the shared receipt gates and
  * intake. Merchant, SKU and link fields stay empty: nothing proved them.
