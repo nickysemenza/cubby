@@ -30,6 +30,7 @@ import {
   mergePurchases,
   deletePurchases,
 } from "~/domains/purchase/server/repo/purchase";
+import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { needsYouQuestion } from "~/server/db/schema";
@@ -459,6 +460,84 @@ describe("Email Purchase link decisions", () => {
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.dedupeKey, key));
     expect(row?.status).toBe("open");
+  });
+  it("asks who bought a named sender's order until a rule for its domain says it is noise", async () => {
+    const party = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic household",
+      kind: "household",
+    });
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic link merchant",
+    });
+    const checksum = "e".repeat(64);
+    const { emailId } = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-named-message",
+      sender: '"Synthetic Shop" <orders@news.shop.example>',
+      subject: "Synthetic order",
+      receivedAt: new Date("2026-10-01T12:00:00Z"),
+      rawChecksum: checksum,
+      content: { bodyText: "Synthetic order", bodyHtml: null, snippet: null },
+    });
+    const q = getDb(ctx.db);
+    await q.insert(sourceOrderObservation).values({
+      ledgerPartyId: party.id,
+      emailId,
+      vendorId: vendor.id,
+      orderKey: "synthetic-named-order",
+      sourceKind: "mail_message",
+      sourceExternalKey: "gmail:synthetic-mailbox:synthetic-named-message",
+      checksum,
+      contentFingerprint: "b".repeat(64),
+      productBindings: [],
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId: "SYNTHETIC-NAMED",
+          orderedAt: "2026-10-01",
+          merchant: "Synthetic link merchant",
+          currency: "USD",
+          printedGrandTotal: 480,
+          lines: [
+            { title: "Synthetic item", amount: 480, lineKind: "principal" },
+          ],
+          payments: [],
+        },
+      },
+    });
+    const question = async () => {
+      await reconcileEmail(ctx.db, emailId, { askPurchaser: true });
+      return q
+        .select({
+          prompt: needsYouQuestion.prompt,
+          status: needsYouQuestion.status,
+        })
+        .from(needsYouQuestion);
+    };
+    // Members are offered as the answers.
+    await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    expect(await question()).toEqual([
+      {
+        prompt: "Which member bought this order from shop.example?",
+        status: "open",
+      },
+    ]);
+    await createStandingRule(
+      ctx.db,
+      {
+        label: "Synthetic noise",
+        match: { domain: "email", senderDomain: "shop.example" },
+        outcome: { domain: "email", action: "ignore_noise" },
+      },
+      ctx.actor,
+    );
+    expect(await question()).toMatchObject([{ status: "dismissed" }]);
   });
   async function facts(id: typeof email.$inferSelect.id) {
     await reconcileEmail(ctx.db, id);

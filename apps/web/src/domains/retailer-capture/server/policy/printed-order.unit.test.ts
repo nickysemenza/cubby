@@ -9,6 +9,7 @@ import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   checkReadingsAgree,
   checkStoredPage,
+  claimedDayIsInferred,
   provenCard,
   readingsGiveCard,
 } from "./printed-order";
@@ -537,4 +538,19 @@ You're saving $9.95`;
     const tax = { kind: "tax" as const, label: "Tax", amount: 1.25 };
     expect(check(text, [tax])).toEqual(["4242"]);
   });
+});
+
+it("reads a mail's 12/30 as the year before when it came in January", () => {
+  const mail = fromPartial<BrowserCommandObservation>({
+    title: "Your order",
+    headings: [],
+    text: "Order date: 12/30",
+    tables: [],
+    observedAt: "2026-01-02T20:00:00Z",
+  });
+  const inferred = (orderedAt: string) =>
+    claimedDayIsInferred(mail, { orderedAt }, "2026-01-02");
+  expect(inferred("2025-12-30")).toBe(true);
+  for (const day of ["2026-12-30", "2026-01-02"])
+    expect(() => inferred(day)).toThrow("does not print this order date");
 });

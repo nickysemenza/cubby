@@ -4981,6 +4981,14 @@ Manage your subscription in your account settings.`,
       ["not_printed", "prints a short date", DAY, "Date\n2026-1-20"],
       ["applied", "prints when to expect it", DAY, "Expected by February 9"],
       ["applied", "prints a short date to expect", DAY, "Arrives 2/9/26"],
+      ["not_printed", "prints another order day", DAY, "Order date: 2/1"],
+      ["not_printed", "prints it without dashes", DAY, "Order date 20260201"],
+      ["not_printed", "prints a day long past", DAY, "Order placed 1/2"],
+      ["not_printed", "prints the day first", DAY, "Order date: 31/1"],
+      ["applied", "prints its own day as 2/3", DAY, "Order date\n2/3"],
+      ["applied", "prints a number like a date", DAY, "Item 20260201"],
+      ["applied", "prints a fraction", DAY, "You ordered 1/2 cup"],
+      ["applied", "prints a short day to expect", DAY, "Expected by 2/9"],
     ])(
       "answers %s for an undated mail that %s",
       async (answer, _what, day, line) => {
@@ -4997,6 +5005,55 @@ Manage your subscription in your account settings.`,
           ...mail.cite,
           order: { ...claim, orderedAt: day },
         });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    it.each([
+      ["applied", "Order date: 2/1", "2026-02-01"],
+      ["applied", "Placed on 20260201", "2026-02-01"],
+      ["not_printed", "Order date: 2/1", "2025-02-01"],
+      ["not_printed", "Order date: 1/2", "2026-01-02"],
+      ["not_printed", "Order placed 20260102", "2026-01-02"],
+      ["not_printed", "Order date: 1/2", "2026-02-01"],
+      ["not_printed", "Order date: 2/1\nPlaced on 2/2", "2026-02-01"],
+      ["not_printed", "Order date: 2/1\nOrdered on 2/2/26", "2026-02-01"],
+      ["not_printed", "Item 20260201", "2026-02-01"],
+    ])(
+      "answers %s for a mail that prints %j when the claim says %s",
+      async (answer, line, orderedAt) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          text: pageText().replace("Order placed February 3, 2026", line),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderedAt: null },
+        });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, orderedAt },
+        });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    it.each([
+      ["applied", "with an order number", ORDER],
+      ["several_matches", "without one", undefined],
+    ])(
+      "answers %s for a purchase %s whose store sent thirteen mails",
+      async (answer, _what, orderId) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        for (const mark of "bcdef0123456")
+          await receive(home, target, {
+            mark,
+            text: "Your order is on its way",
+          });
+        const mail = await receive(home, target);
+        const { itemize } = await repairRun(home, target);
+        const result = await itemize(mail.cite);
         expect("reason" in result ? result.reason : result.status).toBe(answer);
       },
     );

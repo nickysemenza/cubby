@@ -63,6 +63,68 @@ describe("shop-order-emails matching helpers", () => {
     ).toBe(false);
   });
 
+  it.each([
+    [true, "its own address", "orders@mail.examplecookware.test", undefined],
+    [
+      false,
+      "another address that only names it",
+      "Example Cookware <hello@forged.test>",
+      undefined,
+    ],
+    [
+      false,
+      "another address that names its address",
+      '"orders@examplecookware.test" <hello@forged.test>',
+      undefined,
+    ],
+    [
+      false,
+      "a mailbox anyone can name after it",
+      "Example Cookware <examplecookware@gmail.com>",
+      undefined,
+    ],
+    [
+      true,
+      "a shared mail service under its name",
+      "Example Cookware <store+1@t.shopifyemail.com>",
+      undefined,
+    ],
+    [
+      false,
+      "a shared mail service under another name",
+      "Another Shop <store+1@t.shopifyemail.com>",
+      undefined,
+    ],
+    [
+      false,
+      "another shop under the same country ending",
+      "orders@forged.co.uk",
+      "shop.potterywheel.co.uk",
+    ],
+  ])(
+    "answers %s for a confirmation from %s",
+    (matches, _what, sender, sellerDomain = "examplecookware.test") => {
+      expect(
+        emailMatchesShopOrderContent(
+          {
+            source: "shopify",
+            displayName: "Synthetic Cast Iron Skillet",
+            sellerName: "Example Cookware",
+            sellerDomain,
+            placedAt: new Date("2026-06-10T18:00:00Z"),
+          },
+          {
+            sender,
+            subject: "Order #42001 confirmed",
+            receivedAt: new Date("2026-06-10T18:02:30Z"),
+            classification: "related",
+            orderKeys: ["42001"],
+          },
+        ),
+      ).toBe(matches);
+    },
+  );
+
   it("matches Shop email leads by seller and distinctive item-title subject prefix", () => {
     const order = {
       source: "email",

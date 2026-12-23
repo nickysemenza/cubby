@@ -64,6 +64,19 @@ type Scope = Pick<RepairScope, "target"> & {
 /** More mails than this near a purchase are too many to tell apart. */
 const MAX_MAILS = 12;
 
+/**
+ * The mails read to tell which is the cited purchase's receipt. An order number
+ * settles that alone, so then no other mail is a rival.
+ */
+const comparedMails = <T extends { shortcode: string }>(
+  mails: readonly T[],
+  { target }: Scope,
+  cited: ItemizePurchaseRequest["emailShortcode"],
+) =>
+  target.orderId === null
+    ? mails
+    : mails.filter(({ shortcode }) => shortcode === cited);
+
 /** The order numbers read from a mail's current text. */
 const currentKeys = sql<
   string[] | null
@@ -187,7 +200,7 @@ export async function offeredMails(
     );
   if (!target) return [];
   const { mails } = await storeMails(db, { loaded: { member, run }, target });
-  if (mails.length > MAX_MAILS) return [];
+  if (target.orderId === null && mails.length > MAX_MAILS) return [];
   return mails
     .filter(({ linked, offered }) => offered && !linked)
     .map((mail) => ({
@@ -252,8 +265,11 @@ async function nearerPurchase(
 /** Read the mails a request needs. Runs outside every transaction and lock. */
 export async function loadOrderMails(
   enter: <T>(work: (tx: Database, scope: Scope) => Promise<T>) => Promise<T>,
+  cited: ItemizePurchaseRequest["emailShortcode"],
 ): Promise<LoadedMail[]> {
-  const { mails } = await enter(storeMails);
+  const mails = await enter(async (tx, scope) =>
+    comparedMails((await storeMails(tx, scope)).mails, scope, cited),
+  );
   return hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1));
 }
 
@@ -279,7 +295,8 @@ export async function citedOrderMail(
       .innerJoin(orderMail, retainedMailJoin)
       .where(eq(email.shortcode, emailShortcode!))
       .for("update");
-  const { mails, unread, vendorIds } = await storeMails(tx, scope);
+  const { mails: all, unread, vendorIds } = await storeMails(tx, scope);
+  const mails = comparedMails(all, scope, emailShortcode);
   if (mails.length > MAX_MAILS)
     refuse(
       "several_matches",

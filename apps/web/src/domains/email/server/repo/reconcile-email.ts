@@ -41,7 +41,7 @@ import { matchEmailStandingRule } from "~/domains/standing-rules/server/policy/m
 import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
 import { householdLocalDate } from "~/lib/household-date";
-import { distinctSenderDomain } from "~/lib/vendor/domains";
+import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -138,7 +138,7 @@ function purchaserPromptSubject(
   sender: string | null,
   subject: string | null,
 ): string {
-  const domain = sender ? distinctSenderDomain(sender) : null;
+  const domain = distinctSenderDomain(senderAddress(sender) ?? "");
   if (domain && !CONSUMER_MAIL_DOMAINS.has(domain.toLowerCase())) {
     return `Which member bought this order from ${domain}?`;
   }
@@ -594,7 +594,7 @@ function emailNoiseRule(
   classification: MailboxClassification | null,
 ): StandingRuleRecord | null {
   const rule = matchEmailStandingRule(rules, {
-    senderDomain: row.sender ? distinctSenderDomain(row.sender) : null,
+    senderDomain: distinctSenderDomain(senderAddress(row.sender) ?? ""),
     subject: row.subject,
     classification,
   });

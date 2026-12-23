@@ -1,4 +1,5 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import type {
   ItemizationField,
   ItemizationRefusal,
@@ -7,6 +8,7 @@ import type {
 import { escapeRegExp } from "es-toolkit";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { shiftPlainDate } from "~/lib/household-date";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import {
@@ -84,6 +86,9 @@ const MONTH_DAY = new RegExp(
   `${MONTH}\\s\\d{1,2}(?!\\d|,?\\s\\d{4})|\\d{1,2}\\s${MONTH}(?!,?\\s\\d{4})`,
   "gu",
 );
+/** An order's day as 1/20 or 20260120, right after the words that say so. */
+const SHORT_ORDER_DAY =
+  /\b(?:order date|date ordered|order placed|(?:placed|ordered|purchased) on)[:\s]*(?:(\d{1,2}\/\d{1,2})|(\d{4})(\d{2})(\d{2}))(?!\d|[-/.,]\d)/gu;
 const FOREIGN_CURRENCY =
   /[\u20AC\u00A3\u00A5\u20B9]|\b(?:cad|aud|nzd|sgd|hkd|mxn|eur|gbp|jpy)\b|(?:\bca|\bau|\bnz|\bhk|\bmx|(?<![\p{L}])[cas])\$/u;
 const OTHER_ORDER =
@@ -517,6 +522,22 @@ export function checkStoredPage(
   };
 }
 
+/** The days a mail gives its order in short, each null unless it falls in the
+ * weeks before the mail came. As everywhere, the month comes first. */
+const shortOrderDays = (text: string, receivedOn: string) =>
+  [...text.matchAll(SHORT_ORDER_DAY)].map(([, monthDay, ...compact]) => {
+    const year = Number(receivedOn.slice(0, 4));
+    const read = monthDay
+      ? [year, year - 1].map((each) => `${monthDay}/${each}`)
+      : [compact.join("-")];
+    const first = shiftPlainDate(receivedOn, -ORDER_BANK_MATCH_WINDOW_DAYS);
+    return (
+      read
+        .map(normalizeExtractedDate)
+        .find((day) => day && first <= day && day <= receivedOn) ?? null
+    );
+  });
+
 /**
  * True when the page prints the claimed day as the order's, without a year.
  * The claim is then the latest such day before the page was read, and needs
@@ -550,12 +571,13 @@ export function claimedDayIsInferred(
   const dated = days(FULL_DATE);
   if (dated.some(({ day }) => day === orderedAt)) return false;
   const yearless = days(MONTH_DAY, " 2000");
-  if (
-    receivedOn &&
-    [...dated, ...yearless, ...days(NUMERIC_DATE)].every(
-      (day) => day.isOtherDay,
-    )
-  ) {
+  const others = [...dated, ...yearless, ...days(NUMERIC_DATE)];
+  const short = receivedOn ? shortOrderDays(plain, receivedOn) : [];
+  if (short.length && !others.some((day) => day.isOrderDay)) {
+    if (short.every((day) => day === orderedAt)) return true;
+    missing("orderedAt", "this order date");
+  }
+  if (receivedOn && others.every((day) => day.isOtherDay)) {
     if (orderedAt === receivedOn) return true;
     refuse(
       "not_printed",

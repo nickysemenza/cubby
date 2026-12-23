@@ -30,7 +30,12 @@ import {
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
-import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
+import {
+  distinctSenderDomain,
+  senderAddress,
+  senderDomain,
+  SHARED_PLATFORM_DOMAINS,
+} from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -140,19 +145,6 @@ const emailTrackingRefMatchesSql = (
     OR (${number} >= '420' AND ${number} < '421'
       AND ${shipmentTrackingComparisonKeySql(number)} = ANY(${textArrayParam([...keys])})))`;
 
-function rootDomain(domain: string | null | undefined): string | null {
-  if (!domain) return null;
-  const cleaned = domain
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//u, "")
-    .split("/")[0];
-  if (!cleaned) return null;
-  const parts = cleaned.split(".").filter(Boolean);
-  if (parts.length < 2) return null;
-  return parts.slice(-2).join(".");
-}
-
 function sellerTokens(sellerName: string | null | undefined): string[] {
   if (!sellerName) return [];
   return sellerName
@@ -161,26 +153,24 @@ function sellerTokens(sellerName: string | null | undefined): string[] {
     .filter((token) => token.length >= 4 && !GENERIC_SELLER_TOKENS.has(token));
 }
 
+/**
+ * The shop's own domain sent it, or the sender's domain names the shop. Only
+ * on a platform many shops send through does the display name speak for it.
+ */
 function senderMatchesShopSeller(
   sender: string | null,
   sellerName: string | null,
   sellerDomain: string | null,
 ): boolean {
-  if (!sender) return false;
-  const lowerSender = sender.toLowerCase();
-  const sellerRoot = rootDomain(sellerDomain);
-  if (sellerRoot) {
-    const addr = senderAddress(sender);
-    const senderRoot = addr ? distinctSenderDomain(addr) : null;
-    if (
-      senderRoot === sellerRoot ||
-      lowerSender.includes(`@${sellerRoot}`) ||
-      lowerSender.includes(`.${sellerRoot}`)
-    )
-      return true;
-  }
-  const tokens = sellerTokens(sellerName);
-  return tokens.some((token) => lowerSender.includes(token));
+  const address = senderAddress(sender);
+  if (!sender || !address) return false;
+  const domain = distinctSenderDomain(address);
+  if (domain && sellerDomain && domain === distinctSenderDomain(sellerDomain))
+    return true;
+  const named = SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? "")
+    ? sender.toLowerCase()
+    : address.slice(address.lastIndexOf("@"));
+  return sellerTokens(sellerName).some((token) => named.includes(token));
 }
 
 function distinctiveTitlePrefix(displayName: string): string | null {
