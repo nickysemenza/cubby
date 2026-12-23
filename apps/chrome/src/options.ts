@@ -499,9 +499,9 @@ async function pollRuns() {
   );
 }
 
-/** Ends a check's list, unless a later look or a save still uses it. */
+/** Ends a check's list, but not the room of a later look or a save. */
 function endCheck() {
-  if (!busy && !page?.similarPending) endSteps();
+  if (!busy && !page?.similarPending) endSteps(Boolean(page?.similar));
   return render();
 }
 

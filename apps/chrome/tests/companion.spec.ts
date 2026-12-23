@@ -425,6 +425,16 @@ test("a slow check or save shows its real steps, and names the one that failed",
       };
     };
 
+    // Slow storage lets the look for similar items end before the answer is
+    // drawn, the one order in which its row could take its space with it.
+    await options.addInitScript(() => {
+      const { local } = chrome.storage;
+      const get = local.get.bind(local);
+      local.get = async (keys: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return get(keys);
+      };
+    });
     const answerContext = hold("context");
     await popupFor(options, recipe);
     await expect(steps).toHaveText([
