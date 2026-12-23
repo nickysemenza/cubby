@@ -209,7 +209,7 @@ const CHARGE_WORDS = new Set(
 );
 
 const REFUND_POLICY =
-  /\bif\b[^.]*\bfor a (?:full |partial )?refund\b|\b(?:must|can|may|should) (?:not )?be (?:returned|refunded|cancell?ed)\b/iu;
+  /\bif\b[^.]*\bfor a (?:full |partial )?refund\b|\b(?:must|can|may|should) (?:not )?be (?:returned|refunded|cancell?ed)\b|^\s*(?:(?:full|partial) )?(?:refunds|cancellations) (?:are|may be) (?:only )?(?:available|accepted|offered) (?:where|if)\b(?!.*(?:refund|cancell?(?:ed|ation)|return|credit))/iu;
 const REFUND_EVENT =
   /\b(?:was|were|has|have|had|been|being|is|are|will be|we)\s+(?:\w+\s+){0,2}(?:refunded|cancell?ed|returned)\b|\b(?:your|the|this|partial)\s+refund\b|\brefund(?:ed)?\s*(?:total|issued|processed|amount|date|of|on|:|\$)|[$]\s?\d/iu;
 /** Drop a sentence of store terms, unless it says something was refunded. */
