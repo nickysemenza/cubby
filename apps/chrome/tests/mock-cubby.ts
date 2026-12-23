@@ -125,8 +125,8 @@ export type MockCubby = {
   contexts: Map<string, Partial<MockContext>>;
   /** How the separate look for similar items ends, and when. */
   similar: { check: "checked" | "failed"; until: Promise<void> | null };
-  /** Answers to `path` that wait, or fail once let go. */
-  held: Map<string, { until: Promise<void>; fails?: boolean }>;
+  /** Answers to `path` (`cover` for a saved recipe's) that wait, or fail. */
+  held: Map<string, { until: Promise<void>; fails?: number }>;
   investigations: BrowserInvestigateInput[];
   runStatuses: Map<string, BrowserRunStatusOut>;
   configResponses: number[];
@@ -499,9 +499,13 @@ export async function startMockCubby(): Promise<MockCubby> {
     ifNoneMatch: string | undefined,
     send: Send,
   ) => {
-    const held = state.held.get(path.replace("/api/capture/", ""));
+    const cover = body?.["coverUrls"] && body["targetRecipeId"];
+    const held = state.held.get(
+      cover ? "cover" : path.replace("/api/capture/", ""),
+    );
     await held?.until;
-    if (held?.fails) return send(503, { error: "unavailable", message: "" });
+    if (held?.fails)
+      return send(held.fails, { error: "unavailable", message: "" });
     if (path === "/api/capture/grant" && method === "DELETE") {
       state.revokedBy ??= "extension";
       return send(204);

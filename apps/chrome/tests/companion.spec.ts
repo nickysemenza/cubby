@@ -418,7 +418,7 @@ test("a slow check or save shows its real steps, and names the one that failed",
     const hold = (path: string, fails = false) => {
       let release = () => {};
       const until = new Promise<void>((resolve) => (release = resolve));
-      held.set(path, { until, fails });
+      held.set(path, { until, ...(fails ? { fails: 503 } : {}) });
       return () => {
         release();
         held.delete(path);
@@ -493,6 +493,88 @@ test("a page still loading is waited for before it is answered", async () => {
     expect(harness.mock.callsTo("context")).toHaveLength(0);
     finish();
     await expect(options.locator("#answer")).toContainText("Not in Cubby yet");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Cubby fetches a saved recipe's photo, and the browser sends its own only when Cubby can't", async () => {
+  const harness = await launch("consented");
+  try {
+    await serveFixtures(harness);
+    harness.mock.setConfig((config) => {
+      config.settings.deniedDomains = ["blocked.example"];
+    });
+    const source = "https://recipes.example/soup.png?token=synthetic";
+    await harness.serve(source, PNG, "image/png");
+    const options = await connect(harness);
+    const answer = options.locator("#answer");
+    const note = options.locator("#answer-note");
+    const progress = options.locator("#progress");
+    const clips = () => harness.mock.callsTo("clip").map(({ body }) => body);
+    const uploads = () => harness.mock.callsTo("media-upload").length;
+    /** Saves a recipe, up to where Cubby is asked for its photo. */
+    const saveSoup = async (path: string, fails?: number) => {
+      const pageUrl = `https://recipes.example/recipe/${path}`;
+      const photos = [source, "https://img.blocked.example/soup.png"].map(
+        (src) => `<meta property="og:image" content="${src}" />`,
+      );
+      await harness.serve(
+        pageUrl,
+        recipePage.replace("</head>", `${photos.join("")}</head>`),
+      );
+      let release = () => {};
+      const until = new Promise<void>((resolve) => (release = resolve));
+      harness.mock.held.set("cover", { until, ...(fails ? { fails } : {}) });
+      await popupFor(options, await visit(harness, pageUrl));
+      await answer.getByRole("button", { name: "Save recipe" }).click();
+      await expect(note).toContainText("Saved recipe to Cubby.");
+      await expect(progress).toHaveText("Saving photos");
+      return release;
+    };
+
+    // Saved with the photo's address alone, so Cubby needs no browser for it.
+    const coverUrls = ["https://recipes.example/soup.png"];
+    (await saveSoup("fetched"))();
+    await expect(progress).toBeHidden();
+    await expect(note).not.toContainText("photo");
+    expect(clips()[0]).toMatchObject({ destination: "recipe", coverUrls });
+    // Asking for the photo sends the page's text no second time.
+    expect(clips()[1]).toEqual({
+      destination: "recipe",
+      pageUrl: "https://recipes.example/recipe/fetched",
+      title: "Synthetic Soup",
+      targetRecipeId: "RCP-SYN22",
+      coverUrls,
+    });
+    expect(clips()).toHaveLength(2);
+    expect(uploads()).toBe(0);
+
+    // A failure that says nothing about the site leaves the photo to Cubby.
+    (await saveSoup("busy", 503))();
+    await expect(note).toContainText("Cubby is still getting the photo.");
+    expect(uploads()).toBe(0);
+
+    (await saveSoup("refused", 409))();
+    await expect(progress).toBeHidden();
+    await expect(note).not.toContainText("photo");
+    expect(uploads()).toBe(1);
+    expect(clips().at(-1)).toMatchObject({
+      targetRecipeId: "RCP-SYN22",
+      stagedMediaKeys: [expect.any(String)],
+    });
+    expect(clips().at(-1)).not.toHaveProperty("coverUrls");
+
+    const release = await saveSoup("neither", 409);
+    harness.mock.held.set("media-upload", {
+      until: Promise.resolve(),
+      fails: 503,
+    });
+    release();
+    await expect(note).toHaveText(
+      /^Saved recipe to Cubby\..* The photo wasn’t saved\.$/u,
+    );
+    expect(JSON.stringify(clips())).not.toContain("blocked.example");
   } finally {
     await harness.cleanup();
   }

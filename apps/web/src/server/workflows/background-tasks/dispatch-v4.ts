@@ -1117,6 +1117,21 @@ async function runBackgroundJobV4(
       }
       return;
     }
+    case "recipe_cover": {
+      const { recipeShortcode, coverUrls, grantId, ...job } = message;
+      const { addRecipeCover } =
+        await import("~/domains/retailer-capture/server/operations/recipe-cover");
+      await addRecipeCover(
+        db,
+        {
+          grantId,
+          member: { userId: job.userId, ledgerPartyId: job.ledgerPartyId },
+        },
+        { recipeShortcode, coverUrls },
+        "job",
+      );
+      return;
+    }
     case "location_inventory": {
       if (!message.locationId) return;
       const vision = await import("~/server/ai/enrichment/location-vision");

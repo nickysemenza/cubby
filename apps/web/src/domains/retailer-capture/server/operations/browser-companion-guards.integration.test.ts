@@ -18,7 +18,14 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -69,9 +76,13 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { image } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { verifyR2Grant } from "~/server/http/r2-grants";
-import { updateThroughKernel } from "~/server/testing/entity-kernel";
+import {
+  deleteThroughKernel,
+  updateThroughKernel,
+} from "~/server/testing/entity-kernel";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
@@ -102,6 +113,7 @@ import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
+import { addRecipeCover } from "./recipe-cover";
 
 const ORIGIN = "https://cubby.example.test";
 const SHOP_HOST = "shop.example.test";
@@ -2111,6 +2123,90 @@ describe("Browser Companion guards", () => {
       objects.set(row!.key, new Uint8Array(ONE_PIXEL_PNG));
       return file!.stagedMediaKey;
     };
+
+    it("fetches a saved recipe's photo without the browser, and one delete removes both", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      memoryBucket();
+      await updateMemberSettings(db, a.key, {
+        deniedDomains: ["blocked.example.com"],
+      });
+      const asked: string[] = [];
+      let meanwhile: (() => Promise<unknown>) | null = null;
+      onTestFinished(() => void vi.unstubAllGlobals());
+      vi.stubGlobal("fetch", async (url: URL | string) => {
+        const { href, pathname } = new URL(url);
+        asked.push(href);
+        const other = meanwhile;
+        meanwhile = null;
+        await other?.();
+        if (pathname === "/moved.png")
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://img.blocked.example.com/soup.png" },
+          });
+        return pathname === "/soup.png"
+          ? new Response(ONE_PIXEL_PNG, {
+              headers: { "content-type": "image/png" },
+            })
+          : new Response(null, { status: 403 });
+      });
+      let soups = 0;
+      const soup = async () => {
+        const recipe = await insertWithShortcode(db, "recipe", {
+          name: `Synthetic Soup ${(soups += 1)}`,
+        });
+        const add = (path: string) =>
+          addRecipeCover(
+            db,
+            a.grant,
+            { recipeShortcode: recipe.shortcode, coverUrls: [path] },
+            "job",
+          );
+        return { ...recipe, id: parseEntityId("recipe", recipe.id), add };
+      };
+      const photo = "https://recipes.example.com/soup.png";
+
+      const recipe = await soup();
+      // Neither a blocked address nor one a photo moved to is ever asked.
+      for (const url of [
+        "https://img.blocked.example.com/soup.png",
+        "https://recipes.example.com/moved.png",
+        "https://recipes.example.com/forbidden.png",
+      ])
+        expect(await recipe.add(url)).toEqual({ outcome: "unfetched" });
+      expect(asked.join(" ")).not.toContain("blocked.example.com");
+      expect(await recipeHasImages(db, recipe.id)).toBe(false);
+
+      const added = await recipe.add(photo);
+      expect(added).toMatchObject({ outcome: "saved" });
+      expect(await recipeHasImages(db, recipe.id)).toBe(true);
+      // A second photo is never stacked on the first.
+      expect(await recipe.add(photo)).toEqual({ outcome: "present" });
+
+      await deleteThroughKernel(db, ctx.actor, "recipe", [recipe.shortcode]);
+      expect(
+        await resolveLiveShortcode(db, added.imageId!, "image"),
+      ).toBeNull();
+      // A photo still on its way brings nothing back.
+      expect(await recipe.add(photo)).toEqual({ outcome: "gone" });
+      expect(await recipeHasImages(db, recipe.id)).toBe(false);
+
+      // The popup and the job race: the slower one finds the photo there, or
+      // the recipe gone, and never says the photo failed.
+      const raced = await soup();
+      meanwhile = () => raced.add(photo);
+      expect(await raced.add(photo)).toEqual({ outcome: "present" });
+      const dropped = await soup();
+      meanwhile = () =>
+        deleteThroughKernel(db, ctx.actor, "recipe", [dropped.shortcode]);
+      expect(await dropped.add(photo)).toEqual({ outcome: "gone" });
+
+      const other = await soup();
+      await revokeMemberGrant(db, a.key.userId, a.grant.grantId);
+      expect(await other.add(photo)).toEqual({ outcome: "unfetched" });
+      expect(await recipeHasImages(db, other.id)).toBe(false);
+    });
 
     it("finds an order by its opaque locator and answers an unchanged revisit before reading it", async () => {
       const t = await setup();

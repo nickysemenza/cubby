@@ -101,7 +101,7 @@ export type ClipRequest = {
   stillValid?: (readUrl: string) => Promise<string | null>;
   /** Explicit staged media keys (e.g. from right-click image/PDF menu). */
   stagedMediaKeys?: string[];
-  /** Told as each step of the clip begins. */
+  /** The popup's: told as each step of the clip begins. */
   onStep?: (step: WorkerStep) => void;
 };
 
@@ -114,7 +114,13 @@ type ClipFailure =
   | "refused";
 
 export type ClipResult =
-  | { ok: true; response: ClipResponse; inspection: PageInspection | null }
+  | {
+      ok: true;
+      response: ClipResponse;
+      inspection: PageInspection | null;
+      /** Asks Cubby to fetch the saved recipe's photo now. */
+      cover?: Partial<ClipPayload>;
+    }
   | { ok: false; message: string; reason: ClipFailure };
 
 const failure = (reason: ClipFailure, message: string): ClipResult => ({
@@ -184,29 +190,6 @@ function clipTitle(title: string | null | undefined, pageUrl: string) {
 /** Up to 10 distinct https image URLs, as the worker may fetch them. */
 const fetchableUrls = (urls: readonly string[]) =>
   [...new Set(urls.filter(isHttpsUrl))].slice(0, 10);
-
-/** Only the targets a clip names, each at most once. */
-function targetFields(targets: ClipTargets) {
-  return {
-    ...(targets.targetProductId
-      ? { targetProductId: targets.targetProductId }
-      : {}),
-    ...(targets.targetPurchaseId
-      ? { targetPurchaseId: targets.targetPurchaseId }
-      : {}),
-    ...(targets.targetRecipeId
-      ? { targetRecipeId: targets.targetRecipeId }
-      : {}),
-    ...(targets.wishlistPartyId
-      ? { wishlistPartyId: targets.wishlistPartyId }
-      : {}),
-    ...(targets.wishlistNote ? { wishlistNote: targets.wishlistNote } : {}),
-    ...(targets.wishlistTags?.length
-      ? { wishlistTags: targets.wishlistTags }
-      : {}),
-    ...(targets.forceCreate ? { forceCreate: true } : {}),
-  };
-}
 
 /** Whether a clip of this page is an order clip. */
 const isOrderClip = (
@@ -353,12 +336,23 @@ async function clipPayload(
   bundle: PageBundle,
   inspection: PageInspection,
   request: Omit<ClipRequest, "tabId">,
-  expectedGrantId?: string | null,
 ): Promise<ClipPayload> {
-  const { destination } = request;
-  const targets = request.targets ?? {};
+  const { destination, expectedGrantId } = request;
+  const { note: memberNote, ...targets } = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
-  if (bundle.candidateImageUrls.length) request.onStep?.("photos");
+  const photos = fetchableUrls(bundle.candidateImageUrls);
+  // Cubby fetches a new recipe's photo itself, so the popup never waits for
+  // it. Elsewhere nobody is there to send this browser's copy if it can't.
+  const state = await readState();
+  const coverUrls =
+    destination === "recipe" && !targets.targetRecipeId && request.onStep
+      ? photos
+          .filter((url) => !isDenied(url, state))
+          .flatMap((url) => bareUrl(url) ?? [])
+          .slice(0, 4)
+      : [];
+  if (bundle.candidateImageUrls.length && !coverUrls.length)
+    request.onStep?.("photos");
   const orderPart = order
     ? await orderFields(
         connection,
@@ -372,23 +366,21 @@ async function clipPayload(
   // For product/recipe/auto clips, stage up to 4 top candidate images so
   // server-side Clef-flash picks the cleanest hero cover photo; for order
   // save clips stage at most 1; for order enrich clips skip automatic staging.
-  const heroLimit = order ? 1 : 4;
+  const heroLimit = coverUrls.length ? 0 : order ? 1 : 4;
   const stagedMediaKeys = request.stagedMediaKeys?.length
     ? request.stagedMediaKeys
     : order && request.intent === "enrich"
       ? []
       : await stageImages(
           connection,
-          fetchableUrls(bundle.candidateImageUrls).filter(
-            (url) => !orderPart?.lineImages.has(url),
-          ),
+          photos.filter((url) => !orderPart?.lineImages.has(url)),
           heroLimit,
           expectedGrantId,
         );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD rules before sending.
   const wasm = await captureWasm();
-  const note = targets.note?.trim();
+  const note = memberNote?.trim();
   const compactText = (
     (note ? `Member note: ${note}\n` : "") + bundle.compactText
   ).slice(0, 60_000);
@@ -405,14 +397,8 @@ async function clipPayload(
     : null;
   return {
     destination,
-    ...(order
-      ? { intent: request.intent ?? "save" }
-      : request.intent
-        ? { intent: request.intent }
-        : {}),
-    // A popup action names no trigger; an order-list sync the member
-    // clicked says `manual` explicitly.
-    ...(request.trigger ? { trigger: request.trigger } : {}),
+    intent: request.intent ?? (order ? "save" : undefined),
+    trigger: request.trigger,
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title: clipTitle(bundle.title, pageUrl),
@@ -426,7 +412,8 @@ async function clipPayload(
       : {}),
     ...(recipeHtml ? { recipeHtml } : {}),
     ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
-    ...targetFields(targets),
+    ...(coverUrls.length ? { coverUrls } : {}),
+    ...targets,
   };
 }
 
@@ -559,7 +546,7 @@ async function sendClip(
   connection: Connection,
   payload: ClipPayload,
   inspection: PageInspection | null = null,
-  initiatingGrantId: string | null = null,
+  initiatingGrantId?: string | null,
 ): Promise<ClipResult> {
   try {
     const preState = await readState();
@@ -574,10 +561,7 @@ async function sendClip(
     const { ok, status, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",
-      {
-        body: payload,
-        ...(initiatingGrantId ? { expectedGrantId: initiatingGrantId } : {}),
-      },
+      { body: payload, expectedGrantId: initiatingGrantId },
     );
     if (revoked) return failure("refused", "Reconnect in Cubby.");
     if (status >= 500) throw new Error("Cubby failed");
@@ -586,9 +570,11 @@ async function sendClip(
     await appendActivity(
       connection,
       activityFor(payload, body),
-      initiatingGrantId ?? undefined,
+      initiatingGrantId,
     );
-    return { ok: true, response: body, inspection };
+    const { destination, pageUrl, title, coverUrls } = payload;
+    const cover = coverUrls && { destination, pageUrl, title, coverUrls };
+    return { ok: true, response: body, inspection, cover };
   } catch {
     return failure("unavailable", "Cubby unreachable. Try again when online.");
   }
@@ -650,14 +636,7 @@ export async function clipBundle(
   tabId: number,
   bundle: PageBundle,
   request: Omit<ClipRequest, "tabId">,
-  initiatingGrantId?: string | null,
 ): Promise<ClipResult> {
-  const boundGrantId =
-    initiatingGrantId !== undefined
-      ? initiatingGrantId
-      : request.expectedGrantId !== undefined
-        ? request.expectedGrantId
-        : ((await readState()).config?.config.grant.id ?? null);
   const inspection = await inspectBundle(bundle);
   // Passive clips must pass deterministic positive-receipt eligibility BEFORE
   // staging any media or transmitting any page content.
@@ -707,20 +686,14 @@ export async function clipBundle(
     request.stillValid ? request.stillValid(bundle.pageUrl) : null;
   const strayed = await guard();
   if (strayed) return failure("navigated", strayed);
-  const payload = await clipPayload(
-    connection,
-    bundle,
-    inspection,
-    request,
-    boundGrantId,
-  );
+  const payload = await clipPayload(connection, bundle, inspection, request);
   // Staging took a while: nothing is sent once the page has moved on or member changed.
   const late = await guard();
   if (late) return failure("navigated", late);
   if (request.connection && !(await clipConnection(request.connection)))
     return failure("refused", "The Cubby connection changed.");
   request.onStep?.("save");
-  return sendClip(connection, payload, inspection, boundGrantId);
+  return sendClip(connection, payload, inspection, request.expectedGrantId);
 }
 
 /**
@@ -733,6 +706,19 @@ async function clipConnection(
   const live = await usableConnection();
   if (!live || (bound && !sameConnection(live, bound))) return null;
   return bound ?? live;
+}
+
+/** The page to clip, or why Cubby can't have it. */
+async function readForClip(tabId: number): Promise<PageBundle | ClipResult> {
+  try {
+    const bundle = await readBundle(tabId);
+    return bundle ?? failure("denied", "Cubby doesn’t read this page.");
+  } catch {
+    return failure(
+      "unreadable",
+      `${BROWSER_NAME} didn’t let Cubby read this page.`,
+    );
+  }
 }
 
 /** Reads and clips the page open in `tabId`. */
@@ -751,23 +737,12 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
   }
   const initiatingGrantId = request.expectedGrantId ?? liveGrantId;
   request.onStep?.("read");
-  let bundle: PageBundle | null;
-  try {
-    bundle = await readBundle(request.tabId);
-  } catch {
-    return failure(
-      "unreadable",
-      `${BROWSER_NAME} didn’t let Cubby read this page.`,
-    );
-  }
-  if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
-  return clipBundle(
-    connection,
-    request.tabId,
-    bundle,
-    request,
-    initiatingGrantId,
-  );
+  const bundle = await readForClip(request.tabId);
+  if ("ok" in bundle) return bundle;
+  return clipBundle(connection, request.tabId, bundle, {
+    ...request,
+    expectedGrantId: initiatingGrantId,
+  });
 }
 
 /**
@@ -785,23 +760,13 @@ export async function clipDirectMedia(options: {
   const initiatingGrantId = state.config?.config.grant.id ?? null;
   if (!isHttpsUrl(options.mediaUrl) || isDenied(options.mediaUrl, state))
     return failure("denied", "Cubby doesn’t read media from this address.");
-  let bundle: PageBundle | null;
-  try {
-    bundle = await readBundle(options.tabId);
-  } catch {
-    return failure(
-      "unreadable",
-      `${BROWSER_NAME} didn’t let Cubby read this page.`,
-    );
-  }
-  if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
-  const midState = await readState();
-  if (
+  const bundle = await readForClip(options.tabId);
+  if ("ok" in bundle) return bundle;
+  const grantMoved = async () =>
     !initiatingGrantId ||
-    activeGrantId(connection, midState) !== initiatingGrantId
-  ) {
+    activeGrantId(connection, await readState()) !== initiatingGrantId;
+  if (await grantMoved())
     return failure("refused", "The Cubby connection changed.");
-  }
   const staged =
     options.mediaKind === "pdf"
       ? await stagePdf(connection, options.mediaUrl, initiatingGrantId).then(
@@ -815,13 +780,8 @@ export async function clipDirectMedia(options: {
         ? "Couldn’t fetch or verify that PDF."
         : "Couldn’t fetch or decode that image.",
     );
-  const postStageState = await readState();
-  if (
-    !initiatingGrantId ||
-    activeGrantId(connection, postStageState) !== initiatingGrantId
-  ) {
+  if (await grantMoved())
     return failure("refused", "The Cubby connection changed.");
-  }
   const inspection = await inspectBundle(bundle);
   const contextBody: ContextRequest = {
     url: bundle.pageUrl,
@@ -837,38 +797,28 @@ export async function clipDirectMedia(options: {
   };
   const contextRes = await cubby<PageContext>(connection, "context", {
     body: contextBody,
-    ...(initiatingGrantId ? { expectedGrantId: initiatingGrantId } : {}),
+    expectedGrantId: initiatingGrantId,
   }).catch(() => null);
   const ctx = contextRes?.ok ? contextRes.body : null;
-  let destination: ClipDestination = "product";
-  let intent: ClipIntent | undefined;
-  let targets: ClipTargets | undefined;
+  let match: Pick<ClipRequest, "destination" | "intent" | "targets"> = {
+    destination: inspection.kind === "recipe" ? "recipe" : "product",
+  };
   if (ctx?.recipe) {
-    destination = "recipe";
-    targets = { targetRecipeId: ctx.recipe.shortcode };
+    const targets = { targetRecipeId: ctx.recipe.shortcode };
+    match = { destination: "recipe", targets };
   } else if (ctx?.product) {
-    destination = "product";
-    targets = { targetProductId: ctx.product.shortcode };
+    const targets = { targetProductId: ctx.product.shortcode };
+    match = { destination: "product", targets };
   } else if (ctx?.purchase) {
-    destination = "order";
-    intent = "enrich";
-    targets = { targetPurchaseId: ctx.purchase.shortcode };
-  } else if (inspection.kind === "recipe") {
-    destination = "recipe";
+    const targets = { targetPurchaseId: ctx.purchase.shortcode };
+    match = { destination: "order", intent: "enrich", targets };
   }
-  const outcome = await clipBundle(
-    connection,
-    options.tabId,
-    bundle,
-    {
-      destination,
-      trigger: "manual",
-      ...(intent ? { intent } : {}),
-      ...(targets ? { targets } : {}),
-      stagedMediaKeys: staged,
-    },
-    initiatingGrantId,
-  );
+  const outcome = await clipBundle(connection, options.tabId, bundle, {
+    ...match,
+    trigger: "manual",
+    stagedMediaKeys: staged,
+    expectedGrantId: initiatingGrantId,
+  });
   if (outcome.ok && outcome.response.attachedMedia.length === 0)
     return failure("refused", "Cubby didn’t attach that media to the record.");
   return outcome;
