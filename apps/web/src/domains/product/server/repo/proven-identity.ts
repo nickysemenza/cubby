@@ -1024,6 +1024,31 @@ function explicitShadeOrCompoundColorConflict(
   return false;
 }
 
+/**
+ * Package facts both sides declare and disagree on. A missing, unparseable or
+ * covered value (an alias naming the other side's size) is never a conflict.
+ */
+export function packageConflicts(
+  a: ProvenIdentityFields,
+  b: ProvenIdentityFields,
+): string[] {
+  const conflicts: string[] = [];
+  if (
+    compareNetQuantities(netQuantitiesOf(a), netQuantitiesOf(b)) === "different"
+  ) {
+    conflicts.push("net quantity");
+  }
+  if (
+    !hasApparelSignals(a) &&
+    !hasApparelSignals(b) &&
+    compareVariantQualifiers(flavorQualifiersOf(a), flavorQualifiersOf(b)) ===
+      "different"
+  ) {
+    conflicts.push("flavor");
+  }
+  return conflicts;
+}
+
 function identityConflicts(
   a: ProvenIdentityFields,
   b: ProvenIdentityFields,
@@ -1067,22 +1092,7 @@ function identityConflicts(
   if (compareNormalizedSize(aSize, bSize) === "different") {
     conflicts.push("size");
   }
-  if (!barcodeMatch) {
-    if (
-      compareNetQuantities(netQuantitiesOf(a), netQuantitiesOf(b)) ===
-      "different"
-    ) {
-      conflicts.push("net quantity");
-    }
-    if (
-      !hasApparelSignals(a) &&
-      !hasApparelSignals(b) &&
-      compareVariantQualifiers(flavorQualifiersOf(a), flavorQualifiersOf(b)) ===
-        "different"
-    ) {
-      conflicts.push("flavor");
-    }
-  }
+  if (!barcodeMatch) conflicts.push(...packageConflicts(a, b));
   return conflicts;
 }
 

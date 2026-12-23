@@ -1,5 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
@@ -7,6 +8,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createProvenProduct } from "~/domains/product/server/repo/crud";
+import { orderBookingInput } from "~/domains/purchase-money/server/policy/order-booking";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   senderWebsiteVendors,
@@ -15,7 +18,11 @@ import {
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
@@ -38,6 +45,7 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
+import { commitPurchaseImport } from "../operations/import-orders";
 import {
   mailSource,
   memberImport,
@@ -50,6 +58,7 @@ import {
   learnPurchaseProductExternalId,
   PurchaseProductExternalIdCollisionError,
 } from "./external-id-learning";
+import { ensureReceiptLineProducts } from "./receipt-product-auto-create";
 import {
   learnAcceptedSenders,
   setSenderAttribution,
@@ -928,6 +937,8 @@ describe("member prepare and commit identity fences", () => {
     name: string;
     brandId: Awaited<ReturnType<typeof findOrCreateVendor>> | null;
     aliases?: string[];
+    size?: string;
+    model?: string;
   }) {
     const created = await createProductIdentityFixture(
       ctx.db,
@@ -944,7 +955,10 @@ describe("member prepare and commit identity fences", () => {
 
   const productOrder = (
     vendorId: MemberImportOrder["vendorId"],
-    line: { title: string; sku?: string },
+    line: Pick<
+      ExtractedOrderCandidate["lines"][number],
+      "title" | "sku" | "size" | "costType"
+    >,
     resolution: NonNullable<MemberImportOrder["resolutions"]>[number],
   ): MemberImportOrder => ({
     stableOrderId: "new-product",
@@ -1036,6 +1050,199 @@ describe("member prepare and commit identity fences", () => {
     });
     expect(reviewed.committed.items[0]?.outcome).toBe("created");
     expect(await liveProductIds()).toHaveLength(2);
+  });
+
+  // A new size or flavor waits for a member as if it were a duplicate, or a
+  // line that never states its size forks the Product it describes.
+  describe("package size and flavor", () => {
+    type Existing = Omit<Parameters<typeof existingProduct>[0], "brandId">;
+    const acme = async (existing: Existing) =>
+      existingProduct({
+        ...existing,
+        brandId: await findOrCreateVendor(ctx.db, "Acme"),
+      });
+    const prepareLine = async (line: { title: string; size?: string }) => {
+      const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+      return prepareMemberImport(ctx.db, ctx.actor, {
+        key: "package",
+        defaultTrade: "other",
+        orders: [
+          productOrder(
+            vendor.shortcode,
+            { ...line, sku: "SYN-PACKAGE", costType: "materials" },
+            { kind: "new" },
+          ),
+        ],
+      });
+    };
+
+    it.each<{
+      difference: string;
+      existing: Existing;
+      line: { title: string; size?: string };
+    }>([
+      {
+        difference: "size in both titles",
+        existing: { name: "Acme Citric Acid 15 lb" },
+        line: { title: "Acme Citric Acid 5 lb" },
+      },
+      {
+        difference: "size in the line's own field and the Product's own field",
+        existing: { name: "Acme Citric Acid Powder", size: "15 lb" },
+        line: { title: "Acme Citric Acid Fine Powder", size: "5 lb" },
+      },
+      {
+        difference: "size beside a shared style number",
+        existing: { name: "Acme CA100 Citric Acid 15 lb", model: "CA100" },
+        line: { title: "Acme CA100 Citric Acid 5 lb" },
+      },
+      {
+        difference: "flavor",
+        existing: { name: "Acme Protein Powder Vanilla" },
+        line: { title: "Acme Protein Powder Chocolate" },
+      },
+    ])(
+      "creates a Product without review for a different $difference",
+      async ({ existing, line }) => {
+        const held = await acme(existing);
+        const { prepared, commitInput } = await prepareLine(line);
+        expect(prepared.orders[0]?.lines[0]).toMatchObject({
+          requiresProductResolution: false,
+          candidates: [],
+        });
+        const committed = await commitPurchaseImport(
+          ctx.db,
+          { ...commitInput, resolutions: [] },
+          ctx.actor,
+        );
+        expect(committed.items[0]?.outcome).toBe("created");
+        expect(await liveProductIds()).toHaveLength(2);
+        expect(await liveProductIds()).toContain(held.id);
+      },
+    );
+
+    it.each<{
+      reason: string;
+      existing: Existing;
+      line: { title: string; size?: string };
+    }>([
+      {
+        reason: "the line states no size",
+        existing: { name: "Acme Citric Acid 15 lb" },
+        line: { title: "Acme Citric Acid Powder" },
+      },
+      {
+        reason: "the Product states no size",
+        existing: { name: "Acme Citric Acid Powder" },
+        line: { title: "Acme Citric Acid 5 lb" },
+      },
+      {
+        reason: "the sizes are equal in other units",
+        existing: { name: "Acme Citric Acid 5 lb" },
+        line: { title: "Acme Citric Acid Powder 80 oz" },
+      },
+      {
+        reason: "an alias states the line's size",
+        existing: {
+          name: "Acme Citric Acid 15 lb",
+          aliases: ["Acme Citric Acid Powder 5 lb"],
+        },
+        line: { title: "Acme Citric Acid 5 lb" },
+      },
+      {
+        reason: "the name is exact though the size fields differ",
+        existing: { name: "Acme Citric Acid", size: "15 lb" },
+        line: { title: "Acme Citric Acid", size: "5 lb" },
+      },
+      {
+        reason: "an alias is exact though the name states another size",
+        existing: {
+          name: "Acme Citric Acid 15 lb",
+          aliases: ["Acme Citric Acid 5 lb"],
+        },
+        line: { title: "Acme Citric Acid 5 lb" },
+      },
+    ])(
+      "still refuses a new Product when $reason",
+      async ({ existing, line }) => {
+        const held = await acme(existing);
+        const preparation = await prepareLine(line);
+        expect(preparation.prepared.orders[0]?.lines[0]).toMatchObject({
+          requiresProductResolution: true,
+          candidates: [expect.objectContaining({ productId: held.shortcode })],
+        });
+        await expect(preparation.commit()).rejects.toThrow(
+          new RegExp(held.shortcode),
+        );
+        await expectNothingWritten();
+        expect(await liveProductIds()).toEqual([held.id]);
+      },
+    );
+
+    it("creates only the different size from a structured receipt", async () => {
+      const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+      await acme({ name: "Acme Citric Acid Powder", size: "15 lb" });
+      const receipt = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: "SYNTHETIC-RECEIPT",
+      });
+      const [target] = await getDb(ctx.db)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.shortcode, receipt.shortcode));
+      const booking = orderBookingInput(
+        fromPartial<Parameters<typeof orderBookingInput>[0]>({
+          sourceKind: "vendor_export",
+          productBindings: [],
+          extraction: {
+            status: "ready",
+            candidate: {
+              ...candidate("SYNTHETIC-RECEIPT", 20),
+              lines: [
+                { size: "5 lb", sku: "SYN-5" },
+                { size: "15 lb", sku: "SYN-15" },
+                { sku: "SYN-NONE" },
+              ].map((fields, index) => ({
+                ...fields,
+                title: `Acme Citric Acid Powder lot ${"ABC"[index]}`,
+                amount: index === 0 ? 10 : 5,
+                quantity: 1,
+                lineKind: "principal" as const,
+              })),
+            },
+          },
+        }),
+        { purchaseDate: null, receivedAt: null },
+      );
+      const created = await withTransaction(ctx.db, (tx) =>
+        ensureReceiptLineProducts(databaseForTransaction(tx), {
+          purchaseId: target!.id,
+          vendorId: vendor.id,
+          booking,
+          existingMatches: new Map(),
+          blockedLineIndexes: new Set(),
+          actor: ctx.actor,
+        }),
+      );
+      expect([...created.keys()]).toEqual([0]);
+    });
+
+    it("lets a photo create a different size but not an unstated one", async () => {
+      const held = await acme({ name: "Acme Citric Acid 15 lb" });
+      const fromPhoto = (size: string | null) =>
+        withTransaction(ctx.db, (tx) =>
+          createProvenProduct(
+            tx,
+            { name: "Acme Citric Acid Powder", size },
+            { kind: "photo" },
+            ctx.actor,
+          ),
+        );
+      await expect(fromPhoto(null)).rejects.toMatchObject({
+        existingProductIds: [held.shortcode],
+      });
+      expect((await fromPhoto("5 lb")).size).toBe("5 lb");
+    });
   });
 
   async function identifierOwner() {

@@ -6,6 +6,10 @@ import {
   type ExternalIdPair,
   type ProductHit,
 } from "~/domains/product/server/repo/find-by-external-ids";
+import {
+  packageConflicts,
+  type ProvenIdentityFields,
+} from "~/domains/product/server/repo/proven-identity";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   productBrandNameSql,
@@ -99,17 +103,27 @@ export const findExactProductNameMatchesByName = async (
     ),
   );
 
-/** Live lexical review fence. Brand and item words can suggest a duplicate for review. */
-export async function findProductIdentityReviewCandidatesByName(
+/** What an incoming item says about itself: its title and any separate package fields. */
+export type ProductReviewFields = { name: string } & Pick<
+  ProvenIdentityFields,
+  "size" | "sizeSystem" | "fit"
+>;
+
+/**
+ * Live lexical review fence, one candidate list per entry in order. Brand and
+ * item words can suggest a duplicate for review; a Product that declares a
+ * different net quantity or flavor is another item, not a duplicate.
+ */
+export async function findProductIdentityReviewCandidates(
   db: Database | DrizzleTransaction,
-  names: readonly string[],
+  entries: readonly ProductReviewFields[],
 ) {
   const normalize = (value: string) =>
     value
       .toLowerCase()
       .replace(/[^a-z0-9]+/gu, " ")
       .trim();
-  const titles = [...new Set(names.map(normalize))];
+  const titles = [...new Set(entries.map(({ name }) => normalize(name)))];
   const brandToken = sql<string>`trim(regexp_replace(lower(${productBrandNameSql(product.brandId)}), '[^a-z0-9]+', ' ', 'g'))`;
   const rows = titles.length
     ? await unwrapDb(db)
@@ -121,6 +135,9 @@ export async function findProductIdentityReviewCandidatesByName(
           brandName: productBrandNameSql(product.brandId),
           model: product.model,
           aliases: product.aliases,
+          size: product.size,
+          sizeSystem: product.sizeSystem,
+          fit: product.fit,
           brandToken,
         })
         .from(product)
@@ -133,7 +150,8 @@ export async function findProductIdentityReviewCandidatesByName(
           ),
         )
     : [];
-  const candidatesFor = (name: string) => {
+  const candidatesFor = (entry: ProductReviewFields) => {
+    const { name } = entry;
     const title = ` ${normalize(name)} `;
     return rows
       .filter((row) => {
@@ -151,7 +169,7 @@ export async function findProductIdentityReviewCandidatesByName(
               ),
           );
         const wanted = words(name);
-        return [row.name, ...row.aliases].some((value) => {
+        const resembles = [row.name, ...row.aliases].some((value) => {
           const candidate = words(value);
           const shared = [...candidate].filter((word) =>
             wanted.has(word),
@@ -160,10 +178,23 @@ export async function findProductIdentityReviewCandidatesByName(
             shared >= 2 && shared / Math.min(candidate.size, wanted.size) >= 0.6
           );
         });
+        return (
+          resembles &&
+          // The title carries this Brand, so its words are not flavors either.
+          packageConflicts({ ...entry, brandName: row.brandName }, row)
+            .length === 0
+        );
       })
-      .map(({ aliases: _aliases, brandToken: _brandToken, ...row }) => row);
+      .map(({ id, shortcode, name, brandCode, brandName, model }) => ({
+        id,
+        shortcode,
+        name,
+        brandCode,
+        brandName,
+        model,
+      }));
   };
-  return new Map(names.map((name) => [name, candidatesFor(name)]));
+  return entries.map(candidatesFor);
 }
 
 export class PhotoProductIdentityConflict extends Error {
@@ -193,12 +224,13 @@ export type IdentityGuardFacts = {
   exact: ProductHit[];
   review: ProductHit[];
 };
+export type ProductCreationEntry = ProductReviewFields & {
+  identifiers: readonly ExternalIdPair[];
+};
 export type PendingOwner = { request: ExternalIdPair; shortcode: string };
 
 /** Guard reads for several created lines: one statement per read kind. */
-export async function loadProductCreationFacts<
-  T extends { name: string; identifiers: readonly ExternalIdPair[] },
->(
+export async function loadProductCreationFacts<T extends ProductCreationEntry>(
   tx: DrizzleTransaction,
   entries: readonly T[],
 ): Promise<Map<T, IdentityGuardFacts>> {
@@ -209,14 +241,14 @@ export async function loadProductCreationFacts<
   );
   const titles = entries.map((entry) => entry.name);
   const exact = await findExactProductNameMatchesByName(tx, titles);
-  const review = await findProductIdentityReviewCandidatesByName(tx, titles);
+  const review = await findProductIdentityReviewCandidates(tx, entries);
   return new Map(
-    entries.map((entry) => [
+    entries.map((entry, index) => [
       entry,
       {
         owners,
         exact: exact.get(entry.name) ?? [],
-        review: review.get(entry.name) ?? [],
+        review: review[index] ?? [],
       },
     ]),
   );

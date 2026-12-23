@@ -68,7 +68,7 @@ import {
 } from "~/domains/product/server/repo/product-identity-convergence";
 import { productIdentityOverlap } from "~/domains/product/server/repo/product-identity-overlap";
 import {
-  findProductIdentityReviewCandidatesByName,
+  findProductIdentityReviewCandidates,
   findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/domains/product/server/repo/resolve-names";
@@ -545,7 +545,15 @@ export async function prepareProductCandidates(
   ] = await Promise.all([
     requestsAndExactHitsPromise,
     findProductNameCandidatesByName(db, titles),
-    findProductIdentityReviewCandidatesByName(db, titles),
+    findProductIdentityReviewCandidates(
+      db,
+      principal.map(({ title, size, sizeSystem, fit }) => ({
+        name: title,
+        size,
+        sizeSystem,
+        fit,
+      })),
+    ),
     sellerVendorPromise,
     proofsPromise,
     modelRowsPromise,
@@ -568,7 +576,7 @@ export async function prepareProductCandidates(
         ...[...names.values()].flatMap((entry) =>
           entry.candidates.map((hit) => hit.id),
         ),
-        ...[...reviews.values()].flat().map((hit) => hit.id),
+        ...reviews.flat().map((hit) => hit.id),
         ...[...modelsByTitle.values()].flat().map((hit) => hit.id),
         ...[...proofs.values()].flatMap(({ lookup }) =>
           lookup.matches.map((match) => match.productId),
@@ -598,7 +606,7 @@ export async function prepareProductCandidates(
     for (const row of extraRows) identityById.set(row.id, row);
   }
   return new Map(
-    principal.map((line) => {
+    principal.map((line, index) => {
       const name = names.get(line.title);
       return [
         line,
@@ -610,7 +618,7 @@ export async function prepareProductCandidates(
           exactHits,
           fuzzy: name?.candidates ?? [],
           exactNameIds: new Set(name?.exact.map(({ id }) => id)),
-          review: reviews.get(line.title) ?? [],
+          review: reviews[index] ?? [],
           sharedModel: modelsByTitle.get(line.title) ?? [],
           brandPool,
           identityById,
@@ -799,7 +807,6 @@ function rankProductCandidates({
   for (const candidate of pool.values()) {
     const exactIdentifier = exactProductIds.has(candidate.id);
     const exactName = exactNameIds.has(candidate.id);
-    const isModelRanked = modelRankedIds.has(candidate.id);
     const isReview = reviewIds.has(candidate.id);
     const candidateIdentity = candidate.identity;
     const proven = provenById.get(candidate.id);
@@ -814,6 +821,12 @@ function rankProductCandidates({
         provenIdentifier: proven?.matchedIdentifier ?? null,
       },
     );
+    // Sibling sizes and flavors share a style number; a declared difference
+    // leaves nothing to confirm.
+    const isModelRanked =
+      modelRankedIds.has(candidate.id) &&
+      evaluation.quantityRelation !== "different" &&
+      evaluation.flavorRelation !== "different";
     const legacyOverlap =
       !exactIdentifier &&
       !exactName &&

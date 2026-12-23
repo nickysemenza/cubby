@@ -26,7 +26,7 @@ export { PRODUCT_IDENTITY_REVIEW_REASON } from "./identity-review-reason";
 export {
   PhotoProductIdentityConflict,
   assertPhotoIdentifierOwnership,
-  findProductIdentityReviewCandidatesByName,
+  findProductIdentityReviewCandidates,
   findProductNameCandidatesByName,
 } from "./identity-guard";
 

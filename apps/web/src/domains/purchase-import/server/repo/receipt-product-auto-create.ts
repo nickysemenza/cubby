@@ -29,7 +29,10 @@ import type { z } from "zod";
 import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { createProvenProduct } from "~/domains/product/server/repo/crud";
 import { externalIdKey } from "~/domains/product/server/repo/find-by-external-ids";
-import { loadProductCreationFacts } from "~/domains/product/server/repo/identity-guard";
+import {
+  loadProductCreationFacts,
+  type ProductCreationEntry,
+} from "~/domains/product/server/repo/identity-guard";
 import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import { extractOrderLineStructuredIdentity } from "~/domains/product/server/repo/proven-identity";
 import type { orderBookingInput } from "~/domains/purchase-money/server/policy/order-booking";
@@ -179,10 +182,7 @@ export async function ensureReceiptLineProducts(
     line: BookingLine;
     source: string;
     name: string;
-    entry: {
-      name: string;
-      identifiers: ReturnType<typeof lineIdentifierRequests>;
-    };
+    entry: ProductCreationEntry;
   }[] = [];
   for (const line of lines) {
     const urlKey = line.productUrl ?? "";
@@ -204,7 +204,13 @@ export async function ensureReceiptLineProducts(
       line,
       source,
       name,
-      entry: { name, identifiers: lineIdentifierRequests(source, line) },
+      entry: {
+        name,
+        size: line.size,
+        sizeSystem: line.sizeSystem,
+        fit: line.fit,
+        identifiers: lineIdentifierRequests(source, line),
+      },
     });
   }
   if (!prepared.length) return created;
