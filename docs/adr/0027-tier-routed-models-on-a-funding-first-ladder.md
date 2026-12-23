@@ -21,8 +21,8 @@ A chat call names a **tier** — what it needs from a model, not which model:
 | Tier       | Meaning                                   | OpenAI routes   | Claude credit       | Gemini credit       |
 | ---------- | ----------------------------------------- | --------------- | ------------------- | ------------------- |
 | `fast`     | Interactive and bulk calls                | `gpt-6-luna`    | `claude-haiku-5-5`  | `gemini-4-hydrogen` |
-| `standard` | Evidence that writes money                | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-neon`     |
-| `quality`  | Calls whose accuracy outweighs their cost | `gpt-6.1-sol`   | `claude-sonnet-5-5` | `gemini-4-carbon`   |
+| `standard` | Evidence that writes money                | `gpt-6.1-terra` | `claude-sonnet-5-6` | `gemini-4-neon`     |
+| `quality`  | Calls whose accuracy outweighs their cost | `gpt-6.2-sol`   | `claude-sonnet-5-6` | `gemini-4-carbon`   |
 
 `CHAT_PROVIDERS` in `packages/schemas/src/values/ai/models.ts` declares each provider's tier defaults.
 Callers keep naming a tier by its OpenAI model (feature records, agent manifests,

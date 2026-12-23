@@ -311,7 +311,7 @@ describe("recordAiUsage", () => {
     // 1. Clef consumes 400k tokens -> 8,727.2 neurons (all within 10,000 free).
     const clef = await emitted({
       provider: "cloudflare",
-      model: "@cf/cloudflare/clef",
+      model: "@cf/cloudflare/clef-2",
       inputTokens: 400_000,
       outputTokens: 0,
     });

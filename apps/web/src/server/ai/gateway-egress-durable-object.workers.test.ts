@@ -21,7 +21,7 @@ const egressRequest = (headers: Record<string, string>) =>
       provider: "anthropic",
       endpoint: "v1/messages",
       query: {
-        model: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-6",
         messages: [],
         thinking: { type: "adaptive" },
       },
@@ -519,7 +519,7 @@ describe("shared Gateway admission", () => {
             provider: "anthropic",
             endpoint: "v1/messages",
             query: {
-              model: "claude-sonnet-5-5",
+              model: "claude-sonnet-5-6",
               messages: [],
               thinking: { type: "adaptive" },
             },
@@ -545,7 +545,7 @@ describe("shared Gateway admission", () => {
         expect(calls[0]?.headers.has("cf-aig-authorization")).toBe(false);
         expect(calls[0]?.headers.get("cf-aig-gateway-id")).toBe("cubby");
         expect(await calls[0]?.json()).toEqual({
-          model: "anthropic/claude-sonnet-5.5",
+          model: "anthropic/claude-sonnet-5.6",
           messages: [],
           thinking: { type: "adaptive" },
         });

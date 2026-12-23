@@ -31,14 +31,23 @@ export const embeddedImageBytes = (base64: string) =>
   (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
 
 /**
+ * Reference images one comparison may hold beside its subject. Clef 2 accepts
+ * 32 images, but it finds a choice's image by counting: in a synthetic check it
+ * picked the right one 12/12 times among 8 references, 10/12 among 12 and 5/12
+ * among 16, usually landing on the neighbour.
+ */
+export const MAX_REFERENCE_IMAGES = 8;
+
+/**
  * Validate embedded media shared by Workers AI vision models (Clef / Clairic):
- * up to 4 PNG/JPEG/WebP images, <= 16 MP, <= 4 MiB each, <= 8 MiB total decoded bytes.
+ * PNG/JPEG/WebP images, <= 16 MP, <= 4 MiB each, <= 8 MiB total decoded bytes.
  */
 export function validateEmbeddedImages(
   images: readonly DecisionImage[],
-  label = "Clef",
+  { label, maxImages }: { label: string; maxImages: number },
 ) {
-  if (images.length > 4) throw new Error(`${label} supports at most 4 images.`);
+  if (images.length > maxImages)
+    throw new Error(`${label} supports at most ${maxImages} images.`);
   let totalBytes = 0;
   return images.map((value) => {
     const image = decisionImageSchema.parse(value);
@@ -124,7 +133,12 @@ export function buildChoiceInput(
   return {
     state: args.subject,
     ...(args.images?.length
-      ? { images: validateEmbeddedImages(args.images) }
+      ? {
+          images: validateEmbeddedImages(args.images, {
+            label: "Clef",
+            maxImages: MAX_REFERENCE_IMAGES + 1,
+          }),
+        }
       : {}),
     questions: {
       selection: {

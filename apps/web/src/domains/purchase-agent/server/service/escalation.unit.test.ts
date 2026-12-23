@@ -21,7 +21,7 @@ function harness() {
         state.set(key, value);
       },
     },
-    ladder: ["gpt-6.1-terra", "gpt-6.1-sol"],
+    ladder: ["gpt-6.1-terra", "gpt-6.2-sol"],
     ask: async (model) => {
       asked.push(model);
       return { text: `answer from ${model}` };
@@ -74,7 +74,7 @@ describe("coordinator escalation", () => {
     await claim("synthetic-1");
     expect(await escalation.escalate(question, "call-2")).toMatchObject({
       answered: true,
-      model: "gpt-6.1-sol",
+      model: "gpt-6.2-sol",
     });
     expect(await escalation.escalate(question, "call-3")).toMatchObject({
       answered: false,
@@ -85,7 +85,7 @@ describe("coordinator escalation", () => {
     expect(await escalation.escalate(question, "call-4")).toMatchObject({
       model: "gpt-6.1-terra",
     });
-    expect(asked).toEqual(["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.1-terra"]);
+    expect(asked).toEqual(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-terra"]);
   });
 
   it("refuses non-reasoning blockers without asking", async () => {

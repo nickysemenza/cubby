@@ -245,7 +245,7 @@ export async function classifyOrderRefundSignal(
 }
 
 /**
- * Uses `@cf/cloudflare/clef-flash` (escalating to `@cf/cloudflare/clef` on low
+ * Uses `@cf/cloudflare/clef-flash` (escalating to `@cf/cloudflare/clef-2` on low
  * confidence) to pick the single best real product/recipe cover photo from up
  * to 4 staged candidate images, rejecting store logos, promo banners, icons,
  * and unrelated products. Unused staged keys are released by the caller.

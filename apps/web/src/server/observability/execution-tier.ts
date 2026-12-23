@@ -9,7 +9,11 @@ import {
 
 /** Historical usage retains the served model. A shared model cannot distinguish two requested tiers. */
 export function usageModelTier(model: string): string {
-  if (model === VISION_DECISION_MODEL || model === FAST_VISION_DECISION_MODEL)
+  if (
+    model === VISION_DECISION_MODEL ||
+    model === FAST_VISION_DECISION_MODEL ||
+    model === "@cf/cloudflare/clef"
+  )
     return "decision";
   if (model === EXTRACTION_MODEL || model === EXTRACTION_ESCALATION_MODEL)
     return "extraction";

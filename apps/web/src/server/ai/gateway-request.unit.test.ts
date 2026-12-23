@@ -156,7 +156,7 @@ describe("gateway required subscription", () => {
   const url = `${gatewayBaseURL("openai")}/responses`;
   const init = {
     method: "POST",
-    body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
+    body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
   };
 
   it.each([16_384, 16_385])(
@@ -884,13 +884,13 @@ describe("runProviderGateway paid chat routing", () => {
     });
 
   it.each([
-    ["openai", "responses", "gpt-6.1-sol", "responses", "gpt-6.1-sol"],
+    ["openai", "responses", "gpt-6.2-sol", "responses", "gpt-6.2-sol"],
     [
       "anthropic",
       "v1/messages?beta=true",
-      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
       "messages?beta=true",
-      "claude-sonnet-5.5",
+      "claude-sonnet-5.6",
     ],
   ])(
     "translates %s %s to its registered paid path",
@@ -911,20 +911,20 @@ describe("runProviderGateway paid chat routing", () => {
     const response = await dispatch(
       "openai",
       "responses",
-      "gpt-6.1-sol",
+      "gpt-6.2-sol",
       new Headers({ [header]: value }),
     );
     expect(await response.json()).toEqual({
       url: "https://gateway.ai.cloudflare.com/v1/example/cubby/openai/responses",
       auth: null,
       gatewayAuth: "Bearer example-token",
-      body: { model: "gpt-6.1-sol", messages: [] },
+      body: { model: "gpt-6.2-sol", messages: [] },
     });
   });
 
   it("rejects a paid route whose model belongs to another provider", async () => {
     await expect(
-      dispatch("openai", "responses", "claude-sonnet-5-5"),
+      dispatch("openai", "responses", "claude-sonnet-5-6"),
     ).rejects.toThrow(
       "Paid gateway model does not match its declared provider",
     );

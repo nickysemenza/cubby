@@ -21,7 +21,7 @@ describe("ChatGPT inference request ownership", () => {
         });
       },
     );
-    const pending = requests.infer({}, "gpt-6.1-sol", {
+    const pending = requests.infer({}, "gpt-6.2-sol", {
       requestId: "first",
       timeoutMs: 1000,
     });
@@ -31,7 +31,7 @@ describe("ChatGPT inference request ownership", () => {
     expect(signal?.aborted).toBe(true);
     requests.cancel("early");
     await expect(
-      requests.infer({}, "gpt-6.1-sol", {
+      requests.infer({}, "gpt-6.2-sol", {
         requestId: "early",
         timeoutMs: 1000,
       }),
@@ -47,7 +47,7 @@ describe("ChatGPT inference request ownership", () => {
         return new Response(new ReadableStream<Uint8Array>());
       },
     );
-    const response = await requests.infer({}, "gpt-6.1-sol", {
+    const response = await requests.infer({}, "gpt-6.2-sol", {
       requestId: "stream",
       timeoutMs: 50,
     });
@@ -64,7 +64,7 @@ describe("ChatGPT inference request ownership", () => {
         return new Response("done");
       },
     );
-    const done = await completed.infer({}, "gpt-6.1-sol", {
+    const done = await completed.infer({}, "gpt-6.2-sol", {
       requestId: "done",
       timeoutMs: 50,
     });
@@ -82,13 +82,13 @@ it("passes the request deadline to the token owner", async () => {
   const upstream = vi.fn(async () => new Response("example"));
   const requests = new ChatGptInferenceRequests(upstream);
   const deadlineAt = Date.now() + 5000;
-  const response = await requests.infer({}, "gpt-6.1-sol", {
+  const response = await requests.infer({}, "gpt-6.2-sol", {
     requestId: "example",
     timeoutMs: 5000,
   });
   expect(upstream).toHaveBeenCalledWith(
     {},
-    "gpt-6.1-sol",
+    "gpt-6.2-sol",
     expect.any(AbortSignal),
     deadlineAt,
   );

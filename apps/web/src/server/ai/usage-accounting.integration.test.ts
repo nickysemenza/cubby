@@ -99,7 +99,7 @@ function stubInferenceFetch(inference: typeof fetch) {
       ? Response.json({
           openai: {
             models: {
-              "gpt-6.1-sol": { cost: decisionCost },
+              "gpt-6.2-sol": { cost: decisionCost },
               "text-embedding-3-small": { cost: { input: 0.02, output: 0 } },
             },
           },
@@ -108,7 +108,7 @@ function stubInferenceFetch(inference: typeof fetch) {
           },
           "cloudflare-workers-ai": {
             models: {
-              "@cf/cloudflare/clef": { cost: decisionCost },
+              "@cf/cloudflare/clef-2": { cost: decisionCost },
               "@cf/google/embeddinggemma-2": {
                 cost: { input: 0.012, output: 0 },
               },
@@ -142,7 +142,7 @@ describe("AiUsage accounting", () => {
       billingReason: "standard",
     },
     {
-      model: "@cf/cloudflare/clef" as const,
+      model: "@cf/cloudflare/clef-2" as const,
       provider: "cloudflare",
       billingReason: "included",
     },
@@ -862,7 +862,7 @@ describe("AiUsage accounting", () => {
     const { recordAiUsage } = await import("~/server/ai/usage");
     await recordAiUsage(ctx.db, {
       provider: "openai",
-      model: "gpt-6.1-sol",
+      model: "gpt-6.2-sol",
       feature: "location-description",
       operation: "locationDescription",
       runId,

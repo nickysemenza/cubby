@@ -14,7 +14,7 @@ describe("ai.modelPricing", () => {
   it("includes every active declared model with telemetry ids and excludes retired models", () => {
     const pricing = projectAiModelPricing({});
     pricing["typesafe/jev"].cost = { input: 0.042, output: 0, cache_read: 0 };
-    pricing["@cf/cloudflare/clef"].cost = { input: 0.24, output: 0 };
+    pricing["@cf/cloudflare/clef-2"].cost = { input: 0.24, output: 0 };
 
     const result = aiModelPricingOut.parse(buildAiModelPricingOut(pricing));
     expect(result.catalogAvailable).toBe(true);
@@ -46,7 +46,7 @@ describe("ai.modelPricing", () => {
       pricingSource: "pi_sdk",
       chatTiers: ["fast"],
     });
-    expect(byModel.get("claude-sonnet-5-5")?.chatTiers).toEqual([
+    expect(byModel.get("claude-sonnet-5-6")?.chatTiers).toEqual([
       "standard",
       "quality",
     ]);
@@ -79,8 +79,8 @@ describe("ai.modelPricing", () => {
     expect(result.catalogAvailable).toBe(false);
 
     const byModel = new Map(result.items.map((item) => [item.model, item]));
-    expect(byModel.get("gpt-6.1-sol")?.pricingSource).toBe("pi_sdk");
-    expect(byModel.get("gpt-6.1-sol")?.tiers[0]).toMatchObject({
+    expect(byModel.get("gpt-6.2-sol")?.pricingSource).toBe("pi_sdk");
+    expect(byModel.get("gpt-6.2-sol")?.tiers[0]).toMatchObject({
       inputTokensAbove: 272_000,
     });
     expect(byModel.get("typesafe/jev")).toMatchObject({

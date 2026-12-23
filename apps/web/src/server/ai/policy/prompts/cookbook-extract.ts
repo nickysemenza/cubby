@@ -12,7 +12,7 @@ const boundedText = (value: string, max: number): string =>
   value.length > max ? `${value.slice(0, max)}\n[truncated]` : value;
 
 // ---------------------------------------------------------------------------
-// 1. Spine / section triage (`typesafe/jev` -> `@cf/cloudflare/clef`)
+// 1. Spine / section triage (`typesafe/jev` -> `@cf/cloudflare/clef-2`)
 // ---------------------------------------------------------------------------
 
 export const COOKBOOK_SECTION_CLASSES = cookbookSectionClassSchema.options;
@@ -64,7 +64,7 @@ export function cookbookSectionTriagePrompt(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Image triage (`classifier:gpt-6-luna` -> `@cf/cloudflare/clef-flash` -> `@cf/cloudflare/clef`)
+// 2. Image triage (`classifier:gpt-6-luna` -> `@cf/cloudflare/clef-flash` -> `@cf/cloudflare/clef-2`)
 // ---------------------------------------------------------------------------
 
 export const COOKBOOK_IMAGE_CLASSES = cookbookImageClassSchema.options;
@@ -104,7 +104,7 @@ export function cookbookImageTriagePrompt(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Post-extraction chunk QA (`typesafe/jev` -> `@cf/cloudflare/clef`)
+// 3. Post-extraction chunk QA (`typesafe/jev` -> `@cf/cloudflare/clef-2`)
 // ---------------------------------------------------------------------------
 
 export const COOKBOOK_QA_VERDICTS = cookbookQaVerdictSchema.options;

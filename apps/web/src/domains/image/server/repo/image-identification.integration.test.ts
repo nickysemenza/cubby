@@ -1,6 +1,5 @@
 import { imageShortcode, parseEntityId } from "@cubby/schemas/identifiers";
 import {
-  IMAGE_IDENTIFICATION_MODEL,
   IMAGE_IDENTIFICATION_PROMPT_REVISION,
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-identification";
@@ -26,6 +25,7 @@ import { loadImageAnalysisSummaries } from "./image-analysis-summary";
 import {
   loadImageIdentifications,
   readImageIdentification,
+  readReusableImageIdentification,
   imageIdentificationCategories,
   imageIdentificationCandidates,
 } from "./image-identification";
@@ -56,7 +56,8 @@ it("lists current observations and removes deleted targets and replaced sources"
       entityId: source.id,
       feature: "image-identification",
       provider: "cloudflare",
-      model: IMAGE_IDENTIFICATION_MODEL,
+      // The previous model: its suggestions stay visible but aren't reused.
+      model: "@cf/cloudflare/clef",
       promptVersion: String(IMAGE_IDENTIFICATION_PROMPT_REVISION),
       resultSchemaRevision: IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
       inputFingerprint: JSON.stringify({
@@ -85,6 +86,12 @@ it("lists current observations and removes deleted targets and replaced sources"
   ).toEqual([
     { productId: target.shortcode, name: target.name, probability: 0.8 },
   ]);
+  expect(
+    await readReusableImageIdentification(
+      ctx.db,
+      parseEntityId("image", source.id),
+    ),
+  ).toBeNull();
   const page = await imageScaffold.read(ctx.db, {
     filters: {},
     sorts: [],

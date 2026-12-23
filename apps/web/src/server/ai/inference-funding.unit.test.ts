@@ -70,14 +70,14 @@ describe("inference funding", () => {
       const query: GatewayQuery =
         provider === "openai"
           ? {
-              model: "gpt-6.1-sol",
+              model: "gpt-6.2-sol",
               input: [],
               stream: true,
               reasoning: { effort: "high" },
               tools: [{ type: "function", name: "synthetic" }],
             }
           : {
-              model: "claude-sonnet-5-5",
+              model: "claude-sonnet-5-6",
               messages: [],
               stream: true,
               thinking: { type: "adaptive" },
@@ -129,7 +129,7 @@ describe("inference funding", () => {
         funding === "paid" ? "cubby" : null,
       );
       expect(query.model).toBe(
-        provider === "openai" ? "gpt-6.1-sol" : "claude-sonnet-5-5",
+        provider === "openai" ? "gpt-6.2-sol" : "claude-sonnet-5-6",
       );
       expect(await sent?.json()).toEqual(
         funding === "paid"
@@ -137,8 +137,8 @@ describe("inference funding", () => {
               ...query,
               model:
                 provider === "openai"
-                  ? "openai/gpt-6.1-sol"
-                  : "anthropic/claude-sonnet-5.5",
+                  ? "openai/gpt-6.2-sol"
+                  : "anthropic/claude-sonnet-5.6",
             }
           : query,
       );
@@ -314,7 +314,7 @@ describe("inference funding", () => {
         },
       })(
         `https://ai-gateway.invalid/${funding === "openai_credit" ? "openai/responses" : "anthropic/v1/messages"}`,
-        { method: "POST", body: '{"model":"claude-sonnet-5-5"}' },
+        { method: "POST", body: '{"model":"claude-sonnet-5-6"}' },
       );
       expect(response.status).toBe(200);
       expect(sent).toEqual(["credit"]);
@@ -339,7 +339,7 @@ describe("inference funding", () => {
           },
         })(
           `https://ai-gateway.invalid/${funding === "openai_credit" ? "openai/responses" : "anthropic/v1/messages"}`,
-          { method: "POST", body: '{"model":"claude-sonnet-5-5"}' },
+          { method: "POST", body: '{"model":"claude-sonnet-5-6"}' },
         ),
       ).rejects.toThrow("Synthetic workflow no longer current");
       expect(sent).toEqual([]);

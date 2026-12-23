@@ -49,7 +49,7 @@ function catalog(): ProviderMap {
   });
   return {
     openai: provider("openai", {
-      "gpt-6.1-sol": {
+      "gpt-6.2-sol": {
         input: 2,
         output: 10,
         cache_read: 0.2,
@@ -72,7 +72,7 @@ function catalog(): ProviderMap {
       "typesafe/jev": { input: 0.042, output: 0, cache_read: 0 },
     }),
     "cloudflare-workers-ai": provider("cloudflare-workers-ai", {
-      "@cf/cloudflare/clef": { input: 0.24, output: 0 },
+      "@cf/cloudflare/clef-2": { input: 0.24, output: 0 },
     }),
     anthropic: provider("anthropic", {
       "claude-haiku-5-5": { input: 1, output: 5 },
@@ -108,17 +108,17 @@ describe("projectAiModelPricing", () => {
         model: "claude-haiku-5-5",
       })?.maxCostUsd,
     ).toBe(2.5);
-    expect(pricing["@cf/cloudflare/clef"]?.provider).toBe("cloudflare");
+    expect(pricing["@cf/cloudflare/clef-2"]?.provider).toBe("cloudflare");
   });
 
   it("leaves a model the catalog does not list unpriced, never free", () => {
-    expect(pricing["claude-sonnet-5-5"]).toEqual({
+    expect(pricing["claude-sonnet-5-6"]).toEqual({
       provider: "anthropic",
       cost: null,
       limit: null,
     });
     expect(
-      estimateAiUsageCost(pricing, "anthropic", "claude-sonnet-5-5", {
+      estimateAiUsageCost(pricing, "anthropic", "claude-sonnet-5-6", {
         inputTokens: 1000,
       }),
     ).toBeNull();
@@ -198,7 +198,7 @@ describe("projectAiModelPricing", () => {
     const providers = catalog();
     providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clairic-flash"] =
       {
-        ...providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clef"]!,
+        ...providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clef-2"]!,
         id: "@cf/cloudflare/clairic-flash",
         name: "@cf/cloudflare/clairic-flash",
         cost: { input: 0.12, output: 0 },
@@ -270,7 +270,7 @@ describe("quoteAiDecisionRequest", () => {
   it("refuses unsupported models, mismatched providers, missing catalog rows, and invalid question counts", () => {
     const { providers } = decisionCatalog();
     const pricing = projectAiModelPricing(providers);
-    expect(quote(pricing, { ...request, model: "gpt-6.1-sol" })).toBeNull();
+    expect(quote(pricing, { ...request, model: "gpt-6.2-sol" })).toBeNull();
     expect(
       quote(pricing, { ...request, model: "unknown-decision" }),
     ).toBeNull();
@@ -304,7 +304,7 @@ describe("estimateAiUsageCost", () => {
 
   it("prices base and cache token classes", () => {
     expect(
-      estimateAiUsageCost(pricing, "openai", "gpt-6.1-sol", {
+      estimateAiUsageCost(pricing, "openai", "gpt-6.2-sol", {
         inputTokens: 1000,
         outputTokens: 1000,
         cacheReadTokens: 10_000,
@@ -327,7 +327,7 @@ describe("estimateAiUsageCost", () => {
 
   it("prices a prompt above a context tier at that tier's rates", () => {
     expect(
-      estimateAiUsageCost(pricing, "openai", "gpt-6.1-sol", {
+      estimateAiUsageCost(pricing, "openai", "gpt-6.2-sol", {
         inputTokens: 200_000,
         cacheReadTokens: 100_000,
         outputTokens: 1000,
@@ -351,12 +351,12 @@ describe("estimateAiUsageCost", () => {
       }),
     ).toBeNull();
     expect(
-      estimateAiUsageCost(pricing, "typesafe", "@cf/cloudflare/clef", {
+      estimateAiUsageCost(pricing, "typesafe", "@cf/cloudflare/clef-2", {
         inputTokens: 1000,
       }),
     ).toBeNull();
     expect(
-      estimateAiUsageCost(pricing, "openai", "gpt-6.1-sol", {
+      estimateAiUsageCost(pricing, "openai", "gpt-6.2-sol", {
         inputTokens: null,
         outputTokens: undefined,
       }),
@@ -453,12 +453,12 @@ it("retains a token-class pricing snapshot independent of subsequent catalog edi
   const priced = priceAiUsage(
     projectAiModelPricing(providers),
     "openai",
-    "gpt-6.1-sol",
+    "gpt-6.2-sol",
     { inputTokens: 300_000, outputTokens: 0 },
   );
   expect(priced.amount).toBe(1.2);
   expect(priced.evidence?.pricingSnapshot.rates.input).toBe(4);
-  providers.openai!.models["gpt-6.1-sol"]!.cost!.tiers![0]!.input = 99;
+  providers.openai!.models["gpt-6.2-sol"]!.cost!.tiers![0]!.input = 99;
   expect(priced.evidence?.pricingSnapshot.rates.input).toBe(4);
   expect(priced.amount).toBe(1.2);
 });

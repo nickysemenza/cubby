@@ -467,6 +467,15 @@ Cubby drops the hint and keeps the plain unavailable error. Recheck Code Mode
 hooks on each Pi upgrade. After deployment, confirm that a session stored by
 Pi 1.10 opens and that a new Mail Run settles.
 
+### Sol 6.2, Sonnet 5.6 and tool names in traces · J3, J5
+
+The `quality` tier, which runs photo inventory and Member Pi, moves from Sol 6.1
+to 6.2 at the same price. Claude credit now answers the `standard` and
+`quality` tiers with Sonnet 5.6. It has Sonnet 5.5's price and request settings
+in Pi's catalog. No live replay compared either upgrade, so accuracy and latency
+are unmeasured. Agent traces name a Cubby tool call by tool and action, such as
+`purchase_import.mail_resolve`, instead of the tool alone.
+
 ### Itemizing a bank placeholder · J1, J9 and J12
 
 A private repair Run gained its first write, `run.itemize_purchase`.
