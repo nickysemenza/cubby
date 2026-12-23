@@ -157,7 +157,7 @@ function humanUrl(
  * still waits for the primary content to settle. Null on timeout or
  * tab close. Call before starting navigation so no completion is missed.
  */
-function waitForLoad(
+export function waitForLoad(
   tabId: number,
   url: string,
   timeout = LOAD_TIMEOUT,

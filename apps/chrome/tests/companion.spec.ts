@@ -383,9 +383,12 @@ test("a new page answers before the look for similar items, and an early save wa
 
     await popupFor(options, product);
     await expect(answer).toContainText("Not in Cubby yet");
-    await expect(answer).toContainText("Checking for similar items");
+    const looking = options
+      .locator("#progress")
+      .getByText("Looking for similar items");
+    await expect(looking).toBeVisible();
     await answer.getByRole("button", { name: "Save product" }).click();
-    await expect(answer).toContainText("Checking for similar items first");
+    await expect(looking).toBeVisible();
     finish();
     await expect(answer).toContainText("Is this a product you already have?");
     await expect(answer).toContainText("Not saved yet.");
@@ -398,6 +401,98 @@ test("a new page answers before the look for similar items, and an early save wa
     await answer.getByRole("button", { name: "Save product" }).click();
     await expect(answer).toContainText("Similar items weren’t checked.");
     expect(clips).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a slow check or save shows its real steps, and names the one that failed", async () => {
+  const harness = await launch("consented");
+  try {
+    await serveFixtures(harness);
+    const options = await connect(harness);
+    const recipe = await visit(harness, RECIPE_URL);
+    const { held } = harness.mock;
+    const steps = options.locator("#progress li");
+    const answer = options.locator("#answer");
+    const hold = (path: string, fails = false) => {
+      let release = () => {};
+      const until = new Promise<void>((resolve) => (release = resolve));
+      held.set(path, { until, fails });
+      return () => {
+        release();
+        held.delete(path);
+      };
+    };
+
+    // Slow storage lets the look for similar items end before the answer is
+    // drawn, the one order in which its row could take its space with it.
+    await options.addInitScript(() => {
+      const { local } = chrome.storage;
+      const get = local.get.bind(local);
+      local.get = async (keys: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return get(keys);
+      };
+    });
+    const answerContext = hold("context");
+    await popupFor(options, recipe);
+    await expect(steps).toHaveText([
+      "Connecting to Cubby, done",
+      "Reading the page, done",
+      "Looking it up in Cubby",
+    ]);
+    await expect(options.locator("#progress-status")).toHaveText(
+      "Looking it up in Cubby",
+    );
+    const before = await answer.boundingBox();
+    answerContext();
+    const save = answer.getByRole("button", { name: "Save recipe" });
+    await expect(save).toBeVisible();
+    const after = await answer.boundingBox();
+    expect(Math.abs(after!.height - before!.height)).toBeLessThan(8);
+    await expect(options.locator("#progress")).toBeHidden();
+
+    const answerClip = hold("clip", true);
+    await save.click();
+    await expect(steps.last()).toHaveText("Saving to Cubby");
+    await expect(steps.first()).toHaveText("Reading the page, done");
+    answerClip();
+    await expect(options.locator("#answer-note")).toContainText(
+      "“Saving to Cubby” didn’t finish.",
+    );
+    await expect(options.locator("#progress")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a page still loading is waited for before it is answered", async () => {
+  const harness = await launch("consented");
+  try {
+    await serveFixtures(harness);
+    const options = await connect(harness);
+    let finish = () => {};
+    const image = new Promise<void>((resolve) => (finish = resolve));
+    await harness.context.route("**/late.png", async (route) => {
+      await image;
+      await route.abort();
+    });
+    await harness.context.route("https://shop.example/slow", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<title>Synthetic Soup</title><p>Soup</p><img src='/late.png'>",
+      }),
+    );
+    const page = await harness.context.newPage();
+    await page.goto("https://shop.example/slow", { waitUntil: "commit" });
+    await popupFor(options, page);
+    await expect(
+      options.locator("#progress").getByText("Waiting for the page to load"),
+    ).toBeVisible();
+    expect(harness.mock.callsTo("context")).toHaveLength(0);
+    finish();
+    await expect(options.locator("#answer")).toContainText("Not in Cubby yet");
   } finally {
     await harness.cleanup();
   }

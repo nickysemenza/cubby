@@ -36,6 +36,8 @@ export type Detected = {
   challenge?: boolean;
   /** True when the page looks like a multi-record inbox/workspace view (never auto-transmitted). */
   multiRecord?: boolean;
+  /** Read before it had finished loading. */
+  partial?: boolean;
 };
 
 export type WorkerRequest =
@@ -93,6 +95,14 @@ export type WorkerRequest =
   | { type: "updater-check" }
   | { type: "updater-activate" }
   | { type: "updater-reset-release" };
+
+/** What the worker does for an open popup. */
+export type WorkerStep = "load" | "read" | "photos" | "save";
+export type WorkerStepMessage = {
+  type: "step";
+  tabId: number;
+  step: WorkerStep;
+};
 
 /** `browserContextInput` for the detected page. */
 export function contextRequest(detected: Detected): ContextRequest {
