@@ -232,6 +232,7 @@ function v4JobPriority(job: BackgroundJobMessage): number {
     case "field_fill":
     case "record_analysis":
     case "image_metadata":
+    case "cloud_image_jobs":
     case "location_inventory":
       return 1;
     case "derived_catch_up":
@@ -264,6 +265,7 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
     return `${job.kind}:${job.target}`;
   // One drain per batch: a drain rechecks for captured writes when it ends.
   if (job.kind === "derived_drain") return job.kind;
+  if (job.kind === "cloud_image_jobs") return job.kind;
   if (
     job.kind === "scheduled_job" &&
     (job.jobKey === "purchase-discovery" || job.jobKey === "retention") &&

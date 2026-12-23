@@ -111,6 +111,12 @@ const imageMetadataJobSchema = z.strictObject({
   imageId: z.string().min(1),
 });
 
+/** Run due cloud image jobs now. Carries no payload: the job rows are the work. */
+const cloudImageJobsSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("cloud_image_jobs"),
+});
+
 const productCoverLookupJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("product_cover_lookup"),
@@ -207,6 +213,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   embeddingSyncJobSchema,
   photoEmbeddingSyncJobSchema,
   imageMetadataJobSchema,
+  cloudImageJobsSchema,
   productCoverLookupJobSchema,
   locationInventoryJobSchema,
   scheduledJobSchema,

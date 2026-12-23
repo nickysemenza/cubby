@@ -1099,6 +1099,14 @@ async function runBackgroundJobV4(
       );
       await dispatchDueCloudImageJobs(db, 4);
       return;
+    case "cloud_image_jobs":
+      // A full page may leave more due jobs behind; an idle one ends the chain.
+      if ((await dispatchDueCloudImageJobs(db, 4)) === 4)
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "cloud_image_jobs",
+        });
+      return;
     case "product_cover_lookup": {
       const page = await runDirectProductCoverLookup(db);
       if (page.more) {
