@@ -31,7 +31,11 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 
-import { findRepairWrites, readRunRepairWrites } from "../repo/repair-writes";
+import {
+  findRepairWrites,
+  readRunRepairWrites,
+  readUndoableWrites,
+} from "../repo/repair-writes";
 import { reportBrowserCommandResult } from "./browser-command-lifecycle";
 import { startPurchaseRepairRun } from "./browser-repair";
 import {
@@ -115,6 +119,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       if (result.status !== "applied") throw new Error(JSON.stringify(result));
       return result;
     };
+    /** What the Purchase page offers a member to undo. */
+    const offered = async (
+      { party }: Pick<Household, "party">,
+      { shortcode }: { shortcode: string },
+    ) =>
+      (
+        await readUndoableWrites(
+          ctx.db,
+          party.id,
+          parseShortcodeFor("purchase", shortcode),
+        )
+      ).map(({ kind, receiptRef }) => [kind, receiptRef]);
     const lineOf = async (purchaseId: PurchaseId) => {
       const [line, ...more] = await q()
         .select({
@@ -245,8 +261,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       const before = await stateOf(target.id);
       const line = await lineOf(target.id);
+      expect(await offered(home, target)).toEqual([]);
 
       const receipt = filled(await fill());
+      expect(await offered(home, target)).toEqual([
+        ["fill_from_billing", receipt.receiptRef],
+      ]);
+      const roommate = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Synthetic roommate",
+      });
+      expect(await offered({ party: roommate }, target)).toEqual([]);
       expect(receipt).toMatchObject({
         name: "Kiln Watch Plan",
         productShortcode: plan.shortcode,
@@ -266,6 +291,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       const back = () => undoWrite(home, target.id, receipt.receiptRef);
       expect(await back()).toEqual({ replayed: false });
+      expect(await offered(home, target)).toEqual([]);
       expect(await stateOf(target.id)).toEqual(before);
       expect(await lineOf(target.id)).toEqual(line);
       expect(await back()).toEqual({ replayed: true });

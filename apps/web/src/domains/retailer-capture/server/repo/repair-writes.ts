@@ -11,6 +11,8 @@ import {
 import {
   parseEntityId,
   parseShortcodeFor,
+  type LedgerPartyId,
+  type PurchaseShortcode,
   type RunId,
   type UserId,
 } from "@cubby/schemas/identifiers";
@@ -18,14 +20,20 @@ import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
-import { readRunItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import {
+  itemizationWrite,
+  readItemizations,
+  readRunItemizations,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, run } from "~/server/db/schema";
+import { decisionCurrentState, purchase, run } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
+import { memberOwnsPurchase } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 
 /**
@@ -142,34 +150,68 @@ export async function readRunRepairWrites(
     readRunItemizations(db, runId),
     findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
   ]);
+  return [...itemizations, ...writes.map(shownWrite)];
+}
+
+/** What a member can still take back on a purchase, newest first. Nothing for
+ * anyone `undoRepairWrite` would refuse as not its owner. */
+export async function readUndoableWrites(
+  db: Database,
+  ledgerPartyId: LedgerPartyId,
+  code: PurchaseShortcode,
+): Promise<RunRepairWrite[]> {
+  const [own] = await repositoryQueries(db)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.shortcode, code),
+        notDeleted(purchase),
+        memberOwnsPurchase({ ledgerPartyId: sql`${ledgerPartyId}` }),
+      ),
+    );
+  if (!own) return [];
+  const [writes, itemizations] = await Promise.all([
+    findRepairWrites(db, { purchaseId: own.id }),
+    readItemizations(db, own.id),
+  ]);
   return [
-    ...itemizations,
-    ...writes.map(({ receipt, undone }) => {
-      const { kind, receiptRef, undo } = receipt;
-      const shared = {
-        receiptRef,
-        purchaseShortcode: parseShortcodeFor(
-          "purchase",
-          undo.purchaseShortcode ?? "",
-        ),
-        undone,
-      };
-      if (kind === "fill_from_billing")
-        return { kind, ...shared, itemCount: 1 as const };
-      if (kind === "save_product_cover")
-        return { kind, ...shared, productShortcode: productOf(receipt) };
-      return kind === "link_products"
-        ? {
-            kind,
-            ...shared,
-            ...linkedLine(receipt),
-            ...(undo.before?.productShortcode === undo.productShortcode && {
-              pageOnly: true as const,
-            }),
-          }
-        : { kind, ...shared, orderId: undo.after?.orderId ?? "" };
-    }),
-  ];
+    ...writes.map(shownWrite),
+    ...itemizations.map((entry) => itemizationWrite(code, entry)),
+  ].filter(({ undone }) => !undone);
+}
+
+/** A receipt as its member sees it. */
+function shownWrite({
+  receipt,
+  undone,
+}: {
+  receipt: RepairWrite;
+  undone: boolean;
+}): RunRepairWrite {
+  const { kind, receiptRef, undo } = receipt;
+  const shared = {
+    receiptRef,
+    purchaseShortcode: parseShortcodeFor(
+      "purchase",
+      undo.purchaseShortcode ?? "",
+    ),
+    undone,
+  };
+  if (kind === "fill_from_billing")
+    return { kind, ...shared, itemCount: 1 as const };
+  if (kind === "save_product_cover")
+    return { kind, ...shared, productShortcode: productOf(receipt) };
+  return kind === "link_products"
+    ? {
+        kind,
+        ...shared,
+        ...linkedLine(receipt),
+        ...(undo.before?.productShortcode === undo.productShortcode && {
+          pageOnly: true as const,
+        }),
+      }
+    : { kind, ...shared, orderId: undo.after?.orderId ?? "" };
 }
 
 /** Whether this dispatch of a repair Run saved something or, unless `asks` is

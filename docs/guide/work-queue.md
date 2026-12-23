@@ -576,7 +576,8 @@ saved with the link. That listing is removed. A new Product is too, unless it
 was edited or something else uses it. The item is then held, so only a member
 can link it.
 
-A member can reverse any of these changes with `run.undo_repair_write` and its
+A member can reverse any of these changes on the Purchase page, under its
+payments, or with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`. Undoing an order page restores the
 prior number and link. No repair Run can then write that order's number or

@@ -636,14 +636,19 @@ export const runContract = defineContract(
     importUndoPreview: query({
       exposure: "internal",
       input: z.object({ purchaseId: purchaseShortcode }),
-      output: z
-        .object({
-          operationId: z.string(),
-          runId: runShortcode,
-          lineCount: z.number().int().positive(),
-          totalMinor: z.string(),
-        })
-        .nullable(),
+      output: z.object({
+        /** The import that made the whole purchase, undone by undoPrepared. */
+        receiptImport: z
+          .object({
+            operationId: z.string(),
+            runId: runShortcode,
+            lineCount: z.number().int().positive(),
+            totalMinor: z.string(),
+          })
+          .nullable(),
+        /** Single changes to it, each undone by undoRepairWrite. */
+        repairWrites: z.array(runRepairWrite),
+      }),
       cache: { tags: [] },
     }),
     undoPrepared: mutation({

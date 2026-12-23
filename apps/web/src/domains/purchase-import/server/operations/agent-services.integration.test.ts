@@ -99,6 +99,7 @@ import {
 } from "~/domains/retailer-capture/server/repo/grants";
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
+import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
@@ -1163,6 +1164,12 @@ describe("non-agent host service authority", () => {
       { status: "applied", productShortcode: known.shortcode, created: false },
     ]);
     const linkRef = z.object({ receiptRef: z.string() }).parse(links[0]);
+    const offered = async () =>
+      (await readUndoableWrites(ctx.db, party.id, undo.purchaseShortcode)).map(
+        (write) => write.receiptRef,
+      );
+    // The latest change comes first, since it can block undoing the others.
+    expect(await offered()).toEqual([linkRef.receiptRef, receiptRef]);
     expect(
       (
         await member("run", {
@@ -1175,6 +1182,7 @@ describe("non-agent host service authority", () => {
       (await member("run", { action: "undo_repair_write", input: undo }))
         .structuredContent,
     ).toMatchObject({ receiptRef, replayed: false });
+    expect(await offered()).toEqual([]);
     expect((await context()).purchase?.gaps).toContain("missing_items");
 
     expect(

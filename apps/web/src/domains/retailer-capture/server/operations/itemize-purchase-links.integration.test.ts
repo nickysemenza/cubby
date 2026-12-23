@@ -52,7 +52,7 @@ import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { ORDER_READING, printedCounts } from "../repo/printed-counts";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { readRunAsks } from "../repo/repair-ask";
-import { readRunRepairWrites } from "../repo/repair-writes";
+import { readRunRepairWrites, readUndoableWrites } from "../repo/repair-writes";
 import {
   claim,
   type Claim,
@@ -1222,7 +1222,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await readRunRepairWrites(ctx.db, item.run.id)).toMatchObject([
           { kind: "link_products", pageOnly: true },
         ]);
+        const offered = async () =>
+          (
+            await readUndoableWrites(
+              ctx.db,
+              item.home.party.id,
+              parseShortcodeFor("purchase", target.shortcode),
+            )
+          ).map(({ kind }) => kind);
+        expect(await offered()).toEqual(["link_products"]);
         await undoWrite(item.home, target.id, receipt.receiptRef);
+        expect(await offered()).toEqual([]);
         expect(await pages()).toEqual([]);
         expect((await mugOf(target.id)).productId).not.toBeNull();
         expect(reasons(await fill("again"))).toEqual(["held"]);
