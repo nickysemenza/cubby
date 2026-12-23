@@ -2,6 +2,8 @@ import { entityActionStates } from "@cubby/schemas/action-availability";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import {
   listChildCountSchema,
+  listGroupDiffSchema,
+  listGroupFoldSchema,
   listNestingSchema,
   paginatedMetaSchema,
 } from "@cubby/schemas/pagination";
@@ -77,6 +79,9 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
         id: listItem.shape.id,
         fields: listItem.shape.fields.partial(),
         actions: entityActionStates.optional(),
+        // The browser parses its rows with this; a folded page needs both.
+        groupFold: listGroupFoldSchema,
+        groupDiff: listGroupDiffSchema,
       }),
     ),
     meta: paginatedMetaSchema,
