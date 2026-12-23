@@ -41,6 +41,7 @@ import {
 } from "~/domains/product-category/server/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/domains/product/server/repo/conversion-coverage";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
+import { discardMergedCatalogEntries } from "~/domains/product/server/repo/product-groups";
 import { normalizeProvenModel } from "~/domains/product/server/repo/proven-identity";
 import { unitMappingSides } from "~/domains/product/server/repo/unit-mappings";
 import { wasm } from "~/lib/wasm";
@@ -77,6 +78,7 @@ import {
   planting,
   product,
   productCategory,
+  productCatalogEntry,
   productConversionCoverage,
   productUnitMappings,
   task,
@@ -637,6 +639,7 @@ interface ProductMergePlan {
   cookbooks: ProductAssociationRow[];
   mealFoodEntries: ProductAssociationRow[];
   conversionCoverage: ProductAssociationRow[];
+  catalogEntries: ProductAssociationRow[];
   sourcePlantings: ProductAssociationRow[];
   survivorImageIds: string[];
   aliases: string[];
@@ -960,6 +963,14 @@ async function buildProductMergePlan(
     liveLoserIds,
     false,
   );
+  const catalogEntries = await loadLoserAssociations(
+    db,
+    productCatalogEntry,
+    productCatalogEntry.productId,
+    productCatalogEntry.productId,
+    liveLoserIds,
+    false,
+  );
   const sourcePlantings = await loadLoserAssociations(
     db,
     planting,
@@ -1046,6 +1057,7 @@ async function buildProductMergePlan(
     cookbooks,
     mealFoodEntries,
     conversionCoverage,
+    catalogEntries,
     sourcePlantings,
     survivorImageIds: imageRows
       .filter((row) => row.productId === input.keepId)
@@ -1913,6 +1925,11 @@ const previewMergeProductsFromPlan = async (
       "conversion coverage projections discarded",
       plan.conversionCoverage,
     ),
+    declaredEdgeImpact(
+      "ProductCatalogEntry.productId",
+      "product group entries discarded",
+      plan.catalogEntries,
+    ),
   ]);
 
   const sideEffects = [
@@ -2525,6 +2542,10 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
           ),
         );
       }
+    },
+    discardCatalogEntry: async () => {
+      // Even without entries: the keeper inherits the losers' corrections.
+      await discardMergedCatalogEntries(tx, keepId, plan.loserIds);
     },
   };
 };

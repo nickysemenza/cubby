@@ -29,6 +29,7 @@ import {
   type MachineryRetentionPhase,
 } from "~/domains/maintenance/server/repo/machinery-retention";
 import { advanceWaitingPhotoRuns } from "~/domains/photo-import/server/repo/run/lifecycle";
+import { placeAwaitingProductsPage } from "~/domains/product/server/service/product-groups";
 import { productionOrderMailAttachmentStorage } from "~/domains/purchase-import/server/repo/gmail/attachment-storage";
 import {
   disposeUnrelatedOriginalsPage,
@@ -866,6 +867,25 @@ export function maintenanceStepDrivers(
         return {
           kind: "progress",
           delta: { done: page.saved },
+          cursor: page.nextAfterId,
+          done: page.nextAfterId === null,
+        };
+      },
+    },
+    "product-groups": {
+      page: async ({ db, step }) => {
+        const afterId = z
+          .uuid()
+          .nullable()
+          .parse(step.cursor ?? null);
+        const page = await placeAwaitingProductsPage(db, {
+          afterId: afterId ? parseEntityId("product", afterId) : null,
+        });
+        const errors = page.failures.flatMap(failuresOf);
+        return {
+          kind: "progress",
+          delta: { done: page.placed, failed: errors.length },
+          ...(errors.length && { errors }),
           cursor: page.nextAfterId,
           done: page.nextAfterId === null,
         };

@@ -239,6 +239,8 @@ export async function bulkPatchEntities<
       .select(getTableColumns(queryTable))
       .from(queryTable)
       .where(and(inArray(table.id, ids), notDeleted(table)))
+      // In id order, so batches and foreign-key checks cannot deadlock.
+      .orderBy(table.id)
       .for("update")) as BulkRow<T>[];
     if (before.length !== ids.length) {
       throw createAppError(

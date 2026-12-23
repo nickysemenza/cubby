@@ -1,0 +1,256 @@
+import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import { describe, expect, it } from "vite-plus/test";
+
+import { comparableUnitPrices, verifiedFacts } from "./product-group-facts";
+import {
+  candidateSets,
+  cleanSplit,
+  correctionsInForce,
+  keysForSplit,
+  MAX_CANDIDATES,
+  nameWords,
+  placeOne,
+  settleAround,
+  settleSet,
+  type GroupCorrections,
+} from "./product-group-plan";
+
+const id = (n: number): ProductId =>
+  parseEntityId(
+    "product",
+    `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+  );
+const [a, b, c, d] = [id(1), id(2), id(3), id(4)];
+
+const corrections = (
+  input: {
+    none?: ProductId[];
+    assigned?: [ProductId, ProductId][];
+    vetoed?: [ProductId, ProductId][];
+  } = {},
+): GroupCorrections => ({
+  none: new Set(input.none),
+  assigned: new Map(input.assigned),
+  vetoed: new Map(
+    (input.vetoed ?? []).map(([subject, other]) => [subject, new Set([other])]),
+  ),
+});
+
+describe("product group facts", () => {
+  const plain = { size: null, color: null };
+
+  it("keeps only words the Product states", () => {
+    expect(
+      verifiedFacts(
+        { ...plain, name: "Quillmoor Oat Bites, Shredded Fig, 16 oz" },
+        { amount: "16 oz", flavor: "Fig", color: "red", count: "6" },
+      ),
+    ).toEqual({
+      amount: { value: "16 oz", from: "name" },
+      flavor: { value: "Fig", from: "name" },
+    });
+  });
+
+  it("reads own columns before the model", () => {
+    expect(
+      verifiedFacts(
+        { name: "Quillmoor Lamp Oil, Blue", size: "32 oz", color: "Amber" },
+        { amount: "16 oz", color: "Blue" },
+      ),
+    ).toEqual({
+      amount: { value: "32 oz", from: "size" },
+      color: { value: "Amber", from: "color" },
+    });
+  });
+
+  const priced = (
+    member: string,
+    price: number | null,
+    stated: { amount?: string; count?: string },
+    name = `Quillmoor Lamp Oil, ${stated.amount ?? stated.count}`,
+  ) => {
+    const product = { ...plain, name };
+    return {
+      ...product,
+      id: member,
+      price,
+      facts: verifiedFacts(product, stated),
+    };
+  };
+
+  it("prices units only on a basis at least two members state", () => {
+    const prices = comparableUnitPrices([
+      priced("a", 8, { amount: "16 oz" }),
+      priced("b", 12, { amount: "2 lb" }),
+      priced("c", 9, { count: "6 pack" }),
+    ]);
+    expect(prices.get("a")).toMatchObject({ price: 0.5, unit: "oz" });
+    expect(prices.get("b")?.price).toBeCloseTo(0.375, 5);
+    expect(prices.has("c")).toBe(false);
+    expect(
+      comparableUnitPrices([
+        priced("a", 8, { amount: "16 oz" }),
+        priced("b", null, { amount: "1 l" }),
+      ]).size,
+    ).toBe(0);
+  });
+
+  it("reads a fraction, and never a nutrition claim, as the amount", () => {
+    const prices = comparableUnitPrices([
+      priced("a", 2, { amount: "1/2 oz" }),
+      priced(
+        "b",
+        4,
+        { amount: "2 oz" },
+        "Quillmoor Oat Bar, 11g protein, 2 oz",
+      ),
+      priced("c", 3, { amount: "11g" }, "Quillmoor Oat Bar, 11g protein"),
+    ]);
+    expect(prices.get("a")?.price).toBeCloseTo(4, 5);
+    expect(prices.get("b")?.price).toBeCloseTo(2, 5);
+    expect(prices.has("c")).toBe(false);
+  });
+
+  it("does not price a pack as one of its pieces", () => {
+    const prices = comparableUnitPrices([
+      priced("a", 12, { amount: "1 oz" }, "Quillmoor Lamp Oil, 12 x 1 oz"),
+      priced("b", 2, { amount: "1 oz" }),
+      priced("c", 3, { amount: "2 oz" }),
+    ]);
+    expect([...prices.keys()].sort()).toEqual(["b", "c"]);
+  });
+});
+
+describe("product group plan", () => {
+  it("applies corrections newest first and drops what they contradict", () => {
+    const pair = (subject: ProductId, other: ProductId, apart = false) => ({
+      subject,
+      other,
+      apart,
+    });
+    const inForce = (...newestFirst: ReturnType<typeof pair>[]) => {
+      const { assigned, vetoed } = correctionsInForce(new Set(), newestFirst);
+      return {
+        together: [...assigned],
+        apart: [...vetoed].map(([subject, others]) => [subject, ...others]),
+      };
+    };
+    expect(inForce(pair(a, b), pair(b, c), pair(a, c, true))).toEqual({
+      together: [
+        [a, b],
+        [b, c],
+      ],
+      apart: [],
+    });
+    expect(inForce(pair(a, c, true), pair(b, c), pair(a, b))).toEqual({
+      together: [[b, c]],
+      apart: [[a, c]],
+    });
+    expect(correctionsInForce(new Set([b]), [pair(a, b)]).assigned.size).toBe(
+      0,
+    );
+  });
+
+  it("drops a Product the model put in two groups", () => {
+    expect(
+      cleanSplit(
+        [
+          [1, 2, 3],
+          [3, 4, 9],
+        ],
+        [a, b, c, d],
+      ),
+    ).toEqual([[a, b]]);
+  });
+
+  it("never groups a vetoed pair; the one the veto was made on leaves", () => {
+    expect(
+      settleSet([a, b, c], [[a, b, c]], corrections({ vetoed: [[a, c]] })),
+    ).toEqual([[b, c]]);
+  });
+
+  it("moves a held pair into the group the correction pointed at", () => {
+    expect(
+      settleSet(
+        [a, b, c, d],
+        [
+          [a, b],
+          [c, d],
+        ],
+        corrections({ assigned: [[a, c]] }),
+      ),
+    ).toEqual([[a, c, d]]);
+  });
+
+  it("keeps a key for one group, and only when nobody else holds it", () => {
+    const current = new Map([
+      [a, "old"],
+      [b, "old"],
+      [c, "old"],
+    ]);
+    const split = [
+      [a, d],
+      [b, c],
+    ];
+    const keys = keysForSplit(split, current);
+    expect([keys.get(b), keys.get(c)]).toEqual(["old", "old"]);
+    expect(keys.get(a)).toBe(keys.get(d));
+    expect(keys.get(a)).not.toBe("old");
+    const held = keysForSplit(split, current, new Set(["old"]));
+    expect(new Set(held.values()).size).toBe(2);
+    expect([...held.values()]).not.toContain("old");
+  });
+
+  it("settles everyone a chain of corrections holds, from any of them", () => {
+    const current = new Map([
+      [a, "one"],
+      [b, "one"],
+      [c, "two"],
+      [d, "two"],
+    ]);
+    const chain = corrections({
+      assigned: [
+        [a, b],
+        [b, d],
+      ],
+    });
+    for (const start of [a, b, d]) {
+      const keys = settleAround(start, chain, current);
+      expect(new Set(keys.values()).size).toBe(1);
+      expect(keys.size).toBe(4);
+    }
+  });
+
+  it("will not join a group through one member while another is vetoed", () => {
+    const current = new Map([
+      [b, "key"],
+      [c, "key"],
+    ]);
+    const candidates = new Set([a, b]);
+    expect(placeOne(a, [a, b], candidates, current, corrections())).toEqual({
+      key: "key",
+    });
+    expect(
+      placeOne(
+        a,
+        [a, b],
+        candidates,
+        current,
+        corrections({ vetoed: [[c, a]] }),
+      ),
+    ).toBeNull();
+  });
+
+  it("splits a large brand into bounded sets", () => {
+    const items = Array.from({ length: 60 }, (_, index) => ({
+      id: id(index + 1),
+      words: nameWords(
+        `Quillmoor Workshop Bracket style${String.fromCharCode(97 + (index % 20))}`,
+        "Quillmoor",
+      ),
+    }));
+    const sets = candidateSets(items, () => false);
+    expect(sets.every((set) => set.length <= MAX_CANDIDATES)).toBe(true);
+    expect(sets.flat()).toHaveLength(60);
+  });
+});

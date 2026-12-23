@@ -653,6 +653,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "derived conversion-coverage state owned by the product",
   },
+  "ProductCatalogEntry.productId": {
+    classification: "ownership",
+    reason: "derived product-group state owned by the product",
+  },
   "ExternalSource.vendorId": {
     classification: "metadata",
     reason: "names the Vendor a source slug is; registry metadata",

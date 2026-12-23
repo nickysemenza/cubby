@@ -60,6 +60,8 @@ import {
   listKitMembership,
   listProductComponents,
 } from "~/domains/product/server/repo/product-components";
+import { readProductGroup } from "~/domains/product/server/repo/product-group-read";
+import { correctProductGroup } from "~/domains/product/server/repo/product-groups";
 import {
   fetchProductPageMarkdownForProduct,
   productShopIdentifiers,
@@ -524,6 +526,29 @@ export const productHandlers = implementOperationDomain(productContract, {
       context.db,
       await productShortcodes.one(context.db, input.parentProductId),
     ),
+  group: async (context, input) =>
+    readProductGroup(
+      context.db,
+      await productShortcodes.one(context.db, input.id),
+    ),
+  correctGroup: async (context, { id: shortcode, correction }) => {
+    const id = await productShortcodes.one(context.db, shortcode);
+    await correctProductGroup(
+      context.db,
+      context.actorContext,
+      id,
+      "productId" in correction
+        ? {
+            kind: correction.kind,
+            productId: await productShortcodes.one(
+              context.db,
+              correction.productId,
+            ),
+          }
+        : correction,
+    );
+    return readProductGroup(context.db, id);
+  },
   paidPrices: async (context, input) =>
     loadProductPaidPrices(
       context.db,

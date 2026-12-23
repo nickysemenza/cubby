@@ -10,6 +10,7 @@ import {
   mergeProducts,
   previewMergeProducts,
 } from "~/domains/product/server/repo/merge";
+import { sharesProductGroup } from "~/domains/product/server/repo/product-groups";
 import {
   findPhotoPurchaseDuplicatePairs,
   loadEmbeddedSameBrandPhotoPurchaseCandidates,
@@ -106,6 +107,8 @@ type DuplicatePairProduct = DuplicatePair["photoProduct"];
 
 const MAX_SKIP_REASONS = 20;
 const DEDUPE_LOOKUP_CHUNK = 500;
+/** One group holds different sizes or colors, so only a person merges them. */
+const SAME_GROUP_REASON = "in one product group as different versions";
 
 /**
  * Which Product of a photo <-> purchase duplicate pair survives a merge. The
@@ -262,6 +265,11 @@ export async function convergePhotoPurchaseDuplicatesPage(
       result.skippedDistinct += 1;
       continue;
     }
+    if (await sharesProductGroup(db, keep.id, lose.id)) {
+      result.skippedBlocked += 1;
+      noteReason(SAME_GROUP_REASON);
+      continue;
+    }
     previews += 1;
     let blockers: string[];
     try {
@@ -306,6 +314,8 @@ export async function convergePhotoPurchaseDuplicatesPage(
                   "pair was marked distinct by a member",
                 );
               }
+              if (await sharesProductGroup(txDb, keeper.id, loser.id))
+                throw createAppError("CONSTRAINT_VIOLATION", SAME_GROUP_REASON);
               const ids = await loadVerifiedIdentifiers(getDb(txDb), [
                 keeper.id,
                 loser.id,

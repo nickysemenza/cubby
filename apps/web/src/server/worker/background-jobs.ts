@@ -138,6 +138,13 @@ const recipeCoverJobSchema = z.strictObject({
   ledgerPartyId,
 });
 
+/** Place one new or changed Product into its group of sizes and colors. */
+const productGroupJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("product_group"),
+  productId: z.uuid(),
+});
+
 const locationInventoryJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("location_inventory"),
@@ -231,6 +238,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   cloudImageJobsSchema,
   productCoverLookupJobSchema,
   recipeCoverJobSchema,
+  productGroupJobSchema,
   locationInventoryJobSchema,
   scheduledJobSchema,
   z

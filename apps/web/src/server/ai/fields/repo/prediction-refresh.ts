@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import { answerProducer } from "@cubby/schemas/field-provenance";
+import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
@@ -118,6 +119,35 @@ function precedentChange({
     : [];
 }
 
+const groupInputs = ["name", "brandId", "categoryId", "size", "color"];
+
+/** A new Product, or one whose identity words changed, is grouped again. */
+async function refreshProductGroups(
+  db: Database | DrizzleTransaction,
+  items: ProductId[],
+) {
+  if (!items.length) return;
+  await runAfterCommit(db, {
+    key: "product:groups",
+    items,
+    flush: async (_db, ids) => {
+      try {
+        await enqueueBackgroundJobs(
+          [...new Set(ids)].map((productId) => ({
+            version: 4,
+            kind: "product_group",
+            productId,
+          })),
+        );
+      } catch (error) {
+        log.error("product_group_refresh_failed", {
+          error: getErrorMessage(error),
+        });
+      }
+    },
+  });
+}
+
 /** Payment, Product and category writes, including merges and removals, report their actual
  * changed columns here. Do no roster reads inside the writer transaction. */
 export async function refreshPredictionInputs(
@@ -132,10 +162,18 @@ export async function refreshPredictionInputs(
   }[] = [];
   const items: (Catalog | { vendorId: string })[] = [];
   const precedents: PrecedentChange[] = [];
+  const grouped: ProductId[] = [];
   for (const entry of entries) {
     const { entityKind, entityId, action, changes } = entry;
     if (entityKind === "product") {
       precedents.push(...precedentChange(entry));
+      if (
+        action === "create" ||
+        (action === "update" &&
+          changes &&
+          groupInputs.some((key) => Object.hasOwn(changes, key)))
+      )
+        grouped.push(parseEntityId("product", entityId));
       continue;
     }
     if (
@@ -188,6 +226,7 @@ export async function refreshPredictionInputs(
   }
   if (payments.length) await refreshPaymentEvidence(db, payments);
   await refreshCategoryPrecedents(db, precedents);
+  await refreshProductGroups(db, grouped);
   if (!items.length) return;
   await runAfterCommit(db, {
     key: "taxonomy:predictions",

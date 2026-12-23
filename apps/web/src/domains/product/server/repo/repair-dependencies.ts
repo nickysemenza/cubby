@@ -37,7 +37,8 @@ export async function hasRepairProductDependencies(
     ([key, edge]) => {
       if (
         key === "EntityAttachment.entityId" ||
-        key === "ProductConversionCoverage.productId"
+        key === "ProductConversionCoverage.productId" ||
+        key === "ProductCatalogEntry.productId"
       )
         return [];
       const table = getColumnTable(edge.column);

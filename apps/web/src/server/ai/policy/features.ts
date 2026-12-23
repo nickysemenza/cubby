@@ -133,6 +133,10 @@ import {
 } from "./prompts/meal-food-estimate";
 import { merchantIdentityRequest } from "./prompts/merchant-identity";
 import {
+  productGroupRequest,
+  productGroupSplit,
+} from "./prompts/product-group";
+import {
   purchaseExtractionPrompt,
   purchaseReceiptRequest,
   purchaseRepairPrompt,
@@ -689,6 +693,19 @@ export const PRODUCT_VARIANT_RELATION_FEATURE = defineFeature({
   collectPayload: false,
 });
 
+/** Which of one brand's Products are one item in other sizes or colors. */
+export const PRODUCT_GROUP_FEATURE = defineFeature({
+  request: productGroupRequest,
+  feature: "product-group",
+  promptVersion: "2026-12-23.1",
+  tier: "fast",
+  effort: "low",
+  cache: true,
+  // One line of facts per candidate, for up to MAX_CANDIDATES Products.
+  maxTokens: 4_000,
+  schema: productGroupSplit,
+});
+
 export const PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE = defineFeature({
   ...purchaseLinePrompts.role,
   prompt: (line: Parameters<typeof purchaseLinePrompt>[1]) =>
@@ -1094,6 +1111,7 @@ export const AI_FEATURES = [
   UPC_OFFER_COMPARABILITY_FEATURE,
   IMAGE_PROVENANCE_CLASSIFICATION_FEATURE,
   PRODUCT_VARIANT_RELATION_FEATURE,
+  PRODUCT_GROUP_FEATURE,
   USDA_FOOD_SUGGEST_FEATURE,
   INGREDIENT_MERGE_FEATURE,
   RECIPE_PAGE_GATE_FEATURE,

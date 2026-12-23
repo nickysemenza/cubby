@@ -115,6 +115,12 @@ const childTableRelations = (
       to: [r.product.id],
     }),
   },
+  productCatalogEntry: {
+    product: r.one.product({
+      from: [r.productCatalogEntry.productId],
+      to: [r.product.id],
+    }),
+  },
   recipeSection: {
     recipe: r.one.recipe({
       from: [r.recipeSection.recipeId],
