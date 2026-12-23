@@ -306,7 +306,7 @@ export async function recordFieldResearch(
         { ifAbsent: true },
       );
     }
-    return { status, retiredAsks: 0 };
+    return { status };
   });
   // The record's `fields` job applies the research under ADR 0028's rules.
   if (outcome.status === "recorded")
