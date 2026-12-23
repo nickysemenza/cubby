@@ -48,6 +48,7 @@ const dist = outOverride ?? join(root, isSafari ? "dist-safari" : "dist");
 const captureWeb = join(repo, "packages/wasm/capture-web");
 const CAPTURE_FILES = ["cubby_capture.js", "cubby_capture_bg.wasm"] as const;
 
+/** The commit, linked to its page, and its date. */
 function gitBuildLabel() {
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repo, ...args], {
@@ -55,9 +56,17 @@ function gitBuildLabel() {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   try {
-    const hash = git("rev-parse", "--short=8", "HEAD");
+    const hash = git("rev-parse", "HEAD");
+    const date = new Date(git("show", "-s", "--format=%cI")).toLocaleString(
+      "en-US",
+      {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "America/Los_Angeles",
+      },
+    );
     const dirty = git("status", "--porcelain", "--untracked-files=normal");
-    return hash + (dirty ? " · dirty" : "");
+    return `<a href="https://github.com/nickysemenza/cubby/commit/${hash}" target="_blank" rel="noreferrer">${hash.slice(0, 8)}</a>${dirty ? " · dirty" : ""} · ${date}`;
   } catch {
     return "source archive";
   }
@@ -83,7 +92,9 @@ if (versionOverride) {
   }
 }
 const version = versionOverride || String(rawManifest["version"] ?? "2.72.0");
-const buildLabel = `v${version} · ${gitBuildLabel()}`;
+// Xcode fills in the app's build number, the one TestFlight lists.
+const appBuild = isSafari ? " · app build __CUBBY_APP_BUILD__" : "";
+const buildLabel = `v${version} · ${gitBuildLabel()}${appBuild}`;
 
 const captureOrigins = (process.env["CUBBY_CAPTURE_ORIGINS"] ?? "")
   .split(",")
