@@ -129,6 +129,7 @@ import {
   originalItemFacts,
   sameLineTitle,
 } from "~/domains/purchase-money/server/policy/import-lines";
+import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { orderBookingInput } from "~/domains/purchase-money/server/policy/order-booking";
 import {
   evaluateOrderCancellationPreChecks,
@@ -14047,7 +14048,7 @@ function isIncompleteOrderBooking(
 ): boolean {
   return (
     !booking.policy.writesLines ||
-    booking.lines.length === 0 ||
+    (booking.lines.length === 0 && !booking.policy.openTotal) ||
     !booking.date ||
     (!booking.policy.unpriced && booking.totalMinor === null)
   );
@@ -14935,7 +14936,7 @@ async function handleZeroExpenseExistingOrderPurchase(
     provenance,
   });
   const createdExpenseIds: ExpenseId[] = [];
-  if (booking.policy.unpricedItemization && orderTotalMinor !== null) {
+  if (booking.policy.booksTotal && orderTotalMinor !== null) {
     const allocExpId = await insertUnpricedAllocationExpense(tx, {
       purchaseId: existingRow.id,
       name: candidate.merchant ?? vendorRow.name,
@@ -15158,6 +15159,17 @@ const isOwnPlaceholder = async (
     sql`${financialTransaction.id} = ${paid.transactionId} AND ${financialTransaction.status} = ${"posted"}`,
   )) === 1;
 
+/** This order's own confirmation booked the aggregate and left its items open,
+ * so a later source of the same order may list them, paid or not. */
+const isOwnOpenTotal = ({
+  existingRow: { orderId },
+  priorAcceptedObs,
+  candidate,
+}: ExistingOrderPurchaseInput) =>
+  orderId !== null &&
+  canonicalOrderId(orderId) === canonicalOrderId(candidate.orderId) &&
+  priorAcceptedObs.some(({ extraction }) => isOpenTotal(extraction));
+
 async function handleAggregateLumpExistingOrderPurchase(
   tx: Database,
   input: ExistingOrderPurchaseInput,
@@ -15180,7 +15192,7 @@ async function handleAggregateLumpExistingOrderPurchase(
     orderTotalMinor,
     actor,
   } = input;
-  if (booking.policy.unpricedItemization && orderTotalMinor !== null) {
+  if (booking.policy.booksTotal && orderTotalMinor !== null) {
     const existingSum = existingExpenses.every((e) => e.cost !== null)
       ? sumMinor(existingExpenses.map((e) => e.cost!))
       : null;
@@ -15240,9 +15252,10 @@ async function handleAggregateLumpExistingOrderPurchase(
   }
 
   if (
-    (hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) ||
     !isReplaceableLump ||
-    existingAllocs.length === 0
+    (!isOwnOpenTotal(input) &&
+      ((hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) ||
+        existingAllocs.length === 0))
   ) {
     await linkObservationToPurchase(
       tx,
@@ -16611,7 +16624,19 @@ async function handleExistingOrderPurchase(
       e.economicRole === "vendor" &&
       !e.offsetsExpenseId,
   );
-  if (recordedLump && existingItemLines.length === 0) {
+  // An open total names no line, so it can only agree with what is recorded.
+  if (booking.policy.openTotal) {
+    const replayed = await tryHandleReplayOrCosmeticOrderSource(tx, input, {
+      provenance,
+      priorOtherObs,
+      hasPendingNewProductChoice,
+    });
+    if (replayed) return replayed;
+  }
+  if (
+    booking.policy.openTotal ||
+    (recordedLump && existingItemLines.length === 0)
+  ) {
     return handleAggregateLumpExistingOrderPurchase(
       tx,
       {
@@ -16934,7 +16959,7 @@ async function createNewPurchaseFromOrder(
         ),
       );
   } else if (!incomplete) {
-    if (booking.policy.unpricedItemization && orderTotalMinor !== null) {
+    if (booking.policy.booksTotal && orderTotalMinor !== null) {
       const allocId = await insertUnpricedAllocationExpense(tx, {
         purchaseId: createdPurchase.id,
         name: candidate.merchant ?? vendorRow.name,

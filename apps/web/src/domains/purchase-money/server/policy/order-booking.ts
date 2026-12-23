@@ -100,24 +100,26 @@ export function orderBookingInput(
       candidate?.currency !== "USD" || candidate.printedGrandTotal == null
         ? null
         : moneyToMinor(candidate.printedGrandTotal),
-    lines: (candidate?.lines ?? []).map((line, lineIndex) => ({
-      ...line,
-      lineIndex,
-      binding: observation.productBindings.find(
-        (binding) => binding.lineIndex === lineIndex,
-      ),
-      amountMinor:
-        policy.valuation === "unknown" || line.amount === null
-          ? null
-          : moneyToMinor(line.amount),
-      sourceCostMinor:
-        sourceCurrency === null
-          ? null
-          : sourceMinorOrNull(line.amount, sourceCurrency),
-      productId:
-        observation.productBindings.find(
+    lines: (policy.openTotal ? [] : (candidate?.lines ?? [])).map(
+      (line, lineIndex) => ({
+        ...line,
+        lineIndex,
+        binding: observation.productBindings.find(
           (binding) => binding.lineIndex === lineIndex,
-        )?.productId ?? null,
-    })),
+        ),
+        amountMinor:
+          policy.valuation === "unknown" || line.amount === null
+            ? null
+            : moneyToMinor(line.amount),
+        sourceCostMinor:
+          sourceCurrency === null
+            ? null
+            : sourceMinorOrNull(line.amount, sourceCurrency),
+        productId:
+          observation.productBindings.find(
+            (binding) => binding.lineIndex === lineIndex,
+          )?.productId ?? null,
+      }),
+    ),
   };
 }

@@ -937,7 +937,8 @@ async function checkPreparedSource(
             !candidate.orderAliases?.length &&
             (order.extraction.status === "ready" ||
               (order.extraction.status === "needs_review" &&
-                order.extraction.reason === "unpriced_itemization"))
+                (order.extraction.reason === "unpriced_itemization" ||
+                  order.extraction.reason === "open_total")))
             ? candidate
             : null,
         ),

@@ -199,11 +199,16 @@ recovery when Code Mode is unavailable.
      stay incomplete, never a generic invented merchandise line.
 
      If printed line amounts disagree with the grand total, preserve both.
-     Use `needs_review` with reason `sum_mismatch` and detail the difference.
-     A conflict with `totalMismatch` gives the printed total and line sum in
-     USD cents for that order. Seek a receipt with the breakdown. If missing,
-     name the order and the missing breakdown in the evidence wait.
      Never infer tax, discounts, fees or payments to balance the order.
+     When a USD order confirmation prints its order number and item prices,
+     and its final total is above their sum, use `needs_review` with reason
+     `open_total`. Cubby books the printed total alone and keeps
+     the items as evidence, so send no `products`. Do not wait for a
+     breakdown.
+     A total below the items, a total marked estimated or open to change, or
+     an Email that is not a confirmation cannot be booked this way. Name the
+     order and the missing final receipt in the evidence wait. A conflict with
+     `totalMismatch` gives the printed total and line sum in USD cents.
 
      Copy a line's optional `productUrl` verbatim from the claimed
      `read.content.links[].href` or omit it. Never reconstruct it from a

@@ -72,6 +72,7 @@ import {
   findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/domains/product/server/repo/resolve-names";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
   type ImportScope,
   ImportSourceUnavailable,
@@ -100,6 +101,7 @@ import {
 import { publishHeldOrderReview } from "~/domains/purchase-import/server/repo/reconciliation-publication";
 import { recordImportedShipmentEvidence } from "~/domains/purchase-import/server/repo/shipment-intake";
 import { resolvePreparedImportProducts } from "~/domains/purchase-import/server/repo/writer";
+import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { receiptPhotoTargetField } from "~/domains/purchase-money/server/policy/order-identity";
 import {
   acceptedOrders,
@@ -150,6 +152,7 @@ import {
   readOperation,
   setOperationResult,
 } from "~/domains/run/server/repo/run-operation";
+import { printsProvisionalTotal } from "~/lib/evidence-text";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { Database } from "~/server/db";
@@ -1416,6 +1419,27 @@ export async function bookConnectedOrder(
   return item && item.outcome !== "conflict" ? item.purchaseId : null;
 }
 
+/** An open total books only what the merchant's own Email states as final. */
+function assertFinalOpenTotal(
+  sourceKind: string,
+  mail: RetainedMail | null | undefined,
+) {
+  const read =
+    sourceKind === "mail_message" && mail
+      ? readCompleteMail(mail.content)
+      : null;
+  if (!mail || !read || read.truncated)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "open_total needs the complete text of one retained order confirmation Email.",
+    );
+  if (printsProvisionalTotal(`${mail.subject ?? ""}\n${read.text}`))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "This Email marks its total as estimated or still open to change, so it cannot be booked. Keep the order waiting for its final receipt.",
+    );
+}
+
 async function prepareInRun(
   db: Database,
   parsed: z.output<typeof preparePurchaseImportInput>,
@@ -1546,6 +1570,8 @@ async function prepareInRun(
         );
         for (const order of input.orders) {
           const mail = retainedMail.get(order);
+          if (isOpenTotal(order.extraction))
+            assertFinalOpenTotal(order.source.kind, mail);
           if (mail)
             await assertMemberDistinctForImport(transactionDb, {
               emailId: parseEntityId("email", mail.emailId),
@@ -1730,6 +1756,7 @@ async function prepareInRun(
               identifiers,
               candidates,
               requiresProductResolution:
+                !isOpenTotal(order.extraction) &&
                 line.lineKind === "principal" &&
                 !(sameCapture
                   ? stableMerchandiseIdentity(line)
@@ -2639,11 +2666,14 @@ async function commitInRun(
             }));
             const sourceLines = lines.map(({ line }) => line);
             const automaticIds = new Set<string>();
+            // An open total books no line. A Product here would make the
+            // order look itemized before its items are read.
+            const openTotal = isOpenTotal(capture.input.extraction);
             const choices = new Map(
               input.resolutions
                 .filter(
                   ({ stableOrderId }) =>
-                    stableOrderId === prepared.stableOrderId,
+                    !openTotal && stableOrderId === prepared.stableOrderId,
                 )
                 .map(({ stableLineId, resolution }) => [
                   stableLineId,
@@ -2670,7 +2700,9 @@ async function commitInRun(
               : undefined;
             const omitted = lines.filter(
               ({ row, line }) =>
-                line.lineKind === "principal" && !choices.has(row.stableLineId),
+                !openTotal &&
+                line.lineKind === "principal" &&
+                !choices.has(row.stableLineId),
             );
             const reviewedKeys = new Set(
               lines
@@ -2874,9 +2906,11 @@ async function commitInRun(
                   field,
                   value,
                 });
-            const choices = input.resolutions.filter(
-              (row) => row.stableOrderId === prepared.stableOrderId,
-            );
+            const choices = isOpenTotal(observation.extraction)
+              ? []
+              : input.resolutions.filter(
+                  (row) => row.stableOrderId === prepared.stableOrderId,
+                );
             const products = preparedProducts.get(prepared.stableOrderId);
             if (!products)
               throw new Error("The prepared Product resolution is missing");

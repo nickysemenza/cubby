@@ -79,6 +79,11 @@ import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import { ingestAndSettleRetailerCaptures } from "~/domains/purchase-import/server/operations/ingest-and-settle-captures";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import {
+  mailSource,
+  memberImport,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { publishSourceOrderReconciliation } from "~/domains/purchase-import/server/repo/reconciliation-publication";
@@ -1457,6 +1462,60 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect((await booked()).purchases).toBe(before.purchases + 1);
     },
   );
+
+  it("lists the items of an order its Email booked as a total, before any charge", async () => {
+    const home = await household();
+    const checksum = "e".repeat(64);
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: home.party.id,
+      messageId: "synthetic-open-total",
+      checksum,
+      sender: `orders@${HOST}`,
+    });
+    const { committed } = await memberImport(ctx.db, ctx.actor, {
+      key: "open-total",
+      orders: [
+        {
+          stableOrderId: "open-total",
+          vendorId: parseShortcodeFor("vendor", home.vendor.shortcode),
+          source: mailSource(mail),
+          extraction: {
+            status: "needs_review",
+            reason: "open_total",
+            detail: "Synthetic items leave part of the total open.",
+            candidate: {
+              orderId: ORDER,
+              orderedAt: DAY,
+              merchant: "Synthetic ceramics",
+              currency: "USD",
+              printedGrandTotal: 20,
+              lines: [
+                { title: "Pine mug", amount: 11, lineKind: "principal" },
+                { title: "Oak tray", amount: 7, lineKind: "principal" },
+              ],
+              payments: [],
+            },
+          },
+        },
+      ],
+    });
+    const [target] = await q()
+      .select()
+      .from(purchase)
+      .where(eq(purchase.shortcode, committed.items[0]!.purchaseId!));
+    const before = await stateOf(target!.id);
+    expect(await lines(target!.id)).toMatchObject([
+      { name: "Synthetic ceramics", cost: 2000n, basis: "allocation" },
+    ]);
+
+    const { itemize } = await repairRun(home, target!);
+    const receipt = applied(await itemize());
+    expect(await lines(target!.id)).toMatchObject(ITEMS);
+    expect(await q().$count(financialTransactionAllocation)).toBe(0);
+
+    await undo(target!.id, receipt.receiptRef);
+    expect(await stateOf(target!.id)).toEqual(before);
+  });
 
   it.each([
     [
