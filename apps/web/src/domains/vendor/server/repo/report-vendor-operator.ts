@@ -26,6 +26,7 @@ import { vendorContract } from "~/domains/vendor/vendor.contract";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import {
   httpLink,
   isoText,
@@ -55,9 +56,6 @@ const senderRow = z.object({
   imported: z.number(),
   lastSeen: z.string().nullable(),
 });
-
-/** The address an Email's sender header names, as `Email_sender_address_idx` normalizes it. */
-const senderAddress = sql`lower(trim(coalesce(substring(e.sender from '<([^>]+)>'), e.sender)))`;
 
 /**
  * `vendor.operator`: the identity a Vendor's mail import and browser capture resolve against —
@@ -116,7 +114,7 @@ export async function vendorOperatorReport(
             count(e.id) FILTER (WHERE e.status = ${emailStatus.enum.completed} AND e."runId" IS NOT NULL)::int AS imported,
             ${isoText(sql`max(e."receivedAt")`)} AS "lastSeen"
           FROM unnest(${textArrayParam(senders)}) AS s(sender)
-          LEFT JOIN "Email" e ON ${senderAddress} = s.sender AND ${notDeleted("e")}
+          LEFT JOIN "Email" e ON ${senderAddressSql(sql`e.sender`)} = s.sender AND ${notDeleted("e")}
           GROUP BY s.sender ORDER BY count(e.id) DESC`,
         )
       : Promise.resolve([]),

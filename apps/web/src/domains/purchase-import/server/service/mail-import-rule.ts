@@ -12,6 +12,7 @@ import type {
 
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import type { MailRuleCandidate } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { senderAddress } from "~/lib/vendor/domains";
 
 export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-12-09.1";
 
@@ -99,7 +100,7 @@ function statedDay(month: string, day: string, year: string) {
  * {@link carrierFeedNotices}, which keeps each package's forecast day.
  */
 const USPS_EXPECTED_DELIVERY = {
-  sender: /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)>?$/iu,
+  sender: /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)$/u,
   subject:
     /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, (?<month>[A-Za-z]+) (?<day>\d{1,2}), (?<year>\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (?<trackingNumber>\d{20,38})$/u,
 };
@@ -235,7 +236,8 @@ export function carrierNotices(evidence: {
     notificationDay,
   });
   if (feed.length) return feed;
-  if (!USPS_EXPECTED_DELIVERY.sender.test(senderValue)) return [];
+  if (!USPS_EXPECTED_DELIVERY.sender.test(senderAddress(sender) ?? ""))
+    return [];
   const match = USPS_EXPECTED_DELIVERY.subject.exec(subject);
   const trackingNumber = match?.groups?.trackingNumber;
   if (!match || !trackingNumber) return [];

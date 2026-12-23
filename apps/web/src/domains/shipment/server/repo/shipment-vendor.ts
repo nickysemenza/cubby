@@ -17,6 +17,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { shipment } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
@@ -48,9 +49,6 @@ const SMS_KINDS_IN_SQL = sqlStringListLiteral(smsKinds);
 const GENERIC_SENDER_ADDRESSES_IN_SQL = sqlStringListLiteral([
   ...GENERIC_SENDER_ADDRESSES,
 ]);
-
-const addr = (col: SQL) =>
-  sql`lower(trim(coalesce(substring(${col} from '<([^>]+)>'), ${col})))`;
 
 const citesTracking = (tracking: SQL, text: SQL) =>
   sql`(length(${tracking}) >= 8 AND position(${tracking} in ${text}) > 0)`;
@@ -201,7 +199,7 @@ const orderSendersCte = sql`
   FROM "Vendor" v
   CROSS JOIN LATERAL unnest(v."orderEmailSenders") address
   LEFT JOIN (
-    SELECT DISTINCT ${addr(sql`m.sender`)} AS sender,
+    SELECT DISTINCT ${senderAddressSql(sql`m.sender`)} AS sender,
       p."vendorId"
     FROM ${acceptedOrderPurchasesSql} src
     JOIN "Email" m ON m.id = src."emailId" AND ${notDeleted("m")}
@@ -333,7 +331,7 @@ const relaySellersMapSql = sql`coalesce(
     ),
     relay_linked_base AS MATERIALIZED (
       SELECT
-        ${addr(sql`e_in.sender`)} AS sender,
+        ${senderAddressSql(sql`e_in.sender`)} AS sender,
         p.id AS purchase_id,
         p."vendorId" AS seller,
         sh."carrierId" AS carrier_id,
@@ -347,9 +345,9 @@ const relaySellersMapSql = sql`coalesce(
       JOIN "Email" e_in ON e_in.id = c_in."emailId" AND ${notDeleted("e_in")}
       WHERE ${notDeleted("sh")}
         AND sh.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-        AND ${addr(sql`e_in.sender`)} IS NOT NULL
+        AND ${senderAddressSql(sql`e_in.sender`)} IS NOT NULL
         AND NOT EXISTS (
-          SELECT 1 FROM order_sender_set os WHERE os.address = ${addr(sql`e_in.sender`)}
+          SELECT 1 FROM order_sender_set os WHERE os.address = ${senderAddressSql(sql`e_in.sender`)}
         )
         AND ${relayEmailEligibleBaseSql({
           emailChecksum: sql`e_in.checksum`,
@@ -422,7 +420,7 @@ const liveShipmentSellerIdSql = sql`CASE
     LEFT JOIN "Email" e ON e.id = c."emailId" AND ${notDeleted("e")}
     CROSS JOIN LATERAL (
       SELECT
-        ${addr(sql`e.sender`)} AS sender,
+        ${senderAddressSql(sql`e.sender`)} AS sender,
         ${refKeySql({
           orderId: outer(shipment.orderId),
           captureSource: sql`c.source`,
@@ -458,7 +456,7 @@ const liveShipmentSellerIdSql = sql`CASE
         AND ${citesTracking(outer(shipment.trackingNumber), sql`c."searchText"`)}
       UNION ALL
       -- R3: order corroboration via a unique single-order receipt from orderSenders
-      SELECT (maps.order_senders ->> ${addr(sql`receipt.sender`)})::uuid AS id
+      SELECT (maps.order_senders ->> ${senderAddressSql(sql`receipt.sender`)})::uuid AS id
       FROM "Email" receipt
       WHERE mail.ref_key IS NOT NULL
         AND ${notDeleted("receipt")}
@@ -703,7 +701,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
         e.checksum AS email_checksum,
         e.subject AS email_subject,
         e."ledgerPartyId" AS email_ledger_party_id,
-        ${addr(sql`e.sender`)} AS mail_sender,
+        ${senderAddressSql(sql`e.sender`)} AS mail_sender,
         ${relayHaystack(sql`c."searchText"`, sql`e.subject`)} AS relay_haystack,
         ${r2EmailEligibleSql({
           emailChecksum: sql`e.checksum`,
@@ -757,7 +755,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       SELECT DISTINCT
         bc.shipment_id,
         bc.capture_id,
-        ${addr(sql`receipt.sender`)} AS receipt_sender
+        ${senderAddressSql(sql`receipt.sender`)} AS receipt_sender
       FROM batch_captures bc
       JOIN "Email" receipt
         ON ${notDeleted("receipt")}
@@ -812,13 +810,13 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       SELECT vs.address, (array_agg(DISTINCT vs.vendor_id))[1] AS seller
       FROM vendor_senders vs
       LEFT JOIN (
-        SELECT DISTINCT ${addr(sql`m.sender`)} AS sender,
+        SELECT DISTINCT ${senderAddressSql(sql`m.sender`)} AS sender,
           p."vendorId"
         FROM ${acceptedOrderPurchasesSql} src
         JOIN "Email" m ON m.id = src."emailId" AND ${notDeleted("m")}
           AND m.checksum = src.checksum AND m."ledgerPartyId" = src."ledgerPartyId"
         JOIN (SELECT DISTINCT address FROM vendor_senders) ls
-          ON ls.address = ${addr(sql`m.sender`)}
+          ON ls.address = ${senderAddressSql(sql`m.sender`)}
         JOIN "Purchase" p ON p.id = src."boundPurchaseId" AND ${notDeleted("p")}
         LEFT JOIN "VendorAccount" a ON a.id = p."vendorAccountId" AND ${notDeleted("a")}
         WHERE EXISTS (SELECT 1 FROM vendor_senders)
@@ -912,7 +910,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
     ),
     relay_linked_base AS MATERIALIZED (
       SELECT
-        ${addr(sql`e.sender`)} AS sender,
+        ${senderAddressSql(sql`e.sender`)} AS sender,
         p.id AS purchase_id,
         p."vendorId" AS seller,
         sh."carrierId" AS carrier_id,
@@ -922,7 +920,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE EXISTS (SELECT 1 FROM needed_relay_senders)
         AND ${notDeleted("sh")}
         AND sh.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-        AND ${addr(sql`e.sender`)} IN (SELECT sender FROM needed_relay_senders)
+        AND ${senderAddressSql(sql`e.sender`)} IN (SELECT sender FROM needed_relay_senders)
         AND ${relayEmailEligibleBaseSql({
           emailChecksum: sql`e.checksum`,
           captureChecksum: sql`c.checksum`,

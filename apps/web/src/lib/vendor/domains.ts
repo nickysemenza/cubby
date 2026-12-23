@@ -1,14 +1,15 @@
 import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
-import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
+import {
+  GENERIC_SENDER_ADDRESSES,
+  SENDER_ADDRESS_PATTERN,
+} from "@cubby/schemas/vendor-import-fields";
 import { getDomain } from "tldts";
 
-/** The bare address from a From header, without its display name. */
-export const senderAddress = (sender: string | null): string | null => {
-  const address = (/<([^>]+)>/u.exec(sender ?? "")?.[1] ?? sender ?? "")
-    .trim()
-    .toLowerCase();
-  return address.includes("@") ? address : null;
-};
+const SENDER_ADDRESS = new RegExp(SENDER_ADDRESS_PATTERN, "u");
+
+/** The address a From header names; SQL reads it with `senderAddressSql`. */
+export const senderAddress = (sender: string | null): string | null =>
+  SENDER_ADDRESS.exec(sender ?? "")?.[1]?.toLowerCase() ?? null;
 
 /** Delivery and commerce platforms whose addresses can represent unrelated sellers. */
 export const SHARED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([

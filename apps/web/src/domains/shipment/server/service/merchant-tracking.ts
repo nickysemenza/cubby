@@ -6,6 +6,7 @@ import {
   carrierFromNumberInContext,
   trackingIdentityNumber,
 } from "~/domains/shipment/server/repo/carrier-recognition";
+import { senderAddress } from "~/lib/vendor/domains";
 import {
   fetchExternalResponse,
   readResponseWithLimit,
@@ -44,9 +45,7 @@ export async function merchantTracking(
     !orderKeys.length
   )
     return [];
-  const address = (
-    /<([^<>]+)>$/u.exec(sender.trim())?.[1] ?? sender
-  ).toLowerCase();
+  const address = senderAddress(sender) ?? "";
   if (
     /^[^@\s]+@order\.homedepot\.com$/u.test(address) &&
     (url.hostname === "delivery-tracker.extapps.homedepot.com" ||

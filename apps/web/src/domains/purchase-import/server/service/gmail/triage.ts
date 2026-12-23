@@ -204,9 +204,7 @@ function triageView(
     from: boundedField(from, 512),
     subject: boundedField(subject, 1_024),
   };
-  const senderDomain =
-    headers.from.match(/@([a-z0-9.-]+\.[a-z]{2,})/iu)?.[1]?.toLowerCase() ??
-    null;
+  const senderDomain = senderAddress(from)?.split("@")[1] ?? null;
   const attachments = normalized.attachments
     .slice(0, 8)
     .map(({ filename, mimeType, size }) => ({
