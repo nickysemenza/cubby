@@ -58,6 +58,7 @@ import {
   orderItemEvidence,
   partsOf,
   printsName,
+  uncutTitle,
   type OrderItemEvidence,
 } from "../policy/order-item-evidence";
 import {
@@ -240,12 +241,15 @@ async function linkLine(
     loaded: { member },
   } = scope;
   const { expenseShortcode } = line;
-  const item = await openLine(tx, target.id, line);
+  const saved = await openLine(tx, target.id, line);
+  const others = saved.others.map(({ name }) => name);
+  // The line keeps its cut name, by which the order's next mail finds it.
+  const item = { ...saved, name: uncutTitle(cited.page, saved.name, others) };
   const evidence = orderItemEvidence(
     cited.page,
     cited.pages,
     item.name,
-    item.others.map(({ name }) => name),
+    others,
   );
   const found = await weighListing(
     tx,

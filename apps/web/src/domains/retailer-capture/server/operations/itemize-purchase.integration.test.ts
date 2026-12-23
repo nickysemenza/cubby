@@ -9064,6 +9064,12 @@ Manage your subscription in your account settings.`,
         line.status === "applied" ? "applied" : line.reason,
       );
     const newMug = { create: {} };
+    /** Name the item as a mail that cuts long names does. */
+    const cutName = (code: string) =>
+      q()
+        .update(expense)
+        .set({ name: "Pine m..." })
+        .where(eq(expense.shortcode, code));
     const MUG_GTIN = { gtin: "00036000291452" };
 
     it.each([
@@ -9749,6 +9755,26 @@ Manage your subscription in your account settings.`,
         ],
       ],
       [
+        "a cut name that two titles start with",
+        "needs_choice",
+        "links no listing",
+        async ({ code }) => {
+          await cutName(code);
+          return [newMug];
+        },
+        [
+          undefined,
+          {
+            page: orderPage("Pine mug", {
+              links: [
+                listed(),
+                listed(`${LISTING}-rack`, "Pine mug rack", "l2"),
+              ],
+            }),
+          },
+        ],
+      ],
+      [
         "another item with the same title",
         "needs_choice",
         "same title",
@@ -9802,6 +9828,34 @@ Manage your subscription in your account settings.`,
         expect(await everything()).toEqual(before);
       },
     );
+
+    it("finds the page's title for a cut name, and leaves the item's name", async () => {
+      const { home, target, code, link } = await itemized();
+      await cutName(code);
+      const books = async () =>
+        (await lines(target.id)).map(({ name, cost }) => ({ name, cost }));
+      const before = await books();
+      expect(before).toContainEqual(
+        expect.objectContaining({ name: "Pine m..." }),
+      );
+      const receipt = linked(
+        await link([{ expenseShortcode: code, choices: [newMug] }]),
+      );
+      const made = () =>
+        q()
+          .select({ name: product.name, url: browserProductEvidence.url })
+          .from(product)
+          .innerJoin(
+            browserProductEvidence,
+            eq(browserProductEvidence.productId, product.id),
+          )
+          .where(notDeleted(product));
+      expect(await made()).toEqual([{ name: "Pine mug", url: LISTING }]);
+      expect(await books()).toEqual(before);
+      await undoWrite(home, target.id, receipt.receiptRef);
+      expect(await made()).toEqual([]);
+      expect(await books()).toEqual(before);
+    });
 
     describe("on an item that has its Product", () => {
       const SKU = mugRow("SKU MUG-1");
