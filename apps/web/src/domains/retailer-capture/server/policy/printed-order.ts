@@ -73,6 +73,13 @@ const standing = (...values: string[]) =>
 const prints = (text: string, value: string) =>
   value !== "" && standing(value).test(text);
 
+/** Whether no word but a count's follows this title somewhere it is printed. */
+const endsLine = (lines: readonly string[], title: string) =>
+  new RegExp(
+    `${standing(title).source}(?![^\\p{L}\\p{N}\\n]*(?!(?:qty|quantity|x)(?!\\p{L}))\\p{L})`,
+    "u",
+  ).test(lines.join("\n"));
+
 const MONEY =
   /(?<![\d.,])(?:\$\s?(\d[\d,]*)(?:\.(\d{1,2}))?|(\d[\d,]*)\.(\d{2}))(?![\d%]|[.,]\d)/gu;
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
@@ -463,10 +470,11 @@ export function checkStoredPage(
   amount("total", order.total);
   amount("subtotal", order.subtotal);
   amount("payments", ...order.payments.map((payment) => payment.amount));
+  const lone = receivedOn !== null && order.lines.length === 1;
   // A mail's one item can have its name over several lines. The first of them
   // then stands for a title that joins some.
   const printedAs = ({ title, amount: price }: (typeof order.lines)[number]) =>
-    prints(text, words(title)) || receivedOn === null || order.lines.length > 1
+    prints(text, words(title)) || !lone
       ? words(title)
       : (sameBlock(lines, [tokens(title)], price) ?? words(title));
   // Titles and, after each, what the page prints up to the next one.
@@ -483,6 +491,18 @@ export function checkStoredPage(
     if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(words(line.title)))
       missing("lines", "an item's title together with its count or price");
     if (!prints(text, title)) missing("lines", "one of the stated titles");
+    if (!endsLine(lines, title))
+      missing("lines", "one of the stated titles in full. Its line goes on");
+    if (
+      lone &&
+      // A mail's subject is no line above its item.
+      isBelowName(
+        printedLines({ ...page, title: "" }),
+        tokens(line.title),
+        line.amount,
+      )
+    )
+      missing("lines", "that title alone. The item's name stands above it");
     if (line.unit && line.quantity === null)
       missing("lines", "how much of a measured item was bought");
     const weights = rows.flatMap((row, at) =>
@@ -641,6 +661,39 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
   );
 }
 
+/** The lines right above this price, for each line they can start at. */
+const blocksAbove = (lines: readonly string[], price: number | null) => {
+  const printed = lines.map(tokens);
+  return printed.flatMap((first, start) => {
+    const near = lines.slice(start, start + 5).map(printedAmounts);
+    const end = near.findIndex((amounts) => amounts.size > 0);
+    return first &&
+      printed.indexOf(first) === start &&
+      near[end]?.has(toCents(price ?? Number.NaN))
+      ? [
+          {
+            line: lines[start]!,
+            first,
+            block: printed.slice(start, start + end),
+          },
+        ]
+      : [];
+  });
+};
+/** Whether a line only repeats the opening words of another. */
+const opens = (line: string, first: string) =>
+  `${first} `.startsWith(`${line} `);
+/** Every title some of these lines make, in order, from one that `starts`. */
+const titlesOf = (block: string[], starts: (line: string) => boolean) => {
+  let titles: string[] = [];
+  for (const line of block)
+    titles = [
+      ...titles.flatMap((title) => [title, `${title} ${line}`]),
+      ...(starts(line) ? [line] : []),
+    ];
+  return titles;
+};
+
 /**
  * A mail can print its one item's name over several lines, right above the
  * price: up to three, and a renewal date. Both titles must be some of those
@@ -648,35 +701,37 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
  * opening words. A longer title that is also printed on one line can be another
  * item. Returns that first line.
  */
-function sameBlock(
+const sameBlock = (
   lines: readonly string[],
   titles: string[],
   price: number | null,
-) {
-  const printed = lines.map(tokens);
-  return lines.find((_line, start) => {
-    const first = printed[start]!;
-    const near = lines.slice(start, start + 5).map(printedAmounts);
-    const end = near.findIndex((amounts) => amounts.size > 0);
-    if (
-      !first ||
-      printed.indexOf(first) !== start ||
-      !near[end]?.has(toCents(price ?? Number.NaN))
-    )
-      return false;
-    const opens = (line: string) => `${first} `.startsWith(`${line} `);
-    let names: string[] = [];
-    for (const line of printed.slice(start, start + end))
-      names = [
-        ...names.flatMap((name) => [name, `${name} ${line}`]),
-        ...(opens(line) ? [line] : []),
-      ];
+) =>
+  blocksAbove(lines, price).find(({ first, block }) => {
+    const names = titlesOf(block, (line) => opens(line, first));
     return titles.every(
       (title) =>
-        names.includes(title) && (opens(title) || !printed.includes(title)),
+        names.includes(title) &&
+        (opens(title, first) || !lines.map(tokens).includes(title)),
     );
-  });
-}
+  })?.line;
+
+/**
+ * Whether a mail's one item has its name above this title: a line, and under it
+ * a shorter one that repeats its opening words. Any other line above can be a
+ * heading or the store.
+ */
+const isBelowName = (
+  lines: readonly string[],
+  title: string,
+  price: number | null,
+) =>
+  blocksAbove(lines, price).some(
+    ({ first, block: [, repeat = "", ...rest] }) =>
+      repeat !== "" &&
+      repeat !== first &&
+      opens(repeat, first) &&
+      titlesOf(rest, () => true).includes(title),
+  );
 
 /**
  * Both labels name one charge. They may differ only in the words of a charge:
