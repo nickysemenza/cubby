@@ -118,7 +118,11 @@ import { call, traced, Wave } from "~/server/lib/effect-runtime";
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import { isGatewayAdmissionWait } from "./gateway-egress-client";
 import { modelAskSpecFor, structuredModelInput } from "./model-ask-spec";
-import { retainModelMedia } from "./model-media";
+import {
+  type ResolvedMedia,
+  resolvedMedia,
+  retainModelMedia,
+} from "./model-media";
 
 interface Answered<T> {
   value: T;
@@ -251,10 +255,10 @@ function buildRepairTurn<T>(issues: string[], previousOutput: T): AiMessage {
  */
 const MAX_AI_IMAGE_BYTES = 20 * 1024 * 1024;
 
-async function resolveImageContent(
+async function readMedia(
   part: AiImagePart | AiDocumentPart,
   db?: Database,
-): Promise<ImageContent> {
+): Promise<ResolvedMedia> {
   let bytes: Uint8Array;
   const sourceUrl =
     part.source.type === "url" &&
@@ -342,10 +346,27 @@ async function resolveImageContent(
   )
     throw new Error(`Unsupported AI ${part.type} input format: ${mimeType}`);
   return {
-    type: "image",
-    data: Buffer.from(bytes).toString("base64"),
-    mimeType,
+    content: {
+      type: "image",
+      data: Buffer.from(bytes).toString("base64"),
+      mimeType,
+    },
+    sha256: inspected.sha256,
   };
+}
+
+/** A part's checked bytes, read once however many tiers and hashes use them. */
+function resolveMedia(
+  part: AiImagePart | AiDocumentPart,
+  db?: Database,
+): Promise<ResolvedMedia> {
+  const known = resolvedMedia.get(part);
+  if (known) return known;
+  const reading = readMedia(part, db);
+  resolvedMedia.set(part, reading);
+  // A failed read is tried again.
+  reading.catch(() => resolvedMedia.delete(part));
+  return reading;
 }
 
 /**
@@ -373,18 +394,19 @@ export async function identifyMedia(
         keyedParts.push(part);
         continue;
       }
-      const content = await resolveImageContent(part, db);
-      const source = { value: content.data, mimeType: content.mimeType };
+      const resolved = await resolveMedia(part, db);
+      const { data: value, mimeType } = resolved.content;
       const inline = {
         ...part,
-        source: { type: "inline" as const, ...source },
+        source: { type: "inline" as const, value, mimeType },
       };
+      resolvedMedia.set(inline, Promise.resolve(resolved));
       sentParts.push(inline);
       keyedParts.push({
         ...inline,
         source: {
           ...inline.source,
-          value: `sha256:${await sha256Hex(source.value)}`,
+          value: `sha256:${await sha256Hex(value)}`,
         },
       });
     }
@@ -423,7 +445,7 @@ async function toPiMessages(
       content.push(
         part.type === "text"
           ? { type: "text", text: part.content }
-          : await resolveImageContent(part, db),
+          : (await resolveMedia(part, db)).content,
       );
     }
     result.push({ role: "user", content, timestamp: Date.now() });
