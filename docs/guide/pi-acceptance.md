@@ -304,7 +304,7 @@ release still gets its parcel checks, and no history to open.
 
 J3 · [Capture access tests](../../apps/chrome/tests/browser-evidence.spec.ts)
 verify origin-based tracking grants and local native probes that distinguish a
-paused carrier from a denied site or missing Chrome permission without
+paused carrier from an address Capture never opens or missing Chrome permission without
 returning tracking numbers. Web pages cannot call the probe.
 
 The initial local checks below ran against the code in `b7ca7e3c4e`.
@@ -932,13 +932,12 @@ roles, and follows a redirect inside the store's approved domain, where a visit
 used to stop. The models and the limits on Runs are the same.
 
 Unit tests cover each reason to leave a row. Postgres tests cover the write,
-the Product, the undo and what is stored of a page. A Chrome test reads a
+the Product and the undo. A Chrome test reads a
 synthetic history made of ARIA roles after a redirect.
 
 **Proof gap.** No real billing history has been read. Its markup is unknown: one
-built of plain blocks would fill nothing, and would be stored whole. The first
-Runs must show that Pi finds the page from the account's links, that the table
-is recognized, and that the stored page has only the fitting rows. How often
+built of plain blocks would fill nothing. The first Runs must show that Pi
+finds the page from the account's links and that the table is recognized. How often
 the printed day differs from the bank's is not measured, and such a charge
 is refused.
 

@@ -123,6 +123,38 @@ describe("Browser Companion", () => {
           body: JSON.stringify(body),
         }),
       });
+    // The page prints its receipt, card payment amount included, as text;
+    // the synthetic model reads it (a `paymentMethod` alone never pays).
+    const clip = (
+      orderId: string,
+      total: string,
+      trigger: "manual" | "passive" = "manual",
+    ) => {
+      const pageUrl = `https://shop.example.test/orders/${orderId}`;
+      printed.set(pageUrl, {
+        "@context": "https://schema.org",
+        "@type": "Order",
+        orderNumber: orderId,
+        orderDate: "2026-02-01",
+        seller: { "@type": "Organization", name: "Synthetic shop" },
+        totalPaymentDue: { price: total, priceCurrency: "USD" },
+        acceptedOffer: [
+          {
+            "@type": "Offer",
+            price: "10.00",
+            itemOffered: { "@type": "Product", name: "Synthetic gadget" },
+          },
+        ],
+      });
+      return postJson(endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        trigger,
+        pageUrl,
+        title: `Order ${orderId}`,
+        orderId,
+        compactText: `Order ${orderId} Synthetic gadget $10.00 Total $${total}`,
+      });
+    };
     return {
       db,
       actor,
@@ -137,7 +169,7 @@ describe("Browser Companion", () => {
       printed,
       endpoint,
       getConfig,
-      postJson,
+      clip,
     };
   }
 
@@ -214,6 +246,34 @@ describe("Browser Companion", () => {
     expect(Array.isArray(firstBody.knownIndex.hashes)).toBe(true);
   });
 
+  // Capture asks for its settings before it reads a receipt, not again before it
+  // sends one, so the refusal has to be here.
+  it("refuses an automatic order save from a browser disabled since it read the page", async () => {
+    const t = await setup();
+    const stored = async () =>
+      (
+        await repositoryQueries(t.db)
+          .select({ key: sourceOrderObservation.sourceExternalKey })
+          .from(sourceOrderObservation)
+      ).map((row) => row.key);
+
+    expect((await t.clip("SYN-3001", "10.00", "passive")).status).toBe(200);
+    const before = await stored();
+    expect(before).toEqual(["clip:shop.example.test:SYN-3001"]);
+
+    await revokeMemberGrant(t.db, t.actor.userId, t.grant.id);
+    const refused = await t.clip("SYN-3002", "10.00", "passive");
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toMatchObject({ error: "grant_revoked" });
+    expect(await stored()).toEqual(before);
+    expect(
+      await repositoryQueries(t.db)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.orderId, "SYN-3002")),
+    ).toEqual([]);
+  });
+
   it("settles a corroborated clipped order and holds an unbalanced one for review", async () => {
     const t = await setup();
     // The member's own posted card charge at the shop corroborates the read.
@@ -231,35 +291,7 @@ describe("Browser Companion", () => {
       postedDate: "2026-02-01",
       merchant: "Synthetic shop",
     });
-    // The page prints its receipt, card payment amount included, as text;
-    // the synthetic model reads it (a `paymentMethod` alone never pays).
-    const clip = (orderId: string, total: string) => {
-      const pageUrl = `https://shop.example.test/orders/${orderId}`;
-      t.printed.set(pageUrl, {
-        "@context": "https://schema.org",
-        "@type": "Order",
-        orderNumber: orderId,
-        orderDate: "2026-02-01",
-        seller: { "@type": "Organization", name: "Synthetic shop" },
-        totalPaymentDue: { price: total, priceCurrency: "USD" },
-        acceptedOffer: [
-          {
-            "@type": "Offer",
-            price: "10.00",
-            itemOffered: { "@type": "Product", name: "Synthetic gadget" },
-          },
-        ],
-      });
-      return t.postJson(t.endpoint.clip, "/api/capture/clip", {
-        destination: "order",
-        pageUrl,
-        title: `Order ${orderId}`,
-        orderId,
-        compactText: `Order ${orderId} Synthetic gadget $10.00 Total $${total}`,
-      });
-    };
-
-    const clean = await clip("SYN-1001", "10.00");
+    const clean = await t.clip("SYN-1001", "10.00");
     expect(clean.status).toBe(200);
     const settled = (await clean.json()) as BrowserClipOut;
     expect(settled).toMatchObject({
@@ -275,7 +307,7 @@ describe("Browser Companion", () => {
         .where(eq(purchase.orderId, "SYN-1001")),
     ).toEqual([{ vendorId: t.shop.id }]);
 
-    const unbalanced = await clip("SYN-1002", "99.00");
+    const unbalanced = await t.clip("SYN-1002", "99.00");
     const held = (await unbalanced.json()) as BrowserClipOut;
     expect(held).toMatchObject({ stage: "needs_review", entity: null });
     expect(held.reviewReasons).toContain("sum_mismatch");

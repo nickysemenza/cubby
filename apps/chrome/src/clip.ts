@@ -6,8 +6,8 @@
  * on an approved store, from an order-list sync, or from the background
  * runner's server-issued task; `trigger` says which. The page is read by
  * `compactPageBundle`, ranked by `inspectBundle`, and its pictures (the page's
- * own and each order line's thumbnail) are staged through `media-upload`. The
- * deny list is checked first, every time, and a caller that expects a
+ * own and each order line's thumbnail) are staged through `media-upload`.
+ * `isDenied` is checked first, every time, and a caller that expects a
  * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
  * sent when the page shows another.
  */
@@ -343,13 +343,9 @@ async function clipPayload(
   const photos = fetchableUrls(bundle.candidateImageUrls);
   // Cubby fetches a new recipe's photo itself, so the popup never waits for
   // it. Elsewhere nobody is there to send this browser's copy if it can't.
-  const state = await readState();
   const coverUrls =
     destination === "recipe" && !targets.targetRecipeId && request.onStep
-      ? photos
-          .filter((url) => !isDenied(url, state))
-          .flatMap((url) => bareUrl(url) ?? [])
-          .slice(0, 4)
+      ? photos.flatMap((url) => bareUrl(url) ?? []).slice(0, 4)
       : [];
   if (bundle.candidateImageUrls.length && !coverUrls.length)
     request.onStep?.("photos");

@@ -219,8 +219,6 @@ import {
 } from "../repo/unassigned-orders";
 import {
   scopeObservationLinks,
-  releaseHistoryPictures,
-  withoutOtherCharges,
   accountStartPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
@@ -382,14 +380,7 @@ export async function maybeInsertSeedObservationInTx(args: {
     targetGrantId: args.targetGrantId ?? null,
     claimedByGrantId: args.targetGrantId ?? null,
     observation: {
-      ...scopeObservationLinks(
-        await withoutOtherCharges(
-          databaseForTransaction(args.tx),
-          { input, member: args },
-          seeded,
-        ),
-        input.allowedOrigins,
-      ),
+      ...scopeObservationLinks(seeded, input.allowedOrigins),
       url: seedUrl.toString(),
       finalUrl: seedUrl.toString(),
       origin: seedUrl.origin,
@@ -4111,8 +4102,6 @@ export async function startBrowserInvestigateFromGrant(
         : {}),
     },
   );
-  if (rawInput.initialObservation)
-    await releaseHistoryPictures(db, grant, rawInput.initialObservation);
   return {
     runId: started.runId,
     runShortcode: started.runShortcode,

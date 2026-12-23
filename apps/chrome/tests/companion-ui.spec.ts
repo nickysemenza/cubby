@@ -610,34 +610,20 @@ test("a Run is asked about only for the account that started it", async () => {
   }
 });
 
-test("a disabled browser opens no address, since its block list is gone", async () => {
+test("a disabled browser opens no address", async () => {
   const harness = await launch("consented");
   try {
     const popup = await connect(harness);
-    harness.mock.setConfig((config) => {
-      config.settings.deniedDomains = ["fixtures.example"];
-      config.effectiveDeniedDomains = ["fixtures.example"];
-    });
-    await popup.reload();
-    const open = () =>
-      popup.evaluate(
-        (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
-        OTHER_URL,
-      );
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(async () =>
-          JSON.stringify(await chrome.storage.local.get("config")),
-        ),
-      )
-      .toContain("fixtures.example");
-    expect(await open()).toBe(false);
-    await openSettings(popup);
     await popup.getByRole("button", { name: "Disable this browser" }).click();
     await expect(popup.locator("#answer-title")).toHaveText(
       "Cubby is off in this browser",
     );
-    expect(await open()).toBe(false);
+    expect(
+      await popup.evaluate(
+        (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
+        OTHER_URL,
+      ),
+    ).toBe(false);
   } finally {
     await harness.cleanup();
   }

@@ -1,5 +1,5 @@
 /**
- * Page functions that summarize a page for Cubby without its private parts.
+ * Page functions that summarize a page for Cubby.
  *
  * Each function here is serialized into the tab by
  * `chrome.scripting.executeScript`, so it stays self-contained: no imports and
@@ -10,21 +10,18 @@
  *
  * `compactPageBundle` never reads form fields, inline scripts, cookies, CSRF
  * or other token meta tags, hidden or editable regions, or iframes. Text is
- * visible text only, with long token-like strings, email addresses and card
- * numbers redacted, and every part is bounded in size. Link labels are
- * visible text the same way. JSON-LD is a strict allowlist: only schema.org
+ * visible text as the page prints it, card numbers and email addresses
+ * included, and every part is bounded in size. Link labels are visible text
+ * the same way. To bound its size, JSON-LD is an allowlist: only schema.org
  * types that describe a product, order, invoice or recipe, each with only
- * the fields named for it, so contact, address, account, customer and
- * loyalty fields and untyped objects never pass. Every URL in JSON-LD and
- * OpenGraph keeps only its origin and path, and every other string is
- * redacted the same way as the text.
+ * the fields named for it. Every URL in JSON-LD and OpenGraph keeps only its
+ * origin and path.
  *
- * A few parts stay in the worker and never reach Cubby as read: `lines`
- * (short labeled lines `inspect.ts` reads order numbers and totals from),
- * each order row's `imageSrc` (the fetchable thumbnail, signed query and
- * all, which the worker stages and Cubby sees only stripped), and
- * `orderRows` (an order list's detail links, which open in the worker tab and
- * are never sent or stored).
+ * A few parts serve only the worker: `lines` (short labeled lines
+ * `inspect.ts` reads order numbers and totals from), each order row's
+ * `imageSrc` (the fetchable thumbnail, signed query and all, which the worker
+ * stages and Cubby sees only stripped), and `orderRows` (an order list's
+ * detail links, which open in the worker tab).
  */
 
 /** What the page itself suggests; `inspect.ts` decides the final kind. */
@@ -252,8 +249,7 @@ export function compactPageBundle(
   /**
    * Whether a query value is a secret rather than an identifier: a long
    * opaque run (24 or more hex, base64url or token characters) such as a
-   * session, signature or one-time code. Such a value is dropped; an email
-   * is redacted where it is kept, and never kept in a product link.
+   * session, signature or one-time code. Such a value is dropped.
    */
   const STILL_ENCODED = /%[0-9a-f]{2}/iu;
   const decodeStrict = (value: string): string[] | null => {
@@ -349,9 +345,9 @@ export function compactPageBundle(
       return null;
     }
   };
-  const PRIVATE_CONTENT =
-    "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
-  const PRIVATE = PRIVATE_CONTENT + ",[aria-hidden=true]";
+  const UNREAD_CONTENT =
+    "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[hidden],[type=password],[autocomplete*=cc-]";
+  const UNREAD = UNREAD_CONTENT + ",[aria-hidden=true]";
   /**
    * Persistent shopping-cart sidebars/flyouts and drawers that sit alongside
    * an order page (for example, a grocery mini-cart sidebar). Deliberately
@@ -641,12 +637,12 @@ export function compactPageBundle(
   };
 
   const visible = (element: Element) =>
-    !element.closest(PRIVATE) &&
+    !element.closest(UNREAD) &&
     (typeof (element as HTMLElement).checkVisibility !== "function" ||
       (element as HTMLElement).checkVisibility());
 
   const readableElement = (element: Element, allowCollapsed = false) =>
-    allowCollapsed ? !element.closest(PRIVATE) : visible(element);
+    allowCollapsed ? !element.closest(UNREAD) : visible(element);
 
   const rendered = (element: Element) =>
     typeof element.checkVisibility === "function" &&
@@ -663,7 +659,7 @@ export function compactPageBundle(
     return (
       !!hidden?.matches('a[tabindex="-1"]') &&
       !hidden.parentElement?.closest("[aria-hidden=true]") &&
-      !image.closest(PRIVATE_CONTENT) &&
+      !image.closest(UNREAD_CONTENT) &&
       rendered(image)
     );
   };
@@ -681,7 +677,7 @@ export function compactPageBundle(
     "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,[role='gridcell'],[role='cell'],[role='rowheader'],header,footer,main,aside,a";
 
   /**
-   * An element's text without `PRIVATE` descendants; when `allowCollapsed` is
+   * An element's text without `UNREAD` descendants; when `allowCollapsed` is
    * false (default), also skips hidden descendants. Preserves inline text
    * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
    * separating distinct block/cell/link boundaries with a space.
@@ -770,7 +766,7 @@ export function compactPageBundle(
   };
 
   const navigationVisible = (el: Element) =>
-    !el.closest(PRIVATE + ",[inert]") && rendered(el);
+    !el.closest(UNREAD + ",[inert]") && rendered(el);
   const focusedHeading = () => {
     // Move the same bounded, filtered walk to a visible heading. Treat the
     // hint literally. Ambiguous or missing headings keep the original view.
@@ -1705,7 +1701,7 @@ export function compactPageBundle(
     const fromLd = recipeFromJsonLd();
     if (recipeRoot) {
       const copy = recipeRoot.cloneNode(true) as Element;
-      copy.querySelectorAll(PRIVATE).forEach((element) => element.remove());
+      copy.querySelectorAll(UNREAD).forEach((element) => element.remove());
       const allowed = new Set([
         "href",
         "src",
@@ -1828,8 +1824,8 @@ export function compactPageBundle(
         continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
-      // Always walk visible non-private text so `[data-private]` / hidden
-      // descendants never leak into order-number pairing or status lines.
+      // Walk visible text only, so hidden descendants never reach order-number
+      // pairing or status lines.
       const text = clean(
         walkText(
           element,
@@ -2529,7 +2525,7 @@ export function compactPageBundle(
     ].slice(0, 600)) {
       if (
         visible(anchor) ||
-        anchor.closest(PRIVATE) ||
+        anchor.closest(UNREAD) ||
         anchor.closest(COLLAPSED_CHROME) ||
         RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "") ||
         !hasVisibleAncestor(anchor)
@@ -2605,7 +2601,7 @@ export function compactPageBundle(
         (!isVisible &&
           (!collapsedContainerSet.has(element) ||
             element.closest(COLLAPSED_CHROME))) ||
-        element.closest(PRIVATE) ||
+        element.closest(UNREAD) ||
         element.closest(NON_LINE_CHROME) ||
         insideRecommendationSection(element, !isVisible) ||
         containsRecommendationHeading(element, !isVisible) ||
@@ -2628,13 +2624,13 @@ export function compactPageBundle(
     };
   };
 
-  const PRIVATE_NON_BUTTON =
-    "script,style,noscript,template,input,textarea,select,option,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+  const UNREAD_NON_BUTTON =
+    "script,style,noscript,template,input,textarea,select,option,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-]";
 
   const toggleVisible = (element: Element) => {
     if (
       !element.matches("button, summary, a, [role='button']") ||
-      element.closest(PRIVATE_NON_BUTTON) ||
+      element.closest(UNREAD_NON_BUTTON) ||
       element.closest(COLLAPSED_CHROME) ||
       insideRecommendationSection(element)
     )
@@ -2651,7 +2647,7 @@ export function compactPageBundle(
     for (const toggle of document.body.querySelectorAll(
       '[aria-expanded="false"][aria-controls]',
     )) {
-      // Native `<button>` controls live in `PRIVATE` so button labels stay out
+      // Native `<button>` controls live in `UNREAD` so button labels stay out
       // of page text; check visibility directly so disclosure toggles work.
       if (!toggleVisible(toggle)) continue;
       const rawIds = toggle.getAttribute("aria-controls") ?? "";
@@ -2660,7 +2656,7 @@ export function compactPageBundle(
         const target = document.getElementById(token);
         if (
           target &&
-          !target.closest(PRIVATE) &&
+          !target.closest(UNREAD) &&
           !target.closest(COLLAPSED_CHROME) &&
           !roots.includes(target)
         )
@@ -2674,7 +2670,7 @@ export function compactPageBundle(
    * One structured main-content evidence document: ordered text blocks (`b1`…),
    * repeating item groups (`g1`…), same-store links (`L1`…), and non-tiny
    * images (`I1`…), including mounted disclosure/accordion panels (tagged
-   * `collapsed: true`) while excluding site chrome, cart sidebars, private
+   * `collapsed: true`) while excluding site chrome, cart sidebars, unread
    * elements, and recommendation sections.
    */
   const readEvidenceDocument = (
@@ -2840,7 +2836,7 @@ export function compactPageBundle(
       for (const anchor of element.querySelectorAll<HTMLAnchorElement>(
         "a[href]",
       )) {
-        if (anchor.closest(PRIVATE) || anchor.closest(CART_SIDEBAR)) continue;
+        if (anchor.closest(UNREAD) || anchor.closest(CART_SIDEBAR)) continue;
         if (!isCollapsed && !visible(anchor)) continue;
         const id = registerLink(anchor, groupId, isCollapsed);
         if (id && !blockLinkIds.includes(id) && blockLinkIds.length < 16)
@@ -2874,7 +2870,7 @@ export function compactPageBundle(
       if (blocks.length >= MAX_BLOCKS) break;
       const isCollapsed = !visible(element);
       if (
-        element.closest(PRIVATE) ||
+        element.closest(UNREAD) ||
         element.closest(SITE_CHROME) ||
         element.closest(CART_SIDEBAR) ||
         isInSupportLinkCluster(element) ||
@@ -3191,7 +3187,7 @@ export function compactPageBundle(
 
   // Exact cross-host references can sit under several layout wrappers.
   // Stop at the page boundary or the first ID-bearing ancestor. Read
-  // shared ancestors only once and never use hidden or private labels.
+  // shared ancestors only once and never use hidden labels.
   const siblingText = new WeakMap<Element, string>();
   const visibleRowText = (element: Element) => {
     const saved = siblingText.get(element);
@@ -3394,7 +3390,7 @@ export function compactPageBundle(
   const controlVisible = (element: Element) =>
     rendered(element) &&
     !element.closest(
-      "[hidden],[aria-hidden=true],[data-private],[data-sensitive],script,style,noscript,template",
+      "[hidden],[aria-hidden=true],script,style,noscript,template",
     );
   const primaryHeading = document.querySelector("h1");
   const belongsToForeignProductCard = (control: Element): boolean => {

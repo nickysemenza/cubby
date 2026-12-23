@@ -224,8 +224,7 @@ save what they prove and report the rest with citations.
       \`fill_from_billing\` with the \`savedPageRef\` of the store's billing
       history instead, also for a \`vendor_account\` target, once per purchase
       with \`missing_items\`. Cubby finds the row and links the Product itself, so
-      skip b to d. It keeps only the rows that could be of these purchases: a
-      history without rows means that none fits, not that it is empty.
+      skip b to d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If

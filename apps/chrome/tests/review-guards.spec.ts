@@ -20,17 +20,11 @@ import {
 } from "./harness.ts";
 
 /**
- * Guards from cross-check reviews: fresh deny-list policy for passive
+ * Guards from cross-check reviews: fresh config for passive
  * capture, safe order-list link validation, store-only thumbnails, list
  * classification, JSON-LD in the receipt fingerprint, token-like product-link
  * values, and div-grid order lines. Every page is synthetic.
  */
-
-const deny = (harness: Harness, domains: string[]) =>
-  harness.mock.setConfig((config) => {
-    config.settings.deniedDomains = domains;
-    config.effectiveDeniedDomains = ["blocked.example", ...domains];
-  });
 
 /** Ages the worker's cached config; by default its next sync asks Cubby again. */
 const staleConfig = (harness: Harness, ageMs = Date.now()) =>
@@ -66,40 +60,41 @@ const clipBody = (harness: Harness, index = 0) =>
 const listOf = (cards: string) =>
   `<!doctype html><html><head><title>Orders - Shop Example</title></head><body><main><h1>Orders</h1>${cards}</main></body></html>`;
 
-test("passive capture decides on fresh config, and re-checks the whole policy after staging", async () => {
+test("passive capture re-checks the pause after staging, and asks Cubby before it reads a receipt", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
   try {
     await connect(harness);
-    // Cubby denies the store; the worker's copy is old enough that the next
-    // capture must ask again before sending.
-    deny(harness, ["shop.example"]);
-    await staleConfig(harness);
-    const before = harness.mock.configResponses.length;
-    await visit(harness, orderUrl(FIRST_ORDER));
-    await quiet(3_500);
-    expect(passiveClips(harness)).toHaveLength(0);
-    expect(harness.mock.configResponses.length).toBeGreaterThan(before);
-
-    // Allowed again; this time Cubby denies the store while the line
-    // pictures stage, so the clip is never sent.
-    deny(harness, []);
-    await staleConfig(harness);
+    // Paused while the line pictures stage, so the clip is never sent.
+    const pause = (paused: boolean) =>
+      harness.worker.evaluate(
+        (paused) => chrome.storage.local.set({ paused }),
+        paused,
+      );
     let staging = 0;
     await harness.context.route(
       "https://cdn.shop.example/**",
       async (route) => {
-        if (route.request().serviceWorker() && ++staging === 1) {
-          deny(harness, ["shop.example"]);
-          await staleConfig(harness);
-        }
+        if (route.request().serviceWorker() && ++staging === 1)
+          await pause(true);
         await route.fulfill({ contentType: "image/png", body: PNG });
       },
     );
-    await visit(harness, orderUrl(SECOND_ORDER));
+    await visit(harness, orderUrl(FIRST_ORDER));
     await expect.poll(() => staging, { timeout: 15_000 }).toBeGreaterThan(0);
     await quiet(3_000);
     expect(passiveClips(harness)).toHaveLength(0);
+    const page = harness.context.pages().at(-1)!;
+    await page.close();
+    await pause(false);
+
+    // Disabled in Cubby; the worker still has a fresh copy that says it is on.
+    harness.mock.revoke();
+    const uploads = harness.mock.callsTo("media-upload").length;
+    await visit(harness, orderUrl(SECOND_ORDER));
+    await quiet(3_500);
+    expect(harness.mock.callsTo("clip")).toHaveLength(0);
+    expect(harness.mock.callsTo("media-upload")).toHaveLength(uploads);
   } finally {
     await harness.cleanup();
   }
@@ -149,16 +144,16 @@ test("a settled page reuses config for 15 minutes, and at any age in quiet hours
     await expect.poll(() => passiveClips(harness).length).toBe(1);
     expect(mock.callsTo("config").length).toBeGreaterThan(syncs);
 
-    // A denial made overnight stops the next receipt.
-    deny(harness, ["shop.example"]);
+    // No cached config: even now the page must ask Cubby.
+    await harness.worker.evaluate(() => chrome.storage.local.remove("config"));
+    expect(await settle("empty")).toBe(1);
+
+    // A browser disabled overnight sends no other receipt.
+    mock.revoke();
     await staleConfig(harness);
     await visit(harness, orderUrl(SECOND_ORDER));
     await quiet(3_500);
     expect(passiveClips(harness)).toHaveLength(1);
-
-    // No cached config: even now the page must ask Cubby.
-    await harness.worker.evaluate(() => chrome.storage.local.remove("config"));
-    expect(await settle("empty")).toBe(1);
   } finally {
     await harness.cleanup();
   }
@@ -168,10 +163,7 @@ test("observed marketplace links stay on the exact origin without granting store
   const list = "https://www.shop.app/history";
   const detail = "https://www.shop.app/orders/SYN-1";
   expect(safeOrderDetailUrl(detail, list)).toBe(false);
-  expect(safeOrderDetailUrl(detail, list, [], "observed")).toBe(true);
-  expect(safeOrderDetailUrl(detail, list, ["shop.app"], "observed")).toBe(
-    false,
-  );
+  expect(safeOrderDetailUrl(detail, list, "observed")).toBe(true);
   for (const url of [
     "https://shop.app/orders/SYN-1",
     "https://merchant.shop.app/orders/SYN-1",
@@ -180,18 +172,17 @@ test("observed marketplace links stay on the exact origin without granting store
     detail + "?token=SYN",
     detail + "%252Fcancel",
   ])
-    expect(safeOrderDetailUrl(url, list, [], "observed"), url).toBe(false);
+    expect(safeOrderDetailUrl(url, list, "observed"), url).toBe(false);
   expect(
     safeOrderDetailUrl(
       "https://tenant.shop.app/detail?orderId=SYN-1",
       list,
-      [],
       "observed",
       "SYN-1",
     ),
   ).toBe(false);
   const storage = "https://s3.example.com/orders";
-  expect(safeOrderDetailUrl(storage, storage, [], "observed")).toBe(false);
+  expect(safeOrderDetailUrl(storage, storage, "observed")).toBe(false);
 });
 
 test("order-list detail links that act, sign in, carry secrets or leave the store are never safe", async () => {
@@ -209,46 +200,37 @@ test("order-list detail links that act, sign in, carry secrets or leave the stor
     `${ACCOUNT}/orders/AB205?mode=%2565dit`,
     `${ACCOUNT}/orders/AB205/pay`,
     `https://other-store.example/orders/AB206`,
-    `https://blocked.shop.example/orders/AB207`,
     `http://account.shop.example/orders/AB208`,
     `https://user:pw@account.shop.example/orders/AB209`,
   ])
-    expect(
-      safeOrderDetailUrl(unsafe, list, ["blocked.shop.example"]),
-      unsafe,
-    ).toBe(false);
+    expect(safeOrderDetailUrl(unsafe, list), unsafe).toBe(false);
   for (const safe of [
     `${ACCOUNT}/orders/9000001234567`,
     `${ACCOUNT}/orders?id=AB123`,
     `https://shop.example/account/orders/AB-123`,
     `${ACCOUNT}/orders/AB123/confirmation`,
   ])
-    expect(safeOrderDetailUrl(safe, list, ["blocked.shop.example"]), safe).toBe(
-      true,
-    );
+    expect(safeOrderDetailUrl(safe, list), safe).toBe(true);
 });
 
 test("order line thumbnails stage public CDNs and never fetch denied hosts", async () => {
   const harness = await launch("consented");
   try {
     const hits: string[] = [];
-    for (const host of ["denied-cdn.example", "static-cdn.example"])
+    for (const host of ["cdn.internal", "static-cdn.example"])
       await harness.context.route(`https://${host}/**`, async (route) => {
         // Only the worker's own fetches; the page itself shows its images.
         if (route.request().serviceWorker())
           hits.push(new URL(route.request().url()).hostname);
         await route.fulfill({ contentType: "image/png", body: PNG });
       });
-    harness.mock.setConfig((config) => {
-      config.effectiveDeniedDomains.push("denied-cdn.example");
-    });
     const page = orderUrl(FIRST_ORDER);
     await harness.serve(
       page,
       (await orderPage(FIRST_ORDER))
         .replace(
           "https://cdn.shop.example/files/mug.png?v=1&sig=SIGNED-image",
-          "https://denied-cdn.example/pixel.png?uid=SYNTHETIC",
+          "https://cdn.internal/pixel.png?uid=SYNTHETIC",
         )
         .replace(
           "https://cdn.shop.example/files/tea.png",
@@ -268,7 +250,7 @@ test("order line thumbnails stage public CDNs and never fetch denied hosts", asy
     expect(
       doc.images.map((img) => [img.url, Boolean(img.stagedMediaKey)]),
     ).toEqual([
-      ["https://denied-cdn.example/pixel.png", false],
+      ["https://cdn.internal/pixel.png", false],
       ["https://static-cdn.example/files/tea.png", true],
     ]);
   } finally {
@@ -326,7 +308,7 @@ test("a filtered history with only one detail control stays out of receipt captu
     );
     expect(lookups.length).toBeGreaterThan(0);
     for (const lookup of lookups)
-      expect(lookup.body).toEqual({ url: `${ACCOUNT}/`, match: "exact" });
+      expect(lookup.body).toEqual({ url: page, match: "exact" });
     await options.getByRole("button", { name: "Check these orders" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({

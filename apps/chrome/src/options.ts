@@ -1334,7 +1334,6 @@ function fillIn(
   const attach =
     detected &&
     !detected.challenge &&
-    !detected.multiRecord &&
     isHttpsUrl(detected.pageUrl) &&
     tab.id !== undefined;
   act(info, "Starting…", async () => {
@@ -1848,7 +1847,7 @@ function retryParcel(
         disabled: "Turn on this carrier in settings after verification.",
         package_paused:
           "Resume package checks in Capture settings before retrying.",
-        denied: "This site is blocked in Capture settings.",
+        denied: "Cubby doesn’t open this address.",
         permission_missing:
           "Allow site access at the top of Capture before retrying.",
         verification_paused:

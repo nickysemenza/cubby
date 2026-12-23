@@ -1,7 +1,12 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { describe, expect, it } from "vite-plus/test";
 
-import { describeCharge, onlyTheseCharges, planName } from "./billing-row";
+import {
+  describeCharge,
+  hasRowOf,
+  listsCharges,
+  planName,
+} from "./billing-row";
 
 const HEADER = [
   "Date",
@@ -59,24 +64,10 @@ const history = (
 const read = (
   rows: string[][],
   { alike = 1, header = HEADER }: { alike?: number; header?: string[] } = {},
-) =>
-  describeCharge(
-    onlyTheseCharges(history([header, ...rows]), [CHARGE]),
-    CHARGE,
-    alike,
-  );
+) => describeCharge(history([header, ...rows]), CHARGE, alike);
 const PLAIN = { name: "Kiln Watch Plan", cardEndings: ["4242"] };
 
 describe("a store's billing history", () => {
-  it("keeps the fitting row and nothing else of the page", () => {
-    const kept = onlyTheseCharges(history([HEADER, OTHER, row(), OTHER]), [
-      CHARGE,
-    ]);
-    expect(kept.tables).toEqual([{ rows: [HEADER, row()] }]);
-    expect(kept.finalUrl).toBe("https://studio.example/billing");
-    expect(JSON.stringify(kept)).not.toMatch(/Glaze|February|Synthetic/u);
-  });
-
   it.each([
     ["an order list", history([HEADER, row()], { kind: "order_list" })],
     [
@@ -100,8 +91,9 @@ describe("a store's billing history", () => {
         ["x", "y"],
       ]),
     ],
-  ])("leaves %s as it is, and books nothing from it", (_, page) => {
-    expect(onlyTheseCharges(page, [CHARGE])).toBe(page);
+  ])("takes %s for no billing history", (_, page) => {
+    expect(listsCharges(page)).toBe(false);
+    expect(hasRowOf(page, CHARGE)).toBe(false);
     expect(describeCharge(page, CHARGE, 1)).toMatchObject({
       reason: "page_unusable",
     });
@@ -201,8 +193,22 @@ describe("a store's billing history", () => {
 
   it("leaves a row that could go on where Capture stopped reading", () => {
     const full = Array.from({ length: 38 }, () => OTHER);
+    const cut = {
+      reason: "row_unclear",
+      doubt: expect.stringContaining("longer than Capture reads"),
+    };
     expect(read([row(), ...full])).toEqual(PLAIN);
-    expect(read([...full, row()])).toMatchObject({ reason: "row_unclear" });
+    expect(read([...full, row()])).toMatchObject(cut);
+    // The row may be on in a second table that was cut before it.
+    const page = history([HEADER, row()]);
+    const second = { rows: [HEADER, ...full, OTHER] };
+    expect(
+      describeCharge({ ...page, tables: [...page.tables, second] }, CHARGE, 1),
+    ).toMatchObject(cut);
+    // Only its text was cut, which says nothing about the table.
+    expect(describeCharge({ ...page, truncated: true }, CHARGE, 1)).toEqual(
+      PLAIN,
+    );
   });
 
   it("compares a plan's name without its note", () => {

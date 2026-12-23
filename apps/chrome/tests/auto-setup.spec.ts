@@ -118,7 +118,7 @@ test("starting up removes saved order-history addresses and keeps what the membe
 test("tracking host safety blocks denied and unpermitted sites and caps effective origins at 20", async () => {
   const harness = await launch("restricted");
   try {
-    const deniedOrigin = "https://blocked.example";
+    const deniedOrigin = "https://login.blocked.example";
     const autoOrigins = Array.from(
       { length: 12 },
       (_, idx) => `https://auto-${idx + 1}.carrier.example`,

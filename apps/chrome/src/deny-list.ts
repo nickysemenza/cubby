@@ -8,8 +8,7 @@ import {
 } from "@cubby/schemas/values/safe-page-url";
 /**
  * Pages the extension leaves alone: non-https protocols, local/private hosts,
- * explicit auth endpoints (`/login`, `/oauth`, etc.) and any member-supplied
- * `extraDenied` list. No hardcoded site blocklist is applied.
+ * and explicit auth endpoints (`/login`, `/oauth`, etc.).
  */
 
 /** Leading host labels that mark a dedicated sign-in or internal host. */
@@ -35,12 +34,6 @@ export function hostOf(rawUrl: string): string | null {
   }
 }
 
-/** True when `host` is `domain` or one of its subdomains. */
-export function hostMatches(host: string, domain: string): boolean {
-  const normalized = domain.toLowerCase().replace(/^\*?\./u, "");
-  return host === normalized || host.endsWith("." + normalized);
-}
-
 /** The registrable-ish domain shown to the member, e.g. `www.shop.com` → `shop.com`. */
 export function displayDomain(rawUrl: string): string {
   const host = hostOf(rawUrl) ?? "";
@@ -51,13 +44,9 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
 
 /**
  * Whether the extension must leave `rawUrl` alone. Non-https pages, IP and
- * private hosts, the built-in list and `extraDenied` (Cubby's effective list)
- * are all denied.
+ * private hosts, and sign-in pages are all denied.
  */
-export function isDeniedUrl(
-  rawUrl: string | undefined,
-  extraDenied: readonly string[] = [],
-): boolean {
+export function isDeniedUrl(rawUrl: string | undefined): boolean {
   if (!rawUrl) return true;
   let url: URL;
   try {
@@ -72,28 +61,22 @@ export function isDeniedUrl(
   if (DENIED_HOST_PREFIXES.some((prefix) => host.startsWith(prefix)))
     return true;
   if (DENIED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
-  if (extraDenied.some((domain) => hostMatches(host, domain))) return true;
   return DENIED_PATH.test(url.pathname);
 }
 
 /** Only for handing an existing inactive tab to its owner. This must never
  * grant permission to read a sign-in page, follow a link or open a new tab. */
-export function verificationDestination(
-  source: string,
-  landed: string,
-  denied: readonly string[],
-) {
+export function verificationDestination(source: string, landed: string) {
   const from = URL.parse(source);
   const to = URL.parse(landed);
   if (
     !from ||
     !to ||
-    isDeniedUrl(source, denied) ||
+    isDeniedUrl(source) ||
     to.protocol !== "https:" ||
     to.username ||
     to.password ||
-    to.port ||
-    denied.some((domain) => hostMatches(to.hostname, domain))
+    to.port
   )
     return false;
   if (from.origin === to.origin) return true;
@@ -232,7 +215,6 @@ const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
 export function safeOrderDetailUrl(
   rawUrl: string,
   listUrl: string,
-  extraDenied: readonly string[] = [],
   scope: "store" | "observed" = "store",
   printedOrderId?: string,
 ): boolean {
@@ -251,7 +233,7 @@ export function safeOrderDetailUrl(
     url.username ||
     url.password ||
     url.port ||
-    isDeniedUrl(url.href, extraDenied) ||
+    isDeniedUrl(url.href) ||
     // Only a paired order reference from a commanded read may cross hosts.
     // This never extends the store scope for unattended checks.
     (scope === "observed"

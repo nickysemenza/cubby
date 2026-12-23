@@ -70,12 +70,12 @@ export type PageInspection = {
   storeHost: string | null;
   /**
    * Refund, return, cancellation, adjustment and status lines the page
-   * prints, normalized; part of the receipt fingerprint, never sent.
+   * prints, normalized; part of the receipt fingerprint.
    */
   statusCues: string[];
   /**
    * Every JSON-LD Order's and Invoice's facts (status, payment, prices,
-   * items); part of the receipt fingerprint, never sent.
+   * items); part of the receipt fingerprint.
    */
   orderFacts: unknown[];
   /** The page reads as a finished receipt: lines, an Order, or a total. */

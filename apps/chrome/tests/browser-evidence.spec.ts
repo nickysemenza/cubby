@@ -1668,14 +1668,11 @@ test("a sibling sign-in redirect stays available for member verification only", 
 test("human verification never grants Capture access or follows lookalikes", () => {
   const source = "https://www.store.example/purchases";
   const signin = "https://signin.store.example/login";
-  expect(verificationDestination(source, signin, [])).toBe(true);
+  expect(verificationDestination(source, signin)).toBe(true);
   expect(isDeniedUrl(signin)).toBe(true);
   expect(isDeniedUrl("https://www.store.example/checkpoint/continue")).toBe(
     true,
   );
-  expect(
-    verificationDestination(source, signin, ["signin.store.example"]),
-  ).toBe(false);
   for (const url of [
     "https://signin.store.example.invalid/",
     "https://user@signin.store.example/",
@@ -1683,7 +1680,7 @@ test("human verification never grants Capture access or follows lookalikes", () 
     "https://signin.store.example:444/",
     "https://other.store.example/signin",
   ])
-    expect(verificationDestination(source, url, [])).toBe(false);
+    expect(verificationDestination(source, url)).toBe(false);
 });
 
 const nativeProbe = (
@@ -1973,23 +1970,20 @@ test("local check diagnostics explain the current grant without leaking parcel d
   }
 });
 
-test("local check diagnostics distinguish missing site access from a denied site", async () => {
+test("local check diagnostics distinguish missing site access from an address Capture never opens", async () => {
   const harness = await launch("restricted", { nativeProbe: true });
   try {
-    harness.mock.setConfig((config) => {
-      config.settings.deniedDomains = ["ups.com"];
-    });
     await connect(harness);
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
-        "trackingChoice:https://www.ups.com": "on",
+        "trackingChoice:https://login.carrier.example": "on",
         "trackingChoice:https://www.fedex.com": "on",
       }),
     );
     expect(await nativeProbe(harness)).toMatchObject({
       data: {
         sites: expect.arrayContaining([
-          { origin: "https://www.ups.com", status: "denied" },
+          { origin: "https://login.carrier.example", status: "denied" },
           { origin: "https://www.fedex.com", status: "permission_missing" },
         ]),
       },

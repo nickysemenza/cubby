@@ -5,12 +5,12 @@
 //! it into the tab). Everything after that, in the service worker and again on
 //! the Cubby server, runs here so both sides agree byte for byte:
 //!
-//! - [`redact`]: text redaction, strict percent-decoding and URL sanitizing;
+//! - [`redact`]: strict percent-decoding and URL sanitizing;
 //! - [`order_id`]: order-number keys and labeled order-number extraction;
 //! - [`classify`]: page inspection (kind, ranked order ids, lines, total) and
 //!   settlement cues;
 //! - [`fingerprint`]: the deterministic receipt fingerprint;
-//! - [`jsonld`]: the strict JSON-LD allowlist.
+//! - [`jsonld`]: the JSON-LD allowlist.
 //!
 //! The semantics follow the extension's JavaScript exactly, including
 //! JavaScript's ASCII `\d`/`\w`/`\b`, its whitespace set, its UTF-16 string
