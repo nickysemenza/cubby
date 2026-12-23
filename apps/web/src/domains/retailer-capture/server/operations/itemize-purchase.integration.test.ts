@@ -3160,7 +3160,17 @@ Visa ending in 4242 $61.39`;
     });
   });
 
-  describe("with a discount the printed prices already contain", () => {
+  // Text mails print a row on one line, or each cell on its own.
+  const LAYOUTS = {
+    row: (text: string) => text,
+    cell: (text: string) =>
+      text
+        .replace(/(?<=\S) (?=\(?-?\$\d)/gu, "\n")
+        .replace("You saved\n", "You saved ")
+        .replaceAll("\n", "\r\n\r\n"),
+  };
+  describe.each(["row", "cell"] as const)("one line per %s", (layout) => {
+    // The printed prices already contain the discount.
     // A shop builder's text mail: the shipping price is the reduced one.
     const ROW = "3.00 USD (-$3.00)";
     const MAIL = `Order details
@@ -3224,7 +3234,7 @@ Visa ending in 4242 $61.39`;
       const home = await household();
       const target = await bankPurchase(home, { amount });
       const { itemize } = await repairRun(home, target, {
-        page: { text },
+        page: { text: LAYOUTS[layout](text) },
         reading: claimAsExtraction(read),
       });
       const result = await itemize({ order: claimed });
@@ -3321,6 +3331,14 @@ Visa ending in 4242 $61.39`;
         },
       ],
       [
+        "ignores an invisible character after the price that names it",
+        {
+          text: page("3.00 USD\u2060 (-$3.00)"),
+          claimed: order([row]),
+          result: books("3.00 USD"),
+        },
+      ],
+      [
         "refuses a claim without a discount that still comes off",
         {
           text: page("Discount -$3.00", "58.39"),
@@ -3389,7 +3407,14 @@ Visa ending in 4242 $61.39`;
           result: books(null, "Discount", "Gift wrap"),
         },
       ],
-      ...["Gift wrap $3.00", "Gift wrap\n$3.00", "Shipping cover $3.00"].map(
+      ...[
+        "Gift wrap $3.00",
+        "Gift wrap\n$3.00",
+        "Shipping cover $3.00",
+        "Gift wrap $5.00\n$3.00",
+        "Gift wrap $5.00\n$3.00\n$0.00",
+        "Gift wrap $3.00\n-$3.00\nPromo",
+      ].map(
         (
           missed,
         ): [string, { text: string; claimed: Claim; result: string }] => [
@@ -3442,7 +3467,7 @@ Visa ending in 4242 $61.39`;
       const target = await bankPurchase(home, { amount: 61.39 });
       const before = await stateOf(target.id);
       const { itemize, reads } = await repairRun(home, target, {
-        page: { text: MAIL },
+        page: { text: LAYOUTS[layout](MAIL) },
         reading: claimAsExtraction(order([row])),
       });
       const receipt = applied(await itemize({ order: order([row]) }));

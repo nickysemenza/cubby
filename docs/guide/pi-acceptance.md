@@ -725,7 +725,8 @@ sum. Cubby now settles it by arithmetic, so the instructions stay as they were a
 Pi marks nothing.
 [Integration tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase.integration.test.ts)
 cross what the claim lists with what the reader lists, and cover discounts that
-still come off.
+still come off. They run with one line per row and with one line per cell, as the
+real mails have it.
 
 | Invented mail, both readers with their real prompts  | Runs | Discount listed | Right on the first answer |
 | ---------------------------------------------------- | ---: | --------------: | ------------------------: |
@@ -736,10 +737,11 @@ still come off.
 Reproduce Pi's runs with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1` and
 `-t "Pi claims a mail"` on the coordinator tests linked above.
 
-**Proof gap.** One layout, through the Codex CLI and not the Gateway, and Pi and
-the real reader ran apart. If both miss a printed charge that costs exactly what
-the discount takes off, a real discount looks included. Cubby refuses that when
-the charge has its own row below the subtotal. Totals never change.
+**Proof gap.** The table's runs had one line per row, went through the Codex CLI
+and not the Gateway, and Pi and the real reader ran apart. If both miss a printed
+charge that costs exactly what the discount takes off, a real discount looks
+included. Cubby refuses that when the charge has its own row below the subtotal.
+Totals never change.
 
 ### Worker memory checkpoints
 

@@ -58,6 +58,8 @@ const words = (value: string) =>
     .replace(/[\u2018\u2019]/gu, "'")
     .replace(/[\u201C\u201D]/gu, '"')
     .replace(/[\u2010-\u2015\u2212]/gu, "-")
+    // Prints nothing. Shop builders' mails have it after a price.
+    .replaceAll("\u2060", "")
     .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();
@@ -449,12 +451,23 @@ export function withoutIncluded(
     ...order.lines.map(({ title, amount }) => ({ label: title, amount })),
     ...order.charges,
   ].filter(({ amount }) => Math.abs(toCents(amount!)) === off);
+  const takesOff = (line: string) =>
+    printedAmounts(line.match(TAKEN_OFF)?.join(" ") ?? "").has(off);
   let label = "";
-  const isStray = (line: string) => {
+  const isStray = (line: string, index: number, rows: string[]) => {
     label = says(line) || label;
+    // A row named by its price, "3.00 USD" and then "(-$3.00)". Under a name
+    // that still waits for its amount it is a charge.
+    const [before = "", , next = ""] = rows.slice(Math.max(index - 1, 0));
+    const isName =
+      !says(line) &&
+      printedAmounts(before).size &&
+      !says(next) &&
+      takesOff(next);
     return (
       printedAmounts(line).has(off) &&
-      !printedAmounts(line.match(TAKEN_OFF)?.join(" ") ?? "").has(off) &&
+      !takesOff(line) &&
+      !isName &&
       !SAVED.test(label) &&
       !named.some((own) => says(own.label) === label)
     );
