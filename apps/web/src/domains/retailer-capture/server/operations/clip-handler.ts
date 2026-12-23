@@ -1,5 +1,4 @@
 import {
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
   type BrowserClipDestination,
   type BrowserClipInput,
@@ -476,8 +475,6 @@ function resolveDestination(
 }
 
 type ClipContext = {
-  /** Member deny list. */
-  deniedDomains: readonly string[];
   ports: ClipPorts;
 };
 
@@ -494,17 +491,13 @@ export async function handleClip(
   const host = normalizeBrowserDomain(input.pageUrl);
   if (
     !host ||
-    [input.canonicalUrl, input.orderLocatorUrl].some((url) => {
-      const other = url ? normalizeBrowserDomain(url) : null;
-      return (
-        !!url && (!other || isDeniedBrowserHost(other, context.deniedDomains))
-      );
-    }) ||
-    isDeniedBrowserHost(host, context.deniedDomains)
+    [input.canonicalUrl, input.orderLocatorUrl].some(
+      (url) => !!url && !normalizeBrowserDomain(url),
+    )
   )
     throw new ClipRefusal(
       "domain_denied",
-      "Cubby never reads pages on this domain.",
+      "Cubby cannot read this page's address.",
     );
   const trigger: BrowserClipTrigger = input.trigger ?? "manual";
   const hasExplicitTarget = Boolean(
@@ -632,8 +625,8 @@ export function titlesMatch(left: string, right: string): boolean {
  *   across groups or invented).
  * - `line.sku` is kept only when the trimmed SKU string appears literally
  *   (case-insensitive) in at least one cited block's text.
- * - Every `productUrl` must pass `safeStoreUrl` (same-store HTTPS, undenied).
- * - Every `imageUrl` must pass `safeImageUrl` (public HTTPS, undenied), and
+ * - Every `productUrl` must pass `safeStoreUrl` (same-store HTTPS).
+ * - Every `imageUrl` must pass `safeImageUrl` (public HTTPS), and
  *   `stagedMediaKey` is kept only beside a verified `imageUrl` and assigned to
  *   at most one line (one-time reservation safety).
  */
@@ -641,10 +634,6 @@ export function resolveEvidenceBindings(
   order: BrowserExtractedOrder,
   evidenceDoc: BrowserEvidenceDocument | undefined,
   pageHost: string,
-  store: {
-    vendorDomains: readonly string[];
-    deniedDomains: readonly string[];
-  } = { vendorDomains: [], deniedDomains: [] },
 ): {
   lineLinks: Map<number, LineLinks>;
   boundLines: BrowserLineEvidence[];
@@ -709,11 +698,7 @@ export function resolveEvidenceBindings(
         (directLinkIds.has(candidate.id) ||
           (singleGroup !== undefined && candidate.groupId === singleGroup));
       if (authorized) {
-        const verified = safeStoreUrl(
-          candidate.href,
-          pageHost,
-          store.deniedDomains,
-        );
+        const verified = safeStoreUrl(candidate.href, pageHost);
         if (verified) productUrl = verified;
       }
     }
@@ -727,7 +712,7 @@ export function resolveEvidenceBindings(
         (directImageIds.has(candidate.id) ||
           (singleGroup !== undefined && candidate.groupId === singleGroup));
       if (authorized) {
-        const verified = safeImageUrl(candidate.url, store.deniedDomains);
+        const verified = safeImageUrl(candidate.url);
         if (verified) {
           imageUrl = verified;
           if (
@@ -778,12 +763,10 @@ export function resolveEvidenceBindings(
 function safeStoreUrl(
   value: string | undefined,
   pageHost: string,
-  deniedDomains: readonly string[],
 ): string | null {
   const url = value ? verifiedPageUrl(value) : null;
   const linkHost = url ? normalizeBrowserDomain(new URL(url).hostname) : null;
-  if (!url || !linkHost || isDeniedBrowserHost(linkHost, deniedDomains))
-    return null;
+  if (!url || !linkHost) return null;
   return sameStoreOrigin(linkHost, pageHost) ? url : null;
 }
 
@@ -791,16 +774,13 @@ const PRIVATE_IMAGE_HOST_SUFFIX =
   /(?:^|\.)(?:localhost|local|internal|intranet|corp|lan|arpa)$/u;
 
 /**
- * A verified public HTTPS image URL on any non-denied host: rejects IPs,
+ * A verified public HTTPS image URL: rejects IPs,
  * custom ports, loopback/private suffixes (`localhost`, `.local`, `.internal`,
- * `.arpa`, etc.) and denied domains. The server fetches only a recipe's
+ * `.arpa`, etc.). The server fetches only a recipe's
  * `coverUrls`; for the rest the browser staged verified image bytes to R2 with
  * `credentials: "omit"`.
  */
-export function safeImageUrl(
-  value: string | undefined,
-  deniedDomains: readonly string[],
-): string | null {
+export function safeImageUrl(value: string | undefined): string | null {
   const url = value ? verifiedPageUrl(value) : null;
   if (!url) return null;
   const parsed = new URL(url);
@@ -809,8 +789,7 @@ export function safeImageUrl(
   if (
     !linkHost ||
     !registrableDomain(linkHost) ||
-    PRIVATE_IMAGE_HOST_SUFFIX.test(linkHost) ||
-    isDeniedBrowserHost(linkHost, deniedDomains)
+    PRIVATE_IMAGE_HOST_SUFFIX.test(linkHost)
   )
     return null;
   return url;
@@ -1267,7 +1246,7 @@ async function resolveOrderConflictCues(
 }
 
 async function readAndEnrichOrder(
-  { ports, deniedDomains }: ClipContext,
+  { ports }: ClipContext,
   input: BrowserClipInput,
   host: string,
   ctx: {
@@ -1345,7 +1324,6 @@ async function readAndEnrichOrder(
     extracted,
     input.evidenceDoc,
     host,
-    { vendorDomains: [...ctx.vendor.domains], deniedDomains },
   );
   // Never record a fingerprint on enrich-only exit: money was not compared.
   return enrichExisting(
@@ -1378,7 +1356,7 @@ const addsNothingTo = (
   lacksOnlyPaidAmount(order);
 
 async function clipOrder(
-  { ports, deniedDomains }: ClipContext,
+  { ports }: ClipContext,
   input: BrowserClipInput,
   host: string,
 ): Promise<ClipBody> {
@@ -1452,7 +1430,7 @@ async function clipOrder(
     (await receiptFingerprint(input, knownOrderId)) ??
     (input.receiptFingerprint ? `client:${input.receiptFingerprint}` : null);
 
-  const preRead = await answerBeforeRead({ ports, deniedDomains }, input, {
+  const preRead = await answerBeforeRead({ ports }, input, {
     cues,
     memory,
     existing,
@@ -1467,7 +1445,7 @@ async function clipOrder(
   if (preRead.kind === "answered") return preRead.body;
 
   if (preRead.kind === "read_to_enrich") {
-    return readAndEnrichOrder({ ports, deniedDomains }, input, host, {
+    return readAndEnrichOrder({ ports }, input, host, {
       vendor,
       existing,
       pageOrderId,
@@ -1508,15 +1486,10 @@ async function clipOrder(
   const conservation = conservationRefusal(extracted);
 
   if (!vendor) return heldBody([`vendor_${store.kind}`], extracted);
-  const storeHosts = {
-    vendorDomains: [...vendor.domains],
-    deniedDomains,
-  };
   const { lineLinks, boundLines } = resolveEvidenceBindings(
     extracted,
     input.evidenceDoc,
     host,
-    storeHosts,
   );
 
   const effectiveFingerprint =

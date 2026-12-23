@@ -136,7 +136,6 @@ import { signedInSince } from "../repo/browser-evidence";
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
 import { reserveBrowserMedia } from "../repo/media-reservations";
-import { updateMemberSettings } from "../repo/settings";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import { answerRepairQuestion } from "./answer-repair-question";
 import {
@@ -1855,21 +1854,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await signedIn(oak)).toBeGreaterThan(0);
     });
 
-    it("sends nothing once the member blocks the store", async () => {
-      const { home, code } = await started();
-      const { id } = await load(code);
-      await updateMemberSettings(ctx.db, home.primary.member, {
-        deniedDomains: [HOST],
-      });
-      expect(await loadActivePurchaseRepairRun(ctx.db, id)).toBeNull();
-      await finish(code);
-      await updateMemberSettings(ctx.db, home.primary.member, {
-        deniedDomains: [],
-      });
-      expect(await loadActivePurchaseRepairRun(ctx.db, id)).not.toBeNull();
-    });
-
-    it("shows its member the page after it ended, and no blocked store", async () => {
+    it("shows its member the page after it ended", async () => {
       const { home, code } = await started();
       const { id, dispatchEventId } = await load(code);
       await visit(code, pageOf("SYN-1001"));
@@ -1881,22 +1866,17 @@ describe("a repair Run that Cubby starts by itself", () => {
         dispatchEventId,
         failureCode: "agent_transient",
       });
-      const page = async () =>
-        readMemberPage(
-          ctx.db,
-          id,
-          dispatchEventId,
-          await browserPageReference(command.id),
-        );
-      expect((await page()).observation?.text).toBe("Order SYN-1001");
+      const page = await readMemberPage(
+        ctx.db,
+        id,
+        dispatchEventId,
+        await browserPageReference(command.id),
+      );
+      expect(page.observation?.text).toBe("Order SYN-1001");
       expect(
         (await readBrowserCommand(ctx.db, id, { commandId: command.id }))
           .observation,
       ).toBeNull();
-      await updateMemberSettings(ctx.db, home.primary.member, {
-        deniedDomains: [HOST],
-      });
-      expect((await page()).observation).toBeNull();
     });
 
     it("notes no sign-in on a page a member's own Run had cancelled", async () => {
@@ -4831,21 +4811,6 @@ Visa ending in 5555 $20.00`;
         await dated(shiftPlainDate(today(), -1));
         expect((await load(await home.admit())).input).toHaveProperty("search");
         expect(code).not.toBeNull();
-      });
-
-      it("searches no store its member blocked", async () => {
-        const { home, code } = await searching();
-        const block = (deniedDomains: string[]) =>
-          updateMemberSettings(ctx.db, home.primary.member, { deniedDomains });
-        await block([HOST]);
-        // One that had started opens nothing, not even its first page.
-        expect(await visit(code, pageOf(KNOWN))).toMatchObject({
-          status: "refused",
-        });
-        await q().delete(run).where(eq(run.shortcode, code!));
-        expect(await home.admit()).toBeNull();
-        await block([]);
-        expect(await home.admit()).not.toBeNull();
       });
 
       it("gives way to its member's own Run at the account", async () => {

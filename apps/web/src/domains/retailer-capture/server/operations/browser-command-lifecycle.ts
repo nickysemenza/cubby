@@ -28,7 +28,6 @@ import {
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
 import {
   browserHostMatchesDomain,
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
@@ -83,11 +82,7 @@ import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
 import { onlyTheseCharges } from "../policy/billing-row";
-import {
-  effectiveDeniedDomains,
-  isAllowedBrowserHost,
-  isForbiddenBrowserHost,
-} from "../policy/browser-policy";
+import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
 import { provenCard, provesTotal } from "../policy/printed-order";
 import {
@@ -118,7 +113,6 @@ import {
 } from "../repo/repair-receipt";
 import { BROWSER_AWAY } from "../repo/repair-retry";
 import { repairLeftWork } from "../repo/repair-writes";
-import { readMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -142,14 +136,9 @@ export function parseVerifiedBrowserUrl(
 export function isOriginAllowedForRun(
   host: string,
   allowedOrigins: readonly string[],
-  settings: Awaited<ReturnType<typeof readMemberSettings>>,
 ): boolean {
   const normalized = normalizeBrowserDomain(host);
   if (!normalized || isForbiddenBrowserHost(normalized)) return false;
-  if (isDeniedBrowserHost(normalized, effectiveDeniedDomains(settings))) {
-    return false;
-  }
-  if (!isAllowedBrowserHost(normalized, settings)) return false;
   if (allowedOrigins.length === 0) return false;
   return allowedOrigins.some(
     (domain) => domain !== "*" && browserHostMatchesDomain(normalized, domain),
@@ -159,7 +148,6 @@ export function isOriginAllowedForRun(
 export function scopeObservationLinks(
   observation: BrowserCommandObservation,
   allowedOrigins: readonly string[],
-  settings: Awaited<ReturnType<typeof readMemberSettings>>,
 ): BrowserCommandObservation {
   const byRef = new Map<string, URL[]>();
   const duplicateRefs = new Set<string>();
@@ -175,7 +163,7 @@ export function scopeObservationLinks(
     if (
       duplicateRefs.has(link.ref) ||
       !parsed ||
-      !isOriginAllowedForRun(parsed.hostname, allowedOrigins, settings)
+      !isOriginAllowedForRun(parsed.hostname, allowedOrigins)
     )
       return [];
     allowed.set(link.ref, parsed.href);
@@ -937,7 +925,6 @@ function repeatedCommand(
   input: z.output<typeof enqueueBrowserCommandInput>,
   url: string,
   allowedOrigins: Parameters<typeof scopeObservationLinks>[1],
-  settings: Parameters<typeof scopeObservationLinks>[2],
 ) {
   if (
     existing.generation !== input.generation ||
@@ -954,11 +941,7 @@ function repeatedCommand(
     return {
       status: "already_completed" as const,
       commandId: existing.id,
-      observation: scopeObservationLinks(
-        existing.observation,
-        allowedOrigins,
-        settings,
-      ),
+      observation: scopeObservationLinks(existing.observation, allowedOrigins),
     };
   }
   if (
@@ -1009,17 +992,10 @@ export async function enqueueBrowserCommand(
         "URL failed Cubby's verifiedPageUrl safety policy (only safe read-only HTTPS page URLs are allowed).",
     };
   }
-  const settings = await readMemberSettings(db, loaded.member);
-  if (
-    !isOriginAllowedForRun(
-      parsedUrl.hostname,
-      loaded.input.allowedOrigins,
-      settings,
-    )
-  ) {
+  if (!isOriginAllowedForRun(parsedUrl.hostname, loaded.input.allowedOrigins)) {
     return {
       status: "refused" as const,
-      reason: `Host ${parsedUrl.hostname} is outside this Purchase's approved origins or is denied.`,
+      reason: `Host ${parsedUrl.hostname} is outside this Purchase's approved origins.`,
     };
   }
   const kind = await authorizedVisitKind(db, loaded, {
@@ -1125,7 +1101,6 @@ export async function enqueueBrowserCommand(
         input,
         parsedUrl.href,
         loaded.input.allowedOrigins,
-        settings,
       );
 
     const targetGrantId =
@@ -1199,7 +1174,6 @@ export async function enqueueBrowserCommand(
           observation: scopeObservationLinks(
             hit.observation,
             loaded.input.allowedOrigins,
-            settings,
           ),
         };
     }
@@ -1327,16 +1301,11 @@ export async function scopedObservation(
   loaded: NonNullable<Awaited<ReturnType<typeof loadRepairRun>>>,
 ) {
   if (!row.observation) return null;
-  const settings = await readMemberSettings(db, loaded.member);
   for (const raw of new Set([row.url, row.observation.finalUrl])) {
     const parsed = parseVerifiedBrowserUrl(raw);
     if (
       !parsed ||
-      !isOriginAllowedForRun(
-        parsed.hostname,
-        loaded.input.allowedOrigins,
-        settings,
-      )
+      !isOriginAllowedForRun(parsed.hostname, loaded.input.allowedOrigins)
     )
       return null;
     if (
@@ -1345,11 +1314,7 @@ export async function scopedObservation(
     )
       return null;
   }
-  return scopeObservationLinks(
-    row.observation,
-    loaded.input.allowedOrigins,
-    settings,
-  );
+  return scopeObservationLinks(row.observation, loaded.input.allowedOrigins);
 }
 
 // Never initiate navigation here. A newer command, even a failed reread,
@@ -1568,7 +1533,6 @@ export async function claimNextBrowserCommand(
         ),
       );
 
-    const settings = await readMemberSettings(tx, grant.member);
     const candidates = await q
       .select({
         command: browserAgentCommand,
@@ -1618,7 +1582,6 @@ export async function claimNextBrowserCommand(
         isOriginAllowedForRun(
           parsedUrl.hostname,
           parsedRunInput.data.allowedOrigins,
-          settings,
         );
       const target = ok
         ? { input: parsedRunInput.data, member: grant.member, run }
@@ -1739,7 +1702,6 @@ export async function reportBrowserCommandResult(
   now = new Date(),
 ): Promise<BrowserAgentCommandResultOut> {
   const input = browserAgentCommandResultInput.parse(rawInput);
-  const settings = await readMemberSettings(db, grant.member);
 
   const settled = await withGrantFence(db, grant, async (tx) => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);
@@ -1821,7 +1783,6 @@ export async function reportBrowserCommandResult(
         isOriginAllowedForRun(
           finalParsed.hostname,
           loaded.input.allowedOrigins,
-          settings,
         );
       const walk = searchInput(loaded.input);
       const admission =
@@ -1894,7 +1855,6 @@ export async function reportBrowserCommandResult(
           (kept && kept.page) ||
             (await withoutOtherCharges(tx, loaded, input.observation)),
           loaded.input.allowedOrigins,
-          settings,
         ),
         ...(input.captureMs && { captureMs: input.captureMs }),
         // The last claim stamps updatedAt. Use server clocks so a device

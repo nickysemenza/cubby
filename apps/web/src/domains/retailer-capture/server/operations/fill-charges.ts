@@ -1,7 +1,6 @@
-import {
-  isDeniedBrowserHost,
-  type BrowserQuickActionInput,
-  type BrowserQuickActionOut,
+import type {
+  BrowserQuickActionInput,
+  BrowserQuickActionOut,
 } from "@cubby/schemas/browser-companion";
 import {
   browserPageReference,
@@ -27,11 +26,9 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { createLogger } from "~/server/observability/log";
 
 import { onlyTheseCharges } from "../policy/billing-row";
-import { effectiveDeniedDomains } from "../policy/browser-policy";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { fenceGrant } from "../repo/grants";
 import { chargeLabel, memberCharges } from "../repo/open-charges";
-import { readMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import { maybeInsertSeedObservationInTx } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -57,12 +54,6 @@ export async function fillCharges(
   const started = Date.now();
   const { member } = grant;
   const { hostname, origin } = new URL(url);
-  const settings = await readMemberSettings(db, member);
-  if (isDeniedBrowserHost(hostname, effectiveDeniedDomains(settings)))
-    throw new ClipRefusal(
-      "domain_denied",
-      "Cubby does not read pages on this site.",
-    );
   const page: BrowserCommandObservation = {
     url,
     finalUrl: url,
@@ -156,7 +147,6 @@ export async function fillCharges(
             generation,
             targetGrantId: grant.grantId,
             input,
-            settings,
           });
           const done = await work(inTx, { runId, generation });
           await tx

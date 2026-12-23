@@ -65,8 +65,7 @@ export async function repairShopScope(
   if (!seller?.name || seller.name.length > 200) return null;
   const domains: string[] = [];
   const host = seller.website && URL.parse(seller.website)?.hostname;
-  if (host && approvalScope(host, { deniedDomains: [] }))
-    domains.push(host.replace(/^www\./u, ""));
+  if (host && approvalScope(host)) domains.push(host.replace(/^www\./u, ""));
   const focus = account?.focusOrderIds?.map(normalizeOrderKey);
   const single =
     !account ||

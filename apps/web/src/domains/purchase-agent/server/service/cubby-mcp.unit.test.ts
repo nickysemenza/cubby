@@ -2215,10 +2215,6 @@ it.runIf(
       await import("@cubby/schemas/browser-repair");
     const { normalizeBrowserDomain } =
       await import("@cubby/schemas/values/browser-domains");
-    const { DEFAULT_BROWSER_COMPANION_SETTINGS } =
-      await import("@cubby/schemas/browser-companion");
-    const { resolveBrowserSettings } =
-      await import("~/domains/retailer-capture/server/policy/browser-policy");
     const { scopeObservationLinks } =
       await import("~/domains/retailer-capture/server/operations/browser-command-lifecycle");
     const parsed = z
@@ -2249,11 +2245,10 @@ it.runIf(
       observation.incomplete
     )
       throw Error("Expected a readable history with destinations");
-    const settings = resolveBrowserSettings(DEFAULT_BROWSER_COMPANION_SETTINGS);
-    const denied = scopeObservationLinks(observation, [], settings);
+    const denied = scopeObservationLinks(observation, []);
     expect(denied.links.length).toBe(0);
     expect(denied.positions?.length ?? 0).toBe(0);
-    const scoped = scopeObservationLinks(observation, [domain], settings);
+    const scoped = scopeObservationLinks(observation, [domain]);
     const { preview } = await readHistoryPreview(scoped);
     const { preview: automatic } = await readHistoryPreview(
       scoped,

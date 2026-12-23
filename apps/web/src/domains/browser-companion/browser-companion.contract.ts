@@ -1,9 +1,7 @@
 import {
   browserCompanionOverview,
-  browserCompanionSettings,
   revokeBrowserCompanionGrantInput,
   revokeBrowserCompanionGrantOut,
-  updateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
 import { z } from "zod";
 
@@ -33,13 +31,6 @@ export const browserCompanionContract = defineContract(
       note: "Disables a browser installation; member-only management",
       input: revokeBrowserCompanionGrantInput,
       output: revokeBrowserCompanionGrantOut,
-      invalidates: ["browserCompanion"],
-    }),
-    updateSettings: mutation({
-      native: { method: "updateBrowserCompanionSettings" },
-      note: "The member's own capture consent and domain approvals; set only by the member",
-      input: updateMemberBrowserCompanionSettingsInput,
-      output: browserCompanionSettings,
       invalidates: ["browserCompanion"],
     }),
   },

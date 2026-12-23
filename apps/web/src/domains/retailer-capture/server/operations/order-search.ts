@@ -14,7 +14,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run } from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
 
-import { isAllowedBrowserHost } from "../policy/browser-policy";
+import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import { memberAccounts } from "../repo/grants";
 import { OTHER_LOGIN, provingOrder, searchFacts } from "../repo/history-walk";
 import { onAnothersCard, recordedPayments } from "../repo/recorded-payments";
@@ -26,7 +26,6 @@ import {
   type Browser,
 } from "../repo/repair-admission";
 import { paid } from "../repo/repair-retry";
-import { readMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import { memberStartedSince } from "../repo/store-stops";
 import { historyBookmark } from "./browser-command-lifecycle";
@@ -48,7 +47,6 @@ export async function nextOrderSearch(
   today: Date,
 ) {
   const { grantId, member } = browser;
-  const settings = await readMemberSettings(db, member);
   const q = repositoryQueries(db);
   const page = (which: SQL) =>
     sql`EXISTS (SELECT 1 FROM ${browserAgentCommand} page
@@ -68,7 +66,7 @@ export async function nextOrderSearch(
     const host = start && new URL(start).hostname;
     if (
       !host ||
-      !isAllowedBrowserHost(host, settings) ||
+      isForbiddenBrowserHost(host) ||
       !(await mayOpen(db, browser, account))
     )
       continue;
@@ -139,7 +137,7 @@ export async function nextOrderSearch(
     }
     const store = await resolveStoreVendor(db, member, host);
     if (
-      isAllowedBrowserHost(new URL(known.url).hostname, settings) &&
+      !isForbiddenBrowserHost(new URL(known.url).hostname) &&
       store.kind === "resolved" &&
       store.account?.vendorAccountId === account.vendorAccountId
     )

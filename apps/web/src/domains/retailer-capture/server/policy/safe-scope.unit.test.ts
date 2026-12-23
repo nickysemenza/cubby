@@ -1,11 +1,6 @@
-import {
-  browserClipInput,
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
-} from "@cubby/schemas/browser-companion";
+import { browserClipInput } from "@cubby/schemas/browser-companion";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
-
-import { isAllowedBrowserHost, resolveBrowserSettings } from "./browser-policy";
 
 // Every domain and URL here is synthetic.
 describe("safe page URL verifier", () => {
@@ -65,21 +60,6 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/detail?orderId=SYN-123&purchaseOrderId=ABC-123",
   ])("keeps %s", (url) => {
     expect(verifiedPageUrl(url)).toBe(url);
-  });
-});
-
-describe("denied domains on read", () => {
-  it("normalizes deniedDomains and blocks subdomains while allowing other hosts", () => {
-    const settings = resolveBrowserSettings({
-      ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-      deniedDomains: ["https://www.Blocked-Shop.test/path", "not a domain"],
-    });
-    expect(settings.deniedDomains).toEqual(["blocked-shop.test"]);
-    expect(isAllowedBrowserHost("blocked-shop.test", settings)).toBe(false);
-    expect(isAllowedBrowserHost("sub.blocked-shop.test", settings)).toBe(false);
-    expect(isAllowedBrowserHost("orders.shop.example.test", settings)).toBe(
-      true,
-    );
   });
 });
 

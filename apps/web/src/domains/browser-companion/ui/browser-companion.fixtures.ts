@@ -29,8 +29,7 @@ export const grant = (
 export const overview = (
   overrides: Partial<BrowserCompanionOverview> = {},
 ): BrowserCompanionOverview => ({
-  // New members start with nothing approved.
-  settings: { ...DEFAULT_BROWSER_COMPANION_SETTINGS },
+  settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
   grants: [],
   ...overrides,
 });
@@ -42,7 +41,7 @@ interface CaptureCall {
 
 let restoreDispatch: (() => void) | null = null;
 
-const WRITES = [browserCompanion.revokeGrant, browserCompanion.updateSettings];
+const WRITES = [browserCompanion.revokeGrant];
 
 /** Undo `stubCaptureServer`; call before the harness is disposed. */
 export function restoreCaptureServer() {
@@ -73,9 +72,6 @@ export function stubCaptureServer(
         if (target) target.revokedAt = "2026-12-13T11:00:00.000Z";
         return { revoked: Boolean(target) };
       }
-      case "browserCompanion.updateSettings":
-        Object.assign(state.settings, input);
-        return structuredClone(state.settings);
       default:
         throw new Error(`Unexpected operation: ${operation}`);
     }

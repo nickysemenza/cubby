@@ -1,8 +1,5 @@
-import type {
-  BrowserCompanionGrantSummary,
-  BrowserCompanionOverview,
-} from "@cubby/schemas/browser-companion";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
+import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { browserCompanion } from "~/integrations/tanstack-query/generated/domains/browserCompanion.gen";
 
@@ -17,33 +14,6 @@ export function useBrowserCompanionOverview() {
 
 export function useRevokeBrowserGrant() {
   return useMutation(browserCompanion.revokeGrant.mutationOptions());
-}
-
-/** Write the member's denied-domain exclusions optimistically. */
-export function useUpdateBrowserSettings() {
-  const client = useQueryClient();
-  const overviewKey = browserCompanion.overview.queryKey();
-  return useMutation(
-    browserCompanion.updateSettings.mutationOptions({
-      onMutate: async (patch) => {
-        await client.cancelQueries({ queryKey: overviewKey });
-        const previous =
-          client.getQueryData<BrowserCompanionOverview>(overviewKey);
-        if (previous)
-          client.setQueryData<BrowserCompanionOverview>(overviewKey, {
-            ...previous,
-            settings: { ...previous.settings, ...patch },
-          });
-        return { previous };
-      },
-      onError: (_error, _patch, context) => {
-        const previous = (
-          context as { previous?: BrowserCompanionOverview } | undefined
-        )?.previous;
-        if (previous) client.setQueryData(overviewKey, previous);
-      },
-    }),
-  );
 }
 
 const ACTIVE_BROWSER_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;

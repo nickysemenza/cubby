@@ -1,19 +1,13 @@
-import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
 import {
   browserCommandObservation,
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
 import { expect, it } from "vite-plus/test";
 
-import { resolveBrowserSettings } from "../policy/browser-policy";
 import { scopeObservationLinks } from "./browser-command-lifecycle";
 
 // Every domain, URL, and order ID here is synthetic.
 const allowedOrigins = ["shop.example.test"];
-const settings = resolveBrowserSettings({
-  ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-  deniedDomains: ["blocked.example.test"],
-});
 
 const orderUrl1 = "https://shop.example.test/orders/1001";
 const orderUrl2 = "https://shop.example.test/orders/1002";
@@ -58,14 +52,11 @@ function scope(rows: (typeof first)[], href: string, ref = "l2") {
       visibleOrders: [first, ...rows, sibling],
     },
     allowedOrigins,
-    settings,
   );
 }
 
 it("keeps independent orders, duplicate rows and equivalent URLs", () => {
-  expect(scopeObservationLinks(basePage, allowedOrigins, settings)).toEqual(
-    basePage,
-  );
+  expect(scopeObservationLinks(basePage, allowedOrigins)).toEqual(basePage);
   const second = { orderId: "SYN-1002", linkRef: "l2" };
   expect(scope([second], orderUrl2).visibleOrders).toEqual([
     first,
@@ -145,7 +136,7 @@ it("preserves the saved report while omitting old photo assignments from scoped 
     ],
   };
   expect(browserCommandObservation.parse(raw)).toEqual(gallery);
-  expect(scopeObservationLinks(raw, allowedOrigins, settings)).toEqual(gallery);
+  expect(scopeObservationLinks(raw, allowedOrigins)).toEqual(gallery);
   expect(raw.visibleOrders.map((row) => row.imageRefs)).toEqual([
     ["i1", "i2"],
     ["i2"],
@@ -162,7 +153,7 @@ it("keeps images but drops positions when filtering removes a link or order", ()
     page: BrowserCommandObservation,
     orders?: (typeof first)[],
   ) => {
-    const result = scopeObservationLinks(page, allowedOrigins, settings);
+    const result = scopeObservationLinks(page, allowedOrigins);
     expect(result.images).toEqual(gallery.images);
     expect(result.positions).toBeUndefined();
     expect(result.visibleOrders).toEqual(orders);

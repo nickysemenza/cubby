@@ -1,4 +1,3 @@
-import type { BrowserCompanionSettings } from "@cubby/schemas/browser-companion";
 import {
   browserCaptureMs,
   browserPageReference,
@@ -22,19 +21,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable, run } from "~/server/db/schema";
 
-import {
-  browserDisplayLabel,
-  isAllowedBrowserHost,
-  maskBlockedSites,
-  namesBlockedSite,
-} from "../policy/browser-policy";
+import { browserDisplayLabel } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 import { completedObservations } from "./repair-receipt";
 import { waitingForChrome } from "./repair-retry";
 import { readRunRepairWrites } from "./repair-writes";
-import { readMemberSettings } from "./settings";
 import { checkImportOffers } from "./unassigned-orders";
 
 /**
@@ -48,7 +41,6 @@ export async function overlayLiveBrowserRepairState(
   db: Database,
   runId: RunId,
   browserState: BrowserLiveState,
-  settings: BrowserCompanionSettings,
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
@@ -208,10 +200,8 @@ export async function overlayLiveBrowserRepairState(
   const { stagedImages: _staleStagedImages, ...restState } = browserState;
   const [repairWrites, repairAsked] = left;
   const changed = repairWritesLabel(repairWrites, repairAsked.length);
-  const shown = (value: unknown) => !namesBlockedSite(value, settings);
-  const live: BrowserLiveState = {
+  return {
     ...restState,
-    visitedPages: restState.visitedPages.filter(shown),
     ...(repairWrites.length > 0 && { repairWrites }),
     ...(repairAsked.length > 0 && { repairAsked }),
     // The proposal that ends the Run holds what is left, not what was done.
@@ -230,7 +220,6 @@ export async function overlayLiveBrowserRepairState(
           completedAt,
           pickup,
           phases,
-          host,
           ...command
         }) => {
           const elapsedMs =
@@ -250,7 +239,6 @@ export async function overlayLiveBrowserRepairState(
             pageRef: await browserPageReference(id),
             deviceLabel: browser ? await browserDisplayLabel(browser) : null,
             ...command,
-            host: isAllowedBrowserHost(host, settings) ? host : "blocked site",
             ...(elapsedMs !== undefined ? { elapsedMs } : {}),
             ...(elapsedMs !== undefined &&
               capture.success && { captureMs: capture.data }),
@@ -265,37 +253,11 @@ export async function overlayLiveBrowserRepairState(
         },
       ),
     ),
-    ...(availableStagedImages && {
-      stagedImages: Object.fromEntries(
-        Object.entries(availableStagedImages).filter(([, image]) =>
-          shown(image),
-        ),
-      ),
-    }),
-    screenshots: screenshots.filter(shown),
-    latestProposal: latestProposal && {
-      ...latestProposal,
-      proposal: shownProposal(latestProposal.proposal, settings),
-    },
+    ...(availableStagedImages ? { stagedImages: availableStagedImages } : {}),
+    ...(screenshots.length > 0 ? { screenshots } : {}),
+    ...(latestProposal !== undefined ? { latestProposal } : {}),
   };
-  return maskBlockedSites(live, settings);
 }
-
-/** A report without what it says of pages at a site its member blocks. */
-export const shownProposal = (
-  proposal: BrowserRepairProposalPayload,
-  settings: BrowserCompanionSettings,
-): BrowserRepairProposalPayload => {
-  const shown = (value: unknown) => !namesBlockedSite(value, settings);
-  return maskBlockedSites(
-    {
-      ...proposal,
-      findings: proposal.findings.filter(shown),
-      ...(proposal.leads && { leads: proposal.leads.filter(shown) }),
-    },
-    settings,
-  );
-};
 
 // Recheck older offers against the cited generation, including conflicting
 // observations. Leave the stored proposal and its approval hash intact.
@@ -388,9 +350,11 @@ export async function readRepairFindings(
     )
     .limit(1);
   if (!saved) return undefined;
-  const { summary, findings } = shownProposal(
-    await reviewedProposal(db, runId, saved.generation, saved.proposal),
-    await readMemberSettings(db, member),
+  const { summary, findings } = await reviewedProposal(
+    db,
+    runId,
+    saved.generation,
+    saved.proposal,
   );
   return {
     status: saved.status,
@@ -459,34 +423,18 @@ export async function readCaptureExchange(
       completedAt,
       ...response
     } = saved;
-    const settings = await readMemberSettings(db, member);
-    const page = response.observation;
-    const hidden = namesBlockedSite([url, page?.finalUrl], settings);
-    if (page && hidden) {
-      response.observation = null;
-      response.errorMessage ??=
-        "Capture may not read this site, so its page is hidden.";
-    }
     const seed = task === "seed";
     return {
       pageRef,
       createdAt,
       completedAt,
       seed,
-      request:
-        seed || hidden
-          ? null
-          : {
-              id,
-              runShortcode: shortcode,
-              kind,
-              url,
-              expectedHost,
-              sectionHint,
-            },
+      request: seed
+        ? null
+        : { id, runShortcode: shortcode, kind, url, expectedHost, sectionHint },
       response:
         response.observation || response.errorCode || response.errorMessage
-          ? maskBlockedSites(response, settings)
+          ? response
           : null,
     };
   }

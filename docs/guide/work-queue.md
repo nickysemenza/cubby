@@ -637,8 +637,7 @@ The order number has to be a part of the address's path. If it is only in the
 query, the vendor needs a saved order list address, which the order page must
 differ from. Any other store waits for a
 member. Everything the Run started on is checked again before each page, model
-request and write: the flag, the payment or mail, the member's
-blocked sites, the Purchase, its number, date, account and address. When one
+request and write: the flag, the payment or mail, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
 Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things
 end the stop: a later history check that finds an order there, or an order or

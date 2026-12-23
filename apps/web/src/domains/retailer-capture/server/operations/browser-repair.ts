@@ -64,10 +64,7 @@ import {
   expectsPurchaseItems,
   type ShipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
-import {
-  isDeniedBrowserHost,
-  normalizeBrowserDomain,
-} from "@cubby/schemas/values/browser-domains";
+import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -175,12 +172,7 @@ import {
 } from "~/server/http/request-context";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 
-import {
-  effectiveDeniedDomains,
-  isAllowedBrowserHost,
-  isForbiddenBrowserHost,
-  namesBlockedSite,
-} from "../policy/browser-policy";
+import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import {
   observedParcelOrders,
@@ -192,7 +184,7 @@ import {
   tokenSetCorroboratesTitle,
 } from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
-import { reviewedProposal, shownProposal } from "../repo/browser-repair-state";
+import { reviewedProposal } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
@@ -220,7 +212,6 @@ import {
   receiptStart,
 } from "../repo/repair-receipt";
 import { repairLeftWork } from "../repo/repair-writes";
-import { readMemberSettings } from "../repo/settings";
 import {
   unassignedOrders,
   unassignedBookings,
@@ -365,18 +356,13 @@ export async function maybeInsertSeedObservationInTx(args: {
   generation: string;
   targetGrantId?: string;
   input: PurchaseRepairRunInput;
-  settings: Awaited<ReturnType<typeof readMemberSettings>>;
 }) {
   const { seeded, input } = args;
   if (!seeded || seeded.challenge.detected || seeded.incomplete) return;
   const seedUrl = parseVerifiedBrowserUrl(seeded.finalUrl);
   if (
     !seedUrl ||
-    !isOriginAllowedForRun(
-      seedUrl.hostname,
-      input.allowedOrigins,
-      args.settings,
-    )
+    !isOriginAllowedForRun(seedUrl.hostname, input.allowedOrigins)
   ) {
     return;
   }
@@ -403,7 +389,6 @@ export async function maybeInsertSeedObservationInTx(args: {
           seeded,
         ),
         input.allowedOrigins,
-        args.settings,
       ),
       url: seedUrl.toString(),
       finalUrl: seedUrl.toString(),
@@ -720,7 +705,6 @@ export async function startPurchaseRepairRun(
     userId: actor.userId,
     ledgerPartyId: party.id,
   };
-  const settings = await readMemberSettings(db, member);
   const q = repositoryQueries(db);
 
   const collectOrigins = (candidates: Array<string | null | undefined>) => {
@@ -728,11 +712,7 @@ export async function startPurchaseRepairRun(
     for (const candidate of candidates) {
       if (!candidate) continue;
       const normalized = normalizeBrowserDomain(candidate);
-      if (
-        normalized &&
-        !isForbiddenBrowserHost(normalized) &&
-        !isDeniedBrowserHost(normalized, effectiveDeniedDomains(settings))
-      ) {
+      if (normalized && !isForbiddenBrowserHost(normalized)) {
         set.add(normalized);
       }
     }
@@ -858,7 +838,7 @@ export async function startPurchaseRepairRun(
     const hint =
       !initialParsed && target.orderId && allowedOrigins.length
         ? await receiptStart(db, member, target.id, async (link) => {
-            if (!isOriginAllowedForRun(link.hostname, allowedOrigins, settings))
+            if (!isOriginAllowedForRun(link.hostname, allowedOrigins))
               return null;
             const trace = await traceRedirects(
               {
@@ -882,11 +862,9 @@ export async function startPurchaseRepairRun(
       ...(input.reconciliation && { reconciliation: input.reconciliation }),
       ...(input.includedOnly && { includedOnly: true as const }),
       ...(hint &&
-        isOriginAllowedForRun(
-          new URL(hint.url).hostname,
-          allowedOrigins,
-          settings,
-        ) && { receiptStart: hint }),
+        isOriginAllowedForRun(new URL(hint.url).hostname, allowedOrigins) && {
+          receiptStart: hint,
+        }),
       purchaseId: target.id,
       purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
       initialUrl: initialParsed?.toString() ?? null,
@@ -990,7 +968,6 @@ export async function startPurchaseRepairRun(
       generation: eventId,
       targetGrantId: options?.targetGrantId,
       input: persistedRunInput,
-      settings,
     });
     return {
       runId: row.id,
@@ -2416,20 +2393,13 @@ export async function saveBrowserRepairProposal(
     .limit(1);
   if (saved) return { proposalId: input.proposalId, status: saved.status };
 
-  const [observations, settings] = await Promise.all([
-    completedObservations(db, runId, input.generation),
-    readMemberSettings(db, loaded.member),
-  ]);
+  const observations = await completedObservations(db, runId, input.generation);
 
   const allowedSource = (url: string) => {
     const parsed = parseVerifiedBrowserUrl(url);
     return (
       !!parsed &&
-      isOriginAllowedForRun(
-        parsed.hostname,
-        loaded.input.allowedOrigins,
-        settings,
-      )
+      isOriginAllowedForRun(parsed.hostname, loaded.input.allowedOrigins)
     );
   };
   const listing = repairLabel(loaded.input, observations, allowedSource);
@@ -2634,19 +2604,11 @@ export async function respondBrowserIntervention(
         "URL failed Cubby's verifiedPageUrl safety policy.",
       );
     }
-    const settings = await readMemberSettings(db, {
-      userId: actor.userId,
-      ledgerPartyId: party.id,
-    });
     const host = normalizeBrowserDomain(validatedUrl.hostname);
-    if (
-      !host ||
-      isDeniedBrowserHost(host, effectiveDeniedDomains(settings)) ||
-      !isAllowedBrowserHost(host, settings)
-    ) {
+    if (!host || isForbiddenBrowserHost(host)) {
       throw createAppError(
         "FOREIGN_ORIGIN",
-        `Host ${validatedUrl.hostname} is denied in your Chrome Capture settings.`,
+        `Host ${validatedUrl.hostname} is not a site Capture can read.`,
       );
     }
 
@@ -2702,7 +2664,7 @@ export async function respondBrowserIntervention(
         ...parsed.data,
         receiptStart: undefined,
         initialUrl: nextUrlString,
-        allowedOrigins: isOriginAllowedForRun(host, origins, settings)
+        allowedOrigins: isOriginAllowedForRun(host, origins)
           ? origins
           : [...origins, host],
       });
@@ -2792,13 +2754,8 @@ export async function loadAuthorizedStagedImageBytes(
   ) {
     return null;
   }
-  const settings = await readMemberSettings(db, {
-    userId: actor.userId,
-    ledgerPartyId: party.id,
-  });
   const [runScreenshot] = await repositoryQueries(db)
     .select({
-      pageUrl: browserRunScreenshot.pageUrl,
       storageKey: browserRunScreenshot.storageKey,
       contentType: browserRunScreenshot.contentType,
     })
@@ -2813,7 +2770,6 @@ export async function loadAuthorizedStagedImageBytes(
     )
     .limit(1);
   if (runScreenshot) {
-    if (namesBlockedSite(runScreenshot.pageUrl, settings)) return null;
     const shotResponse = await getS3Object(runScreenshot.storageKey);
     if (!shotResponse.ok) return null;
     return {
@@ -2831,14 +2787,10 @@ export async function loadAuthorizedStagedImageBytes(
         eq(browserAgentCommand.status, "completed"),
       ),
     );
-  const observedInRun = commands.some(
-    ({ observation: page }) =>
-      !namesBlockedSite([page?.url, page?.finalUrl], settings) &&
-      page?.images.some(
-        (img) =>
-          img.stagedMediaKey === uploadId &&
-          !namesBlockedSite(img.src, settings),
-      ),
+  const observedInRun = commands.some((row) =>
+    (row.observation?.images ?? []).some(
+      (img) => img.stagedMediaKey === uploadId,
+    ),
   );
   if (!observedInRun) return null;
 
@@ -4252,7 +4204,6 @@ export async function readBrowserRunStatusForGrant(
     row.status === "running" ||
     (row.status === "completed" && canReadSavedOrders);
 
-  const settings = await readMemberSettings(db, grant.member);
   const [latestProposal, commands, progress] = await Promise.all([
     q
       .select({
@@ -4271,14 +4222,11 @@ export async function readBrowserRunStatusForGrant(
         saved
           ? {
               ...saved,
-              proposal: shownProposal(
-                await reviewedProposal(
-                  db,
-                  row.id,
-                  saved.generation,
-                  saved.proposal,
-                ),
-                settings,
+              proposal: await reviewedProposal(
+                db,
+                row.id,
+                saved.generation,
+                saved.proposal,
               ),
             }
           : null,
@@ -4322,7 +4270,7 @@ export async function readBrowserRunStatusForGrant(
     summary: stoppedEarly(row)
       ? "Pi stopped before it finished. What it saved is kept."
       : (latestProposal?.proposal.summary ?? row.notes ?? null),
-    steps: commands.filter((step) => !namesBlockedSite(step, settings)),
+    steps: commands,
     pendingIntervention: pendingIntervention
       ? {
           interventionId: pendingIntervention.interventionId,

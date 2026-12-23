@@ -54,7 +54,6 @@ import {
 } from "~/domains/retailer-capture/server/repo/repair-receipt";
 import { repairShopScope } from "~/domains/retailer-capture/server/repo/repair-shop";
 import { readRunRepairWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
-import { readMemberSettings } from "~/domains/retailer-capture/server/repo/settings";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
@@ -476,15 +475,13 @@ export const runHandlers = implementOperationDomain(runContract, {
             "RUN_CONTROL_REFUSED",
             "An active private order repair is required.",
           );
-        const settings = await readMemberSettings(tx, active.member);
         return repairShopScope(
           tx,
           active.member,
           active.input,
           id,
           dispatch,
-          (host) =>
-            isOriginAllowedForRun(host, active.input.allowedOrigins, settings),
+          (host) => isOriginAllowedForRun(host, active.input.allowedOrigins),
         );
       });
     const initial = await scope();

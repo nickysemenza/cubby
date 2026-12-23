@@ -29,7 +29,6 @@ import {
 import { z } from "zod";
 
 import { parseSignal } from "./signals";
-import { jsonText } from "./transcript-value";
 import { handoffWork } from "./work-item-context";
 
 type Projection = {
@@ -43,6 +42,18 @@ type Projection = {
   /** The in-flight assistant partial, committed at most every 100 ms. */
   partial?: AssistantMessage;
 };
+
+const jsonText = z
+  .string()
+  .transform((text, ctx) => {
+    try {
+      return z.json().parse(JSON.parse(text));
+    } catch {
+      ctx.addIssue({ code: "custom", message: "not JSON" });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.json());
 
 const timeOf = (timestamp: number) => new Date(timestamp).toISOString();
 

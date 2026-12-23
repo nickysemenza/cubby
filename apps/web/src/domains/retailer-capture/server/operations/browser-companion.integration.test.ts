@@ -29,7 +29,6 @@ import {
   revokeMemberGrant,
   toBinding,
 } from "../repo/grants";
-import { updateMemberSettings } from "../repo/settings";
 import {
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
@@ -199,7 +198,7 @@ describe("Browser Companion", () => {
     expect((await t.getConfig()).status).toBe(401);
   });
 
-  it("serves config with an ETag and knownIndex that updates when settings change", async () => {
+  it("serves config with an ETag and knownIndex, and still the empty lists older clients need", async () => {
     const t = await setup();
     const first = await t.getConfig();
     expect(first.status).toBe(200);
@@ -208,19 +207,11 @@ describe("Browser Companion", () => {
     expect((await t.getConfig(etag)).status).toBe(304);
     const firstBody = (await first.json()) as BrowserCompanionConfig;
     expect(firstBody.version).toBe(2);
-    expect(firstBody.settings.deniedDomains).toEqual([]);
-    expect(Array.isArray(firstBody.knownIndex.hashes)).toBe(true);
-
-    await updateMemberSettings(t.db, t.member, {
-      deniedDomains: ["blocked.example.test"],
+    expect(firstBody).toMatchObject({
+      settings: { deniedDomains: [] },
+      effectiveDeniedDomains: [],
     });
-    const changed = await t.getConfig(etag);
-    expect(changed.status).toBe(200);
-    const nextEtag = changed.headers.get("etag")!;
-    expect(nextEtag).not.toBe(etag);
-    expect(
-      ((await changed.json()) as BrowserCompanionConfig).settings.deniedDomains,
-    ).toEqual(["blocked.example.test"]);
+    expect(Array.isArray(firstBody.knownIndex.hashes)).toBe(true);
   });
 
   it("settles a corroborated clipped order and holds an unbalanced one for review", async () => {
@@ -307,17 +298,6 @@ describe("Browser Companion", () => {
       status: "needs_review",
       browserReviewHold: expect.anything(),
     });
-
-    await updateMemberSettings(t.db, t.member, {
-      deniedDomains: ["blocked.example.test"],
-    });
-    const denied = await t.postJson(t.endpoint.clip, "/api/capture/clip", {
-      destination: "product",
-      pageUrl: "https://www.blocked.example.test/account",
-      title: "Synthetic blocked page",
-    });
-    expect(denied.status).toBe(403);
-    expect(denied.headers.get("access-control-allow-origin")).toBe(EXTENSION);
   });
 });
 
@@ -374,31 +354,15 @@ describe("Browser Companion operations", () => {
     };
   }
 
-  it("lists and disables browser instances and writes defaults for the member only", async () => {
+  it("lists and disables browser instances for the member only", async () => {
     const { request, asRun, asAgent } = await memberRequest();
     const overview = await loadOperationHandler("browserCompanion.overview");
     const revoke = await loadOperationHandler("browserCompanion.revokeGrant");
-    const update = await loadOperationHandler(
-      "browserCompanion.updateSettings",
-    );
 
     const refused = {
       ok: false,
       error: { reason: "HOUSEHOLD_MEMBER_REQUIRED" },
     };
-    expect(
-      await update({
-        data: { deniedDomains: ["blocked.example.test"] },
-        request: asRun,
-      }),
-    ).toMatchObject(refused);
-    expect(
-      await update({
-        data: { deniedDomains: ["blocked.example.test"] },
-        request: asAgent,
-      }),
-    ).toMatchObject(refused);
-
     const installationId = crypto.randomUUID();
     const resolved = await resolveBrowserInstance(
       ctx.db,
@@ -411,28 +375,21 @@ describe("Browser Companion operations", () => {
     const issued = { grant: resolved.grant };
     expect(issued.grant.deviceLabel).toBe("Synthetic studio Chrome");
 
-    const updated = await update({
-      data: { deniedDomains: ["blocked.example.test"] },
-      request,
-    });
-    expect(updated).toMatchObject({
-      ok: true,
-      data: { deniedDomains: ["blocked.example.test"] },
-    });
-
     const read = await overview({ data: undefined, request });
     expect(read).toMatchObject({
       ok: true,
       data: {
-        settings: { deniedDomains: ["blocked.example.test"] },
+        // Apple apps already installed refuse an overview without it.
+        settings: { deniedDomains: [] },
         grants: [{ id: issued.grant.id, revokedAt: null }],
       },
     });
 
     const grantId = { grantId: issued.grant.id };
-    expect(await revoke({ data: grantId, request: asAgent })).toMatchObject(
-      refused,
-    );
+    for (const other of [asRun, asAgent])
+      expect(await revoke({ data: grantId, request: other })).toMatchObject(
+        refused,
+      );
     expect(await revoke({ data: grantId, request })).toMatchObject({
       ok: true,
       data: { revoked: true },
