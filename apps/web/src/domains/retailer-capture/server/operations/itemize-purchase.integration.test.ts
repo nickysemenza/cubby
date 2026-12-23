@@ -2098,6 +2098,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("lines"),
       honest: { lines: [item("Mug Warmer", 20)] },
     },
+    "a page's name joined past one of its lines": {
+      page: receipt("Mug Warmer\nMug\nLarge\n$20.00"),
+      reading: { lines: [read("Mug Warmer Large", 20)] },
+      wrong: { lines: [item("Mug Warmer Large", 20)] },
+      refused: { reason: "not_printed", field: "lines" },
+    },
     "a recommendation that starts like the item": {
       page: receipt("Pine mug lid\n$20.00\nRelated\nPine mug\nLid organizer"),
       reading: { lines: [read("Pine mug lid", 20)] },
@@ -4775,11 +4781,46 @@ Manage your subscription in your account settings.`,
     const JOINED = `${NAME} \u2014 ${LAST}`;
     const NAMED = `${NAME}\nSubscription\n${LAST}\nRenews March 3`;
     const PRINTED = `${NAMED}\n$11.00`;
+    // The name again on its own line, which a joined title leaves out.
+    const APP = "Birch Notes - Sketch & Plan";
+    const YEARLY = `${APP} Premium Subscription (Annual)`;
+    const REPEATED = `${APP}\nBirch Notes\nPremium Subscription (Annual)\n$11.00`;
     it.each<[string, string, string[], string[], string]>([
       ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
       ["applied", "all lines to its first", [FULL], [NAME], PRINTED],
       ["applied", "all lines to two of them", [FULL], [JOINED], PRINTED],
       ["applied", "the first line to all", [NAME], [FULL], PRINTED],
+      ["applied", "a name and its plan", [YEARLY], [YEARLY], REPEATED],
+      ["applied", "a plan the reader left out", [YEARLY], [APP], REPEATED],
+      ["applied", "no plan the reader gave", [APP], [YEARLY], REPEATED],
+      [
+        "not_printed",
+        "a name and what follows its price",
+        [`${APP} Oak tray`],
+        [`${APP} Oak tray`],
+        `${REPEATED}\nOak tray`,
+      ],
+      [
+        "not_printed",
+        "a plan before its name",
+        [`Premium Subscription (Annual) ${APP}`],
+        [`Premium Subscription (Annual) ${APP}`],
+        REPEATED,
+      ],
+      [
+        "not_printed",
+        "a name and its plan beside another item",
+        [YEARLY, "Oak tray"],
+        [YEARLY, "Oak tray"],
+        `${REPEATED.replace("11", "6")}\nOak tray\n$5.00`,
+      ],
+      [
+        "not_printed",
+        "a name and its plan without the weight under them",
+        [YEARLY],
+        [YEARLY],
+        `${REPEATED}\n2 lb @ $5.50/lb`,
+      ],
       ["readings_disagree", "a name's last line", [LAST], [JOINED], PRINTED],
       ["readings_disagree", "part of a line", ["Pine Plan"], [JOINED], PRINTED],
       [

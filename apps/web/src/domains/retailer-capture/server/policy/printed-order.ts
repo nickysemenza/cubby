@@ -458,20 +458,24 @@ export function checkStoredPage(
   amount("total", order.total);
   amount("subtotal", order.subtotal);
   amount("payments", ...order.payments.map((payment) => payment.amount));
+  // A mail's one item can have its name over several lines. The first of them
+  // then stands for a title that joins some.
+  const printedAs = ({ title, amount: price }: (typeof order.lines)[number]) =>
+    prints(text, words(title)) || receivedOn === null || order.lines.length > 1
+      ? words(title)
+      : (sameBlock(lines, [tokens(title)], price) ?? words(title));
   // Titles and, after each, what the page prints up to the next one.
   const rows = lines
     .join("\n")
     .split(
       standing(
-        ...order.lines
-          .map(({ title }) => words(title))
-          .toSorted((a, b) => b.length - a.length),
+        ...order.lines.map(printedAs).toSorted((a, b) => b.length - a.length),
       ),
     );
   for (const line of order.lines) {
     amount("lines", line.amount, line.unitPrice);
-    const title = words(line.title);
-    if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(title))
+    const title = printedAs(line);
+    if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(words(line.title)))
       missing("lines", "an item's title together with its count or price");
     if (!prints(text, title)) missing("lines", "one of the stated titles");
     if (line.unit && line.quantity === null)
@@ -619,14 +623,23 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
  * A mail can print its one item's name over several lines, right above the
  * price: up to three, and a renewal date. Both titles must be some of those
  * lines, in order, from the same first one on. A longer title that is also
- * printed on one line can be another item.
+ * printed on one line can be another item. Returns that first line.
  */
-function sameBlock(lines: readonly string[], titles: string[], price: number) {
+function sameBlock(
+  lines: readonly string[],
+  titles: string[],
+  price: number | null,
+) {
   const printed = lines.map(tokens);
-  return printed.some((first, start) => {
+  return lines.find((_line, start) => {
+    const first = printed[start]!;
     const near = lines.slice(start, start + 5).map(printedAmounts);
     const end = near.findIndex((amounts) => amounts.size > 0);
-    if (printed.indexOf(first) !== start || !near[end]?.has(toCents(price)))
+    if (
+      !first ||
+      printed.indexOf(first) !== start ||
+      !near[end]?.has(toCents(price ?? Number.NaN))
+    )
       return false;
     let names = [first];
     for (const line of printed.slice(start + 1, start + end))
@@ -728,7 +741,9 @@ export function checkReadingsAgree(
       "title",
       ({ title, amount }, right) =>
         sameTitle(lines, title, right.title) ||
-        (lone && sameBlock(lines, [title, right.title].map(tokens), amount!)),
+        (lone &&
+          sameBlock(lines, [title, right.title].map(tokens), amount) !==
+            undefined),
     ],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
