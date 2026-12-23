@@ -46,6 +46,7 @@ import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
   updatePurchaseEventRecords,
+  updatePurchaseEventRecordsReturning,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { beforeExpenseRemoval } from "~/domains/financial-transaction/server/repo/spending-predictions";
@@ -585,13 +586,13 @@ export const updateExpense = defineMutationWriter({
 
     const loadUpdateState = async (tx: DrizzleTransaction) => {
       const id = await resolveOrThrow(tx, "expense", shortcode);
-      const [locked] = await tx
-        .select({ id: expense.id })
+      const [before] = await tx
+        .select()
         .from(expense)
         .where(and(eq(expense.id, id), notDeleted(expense)))
         .for("update")
         .limit(1);
-      if (!locked) {
+      if (!before) {
         throw createAppError(
           "EXPENSE_NOT_FOUND",
           `Expense not found: ${shortcode}`,
@@ -640,7 +641,7 @@ export const updateExpense = defineMutationWriter({
         nextCost,
         sourceClaims,
       );
-      return { id, nestedBefore, qualityBefore, nextCost };
+      return { id, before, nestedBefore, qualityBefore, nextCost };
     };
 
     type UpdateState = Awaited<ReturnType<typeof loadUpdateState>>;
@@ -838,20 +839,15 @@ export const updateExpense = defineMutationWriter({
             : nextPurchaseId,
         ),
       );
-      await updatePurchaseEventRecords(
+      // A foreign line's source amount or Purchase moved: re-price its order.
+      const [afterSource] = await updatePurchaseEventRecordsReturning(
         databaseForTransaction(tx),
         "expense",
         [{ id: state.id, values: expenseUpdateValues(update) }],
         actor,
+        // Finding the charge's Purchase can fold this line into another.
+        { beforeRows: needsResolve ? undefined : [state.before] },
       );
-      // A foreign line's source amount or Purchase moved: re-price its order.
-      const [afterSource] = await tx
-        .select({
-          purchaseId: expense.purchaseId,
-          sourceCostMinor: expense.sourceCostMinor,
-        })
-        .from(expense)
-        .where(eq(expense.id, state.id));
       if (
         state.qualityBefore.sourceCostMinor != null ||
         afterSource?.sourceCostMinor != null
@@ -874,7 +870,10 @@ export const updateExpense = defineMutationWriter({
           productIds: [resultingProductId],
         });
       }
-      const receipt = { entityId: state.id };
+      const receipt = {
+        entityId: state.id,
+        shortcode: state.before.shortcode,
+      };
       // A Product or category change can put a Product where its spending
       // category forbids one; a folded superseded charge can reclassify the
       // target Purchase's other lines, so check it whole once this line lands.
@@ -918,20 +917,18 @@ export const updateExpense = defineMutationWriter({
         tx,
         pricesBefore,
       );
+      // Each refresh covers every line of the Expense's present Purchase.
+      const hasLeftPurchase =
+        nextPurchaseId !== undefined &&
+        state.qualityBefore.purchaseId !== nextPurchaseId;
       await refreshExpenseShares(tx, [state.id]);
-      if (
-        state.qualityBefore.purchaseId &&
-        state.qualityBefore.purchaseId !== nextPurchaseId
-      ) {
+      if (state.qualityBefore.purchaseId && hasLeftPurchase) {
         await refreshExpenseSharesForPurchases(tx, [
           state.qualityBefore.purchaseId,
         ]);
       }
       await refreshExpenseContributions(tx, [state.id]);
-      if (
-        state.qualityBefore.purchaseId &&
-        state.qualityBefore.purchaseId !== nextPurchaseId
-      ) {
+      if (state.qualityBefore.purchaseId && hasLeftPurchase) {
         await refreshExpenseContributionsForPurchases(tx, [
           state.qualityBefore.purchaseId,
         ]);

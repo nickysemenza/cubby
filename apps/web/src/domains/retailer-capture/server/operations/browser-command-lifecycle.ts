@@ -63,9 +63,11 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { notifyCaptureCommands } from "~/server/db/freshness/client";
 import {
+  boundTransaction,
   runAfterCommit,
   databaseForTransaction,
   withTransaction,
+  withTransactionOn,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
@@ -1241,7 +1243,7 @@ export async function deliverableObservation(
   const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
   if (
     grantId &&
-    (await withTransaction(db, (tx) =>
+    (await withTransactionOn(boundTransaction(db) ?? db, (tx) =>
       lockLiveGrant(databaseForTransaction(tx), loaded.member, grantId),
     ))
   )
