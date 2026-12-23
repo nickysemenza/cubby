@@ -214,10 +214,10 @@ page, **Open the site** opens a new one.
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers or page content.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
-  use **Retry sync**. Check **Chrome access** if the extension reports missing
-  site access. Use **Pause browser** to stop all browser reads temporarily. Use **Disable
-  this browser** to revoke its Cubby grant and **Re-enable this browser** to
-  reconnect an explicitly disabled installation.
+  use **Try again**. If site access is missing, use **Allow on all sites** at
+  the top of Capture. Use **Pause this browser** to stop all browser reads
+  temporarily. Use **Disable this browser** to revoke its Cubby grant and
+  **Turn Cubby back on** to reconnect an explicitly disabled installation.
 - Local extension storage holds the installation ID, connection status,
   cached config and index, pause setting, up to 40 recent activity entries,
   and tracking-site choices and check state scoped to the grant. Activity can include order IDs, totals and item previews. Session

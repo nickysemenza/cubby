@@ -71,7 +71,7 @@ One-time Chrome setup:
   1. Open chrome://extensions in Chrome and turn on Developer mode.
   2. Click "Load unpacked" and choose:
      $EXT_DIR
-  3. Open Cubby Capture in Chrome's toolbar and click "Sign in to Cubby".
+  3. Open Cubby Capture in Chrome's toolbar and click "Sign in".
 
 Future updates will install and reload automatically when Chrome is idle.
 EOF

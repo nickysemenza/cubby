@@ -79,7 +79,7 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
       ],
       columns: {
         reason: sql`CASE WHEN ${needsSignIn}
-          THEN 'Needs sign-in. This store asked Cubby to sign in, so Cubby stopped reading its orders. Sign in there in Chrome, then choose Investigate in Chrome on one of its purchases. '
+          THEN 'Needs sign-in. This store asked Cubby to sign in, so Cubby stopped reading its orders. Sign in there in Chrome, then choose Reconcile now on one of its purchases. '
           ELSE coalesce(waiting.reason, '') END || ${LIST_ITEMS}`,
         id: sql`${purchase.shortcode}`,
         name: sql`coalesce(${purchase.displayLabel}, ${vendor.name})`,
