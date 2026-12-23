@@ -363,6 +363,8 @@ async function extractRecipeWithEscalation(args: {
     {
       ...args.ai,
       operation: `${args.ai.operation}.extractEscalation`,
+      // The fast tier already gave the answer this call corrects.
+      minTier: "standard",
     },
   );
 
