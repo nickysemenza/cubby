@@ -64,7 +64,6 @@ const GATEWAY_BALANCE_EMPTY =
 const BYOK_MISSING = /has no BYOK credential/u;
 const PLAN_QUOTA =
   /\b(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded)\b/u;
-const PLAN_QUOTA_CODE = "subscription_sharing_usage_limit_exceeded";
 const PLAN_UNSUPPORTED_CODE = "subscription_sharing_unsupported_capability";
 const PLAN_BUDGET_CODE = "cubby_plan_budget_reached";
 const PLAN_UNAVAILABLE = /^(?:cubby_)?subscription_unavailable$/u;
@@ -297,31 +296,4 @@ export function gatewayFundingRefused(
       classifyFundingRefusal({ status, text, funding }),
     )
   );
-}
-
-/** Only the exact sharing envelopes prove that the plan never ran the model. */
-export async function classifyPlanLedgerRefusal(
-  response: Response,
-  now = Date.now(),
-): Promise<FundingRefusal | null> {
-  const code =
-    response.status === 429
-      ? PLAN_QUOTA_CODE
-      : response.status === 400
-        ? PLAN_UNSUPPORTED_CODE
-        : undefined;
-  if (!code) return null;
-  const envelope = readEnvelope(await readFundingErrorBody(response));
-  if (
-    !envelope?.error ||
-    typeof envelope.error === "string" ||
-    envelope.error.code !== code
-  )
-    return null;
-  return {
-    funding: "subscription",
-    kind: code === PLAN_QUOTA_CODE ? "plan_quota" : "plan_unsupported",
-    local: false,
-    until: namedUntil([envelope.error, envelope], now),
-  };
 }

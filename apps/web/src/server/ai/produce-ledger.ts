@@ -1,17 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { REJECTED_CONTENT } from "~/server/errors/work-errors";
 
 /**
- * What one AI producer call did on the wire. Tracks whether a request left or
- * the provider definitely rejected it, pre-request admission refusals, and
- * charged costs recorded by usage accounting.
+ * What one AI producer call reported while it ran: the last refusal a
+ * transport declared, and the charged costs usage accounting recorded.
  */
 type Ledger = {
-  transmitted: boolean;
   refusal?: UnparsedError;
-  rejection?: UnparsedError;
   costs: Promise<number | null>[];
 };
 
@@ -19,12 +15,6 @@ const ledgers = new AsyncLocalStorage<Ledger>();
 
 /** A producer's transport calls share its active ledger without nested tracking. */
 export const insideProduce = (): boolean => ledgers.getStore() !== undefined;
-
-/** A request left, or may have left, the transport. */
-export function markTransmitted(): void {
-  const ledger = ledgers.getStore();
-  if (ledger) ledger.transmitted = true;
-}
 
 /**
  * Declare that a request was refused before the provider did paid work: a
@@ -40,49 +30,8 @@ export function refusedBeforeSending<E extends UnparsedError>(
   return error;
 }
 
-/** The unsent refusal already recorded in the active produce ledger, if any. */
+/** The refusal last declared in the active produce ledger, if any. */
 export const declaredRefusal = (): UnparsedError => ledgers.getStore()?.refusal;
-
-/**
- * The provider answered with a client error that proves it produced no
- * billable completion: it refused the request as malformed, unauthorized,
- * unknown, too large or unprocessable before running the model.
- */
-class ProviderRejectedError extends Error {
-  override name = "ProviderRejectedError";
-  constructor(
-    readonly status: number,
-    body: string,
-  ) {
-    super(`The provider rejected the request (HTTP ${status}): ${body}`);
-  }
-}
-
-/** A definite rejection that the same input would meet again. */
-export const rejectsContent = (error: UnparsedError): boolean =>
-  error instanceof ProviderRejectedError && REJECTED_CONTENT.has(error.status);
-
-/**
- * Client errors a provider returns before running the model. Any other 4xx
- * (a timeout, conflict, rate limit or a gateway's client-disconnect 499) can
- * follow an accepted request upstream.
- */
-const REJECTED_BEFORE_RUNNING = new Set([
-  400, 401, 403, 404, 405, 413, 415, 422,
-]);
-
-/**
- * Record a provider response the transport received. A status in
- * {@link REJECTED_BEFORE_RUNNING} is a definite rejection; every other
- * response may have been billed.
- */
-export function recordProviderResponse(status: number, body: string): void {
-  const ledger = ledgers.getStore();
-  if (!ledger) return;
-  if (REJECTED_BEFORE_RUNNING.has(status))
-    ledger.rejection ??= new ProviderRejectedError(status, body);
-  else ledger.transmitted = true;
-}
 
 /** The charged cost in dollars of one usage row the call wrote; null when unknown. */
 export function recordProducedCost(cost: Promise<number | null>): void {
@@ -91,14 +40,7 @@ export function recordProducedCost(cost: Promise<number | null>): void {
 
 export type ProduceOutcome<T> =
   | { status: "produced"; value: T; costMicros: number | null }
-  | {
-      status: "failed";
-      error: UnparsedError;
-      /** The refusal that proves nothing was sent, or null. */
-      unsent: UnparsedError;
-      /** The provider rejection that proves no billable completion, or null. */
-      rejected: UnparsedError;
-    };
+  | { status: "failed"; error: UnparsedError };
 
 /**
  * Run one producer call under its ledger. Its cost is the sum of the charged
@@ -107,12 +49,7 @@ export type ProduceOutcome<T> =
 export async function runProduce<T>(
   work: () => Promise<T>,
 ): Promise<ProduceOutcome<T>> {
-  const ledger: Ledger = {
-    transmitted: false,
-    refusal: undefined,
-    rejection: undefined,
-    costs: [],
-  };
+  const ledger: Ledger = { refusal: undefined, costs: [] };
   try {
     const value = await ledgers.run(ledger, work);
     const costs = await Promise.all(ledger.costs);
@@ -125,12 +62,6 @@ export async function runProduce<T>(
         : null,
     };
   } catch (error) {
-    const rejected = ledger.transmitted ? null : (ledger.rejection ?? null);
-    return {
-      status: "failed",
-      error,
-      rejected,
-      unsent: ledger.transmitted || rejected ? null : (ledger.refusal ?? null),
-    };
+    return { status: "failed", error };
   }
 }

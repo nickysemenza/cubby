@@ -1087,9 +1087,7 @@ describe("queued model request", () => {
     expect(unchanged.questions).toEqual([first]);
     const { WorkEvidenceObsoleteError } =
       await import("~/server/errors/work-errors");
-    const { runProduce, markTransmitted } =
-      await import("~/server/ai/produce-ledger");
-    const refuseChanged = () =>
+    await expect(
       withAiInputs(
         false,
         () =>
@@ -1099,21 +1097,7 @@ describe("queued model request", () => {
             request,
           ),
         { expected: [stored] },
-      );
-    expect(await runProduce(refuseChanged)).toMatchObject({
-      status: "failed",
-      error: expect.any(WorkEvidenceObsoleteError),
-      unsent: expect.any(WorkEvidenceObsoleteError),
-    });
-    expect(
-      await runProduce(async () => {
-        markTransmitted();
-        return refuseChanged();
-      }),
-    ).toMatchObject({
-      status: "failed",
-      error: expect.any(WorkEvidenceObsoleteError),
-      unsent: null,
-    });
+      ),
+    ).rejects.toBeInstanceOf(WorkEvidenceObsoleteError);
   });
 });

@@ -4,13 +4,13 @@ import type {
   GatewayFetchRequest,
   GatewayControls,
 } from "~/server/ai/gateway-request";
-import { rejectsContent, runProduce } from "~/server/ai/produce-ledger";
+import { declaredRefusal, runProduce } from "~/server/ai/produce-ledger";
 
 import {
   coordinatedGatewayRequest,
   failedGatewaySend,
   GatewayAdmissionWaitError,
-  recordedPlanInference,
+  receivedGatewayResponse,
 } from "./gateway-egress-client";
 
 afterEach(() => vi.useRealTimers());
@@ -102,67 +102,49 @@ it("reports a typed deferral when the cooldown exceeds the admission deadline", 
   );
 });
 
-// A plan's 400 for an unreadable attachment is proven unbilled and final,
-// not an unknown outcome a member must settle.
-it("records a ChatGPT plan's content rejection as a final rejection", async () => {
-  const outcome = await runProduce(async () => {
-    const response = await recordedPlanInference(async (options) => {
-      options.onSelected?.();
-      return Response.json(
-        { error: { message: "The PDF is password protected" } },
-        { status: 400 },
-      );
-    });
-    throw new Error(`HTTP ${response?.status}`);
-  });
-  expect(outcome.status).toBe("failed");
-  expect(outcome.status === "failed" && rejectsContent(outcome.rejected)).toBe(
-    true,
-  );
-});
-
 it.each([
-  {
-    status: 429,
-    body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}',
-    provenUnbilledRefusal: true,
-  },
-  {
-    status: 400,
-    body: '{"error":{"code":"subscription_sharing_unsupported_capability"}}',
-    provenUnbilledRefusal: true,
-  },
-  {
-    status: 429,
-    body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"',
-    provenUnbilledRefusal: false,
-  },
-])(
-  "preserves strict ledger refusal rules in recordedPlanInference ($status, refusal=$provenUnbilledRefusal)",
-  async ({ status, body, provenUnbilledRefusal }) => {
+  [402, '{"error":{"message":"Synthetic empty balance"}}', "ai_funding_window"],
+  [401, '{"error":{"message":"Synthetic bad key"}}', "provider_capacity"],
+  // The funding ladder answers a plan refusal from the response itself.
+  [
+    429,
+    '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}',
+    undefined,
+  ],
+  [
+    400,
+    '{"error":{"code":"subscription_sharing_unsupported_capability"}}',
+    undefined,
+  ],
+  [400, '{"error":{"message":"Synthetic unreadable PDF"}}', undefined],
+] as const)(
+  "declares only a provider stop from an HTTP %s response %s",
+  async (status, body, reason) => {
     const outcome = await runProduce(async () => {
-      await recordedPlanInference(async (options) => {
-        options.onSelected?.();
-        return new Response(body, { status });
-      });
-      throw new Error("after plan");
-    });
-    expect(outcome.status === "failed" && outcome.rejected === null).toBe(true);
-
-    // If recordedPlanInference proved a plan refusal without marking
-    // transmitted, a pre-send refusal declared afterward stays unsent.
-    const withFollowupAdmissionWait = await runProduce(async () => {
-      await recordedPlanInference(async (options) => {
-        options.onSelected?.();
-        return new Response(body, { status });
-      });
-      failedGatewaySend(
-        new GatewayAdmissionWaitError(Date.now() + 5_000, "rate_limit"),
+      const response = await receivedGatewayResponse(
+        new Response(body, { status }),
       );
+      expect(await response.text()).toBe(body);
+      return declaredRefusal();
     });
-    expect(
-      withFollowupAdmissionWait.status === "failed" &&
-        withFollowupAdmissionWait.unsent !== null,
-    ).toBe(provenUnbilledRefusal);
+    expect(outcome).toMatchObject({
+      status: "produced",
+      value: reason && { reason },
+    });
   },
 );
+
+it("declares the egress object's capacity wait with its own reason and time", async () => {
+  const retryAt = Date.now() + 5_000;
+  const outcome = await runProduce(async () => {
+    try {
+      failedGatewaySend(new GatewayAdmissionWaitError(retryAt, "rate_limit"));
+    } catch {
+      return declaredRefusal();
+    }
+  });
+  expect(outcome).toMatchObject({
+    status: "produced",
+    value: { reason: "rate_limit", until: new Date(retryAt) },
+  });
+});

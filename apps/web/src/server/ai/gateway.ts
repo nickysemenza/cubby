@@ -26,7 +26,6 @@ import {
   coordinatedGatewayRequest,
   failedGatewaySend,
   receivedGatewayResponse,
-  recordedPlanInference,
 } from "./gateway-egress-client";
 import { gatewayEnvironment } from "./gateway-env";
 
@@ -175,15 +174,11 @@ export function gatewayFetch(
     onTransport: opts.onTransport,
     requestTimeoutMs: opts.requestTimeoutMs,
     chatGpt: (body, options) =>
-      recordedPlanInference(
-        (planOptions) =>
-          chatGptInference(body, {
-            ...planOptions,
-            beforeSend: () =>
-              admission(async () => recordWorkflowSend({ provider })),
-          }),
-        options,
-      ),
+      chatGptInference(body, {
+        ...options,
+        beforeSend: () =>
+          admission(async () => recordWorkflowSend({ provider })),
+      }).then((response) => response && receivedGatewayResponse(response)),
     flex: opts.flex,
     beforePaidRequest: (request) =>
       admission(async () => {
