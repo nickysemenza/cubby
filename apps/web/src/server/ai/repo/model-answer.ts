@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { RunId } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -104,6 +104,39 @@ export function answerRequestIdentityOf(
     .digest("hex");
 }
 
+const CORRECTION = "correction:";
+
+/** The key of the Answer that supersedes the one stored under `inputHash`. */
+export const correctionHashOf = (inputHash: string) =>
+  createHash("sha256").update(`${CORRECTION}${inputHash}`).digest("hex");
+
+/**
+ * The newest Answer to the question `inputHash` names. Answers are
+ * insert-only, so asking again appends one under `correctionHashOf` the Answer
+ * it supersedes. Most questions are asked once and have only their first row.
+ */
+export async function readNewestAnswer(db: Database, inputHash: string) {
+  const [stored] = await repositoryQueries(db)
+    .select()
+    .from(answer)
+    .where(
+      eq(
+        answer.inputHash,
+        sql`(WITH RECURSIVE chain(hash, depth) AS (
+          SELECT ${inputHash}::text, 0
+          UNION ALL
+          SELECT a."inputHash", chain.depth + 1
+          FROM chain
+          JOIN "Answer" a ON a."inputHash" =
+            encode(sha256(convert_to(${CORRECTION}::text || chain.hash, 'UTF8')), 'hex')
+        )
+        SELECT hash FROM chain ORDER BY depth DESC LIMIT 1)`,
+      ),
+    )
+    .limit(1);
+  return stored;
+}
+
 /** Read metadata for a replay without requesting another producer call. */
 export async function readModelAnswer<I, O>(
   db: Database,
@@ -111,12 +144,7 @@ export async function readModelAnswer<I, O>(
   input: I,
 ) {
   const envelope = buildAnswerEnvelope(kind, input);
-  const inputHash = await answerInputHashOf(envelope);
-  const [stored] = await repositoryQueries(db)
-    .select()
-    .from(answer)
-    .where(eq(answer.inputHash, inputHash))
-    .limit(1);
+  const stored = await readNewestAnswer(db, await answerInputHashOf(envelope));
   return stored
     ? { ...stored, output: kind.output.parse(stored.output) }
     : null;

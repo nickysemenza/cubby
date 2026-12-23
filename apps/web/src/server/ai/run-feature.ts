@@ -139,6 +139,7 @@ function describeResponseFailure(failure: GatewayResponseFailure): string {
  * provider.
  */
 export interface StructuredRunPlan {
+  tier: AiChatFeature["tier"];
   model: SupportedChatModel;
   policy: ChatRoutingPolicy;
   call: GatewayCallOptions;
@@ -168,6 +169,7 @@ export function planStructuredRun<T = unknown>(
         : { mode: "direct" };
 
   return {
+    tier: spec.tier,
     model: spec.model,
     policy,
     call: {
@@ -200,7 +202,8 @@ export interface StructuredRunPorts {
   ) => PiCallTarget;
 }
 
-const productionStructuredRunPorts: StructuredRunPorts = {
+/** Only a call on these ports reads and stores Answers. */
+export const productionStructuredRunPorts: StructuredRunPorts = {
   callTarget: piCallTarget,
 };
 
@@ -724,9 +727,9 @@ function messageUsage(
  * `AssistantMessage`'s own usage, and parse the forced tool call's
  * arguments against `spec.schema`.
  *
- * When `ctx.validate` rejects the first answer, this places exactly one more
- * call — a generic version of the two-pass repair recipe-flow used to run
- * itself — before throwing. See {@link AiRunContext.validate} for the bound.
+ * When `ctx.validate` rejects an answer, the next tier repairs it, and a call
+ * whose last tier is rejected throws. See {@link AiRunContext.validate}. With a
+ * database, only an accepted answer is stored and replayed.
  */
 export function runStructuredFeature<T>(
   spec: AiStructuredFeature<T>,
@@ -764,69 +767,56 @@ async function structuredFeature<T>(
     ports === productionStructuredRunPorts
   ) {
     const media = await identifyMedia(request, ctx.db);
-    const kind = modelAskSpecFor(spec);
-    // Domain validation also applies to replayed Answers. A repair changes
-    // the question and therefore has its own durable Ask and paid result.
-    let question = media.sent;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const sent = question;
-      const input = await retainModelMedia(
-        structuredModelInput(spec, sent, ctx.answerRevision),
-      );
-      const result = await withDirectAnswer(
-        ctx.db,
-        {
-          ...kind,
-          async produce(_input, owner) {
-            let model = spec.model;
-            let details: { raw: string; tier: string } | undefined;
-            const value = await runStructuredFeature(
-              spec,
-              sent,
-              {
-                ...askUsage(ctx, owner),
-                validate: undefined,
-                onProduced: (response) => {
-                  details = response;
-                  ctx.onProduced?.(response);
-                },
-                onAnswered: (answered) => {
-                  model = answered;
-                },
+    const stored = await withDirectAnswer(
+      ctx.db,
+      {
+        ...modelAskSpecFor(spec),
+        // The tier ladder validates and repairs, so only an accepted answer is stored.
+        async produce(_input, owner) {
+          let model = spec.model;
+          let details: { raw: string; tier: string } | undefined;
+          const value = await runStructuredFeature(
+            spec,
+            media.sent,
+            {
+              ...askUsage(ctx, owner),
+              onProduced: (response) => {
+                details = response;
+                ctx.onProduced?.(response);
               },
-              ports,
-            );
-            return {
-              output: { value: z.json().parse(value), model },
-              model,
-              tier: spec.tier,
-              ...details,
-            };
-          },
+              onAnswered: (answered) => {
+                model = answered;
+              },
+            },
+            ports,
+          );
+          return {
+            output: { value: z.json().parse(value), model },
+            model,
+            tier: spec.tier,
+            ...details,
+          };
         },
-        input,
-        {
-          runId: ctx.runId,
-          record: ctx.entity
-            ? { entity: ctx.entity.entityKind, id: ctx.entity.entityId }
-            : undefined,
+      },
+      await retainModelMedia(
+        structuredModelInput(spec, media.sent, ctx.answerRevision),
+      ),
+      {
+        runId: ctx.runId,
+        record: ctx.entity
+          ? { entity: ctx.entity.entityKind, id: ctx.entity.entityId }
+          : undefined,
+        force: ctx.force,
+        // The caller's rules can change under a stored answer's unchanged question.
+        accepts: ({ value }) => {
+          const parsed = spec.schema.safeParse(value);
+          return parsed.success && (ctx.validate?.(parsed.data).ok ?? true);
         },
-      );
-      const model = supportedChatModelSchema.safeParse(result.model);
-      if (model.success) ctx.onAnswered?.(model.data);
-      const value = spec.schema.parse(result.value);
-      const checked = ctx.validate?.(value);
-      if (!checked || checked.ok) return value;
-      if (attempt === 1)
-        throw new Error(
-          `Structured output for "${spec.feature}" is invalid: ${checked.issues.join("; ")}`,
-        );
-      question = {
-        ...sent,
-        messages: [...sent.messages, buildRepairTurn(checked.issues, value)],
-      };
-    }
-    throw new Error("Structured validation exhausted its repair");
+      },
+    );
+    const model = supportedChatModelSchema.safeParse(stored.model);
+    if (model.success) ctx.onAnswered?.(model.data);
+    return spec.schema.parse(stored.value);
   }
   const placeCall = async (
     callRequest: AiChatRequest,
@@ -928,7 +918,7 @@ async function structuredFeature<T>(
           applicationCacheStatus: callCtx.applicationCacheStatus,
         });
       }
-      ctx.onProduced?.({ raw: JSON.stringify(message), tier: spec.tier });
+      ctx.onProduced?.({ raw: JSON.stringify(message), tier: plan.tier });
       return { value, model: answeredModel };
     } catch (error) {
       const attemptOutcome = response
