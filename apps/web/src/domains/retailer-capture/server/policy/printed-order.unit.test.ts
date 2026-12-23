@@ -338,6 +338,29 @@ You're saving $9.95`;
     expect(() => see(line, ...hrefs)).toThrow(unclear);
   });
 
+  it.each([
+    "Your plan renews each month until you cancel by the day before.",
+    "You may contact support for a full refund within 9 days of a renewal.",
+    "Partial refunds are available where local rules require them.",
+    "Refunds are only available if you cancel before the plan renews.",
+    "Cancellations may be accepted if the parcel has not left.",
+  ])("looks past how to cancel or get a refund later: %s", (line) => {
+    expect(check(`${TEXT}\n${line}`)).toEqual(["4242"]);
+  });
+  it.each([
+    "Your refunds are available where you paid.",
+    "Refunds are available in your account.",
+    "Refunds are available if needed: order cancelled",
+    "Refunds are available if needed, and the partial refund was sent.",
+    "Refunds are available where shown: $5.00",
+    "Refunds are available if you ask. Refund issued",
+    "Refunds are available if you ask.\nOrder cancelled",
+    "Refunds are available if you paid with a gift card.",
+    "Refunds are available if you ask, less the promo credit.",
+  ])("does not look past %j as store terms", (line) => {
+    expect(() => check(`${TEXT}\n${line}`)).toThrow(unclear);
+  });
+
   // Capture drops a link whose address speaks of refunds.
   const ACCOUNT = `${TEXT}\nMy Account\nMy Orders\nAddress Book\n${MENU}`;
   const ends = (text: string, page: object = {}, href?: string) =>
