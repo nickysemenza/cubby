@@ -82,7 +82,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { vendorAccount } from "~/server/db/schema";
+import { vendor, vendorAccount } from "~/server/db/schema";
 import {
   email,
   expense,
@@ -1490,7 +1490,12 @@ describe("a repair Run that Cubby starts by itself", () => {
         { targetGrantId: home.primary.grantId },
       );
       await visit(runShortcode, pageOf("SYN-1001"));
-      const { id, claimToken } = await claimed(home.primary);
+      const { id, claimToken, target: about } = await claimed(home.primary);
+      expect(about).toEqual({
+        kind: "purchase",
+        shortcode: target.shortcode,
+        label: "Order SYN-1001",
+      });
       await reportBrowserCommandResult(ctx.db, home.primary, id, {
         claimToken,
         outcome: "failed",
@@ -1503,6 +1508,63 @@ describe("a repair Run that Cubby starts by itself", () => {
           signedInSince({ vendorAccountId: home.account.id }),
         ),
       ).toBe(0);
+    });
+
+    it("stops only the store that asked, when two stores share its host", async () => {
+      const home = await household();
+      const open = async (name: string) => {
+        const store = await insert(ctx.db, "vendor", {
+          name,
+          website: `${ORIGIN}/${name}`,
+        });
+        return insert(ctx.db, "vendorAccount", {
+          vendorId: store.id,
+          ledgerPartyId: home.party.id,
+        });
+      };
+      const pine = await open("pine");
+      const oak = await open("oak");
+      await q()
+        .update(vendor)
+        .set({ website: null, browserDomains: [] })
+        .where(eq(vendor.id, home.vendor.id));
+      const { runShortcode } = await startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+        {
+          ...home.party,
+          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+        },
+        {
+          vendorAccountShortcode: parseShortcodeFor(
+            "vendorAccount",
+            pine.shortcode,
+          ),
+          mode: "repair",
+          url: `${ORIGIN}/pine/orders`,
+        },
+        { targetGrantId: home.primary.grantId },
+      );
+      await visit(runShortcode, `${ORIGIN}/pine/orders`);
+      const { id, claimToken, target } = await claimed(home.primary);
+      expect(target).toEqual({
+        kind: "vendor_account",
+        shortcode: pine.shortcode,
+        label: "pine",
+      });
+      await reportBrowserCommandResult(ctx.db, home.primary, id, {
+        claimToken,
+        outcome: "failed",
+        errorCode: "login_required",
+        errorMessage: "Sign in",
+      });
+      const signedIn = (account: { id: string }) =>
+        q().$count(
+          vendorAccount,
+          signedInSince({ vendorAccountId: account.id }),
+        );
+      expect(await signedIn(pine)).toBe(0);
+      expect(await signedIn(oak)).toBeGreaterThan(0);
     });
 
     it("sends nothing once the member blocks the store", async () => {

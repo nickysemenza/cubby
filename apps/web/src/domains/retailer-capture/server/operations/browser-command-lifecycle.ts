@@ -6,6 +6,7 @@ import {
   BROWSER_COMMAND_TTL_MS,
   browserAgentCommandResultInput,
   purchaseRepairRunInput,
+  type PurchaseRepairRunInput,
   type BrowserAgentCommandClaimOut,
   type BrowserCommandObservation,
   type BrowserAgentCommandResultInput,
@@ -1312,6 +1313,32 @@ export async function readBrowserCommand(
 
 const commandLog = createLogger("capture-command");
 
+/** What a Run works on, named as Capture names it. */
+async function claimTarget(tx: Database, input: PurchaseRepairRunInput) {
+  if (input.targetKind === "vendor_account")
+    return {
+      kind: input.targetKind,
+      shortcode: input.vendorAccountShortcode,
+      label: input.vendorName,
+    };
+  if (input.targetKind === "product")
+    return {
+      kind: input.targetKind,
+      shortcode: input.productShortcode,
+      label: input.productName,
+    };
+  const shortcode = input.purchaseShortcode;
+  const [row] = await repositoryQueries(tx)
+    .select({ label: purchase.displayLabel })
+    .from(purchase)
+    .where(eq(purchase.shortcode, shortcode));
+  return {
+    kind: "purchase" as const,
+    shortcode,
+    label: row?.label || shortcode,
+  };
+}
+
 export async function claimNextBrowserCommand(
   db: Database,
   grant: ActiveGrant,
@@ -1503,6 +1530,10 @@ export async function claimNextBrowserCommand(
         ...(isUnattended({ trigger: chosen.runTrigger }) && {
           skipImages: true as const,
         }),
+        target: await claimTarget(
+          tx,
+          purchaseRepairRunInput.parse(chosen.runInput),
+        ),
       },
       pendingCount: Math.max(0, valid.length - 1),
     };

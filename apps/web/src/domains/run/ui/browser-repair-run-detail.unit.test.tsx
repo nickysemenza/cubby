@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { toast } from "sonner";
 import { afterAll, describe, expect, it, vi } from "vite-plus/test";
@@ -124,6 +130,13 @@ it.each([
     "Linked 1 item \u00B7 Pi stopped before it finished",
     "Synthetic model overload",
   ],
+  [
+    "completed",
+    false,
+    0,
+    [LINK, { ...LINK, receiptRef: "store", pageOnly: true as const }],
+    "Linked 1 item \u00B7 Added 1 store page \u00B7 No summary",
+  ],
   ["failed", true, 1, [LINK], "Failed"],
   ["cancelled", true, 1, [LINK, PAGE], "Cancelled"],
 ])(
@@ -163,6 +176,9 @@ it.each([
     );
     const listed = screen.getByRole("list", { name: "Saved and asked" });
     expect(listed.children).toHaveLength(writes.length + asked);
+    expect(
+      within(listed).queryAllByText(/^Added a store page to/u),
+    ).toHaveLength(writes.filter((write) => "pageOnly" in write).length);
   },
 );
 

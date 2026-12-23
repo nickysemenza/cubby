@@ -76,6 +76,7 @@ import {
   hostOf,
   isSharedCommercePage,
   safeOrderDetailUrl,
+  storeSite,
   verificationDestination,
 } from "./deny-list.ts";
 import {
@@ -99,6 +100,8 @@ import {
   readState,
   sameConnection,
   rememberVerificationTab,
+  SIGN_IN_TAB,
+  upsertActiveRun,
   writeRunnerSession,
   type IdleObservation,
   type RunnerTab,
@@ -483,7 +486,8 @@ async function keepAgentTab(
 /** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
 async function signInTab(site: string, landed?: string) {
   const store = isSharedCommercePage(site) ? site.split(/[/?#]/u)[3] : "";
-  const key = `signInTab:${displayDomain(site)}/${store}`;
+  const domain = displayDomain(site);
+  const key = `${SIGN_IN_TAB}${storeSite(domain) ?? domain}/${store}`;
   const hash = (url: string) => sha256Hex(url.replace(/[?#].*/u, ""));
   const { [key]: saved } = await chrome.storage.session.get(key);
   const [id, page] = (saved ?? []) as [number, string] | [];
@@ -499,6 +503,18 @@ async function signInTab(site: string, landed?: string) {
   await chrome.storage.session.set({ [key]: [agentTab, await hash(landed)] });
   agentTab = undefined;
   await writeRunnerSession(null);
+}
+
+/** A site whose sign-in page waits in a tab the member is not looking at. */
+export async function waitingSite() {
+  const state = await readState();
+  for (const key of Object.keys(await chrome.storage.session.get(null))) {
+    if (!key.startsWith(SIGN_IN_TAB)) continue;
+    const site = `https://${key.slice(SIGN_IN_TAB.length)}`;
+    const id = !isDenied(site, state) && (await signInTab(site));
+    if (id && !(await chrome.tabs.get(id)).active) return site;
+  }
+  return null;
 }
 
 /** Shows the member the tab waiting at this site, or opens the page. */
@@ -2579,6 +2595,20 @@ export async function runAgentCommands(
           if (!res?.ok) return;
           if (res.body.command) {
             if (selectedEvidence) return;
+            const { runShortcode, target } = res.body.command;
+            if (target)
+              await upsertActiveRun(
+                {
+                  runShortcode,
+                  runUrl: `/runs/${runShortcode}`,
+                  targetLabel: target.label,
+                  targetKind: target.kind,
+                  targetShortcode: target.shortcode,
+                  startedAt: Date.now(),
+                  claimed: true,
+                },
+                grantId,
+              );
             const acknowledged = await executeClaimedAgentCommand(
               connection,
               res.body.command,

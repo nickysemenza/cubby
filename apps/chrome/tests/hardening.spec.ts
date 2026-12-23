@@ -438,7 +438,7 @@ test("tracking parameters are stripped while allowlisted order parameters stay",
   }
 });
 
-test("a receipt held for review with no Purchase offers Review in Cubby, never Save order", async () => {
+test("a receipt held for review with no Purchase links nowhere and is never saved again", async () => {
   const harness = await launch("consented");
   try {
     harness.mock.contexts.set(ORDER_URL, {
@@ -451,9 +451,8 @@ test("a receipt held for review with no Purchase offers Review in Cubby, never S
     await expect(options.locator("#answer")).toContainText(
       "This receipt needs a check",
     );
-    await expect(
-      options.getByRole("link", { name: "Review in Cubby" }),
-    ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
+    // No page in Cubby shows it yet.
+    await expect(options.locator("#answer").getByRole("link")).toHaveCount(0);
     await expect(options.locator("#clip-save")).toBeHidden();
     await expect(
       options.getByRole("button", { name: "Save order" }),

@@ -34,6 +34,7 @@ import {
   hasBusyEvidenceSlots,
   isEvidenceRunnerTab,
   openForMember,
+  waitingSite,
   runAgentCommands,
   wakeAgentCommandsBurst,
   waitForTabDom,
@@ -1383,6 +1384,8 @@ async function handle(
       await openForMember(request.url);
       return true;
     }
+    case "waiting-site":
+      return waitingSite();
     case "check-now":
       await runnerReady;
       return request.grantId ? runAgentCommands(1, request) : null;

@@ -217,6 +217,8 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
     purchaseShortcode,
     expenseShortcode,
     productShortcode,
+    /** The item had this Product already, which gained the store's page. */
+    pageOnly: z.literal(true).optional(),
     undone: z.boolean(),
   }),
   z.object({
@@ -241,9 +243,11 @@ export function repairWritesLabel(
   const items = live.map((write) =>
     write.kind === "itemize_purchase" ? write.itemCount : 0,
   );
+  const pages = live.filter((write) => "pageOnly" in write).length;
   const parts = [
     ["Added", items.reduce((sum, some) => sum + some, 0), "item"],
-    ["Linked", count("link_products"), "item"],
+    ["Linked", count("link_products") - pages, "item"],
+    ["Added", pages, "store page"],
     ["Saved", count("save_order_page"), "order page"],
     ["Added", count("save_product_cover"), "cover photo"],
     ["Asked you about", asked, "thing"],
@@ -312,6 +316,14 @@ const browserAgentCommandClaim = z.object({
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */
   skipImages: z.literal(true).optional(),
+  /** What the Run works on, for a browser that did not start it. */
+  target: z
+    .object({
+      kind: z.enum(["purchase", "vendor_account", "product"]),
+      shortcode: z.string(),
+      label: z.string(),
+    })
+    .optional(),
 });
 
 export const browserAgentCommandClaimOut = z.object({

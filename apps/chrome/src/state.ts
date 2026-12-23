@@ -220,6 +220,8 @@ export async function prepareStorage() {
   await ensureDefaultConnection();
 }
 
+/** Starts the session key of a tab left at a site's sign-in page. */
+export const SIGN_IN_TAB = "signInTab:";
 const SESSION_RUN_KEYS = ["activeRuns"] as const;
 
 const SESSION_MEMBER_KEYS = [
@@ -230,7 +232,10 @@ const SESSION_MEMBER_KEYS = [
 ] as const;
 
 async function clearMemberSessionStateInLock(): Promise<void> {
-  await chrome.storage.session.remove([...SESSION_MEMBER_KEYS]);
+  const waiting = Object.keys(await chrome.storage.session.get(null)).filter(
+    (key) => key.startsWith(SIGN_IN_TAB),
+  );
+  await chrome.storage.session.remove([...SESSION_MEMBER_KEYS, ...waiting]);
 }
 
 function isActiveGrant(
@@ -464,6 +469,8 @@ export type ActiveRun = {
   targetShortcode?: string;
   seedScope?: string;
   startedAt: number;
+  /** Not started here: this browser was handed one of its pages. */
+  claimed?: boolean;
   /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
   terminal?: boolean;
 };
@@ -540,10 +547,16 @@ export function upsertActiveRun(
     const state = await readState();
     if (!isActiveGrant(state, null, expectedGrantId)) return;
     const session = await readSession();
-    const next = [
-      run,
-      ...session.activeRuns.filter((r) => r.runShortcode !== run.runShortcode),
-    ].slice(0, MAX_ACTIVE_RUNS);
+    const same = (r: ActiveRun) => r.runShortcode === run.runShortcode;
+    if (run.claimed && session.activeRuns.some((r) => same(r) && !r.terminal))
+      return;
+    const next = [run, ...session.activeRuns.filter((r) => !same(r))];
+    // Drops a Run the member started here and still waits for last.
+    if (next.length > MAX_ACTIVE_RUNS)
+      next.splice(
+        next.findLastIndex((r) => r.terminal || r.claimed),
+        1,
+      );
     await chrome.storage.session.set({ activeRuns: next });
   });
 }

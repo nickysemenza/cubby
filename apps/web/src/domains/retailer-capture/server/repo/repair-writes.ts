@@ -152,7 +152,14 @@ export async function readRunRepairWrites(
       if (kind === "save_product_cover")
         return { kind, ...shared, productShortcode: productOf(receipt) };
       return kind === "link_products"
-        ? { kind, ...shared, ...linkedLine(receipt) }
+        ? {
+            kind,
+            ...shared,
+            ...linkedLine(receipt),
+            ...(undo.before?.productShortcode === undo.productShortcode && {
+              pageOnly: true as const,
+            }),
+          }
         : { kind, ...shared, orderId: undo.after?.orderId ?? "" };
     }),
   ];

@@ -2,6 +2,7 @@ import {
   connect,
   fireAlarm,
   launch,
+  popupFor,
   quiet,
   visit,
   type Harness,
@@ -3060,6 +3061,91 @@ test("a sign-in page stays open for the member, one per site", async () => {
       .toEqual(
         new Set([shop + "/account", shop + "/orders/2", shop + "/orders/3"]),
       );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("an open popup shows a Run Cubby started and the sign-in it left", async () => {
+  const harness = await launch("consented");
+  const { mock, worker } = harness;
+  const run = "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"];
+  const list = "https://www.shop.example/orders";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    mock.runStatuses.set(run, {
+      runShortcode: run,
+      status: "running",
+      stage: "investigating",
+      summary: null,
+      steps: [],
+      pendingIntervention: null,
+      runUrl: `/runs/${run}`,
+    });
+    await harness.serve(list, SIGN_IN);
+    const popup = await connect(harness);
+    const elsewhere = await visit(harness, "about:blank");
+    await popupFor(popup, elsewhere);
+    const waiting = popup.locator("#waiting");
+    await expect(waiting).toBeHidden();
+    queueRead(mock, list, "www.shop.example", {
+      skipImages: true,
+      target: {
+        kind: "vendor_account",
+        shortcode: "VAC-AAAA",
+        label: "Synthetic shop",
+      },
+    });
+    await fireAlarm(harness, "cubby-tasks");
+    await expect(popup.locator("#latest-activity")).toHaveText(
+      "Working · Synthetic shop",
+    );
+    await expect(waiting).toContainText("shop.example needs you first");
+    expect(
+      await worker.evaluate(async () => {
+        const { activeRuns } = await chrome.storage.session.get("activeRuns");
+        return (activeRuns as { claimed?: boolean }[])[0]?.claimed;
+      }),
+    ).toBe(true);
+
+    // The question of a Run speaks for its own site.
+    const status = mock.runStatuses.get(run)!;
+    status.pendingIntervention = {
+      interventionId: "ask-1",
+      taskId: "task-1",
+      kind: "sign_in",
+      prompt: "Sign in to the shop",
+      openUrl: "https://account.shop.example/orders",
+    };
+    await popup.reload();
+    await expect(popup.locator("#question-prompt")).toHaveText(
+      "Sign in to the shop",
+    );
+    await expect(waiting).toBeHidden();
+    status.pendingIntervention = null;
+    status.status = "failed";
+    await popup.reload();
+    await expect(popup.locator("#latest-activity")).toHaveText(
+      "Couldn’t finish · Synthetic shop",
+    );
+
+    // Another address of the same store finds the same tab.
+    await waiting.getByRole("button", { name: "Open the site" }).click();
+    const shopTabs = () =>
+      worker.evaluate(async () =>
+        (await chrome.tabs.query({}))
+          .filter((tab) => tab.url?.includes("shop.example"))
+          .map(({ url, active }) => ({ url, active })),
+      );
+    await expect.poll(shopTabs).toEqual([{ url: list, active: true }]);
+    await elsewhere.bringToFront();
+    await popup.evaluate(
+      (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
+      "https://account.shop.example/orders",
+    );
+    expect(await shopTabs()).toEqual([{ url: list, active: true }]);
   } finally {
     await harness.cleanup();
   }
