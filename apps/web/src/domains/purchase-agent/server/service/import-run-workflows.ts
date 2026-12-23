@@ -188,8 +188,11 @@ save what they prove and report the rest with citations.
       none. Leave out items printed as unavailable, out of stock, removed or not
       charged. ${WEIGHED_ITEM_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
-      \`total\` is then its one card payment and \`quantity\` null. Send it even when
-      the amounts do not add up. Cubby checks them and refuses, not you.
+      \`total\` is then its one card payment and \`quantity\` null.
+      A total or quantity the receipt does not print does not lower
+      \`confidence\`. A name that is cut off, or a value you had to guess or
+      choose between, does. Send the claim even when the amounts do not add up.
+      Cubby checks them and refuses, not you.
       When no order page is known, read the receipts in \`emails\` and send the
       claim of one that prints the whole order before you open any page, also
       before \`initialUrl\`. When no order page is known or can be read, a
