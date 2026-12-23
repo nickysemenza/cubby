@@ -665,9 +665,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         by = ctx.actor,
         settle,
         order = taxed,
+        isDirect = false,
       }: {
         order?: Claim;
         orderId?: string;
+        /** The member calls the operation; no Run is on the actor. */
+        isDirect?: boolean;
         by?: ActorContext;
         settle?: typeof settleOrderEvidence;
       } = {},
@@ -686,7 +689,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
         reading: claimAsExtraction(order),
       });
-      const pi: ActorContext = { ...ctx.actor, channel: "mcp", runId: run.id };
+      const pi: ActorContext = {
+        ...ctx.actor,
+        channel: "mcp",
+        ...(!isDirect && { runId: run.id }),
+      };
       return {
         home,
         target,
@@ -744,15 +751,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
 
     it.each([
-      ["without an order number", undefined],
-      ["with an order number", ORDER],
+      ["without an order number", undefined, false],
+      ["with an order number", ORDER, false],
+      ["when the member calls it", undefined, true],
     ])(
       "moves its category to the purchase %s, and undoes it exactly",
-      async (_shape, orderId) => {
+      async (_shape, orderId, isDirect) => {
         const { id, shortcode } = await supplies();
         const { home, target, before, itemize } = await edited(
           { name: "Synthetic studio order", ...chosen(shortcode) },
-          { orderId },
+          { orderId, isDirect },
         );
         const receipt = applied(await itemize());
         expect(await purchaseCategory(target.id)).toEqual({
@@ -873,19 +881,27 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
-    it("keeps a category the member changed and chose again", async () => {
-      const mine = await supplies();
-      const other = await supplies({ name: "Synthetic gifts" });
-      const { target, itemize } = await edited(chosen(mine.shortcode));
-      const receipt = applied(await itemize());
-      await file(target, other, ctx.actor);
-      await file(target, mine, ctx.actor);
-      const before = await evidence();
-      await expect(undo(target.id, receipt.receiptRef)).rejects.toThrow(
-        "changed after the itemization",
-      );
-      expect(await evidence()).toEqual(before);
-    });
+    it.each([
+      ["a Run", false],
+      ["the member", true],
+    ])(
+      "keeps a category the member changed and chose again after %s itemized",
+      async (_who, isDirect) => {
+        const mine = await supplies();
+        const other = await supplies({ name: "Synthetic gifts" });
+        const { target, itemize } = await edited(chosen(mine.shortcode), {
+          isDirect,
+        });
+        const receipt = applied(await itemize());
+        await file(target, other, ctx.actor);
+        await file(target, mine, ctx.actor);
+        const before = await evidence();
+        await expect(undo(target.id, receipt.receiptRef)).rejects.toThrow(
+          "changed after the itemization",
+        );
+        expect(await evidence()).toEqual(before);
+      },
+    );
 
     it("undoes a receipt older than the category's move", async () => {
       const { target, itemize } = await edited({});

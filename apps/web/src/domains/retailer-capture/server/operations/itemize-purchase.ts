@@ -781,7 +781,7 @@ async function writeItemization(
     target.id,
     before.expenses.length === 0,
   );
-  await moveMemberCategory(tx, actor, target, before);
+  await moveMemberCategory(tx, actor, dispatch.runId, target, before);
   for (const copy of holds)
     if (!heldPage.includes(copy))
       settled.push(
@@ -841,10 +841,13 @@ const placeholderOf = ({ expenses }: ItemizationGraph) =>
   expenses.length === 1 ? expenses[0] : undefined;
 
 /** The category a member chose for the placeholder becomes its Purchase's own,
- * which the items inherit. Settlement refused one that anyone else chose. */
+ * which the items inherit. Settlement refused one that anyone else chose. The
+ * Run decides it, also when a member calls, so that undo can tell it from a
+ * choice the member makes later. */
 async function moveMemberCategory(
   tx: Database,
   actor: ActorContext,
+  runId: RunId,
   target: typeof purchase.$inferSelect,
   before: ItemizationGraph,
 ) {
@@ -887,7 +890,7 @@ async function moveMemberCategory(
           chosen.shortcode,
         ),
       },
-      actor,
+      { ...actor, runId: actor.runId ?? runId },
     );
   } catch (error) {
     if (!(error instanceof AppError)) throw error;
