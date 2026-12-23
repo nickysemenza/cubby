@@ -175,6 +175,9 @@ test("Products Catalog switch opens seeded tables with specs, group band, real s
   await expect(viewSwitch).toBeVisible();
   await viewSwitch.getByRole("button", { name: "Catalog" }).click();
   await expect(page).toHaveURL(/view=catalog/u);
+  await expect(
+    viewSwitch.getByRole("button", { name: "Catalog" }),
+  ).toHaveAttribute("aria-pressed", "true");
 
   // 2) Open the seeded category tile and see both tables, live spec cells, group band, and subcategory tile.
   await page

@@ -129,11 +129,16 @@ function normalizeForSizeMatch(value: string | null | undefined): string {
  * Never show both Size and a column whose non-empty cells all repeat Size.
  * When a column repeats Size on every row that carries a Size, keep that
  * column's specific heading and hide generic Size; otherwise drop the
- * repeating column so partial Size values are never lost.
+ * repeating column so partial Size values are never lost. A table's own `size`
+ * column already falls back to the Product's size, so it replaces the generic one.
  */
 export function resolveCatalogColumns(
   table: CatalogTableSectionOut,
 ): ResolvedCatalogColumns {
+  const ownSize = table.specColumns.some(({ key }) => key === "size");
+  if (ownSize || !table.rows.some((row) => normalizeForSizeMatch(row.size))) {
+    return { showSizeColumn: false, specColumns: table.specColumns };
+  }
   let showSizeColumn = true;
   const specColumns: CatalogTableSectionOut["specColumns"] = [];
 
@@ -210,7 +215,10 @@ export function collectSpecFilterColumns(
         }
         if (numA !== null && numB === null) return -1;
         if (numA === null && numB !== null) return 1;
-        return textA.localeCompare(textB, undefined, { sensitivity: "base" });
+        return textA.localeCompare(textB, undefined, {
+          sensitivity: "base",
+          numeric: true,
+        });
       })
       .map(([text]) => text);
     columns.push({ key: column.key, label: column.label, options });
@@ -341,11 +349,13 @@ function compareCatalogRows(
   } else {
     base = left.text.localeCompare(right.text, undefined, {
       sensitivity: "base",
+      numeric: true,
     });
   }
   if (base === 0) {
     base = left.text.localeCompare(right.text, undefined, {
       sensitivity: "base",
+      numeric: true,
     });
   }
   return sort.direction === "asc" ? base : -base;

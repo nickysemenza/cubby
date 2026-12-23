@@ -825,7 +825,7 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
   otherRender.unmount();
 
   //    e) Products header visible segmented switch: renders List / Catalog in the header,
-  //       omits Layout from Display menu for Products (kept for Vendor), and fits on one row at 390px.
+  //       leaves Catalog out of the Display menu's Layout choices, and fits on one row at 390px.
   const headerRender = render(<ProductsHeaderHarness initialView="catalog" />, {
     wrapper: harness.wrapper,
   });
@@ -861,11 +861,14 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
     <ProductsHeaderHarness initialView="catalog" showDisplayProbe />,
     { wrapper: harness.wrapper },
   );
-  expect(
-    within(screen.getByTestId("product-display-sections")).queryByText(
-      "Layout",
-    ),
-  ).toBeNull();
+  await userEvent.click(
+    within(screen.getByTestId("product-display-sections")).getByRole("button", {
+      name: /^Products view:/u,
+    }),
+  );
+  await screen.findByRole("menuitem", { name: "Contact sheet view" });
+  expect(screen.queryByRole("menuitem", { name: "Catalog view" })).toBeNull();
+  await userEvent.keyboard("{Escape}");
   expect(
     within(screen.getByTestId("vendor-display-sections")).getByText("Layout"),
   ).toBeVisible();

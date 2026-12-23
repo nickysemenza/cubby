@@ -450,7 +450,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
       .strictObject({
         /** The first view is the default; `table` when omitted. */
         views: z.array(listViewSchema).min(1).optional().default(["table"]),
-        /** Show a segmented view switcher in the list header instead of Display › Layout. */
+        /** Switch between the list and its slot views in the header instead of Display › Layout. */
         viewSwitcher: flag(false),
         /** URL-compatible aliases for retired view ids, mapped before rendering. */
         viewAliases: z

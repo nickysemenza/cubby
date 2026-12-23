@@ -19,7 +19,6 @@ const FORBIDDEN = new Set([
   "brand",
   "maker",
   "manufacturer",
-  "size",
   "price",
   "cost",
   "last_price",
@@ -33,6 +32,9 @@ export type PlannedCatalogTable = {
   columns: CatalogTableColumn[];
   position: number;
 };
+
+/** The key of a table's own Size column, which falls back to the Product's size. */
+export const SIZE_COLUMN_KEY = "size";
 
 const cleanKey = (raw: string) =>
   raw
@@ -51,9 +53,10 @@ function sanitizeColumns(
   const out: CatalogTableColumn[] = [];
   for (const col of cols) {
     if (seenKeys.size >= MAX_COLS) break;
-    const key = cleanKey(col.key);
     const label = col.label.trim().slice(0, 40);
     const labelKey = cleanKey(label);
+    const key =
+      labelKey === SIZE_COLUMN_KEY ? SIZE_COLUMN_KEY : cleanKey(col.key);
     if (
       !key ||
       !labelKey ||

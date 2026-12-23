@@ -74,7 +74,8 @@ const groupLevelLabel = (level: number) =>
 function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
   const { search, navigate } = useListSearch();
   const { density, setDensity } = useEntityListCardDensity();
-  const grouping = useEntityMetadata(entity).listFields.grouping;
+  const { summary, listFields } = useEntityMetadata(entity);
+  const { grouping } = listFields;
   const { views, view } = resolveListView(useQueryClient(), entity, search);
   const isMobile = useIsMobile();
   // Pivot is built in on desktop wherever two choices can group.
@@ -87,6 +88,8 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
       ? "Group by two fields first: rows, then columns."
       : null;
   const declared = views.flatMap((candidate) => {
+    // The header switch owns moving to and from a slot view.
+    if (summary.list.viewSwitcher && isSlotListView(candidate)) return [];
     const id = listViewId(candidate);
     const choice = {
       value: id,
@@ -476,8 +479,8 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
 }
 
 /**
- * Header segmented switch for entities that opt into `list.viewSwitcher`,
- * replacing Display › Layout so one control owns switching views.
+ * Header segmented switch between the list and its slot views, for entities
+ * that opt into `list.viewSwitcher`. Display › Layout keeps the list's own layouts.
  */
 export function ListViewSwitcher({ entity }: { entity: BrowserRoutedEntity }) {
   const queryClient = useQueryClient();
@@ -523,10 +526,9 @@ export function ListDisplaySections({
 }: {
   entity: BrowserRoutedEntity;
 }) {
-  const { summary } = useEntityMetadata(entity);
   return (
     <>
-      {!summary.list.viewSwitcher && <ListViewMenu entity={entity} />}
+      <ListViewMenu entity={entity} />
       <ListGroupMenu entity={entity} />
     </>
   );

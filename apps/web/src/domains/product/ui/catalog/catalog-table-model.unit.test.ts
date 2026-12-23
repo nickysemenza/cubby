@@ -288,6 +288,46 @@ describe("catalog-table-model", () => {
       ]);
     });
 
+    it("drops generic Size when the table has its own size column or no row has a size", () => {
+      const own: CatalogTableSectionOut = {
+        id: "shoes",
+        title: "Shoes",
+        specColumns: [
+          { key: "size", label: "Size", kind: "text", align: "start" },
+        ],
+        rows: [
+          makeRow("s1", {
+            name: "Runner 10.5",
+            size: "10.5",
+            specs: { size: { text: "10.5", sortValue: null } },
+          }),
+          makeRow("s2", {
+            name: "Runner 9",
+            size: null,
+            specs: { size: { text: "9", sortValue: null } },
+          }),
+        ],
+      };
+      expect(resolveCatalogColumns(own)).toEqual({
+        showSizeColumn: false,
+        specColumns: own.specColumns,
+      });
+      expect(
+        filterAndSortCatalogTable(
+          own,
+          {},
+          { key: "spec:size", direction: "asc" },
+        ).entries.map((entry) => entry.kind === "row" && entry.row.name),
+      ).toEqual(["Runner 9", "Runner 10.5"]);
+      expect(
+        resolveCatalogColumns({
+          ...own,
+          specColumns: [],
+          rows: own.rows.map((row) => ({ ...row, size: null })),
+        }).showSizeColumn,
+      ).toBe(false);
+    });
+
     it("keeps at most one column when two columns both repeat Size", () => {
       const table: CatalogTableSectionOut = {
         id: "double",
