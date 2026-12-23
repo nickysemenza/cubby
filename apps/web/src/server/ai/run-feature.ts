@@ -96,7 +96,6 @@ import {
 } from "~/server/ai/response-cache";
 import {
   type AiRunContext,
-  askUsage,
   type FeatureUsageOutcome,
   recordApplicationCacheHit,
   recordFeatureUsage,
@@ -799,14 +798,15 @@ async function structuredFeature<T>(
       {
         ...modelAskSpecFor(spec),
         // The tier ladder validates and repairs, so only an accepted answer is stored.
-        async produce(_input, owner) {
+        async produce() {
           let model = spec.model;
           let details: { raw: string; tier: string } | undefined;
           const value = await runStructuredFeature(
             spec,
             media.sent,
             {
-              ...askUsage(ctx, owner),
+              ...ctx,
+              applicationCache: false,
               onProduced: (response) => {
                 details = response;
                 ctx.onProduced?.(response);

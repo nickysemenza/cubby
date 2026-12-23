@@ -72,7 +72,6 @@ it("replays a stored answer without sending again or logging model content", asy
         (
           await spec.produce(spec.input.parse(input), {
             runId: options?.runId ?? null,
-            attributedRunId: options?.runId ?? null,
           })
         ).output,
       ),
@@ -136,7 +135,6 @@ it.each([400, 402, 403, 429])(
         ).runProduce(() =>
           spec.produce(spec.input.parse(input), {
             runId: options?.runId ?? null,
-            attributedRunId: options?.runId ?? null,
           }),
         );
         if (outcome.status === "failed") throw outcome.error;
@@ -177,7 +175,6 @@ it.each(["provider_capacity", "rate_limit"] as const)(
         ).runProduce(() =>
           spec.produce(spec.input.parse(input), {
             runId: options?.runId ?? null,
-            attributedRunId: options?.runId ?? null,
           }),
         );
         if (outcome.status === "failed") throw outcome.error;
@@ -226,7 +223,6 @@ it.each([
       if (stored.length) return spec.output.parse(stored[0]);
       const { output } = await spec.produce(spec.input.parse(input), {
         runId: null,
-        attributedRunId: null,
       });
       stored.push(output);
       return spec.output.parse(output);
