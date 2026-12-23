@@ -25,7 +25,6 @@ import {
 import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
   carrierEligibility,
-  isConfigFresh,
   isDenied,
   isKnownUrlOffline,
   syncConfig,
@@ -243,7 +242,7 @@ async function loadPage(
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
-    !isConfigFresh(state.config) ||
+    !state.config ||
     !/^https?:/u.test(url) ||
     new URL(url).origin === connection.origin
   ) {
@@ -388,6 +387,8 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
       info.similar = similar;
     }
   } else if (response?.status === 409) {
+    // The settings on their way may already name the new account.
+    await syncing;
     info.context = null;
     info.contextState = "account_changed";
   } else {
@@ -2042,6 +2043,12 @@ async function ensureFreshConfig(
 ): Promise<boolean> {
   beginSteps();
   beginStep("connect");
+  return refreshConfig(connection);
+}
+
+async function refreshConfig(
+  connection: NonNullable<ExtensionState["connection"]>,
+): Promise<boolean> {
   let synced = await sendToWorker<boolean>({ type: "sync-config" }).catch(
     () => false,
   );
@@ -2102,8 +2109,13 @@ if (isSidePanel) {
   });
 }
 
-/** Render local identity first, then refresh policy before reading any DOM. */
-/** `synced` when the worker has just refreshed Cubby's settings itself. */
+/** The settings refresh a check runs beside; what it says wins. */
+let syncing: Promise<boolean> | null = null;
+
+/**
+ * Shows what this browser knows, then asks Cubby. `synced` when the worker has
+ * just refreshed Cubby's settings itself.
+ */
 async function start(synced = false) {
   await ensureDefaultConnection();
   const state = await readState();
@@ -2124,14 +2136,32 @@ async function start(synced = false) {
       configSyncFailed = false;
       beginSteps();
     }
-    const fresh = synced || (await ensureFreshConfig(connection));
-    if (fresh && rev === pageRevision) {
-      await loadPage(await readState(), {
+    const load = async (rev: number) =>
+      loadPage(await readState(), {
         mode: isSidePanel ? "known_only" : "active",
         ...(tab?.url && tab.id !== undefined
           ? { pinnedTab: { id: tab.id, url: tab.url, rev } }
           : {}),
       }).catch(() => {});
+    if (synced || isSidePanel || !state.config || connection.signedOut) {
+      const fresh = synced || (await ensureFreshConfig(connection));
+      if (fresh && rev === pageRevision) await load(rev);
+    } else {
+      // Cubby itself refuses a disabled browser or another account, so the
+      // page is asked about while the settings are on their way.
+      beginSteps();
+      const sync = refreshConfig(connection).then(async (fresh) => {
+        await render();
+        return fresh;
+      });
+      syncing = sync;
+      await load(rev);
+      await endCheck();
+      // Another account's settings dropped the page; ask again as that one.
+      if ((await sync) && !page) {
+        beginSteps();
+        await load(pageRevision);
+      }
     }
   }
   await endCheck();
