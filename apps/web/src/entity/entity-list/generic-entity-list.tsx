@@ -710,6 +710,7 @@ function ServerListBody({
     // present; the hook branches on it at runtime.
     tree: parts.tree as EntityListTreeConfig<BaseListRow, BaseListRow>,
     serverTree: nested,
+    foldGroups: view === "table" && readProjection?.foldGroups === true,
     nestToggle,
     // Timeline is already arranged by date, so it reads the list flat.
     groupBy: view === "timeline" ? undefined : groupBy,
@@ -1056,6 +1057,13 @@ function ServerListBody({
   ) : (
     body
   );
+  const wrapData = useMemo(
+    () =>
+      list.foldedMemberRows.length > 0
+        ? [...list.data, ...list.foldedMemberRows]
+        : list.data,
+    [list.data, list.foldedMemberRows],
+  );
   return (
     <GroupLabelsProvider
       grouping={entityMetadata(queryClient, entity).listFields.grouping}
@@ -1064,7 +1072,7 @@ function ServerListBody({
     >
       {parts.wrap
         ? parts.wrap(provided, {
-            data: list.data,
+            data: wrapData,
           })
         : provided}
     </GroupLabelsProvider>

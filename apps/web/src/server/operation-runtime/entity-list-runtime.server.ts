@@ -27,6 +27,19 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
   list: {
     input: entityListInputSchema,
     run: async (context, input) => {
+      if (input.foldGroups === true && input.foldGroupLeaderId !== undefined)
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          "Cannot combine foldGroups and foldGroupLeaderId in one list request.",
+        );
+      if (
+        (input.foldGroups === true || input.foldGroupLeaderId !== undefined) &&
+        input.entity !== "product"
+      )
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          `Group folding is supported on product lists only, not ${input.entity}.`,
+        );
       const schemas = await loadEntityListSchemas(input.entity);
       const pendingEmail =
         input.entity === "email" && input.filters.pendingRelevance === true;

@@ -53,6 +53,10 @@ export type ListQueryOptionsFn<
   groupBy?: ListGroupBy[];
   /** A declared tree's scope; omitted reads the flat list. */
   nesting?: ListNesting;
+  /** Opt-in server-side folding of Product groups (web Products list only). */
+  foldGroups?: boolean;
+  /** Expand one folded Product group by its leader's shortcode. */
+  foldGroupLeaderId?: string;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
   fields?: string[];

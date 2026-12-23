@@ -6,6 +6,7 @@ import { cn } from "cn";
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  foldedSiblingFactText,
   PlacementDetail,
   productFamilyHasPlacements,
   type ProductSearchGroup,
@@ -233,6 +234,43 @@ export function SearchInspectorPane({
             }
             onRecordResolved={onRichResolved}
           />
+        ) : null}
+
+        {group.foldedSiblings && group.foldedSiblings.length > 0 ? (
+          <div className="space-y-1.5">
+            <div className="text-2xs font-medium text-muted-foreground">
+              Other matching {group.foldedKind ?? "versions"} (
+              {group.foldedSiblings.length})
+            </div>
+            <div className="space-y-1">
+              {group.foldedSiblings.map((sibling) => {
+                const factText = foldedSiblingFactText(sibling);
+                return (
+                  <button
+                    key={sibling.primary.id}
+                    type="button"
+                    onClick={() => onSelect(sibling.primary)}
+                    className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                  >
+                    <SearchResultMedia item={sibling.primary} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-foreground">
+                        {sibling.primary.title}
+                      </div>
+                      {factText ? (
+                        <div className="truncate text-2xs text-muted-foreground">
+                          {factText}
+                        </div>
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                      {sibling.primary.id}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         ) : null}
 
         {group.kind === "entity" && group.linkedProduct ? (

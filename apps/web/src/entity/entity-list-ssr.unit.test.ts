@@ -90,6 +90,7 @@ describe("ensureEntityListSsr", () => {
             createdAt: false,
             updatedAt: false,
           }),
+          foldGroups: true,
         },
       ),
     );

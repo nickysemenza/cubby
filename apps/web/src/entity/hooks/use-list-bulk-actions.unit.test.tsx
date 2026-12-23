@@ -392,4 +392,28 @@ describe("useListBulkActions", () => {
 
     expect(result.current.state.selectedCount).toBe(0);
   });
+
+  it("reports unselected records inside closed folded groups on the bulk action bar", () => {
+    type Props = Parameters<typeof ListBulkActionBar<TestRow>>[0];
+    const displayed = rows("PRD-SALT");
+    render(
+      <ListBulkActionBar
+        table={fromPartial<Props["table"]>({
+          getSelectedRowModel: () => fromPartial({ rows: displayed }),
+          getVisibleLeafColumns: () => [],
+        })}
+        config={{ actions: [noop] }}
+        state={fromPartial<Props["state"]>({
+          rowSelection: { "PRD-SALT": true },
+          selectedCount: 1,
+          getAvailableActions: () => [noop],
+        })}
+        closedGroupUnselectedCount={3}
+      />,
+    );
+    expect(screen.getByText(/1 selected/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/3 in closed groups not selected/),
+    ).toBeInTheDocument();
+  });
 });

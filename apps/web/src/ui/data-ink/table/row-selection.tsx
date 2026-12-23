@@ -47,15 +47,22 @@ const TABLE_CHECKBOX_CLASS =
 function SelectColumnHeader<T extends RowData>({
   table,
 }: Pick<CubbyCellContext<T>, "table">) {
+  const closedUnselected = table.options.meta?.closedGroupUnselectedCount ?? 0;
+  const allVisibleSelected = table.getIsAllPageRowsSelected();
+  const someVisibleSelected = table.getIsSomePageRowsSelected();
+  const checked = allVisibleSelected && closedUnselected === 0;
+  const indeterminate =
+    (someVisibleSelected && !allVisibleSelected) ||
+    (allVisibleSelected && closedUnselected > 0);
   return (
     // Wrapper stops propagation since Base UI Checkbox doesn't pass onClick to the DOM element
     <div role="presentation" onClick={(e) => e.stopPropagation()}>
       <Checkbox
-        checked={table.getIsAllPageRowsSelected()}
-        indeterminate={
-          table.getIsSomePageRowsSelected() && !table.getIsAllPageRowsSelected()
+        checked={checked}
+        indeterminate={indeterminate}
+        onCheckedChange={() =>
+          table.toggleAllPageRowsSelected(!allVisibleSelected)
         }
-        onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
         aria-label="Select all"
         className={TABLE_CHECKBOX_CLASS}
       />

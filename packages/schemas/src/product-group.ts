@@ -19,6 +19,76 @@ export const productGroupFactKey = z.enum([
 ]);
 export type ProductGroupFactKey = z.infer<typeof productGroupFactKey>;
 
+export const PRODUCT_GROUP_FACT_LABELS: Record<ProductGroupFactKey, string> = {
+  amount: "Amount",
+  count: "Count",
+  size: "Size",
+  color: "Color",
+  flavor: "Flavor",
+};
+
+const SIZE_ONLY_FACT_KEYS = new Set<ProductGroupFactKey>([
+  "amount",
+  "count",
+  "size",
+]);
+
+/** Matches SQL `lower(btrim(coalesce(facts->key->>'value', '')))`. */
+const normalizeGroupFactValue = (value: string | undefined): string =>
+  (value ?? "").trim().toLowerCase();
+
+/**
+ * Fact columns where at least one member states a value and members differ.
+ * Single TypeScript source of truth shared by Product page, list members, and search.
+ */
+export function differingGroupFactKeys(
+  membersFacts: readonly ProductGroupFacts[],
+): ProductGroupFactKey[] {
+  if (membersFacts.length < 2) return [];
+  const differing: ProductGroupFactKey[] = [];
+  for (const key of productGroupFactKey.options) {
+    let anyPresent = false;
+    const distinct = new Set<string>();
+    for (const facts of membersFacts) {
+      const normalized = normalizeGroupFactValue(facts[key]?.value);
+      if (normalized) anyPresent = true;
+      distinct.add(normalized);
+    }
+    if (anyPresent && distinct.size > 1) differing.push(key);
+  }
+  return differing;
+}
+
+/** `"sizes"` when only amount/count/size differ; `"versions"` otherwise. */
+export function productGroupFoldKind(
+  membersFacts: readonly ProductGroupFacts[],
+): "sizes" | "versions" {
+  const keys = differingGroupFactKeys(membersFacts);
+  return keys.length > 0 && keys.every((key) => SIZE_ONLY_FACT_KEYS.has(key))
+    ? "sizes"
+    : "versions";
+}
+
+export function productGroupTitle(
+  differingKeys: readonly ProductGroupFactKey[],
+): "Sizes" | "Versions" {
+  return differingKeys.length > 0 &&
+    differingKeys.every((key) => SIZE_ONLY_FACT_KEYS.has(key))
+    ? "Sizes"
+    : "Versions";
+}
+
+/** Short human label of what distinguishes one member within its group (e.g. "16 oz", "Blue"). */
+export function formatGroupMemberDiff(
+  facts: ProductGroupFacts,
+  differingKeys: readonly ProductGroupFactKey[],
+): string | null {
+  const parts = differingKeys
+    .map((key) => facts[key]?.value?.trim())
+    .filter((value): value is string => Boolean(value));
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 const productGroupFact = z.object({
   /** The words themselves, exactly as the Product states them. */
   value: z.string().min(1),

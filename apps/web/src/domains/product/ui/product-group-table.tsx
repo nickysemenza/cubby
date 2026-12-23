@@ -1,0 +1,670 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type {
+  ProductShortcode,
+  VendorShortcode,
+} from "@cubby/schemas/identifiers";
+import {
+  differingGroupFactKeys,
+  formatGroupMemberDiff,
+  PRODUCT_GROUP_FACT_LABELS,
+  productGroupTitle,
+  type ProductGroupOut,
+} from "@cubby/schemas/product-group";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { cn } from "cn";
+import { useCallback, useMemo, useState } from "react";
+import { toast } from "sonner";
+
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { EntityIcon } from "~/entity/entities";
+import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { entityListFor } from "~/entity/entity-list";
+import {
+  pagination,
+  pickerQueryState,
+} from "~/entity/picker/entity-search-hooks";
+import { Picker } from "~/entity/picker/picker";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
+import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { formatCalendarDay } from "~/lib/date-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
+import { Image } from "~/ui/domain/image";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { Button } from "~/ui/primitives/button";
+import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { NoneValue } from "~/ui/primitives/none-value";
+import {
+  Popover,
+  PopoverContent,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
+import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
+import { Overlay } from "~/ui/surfaces/overlay";
+
+import {
+  removeMemberCorrection,
+  type ProductGroupMember,
+} from "./product-group-model";
+
+const EMPTY_MEMBERS: readonly ProductGroupMember[] = [];
+
+function memberFactSummary(
+  member: ProductGroupMember,
+  factKeys: readonly (keyof ProductGroupMember["facts"])[],
+): string | undefined {
+  return formatGroupMemberDiff(member.facts, factKeys) ?? undefined;
+}
+
+function MemberName({
+  member,
+  isCurrent,
+  wrap = false,
+}: {
+  member: ProductGroupMember;
+  isCurrent: boolean;
+  wrap?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center",
+        wrap ? "flex-wrap gap-1.5" : "gap-2",
+      )}
+    >
+      {isCurrent ? (
+        <>
+          <span
+            className={cn(
+              "min-w-0 font-medium text-foreground",
+              wrap ? "text-sm/snug break-words" : "truncate text-sm",
+            )}
+          >
+            {member.name}
+          </span>
+          <span className="shrink-0 rounded-chip border border-border bg-background px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+            Current
+          </span>
+        </>
+      ) : (
+        <EntityRefLink
+          entity="product"
+          id={member.id}
+          name={member.name}
+          bare
+          className={
+            wrap ? "text-sm/snug break-words" : "min-w-0 truncate text-sm"
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+function MemberActionsMenu({
+  member,
+  disabled,
+  onRemove,
+}: {
+  member: ProductGroupMember;
+  disabled: boolean;
+  onRemove: (member: ProductGroupMember) => void;
+}) {
+  return (
+    <LazyMoreMenu
+      aria-label={`Actions for ${member.name}`}
+      size="icon-sm"
+      disabled={disabled}
+      stopPropagation
+      items={() => (
+        <DropdownMenuItem onClick={() => onRemove(member)}>
+          Not the same item
+        </DropdownMenuItem>
+      )}
+    />
+  );
+}
+
+function MemberThumbnail({
+  member,
+  factSummary,
+}: {
+  member: ProductGroupMember;
+  factSummary?: string;
+}) {
+  if (!member.imageUrl) {
+    return (
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-chip border border-border/60 bg-well text-muted-foreground">
+        <EntityIcon entity="product" className="size-4" aria-hidden />
+      </span>
+    );
+  }
+  return (
+    <Image
+      src={member.imageUrl}
+      alt={member.name}
+      size={32}
+      displayWidth={32}
+      fit="contain"
+      preview
+      previewMeta={{
+        title: member.name,
+        subtitle: factSummary,
+      }}
+      className="rounded-chip border border-border/60 bg-well"
+    />
+  );
+}
+
+export function SameBrandProductPicker({
+  productId,
+  brandId,
+  existingIds,
+  open,
+  disabled,
+  onPick,
+}: {
+  productId: ProductShortcode;
+  brandId: VendorShortcode;
+  existingIds?: ReadonlySet<string>;
+  open: boolean;
+  disabled: boolean;
+  onPick: (pickedId: ProductShortcode) => void;
+}) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [pickerValue, setPickerValue] =
+    useState<ComboboxItem<ProductShortcode> | null>(null);
+
+  const candidates = useInfiniteQuery({
+    ...entityListFor("product").infiniteQueryOptions({
+      filters: {
+        brandId: [brandId],
+        ...(searchQuery.trim() ? { searchQuery: searchQuery.trim() } : {}),
+      },
+      pagination,
+    }),
+    enabled: open,
+  });
+
+  const items = useMemo<ComboboxItem<ProductShortcode>[]>(() => {
+    const seen = new Set<string>();
+    const out: ComboboxItem<ProductShortcode>[] = [];
+    for (const page of candidates.data?.pages ?? []) {
+      for (const row of page.items) {
+        if (
+          row.id === productId ||
+          existingIds?.has(row.id) ||
+          seen.has(row.id)
+        )
+          continue;
+        seen.add(row.id);
+        out.push({ id: row.id, name: row.name });
+      }
+    }
+    return out;
+  }, [candidates.data, existingIds, productId]);
+
+  const queryState = pickerQueryState(candidates);
+
+  return (
+    <Picker
+      entity="product"
+      label="Same-brand product"
+      placeholder="Search same-brand products..."
+      disabled={disabled}
+      items={items}
+      value={pickerValue}
+      setValue={(next) => {
+        if (!next) return;
+        setPickerValue(null);
+        setSearchQuery("");
+        onPick(next.id);
+      }}
+      onSearchChange={setSearchQuery}
+      {...queryState}
+    />
+  );
+}
+
+function AddSizePopover({
+  productId,
+  brandId,
+  existingIds,
+  disabled,
+  onPick,
+}: {
+  productId: ProductShortcode;
+  brandId: VendorShortcode;
+  existingIds: ReadonlySet<string>;
+  disabled: boolean;
+  onPick: (pickedId: ProductShortcode) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+          />
+        }
+      >
+        <AddIcon className="size-3.5" aria-hidden />
+        Add a size
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)]">
+        <PopoverHeader>
+          <PopoverTitle>Add a size from the same brand</PopoverTitle>
+        </PopoverHeader>
+        <SameBrandProductPicker
+          productId={productId}
+          brandId={brandId}
+          existingIds={existingIds}
+          open={open}
+          disabled={disabled}
+          onPick={(pickedId) => {
+            setOpen(false);
+            onPick(pickedId);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function ProductGroupSection({
+  productId,
+  brandId,
+}: {
+  productId: ProductShortcode;
+  brandId: VendorShortcode | null;
+}) {
+  const queryClient = useQueryClient();
+  const groupQuery = useQuery(
+    productOperations.group.queryOptions({ id: productId }),
+  );
+  const members = groupQuery.data?.members ?? EMPTY_MEMBERS;
+  const isEmpty = members.length < 2;
+  useSectionEmpty(isEmpty);
+
+  const factKeys = useMemo(
+    () => differingGroupFactKeys(members.map(({ facts }) => facts)),
+    [members],
+  );
+  const title = useMemo(() => productGroupTitle(factKeys), [factKeys]);
+  const showUnitPrice = useMemo(
+    () => members.some(({ unitPrice }) => unitPrice !== null),
+    [members],
+  );
+  const existingIds = useMemo(
+    () => new Set(members.map((member) => member.id)),
+    [members],
+  );
+
+  const correctMutation = useMutation({
+    ...productOperations.correctGroup.mutationOptions(),
+    onSuccess: (updated, variables) => {
+      const key = productOperations.group.queryKey({ id: productId });
+      if (variables.id === productId) {
+        queryClient.setQueryData(key, updated);
+      } else if (
+        variables.correction.kind === "with" &&
+        variables.correction.productId === productId
+      ) {
+        queryClient.setQueryData(key, {
+          productId,
+          members: updated.members,
+        });
+      } else if (variables.correction.kind === "not_with") {
+        queryClient.setQueryData<ProductGroupOut>(key, (current) => {
+          if (!current) return current;
+          const remaining = current.members.filter(
+            (member) => member.id !== variables.id,
+          );
+          return {
+            productId: current.productId,
+            members: remaining.length < 2 ? [] : remaining,
+          };
+        });
+      }
+      void invalidateOperationTags(queryClient, ripple.product);
+    },
+    onError: (error) => showErrorToast(error),
+  });
+
+  const handleRemoveMember = useCallback(
+    (member: ProductGroupMember) => {
+      const input = removeMemberCorrection(productId, member.id, members);
+      if (!input) return;
+      correctMutation.mutate(input, {
+        onSuccess: () => {
+          toast.success(`Removed ${member.name} from this group`);
+        },
+      });
+    },
+    [correctMutation, members, productId],
+  );
+
+  const handleAddMember = useCallback(
+    (pickedId: ProductShortcode) => {
+      correctMutation.mutate(
+        {
+          id: pickedId,
+          correction: { kind: "with", productId },
+        },
+        {
+          onSuccess: () => {
+            toast.success("Added to group");
+          },
+        },
+      );
+    },
+    [correctMutation, productId],
+  );
+
+  const columns = useMemo<StaticTableColumn<ProductGroupMember>[]>(() => {
+    const cols: StaticTableColumn<ProductGroupMember>[] = [
+      {
+        id: "photo",
+        header: <span className="sr-only">Photo</span>,
+        width: "48px",
+        headClassName: "px-2.5",
+        cellClassName: "w-11 px-2.5 py-2",
+        cell: (member) => (
+          <MemberThumbnail
+            member={member}
+            factSummary={memberFactSummary(member, factKeys)}
+          />
+        ),
+      },
+      {
+        id: "product",
+        header: "Product",
+        headClassName: "min-w-44",
+        cellClassName: "py-2",
+        cell: (member) => (
+          <MemberName member={member} isCurrent={member.id === productId} />
+        ),
+      },
+      ...factKeys.map((key): StaticTableColumn<ProductGroupMember> => ({
+        id: `fact-${key}`,
+        header: PRODUCT_GROUP_FACT_LABELS[key],
+        headClassName: "whitespace-nowrap",
+        cellClassName: "py-2 text-sm whitespace-nowrap text-foreground",
+        cell: (member) => member.facts[key]?.value ?? <NoneValue />,
+      })),
+      {
+        id: "onHand",
+        header: "On hand",
+        numeric: true,
+        headClassName: "whitespace-nowrap",
+        cellClassName: "py-2 text-sm whitespace-nowrap",
+        cell: (member) =>
+          member.onHandUnits !== null ? (
+            formatCount(member.onHandUnits)
+          ) : (
+            <NoneValue />
+          ),
+      },
+      {
+        id: "lastPaid",
+        header: "Last paid",
+        align: "right",
+        headClassName: "whitespace-nowrap",
+        cellClassName: "py-2 whitespace-nowrap",
+        cell: (member) =>
+          member.lastPaid ? (
+            <div className="flex flex-col items-end">
+              <span className="font-mono text-sm tabular-nums">
+                {formatCurrency(member.lastPaid.price, 2, {
+                  fixedCents: true,
+                })}
+              </span>
+              <span className="text-2xs text-muted-foreground">
+                {formatCalendarDay(member.lastPaid.date, "dateShort")}
+              </span>
+            </div>
+          ) : (
+            <NoneValue />
+          ),
+      },
+    ];
+    if (showUnitPrice) {
+      cols.push({
+        id: "unitPrice",
+        header: "Unit price",
+        numeric: true,
+        headClassName: "whitespace-nowrap",
+        cellClassName: "py-2 text-sm whitespace-nowrap text-muted-foreground",
+        cell: (member) =>
+          member.unitPrice ? member.unitPrice.label : <NoneValue />,
+      });
+    }
+    cols.push({
+      id: "actions",
+      header: <span className="sr-only">Actions</span>,
+      width: "44px",
+      align: "right",
+      headClassName: "px-2",
+      cellClassName: "w-10 px-2 py-2",
+      cell: (member) => (
+        <MemberActionsMenu
+          member={member}
+          disabled={correctMutation.isPending}
+          onRemove={handleRemoveMember}
+        />
+      ),
+    });
+    return cols;
+  }, [
+    correctMutation.isPending,
+    factKeys,
+    handleRemoveMember,
+    productId,
+    showUnitPrice,
+  ]);
+
+  if (isEmpty) return null;
+
+  const headingId = `product-group-heading-${productId}`;
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      data-slot="product-group-table"
+      className="space-y-2"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2">
+          <h2
+            id={headingId}
+            className="text-sm font-semibold text-foreground-strong"
+          >
+            {title}
+          </h2>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {formatCount(members.length)}
+          </span>
+        </div>
+        {brandId ? (
+          <AddSizePopover
+            productId={productId}
+            brandId={brandId}
+            existingIds={existingIds}
+            disabled={correctMutation.isPending}
+            onPick={handleAddMember}
+          />
+        ) : null}
+      </div>
+
+      {/* Desktop & tablet table */}
+      <div className="hidden overflow-x-auto rounded-md border border-border bg-card sm:block">
+        <StaticTable
+          aria-labelledby={headingId}
+          layout="content"
+          rows={members}
+          columns={columns}
+          rowKey={(member) => member.id}
+          rowClassName={(member) =>
+            cn(
+              "border-b border-hairline-soft last:border-b-0",
+              member.id === productId && "bg-accent/35",
+            )
+          }
+        />
+      </div>
+
+      {/* Narrow mobile layout (390 px) */}
+      <ul
+        aria-labelledby={headingId}
+        className="divide-y divide-hairline-soft overflow-hidden rounded-md border border-border bg-card sm:hidden"
+      >
+        {members.map((member) => {
+          const isCurrent = member.id === productId;
+          const summary = memberFactSummary(member, factKeys);
+          return (
+            <li
+              key={member.id}
+              aria-current={isCurrent ? "true" : undefined}
+              data-current-member={isCurrent ? "true" : undefined}
+              className={cn(
+                "flex items-start gap-2.5 px-3 py-2.5",
+                isCurrent && "bg-accent/35",
+              )}
+            >
+              <MemberThumbnail member={member} factSummary={summary} />
+              <div className="min-w-0 flex-1 space-y-1">
+                <MemberName member={member} isCurrent={isCurrent} wrap />
+                {factKeys.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 text-xs text-foreground">
+                    {factKeys.map((key) => {
+                      const val = member.facts[key]?.value;
+                      if (!val) return null;
+                      return (
+                        <span
+                          key={key}
+                          className="rounded-chip bg-muted px-1.5 py-0.5 text-2xs font-medium"
+                        >
+                          {PRODUCT_GROUP_FACT_LABELS[key]}: {val}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+                  <span>
+                    On hand:{" "}
+                    <span className="font-mono text-foreground">
+                      {member.onHandUnits !== null
+                        ? formatCount(member.onHandUnits)
+                        : "—"}
+                    </span>
+                  </span>
+                  {member.lastPaid ? (
+                    <span>
+                      <span className="font-mono text-foreground">
+                        {formatCurrency(member.lastPaid.price, 2, {
+                          fixedCents: true,
+                        })}
+                      </span>{" "}
+                      ({formatCalendarDay(member.lastPaid.date, "dateShort")})
+                    </span>
+                  ) : null}
+                  {showUnitPrice && member.unitPrice ? (
+                    <span className="font-mono">{member.unitPrice.label}</span>
+                  ) : null}
+                </div>
+              </div>
+              <MemberActionsMenu
+                member={member}
+                disabled={correctMutation.isPending}
+                onRemove={handleRemoveMember}
+              />
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export function SameItemAsDialog({
+  open,
+  onOpenChange,
+  productId,
+  productName,
+  brandId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  productId: ProductShortcode;
+  productName: string;
+  brandId: VendorShortcode;
+}) {
+  const queryClient = useQueryClient();
+  const groupMutation = useMutation({
+    ...productOperations.correctGroup.mutationOptions(),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(
+        productOperations.group.queryKey({ id: productId }),
+        updated,
+      );
+      void invalidateOperationTags(queryClient, ripple.product);
+      toast.success("Grouped products");
+      onOpenChange(false);
+    },
+    onError: (error) => showErrorToast(error),
+  });
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Same item as..."
+      description={`Pick another product of the same brand to group with ${productName}.`}
+      size="sm"
+      pending={groupMutation.isPending}
+    >
+      <SameBrandProductPicker
+        productId={productId}
+        brandId={brandId}
+        open={open}
+        disabled={groupMutation.isPending}
+        onPick={(pickedId) =>
+          groupMutation.mutate({
+            id: productId,
+            correction: { kind: "with", productId: pickedId },
+          })
+        }
+      />
+    </Overlay>
+  );
+}
+
+export const ProductGroupSlot: DetailSlotComponent<"product"> = ({
+  record: product,
+}) => (
+  <ProductGroupSection
+    productId={product.id}
+    brandId={fieldValueOf(product.fields.brandId)}
+  />
+);

@@ -537,10 +537,13 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   onOpenFullRecord,
   fullRecordLinks,
   ownCover = false,
+  appended = false,
   children,
 }: EntitySummaryProps<E> & {
   /** The children draw the masthead and figures themselves. */
   ownCover?: boolean;
+  /** The children follow the shared body instead of replacing it. */
+  appended?: boolean;
   children?: ReactNode;
 }) {
   const model = useSummaryModel(entity, record);
@@ -580,7 +583,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   );
 
   const body = (() => {
-    if (children != null)
+    if (children != null && !appended)
       return (
         <>
           {ownCover ? null : masthead}
@@ -726,6 +729,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
       className="@container flex min-w-0 flex-col gap-3 px-3 py-3 @lg:px-4 @lg:pb-4 [&_.text-hero]:text-xl [&>div:empty]:hidden"
     >
       {body}
+      {appended ? children : null}
       {footer}
     </article>
   );

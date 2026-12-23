@@ -91,6 +91,7 @@ import {
   searchGroupItemValue,
 } from "./search-preview-pane";
 import { parseCommandSearchScope } from "./search-scope";
+import { unfoldSearchGroupsForCommandMenu } from "./unfold-groups";
 import { useConversionAnswer } from "./use-conversion-answer";
 import { useGlobalSearch } from "./use-global-search";
 
@@ -951,15 +952,17 @@ function SearchResultsList({
   }
   if (!hasResults || isLoading || !results) return null;
 
+  const visibleResults = unfoldSearchGroupsForCommandMenu(results);
+
   return (
     <CommandGroup
       heading={
         scopeLabel
-          ? `${scopeLabel} (${results.length})`
-          : `Best matches (${results.length})`
+          ? `${scopeLabel} (${visibleResults.length})`
+          : `Best matches (${visibleResults.length})`
       }
     >
-      {results.map((group) => (
+      {visibleResults.map((group) => (
         <UnifiedSearchRow
           key={group.key}
           group={group}

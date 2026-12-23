@@ -36,6 +36,8 @@ export type ListReadProjection = {
   ): string[];
   /** A client tree needs the matching flat roster, including during preload. */
   nesting?: "flat";
+  /** Opt-in server-side group folding for the web Products list table. */
+  foldGroups?: true;
 };
 
 const readRoot = (path: string | null | undefined) =>
@@ -180,11 +182,13 @@ export const declaredListReadProjection: ListReadProjection = (
 export function specialistListReadProjection({
   always = [],
   nesting,
+  foldGroups,
   whenShown = {},
   whenRevealed = {},
 }: {
   always?: readonly string[];
   nesting?: "flat";
+  foldGroups?: true;
   /** Composed columns shown by default; declared columns use display.readFields. */
   whenShown?: Readonly<Record<string, readonly string[]>>;
   whenRevealed?: Readonly<Record<string, readonly string[]>>;
@@ -209,5 +213,6 @@ export function specialistListReadProjection({
     ].sort();
   };
   projection.nesting = nesting;
+  projection.foldGroups = foldGroups;
   return projection;
 }

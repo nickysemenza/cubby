@@ -392,6 +392,21 @@ export type ListResultMembership = z.infer<typeof listResultMembership>;
 /** A tree row's directly nested children that match the list's filters. */
 export const listChildCountSchema = z.number().int().nonnegative().optional();
 
+/**
+ * A folded product-group leader's matching-member rollup. Present only on
+ * opt-in folded list reads when 2 or more members match the active filters.
+ */
+export const listGroupFoldSchema = z
+  .object({
+    count: z.number().int().min(2),
+    kind: z.enum(["sizes", "versions"]),
+  })
+  .optional();
+export type ListGroupFold = z.infer<typeof listGroupFoldSchema>;
+
+/** Short differing fact label (e.g. "16 oz", "Blue") attached to opened folded-group members. */
+export const listGroupDiffSchema = z.string().min(1).optional();
+
 export function buildPaginatedResponse<T>(
   pagination: PaginationParams,
   data: T[],

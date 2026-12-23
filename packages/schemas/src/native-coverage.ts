@@ -377,6 +377,10 @@ export const nativeCoverage = {
       { section: "identity", label: "Link artists on web" },
       "Linking artists on a product uses the web artist picker.",
     ),
+    groupWithProduct: handoff(
+      { section: "product-group", label: "Group with another product on web" },
+      "Product grouping corrections ship on web first.",
+    ),
   },
   /**
    * `implemented` slots are the generated `ImplementedDetailSlotID`, which `DetailSlotRegistry`
@@ -474,6 +478,10 @@ export const nativeCoverage = {
     "project.analytics": handoff(
       { section: "analytics", label: "Open analytics on web" },
       "Project analytics are explored on web; budget summaries stay native.",
+    ),
+    "product.product-group": handoff(
+      { section: "product-group", label: "View sizes and versions on web" },
+      "Product group tables are shown on web first; native support ships in a later slice.",
     ),
     "run.import-agent-live": handoff(
       { section: "import-agent-live", label: "Open live agent on web" },

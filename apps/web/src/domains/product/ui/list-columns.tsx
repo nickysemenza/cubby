@@ -33,8 +33,11 @@ import { createInventoryEntriesColumn } from "~/domains/inventory/ui/list-column
 import {
   buildProductTreeRows,
   groupComponentsByParent,
+  isFoldedGroupRow,
   isKitComponentRow,
+  isProductTreeStatusRow,
   type ProductTreeRow,
+  productTreeRowCanExpand,
   productTreeRowKey,
   productTreeSubRows,
 } from "~/domains/product/ui/product-kit-rows";
@@ -50,6 +53,7 @@ import { recordFilterOption } from "~/entity/filter-option-presentation";
 import { useFilterOptions } from "~/entity/hooks/use-filter-options";
 import { useNameEditable } from "~/entity/hooks/use-name-editable";
 import { useProductCategories } from "~/entity/hooks/use-product-categories";
+import type { LoadedFoldedMembers } from "~/entity/hooks/use-server-tree-children";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import {
   defineListOverride,
@@ -590,17 +594,26 @@ export const productListOverride = defineListOverride<
     );
     const tree = useMemo(
       () => ({
-        nest: (rows: ProductListItem[]) =>
-          buildProductTreeRows(rows, componentsByParent),
+        nest: (
+          rows: ProductListItem[],
+          foldedMembers?: ReadonlyMap<
+            string,
+            LoadedFoldedMembers<ProductListItem>
+          >,
+        ) => buildProductTreeRows(rows, componentsByParent, foldedMembers),
         getSubRows: productTreeSubRows,
+        getRowCanExpand: productTreeRowCanExpand,
         expandable: true,
         // `id` stays the real shortcode at both depths, so uniqueness lives
         // here — see `ProductTreeRow.rowKey`.
         rowKey: productTreeRowKey,
-        // A component IS a Product, but it is shown as part of its kit: bulk
-        // delete and the row menu act on whole selections, so its affordances
-        // live on its own page.
-        rowIsEntity: (row: ProductTreeRow) => !isKitComponentRow(row),
+        // Folded group headers, tree status rows, and kit components cannot be
+        // bulk-selected or given per-record row menus; opened group members
+        // behave as ordinary selectable/editable rows.
+        rowIsEntity: (row: ProductTreeRow) =>
+          !isKitComponentRow(row) &&
+          !isFoldedGroupRow(row) &&
+          !isProductTreeStatusRow(row),
       }),
       [componentsByParent],
     );
@@ -611,6 +624,12 @@ export const productListOverride = defineListOverride<
         filterOptions,
         nameClassName: "w-72",
         nameEditable,
+        namePrefix: (row: ProductTreeRow) =>
+          row.foldedMemberDiff ? (
+            <span className="shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 text-2xs font-medium text-foreground">
+              {row.foldedMemberDiff}
+            </span>
+          ) : null,
         initialColumnVisibility: productInitialColumnVisibility(queryClient),
       }),
       [filterOptions, nameEditable, queryClient],

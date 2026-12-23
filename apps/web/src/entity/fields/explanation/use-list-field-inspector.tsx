@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
+import { foldedGroupRowOf } from "~/entity/hooks/use-server-tree-children";
 import { peekEntityMetadata } from "~/entity/metadata";
 import {
   type FloatingInspectorLayout,
@@ -92,10 +93,22 @@ export function useListFieldInspector({
       return;
     }
     current.onOpen();
+    const clickedRowId =
+      opener.closest<HTMLElement>("[data-row-id]")?.dataset.rowId ?? null;
+    const matchedRow =
+      (clickedRowId
+        ? current.rows().find((row) => row.id === clickedRowId)
+        : undefined) ??
+      current
+        .rows()
+        .find(
+          (row) =>
+            row.original.id === target.id && !foldedGroupRowOf(row.original),
+        ) ??
+      current.rows().find((row) => row.original.id === target.id);
     setInspecting({
       target,
-      rowId:
-        current.rows().find((row) => row.original.id === target.id)?.id ?? null,
+      rowId: matchedRow?.id ?? null,
       columnId:
         opener.closest<HTMLElement>("[data-column-id]")?.dataset.columnId ??
         null,

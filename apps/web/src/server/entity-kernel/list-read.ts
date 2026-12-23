@@ -1,6 +1,8 @@
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import {
   listGroupByDimensionsSchema,
+  listGroupDiffSchema,
+  listGroupFoldSchema,
   listResultMembership,
   listChildCountSchema,
   sortDirection,
@@ -19,6 +21,7 @@ import {
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
+import { withGroupFolds } from "~/server/generic/list/repo/list-read-adapters";
 import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
 import { withListReadTracing } from "~/server/observability/list-read-tracing";
 import { withTrace } from "~/server/observability/tracing";
@@ -55,6 +58,8 @@ const inputSchema = z.object({
     .optional(),
   groupBy: listGroupByDimensionsSchema.optional(),
   nesting: z.unknown().optional(),
+  foldGroups: z.boolean().optional(),
+  foldGroupLeaderId: z.string().min(1).optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
   includeSummaries: z.boolean().optional(),
@@ -76,6 +81,23 @@ const withChildCount = (schema: SelectedEnvelopeSchema) => {
     nestedSchemas.set(schema, nested);
   }
   return nested;
+};
+const extendGroupFold = (schema: SelectedEnvelopeSchema) =>
+  schema.extend({
+    groupFold: listGroupFoldSchema,
+    groupDiff: listGroupDiffSchema,
+  });
+const foldedSchemas = new WeakMap<
+  SelectedEnvelopeSchema,
+  ReturnType<typeof extendGroupFold>
+>();
+const withGroupFoldSchema = (schema: SelectedEnvelopeSchema) => {
+  let folded = foldedSchemas.get(schema);
+  if (!folded) {
+    folded = extendGroupFold(schema);
+    foldedSchemas.set(schema, folded);
+  }
+  return folded;
 };
 export function defineListOperations<
   E extends ListEntity,
@@ -108,6 +130,10 @@ export function defineListOperations<
     withListGroupBy(
       Object.assign(await filtersFor(context, input.filters), {
         nesting: parseNesting(binding, input.nesting),
+        ...(input.foldGroups === true ? { foldGroups: true } : {}),
+        ...(input.foldGroupLeaderId !== undefined
+          ? { foldGroupLeaderId: input.foldGroupLeaderId }
+          : {}),
         resultMembership: input.resultMembership,
       }),
       parseGroupBy(binding, input.groupBy),
@@ -157,21 +183,29 @@ export function defineListOperations<
         rows,
         fields,
       );
+      const wantsFoldFields =
+        input.foldGroups === true || input.foldGroupLeaderId !== undefined;
+      const selectedWithFold = wantsFoldFields
+        ? withGroupFolds(selected, rows)
+        : selected;
       const selectedSchema = selectedFieldEnvelopeSchema(
         binding.schemas.list,
         fields,
       );
       // Expansion must be offered before children load. This structural count
       // belongs to the nesting scope, independently of selected record fields.
-      const outputSchema =
+      const baseOutputSchema =
         parseNesting(binding, input.nesting).scope === "flat"
           ? selectedSchema
           : withChildCount(selectedSchema);
+      const outputSchema = wantsFoldFields
+        ? withGroupFoldSchema(baseOutputSchema)
+        : baseOutputSchema;
       const enveloped = await publicFieldEnvelopeRows({
         db: context.db,
         entity: binding.entity,
         schema: outputSchema,
-        rows: selected,
+        rows: selectedWithFold,
         contexts: result.fieldReads,
       });
       return {

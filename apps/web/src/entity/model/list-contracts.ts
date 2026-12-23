@@ -62,6 +62,10 @@ const entityListPlan = z.object({
   filters: z.record(z.string(), filterValue),
   ...listReadPlan,
   nesting: listNestingSchema.optional(),
+  /** Opt-in: fold matching Product groups into one leader per group (web Products list only). */
+  foldGroups: z.boolean().optional(),
+  /** Opt-in: list matching members of the folded group led by this Product shortcode. */
+  foldGroupLeaderId: z.string().min(1).optional(),
   /** Selected rows can omit action states and the fields needed to evaluate them. */
   includeActions: z.boolean().optional(),
   fields: z

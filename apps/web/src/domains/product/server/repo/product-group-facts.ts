@@ -189,3 +189,104 @@ export function comparableUnitPrices(
     }),
   );
 }
+
+const APPAREL_ORDER = new Map<string, number>([
+  ["xxxs", 1],
+  ["3xs", 1],
+  ["xxs", 2],
+  ["2xs", 2],
+  ["xs", 3],
+  ["x-small", 3],
+  ["extra small", 3],
+  ["s", 4],
+  ["sm", 4],
+  ["small", 4],
+  ["m", 5],
+  ["md", 5],
+  ["med", 5],
+  ["medium", 5],
+  ["l", 6],
+  ["lg", 6],
+  ["large", 6],
+  ["xl", 7],
+  ["x-large", 7],
+  ["extra large", 7],
+  ["xxl", 8],
+  ["2xl", 8],
+  ["xxxl", 9],
+  ["3xl", 9],
+  ["4xl", 10],
+]);
+
+function sortableScalar(
+  member: FactColumns & { facts: ProductGroupFacts },
+): { dimension: string; value: number } | null {
+  const { amount, count, size } = member.facts;
+  const text = amount?.value ?? count?.value ?? size?.value ?? member.size;
+  if (!text) return null;
+  const { quantities, weights, counts } = declaredSize({
+    name: text,
+    size: null,
+    aliases: null,
+  });
+  if (amount) {
+    const mass = weights.filter(([dim]) => dim === "mass");
+    if (mass.length === 1) return { dimension: "mass", value: mass[0]![1] };
+    const volume = weights.filter(([dim]) => dim === "volume");
+    if (volume.length === 1)
+      return { dimension: "volume", value: volume[0]![1] };
+  }
+  if (count && counts.length === 1) {
+    return { dimension: "count", value: counts[0]! };
+  }
+  const singleDims = [...quantities].filter(([, vals]) => vals.length === 1);
+  if (singleDims.length === 1) {
+    const [dim, vals] = singleDims[0]!;
+    return {
+      dimension: isCount(dim) ? "count" : dim,
+      value: vals[0]!,
+    };
+  }
+  const apparel = APPAREL_ORDER.get(plain(text));
+  if (apparel !== undefined) return { dimension: "apparel", value: apparel };
+  const bareNum = Number(plain(text));
+  if (Number.isFinite(bareNum) && plain(text) !== "") {
+    return { dimension: "number", value: bareNum };
+  }
+  return null;
+}
+
+const compareByName = (
+  a: { name: string; id: string },
+  b: { name: string; id: string },
+) =>
+  a.name.localeCompare(b.name, undefined, {
+    numeric: true,
+    sensitivity: "base",
+  }) || a.id.localeCompare(b.id);
+
+/**
+ * Group members smallest first, by the kind of quantity most of them state.
+ * Members that state none, or another kind, follow by name.
+ */
+export function sortProductGroupMembers<
+  T extends FactColumns & { id: string; facts: ProductGroupFacts },
+>(members: readonly T[]): T[] {
+  const parsed = members.map((member) => ({
+    member,
+    scalar: sortableScalar(member),
+  }));
+  const kinds = parsed.flatMap(({ scalar }) => scalar?.dimension ?? []);
+  const votes = (kind: string) => kinds.filter((other) => other === kind);
+  const [main] = [...new Set(kinds)].sort(
+    (a, b) => votes(b).length - votes(a).length || (a < b ? -1 : 1),
+  );
+  const rank = ({ scalar }: (typeof parsed)[number]) =>
+    scalar?.dimension === main && scalar ? scalar.value : Infinity;
+  return parsed
+    .sort((a, b) => {
+      const [x, y] = [rank(a), rank(b)];
+      return x === y ? compareByName(a.member, b.member) : x - y;
+    })
+    .map(({ member }) => member);
+}

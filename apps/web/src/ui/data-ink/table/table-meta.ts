@@ -199,6 +199,8 @@ export interface CubbyTableMeta {
   /** Bounded server contracts can narrow the shared pager choices. */
   pageSizeOptions?: readonly number[];
   serverTotals?: ServerTotals;
+  /** Unselected matching records inside collapsed folded Product groups. */
+  closedGroupUnselectedCount?: number;
   /**
    * Filters-menu fields for declared filters no column hosts (a relation
    * scope such as expenses' `productId`); their values ride in

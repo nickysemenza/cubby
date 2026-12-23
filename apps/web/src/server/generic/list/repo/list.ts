@@ -38,6 +38,7 @@ import {
   buildTakeSkip,
   type ListBatch,
   listGroupByDimensionsSchema,
+  type ListGroupFold,
   type ListGroupMargin,
   type ListGroupMetric,
   type ListGroupMembership,
@@ -330,6 +331,45 @@ const listNestingCarrier = z
  */
 const listNestingFromFilters = (filters: unknown): ListNesting =>
   listNestingCarrier.parse(filters).nesting ?? { scope: "flat" };
+
+const listFoldCarrier = z
+  .object({
+    foldGroups: z.boolean().optional(),
+    foldGroupLeaderId: z.string().min(1).optional(),
+  })
+  .passthrough();
+const listFoldFromFilters = (filters: unknown) =>
+  listFoldCarrier.parse(filters);
+
+/**
+ * Opt-in sibling folding supplied by an entity's own repository (Product
+ * groups). Flat reads never invoke this.
+ */
+export interface ListFoldConfig {
+  /** Join the catalog/maker tables needed to compute fold keys and facts. */
+  joins: (query: PgAsyncSelect, alias: string) => PgAsyncSelect;
+  partitionBrand: (alias: string) => SQL;
+  partitionKey: (alias: string) => SQL;
+  sizeDiffFields: (alias: string) => readonly SQL[];
+  nonSizeDiffFields: (alias: string) => readonly SQL[];
+  /** Restrict a flat read to the live members of the group led by `leaderCode`. */
+  membersWhere: (
+    db: Database | DrizzleTransaction,
+    leaderCode: string,
+  ) => Promise<SQL | null>;
+  /** Short differing fact labels for a group's expanded member rows. */
+  memberDiffs: (
+    db: Database | DrizzleTransaction,
+    ids: readonly string[],
+  ) => Promise<ReadonlyMap<string, string>>;
+}
+
+const foldedLeaderRowSchema = z.object({
+  id: z.string(),
+  memberCount: z.number().int().positive(),
+  isSizesOnly: z.boolean(),
+  total: z.number().int().nonnegative().nullable(),
+});
 const listTreeBatchSchema = z
   .object({
     by: z.string(),
@@ -454,6 +494,8 @@ type ListScaffoldOptions<E extends Entity, Row> = ([
     populationFilters?: readonly (keyof DerivedSqlArg<E>)[];
     /** How a page and a single record read their rows; see {@link ListReadDeclaration}. */
     read?: ListReadDeclaration<Row>;
+    /** Opt-in group folding (web Products list only). */
+    fold?: ListFoldConfig;
   };
 
 /** One value of a picker option's detail line, rendered by `format` when set. */
@@ -598,6 +640,59 @@ type ScaffoldGetOptions = {
    */
   qualitySource?: "live" | "stored";
 };
+
+async function resolveListFoldRequest(
+  db: Database | DrizzleTransaction,
+  entity: Entity,
+  filters: unknown,
+  foldConfig: ListFoldConfig | undefined,
+): Promise<{
+  fold: ListFoldConfig | undefined;
+  foldGroupLeaderId: string | undefined;
+  memberScopeWhere: SQL | undefined;
+}> {
+  const { foldGroups, foldGroupLeaderId } = listFoldFromFilters(filters);
+  const fold = foldGroups === true ? foldConfig : undefined;
+  if (foldGroups === true && !fold) {
+    throw createAppError(
+      "INVALID_LIST_INPUT",
+      `${entity} does not support folded group reads`,
+    );
+  }
+  if (foldGroupLeaderId !== undefined && !foldConfig) {
+    throw createAppError(
+      "INVALID_LIST_INPUT",
+      `${entity} does not support folded group member reads`,
+    );
+  }
+  const memberScopeWhere =
+    foldGroupLeaderId !== undefined && foldConfig
+      ? ((await foldConfig.membersWhere(db, foldGroupLeaderId)) ?? sql`false`)
+      : undefined;
+  return { fold, foldGroupLeaderId, memberScopeWhere };
+}
+
+function attachFoldMetadata<Row, Out>(
+  data: readonly Row[],
+  hydrated: Out[],
+  foldMap: ReadonlyMap<string, NonNullable<ListGroupFold>>,
+  diffMap: ReadonlyMap<string, string>,
+): Out[] {
+  if (foldMap.size === 0 && diffMap.size === 0) return hydrated;
+  return hydrated.map((row, index) => {
+    const raw = data[index];
+    const id = raw ? listRowIdSchema.parse(raw).id : null;
+    const groupFold = id ? foldMap.get(id) : undefined;
+    const groupDiff = id ? diffMap.get(id) : undefined;
+    if (groupFold === undefined && groupDiff === undefined) return row;
+    return Object.assign(
+      {},
+      row as object,
+      groupFold === undefined ? {} : { groupFold },
+      groupDiff === undefined ? {} : { groupDiff },
+    ) as Out;
+  });
+}
 
 /**
  * `entity`/`table` scope the helpers to one entity's list. Build once per
@@ -2455,13 +2550,19 @@ export function listScaffold<
       const filterPlan = scaffold.plan(request.filters, { context });
       const filtered = "where" in spec ? spec.where : filterPlan.where;
       const nesting = listNestingFromFilters(request.filters);
+      const { fold, foldGroupLeaderId, memberScopeWhere } =
+        await resolveListFoldRequest(db, entity, request.filters, options.fold);
       const parent = nesting.scope === "flat" ? null : treeParent();
       if (parent && spec.count)
         throw new Error(`${entity} counts its own FROM and cannot nest`);
-      const where =
+      const nestedWhere =
         nesting.scope === "flat" || !parent
           ? filtered
           : and(filtered, nestingCondition(nesting, parent, filtered, context));
+      const where =
+        memberScopeWhere === undefined
+          ? nestedWhere
+          : and(nestedWhere, memberScopeWhere);
       const projection = request.projection ?? pageFields();
       const { take, skip } = buildTakeSkip(request.pagination);
       const readIntent = request.readIntent ?? "page";
@@ -2571,11 +2672,155 @@ export function listScaffold<
         storedMeta?.catch(() => undefined); // Hydration surfaces the rejection.
         prefetched = spec.prefetch?.(ids, projection, storedMeta);
       };
+      // Folding is disabled whenever the list is grouped by a dimension so
+      // sections never leak counts or duplicate rows across sections.
+      const activeFold = group.length === 0 ? fold : undefined;
       const useEntityKindCount =
         includeCount &&
+        !activeFold &&
+        foldGroupLeaderId === undefined &&
         !("where" in spec) &&
         !spec.count &&
         scaffold.countsAllLiveRows(request.filters);
+      const foldedLeadersCte = (orderBy: readonly SQL[]) => {
+        if (!activeFold) throw new Error("Missing fold config");
+        const foldAlias = "fold_entry";
+        const sizeFields = activeFold.sizeDiffFields(foldAlias);
+        const nonSizeFields = activeFold.nonSizeDiffFields(foldAlias);
+        const sizeCols = sizeFields.map((_, index) =>
+          sql.identifier(`fold_s${index}`),
+        );
+        const nonSizeCols = nonSizeFields.map((_, index) =>
+          sql.identifier(`fold_n${index}`),
+        );
+        const matchedBase = unwrapDb(db)
+          .select({
+            id: sql<string>`${table.id}`,
+            ordinal: orderBy.length
+              ? sql<number>`row_number() OVER (ORDER BY ${sql.join([...orderBy], sql`, `)})`
+              : sql<number>`1`,
+            fold_brand: activeFold.partitionBrand(foldAlias),
+            fold_key: activeFold.partitionKey(foldAlias),
+            ...Object.fromEntries(
+              sizeFields.map((expr, index) => [`fold_s${index}`, expr]),
+            ),
+            ...Object.fromEntries(
+              nonSizeFields.map((expr, index) => [`fold_n${index}`, expr]),
+            ),
+          })
+          .from(source)
+          .$dynamic();
+        const matched = activeFold.joins(matchedBase, foldAlias).where(where);
+        const sizeDiffSql = sizeCols.length
+          ? sql`(${sql.join(
+              sizeCols.map((col) => sql`min(${col}) <> max(${col})`),
+              sql` OR `,
+            )})`
+          : sql`false`;
+        const nonSizeDiffSql = nonSizeCols.length
+          ? sql`(${sql.join(
+              nonSizeCols.map((col) => sql`min(${col}) <> max(${col})`),
+              sql` OR `,
+            )})`
+          : sql`false`;
+        const matchedCols = [
+          sql.identifier("id"),
+          sql.identifier("ordinal"),
+          sql.identifier("fold_brand"),
+          sql.identifier("fold_key"),
+          ...sizeCols,
+          ...nonSizeCols,
+        ];
+        return sql`
+          WITH matched(${sql.join(matchedCols, sql`, `)}) AS (${matched}),
+          leaders AS (
+            SELECT
+              (array_agg(id ORDER BY ordinal ASC))[1] AS id,
+              min(ordinal) AS ordinal,
+              count(*)::int AS member_count,
+              (${sizeDiffSql} AND NOT ${nonSizeDiffSql}) AS is_sizes_only
+            FROM matched
+            GROUP BY fold_brand, fold_key
+          )`;
+      };
+      const countFoldedLeaders = async (): Promise<number> => {
+        const { rows } = await unwrapDb(db).execute<{ count: number }>(
+          sql`${foldedLeadersCte([])} SELECT count(*)::int AS count FROM leaders`,
+        );
+        return rows[0]?.count ?? 0;
+      };
+      const loadRowsByIds = async (ids: readonly string[]): Promise<Row[]> => {
+        if (ids.length === 0) return [];
+        const rows = await (loadIds
+          ? loadIds(ids, projection)
+          : selectRows(
+              {
+                ...page,
+                where:
+                  !spec.joins &&
+                  (!spec.select || spec.scaffoldPagination === true)
+                    ? and(notDeleted(table), inArray(table.id, [...ids]))
+                    : and(where, inArray(table.id, [...ids])),
+                orderBy: [],
+                limit: ids.length,
+                offset: 0,
+              },
+              projection,
+            ));
+        const keyed = new Map(
+          rows.map((row) => [listRowIdSchema.parse(row).id, row]),
+        );
+        return ids.flatMap((id) => {
+          const row = keyed.get(id);
+          return row === undefined ? [] : [row];
+        });
+      };
+      const readFoldedPage = async (): Promise<{
+        data: Row[];
+        count: number | undefined;
+        hasNextPage: boolean;
+        folds: ReadonlyMap<string, NonNullable<ListGroupFold>>;
+      }> => {
+        const { rows: rawLeaders } = await unwrapDb(db).execute<
+          Record<string, unknown>
+        >(sql`
+          ${foldedLeadersCte(page.orderBy)}
+          SELECT
+            id::text AS id,
+            member_count AS "memberCount",
+            is_sizes_only AS "isSizesOnly",
+            ${includeCount ? sql`count(*) OVER ()::int` : sql`NULL::int`} AS total
+          FROM leaders
+          ORDER BY ordinal ASC
+          LIMIT ${includeCount ? page.limit : page.limit + 1}
+          OFFSET ${page.offset}
+        `);
+        const leaders = z.array(foldedLeaderRowSchema).parse(rawLeaders);
+        const count = includeCount
+          ? (leaders[0]?.total ??
+            (page.offset === 0 && page.limit > 0
+              ? 0
+              : await countFoldedLeaders()))
+          : undefined;
+        const hasNextPage =
+          count === undefined
+            ? leaders.length > page.limit
+            : page.offset + page.limit < count;
+        const pageLeaders = leaders.slice(0, page.limit);
+        const pageIds = pageLeaders.map((leader) => leader.id);
+        const folds = new Map<string, NonNullable<ListGroupFold>>();
+        for (const leader of pageLeaders) {
+          if (leader.memberCount >= 2) {
+            folds.set(leader.id, {
+              count: leader.memberCount,
+              kind: leader.isSizesOnly ? "sizes" : "versions",
+            });
+          }
+        }
+        if (pageIds.length > 0) prefetchPage(pageIds);
+        const data = await loadRowsByIds(pageIds);
+        return { data, count, hasNextPage, folds };
+      };
       const entityKindSql = sqlEnumConstant(entitySchema, entity);
       const entityKindCountSql = sql<number>`GREATEST(0, (
         coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entityKindSql}), 0)
@@ -2642,53 +2887,59 @@ export function listScaffold<
           withListReadTracing(
             { entity, fields: projection.length },
             async () => {
-              const groupedPage =
-                readIntent === "page" &&
-                (group.length > 0 ||
-                  (request.includeMetrics !== false &&
-                    generatedEntityListFields[entity].evidenceMetrics.length >
-                      0))
-                  ? await readGroupedQuery({
-                      db,
-                      source,
-                      id: sql`${table.id}`,
-                      code: sql`${table.shortcode}`,
-                      where,
-                      joins: spec.joins,
-                      groups: group,
-                      evidence: compileEvidenceMetrics({
+              const needsEvidenceMetrics =
+                request.includeMetrics !== false &&
+                generatedEntityListFields[entity].evidenceMetrics.length > 0;
+              const runGroupedQuery = (limit: number, offset: number) =>
+                readGroupedQuery({
+                  db,
+                  source,
+                  id: sql`${table.id}`,
+                  code: sql`${table.shortcode}`,
+                  where,
+                  joins: spec.joins,
+                  groups: group,
+                  evidence: compileEvidenceMetrics({
+                    entity,
+                    groupBy: listGroupByFromFilters(request.filters),
+                    rows: rowsSql,
+                    context,
+                  }),
+                  // Evidence refinements own their sums and coverage; do not
+                  // compute the replaced root rollup over the full population.
+                  metrics: generatedEntityListFields[entity].metrics
+                    .filter(
+                      ({ key }) =>
+                        !generatedEntityListFields[entity].evidenceMetrics.some(
+                          (metric) => metric.key === key,
+                        ),
+                    )
+                    .map(({ key }) => ({
+                      key,
+                      value: listMetricSql(
                         entity,
-                        groupBy: listGroupByFromFilters(request.filters),
-                        rows: rowsSql,
+                        key,
+                        derivedSql,
+                        table,
                         context,
-                      }),
-                      // Evidence refinements own their sums and coverage; do not
-                      // compute the replaced root rollup over the full population.
-                      metrics: generatedEntityListFields[entity].metrics
-                        .filter(
-                          ({ key }) =>
-                            !generatedEntityListFields[
-                              entity
-                            ].evidenceMetrics.some(
-                              (metric) => metric.key === key,
-                            ),
-                        )
-                        .map(({ key }) => ({
-                          key,
-                          value: listMetricSql(
-                            entity,
-                            key,
-                            derivedSql,
-                            table,
-                            context,
-                          ),
-                        })),
-                      order: recordOrder,
-                      limit: take,
-                      offset: skip,
-                    })
-                  : null;
+                      ),
+                    })),
+                  order: recordOrder,
+                  limit,
+                  offset,
+                });
+              const [groupedPage, foldedMetricsPage] =
+                readIntent === "page" && activeFold
+                  ? [
+                      null,
+                      needsEvidenceMetrics ? await runGroupedQuery(0, 0) : null,
+                    ]
+                  : readIntent === "page" &&
+                      (group.length > 0 || needsEvidenceMetrics)
+                    ? [await runGroupedQuery(take, skip), null]
+                    : [null, null];
               if (groupedPage?.ids.length) prefetchPage(groupedPage.ids);
+              const foldMap = new Map<string, NonNullable<ListGroupFold>>();
               const result = groupedPage
                 ? {
                     count:
@@ -2698,63 +2949,44 @@ export function listScaffold<
                     // A zero page size reads only the summaries; it has no next page.
                     hasNextPage:
                       take > 0 && skip + take < groupedPage.membershipCount,
-                    data:
-                      groupedPage.ids.length === 0
-                        ? []
-                        : await (
-                            loadIds
-                              ? loadIds(groupedPage.ids, projection)
-                              : selectRows(
-                                  {
-                                    ...page,
-                                    where:
-                                      !spec.joins &&
-                                      (!spec.select ||
-                                        spec.scaffoldPagination === true)
-                                        ? and(
-                                            notDeleted(table),
-                                            inArray(table.id, groupedPage.ids),
-                                          )
-                                        : and(
-                                            where,
-                                            inArray(table.id, groupedPage.ids),
-                                          ),
-                                    orderBy: [],
-                                    limit: groupedPage.ids.length,
-                                    offset: 0,
-                                  },
-                                  projection,
-                                )
-                          ).then((rows) => {
-                            const keyed = new Map(
-                              rows.map((row) => [
-                                listRowIdSchema.parse(row).id,
-                                row,
-                              ]),
-                            );
-                            return groupedPage.ids.flatMap((id) => {
-                              const row = keyed.get(id);
-                              return row === undefined ? [] : [row];
-                            });
-                          }),
+                    data: await loadRowsByIds(groupedPage.ids),
                   }
-                : readIntent !== "count" && readLoadedPage
-                  ? await readLoadedPage()
-                  : !includeCount
-                    ? await executeListQueryWithoutCount({
-                        rows: () =>
-                          selectRows({ ...page, limit: take + 1 }, projection),
-                        pageSize: take,
+                : activeFold && readIntent === "count"
+                  ? {
+                      data: [] as Row[],
+                      count: await countFoldedLeaders(),
+                      hasNextPage: false,
+                    }
+                  : activeFold
+                    ? await readFoldedPage().then((folded) => {
+                        for (const [id, info] of folded.folds)
+                          foldMap.set(id, info);
+                        return {
+                          data: folded.data,
+                          count: folded.count,
+                          hasNextPage: folded.hasNextPage,
+                        };
                       })
-                    : await executeListQueryWithCount({
-                        kind: readIntent,
-                        rows: () => selectRows(page, projection),
-                        count:
-                          spec.count ??
-                          (useEntityKindCount
-                            ? readEntityKindCount
-                            : () => countWhere(db, table, where, source)),
-                      });
+                    : readIntent !== "count" && readLoadedPage
+                      ? await readLoadedPage()
+                      : !includeCount
+                        ? await executeListQueryWithoutCount({
+                            rows: () =>
+                              selectRows(
+                                { ...page, limit: take + 1 },
+                                projection,
+                              ),
+                            pageSize: take,
+                          })
+                        : await executeListQueryWithCount({
+                            kind: readIntent,
+                            rows: () => selectRows(page, projection),
+                            count:
+                              spec.count ??
+                              (useEntityKindCount
+                                ? readEntityKindCount
+                                : () => countWhere(db, table, where, source)),
+                          });
               const { data, count } = result;
               const hasNextPage =
                 "hasNextPage" in result
@@ -2762,9 +2994,8 @@ export function listScaffold<
                   : count !== undefined && skip + take < count;
               const batches = await batchRows;
               const grouped = {
-                ...(groupedPage === null
-                  ? {}
-                  : {
+                ...(groupedPage
+                  ? {
                       metrics: groupedPage.metrics,
                       ...(group.length
                         ? {
@@ -2774,7 +3005,10 @@ export function listScaffold<
                             membershipCount: groupedPage.membershipCount,
                           }
                         : {}),
-                    }),
+                    }
+                  : foldedMetricsPage
+                    ? { metrics: foldedMetricsPage.metrics }
+                    : {}),
                 ...(batches === undefined ? {} : { batches }),
               };
               if (readIntent === "count" || data.length === 0) {
@@ -2838,10 +3072,23 @@ export function listScaffold<
                       demand,
                     })
                   : { data: await hydrate(), fieldReads: undefined };
-                const hydrated = complete.data;
+                const diffMap =
+                  foldGroupLeaderId !== undefined && options.fold
+                    ? await options.fold.memberDiffs(
+                        db,
+                        data.map((row) => listRowIdSchema.parse(row).id),
+                      )
+                    : new Map<string, string>();
+                const hydrated = attachFoldMetadata(
+                  data,
+                  complete.data,
+                  foldMap,
+                  diffMap,
+                );
                 if (!parent)
                   return {
                     ...complete,
+                    data: hydrated,
                     count,
                     hasNextPage,
                     ...grouped,

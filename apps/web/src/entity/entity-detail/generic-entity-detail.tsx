@@ -149,6 +149,7 @@ import type {
 import {
   entitySummaryAction,
   entitySummaryHasCover,
+  entitySummaryIsAppended,
   resolveEntitySummaryComponent,
 } from "./summary-registry";
 
@@ -924,7 +925,7 @@ function useFullRecordLinks<E extends GenericDetailEntity>(
   operations: GenericEntityDetailOperations,
 ): FullRecordBridgeItem[] {
   const queryClient = useQueryClient();
-  const { detail, singular } = presentationOf(queryClient, entity);
+  const { detail } = presentationOf(queryClient, entity);
   const bag = detailRecordSchema.parse(record);
   const declared = detail.sections.filter((section) =>
     onDetailSurface(section, "web"),
@@ -953,10 +954,12 @@ function useFullRecordLinks<E extends GenericDetailEntity>(
         // typed against the record this page received.
         if (slot === undefined || slot.applies?.(record as never) === false)
           return [];
+        const label = section.title ?? slot.indexTitle;
+        if (!label) return [];
         return [
           {
             id: section.id,
-            label: section.title ?? slot.indexTitle ?? singular,
+            label,
           },
         ];
       }
@@ -1023,6 +1026,7 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
         <GenericEntitySummary
           {...props}
           ownCover={entitySummaryHasCover(entity)}
+          appended={entitySummaryIsAppended(entity)}
         >
           {Specialized ? (
             <Suspense fallback={<BandPending />}>

@@ -61,6 +61,8 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  FoldedSiblingLinks,
+  foldedSiblingsLabel,
   ProductFamilyChildContent,
   productFamilyChildren,
   productFamilyHasChildren,
@@ -69,6 +71,7 @@ import {
   type ProductSearchGroup,
   productFamilySummary,
   ProductFamilyToggle,
+  searchGroupHasFoldedSiblings,
   useExpandedFamilies,
   useProductFamilyDetails,
 } from "./product-family";
@@ -1419,8 +1422,10 @@ function SearchResults({
       />
     );
   }
-  const reserveToggleSlot = data.some(
-    (group) => group.kind === "product" && productFamilyHasChildren(group),
+  const reserveToggleSlot = data.some((group) =>
+    group.kind === "product"
+      ? productFamilyHasChildren(group)
+      : searchGroupHasFoldedSiblings(group),
   );
   return (
     <div
@@ -1447,6 +1452,7 @@ function SearchResults({
         ) : (
           <SearchRow
             key={group.key}
+            expanded={families.isExpanded(group.key)}
             selected={selectedKey === group.key}
             group={group}
             queryTerms={queryTerms}
@@ -1455,6 +1461,7 @@ function SearchResults({
             onPreview={onPreview}
             onPrefetch={onPrefetch}
             onPrefetchEnd={onPrefetchEnd}
+            onToggle={() => families.toggle(group.key)}
           />
         ),
       )}
@@ -1464,6 +1471,7 @@ function SearchResults({
 
 function SearchRow({
   group,
+  expanded,
   selected,
   queryTerms,
   reserveToggleSlot,
@@ -1471,8 +1479,10 @@ function SearchRow({
   onPreview,
   onPrefetch,
   onPrefetchEnd,
+  onToggle,
 }: {
   group: Extract<SearchResultGroup, { kind: "entity" }>;
+  expanded: boolean;
   selected: boolean;
   queryTerms: readonly string[];
   reserveToggleSlot: boolean;
@@ -1480,10 +1490,14 @@ function SearchRow({
   onPreview: SearchPreviewHandler;
   onPrefetch: SearchPreviewHandler;
   onPrefetchEnd: SearchPreviewHandler;
+  onToggle: () => void;
 }) {
   const item = group.primary;
   const previewRow = { original: item };
   const snippet = getSearchMatchSnippet(item, true);
+  const hasSiblings = searchGroupHasFoldedSiblings(group);
+  const foldLabel = foldedSiblingsLabel(group);
+  const regionId = `search-siblings-${item.id}`;
   const rawContext = searchHitContext(item);
   const formattedContext = rawContext
     ? formatSearchContextText(rawContext)
@@ -1495,72 +1509,108 @@ function SearchRow({
   ].filter((part): part is string => Boolean(part));
 
   return (
-    <div
-      className={cn(
-        "group relative flex items-center gap-3 border-b border-border px-2.5 py-2 transition-colors last:border-b-0",
-        selected ? "bg-accent/70" : "hover:bg-muted/45",
-      )}
-    >
-      <button
-        type="button"
-        aria-label={`Inspect ${item.title}`}
-        aria-pressed={selected}
-        onClick={onSelect}
-        className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-      />
-      {reserveToggleSlot ? (
-        <span aria-hidden="true" className="relative z-10 size-7 shrink-0" />
-      ) : null}
-      <span className="pointer-events-none relative z-10 shrink-0">
-        <SearchResultMedia item={item} variant="list" />
-      </span>
-      <div className="pointer-events-none relative z-10 min-w-0 flex-1">
-        <Link
-          {...getSearchResultRoute(item)}
-          onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") onPrefetch(previewRow);
-          }}
-          onPointerLeave={(event) => {
-            if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
-          }}
-          onFocus={() => {
-            onSelect();
-            onPrefetch(previewRow);
-          }}
-          onBlur={() => onPrefetchEnd(previewRow)}
-          className="pointer-events-auto inline-block max-w-full truncate text-sm font-medium text-foreground hover:text-primary"
-        >
-          <HighlightMatch text={item.title} terms={queryTerms} />
-        </Link>
-        <SearchMatchOrigin hit={item} />
-        {subtitleParts.length > 0 ? (
-          <span className="block truncate text-xs text-muted-foreground">
-            <HighlightMatch
-              text={subtitleParts.join(" · ")}
-              terms={queryTerms}
+    <div className="border-b border-border last:border-b-0">
+      <div
+        className={cn(
+          "group relative flex items-center gap-3 px-2.5 py-2 transition-colors",
+          selected ? "bg-accent/70" : "hover:bg-muted/45",
+        )}
+      >
+        <button
+          type="button"
+          aria-label={`Inspect ${item.title}`}
+          aria-pressed={selected}
+          onClick={onSelect}
+          className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        />
+        {reserveToggleSlot ? (
+          hasSiblings ? (
+            <ProductFamilyToggle
+              group={group}
+              expanded={expanded}
+              regionId={regionId}
+              onToggle={onToggle}
+              className="relative z-10 size-7"
             />
-          </span>
+          ) : (
+            <span
+              aria-hidden="true"
+              className="relative z-10 size-7 shrink-0"
+            />
+          )
         ) : null}
-        {snippet ? (
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-            <MatchSnippet snippet={snippet} />
-          </span>
-        ) : null}
-        {group.linkedProduct ? (
-          <span className="block truncate text-2xs text-muted-foreground">
-            Linked to {group.linkedProduct.title}
-          </span>
-        ) : null}
+        <span className="pointer-events-none relative z-10 shrink-0">
+          <SearchResultMedia item={item} variant="list" />
+        </span>
+        <div className="pointer-events-none relative z-10 min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Link
+              {...getSearchResultRoute(item)}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") onPrefetch(previewRow);
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
+              }}
+              onFocus={() => {
+                onSelect();
+                onPrefetch(previewRow);
+              }}
+              onBlur={() => onPrefetchEnd(previewRow)}
+              className="pointer-events-auto inline-block min-w-0 truncate text-sm font-medium text-foreground hover:text-primary"
+            >
+              <HighlightMatch text={item.title} terms={queryTerms} />
+            </Link>
+            {foldLabel ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={regionId}
+                onClick={onToggle}
+                className="pointer-events-auto shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+              >
+                {foldLabel}
+              </button>
+            ) : null}
+          </div>
+          <SearchMatchOrigin hit={item} />
+          {subtitleParts.length > 0 ? (
+            <span className="block truncate text-xs text-muted-foreground">
+              <HighlightMatch
+                text={subtitleParts.join(" · ")}
+                terms={queryTerms}
+              />
+            </span>
+          ) : null}
+          {snippet ? (
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+              <MatchSnippet snippet={snippet} />
+            </span>
+          ) : null}
+          {group.linkedProduct ? (
+            <span className="block truncate text-2xs text-muted-foreground">
+              Linked to {group.linkedProduct.title}
+            </span>
+          ) : null}
+        </div>
+        <PreviewButton onClick={() => onPreview(previewRow)} />
+        <SearchFacts
+          item={item}
+          className="pointer-events-none relative z-10 hidden sm:block"
+        />
+        <SearchShortcode
+          item={item}
+          className="pointer-events-none relative z-10 hidden sm:inline"
+        />
       </div>
-      <PreviewButton onClick={() => onPreview(previewRow)} />
-      <SearchFacts
-        item={item}
-        className="pointer-events-none relative z-10 hidden sm:block"
-      />
-      <SearchShortcode
-        item={item}
-        className="pointer-events-none relative z-10 hidden sm:inline"
-      />
+      {expanded && hasSiblings && group.foldedSiblings ? (
+        <ProductFamilyRegion id={regionId} group={group} className="border-t">
+          <FoldedSiblingLinks
+            siblings={group.foldedSiblings}
+            queryTerms={queryTerms}
+          />
+        </ProductFamilyRegion>
+      ) : null}
     </div>
   );
 }
@@ -1577,14 +1627,16 @@ function PreviewButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** A product row's expanded children: every placement, kit placement, and matched record. */
+/** A product row's expanded children: folded siblings, placements, kit placements, and matched records. */
 function ProductFamilyLinks({
   id,
   group,
+  queryTerms,
   compact = false,
 }: {
   id: string;
   group: ProductSearchGroup;
+  queryTerms: readonly string[];
   /** The phone layout: tighter inset, no match text. */
   compact?: boolean;
 }) {
@@ -1596,6 +1648,13 @@ function ProductFamilyLinks({
   );
   return (
     <ProductFamilyRegion id={id} group={group} className="border-t">
+      {group.foldedSiblings?.length ? (
+        <FoldedSiblingLinks
+          siblings={group.foldedSiblings}
+          queryTerms={queryTerms}
+          compact={compact}
+        />
+      ) : null}
       {family.isLoading ? (
         <div
           aria-label="Loading placements"
@@ -1647,6 +1706,7 @@ function ProductSearchRow({
   const previewRow = { original: group.primary };
   const regionId = `search-family-${group.primary.id}`;
   const hasChildren = productFamilyHasChildren(group);
+  const foldLabel = foldedSiblingsLabel(group);
   const snippet = getSearchMatchSnippet(group.bestMatch, true);
   const summaryParts = [
     entities.product.label,
@@ -1690,23 +1750,36 @@ function ProductSearchRow({
           <SearchResultMedia item={group.primary} variant="list" />
         </span>
         <div className="pointer-events-none relative z-10 min-w-0 flex-1">
-          <Link
-            {...getSearchResultRoute(group.primary)}
-            onPointerEnter={(event) => {
-              if (event.pointerType !== "touch") onPrefetch(previewRow);
-            }}
-            onPointerLeave={(event) => {
-              if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
-            }}
-            onFocus={() => {
-              onSelect();
-              onPrefetch(previewRow);
-            }}
-            onBlur={() => onPrefetchEnd(previewRow)}
-            className="pointer-events-auto inline-block max-w-full truncate text-sm font-medium text-foreground hover:text-primary"
-          >
-            <HighlightMatch text={group.primary.title} terms={queryTerms} />
-          </Link>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Link
+              {...getSearchResultRoute(group.primary)}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") onPrefetch(previewRow);
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
+              }}
+              onFocus={() => {
+                onSelect();
+                onPrefetch(previewRow);
+              }}
+              onBlur={() => onPrefetchEnd(previewRow)}
+              className="pointer-events-auto inline-block min-w-0 truncate text-sm font-medium text-foreground hover:text-primary"
+            >
+              <HighlightMatch text={group.primary.title} terms={queryTerms} />
+            </Link>
+            {foldLabel ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={regionId}
+                onClick={onToggle}
+                className="pointer-events-auto shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+              >
+                {foldLabel}
+              </button>
+            ) : null}
+          </div>
           <SearchMatchOrigin hit={group.bestMatch} />
           {summaryParts.length > 0 ? (
             <span className="block truncate text-xs text-muted-foreground">
@@ -1733,7 +1806,11 @@ function ProductSearchRow({
         />
       </div>
       {expanded && hasChildren ? (
-        <ProductFamilyLinks id={regionId} group={group} />
+        <ProductFamilyLinks
+          id={regionId}
+          group={group}
+          queryTerms={queryTerms}
+        />
       ) : null}
     </div>
   );
