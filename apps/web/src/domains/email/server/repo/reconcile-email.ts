@@ -1216,10 +1216,11 @@ async function reconcileEmailLocked(
   // A choice on a retained event follows the event's original to the Email
   // that holds it now, whichever Email it was recorded on.
   const eventLinks = emailLinkDecisionsReadForEmail(sql`${row.id}::uuid`);
-  for (const held of await q
+  const heldLinks = await q
     .select()
     .from(eventLinks)
-    .where(and(eq(eventLinks.emailId, row.id), eq(eventLinks.active, true)))) {
+    .where(and(eq(eventLinks.emailId, row.id), eq(eventLinks.active, true)));
+  for (const held of heldLinks) {
     if (factInputs.some((fact) => fact.decisionId === held.id)) continue;
     const kind = linkDecisionValue.shape.decision.safeParse(held.decision);
     if (!kind.success) continue;
@@ -1272,6 +1273,21 @@ async function reconcileEmailLocked(
   for (const fact of factInputs)
     fact.purchaseId = survivorOf.get(fact.purchaseId) ?? fact.purchaseId;
   for (const survivor of survivorOf.values()) linkedPurchaseIds.add(survivor);
+  // A member's refusal of a Purchase outlasts every automatic link to it, such
+  // as one a parcel gives. Only the member's own link, or an accepted import
+  // source, still ties the Email to it.
+  const memberLinks = heldLinks.filter((held) => held.authority === "member");
+  const refused = new Set(
+    memberLinks
+      .filter((held) => held.decision !== "linked")
+      .map((held) => survivorOf.get(held.purchaseId) ?? held.purchaseId),
+  );
+  const linkFacts = factInputs.filter(
+    (fact) =>
+      fact.kind !== "linked" ||
+      !refused.has(fact.purchaseId) ||
+      memberLinks.some((held) => held.id === fact.decisionId),
+  );
   const purchaseIdList = [...linkedPurchaseIds].map((pid) =>
     parseEntityId("purchase", pid),
   );
@@ -1305,7 +1321,7 @@ async function reconcileEmailLocked(
 
   const facts: EmailPurchaseFact[] = [];
   const nextLinkRows: EmailLinkRowInput[] = [];
-  for (const f of factInputs) {
+  for (const f of linkFacts) {
     const p = purchaseById.get(parseEntityId("purchase", f.purchaseId));
     if (!p) continue;
     const parsedFact = emailPurchaseFact.parse({
