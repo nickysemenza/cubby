@@ -27,7 +27,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import {
   householdDateTime,
   householdLocalDate,
@@ -490,14 +490,15 @@ export async function listAiUsageForRun(
   // independent membership union into scans of unrelated household history.
   const scopedRuns = await database.execute<{ id: RunId }>(scope);
   const runIds = scopedRuns.rows.map(({ id }) => id);
+  const scopedJobs = sql`scoped_jobs AS (
+    SELECT j.id, j.kind FROM "ImageProcessingJob" j
+    WHERE j."runId" = ANY(${uuidArrayParam(runIds)}) AND ${notDeleted("j")}
+  )`;
   // Correlating job membership under an OR re-scans jobs for every unrelated
   // usage row. Build the ID set through run/job indexes first; UNION preserves
   // one contribution when both lineage paths reach the same call.
   const attributed = sql`${aiUsage.id} IN (
-    WITH scoped_jobs AS (
-      SELECT j.id, j.kind FROM "ImageProcessingJob" j
-      WHERE j."runId" = ANY(${uuidArrayParam(runIds)}) AND ${notDeleted("j")}
-    )
+    WITH ${scopedJobs}
     SELECT u.id FROM "AiUsage" u
       WHERE u."runId" = ANY(${uuidArrayParam(runIds)})
     UNION
@@ -512,16 +513,16 @@ export async function listAiUsageForRun(
   )`;
   const externalCoverage = sql`EXISTS (SELECT 1 FROM "Run" r
     WHERE r.id = ANY(${uuidArrayParam(runIds)}) AND ${notDeleted("r")} AND r.input->>${"processor"} = ${photoRunProcessor.enum.external})`;
-  const missingImageCoverage = (allowDeviceCharge: boolean) => sql`EXISTS (
-    SELECT 1 FROM "ImageProcessingJob" j
-    WHERE ${notDeleted("j")} AND j."runId" = ANY(${uuidArrayParam(runIds)}) AND (
-      (NOT EXISTS (SELECT 1 FROM (SELECT * FROM ${imageExecutionReceipts}) a WHERE a."jobId" = j.id)
+  // `attempts` is these jobs' receipts, read once: reading every job's history
+  // again for each job dominated this whole call.
+  const missingImageCoverage = (allowDeviceCharge: boolean) => sql`(
+    EXISTS (SELECT 1 FROM scoped_jobs j
+      WHERE NOT EXISTS (SELECT 1 FROM attempts a WHERE a."jobId" = j.id)
         AND NOT EXISTS (SELECT 1 FROM "AiUsage" u WHERE u."jobKind" = j.kind AND u."jobId" = j.id::text))
-      OR EXISTS (SELECT 1 FROM (SELECT * FROM ${imageExecutionReceipts}) a WHERE a."jobId" = j.id
-        AND NOT coalesce(${allowDeviceCharge} AND a.executor->>${"kind"} = ${"device"} AND a.state IN (${imageProcessingAttemptState.enum.ready}, ${imageProcessingAttemptState.enum.skipped}), false)
-        AND NOT EXISTS (SELECT 1 FROM "AiUsage" u WHERE (
-          (u."jobKind" = 'image_processing_attempt' AND u."jobId" = a.id::text)
-          OR (u."jobKind" = j.kind AND u."jobId" = j.id::text AND u.attempt = a.number)))))
+    OR EXISTS (SELECT 1 FROM attempts a JOIN scoped_jobs j ON j.id = a."jobId"
+      WHERE NOT coalesce(${allowDeviceCharge} AND a.executor->>${"kind"} = ${"device"} AND a.state IN (${imageProcessingAttemptState.enum.ready}, ${imageProcessingAttemptState.enum.skipped}), false)
+        AND NOT EXISTS (SELECT 1 FROM "AiUsage" u WHERE u."jobKind" = 'image_processing_attempt' AND u."jobId" = a.id::text)
+        AND NOT EXISTS (SELECT 1 FROM "AiUsage" u WHERE u."jobKind" = j.kind AND u."jobId" = j.id::text AND u.attempt = a.number))
   )`;
   const tokenSum = (column: AnyColumn) =>
     sql<number>`coalesce(sum(${column}), 0)::int`;
@@ -595,7 +596,10 @@ export async function listAiUsageForRun(
       chargedIncomplete: boolean;
       standardIncomplete: boolean;
     }>(
-      sql`SELECT
+      sql`WITH ${scopedJobs}, attempts AS MATERIALIZED (
+        SELECT id, "jobId", number, state, executor
+        FROM ${imageExecutionReceiptsForJobs(sql`ARRAY(SELECT id FROM scoped_jobs)`)}
+      ) SELECT
       (${externalCoverage} OR ${missingImageCoverage(true)}) AS "chargedIncomplete",
       (${externalCoverage} OR ${missingImageCoverage(false)}) AS "standardIncomplete"`,
       "objects",
