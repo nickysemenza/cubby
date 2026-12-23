@@ -834,6 +834,18 @@ new one. Work reads the switch, limits, payment, date and browser, not the store
 page itself. It can promise a try that admission then refuses, as when the store
 account has no usable order page or a member took the items back. A lost search and a `timeout` are not retried.
 
+### A receipt from an ordering platform · J1, G1
+
+23 December 2026 · Baseline `f945e926e9`. A restaurant's receipt that
+`order.online` or Toast sent was always refused, as the sender is not the
+restaurant. The member approved both as senders under the conditions in the
+[work queue guide](work-queue.md). Prompts, tools, models and limits are the same.
+Postgres tests cover each condition and the undo.
+
+**Proof gap.** No live Run has booked such a mail yet. Toast's "Order Received"
+mail prints a total but no item price, so the receipt it links is better evidence.
+A same-total order that Cubby has not imported yet cannot be seen.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

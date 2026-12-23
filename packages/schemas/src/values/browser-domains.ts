@@ -8,10 +8,21 @@ import { sha256Hex } from "./sha256";
  */
 
 /**
+ * Platforms that take a restaurant's order themselves, so their own mail may
+ * vouch for its receipt (`checkPlatformReceipt`). Add one only with the
+ * member's approval. A platform where anyone can send mail never belongs here.
+ */
+export const ORDERING_PLATFORM_DOMAINS = [
+  "order.online",
+  "toasttab.com",
+] as const;
+
+/**
  * Shared commerce, hosting, and relay platforms whose bare domain can serve
  * unrelated merchants and therefore cannot identify one Vendor by itself.
  */
 export const SHARED_COMMERCE_PLATFORM_DOMAINS = [
+  ...ORDERING_PLATFORM_DOMAINS,
   "amazonaws.com",
   "bigcartel.com",
   "bigcommerce.com",
@@ -24,7 +35,6 @@ export const SHARED_COMMERCE_PLATFORM_DOMAINS = [
   "gumroad.com",
   "memberful.com",
   "myshopify.com",
-  "order.online",
   "pages.dev",
   "paypal.com",
   "shop.app",
