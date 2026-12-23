@@ -384,6 +384,7 @@ export const plugin = defineEntityWebPlugin("product")({
       entities: ["product"],
       arity: "single",
       surfaces: ["detail"],
+      placement: { detail: "overflow" },
       group: "lifecycle",
       priority: 35,
       use: useSameItemAsAction,

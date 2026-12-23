@@ -1,9 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
-import type { ListGroupFold } from "@cubby/schemas/pagination";
+import { listGroupFoldSchema } from "@cubby/schemas/pagination";
 import type { ProductGroupFacts } from "@cubby/schemas/product-group";
+import { testUserId } from "@cubby/schemas/testing";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
@@ -17,12 +19,24 @@ import { refreshSearchDocuments } from "~/server/generic/search/repo/search-docu
 import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
-type FoldedItem = {
-  id: string;
-  name: string;
-  groupFold?: ListGroupFold;
-};
+const foldedPageSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      groupFold: listGroupFoldSchema,
+    }),
+  ),
+  meta: z.object({
+    totalCount: z.number().optional(),
+    hasNextPage: z.boolean(),
+  }),
+});
 
 async function seedVendor(db: Database, name: string) {
   return insertWithShortcode(db, "vendor", { name });
@@ -159,35 +173,37 @@ describe("product list server-side group folding", () => {
       amount: { value: "16 oz", from: "size" },
     });
 
-    const ops = await listOperations("product");
-    const kernelCtx = buildKernelContext(ctx.db);
-    const list = async (
-      input: Record<string, unknown>,
-    ): Promise<{
-      items: FoldedItem[];
-      meta: { totalCount?: number; hasNextPage: boolean };
-    }> => {
-      const res = await ops.listFields(kernelCtx, input, [
-        "id",
-        "name",
-        "price",
-      ]);
-      return {
-        items: res.items.map((item) => {
-          const rec = item as Record<string, unknown>;
-          return {
-            id: String(rec.id),
-            name: String(rec.name),
-            ...(rec.groupFold
-              ? { groupFold: rec.groupFold as ListGroupFold }
-              : {}),
-          };
+    // Through the operation endpoint: the browser's request is parsed twice on
+    // the way to the repository, and a field either schema omits is dropped.
+    const apiContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: testUserId("test-user-id") },
+      }),
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(apiContext, { channel: "cli", credential: "api-key" }),
+    });
+    const list = async (input: Record<string, unknown>) => {
+      const response = await handleOperationRequest(
+        new Request("https://cubby.example/api/operations/entity.list", {
+          method: "POST",
+          body: JSON.stringify({
+            operation: "entity.list",
+            input: {
+              entity: "product",
+              fields: ["id", "name", "price"],
+              ...input,
+            },
+          }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://cubby.example",
+          },
         }),
-        meta: {
-          totalCount: res.meta.totalCount,
-          hasNextPage: res.meta.hasNextPage,
-        },
-      };
+      );
+      return z.object({ data: foldedPageSchema }).parse(await response.json())
+        .data;
     };
 
     // 1. Flat read stays unchanged: all 8 products, zero groupFold metadata
