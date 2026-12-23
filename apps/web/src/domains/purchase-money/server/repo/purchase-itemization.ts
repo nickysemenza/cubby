@@ -48,6 +48,7 @@ import {
   reopenImportReviews,
 } from "~/domains/run/server/repo/import-review-gaps";
 import type { Database } from "~/server/db";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   edgeScopeWhere,
   INCOMING_EDGES,
@@ -401,6 +402,19 @@ export const itemizedByRun = (
 export const dateBeforeItemizing = (purchaseId: AnyColumn, runId: RunId) =>
   sql`(SELECT ${decision.value}->'purchaseBefore'->>'date' ${bookedByRun(purchaseId, runId)}
     ORDER BY ${decision.at} LIMIT 1)`;
+
+/** The receipt that booked this line and still stands. A Purchase merged into
+ * the line's own keeps its receipts under its own id. The array lets Postgres
+ * look each subject up in the slot index. */
+export const itemizationBooked = (line: typeof expense) =>
+  sql`${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
+    AND ${decision.kind} = ${decisionKind.enum.set}
+    AND ${decision.subject} = ANY (ARRAY(SELECT ${subjectOf("")} || own.id::text FROM ${entityIdentity} own
+      WHERE own.id = ${line.purchaseId} OR own."mergedIntoId" = ${line.purchaseId}))
+    AND ${decision.value}->'createdExpenseIds' ? ${line.id}::text
+    AND NOT EXISTS (SELECT 1 FROM ${decision} undone
+      WHERE undone.subject = ${decision.subject} AND undone.channel = ${decision.channel} AND undone.slot = ${decision.slot}
+        AND undone.kind = ${decisionKind.enum.none} AND undone.value->>'receiptRef' = ${decision.value}->>'receiptRef')`;
 
 /** Every receipt this Purchase ever had, newest first, and its undo if any. */
 export async function readItemizations(tx: Database, purchaseId: PurchaseId) {

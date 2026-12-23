@@ -54,7 +54,10 @@ import {
 } from "vite-plus/test";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
-import { updateExpense } from "~/domains/expense/server/repo/crud";
+import {
+  readExpenseById,
+  updateExpense,
+} from "~/domains/expense/server/repo/crud";
 import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -156,6 +159,7 @@ import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
 import * as writesSwitch from "../repo/itemization-switch";
 import { offeredMails } from "../repo/order-mail";
+import { ORDER_READING, printedCounts } from "../repo/printed-counts";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { readRunAsks } from "../repo/repair-ask";
 import { repairReceiptSource } from "../repo/repair-receipt";
@@ -7489,6 +7493,9 @@ Manage your subscription in your account settings.`,
         .where(eq(expense.id, id));
       return row!.count;
     };
+    /** What the member sees as printed on a line without a Product. */
+    const printedOn = async (id: EntityId<"expense">) =>
+      (await readExpenseById(ctx.db, id)).printedQuantity;
     const memberChoice = {
       channel: "assignment" as const,
       actorKind: "member" as const,
@@ -7643,6 +7650,11 @@ Manage your subscription in your account settings.`,
         const mug = (await lines(target.id)).find(({ name }) =>
           name.startsWith("Pine mug"),
         )!;
+        const [row] = await q()
+          .select({ id: expense.id })
+          .from(expense)
+          .where(eq(expense.shortcode, mug.shortcode));
+        expect(await printedOn(row!.id)).toBe(count);
         const existing = await stocked(home, mug.name, { seen: LISTING });
         const result = await link([
           { expenseShortcode: mug.shortcode, choices: [{ existing }] },
@@ -7654,6 +7666,56 @@ Manage your subscription in your account settings.`,
           { quantity: null },
           { quantity: count },
         ]);
+        expect(await printedOn(row!.id)).toBeNull();
+      },
+    );
+
+    it.each(["merged", "undone"])(
+      "shows a printed count while the line is as booked (%s)",
+      async (then) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const { itemize } = await repairRun(home, target);
+        const items = applied(await itemize());
+        const { id } = await mugOf(target.id);
+        const [booked] = await q()
+          .select({ name: expense.name, cost: expense.cost })
+          .from(expense)
+          .where(eq(expense.id, id));
+        const shown = async (values: { name?: string; cost?: bigint }) => {
+          await q()
+            .update(expense)
+            .set({ ...booked!, ...values })
+            .where(eq(expense.id, id));
+          return printedOn(id);
+        };
+        expect(await shown({ name: "Elm mug" })).toBeNull();
+        expect(await shown({ cost: 1n })).toBeNull();
+        expect(await shown({})).toBe(2);
+        // Nothing checks the cents of what a reader answered.
+        await q()
+          .update(runOperation)
+          .set({
+            result: sql`jsonb_insert(${runOperation.result}, '{order,lines,0}', ${runOperation.result} #> '{order,lines,0}' || '{"amount":1.005}')`,
+          })
+          .where(eq(runOperation.kind, ORDER_READING));
+        expect(await printedOn(id)).toBe(2);
+        const survivor = await insert(ctx.db, "purchase", {
+          vendorId: home.vendor.id,
+        });
+        await (then === "undone"
+          ? undo(target.id, items.receiptRef)
+          : mergePurchases(
+              ctx.db,
+              {
+                keepId: parseShortcodeFor("purchase", survivor.shortcode),
+                mergeIds: [parseShortcodeFor("purchase", target.shortcode)],
+              },
+              ctx.actor,
+            ));
+        expect(await printedCounts(ctx.db, [id])).toEqual(
+          new Map(then === "undone" ? [] : [[id, 2]]),
+        );
       },
     );
 

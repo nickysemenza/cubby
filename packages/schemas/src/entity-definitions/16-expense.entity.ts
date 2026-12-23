@@ -797,6 +797,30 @@ Rules:
           update: signedProductQuantity.nullable().optional(),
         },
       },
+      readField(
+        "printedQuantity",
+        "number",
+        z
+          .number()
+          .int()
+          .positive()
+          .nullable()
+          .describe(
+            "How many the order printed, on a line without a Product that a repair Run booked. Null when no count was printed or the line changed since. Moves no stock; linking a Product fills productQuantity.",
+          ),
+        {
+          nullable: true,
+          display: {
+            columnLabel: "Printed count",
+            listHidden: true,
+            width: "sm",
+          },
+          provenance: {
+            kind: "derived",
+            sources: [{ label: "The order as a repair Run read it" }],
+          },
+        },
+      ),
       {
         audit: false,
         key: "vendor",

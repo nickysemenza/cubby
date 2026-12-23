@@ -19,6 +19,7 @@ import {
 import { expenseSearch } from "~/domains/expense/server/repo/search-read-expense";
 import { disposalPurchaseIds } from "~/domains/product/server/repo/ownership";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { printedCounts } from "~/domains/retailer-capture/server/repo/printed-counts";
 import {
   vendorLogoKeySql,
   vendorLogoSummary,
@@ -349,6 +350,17 @@ export const expenseScaffold = listScaffold("expense", expense, {
               spendingCategoryAllocations: loaded.spending.get(row.id),
             }),
         ),
+        bind
+          .ids(({ db, ids }) =>
+            printedCounts(
+              db,
+              ids.map((id) => parseEntityId("expense", id)),
+            ),
+          )
+          .fields(
+            rawExpenseListItemOut.pick({ printedQuantity: true }),
+            (row, counts) => ({ printedQuantity: counts.get(row.id) ?? null }),
+          ),
         bind(rawExpenseListItemOut.pick({ vendorLogo: true }), (row) => ({
           vendorLogo: vendorLogoSummary(row),
         })),
