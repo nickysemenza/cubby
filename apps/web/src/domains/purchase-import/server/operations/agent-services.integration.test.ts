@@ -6859,9 +6859,13 @@ describe("non-agent host service authority", () => {
         .select({ name: expense.name, cost: expense.cost })
         .from(expense)
         .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense)));
-      expect(
-        booking.map(({ name, cost }) => [name.replace("\n", " "), cost]),
-      ).toEqual([[booked ? name : vendor.name, 2000n]]);
+      // Pi may claim the name's first line or all three.
+      expect(booking).toEqual([
+        {
+          name: expect.stringContaining(booked ? name : vendor.name),
+          cost: 2000n,
+        },
+      ]);
     },
     150000,
   );

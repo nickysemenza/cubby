@@ -538,7 +538,7 @@ Pi and the real reader then ran five times per receipt with that clause. A
 trial prompt also said that a value the receipt leaves out does not lower
 `confidence`. Each cell gives the runs booked, then how Pi rated its claims:
 
-| Receipt, $20 paid               | Prompt in use           | With the trial sentence       |
+| Receipt, $20 paid               | Without the sentence    | With the trial sentence       |
 | ------------------------------- | ----------------------- | ----------------------------- |
 | $20 item                        | 1 of 5, 1 high 4 medium | 5 of 5, all high              |
 | $18 item                        | 0 of 5, 2 high 3 medium | 0 of 5, all high              |
@@ -571,6 +571,24 @@ The trial line is not in use, because it booked a cut-off title. With the rule
 alone Pi's own `medium` confidence refused the other four $20 receipts, and no
 title did. With the line, three of the five booked claims had all three lines
 while the reader left one out. The real receipt has not been repeated.
+
+The prompt now names what does not lower `confidence`, a total or quantity the
+receipt does not print, and what does: a cut-off name, or a value Pi guessed or
+chose. Pi and the real reader ran again with the rule above:
+
+| Page, $20 recorded                  | Booked   | Pi's ratings    | Refused by                 |
+| ----------------------------------- | -------- | --------------- | -------------------------- |
+| $20 item                            | 10 of 10 | all high        |                            |
+| $18 item                            | 0 of 5   | all high        | total check                |
+| $20 and $18, subtotal $20           | 0 of 5   | all low         | total check                |
+| $20 and $18, no subtotal            | 0 of 5   | all low         | total check                |
+| Title cut off with "…"              | 0 of 10  | 9 low 1 medium  | rating 9, total 1          |
+| Title cut off without a mark        | 0 of 10  | all low         | rating 7, title 2, total 1 |
+| Order page, total $25 for $20 items | 0 of 5   | 4 high 1 medium | recorded total 4, price 1  |
+| The same order page, total $20      | 4 of 5   | all high        | price 1                    |
+
+**Proof gap.** Only Pi's own rating refused 16 of the 20 cut-off titles. The
+real receipt has not run with this prompt.
 
 ### Saving from the order page · J1, J9 and J12
 
