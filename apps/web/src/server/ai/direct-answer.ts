@@ -11,6 +11,7 @@ import {
   type DirectAnswerOwner,
   type DirectAnswerProduceSpec,
   type DirectAnswerSpec,
+  insertAnswer,
 } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -72,25 +73,22 @@ export async function withDirectAnswer<I, O>(
 
   // Re-resolve the query handle after `produce`: a long model send may have
   // released and closed the background pool via `withInvocationDbReleased`.
-  await repositoryQueries(db)
-    .insert(answer)
-    .values({
-      inputHash,
-      feature: spec.feature,
-      producer: spec.producer,
-      promptVersion: spec.promptVersion,
-      requestIdentity: answerRequestIdentityOf(envelope),
-      outputRevision: envelope.outputRevision,
-      recordKey,
-      field,
-      revision,
-      output: z.json().parse(parsedOutput),
-      model: outcome.value.model ?? spec.policy.model ?? null,
-      tier: outcome.value.tier ?? spec.policy.tier ?? null,
-      costMicros: outcome.costMicros,
-      raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
-    })
-    .onConflictDoNothing({ target: answer.inputHash });
+  await insertAnswer(db, {
+    inputHash,
+    feature: spec.feature,
+    producer: spec.producer,
+    promptVersion: spec.promptVersion,
+    requestIdentity: answerRequestIdentityOf(envelope),
+    outputRevision: envelope.outputRevision,
+    recordKey,
+    field,
+    revision,
+    output: z.json().parse(parsedOutput),
+    model: outcome.value.model ?? spec.policy.model ?? null,
+    tier: outcome.value.tier ?? spec.policy.tier ?? null,
+    costMicros: outcome.costMicros,
+    raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
+  });
 
   return parsedOutput;
 }

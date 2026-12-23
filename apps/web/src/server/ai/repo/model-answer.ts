@@ -121,3 +121,19 @@ export async function readModelAnswer<I, O>(
     ? { ...stored, output: kind.output.parse(stored.output) }
     : null;
 }
+
+/**
+ * Store one Answer. False when its input hash already has one, which stays.
+ * Pass a transaction's database to publish the Answer with other writes.
+ */
+export async function insertAnswer(
+  db: Database,
+  row: typeof answer.$inferInsert,
+): Promise<boolean> {
+  const saved = await repositoryQueries(db)
+    .insert(answer)
+    .values(row)
+    .onConflictDoNothing({ target: answer.inputHash })
+    .returning({ inputHash: answer.inputHash });
+  return saved.length > 0;
+}
