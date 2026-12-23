@@ -598,26 +598,14 @@ function sameEntries<T>(
  * One reading may add the variant the page prints on the line under the item's
  * name. That line must label the variant: "Color: Navy" may follow the shirt,
  * but "Mug" above "Warmer / Coaster" is not the "Mug Warmer / Coaster".
- * For a mail's lone item, the claim may be a printed line the reader added to,
- * unless the reader's name is printed whole: that can be another item.
  */
-function sameTitle(
-  lines: readonly string[],
-  left: string,
-  right: string,
-  lone: boolean,
-) {
+function sameTitle(lines: readonly string[], left: string, right: string) {
   const [short, long] = [tokens(left), tokens(right)].toSorted(
     (a, b) => a.length - b.length,
   );
   if (!short) return false;
-  const printed = lines.map(tokens);
   return (
     short === long ||
-    (lone &&
-      tokens(right).startsWith(`${tokens(left)} `) &&
-      printed.includes(short) &&
-      !printed.includes(long!)) ||
     lines.some(
       (line, index) =>
         tokens(line) === short &&
@@ -625,6 +613,29 @@ function sameTitle(
         tokens(`${line} ${lines[index + 1]}`) === long,
     )
   );
+}
+
+/**
+ * A mail can print its one item's name over several lines, right above the
+ * price: up to three, and a renewal date. Both titles must be some of those
+ * lines, in order, from the same first one on. A longer title that is also
+ * printed on one line can be another item.
+ */
+function sameBlock(lines: readonly string[], titles: string[], price: number) {
+  const printed = lines.map(tokens);
+  return printed.some((first, start) => {
+    const near = lines.slice(start, start + 5).map(printedAmounts);
+    const end = near.findIndex((amounts) => amounts.size > 0);
+    if (printed.indexOf(first) !== start || !near[end]?.has(toCents(price)))
+      return false;
+    let names = [first];
+    for (const line of printed.slice(start + 1, start + end))
+      names = names.flatMap((name) => [name, `${name} ${line}`]);
+    return titles.every(
+      (title) =>
+        title === first || (names.includes(title) && !printed.includes(title)),
+    );
+  });
 }
 
 /**
@@ -713,7 +724,12 @@ export function checkReadingsAgree(
   type Line = BrowserExtractedOrder["lines"][number];
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
-    ["title", (left, right) => sameTitle(lines, left.title, right.title, lone)],
+    [
+      "title",
+      ({ title, amount }, right) =>
+        sameTitle(lines, title, right.title) ||
+        (lone && sameBlock(lines, [title, right.title].map(tokens), amount!)),
+    ],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
     ["price", (left, right) => cents(left.amount, right.amount)],
