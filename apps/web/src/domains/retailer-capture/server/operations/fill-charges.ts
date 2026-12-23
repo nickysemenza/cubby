@@ -20,8 +20,9 @@ import { eq } from "drizzle-orm";
 import { formatPlainDate } from "~/lib/date-format";
 import type { Database } from "~/server/db";
 import {
+  boundTransaction,
   databaseForTransaction,
-  withTransaction,
+  withTransactionOn,
 } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run as runTable } from "~/server/db/schema";
@@ -135,7 +136,7 @@ export async function fillCharges(
       db,
       { ...actor, writeSource: "pi_repair" },
       (locked, work) =>
-        withTransaction(locked, async (tx) => {
+        withTransactionOn(boundTransaction(locked) ?? locked, async (tx) => {
           timing.mark("lockMs");
           const inTx = databaseForTransaction(tx);
           await fenceGrant(inTx, grant);

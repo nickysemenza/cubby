@@ -33,6 +33,7 @@ import {
   notInArray,
   sql,
   type AnyColumn,
+  type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -134,11 +135,7 @@ export type ItemizationGraph = z.output<typeof itemizationGraph> & {
  * Every live row that refers to one of these Expenses, whichever relation the
  * Expense deletion policy knows it by: a relation added there is covered here.
  */
-async function loadExpenseDependents(
-  tx: Database,
-  expenseIds: readonly string[],
-): Promise<z.output<typeof dependent>[]> {
-  if (!expenseIds.length) return [];
+function expenseDependentsSql(isOne: SQL): SQL {
   const relations = Object.entries(INCOMING_EDGES.expense).map(
     ([relation, edge]: [string, IncomingEdge]) => {
       const table = getColumnTable(edge.column);
@@ -147,17 +144,24 @@ async function loadExpenseDependents(
       return sql`SELECT ${relation}::text AS relation, ${edge.column}::text AS "expenseId",
           md5((to_jsonb(${table}) - 'updatedAt')::text) AS digest
         FROM ${table}
-        WHERE ${edge.column}::text = ANY(${textArrayParam(expenseIds)})
+        WHERE ${edge.column}::text ${isOne}
           ${scope ? sql`AND ${scope}` : sql``}
           ${columns.deletedAt ? sql`AND ${columns.deletedAt} IS NULL` : sql``}`;
     },
   );
-  const result = await repositoryQueries(tx).execute<
-    z.output<typeof dependent>
-  >(
-    sql`SELECT * FROM (${sql.join(relations, sql` UNION ALL `)}) t ORDER BY 1, 2, 3`,
+  return sql`SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.relation, t."expenseId", t.digest), '[]'::jsonb)
+    FROM (${sql.join(relations, sql` UNION ALL `)}) t`;
+}
+
+async function loadExpenseDependents(
+  tx: Database,
+  expenseIds: readonly string[],
+): Promise<z.output<typeof dependent>[]> {
+  if (!expenseIds.length) return [];
+  const result = await repositoryQueries(tx).execute<{ dependents: unknown }>(
+    sql`SELECT (${expenseDependentsSql(sql`= ANY(${textArrayParam(expenseIds)})`)}) AS dependents`,
   );
-  return z.array(dependent).parse(result.rows);
+  return z.array(dependent).parse(result.rows[0]?.dependents);
 }
 
 /**
@@ -205,17 +209,11 @@ export async function loadItemizationGraph(
             AND (t."subjectType" <> ${"purchase"} OR t.slot IN (${"spendingCategoryId"}, ${"spendingCategoryOrigin"})))
           OR (t."subjectType" = ${"email"} AND t.slot LIKE ${`link:${purchaseId}:%`})
           OR (t.kind <> ${decisionKind.enum.release} AND t."subjectType" = ${"expense"} AND t."subjectKey" IN (SELECT id::text FROM line)))
-      ), '[]'::jsonb)
+      ), '[]'::jsonb),
+      'dependents', (${expenseDependentsSql(sql`IN (SELECT id::text FROM line)`)})
     ) AS graph`);
-  const graph = itemizationGraph
-    .omit({ dependents: true })
-    .parse(result.rows[0]?.graph);
   return {
-    ...graph,
-    dependents: await loadExpenseDependents(
-      tx,
-      graph.expenses.map((line) => line.id),
-    ),
+    ...itemizationGraph.parse(result.rows[0]?.graph),
     ...(partIds.length
       ? {
           parts: await Promise.all(

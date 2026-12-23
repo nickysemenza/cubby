@@ -966,6 +966,19 @@ is refused.
 A press in Capture now fills the same charges through the same operation, and
 starts no Pi. It is the way to read the first real history.
 
+23 December 2026 · Baseline `2370d743f7`. Each charge took 74 database
+statements to fill in. It now takes 58, with the same checks, locks, receipt and
+undo. The largest saving is the second rebuild of a purchase's split between
+people, which every edit of an expense ran when the purchase stayed the same.
+
+| Local press, invented data | Statements before | After | Write phase before | After  |
+| -------------------------- | ----------------- | ----- | ------------------ | ------ |
+| One charge                 | 81                | 65    | 72 ms              | 56 ms  |
+| Four charges               | 303               | 239   | 286 ms             | 224 ms |
+
+**Proof gap.** The time saved in production, where each statement also crosses
+the network, needs a live press.
+
 ### A side question resumed after an eviction · J1, G4
 
 23 December 2026 · Baseline `83796d0749`. `escalate_import_work` and
