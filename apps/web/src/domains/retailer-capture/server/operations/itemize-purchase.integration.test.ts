@@ -2098,6 +2098,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("lines"),
       honest: { lines: [item("Mug Warmer", 20)] },
     },
+    "a name that both readings cut off": {
+      page: receipt("Pine mug lid\n$20.00"),
+      reading: { lines: [read("Pine mug", 20)] },
+      wrong: ONE_MUG,
+      refused: { reason: "not_printed", field: "lines" },
+    },
     "a page's name joined past one of its lines": {
       page: receipt("Mug Warmer\nMug\nLarge\n$20.00"),
       reading: { lines: [read("Mug Warmer Large", 20)] },
@@ -3270,7 +3276,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       home: Household,
       target: Parameters<typeof repairRun>[1],
       mail: { emailId: EmailId; rawChecksum: string },
-      items: { title: string; amount: number }[],
+      items: { title: string; amount: number; lineKind?: "shipping" }[],
       /** The Product the import linked its first item to. */
       productId?: ProductId,
     ) => {
@@ -3301,12 +3307,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 currency: "USD",
                 printedGrandTotal: 20,
                 lines: items.map((item) => ({
-                  ...item,
                   quantity: 1,
                   brand: null,
                   model: null,
                   costType: "services",
                   lineKind: "principal",
+                  ...item,
                 })),
                 payments: [{ amount: 20, tender: "card" }],
               },
@@ -3374,7 +3380,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const held = async (
         options: Parameters<typeof bankPurchase>[1],
         productId?: ProductId,
-        items = [
+        items: Parameters<typeof importMail>[3] = [
           { title: "Pine mug", amount: 12 },
           { title: "Oak tray", amount: 8 },
         ],
@@ -3489,6 +3495,101 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         applied(await itemize(mail.cite));
         expect(await productsOf(target.id)).toEqual(kept ? [other.id] : []);
       });
+
+      const ONE = pageText().replace(
+        "Qty: 2\n$12.00\nOak tray\nQty: 1\n$8.00",
+        "$20.00",
+      );
+      const TWO = ONE.replace("$20.00", "$20.00\nOak tray\n$0.00");
+      const SHIPPED = pageText().replace(
+        "Qty: 2\n$12.00\nOak tray\nQty: 1\n$8.00",
+        "$10.00\nShipping $10.00",
+      );
+      const shipping = {
+        title: "Shipping",
+        amount: 10,
+        lineKind: "shipping",
+      } as const;
+      it.each<[string, number, Parameters<typeof importMail>[3], string]>([
+        ["one item worded its own way", 1, [{ title: "Mug", amount: 20 }], ONE],
+        [
+          "one item and a charge of its price",
+          1,
+          [{ title: "Mug", amount: 10 }, shipping],
+          SHIPPED,
+        ],
+        [
+          "one item at another price",
+          0,
+          [{ title: "Mug", amount: 20 }],
+          SHIPPED,
+        ],
+        [
+          "two items",
+          0,
+          [
+            { title: "Mug", amount: 20 },
+            { title: "Gift note", amount: 0 },
+          ],
+          ONE,
+        ],
+        ["one item for the page's two", 0, [{ title: "Mug", amount: 20 }], TWO],
+      ])(
+        "answers whether to keep the Product the import gave %s: %i",
+        async (_what, kept, items, text) => {
+          const mug = await insert(ctx.db, "product", {
+            name: "Synthetic mug",
+          });
+          const { home, target, mail } = await held(
+            { orderId: ORDER },
+            mug.id,
+            items,
+            text,
+          );
+          const own = claim.lines[0]!;
+          const order: Claim = {
+            ...claim,
+            subtotal: null,
+            lines:
+              text === TWO
+                ? [
+                    { ...own, amount: 20, quantity: null, unitPrice: null },
+                    {
+                      ...claim.lines[1]!,
+                      amount: 0,
+                      quantity: null,
+                      unitPrice: null,
+                    },
+                  ]
+                : [
+                    {
+                      ...own,
+                      amount: text === SHIPPED ? 10 : 20,
+                      quantity: null,
+                      unitPrice: null,
+                    },
+                  ],
+            charges:
+              text === SHIPPED
+                ? [{ kind: "shipping", label: "Shipping", amount: 10 }]
+                : [],
+          };
+          const all = async () => ({
+            ...(await stateOf(target.id)),
+            ...(await mailState()),
+            reviews: await reviews(),
+            products: await q().select().from(product),
+          });
+          const before = await all();
+          const { itemize } = await repairRun(home, target, {
+            reading: claimAsExtraction(order),
+          });
+          const receipt = applied(await itemize({ ...mail.cite, order }));
+          expect(await productsOf(target.id)).toEqual(kept ? [mug.id] : []);
+          await undo(target.id, receipt.receiptRef);
+          expect(await all()).toEqual(before);
+        },
+      );
 
       it("keeps no Product of two items with one title and amount", async () => {
         const mug = await insert(ctx.db, "product", { name: "Synthetic mug" });
@@ -4787,16 +4888,20 @@ Manage your subscription in your account settings.`,
     const YEARLY = `${APP} ${PLAN}`;
     const SHORT = `Birch Notes ${PLAN}`;
     const REPEATED = `${APP}\nBirch Notes\n${PLAN}\n$11.00`;
-    it.each<[string, string, string[], string[], string]>([
+    it.each<[string, string, string[], string[], string, string?]>([
       ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
       ["applied", "all lines to its first", [FULL], [NAME], PRINTED],
       ["applied", "all lines to two of them", [FULL], [JOINED], PRINTED],
       ["applied", "the first line to all", [NAME], [FULL], PRINTED],
       // Each way to title it, against each way the reader can.
-      ...[YEARLY, SHORT, APP, "Birch Notes"].flatMap((own) =>
+      ...[YEARLY, SHORT, APP, "Birch Notes", PLAN].flatMap((own) =>
         [YEARLY, SHORT, APP, "Birch Notes", PLAN].map(
           (read): [string, string, string[], string[], string] => [
-            read === PLAN ? "readings_disagree" : "applied",
+            own === PLAN
+              ? "not_printed"
+              : read === PLAN
+                ? "readings_disagree"
+                : "applied",
             `"${own}" where the reader gives "${read}"`,
             [own],
             [read],
@@ -4857,7 +4962,75 @@ Manage your subscription in your account settings.`,
         `${REPEATED}\n2 lb @ $5.50/lb`,
       ],
       ["readings_disagree", "a name's last line", [LAST], [JOINED], PRINTED],
-      ["readings_disagree", "part of a line", ["Pine Plan"], [JOINED], PRINTED],
+      [
+        "not_printed",
+        "a plan and its renewal without the name above",
+        [`${PLAN} Renews March 3`],
+        [`${PLAN} Renews March 3`],
+        REPEATED.replace("\n$", "\nRenews March 3\n$"),
+      ],
+      // A line above that nothing repeats can be a heading or the store.
+      ...[
+        "Items ordered",
+        "Acorn store\nAcorn store",
+        "Acorn store\nAcorn",
+      ].map((above, at): [string, string, string[], string[], string] => [
+        at < 2 ? "applied" : "not_printed",
+        `an item's own name under "${above}"`,
+        ["Oak tray"],
+        ["Oak tray"],
+        `${above}\nOak tray\n$11.00`,
+      ]),
+      [
+        "applied",
+        "an item under the store its subject starts with",
+        ["Oak tray"],
+        ["Oak tray"],
+        "Acorn\nOak tray\n$11.00",
+        "Acorn store",
+      ],
+      // The printed line goes on after the claimed title.
+      ...["Pine Plan", "Pine Plan: Meal"].flatMap((cut) =>
+        [cut, NAME, JOINED].map(
+          (read): [string, string, string[], string[], string] => [
+            "not_printed",
+            `"${cut}" of a line where the reader gives "${read}"`,
+            [cut],
+            [read],
+            PRINTED,
+          ],
+        ),
+      ),
+      [
+        "readings_disagree",
+        "a line the reader cut",
+        [NAME],
+        ["Pine Plan"],
+        PRINTED,
+      ],
+      [
+        "not_printed",
+        "a name with part of its plan",
+        ["Birch Notes Premium"],
+        ["Birch Notes Premium"],
+        REPEATED,
+      ],
+      [
+        "not_printed",
+        "part of one of two items",
+        ["Pine", "Oak tray"],
+        ["Pine", "Oak tray"],
+        "Pine mug\n$6.00\nOak tray\n$5.00",
+      ],
+      ...["x1 $11.00", "Qty: 1 $11.00", "- $11.00", "$11.00 Ships soon"].map(
+        (rest): [string, string, string[], string[], string] => [
+          "applied",
+          `a title before "${rest}"`,
+          ["Pine mug"],
+          ["Pine mug"],
+          `Pine mug ${rest}`,
+        ],
+      ),
       [
         "readings_disagree",
         "a line the reader cut off",
@@ -4916,18 +5089,21 @@ Manage your subscription in your account settings.`,
       ],
     ])(
       "answers %s for a receipt whose claim gives %s",
-      async (answer, _what, claimed, given, printed) => {
+      async (answer, _what, claimed, given, printed, subject) => {
         const home = await household();
         const target = await bankPurchase(home, { amount: 11 });
         const amounts = claimed.length > 1 ? [6, 5] : [11];
         const titled = (titles: string[]) =>
           titles.map((title, at) => line(title, amounts[at]!));
         const order = { ...plan, subtotal: null, lines: titled(claimed) };
+        const item = "Pine plan, monthly\n";
+        const rest = receipt("", "Order total $11.00");
         const mail = await receive(home, target, {
-          text: receipt("", "Order total $11.00").replace(
-            "Pine plan, monthly\n",
-            printed,
-          ),
+          subject,
+          // Right under a subject that matters, else in the item's place.
+          text: subject
+            ? `${printed}\n${rest.replace(item, "")}`
+            : rest.replace(item, printed),
         });
         const { itemize } = await repairRun(home, target, {
           reading: {

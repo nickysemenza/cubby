@@ -210,7 +210,8 @@ async function recordCapture(
   const [captured] = orders;
   if (mail && captured) {
     // Keep each live Product the mail's own import gave an item, where one line
-    // on either side has its title and amount.
+    // on either side has its title and amount. The one item of both needs no
+    // title, which the import can word its own way.
     const { rows } = await repositoryQueries(tx).execute<
       Record<string, unknown>
     >(sql`
@@ -220,7 +221,9 @@ async function recordCapture(
           ORDER BY "createdAt" DESC LIMIT 1) import
         CROSS JOIN jsonb_array_elements(import.extraction#>'{candidate,lines}') WITH ORDINALITY read(line, n)
         JOIN jsonb_array_elements(${JSON.stringify(captured.lines)}::jsonb) WITH ORDINALITY own(line, n)
-          ON own.line->'title' = read.line->'title' AND own.line->'amount' = read.line->'amount'
+          ON own.line->'amount' = read.line->'amount' AND (own.line->'title' = read.line->'title'
+            OR ${order.lines.length === 1} AND own.line->>'lineKind' = ${"principal"}
+              AND (SELECT count(*) FROM jsonb_array_elements(import.extraction#>'{candidate,lines}') item WHERE item->>'lineKind' = ${"principal"}) = 1)
         LEFT JOIN jsonb_array_elements(import."productBindings") bound ON (bound->>'lineIndex')::int = read.n - 1
         LEFT JOIN "Entity" e ON e.id = (bound->>'productId')::uuid
         LEFT JOIN "Product" p ON p.id = coalesce(e."mergedIntoId", e.id) AND ${notDeleted("p")}
