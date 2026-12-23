@@ -91,8 +91,6 @@ const purchaserPayloadSchema = z.object({
 const pairPayloadSchema = z.object({
   primaryId: z.string().min(1).optional(),
   secondaryId: z.string().min(1).optional(),
-  emailId: z.string().min(1).optional(),
-  purchaseId: z.string().min(1).optional(),
   observationId: z.string().min(1).optional(),
   /** Multi-candidate `merge_same`: the candidate this action merges with. */
   secondaryEntity: z.string().min(1).optional(),
@@ -472,7 +470,6 @@ async function applyKeepDistinctAction(
   parsed: z.infer<typeof pairPayloadSchema>,
   targets: readonly ComparedRecord[],
 ): Promise<string> {
-  const q = repositoryQueries(tx);
   const primarySubject = `${row.primaryEntity}:${row.primaryEntityId}`;
   for (const target of targets) {
     const secondarySubject = `${target.entity}:${target.id}`;
@@ -486,7 +483,6 @@ async function applyKeepDistinctAction(
       other: other!,
     });
     if (
-      row.primaryEntity === "email" ||
       row.primaryEntity === "purchase" ||
       row.primaryEntity === "financialTransaction"
     ) {
@@ -503,32 +499,7 @@ async function applyKeepDistinctAction(
 
   // Follow-up reconciliation runs once, keyed by the compared entity kind.
   const secondaryEntity = targets[0]?.entity ?? row.secondaryEntity;
-  if (row.primaryEntity === "email" && secondaryEntity === "purchase") {
-    const [mail] = await q
-      .select({ checksum: email.checksum })
-      .from(email)
-      .where(eq(email.id, parseEntityId("email", row.primaryEntityId)))
-      .limit(1);
-    const purchaseIds = parsed.purchaseId
-      ? [parsed.purchaseId]
-      : targets.map((target) => target.id);
-    for (const pid of purchaseIds) {
-      const linkSlot = `link:${pid}:${crypto.randomUUID()}`;
-      await recordMemberDecision(tx, actor, {
-        channel: "assignment",
-        subject: `email:${row.primaryEntityId}`,
-        slot: linkSlot,
-        field: linkSlot,
-        kind: "set",
-        value: {
-          decision: "distinct",
-          evidenceChecksum: mail?.checksum ?? null,
-          proposedBy: "member",
-        },
-      });
-    }
-    await reconcileEmail(tx, row.primaryEntityId);
-  } else if (
+  if (
     row.primaryEntity === "sourceTransactionRecord" &&
     secondaryEntity === "financialTransaction"
   ) {
@@ -761,6 +732,13 @@ async function applyPairAction(
     return `Linked the order to ${parsed.secondaryShortcode}.`;
   }
 
+  // An Email's purchase link names its order event; only the mail decision does.
+  if (question.primaryEntity === "email")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Link this email to a purchase from its mail review.",
+    );
+
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);
     if (targets.length === 0)
@@ -809,43 +787,6 @@ async function applyPairAction(
       actor,
     );
     return `Merged duplicate product ${row.secondaryShortcode} into ${row.primaryShortcode}.`;
-  }
-
-  // For email <-> purchase links, record an explicit link assignment and reconcile email.
-  if (
-    row.primaryEntity === "email" &&
-    row.secondaryEntity === "purchase" &&
-    (parsed.purchaseId || row.secondaryEntityId)
-  ) {
-    const pid = parsed.purchaseId ?? row.secondaryEntityId!;
-    const [mail] = await q
-      .select({ checksum: email.checksum })
-      .from(email)
-      .where(eq(email.id, parseEntityId("email", row.primaryEntityId)))
-      .limit(1);
-    const linkSlot = `link:${pid}:${crypto.randomUUID()}`;
-    await recordMemberDecision(tx, actor, {
-      channel: "assignment",
-      subject: `email:${row.primaryEntityId}`,
-      slot: linkSlot,
-      field: linkSlot,
-      kind: "set",
-      value: {
-        decision: "linked",
-        evidenceChecksum: mail?.checksum ?? null,
-        proposedBy: "member",
-      },
-    });
-    await logAuditEntry(tx, actor, {
-      entityKind: "email",
-      entityId: row.primaryEntityId,
-      action: "update",
-      changes: {
-        linkedPurchaseId: { from: null, to: pid },
-      },
-    });
-    await reconcileEmail(tx, row.primaryEntityId);
-    return `Linked ${row.primaryShortcode} to ${row.secondaryShortcode}.`;
   }
 
   // For two bank transactions: same sign -> twin merge; opposite sign -> transfer pair link.
