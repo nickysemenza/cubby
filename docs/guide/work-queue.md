@@ -589,8 +589,10 @@ item has that one, and it is on the same store. It opens at most three listings
 in a Run, each once, and keeps only their title and pictures. A listing that
 fails, leads elsewhere or is refused leaves the saved items as they are, and
 its Product stays a finding. Nothing tries it again by itself. The photo
-has the same receipt and undo as in any other Run. A sign-in or a check on a listing
-counts as one on the order page.
+has the same receipt and undo as in any other Run. When a listing asks for a sign-in or
+a check, the Run opens no other, and Runs Cubby starts open none for that account until
+what ends such a stop for its orders, below, has happened. They go on reading its orders, and
+Work asks nobody to sign in.
 
 The order number has to be a part of the address's path. If it is only in the
 query, the vendor needs a saved order list address, which the order page must

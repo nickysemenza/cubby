@@ -109,7 +109,7 @@ import {
   memberOwnsPurchase,
   purchaseWindow,
 } from "../repo/purchase-scope";
-import { mayContinue } from "../repo/repair-admission";
+import { mayContinue, mayOpen } from "../repo/repair-admission";
 import {
   completedObservations,
   currentReceiptStart,
@@ -474,14 +474,15 @@ async function purchaseItems(db: Database, { input }: BrowserTarget) {
 /**
  * Whether a page is the listing of an item without a photo: this dispatch saved
  * the items, and its proven order page links that title there alone, on the
- * same store. One it read stays readable once the photo is saved.
+ * same store, where no listing asked for a sign-in or a check. One it read
+ * stays readable once the photo is saved.
  */
 async function isMissingPhoto(
   db: Database,
   { input, member }: VisitTarget,
   { runId, generation, url }: Omit<BrowserVisit, "kind">,
 ) {
-  if (!("admission" in input)) return false;
+  if (!("admission" in input && input.targetGrantId)) return false;
   const read = await completedObservations(db, runId, generation);
   if (read.some((page) => page.url === url)) return true;
   const pages = read.filter((page) => page.url === input.initialUrl);
@@ -516,8 +517,12 @@ async function isMissingPhoto(
   });
   if (!item || !proof(pages, item.total)) return false;
   const store = await resolveStoreVendor(db, member, url);
+  const browser = { grantId: input.targetGrantId, member };
   return (
-    store.kind === "resolved" && store.vendor.vendorIds.includes(item.vendorId)
+    store.kind === "resolved" &&
+    store.account !== null &&
+    store.vendor.vendorIds.includes(item.vendorId) &&
+    (await mayOpen(db, browser, store.account, true)) > 0
   );
 }
 

@@ -90,11 +90,13 @@ const connected = (grantId: string) =>
   sql`EXISTS (SELECT 1 FROM ${browserCompanionGrant}
     WHERE ${browserCompanionGrant.id} = ${grantId} AND ${browserCompanionGrant.revokedAt} IS NULL)`;
 
-/** Whether this browser may still open the member's account by itself. */
+/** Whether this browser may still open the member's account, or the listings
+ * its orders link, by itself. */
 export const mayOpen = (
   db: Database,
   { grantId, member }: Browser,
   account: Pick<AccountRow, "vendorAccountId">,
+  forListings = false,
 ) =>
   repositoryQueries(db).$count(
     vendorAccount,
@@ -106,7 +108,7 @@ export const mayOpen = (
       eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
       notDeleted(vendorAccount),
       connected(grantId),
-      signedInSince(account),
+      signedInSince(account, forListings),
     ),
   );
 

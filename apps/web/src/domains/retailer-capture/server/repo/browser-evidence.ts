@@ -58,8 +58,11 @@ const evidenceRuns = and(
 
 /** The store has not asked this account for a sign-in or a check, or has shown
  * since that it is over. */
-export const signedInSince = (account: Pick<AccountRow, "vendorAccountId">) =>
-  sql`NOT EXISTS (SELECT 1 FROM ${stoppedAccounts} stopped
+export const signedInSince = (
+  account: Pick<AccountRow, "vendorAccountId">,
+  forListings = false,
+) =>
+  sql`NOT EXISTS (SELECT 1 FROM ${stoppedAccounts(forListings)} stopped
     WHERE stopped.id = ${account.vendorAccountId})`;
 
 async function resolveTarget(

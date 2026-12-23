@@ -10,6 +10,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type EmailShortcode,
+  type FinancialAccountId,
   type ImageShortcode,
   type LedgerPartyId,
   type PurchaseId,
@@ -2285,21 +2286,24 @@ describe("a repair Run that Cubby starts by itself", () => {
       home: Awaited<ReturnType<typeof household>>,
       target: { id: PurchaseId; date: string | null },
       day = target.date!,
+      known?: { id: FinancialAccountId },
     ) {
-      const card = await insert(ctx.db, "financialAccount", {
-        name: "Synthetic card",
-        identity: { kind: "cash" },
-        ledgerPartyId: home.party.id,
-        cardNumbers: [
-          {
-            last4: "4242",
-            kind: "primary",
-            validFrom: null,
-            validTo: null,
-            note: null,
-          },
-        ],
-      });
+      const card =
+        known ??
+        (await insert(ctx.db, "financialAccount", {
+          name: "Synthetic card",
+          identity: { kind: "cash" },
+          ledgerPartyId: home.party.id,
+          cardNumbers: [
+            {
+              last4: "4242",
+              kind: "primary",
+              validFrom: null,
+              validTo: null,
+              note: null,
+            },
+          ],
+        }));
       const charge = await seedBankTransaction(ctx.db, {
         accountId: card.id,
         kind: "purchase",
@@ -2423,13 +2427,14 @@ describe("a repair Run that Cubby starts by itself", () => {
         ending,
         tip,
         printed,
-      }: { ending: string; tip: number; printed: string },
+        orderId = "SYN-1001",
+      }: { ending: string; tip: number; printed: string; orderId?: string },
     ) {
       const code = await home.admit();
       const active = await load(code);
-      await visit(code, pageOf("SYN-1001"));
+      await visit(code, pageOf(orderId));
       const command = await claimed(home.primary);
-      const text = `Order SYN-1001
+      const text = `Order ${orderId}
 Order placed ${day}
 Pine mug
 Qty: 1
@@ -2442,7 +2447,7 @@ Payment method
 ${printed}`;
       await report(home.primary, command, { text });
       const claim = {
-        orderId: "SYN-1001",
+        orderId,
         orderedAt: day,
         currency: "USD",
         total: 20 + tip,
@@ -3450,10 +3455,18 @@ ${printed}`;
 
       /** Read its order page again, now that its items are saved. */
       async function readAgain(
-        { home, code, text }: Awaited<ReturnType<typeof readyToItemize>>,
+        {
+          home,
+          code,
+          text,
+        }: Pick<
+          Awaited<ReturnType<typeof readyToItemize>>,
+          "home" | "code" | "text"
+        >,
         links: Links = LINKS,
+        orderId = "SYN-1001",
       ) {
-        await visit(code, pageOf("SYN-1001"), "reread");
+        await visit(code, pageOf(orderId), "reread");
         const command = await claimed(home.primary);
         await report(home.primary, command, {
           text,
@@ -3719,6 +3732,75 @@ ${printed}`;
           expect(await home.admit()).toBeNull();
         },
       );
+
+      /** A page the Run opens asks for a sign-in. Then a second order is paid. */
+      async function askedToSignIn(url: string, kind: "follow" | "reread") {
+        const { home, code, card } = await savedItems();
+        await visit(code, url, kind);
+        await report(home.primary, await claimed(home.primary), {
+          challenge: { detected: true, reason: "login_required" },
+        });
+        // It opens no second listing either way.
+        expect(await visit(code, TRAY, "follow")).toMatchObject({
+          status: "refused",
+        });
+        const reread = await visit(code, pageOf("SYN-1001"), "reread");
+        await finish(code);
+        const next = await home.order("SYN-1002", { daysAgo: 2 });
+        await pay(home, next, next.date!, card);
+        const work = await readRecordWorkQueueWith(
+          ctx.db,
+          await workQueueComposition(),
+          {
+            memberPartyId: home.party.id,
+            memberOnly: true,
+            id: next.shortcode,
+          },
+        );
+        const item = work.items.find(({ key }) =>
+          key.startsWith("purchase-missing-items:"),
+        );
+        return {
+          home,
+          next,
+          reread: reread.status,
+          needsSignIn: item?.reason.startsWith("Needs sign-in"),
+        };
+      }
+
+      it("stops no order when its listing asks for a sign-in, only listings", async () => {
+        const { home, next, ...after } = await askedToSignIn(MUG, "follow");
+        expect(after).toEqual({ reread: "queued", needsSignIn: false });
+        const orderId = "SYN-1002";
+        const second = await readPage(home, next, next.date!, {
+          ending: "4242",
+          tip: 0,
+          printed: "Visa ending in 4242 $20.00",
+          orderId,
+        });
+        expect(await second.itemize()).toMatchObject({ status: "applied" });
+        await stock();
+        await readAgain({ ...second, home }, LINKS, orderId);
+        const open = async () =>
+          (await visit(second.code, MUG, "follow")).status;
+        expect(await open()).toBe("refused");
+        // What ends a stop for orders ends this one.
+        const order = await orderOf(second.code);
+        await pastCheck(home.primary, home.profile, order, found);
+        expect(await open()).toBe("queued");
+      });
+
+      it("stops with the orders when an order page asks for a sign-in", async () => {
+        const { home, reread, needsSignIn } = await askedToSignIn(
+          pageOf("SYN-1001"),
+          "reread",
+        );
+        expect({ reread, needsSignIn }).toEqual({
+          reread: "refused",
+          needsSignIn: true,
+        });
+        expect(await home.admit()).toBeNull();
+      });
 
       it("takes no more than three listings", async () => {
         const { home, code } = await savedItems();
