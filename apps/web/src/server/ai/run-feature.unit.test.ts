@@ -39,7 +39,7 @@ import * as externalFetch from "~/server/external-fetch";
 import { structuredModelInput } from "./model-ask-spec";
 import { retainModelMedia } from "./model-media";
 import {
-  PURCHASE_IMPORT_REPAIR_FEATURE,
+  RECIPE_FLOW_PRIMARY_FEATURE,
   LOCATION_DESCRIPTION_FEATURE,
   PRODUCT_IDENTIFICATION_FEATURE,
   RUN_SUMMARY_FEATURE,
@@ -361,9 +361,9 @@ it("keeps the model, gateway route, operation, and provider cause on a failed ca
   };
   await expect(
     runStructuredFeature(
-      PURCHASE_IMPORT_REPAIR_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE,
       request,
-      { runId, operation: "purchaseImport.repair" },
+      { runId, operation: "recipeFlow" },
       ports,
     ),
   ).rejects.toMatchObject({
@@ -436,9 +436,9 @@ it("reports a laddered failure against its answering model, not a recovered refu
     }),
   };
   const failure = runStructuredFeature(
-    PURCHASE_IMPORT_REPAIR_FEATURE,
+    RECIPE_FLOW_PRIMARY_FEATURE,
     request,
-    { runId, operation: "purchaseImport.repair" },
+    { runId, operation: "recipeFlow" },
     ports,
   );
   await expect(failure).rejects.toThrow(
@@ -470,9 +470,9 @@ it("retains response headers when a requested stream fails outside an observed e
   };
   await expect(
     runStructuredFeature(
-      PURCHASE_IMPORT_REPAIR_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE,
       request,
-      { runId, operation: "purchaseImport.repair" },
+      { runId, operation: "recipeFlow" },
       ports,
     ),
   ).rejects.toMatchObject({
@@ -527,9 +527,9 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
   };
   await expect(
     runStructuredFeature(
-      PURCHASE_IMPORT_REPAIR_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE,
       request,
-      { runId, operation: "purchaseImport.repair" },
+      { runId, operation: "recipeFlow" },
       ports,
     ),
   ).rejects.toMatchObject({
@@ -947,9 +947,9 @@ describe("runStructuredFeature repair", () => {
 
       await expect(
         runStructuredFeature(
-          PURCHASE_IMPORT_REPAIR_FEATURE,
+          RECIPE_FLOW_PRIMARY_FEATURE,
           request,
-          { db, runId, ownAsk: true, operation: "purchaseImport.repair" },
+          { db, runId, ownAsk: true, operation: "recipeFlow" },
           ports,
         ),
       ).rejects.toThrow(/500/);
@@ -1087,9 +1087,7 @@ describe("queued model request", () => {
     expect(unchanged.questions).toEqual([first]);
     const { WorkEvidenceObsoleteError } =
       await import("~/server/errors/work-errors");
-    const { runProduce, markTransmitted } =
-      await import("~/server/ai/produce-ledger");
-    const refuseChanged = () =>
+    await expect(
       withAiInputs(
         false,
         () =>
@@ -1099,73 +1097,7 @@ describe("queued model request", () => {
             request,
           ),
         { expected: [stored] },
-      );
-    expect(await runProduce(refuseChanged)).toMatchObject({
-      status: "failed",
-      error: expect.any(WorkEvidenceObsoleteError),
-      unsent: expect.any(WorkEvidenceObsoleteError),
-    });
-    expect(
-      await runProduce(async () => {
-        markTransmitted();
-        return refuseChanged();
-      }),
-    ).toMatchObject({
-      status: "failed",
-      error: expect.any(WorkEvidenceObsoleteError),
-      unsent: null,
-    });
-  });
-
-  it("replays the captured schema, token cap and tier", async () => {
-    const runtime = await import("./run-feature");
-    const { modelAsks } = await import("./model-asks");
-    const kind = modelAsks.find(
-      (ask) => ask.feature === "location-description",
-    )!;
-    const replay = vi
-      .spyOn(runtime, "runStructuredFeature")
-      .mockResolvedValueOnce({ description: "Synthetic shelf" });
-    try {
-      await kind.produce(
-        {
-          kind: "structured",
-          request,
-          model: FAST_MODEL,
-          tier: "quality",
-          parameters: {
-            maxTokens: 333,
-            schema: {
-              type: "object",
-              properties: { description: { type: "string" } },
-              required: ["description"],
-            },
-          },
-        },
-        {
-          db,
-          runId: null,
-          attributedRunId: null,
-          ask: {
-            id: crypto.randomUUID(),
-            promptVersion: "synthetic-captured-prompt",
-          },
-        },
-      );
-      const [feature, saved, usage] = replay.mock.calls[0]!;
-      expect(feature).toMatchObject({
-        model: FAST_MODEL,
-        tier: "quality",
-        maxTokens: 333,
-        promptVersion: "synthetic-captured-prompt",
-      });
-      expect(feature.schema.parse({ description: "Synthetic shelf" })).toEqual({
-        description: "Synthetic shelf",
-      });
-      expect(saved).toEqual(request);
-      expect(usage.applicationCache).toBe(false);
-    } finally {
-      replay.mockRestore();
-    }
+      ),
+    ).rejects.toBeInstanceOf(WorkEvidenceObsoleteError);
   });
 });

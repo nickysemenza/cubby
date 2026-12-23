@@ -62,7 +62,7 @@ export const fieldAuthorityContract = defineContract(
     }),
     research: mutation({
       description:
-        "A Member session records its researched value for a field Cubby fills, with the sources it read and its sourced finding as notes, appended in the same write. Refused when the field's research basis changed since it was read, or when another record's value decides the field. The field's policy governs review and automatic application. A person's value or veto still wins. Gives up Cubby's own queued or unknown Asks for the same question.",
+        "A Member session records its researched value for a field Cubby fills, with the sources it read and its sourced finding as notes, appended in the same write. Refused when the field's research basis changed since it was read, or when another record's value decides the field. The field's policy governs review and automatic application. A person's value or veto still wins.",
       input: fieldResearchInput,
       output: fieldResearchOut,
       invalidates: FIELD_WRITE_INVALIDATES,

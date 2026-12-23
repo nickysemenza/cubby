@@ -1,4 +1,4 @@
-import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
+import type { RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import type {
   FundingPolicy,
@@ -21,7 +21,6 @@ import {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
-import type { DirectAnswerOwner } from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import {
@@ -83,8 +82,6 @@ export interface AiRunContext<T = unknown> extends Pick<
   db?: Database;
   /** The member or agent session this call belongs to; automatic work has none. */
   runId?: RunId;
-  /** The Run recorded on usage when admission belongs to the producer. */
-  attributedRunId?: RunId;
   /**
    * With no Run, a member is waiting on this answer. Anything else without a Run is
    * automatic work, which takes the flex tier.
@@ -147,34 +144,11 @@ export interface AiRunContext<T = unknown> extends Pick<
   onProduced?: (details: { raw: string; tier: string }) => void;
 }
 
-/** An ended admitting Run still owns attribution. Only a live Run owns admission. */
-export function askUsage<T>(
-  ctx: AiRunContext<T>,
-  owner: Pick<DirectAnswerOwner, "runId" | "attributedRunId">,
-): AiRunContext<T> {
-  const detached = ctx.runId !== undefined && owner.runId === null;
-  return {
-    ...ctx,
-    runId: owner.runId ? runEntityId.parse(owner.runId) : undefined,
-    attributedRunId: owner.attributedRunId
-      ? runEntityId.parse(owner.attributedRunId)
-      : ctx.attributedRunId,
-    ...(detached && {
-      interactive: false,
-      beforeIncludedRequest: undefined,
-      beforePaidRequest: undefined,
-      beforePlanRequest: undefined,
-    }),
-    applicationCache: false,
-  };
-}
-
 /** The call-site fields a usage row takes from an {@link AiRunContext}. */
 export type UsageCallContext = Pick<
   AiRunContext,
   | "db"
   | "runId"
-  | "attributedRunId"
   | "operation"
   | "job"
   | "entity"
@@ -224,10 +198,7 @@ export async function recordFeatureUsage(
   outcome: FeatureUsageOutcome,
 ): Promise<void> {
   if (!ctx.db || outcome.refusal?.local) return;
-  const contextFunding =
-    ctx.funding === "included" || ctx.funding === "plan-and-paid"
-      ? undefined
-      : ctx.funding;
+  const contextFunding = ctx.funding === "included" ? undefined : ctx.funding;
   const funding = outcome.funding ?? contextFunding;
   if (outcome.transport !== "cache")
     recordAskCallMetric({
@@ -255,7 +226,7 @@ export async function recordFeatureUsage(
       model: spec.model,
       feature: spec.feature,
       operation: ctx.operation,
-      runId: ctx.attributedRunId ?? ctx.runId,
+      runId: ctx.runId,
       jobKind: ctx.job?.kind ?? null,
       jobId: ctx.job?.id ?? null,
       entity: ctx.entity ?? null,
@@ -285,9 +256,7 @@ export async function recordFeatureUsage(
       transport: outcome.transport,
       avoidedUsage: outcome.avoidedUsage ?? null,
     },
-    ctx.funding === "plan-and-paid" || ctx.ownAsk
-      ? inlineBudgetUsage
-      : undefined,
+    ctx.ownAsk ? inlineBudgetUsage : undefined,
   );
 }
 

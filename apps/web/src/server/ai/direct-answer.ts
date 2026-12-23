@@ -7,7 +7,6 @@ import {
   answerInputHashOf,
   answerRequestIdentityOf,
   buildAnswerEnvelope,
-  type DirectAnswerOwner,
   type DirectAnswerProduceSpec,
   type DirectAnswerSpec,
   correctionHashOf,
@@ -16,7 +15,7 @@ import {
 } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db/database";
 
-export type { DirectAnswerOwner, DirectAnswerSpec };
+export type { DirectAnswerSpec };
 
 const declaredFieldSchema = z.object({ field: z.string() });
 const declaredRevisionSchema = z.object({ revision: z.json() });
@@ -57,10 +56,7 @@ export async function withDirectAnswer<I, O>(
 
   const parsedInput = spec.input.parse(input);
   const outcome = await runProduce(() =>
-    spec.produce(parsedInput, {
-      runId: options?.runId ?? null,
-      attributedRunId: options?.runId ?? null,
-    }),
+    spec.produce(parsedInput, { runId: options?.runId ?? null }),
   );
   if (outcome.status === "failed") {
     throw outcome.error;

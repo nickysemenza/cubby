@@ -8,19 +8,20 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
 import {
-  AI_FEATURES,
+  FIELD_SUGGESTION_FEATURE,
   MAILBOX_TRIAGE_FEATURE,
   MAILBOX_RELEVANCE_FEATURE,
   SELECTION_OVERFLOW_FEATURE,
 } from "./features";
 import { fieldDecisionRows } from "./field-decisions";
 
-const automaticFeatures = new Set([
-  "field-suggestion",
-  "selection-overflow",
-  "mailbox-triage",
-  "mailbox-relevance",
-]);
+/** The features whose changed policy refreshes stored automatic work. */
+const automaticFeatures = [
+  MAILBOX_TRIAGE_FEATURE,
+  MAILBOX_RELEVANCE_FEATURE,
+  FIELD_SUGGESTION_FEATURE,
+  SELECTION_OVERFLOW_FEATURE,
+];
 const fieldPolicyKey = (entity: string, field: string) =>
   `field:${entity}.${field}`;
 
@@ -91,8 +92,7 @@ async function compileRefreshManifest(): Promise<AiRefreshManifest> {
       },
     ],
   ]);
-  for (const feature of AI_FEATURES) {
-    if (!automaticFeatures.has(feature.feature)) continue;
+  for (const feature of automaticFeatures) {
     entries[feature.feature] = {
       promptVersion: feature.promptVersion,
       generation: 0,

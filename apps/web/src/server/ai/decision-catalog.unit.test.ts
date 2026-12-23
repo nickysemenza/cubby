@@ -2,7 +2,7 @@ import { entityFieldByKey } from "@cubby/schemas/entity-fields";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decisionCatalogRows } from "./decision-catalog";
-import { PURCHASE_LINE_DECISIONS } from "./policy/features";
+import { PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE } from "./policy/features";
 import { fieldDecisionRows } from "./policy/field-decisions";
 
 describe("decisionCatalogRows", () => {
@@ -23,7 +23,7 @@ describe("decisionCatalogRows", () => {
     ).toBe("electrical");
 
     const purchaseLineRole = rows.find(
-      (row) => row.key === PURCHASE_LINE_DECISIONS.role.feature,
+      (row) => row.key === PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.feature,
     );
     expect(purchaseLineRole).toBeDefined();
     expect(

@@ -13,11 +13,6 @@ import {
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
 
-export type DirectAnswerOwner = {
-  runId?: RunId | null;
-  attributedRunId?: RunId | null;
-};
-
 type DirectAnswerProducer = typeof answer.$inferInsert.producer;
 
 export type DirectAnswerSpec<I = unknown, O = unknown> = {
@@ -40,7 +35,7 @@ export type DirectAnswerProduceSpec<
 > = DirectAnswerSpec<I, O> & {
   produce: (
     input: I,
-    owner: DirectAnswerOwner,
+    owner: { runId?: RunId | null },
   ) => Promise<{
     output: O;
     model?: string | null;

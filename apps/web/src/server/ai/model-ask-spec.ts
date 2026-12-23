@@ -1,19 +1,12 @@
-/** Pure model Ask declarations and schemas shared by Ask definitions and runners. */
-import type { FundingPolicy } from "@cubby/schemas/values/ai/funding";
+/** The Answer identity and input of a model question, built from its feature. */
 import {
   openAiEffortSchema,
-  providerFor,
   supportedChatModelSchema,
   supportedDecisionModelSchema,
 } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
-import {
-  AI_FEATURES,
-  RUN_SUMMARY_FEATURE,
-  historyFeatures,
-} from "~/server/ai/policy/features";
 import type {
   AiFeature,
   AiStructuredFeature,
@@ -91,7 +84,6 @@ const modelOutput = z.object({
   model: z.string().nullable(),
 });
 export type ModelInput = z.infer<typeof modelInput>;
-export type ModelOutput = z.infer<typeof modelOutput>;
 
 /** Capture every structured transport parameter before the Ask is queued. */
 export function structuredModelInput<T>(
@@ -115,70 +107,24 @@ export function structuredModelInput<T>(
   };
 }
 
-export const modelAskFeatureName = (feature: AiFeature) =>
-  feature.feature === "field-suggestion"
-    ? "field-suggestion.choice"
-    : feature.feature;
-const isHistoryFeature = (feature: AiFeature) =>
-  historyFeatures.some((f) => f.feature === feature.feature);
-export const modelAskFunding = (
-  feature: AiFeature,
-): FundingPolicy | undefined =>
-  isHistoryFeature(feature) ? "plan-and-paid" : undefined;
-const isModelAskFeature = (feature: AiFeature) =>
-  feature.tier !== "embedding" && feature.tier !== "extraction";
-
-export const modelAskDeclarations = [
-  ...AI_FEATURES,
-  RUN_SUMMARY_FEATURE,
-].filter(isModelAskFeature);
-
-const modelAskSpecs = modelAskDeclarations.map((feature) => ({
-  type: "ask" as const,
-  maxAttempts: 5,
-  feature: modelAskFeatureName(feature),
-  producer: "model" as const,
-  hosted: isHistoryFeature(feature),
-  promptVersion: feature.promptVersion,
-  input: modelInput,
-  output: modelOutput,
-  policy: {
-    tier: feature.tier,
-    outputRevision:
-      "schema" in feature
+/** Every value here except `input` and `output` is hashed into `Answer.inputHash`. */
+export function modelAskSpecFor(
+  feature: AiFeature & Partial<Pick<AiStructuredFeature<unknown>, "schema">>,
+) {
+  return {
+    feature:
+      feature.feature === "field-suggestion"
+        ? "field-suggestion.choice"
+        : feature.feature,
+    producer: "model" as const,
+    promptVersion: feature.promptVersion,
+    input: modelInput,
+    output: modelOutput,
+    policy: {
+      tier: feature.tier,
+      outputRevision: feature.schema
         ? JSON.stringify(z.toJSONSchema(feature.schema))
         : "decision-choice.v1",
-  },
-  label: feature.feature,
-  includedRoute: (input: ModelInput) =>
-    input.kind === "choice" && providerFor(input.model) === "cloudflare"
-      ? ("workers_ai" as const)
-      : null,
-}));
-
-export function modelAskSpecFor(
-  feature: AiFeature &
-    Partial<
-      Pick<AiStructuredFeature<unknown>, "schema" | "maxTokens" | "effort">
-    >,
-) {
-  const found = modelAskSpecs.find(
-    (ask) => ask.feature === modelAskFeatureName(feature),
-  );
-  if (!found) throw new Error(`No model Ask declared for ${feature.feature}`);
-  return {
-    ...found,
-    promptVersion: feature.promptVersion,
-    policy: {
-      ...found.policy,
-      tier: feature.tier,
-      ...(feature.schema
-        ? {
-            outputRevision: JSON.stringify(z.toJSONSchema(feature.schema)),
-            maxTokens: feature.maxTokens,
-            effort: feature.effort,
-          }
-        : {}),
     },
   };
 }

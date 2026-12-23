@@ -68,7 +68,6 @@ type HostRuntimeDeps = {
   coordinatedGatewayRequest: typeof import("~/server/ai/gateway-egress-client").coordinatedGatewayRequest;
   failedGatewaySend: typeof import("~/server/ai/gateway-egress-client").failedGatewaySend;
   receivedGatewayResponse: typeof import("~/server/ai/gateway-egress-client").receivedGatewayResponse;
-  recordedPlanInference: typeof import("~/server/ai/gateway-egress-client").recordedPlanInference;
   gatewayEnvironment: typeof import("~/server/ai/gateway-env").gatewayEnvironment;
   externalOAuthMember: typeof import("~/server/lib/external-oauth-member").externalOAuthMember;
   refusedBeforeSending: typeof import("~/server/ai/produce-ledger").refusedBeforeSending;
@@ -138,7 +137,6 @@ function purchaseAgentEnvironment(
     coordinatedGatewayRequest,
     failedGatewaySend,
     receivedGatewayResponse,
-    recordedPlanInference,
     gatewayEnvironment,
     externalOAuthMember,
     refusedBeforeSending,
@@ -197,21 +195,16 @@ function purchaseAgentEnvironment(
         }
       }
     },
-    // Every transport the coordinator sends through records itself in the
-    // model turn's produce ledger, so a refusal proves the turn unsent.
-    chatGptInference: (body, options) =>
-      recordedPlanInference(
-        async (planOptions) =>
-          connectedChatGptInference(
-            await resolveChatGptPlan(
-              env.CHATGPT_PLAN,
-              await externalOAuthMember(),
-            ),
-            body,
-            planOptions,
-          ),
+    // Every transport the coordinator sends through declares its provider
+    // stop or capacity wait in the model turn's produce ledger.
+    chatGptInference: async (body, options) => {
+      const response = await connectedChatGptInference(
+        await resolveChatGptPlan(env.CHATGPT_PLAN, await externalOAuthMember()),
+        body,
         options,
-      ),
+      );
+      return response && receivedGatewayResponse(response);
+    },
     gateway: () => {
       const environment = gatewayEnvironment();
       const id = aiGatewayId(environment);
@@ -495,7 +488,6 @@ class PurchaseImportRunAgentHost
             coordinatedGatewayRequest,
             failedGatewaySend,
             receivedGatewayResponse,
-            recordedPlanInference,
           },
           { gatewayEnvironment },
           { externalOAuthMember },
@@ -518,7 +510,6 @@ class PurchaseImportRunAgentHost
                 coordinatedGatewayRequest,
                 failedGatewaySend,
                 receivedGatewayResponse,
-                recordedPlanInference,
                 gatewayEnvironment,
                 externalOAuthMember,
                 refusedBeforeSending,

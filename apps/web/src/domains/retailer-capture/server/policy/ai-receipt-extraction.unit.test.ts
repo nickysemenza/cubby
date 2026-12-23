@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { modelAskSpecFor } from "~/server/ai/model-ask-spec";
-import {
-  BROWSER_ORDER_EXTRACTION_FEATURE,
-  BROWSER_PRODUCT_EXTRACTION_FEATURE,
-} from "~/server/ai/policy/features";
-
 import {
   captureInputFromExtraction,
   conservationRefusal,
@@ -163,17 +157,6 @@ describe("preview-only orders", () => {
     expect(
       previewOnlyReasons({ ...extracted, lines: [], currency: "dollars" }),
     ).toEqual(["no_lines", "missing_currency"]);
-  });
-});
-
-describe("AI feature registration", () => {
-  it("declares model asks for browser order and product extraction", () => {
-    expect(modelAskSpecFor(BROWSER_ORDER_EXTRACTION_FEATURE).feature).toBe(
-      "browser-order-extraction",
-    );
-    expect(modelAskSpecFor(BROWSER_PRODUCT_EXTRACTION_FEATURE).feature).toBe(
-      "browser-product-extraction",
-    );
   });
 });
 

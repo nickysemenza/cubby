@@ -128,6 +128,4 @@ export const fieldResearchOut = z.object({
    * question first; `in_progress` while another session's write holds it.
    */
   status: z.enum(["recorded", "already_answered", "in_progress"]),
-  /** Cubby's own queued or unknown Asks for the same question, given up. */
-  retiredAsks: z.number().int().nonnegative(),
 });

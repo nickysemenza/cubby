@@ -785,9 +785,8 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
  * true probability with low confidence (never auto-applied), and `none`
  * declined every candidate (a fill target), withheld a pick under suggestion
  * policy, or kept every entry (a prune target). `failed` means the question has
- * no usable answer: `invalid_choice` (the model picked outside the offered roster twice)
- * or `unknown_outcome` (an earlier send of the same question ended without a
- * recorded answer, so it is not sent again). Neither carries a proposal.
+ * no usable answer: `invalid_choice` (the model picked outside the offered
+ * roster twice). It carries no proposal.
  */
 const fieldSuggestionOutcomeSchema = z
   .discriminatedUnion("kind", [
@@ -806,7 +805,7 @@ const fieldSuggestionOutcomeSchema = z
       kind: z.literal("failed"),
       semanticUnavailable: optionalAiUnavailableSchema.optional(),
       reviewStatus: z.literal("rejected").optional(),
-      reason: z.enum(["invalid_choice", "unknown_outcome"]),
+      reason: z.literal("invalid_choice"),
     }),
     z.object({
       kind: z.literal("evaluated"),

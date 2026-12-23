@@ -48,10 +48,10 @@ import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { locationDescriptionInput } from "~/server/ai/fields/analysis";
 import { appendPhotoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence";
 import {
-  modelAskFor,
+  modelAskSpecFor,
   structuredModelInput,
   type ModelInput,
-} from "~/server/ai/model-asks";
+} from "~/server/ai/model-ask-spec";
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   buildLocationAnalysisFingerprint,
@@ -336,7 +336,7 @@ export async function describeLocation(
     LOCATION_DESCRIPTION_FEATURE,
     { locationName: location.name, images },
   );
-  const kind = modelAskFor(LOCATION_DESCRIPTION_FEATURE);
+  const kind = modelAskSpecFor(LOCATION_DESCRIPTION_FEATURE);
   const input = locationDescriptionInput(location.name, images);
   const cached = await readModelAnswer(db, kind, input);
   const answer = await withDirectAnswer(
@@ -567,7 +567,7 @@ export async function detectInventoryItems(
     LOCATION_INVENTORY_DETECTION_FEATURE,
     { locationName: location.name, images },
   );
-  const kind = modelAskFor(LOCATION_INVENTORY_DETECTION_FEATURE);
+  const kind = modelAskSpecFor(LOCATION_INVENTORY_DETECTION_FEATURE);
   const input: ModelInput = structuredModelInput(
     LOCATION_INVENTORY_DETECTION_FEATURE,
     LOCATION_INVENTORY_DETECTION_FEATURE.request(

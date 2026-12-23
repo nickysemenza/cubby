@@ -60,7 +60,6 @@ import {
   type StatementLoanAccount,
 } from "~/domains/transaction-import/server/policy/statement-effective-movement";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
-import { LOAN_ESCROW_DISBURSEMENT_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
@@ -600,9 +599,10 @@ export function statementProvesLoanEscrow(
   });
 }
 
+/** Nothing asks these now; stored Answers under either name still prove escrow. */
 const ESCROW_ANSWER_FEATURES = [
-  LOAN_ESCROW_DISBURSEMENT_FEATURE.feature,
-  `statement-history-${LOAN_ESCROW_DISBURSEMENT_FEATURE.feature}`,
+  "loan-escrow-disbursement",
+  "statement-history-loan-escrow-disbursement",
 ];
 
 /**
