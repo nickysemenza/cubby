@@ -60,7 +60,7 @@ export function verifiedFacts(
   return facts;
 }
 
-type PricedMember = {
+type PricedMember = FactColumns & {
   id: string;
   facts: ProductGroupFacts;
   price: number | null;
@@ -78,6 +78,8 @@ const ML_PER_FLUID_OUNCE = 29.573_529_562_5;
  * One basis for the whole group, or no unit prices at all. A Product with both
  * an amount and a count does not say whether the amount is each or in total,
  * so it is priced by count only, against the same noun and stated amount.
+ * Quantities come from the Product's whole text, not the fact alone: "1 oz"
+ * out of "12 x 1 oz" does not price the pack as one ounce.
  */
 export function comparableUnitPrices(
   members: readonly PricedMember[],
@@ -101,10 +103,9 @@ export function comparableUnitPrices(
   for (const member of members) {
     if (!member.price || member.price <= 0) continue;
     const { amount, count } = member.facts;
+    const stated = extractNetQuantities([member.name, member.size]);
+    const counts = [...stated].filter(([key]) => isCount(key));
     if (count) {
-      const counts = [...extractNetQuantities([count.value])].filter(([key]) =>
-        isCount(key),
-      );
       const [only] = counts;
       if (only && counts.length === 1 && only[1].length === 1)
         add(
@@ -115,10 +116,9 @@ export function comparableUnitPrices(
         );
       continue;
     }
-    if (!amount) continue;
-    const stated = extractNetQuantities([amount.value]);
-    // "12 x 1 oz" inside one amount leaves each-or-total open.
-    if ([...stated.keys()].some(isCount)) continue;
+    // A pack whose count is not one of its facts leaves each-or-total open.
+    if (!amount || counts.some(([, values]) => values.some((n) => n !== 1)))
+      continue;
     const mass = stated.get("mass");
     const volume = stated.get("volume");
     if (mass?.length === 1)

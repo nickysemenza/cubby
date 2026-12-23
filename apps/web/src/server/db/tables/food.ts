@@ -144,8 +144,8 @@ export const productCatalogEntry = pgTable(
   "ProductCatalogEntry",
   {
     productId: uuid("productId").primaryKey().$type<ProductId>(),
-    /** The lowest member Product id when the group was made, read within one brand; null is ungrouped. */
-    groupKey: uuid("groupKey").$type<ProductId>(),
+    /** A random key made with the group and never reused, read within one brand; null is ungrouped. */
+    groupKey: uuid("groupKey"),
     facts: jsonb("facts").$type<ProductGroupFacts>().notNull().default({}),
     /** Hash of the Product columns this row was placed from; stale when they move on. */
     factsHash: text("factsHash").notNull(),

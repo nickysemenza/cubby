@@ -5,7 +5,7 @@
  * `ProductCatalogEntry` is the projection. Corrections are `Decision` rows on
  * the Product's `group` field and outlive every entry: an assignment names the
  * Product it belongs with (or none), a veto one it must not join. Every write
- * here holds one lock and re-reads what it decides from.
+ * here holds one lock (`lockProductGroups`) and re-reads what it decides from.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import {
@@ -38,7 +38,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryAfterCommit,
   repositoryQueries,
-  repositoryTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
@@ -50,11 +49,15 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
+import {
+  lockEntryOwners,
+  markStale,
+  withProductGroups,
+} from "./product-group-entry";
 import { verifiedFacts } from "./product-group-facts";
 import {
   heldWith,
-  newGroupKey,
-  settleGroups,
+  settleAround,
   vetoBetween,
   type GroupCorrections,
 } from "./product-group-plan";
@@ -66,9 +69,6 @@ const GROUP_ENTITY = "product";
 const GROUP_FIELD = "group";
 const AUDIT_KEY = "productGroup";
 const UNDO_AUDIT_KEY = "undoProductGroup";
-
-/** An entry with this hash is placed again by the next job or daily pass. */
-const STALE = "";
 
 /** A Product with no entry is new enough for the daily pass to place it. */
 const NEW_PRODUCT_WINDOW = sql`interval '7 days'`;
@@ -88,7 +88,7 @@ const inputRow = z.object({
   inputsHash: z.string(),
   entry: z
     .object({
-      groupKey: productId.nullable(),
+      groupKey: z.uuid().nullable(),
       facts: productGroupFacts,
       factsHash: z.string(),
       answerHash: z.string().nullable(),
@@ -120,11 +120,16 @@ async function loadInputs(
   return z.array(inputRow).parse(rows);
 }
 
+/** Products by id, for the ones no brand list covers. */
+export const loadGroupInputs = (
+  db: RepositoryQueryInput,
+  ids: readonly ProductId[],
+) => loadInputs(db, sql`p.id = ANY(${uuidArrayParam([...ids])})`);
+
 export const loadGroupInput = async (
   db: RepositoryQueryInput,
   id: ProductId,
-): Promise<GroupInput | null> =>
-  (await loadInputs(db, sql`p.id = ${id}::uuid`))[0] ?? null;
+): Promise<GroupInput | null> => (await loadGroupInputs(db, [id]))[0] ?? null;
 
 export const loadBrandInputs = (
   db: RepositoryQueryInput,
@@ -137,6 +142,30 @@ export const loadAllGroupInputs = (db: RepositoryQueryInput) =>
     db,
     sql`(p."brandId" IS NOT NULL OR entry."groupKey" IS NOT NULL)`,
   );
+
+/** This brand's keys that a Product now of another brand, or none, still holds. */
+export async function keysHeldOutsideBrand(
+  db: RepositoryQueryInput,
+  brandId: VendorId,
+): Promise<Set<string>> {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT DISTINCT entry."groupKey" AS key
+    FROM "ProductCatalogEntry" entry
+    JOIN "Product" p ON p.id = entry."productId"
+    WHERE ${notDeleted("p")} AND p."brandId" IS DISTINCT FROM ${brandId}::uuid
+      AND entry."groupKey" IN (
+        SELECT held."groupKey" FROM "ProductCatalogEntry" held
+        JOIN "Product" own ON own.id = held."productId"
+        WHERE own."brandId" = ${brandId}::uuid AND ${notDeleted("own")})`);
+  return new Set(
+    z
+      .array(z.object({ key: z.uuid() }))
+      .parse(rows)
+      .map((row) => row.key),
+  );
+}
 
 /** Each grouped Product's key. */
 export const currentKeys = (rows: readonly GroupInput[]) =>
@@ -157,16 +186,10 @@ const correctionRow = z.object({
 });
 
 /**
- * Corrections in force. A merged Product's corrections follow it to the
- * keeper, whose own win. One naming a removed Product, or Products whose
- * brands no longer match, is kept but has no effect.
+ * Every group correction as stated, and where each Product it names is now: a
+ * merged record's `current` includes the Products it was merged into.
  */
-export async function loadGroupCorrections(
-  db: RepositoryQueryInput,
-): Promise<GroupCorrections> {
-  const { rows } = await repositoryQueries(db).execute<
-    Record<string, unknown>
-  >(sql`
+const statedCorrections = sql`
     WITH RECURSIVE stated AS (
       SELECT state."subjectKey"::uuid AS subject, state.channel, state.kind,
         (CASE WHEN jsonb_typeof(state.value) = 'string'
@@ -182,7 +205,43 @@ export async function loadGroupCorrections(
       SELECT followed.origin, merged."mergedIntoId"
       FROM followed JOIN "Entity" merged ON merged.id = followed.current
       WHERE merged."mergedIntoId" IS NOT NULL
-    ), survivor AS (
+    )`;
+
+/**
+ * Products this one, or one merged into it, was kept apart from, as stated:
+ * a removed Product or one of another brand today is included.
+ */
+async function loadStatedVetoes(
+  db: RepositoryQueryInput,
+  id: ProductId,
+): Promise<ProductId[]> {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    ${statedCorrections}
+    SELECT DISTINCT stated.other FROM stated
+    JOIN followed ON followed.origin = stated.subject
+    WHERE followed.current = ${id}::uuid AND stated.channel = ${"veto"}
+      AND stated.kind = ${"veto"} AND stated.other IS NOT NULL`);
+  return z
+    .array(z.object({ other: productId }))
+    .parse(rows)
+    .map((row) => row.other);
+}
+
+/**
+ * Corrections in force. A merged Product's corrections follow it to the
+ * keeper, whose own win. One naming a removed Product, or Products whose
+ * brands no longer match, is kept but has no effect. A Product held in no group
+ * holds nobody, whoever was told to belong with it.
+ */
+export async function loadGroupCorrections(
+  db: RepositoryQueryInput,
+): Promise<GroupCorrections> {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    ${statedCorrections}, survivor AS (
       SELECT followed.origin, p.id, p."brandId"
       FROM followed JOIN "Product" p ON p.id = followed.current
       WHERE ${notDeleted("p")}
@@ -213,28 +272,25 @@ export async function loadGroupCorrections(
         (vetoed.get(row.subject) ?? new Set()).add(row.other),
       );
   }
+  for (const [subject, target] of assigned)
+    if (none.has(target)) assigned.delete(subject);
   return { none, assigned, vetoed };
 }
-
-/** Serialize every group write; each holds it for one short transaction. */
-export const withProductGroups = <T>(
-  db: Database,
-  write: (tx: Database) => Promise<T>,
-): Promise<T> =>
-  repositoryTransactionDatabase(db, async (tx) => {
-    await repositoryQueries(tx).execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('product-groups', 0))`,
-    );
-    return write(tx);
-  });
 
 type Entry = NonNullable<GroupInput["entry"]>;
 export type GroupPlacement = {
   row: GroupInput;
-  groupKey: ProductId | null;
+  groupKey: string | null;
   facts: ProductGroupFacts;
   answerHash: string | null;
+  /** Moved by another Product's placement; its own, if due, still is. */
+  aside?: boolean;
 };
+
+/** Whether a Product and its entry still read as they did. */
+export const unmoved = (before: GroupInput, now: GroupInput | undefined) =>
+  now?.inputsHash === before.inputsHash &&
+  canonicalJson(now.entry) === canonicalJson(before.entry);
 
 const snapshot = ({ groupKey, facts, answerHash, runId }: Entry) => ({
   groupKey,
@@ -242,6 +298,13 @@ const snapshot = ({ groupKey, facts, answerHash, runId }: Entry) => ({
   answerHash,
   runId,
 });
+
+const EMPTY: ReturnType<typeof snapshot> = {
+  groupKey: null,
+  facts: {},
+  answerHash: null,
+  runId: null,
+};
 
 /** A placement someone could see: another group, or other facts. */
 export const placementChanges = ({ row, groupKey, facts }: GroupPlacement) =>
@@ -253,6 +316,10 @@ async function upsertEntries(
   entries: readonly (Entry & { productId: ProductId })[],
 ) {
   if (!entries.length) return;
+  await lockEntryOwners(
+    tx,
+    entries.map((entry) => entry.productId),
+  );
   await repositoryQueries(tx).execute(sql`
     INSERT INTO "ProductCatalogEntry"
       ("productId", "groupKey", facts, "factsHash", "answerHash", "runId")
@@ -270,16 +337,25 @@ async function upsertEntries(
 /**
  * Write placements decided from rows read under the lock, with one audit row
  * per Product whose group or facts changed. A placement that only confirms the
- * entry records what it was confirmed from and keeps the entry's Run.
+ * entry records what it was confirmed from and keeps the entry's Run. The audit
+ * row also names the brand and the group mates left behind, for undo; `current`
+ * is each Product's key before this write.
  */
 export async function writePlacements(
   tx: Database,
   actor: ActorContext,
   runId: RunId | null,
   placements: readonly GroupPlacement[],
+  current: ReadonlyMap<ProductId, string>,
 ): Promise<number> {
+  const mates = (id: ProductId) => {
+    const key = current.get(id);
+    return [...current].flatMap(([other, held]) =>
+      key && held === key && other !== id ? [other] : [],
+    );
+  };
   const next = placements.map((placement) => {
-    const { row, groupKey, facts, answerHash } = placement;
+    const { row, groupKey, facts, answerHash, aside } = placement;
     const changed = placementChanges(placement);
     return {
       row,
@@ -287,7 +363,7 @@ export async function writePlacements(
       entry: {
         groupKey,
         facts,
-        factsHash: row.inputsHash,
+        factsHash: aside && row.entry ? row.entry.factsHash : row.inputsHash,
         answerHash,
         runId: changed || !row.entry ? runId : row.entry.runId,
       },
@@ -307,7 +383,11 @@ export async function writePlacements(
       action: "update",
       changes: {
         [AUDIT_KEY]: {
-          from: row.entry ? snapshot(row.entry) : null,
+          from: {
+            ...(row.entry ? snapshot(row.entry) : EMPTY),
+            brandId: row.brandId,
+            with: mates(row.id),
+          },
           to: snapshot(entry),
         },
       },
@@ -329,15 +409,6 @@ async function wakePlacement(db: RepositoryQueryInput, id: ProductId) {
       log.error("placement_wake_failed", { error: getErrorMessage(error) });
     }
   });
-}
-
-/** Mark a Product to be placed again, creating the entry that says so. */
-async function markStale(db: RepositoryQueryInput, id: ProductId) {
-  await repositoryQueries(db).execute(sql`
-    INSERT INTO "ProductCatalogEntry" ("productId", "factsHash")
-    VALUES (${id}::uuid, ${STALE})
-    ON CONFLICT ("productId") DO UPDATE SET
-      "factsHash" = excluded."factsHash", "updatedAt" = now()`);
 }
 
 /** Merge edge handler: the absorbed rows go, the keeper is placed again. */
@@ -382,10 +453,7 @@ export async function sharesProductGroup(
   a: ProductId,
   b: ProductId,
 ): Promise<boolean> {
-  const [first, second] = await loadInputs(
-    db,
-    sql`p.id = ANY(${uuidArrayParam([a, b])})`,
-  );
+  const [first, second] = await loadGroupInputs(db, [a, b]);
   return Boolean(
     first?.brandId &&
     first.brandId === second?.brandId &&
@@ -433,7 +501,7 @@ export async function correctProductGroup(
     if (correction.kind === "clear") {
       await appendDecisions(tx, actor, [
         release(id),
-        ...[...(before.vetoed.get(id) ?? [])].map((other) =>
+        ...(await loadStatedVetoes(tx, id)).map((other) =>
           decide(id, "veto", "release", other),
         ),
       ]);
@@ -491,74 +559,64 @@ export async function correctProductGroup(
             `${codes([a, b])} are kept apart, but corrections hold ${codes(held)} together. Clear the one that is wrong first.`,
           );
 
-    // Settle this Product with everyone in its old group and its new one.
     const current = currentKeys([...rows.values()]);
-    const touched = new Set(
-      [id, ...held].flatMap((member) => current.get(member) ?? []),
-    );
-    const groups = [...touched].map((key) =>
-      [...current].flatMap(([member, held]) => (held === key ? [member] : [])),
-    );
-    const grouped = new Set(groups.flat());
-    const loose = [...held].filter((member) => !grouped.has(member));
     // Only a veto may cost this Product its place; joining costs the others.
-    const settled = settleGroups(
-      [...groups, ...loose.map((member) => [member])],
+    const keys = settleAround(
+      id,
       after,
+      current,
+      await keysHeldOutsideBrand(tx, row.brandId),
       correction.kind === "with" ? id : undefined,
     );
-    const used = new Set(current.values());
-    const claimed = new Set<ProductId>();
-    const keys = new Map<ProductId, ProductId>();
-    for (const group of settled) {
-      const held = group
-        .flatMap((member) => current.get(member) ?? [])
-        .find((key) => !claimed.has(key));
-      const anchored =
-        other && group.includes(other.id) ? current.get(other.id) : undefined;
-      const key =
-        anchored && !claimed.has(anchored)
-          ? anchored
-          : (held ?? newGroupKey(group, used));
-      used.add(key);
-      claimed.add(key);
-      for (const member of group) keys.set(member, key);
-    }
-    const placements = [...new Set([id, ...held, ...grouped])].flatMap(
-      (member): GroupPlacement[] => {
-        const peer = rows.get(member);
-        if (!peer) return [];
-        const groupKey = keys.get(member) ?? null;
-        if (member !== id && (current.get(member) ?? null) === groupKey)
-          return [];
-        return [
-          {
-            row: peer,
-            groupKey,
-            facts: keptFacts(peer),
-            answerHash: null,
-          },
-        ];
-      },
+    await writePlacements(
+      tx,
+      actor,
+      null,
+      settledPlacements(id, rows, keys),
+      current,
     );
-    await writePlacements(tx, actor, null, placements);
   });
 }
 
-/** Own columns, plus earlier facts the Product still states. */
-export const keptFacts = (row: GroupInput): ProductGroupFacts =>
+/** What {@link settleAround} changes, and always the Product itself. */
+export const settledPlacements = (
+  id: ProductId,
+  rows: ReadonlyMap<ProductId, GroupInput>,
+  keys: ReadonlyMap<ProductId, string | null>,
+): GroupPlacement[] =>
+  [...keys].flatMap(([member, groupKey]) => {
+    const row = rows.get(member);
+    if (!row) return [];
+    if (member !== id && (row.entry?.groupKey ?? null) === groupKey) return [];
+    return [
+      {
+        row,
+        groupKey,
+        facts: keptFacts(row),
+        answerHash: null,
+        aside: member !== id,
+      },
+    ];
+  });
+
+const restated = (row: GroupInput, facts: ProductGroupFacts) =>
   verifiedFacts(
     row,
     Object.fromEntries(
-      Object.entries(row.entry?.facts ?? {}).map(([key, fact]) => [
-        key,
-        fact.value,
-      ]),
+      Object.entries(facts).map(([key, fact]) => [key, fact.value]),
     ),
   );
 
+/** Own columns, plus earlier facts the Product still states. */
+export const keptFacts = (row: GroupInput): ProductGroupFacts =>
+  restated(row, row.entry?.facts ?? {});
+
+const stillStates = (row: GroupInput, facts: ProductGroupFacts) =>
+  canonicalJson({ ...restated(row, facts), ...facts }) ===
+  canonicalJson(restated(row, facts));
+
 const auditSnapshot = z.object({
-  groupKey: productId.nullable(),
+  groupKey: z.uuid().nullable(),
   facts: productGroupFacts,
   answerHash: z.string().nullable(),
   runId: runEntityId.nullable(),
@@ -567,7 +625,10 @@ const auditRow = z.object({
   productId,
   name: z.string(),
   shortcode: productShortcode,
-  from: auditSnapshot.nullable(),
+  from: auditSnapshot.extend({
+    brandId: vendorId.nullable(),
+    with: z.array(productId),
+  }),
   to: auditSnapshot,
 });
 
@@ -575,9 +636,10 @@ type UndoneProduct = Pick<GroupInput, "shortcode" | "name">;
 
 /**
  * Reverse one backfill Run. A Product returns to its earlier group and facts
- * only while its entry is still exactly what the Run wrote and the result
- * respects every correction. The entry's input hash stays, so the undone
- * placement is not repeated until the Product itself changes.
+ * only while its entry is still exactly what the Run wrote, it still states
+ * those facts under the same brand, the group holds nobody it was not with
+ * before, and every correction is respected. The entry's input hash stays, so
+ * the undone placement is not repeated until the Product itself changes.
  */
 export async function undoProductGroupRun(
   db: Database,
@@ -607,59 +669,60 @@ export async function undoProductGroupRun(
       (await loadAllGroupInputs(tx)).map((row) => [row.id, row]),
     );
     // A Product that lost its brand and its group is in neither list above.
-    for (const { productId } of written)
-      if (!live.has(productId)) {
-        const row = await loadGroupInput(tx, productId);
-        if (row) live.set(productId, row);
-      }
+    const absent = written.flatMap(({ productId }) =>
+      live.has(productId) ? [] : [productId],
+    );
+    if (absent.length)
+      for (const row of await loadGroupInputs(tx, absent))
+        live.set(row.id, row);
     const skipped: (UndoneProduct & { reason: ProductGroupUndoSkip })[] = [];
     const restorable = new Map<ProductId, z.infer<typeof auditRow>>();
+    const skip = (
+      { shortcode, name }: UndoneProduct,
+      reason: ProductGroupUndoSkip,
+    ) => skipped.push({ shortcode, name, reason });
     for (const change of written) {
       const row = live.get(change.productId);
-      const skip = (reason: ProductGroupUndoSkip) =>
-        skipped.push({
-          shortcode: change.shortcode,
-          name: change.name,
-          reason,
-        });
-      if (!row) skip("product_removed");
+      const { from, to } = change;
+      if (!row) skip(change, "product_removed");
       else if (
         !row.entry ||
-        canonicalJson(snapshot(row.entry)) !== canonicalJson(change.to)
+        canonicalJson(snapshot(row.entry)) !== canonicalJson(to)
       )
-        skip("changed_since");
+        skip(change, "changed_since");
       else if (
         corrections.none.has(row.id) ||
         heldWith(corrections, row.id).size > 1
       )
-        skip("held_by_correction");
+        skip(change, "held_by_correction");
+      else if (row.brandId !== from.brandId || (from.groupKey && !row.brandId))
+        skip(change, "brand_changed");
+      else if (!stillStates(row, from.facts)) skip(change, "facts_changed");
       else restorable.set(row.id, change);
     }
-    // Restoring one Product can bring it back beside one it is kept apart
-    // from; leaving it out can do the same to another, so settle until stable.
+    // Leaving one Product out can change the group another returns to, so
+    // settle until stable. Every live holder counts, whatever its brand.
     for (let settled = false; !settled;) {
       settled = true;
-      const keys = currentKeys([...live.values()]);
-      for (const [id, change] of restorable)
-        if (change.from?.groupKey) keys.set(id, change.from.groupKey);
-        else keys.delete(id);
+      const holders = new Map<string, ProductId[]>();
+      for (const [id, row] of live) {
+        const change = restorable.get(id);
+        const key = change ? change.from.groupKey : row.entry?.groupKey;
+        if (key) holders.set(key, [...(holders.get(key) ?? []), id]);
+      }
       for (const [id, change] of restorable) {
-        const key = keys.get(id);
-        const conflict =
-          key &&
-          [...keys].some(
-            ([other, held]) =>
-              held === key &&
-              other !== id &&
-              vetoBetween(corrections, id, other),
-          );
-        if (!conflict) continue;
+        const { groupKey, with: mates } = change.from;
+        const others = (groupKey ? (holders.get(groupKey) ?? []) : []).filter(
+          (other) => other !== id,
+        );
+        const reason = others.some((other) => !mates.includes(other))
+          ? "group_changed"
+          : others.some((other) => vetoBetween(corrections, id, other))
+            ? "held_by_correction"
+            : null;
+        if (!reason) continue;
         restorable.delete(id);
-        skipped.push({
-          shortcode: change.shortcode,
-          name: change.name,
-          reason: "held_by_correction",
-        });
+        skip(change, reason);
         settled = false;
         break;
       }
@@ -673,21 +736,23 @@ export async function undoProductGroupRun(
         tx,
         restored.map(({ row, entry, change }) => ({
           productId: row.id,
-          groupKey: change.from?.groupKey ?? null,
-          facts: change.from?.facts ?? {},
+          ...snapshot({ ...entry, ...change.from }),
           factsHash: entry.factsHash,
-          answerHash: change.from?.answerHash ?? null,
-          runId: change.from?.runId ?? null,
         })),
       );
       await logAuditEntries(
         tx,
         actor,
-        restored.map(({ row, change }) => ({
+        restored.map(({ row, entry, change }) => ({
           entityKind: "product",
           entityId: row.id,
           action: "update",
-          changes: { [UNDO_AUDIT_KEY]: { from: change.to, to: change.from } },
+          changes: {
+            [UNDO_AUDIT_KEY]: {
+              from: change.to,
+              to: snapshot({ ...entry, ...change.from }),
+            },
+          },
         })),
       );
     }

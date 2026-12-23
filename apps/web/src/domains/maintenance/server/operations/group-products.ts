@@ -51,12 +51,17 @@ export async function groupProducts(
       productIds:
         input.productIds &&
         (await resolveAllOrThrow(db, "product", input.productIds)),
-      after: input.afterProductId
-        ? await resolveOrThrow(db, "product", input.afterProductId)
+      afterBrandId: input.afterBrandId
+        ? await resolveOrThrow(db, "vendor", input.afterBrandId)
         : undefined,
     },
     ports,
   );
+  const nextAfterBrand =
+    page.nextAfterBrandId &&
+    (await lookupEntityReferences(db, "vendor", [page.nextAfterBrandId])).get(
+      page.nextAfterBrandId,
+    );
   const run =
     page.runId &&
     (await lookupEntityReferences(db, "run", [page.runId])).get(page.runId);
@@ -79,7 +84,7 @@ export async function groupProducts(
       message,
     })),
     remaining: page.remaining,
-    nextAfterProductId: page.nextAfter?.shortcode ?? null,
+    nextAfterBrandId: nextAfterBrand ? nextAfterBrand.id : null,
   });
 }
 

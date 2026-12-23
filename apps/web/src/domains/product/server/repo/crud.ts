@@ -116,6 +116,7 @@ import { productListFactsOrLiveSql } from "~/domains/product/server/repo/list-fa
 import { buildNutritionDisplay } from "~/domains/product/server/repo/nutrition-display";
 import { originalProductReferencesSql } from "~/domains/product/server/repo/original-product-references";
 import { productSellerMembershipsSql } from "~/domains/product/server/repo/product-counterparties";
+import { lockProductGroups } from "~/domains/product/server/repo/product-group-entry";
 import { assertProductIdentifierIssuerSources } from "~/domains/product/server/repo/product-identifier-source";
 import { productSpendingEvidenceSql } from "~/domains/product/server/repo/product-spending";
 import { productSearch as productSearchRead } from "~/domains/product/server/repo/search-read-product";
@@ -2827,6 +2828,8 @@ export const deleteProducts = (
       entity: "product",
       ids,
       actor,
+      // Removing the group entries joins the group writers' lock order.
+      beforeLock: (tx) => lockProductGroups(tx),
       beforeDelete: (tx, ids) =>
         lockProductIdentifierParents(
           tx,

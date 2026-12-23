@@ -41,6 +41,7 @@ import {
 } from "~/domains/product-category/server/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/domains/product/server/repo/conversion-coverage";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
+import { lockProductGroups } from "~/domains/product/server/repo/product-group-entry";
 import { discardMergedCatalogEntries } from "~/domains/product/server/repo/product-groups";
 import { normalizeProvenModel } from "~/domains/product/server/repo/proven-identity";
 import { unitMappingSides } from "~/domains/product/server/repo/unit-mappings";
@@ -1350,6 +1351,7 @@ export const mergeProducts = async (
 
   return await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
+    await lockProductGroups(tx);
     // Lock every row first so a concurrent merge or delete can't interleave and
     // leave a unique index deciding the outcome.
     await lockAndValidateForDelete(
@@ -2544,8 +2546,8 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       }
     },
     discardCatalogEntry: async () => {
-      if (plan.catalogEntries.length > 0)
-        await discardMergedCatalogEntries(tx, keepId, plan.loserIds);
+      // Even without entries: the keeper inherits the losers' corrections.
+      await discardMergedCatalogEntries(tx, keepId, plan.loserIds);
     },
   };
 };

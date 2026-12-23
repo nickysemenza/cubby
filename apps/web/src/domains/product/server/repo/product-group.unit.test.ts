@@ -9,6 +9,7 @@ import {
   MAX_CANDIDATES,
   nameWords,
   placeOne,
+  settleAround,
   settleSet,
   type GroupCorrections,
 } from "./product-group-plan";
@@ -61,28 +62,45 @@ describe("product group facts", () => {
     });
   });
 
+  const priced = (
+    member: string,
+    price: number | null,
+    stated: { amount?: string; count?: string },
+    name = `Quillmoor Lamp Oil, ${stated.amount ?? stated.count}`,
+  ) => {
+    const product = { ...plain, name };
+    return {
+      ...product,
+      id: member,
+      price,
+      facts: verifiedFacts(product, stated),
+    };
+  };
+
   it("prices units only on a basis at least two members state", () => {
-    const amount = (value: string) => ({
-      amount: { value, from: "name" as const },
-    });
     const prices = comparableUnitPrices([
-      { id: "a", facts: amount("16 oz"), price: 8 },
-      { id: "b", facts: amount("2 lb"), price: 12 },
-      {
-        id: "c",
-        facts: { count: { value: "6 pack", from: "name" } },
-        price: 9,
-      },
+      priced("a", 8, { amount: "16 oz" }),
+      priced("b", 12, { amount: "2 lb" }),
+      priced("c", 9, { count: "6 pack" }),
     ]);
     expect(prices.get("a")).toMatchObject({ price: 0.5, unit: "oz" });
     expect(prices.get("b")?.price).toBeCloseTo(0.375, 5);
     expect(prices.has("c")).toBe(false);
     expect(
       comparableUnitPrices([
-        { id: "a", facts: amount("16 oz"), price: 8 },
-        { id: "b", facts: amount("1 l"), price: null },
+        priced("a", 8, { amount: "16 oz" }),
+        priced("b", null, { amount: "1 l" }),
       ]).size,
     ).toBe(0);
+  });
+
+  it("does not price a pack as one of its pieces", () => {
+    const prices = comparableUnitPrices([
+      priced("a", 12, { amount: "1 oz" }, "Quillmoor Lamp Oil, 12 x 1 oz"),
+      priced("b", 2, { amount: "1 oz" }),
+      priced("c", 3, { amount: "2 oz" }),
+    ]);
+    expect([...prices.keys()].sort()).toEqual(["b", "c"]);
   });
 });
 
@@ -118,34 +136,53 @@ describe("product group plan", () => {
     ).toEqual([[a, c, d]]);
   });
 
-  it("keeps an unchanged group's key and never reuses a live one", () => {
+  it("keeps a key for one group, and only when nobody else holds it", () => {
     const current = new Map([
-      [a, a],
-      [b, a],
-      [c, a],
+      [a, "old"],
+      [b, "old"],
+      [c, "old"],
     ]);
-    const keys = keysForSplit(
-      [
-        [a, d],
-        [b, c],
+    const split = [
+      [a, d],
+      [b, c],
+    ];
+    const keys = keysForSplit(split, current, new Set());
+    expect([keys.get(b), keys.get(c)]).toEqual(["old", "old"]);
+    expect(keys.get(a)).toBe(keys.get(d));
+    expect(keys.get(a)).not.toBe("old");
+    const held = keysForSplit(split, current, new Set(["old"]));
+    expect(new Set(held.values()).size).toBe(2);
+    expect([...held.values()]).not.toContain("old");
+  });
+
+  it("settles everyone a chain of corrections holds, from any of them", () => {
+    const current = new Map([
+      [a, "one"],
+      [b, "one"],
+      [c, "two"],
+      [d, "two"],
+    ]);
+    const chain = corrections({
+      assigned: [
+        [a, b],
+        [b, d],
       ],
-      current,
-      corrections(),
-    );
-    expect(keys.get(b)).toBe(a);
-    expect(keys.get(c)).toBe(a);
-    expect(keys.get(a)).toBe(d);
-    expect(keys.get(d)).toBe(d);
+    });
+    for (const start of [a, b, d]) {
+      const keys = settleAround(start, chain, current, new Set());
+      expect(new Set(keys.values()).size).toBe(1);
+      expect(keys.size).toBe(4);
+    }
   });
 
   it("will not join a group through one member while another is vetoed", () => {
     const current = new Map([
-      [b, b],
-      [c, b],
+      [b, "key"],
+      [c, "key"],
     ]);
     const candidates = new Set([a, b]);
     expect(placeOne(a, [a, b], candidates, current, corrections())).toEqual({
-      key: b,
+      key: "key",
     });
     expect(
       placeOne(

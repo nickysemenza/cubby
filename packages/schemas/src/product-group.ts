@@ -91,12 +91,12 @@ const namedProduct = z.object({ id: productShortcode, name: z.string() });
 
 export const groupProductsInputSchema = z.object({
   dryRun: z.boolean().default(true),
-  /** Products per call, rounded up to whole candidate sets. */
+  /** Products per call, in whole brands; one larger brand is its own call. */
   batchSize: z.number().int().positive().max(200).default(50),
   brandIds: z.array(vendorShortcode).min(1).max(100).optional(),
   productIds: z.array(productShortcode).min(1).max(200).optional(),
-  /** Pass the previous page's `nextAfterProductId`. */
-  afterProductId: productShortcode.optional(),
+  /** Pass the previous page's `nextAfterBrandId`. */
+  afterBrandId: vendorShortcode.optional(),
 });
 
 export const groupProductsOutSchema = z.object({
@@ -120,13 +120,13 @@ export const groupProductsOutSchema = z.object({
   ),
   /** Products that lose the group they are in now. */
   ungrouped: z.array(namedProduct),
-  /** Candidate sets that could not be answered or changed while being read. */
+  /** Candidate sets left as they were: not answered, or changed meanwhile. */
   failures: z.array(
     z.object({ productIds: z.array(productShortcode), message: z.string() }),
   ),
   /** Products in candidate sets this page did not reach. */
   remaining: count,
-  nextAfterProductId: productShortcode.nullable(),
+  nextAfterBrandId: vendorShortcode.nullable(),
 });
 export type GroupProductsOut = z.infer<typeof groupProductsOutSchema>;
 
@@ -139,6 +139,12 @@ const productGroupUndoSkip = z.enum([
   "changed_since",
   "held_by_correction",
   "product_removed",
+  /** It no longer has the brand it had, or has none to be grouped under. */
+  "brand_changed",
+  /** Its name or columns no longer state the facts it would get back. */
+  "facts_changed",
+  /** The group it would return to now holds a Product it was not with. */
+  "group_changed",
 ]);
 export type ProductGroupUndoSkip = z.infer<typeof productGroupUndoSkip>;
 

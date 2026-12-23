@@ -6,6 +6,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
 import { refreshPaymentEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
+import { markEditedProducts } from "~/domains/product/server/repo/product-group-entry";
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
@@ -121,6 +122,17 @@ function precedentChange({
 
 const groupInputs = ["name", "brandId", "categoryId", "size", "color"];
 
+/** Products whose edit changed what their group is decided from. */
+const regroupedByEdit = (entries: readonly AuditEntryInput[]) =>
+  entries.flatMap(({ entityKind, entityId, action, changes }) =>
+    entityKind === "product" &&
+    action === "update" &&
+    changes &&
+    groupInputs.some((key) => Object.hasOwn(changes, key))
+      ? [parseEntityId("product", entityId)]
+      : [],
+  );
+
 /** A new Product, or one whose identity words changed, is grouped again. */
 async function refreshProductGroups(
   db: Database | DrizzleTransaction,
@@ -149,12 +161,15 @@ async function refreshProductGroups(
 }
 
 /** Payment, Product and category writes, including merges and removals, report their actual
- * changed columns here. Do no roster reads inside the writer transaction. */
+ * changed columns here. Do no roster reads inside the writer transaction; the
+ * one write here marks an edited Product's group stale with the edit itself. */
 export async function refreshPredictionInputs(
   db: Database | DrizzleTransaction,
   actor: ActorContext,
   entries: readonly AuditEntryInput[],
 ) {
+  const edited = regroupedByEdit(entries);
+  await markEditedProducts(db, edited);
   if (!getBackgroundQueue()) return;
   const payments: {
     entity: "sourceTransactionRecord" | "financialTransaction";
@@ -162,18 +177,12 @@ export async function refreshPredictionInputs(
   }[] = [];
   const items: (Catalog | { vendorId: string })[] = [];
   const precedents: PrecedentChange[] = [];
-  const grouped: ProductId[] = [];
+  const grouped = [...edited];
   for (const entry of entries) {
     const { entityKind, entityId, action, changes } = entry;
     if (entityKind === "product") {
       precedents.push(...precedentChange(entry));
-      if (
-        action === "create" ||
-        (action === "update" &&
-          changes &&
-          groupInputs.some((key) => Object.hasOwn(changes, key)))
-      )
-        grouped.push(parseEntityId("product", entityId));
+      if (action === "create") grouped.push(parseEntityId("product", entityId));
       continue;
     }
     if (

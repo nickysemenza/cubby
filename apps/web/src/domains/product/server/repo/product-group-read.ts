@@ -25,6 +25,8 @@ const memberRow = z.object({
   id: productId,
   shortcode: productShortcode,
   name: z.string(),
+  size: z.string().nullable(),
+  color: z.string().nullable(),
   facts: productGroupFacts,
 });
 
@@ -39,7 +41,7 @@ export async function readProductGroup(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.name, coalesce(entry.facts, '{}'::jsonb) AS facts
+    SELECT p.id, p.shortcode, p.name, p.size, p.color, coalesce(entry.facts, '{}'::jsonb) AS facts
     FROM "Product" own
     LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
     JOIN "Product" p ON p.id = own.id OR (
@@ -73,10 +75,9 @@ export async function readProductGroup(
         quantity,
       });
   const unitPrices = comparableUnitPrices(
-    members.map(({ id, shortcode, facts }) => ({
-      id,
-      facts,
-      price: lastPaid.get(shortcode)?.price ?? null,
+    members.map((member) => ({
+      ...member,
+      price: lastPaid.get(member.shortcode)?.price ?? null,
     })),
   );
   return {

@@ -123,7 +123,7 @@ export function candidateSets<T extends Named>(
 export type GroupCorrections = {
   /** Products held in no group. */
   none: ReadonlySet<ProductId>;
-  /** Subject → the Product it belongs with. */
+  /** Subject → the Product it belongs with; never one held in no group. */
   assigned: ReadonlyMap<ProductId, ProductId>;
   /** Subject → Products it must not be grouped with. */
   vetoed: ReadonlyMap<ProductId, ReadonlySet<ProductId>>;
@@ -137,6 +137,31 @@ export const vetoBetween = (
   Boolean(
     corrections.vetoed.get(a)?.has(b) || corrections.vetoed.get(b)?.has(a),
   );
+
+/**
+ * The corrections naming any of these Products, in a comparable form. An
+ * answer applies only while they still read as they did when it was asked.
+ */
+export function correctionsTouching(
+  { none, assigned, vetoed }: GroupCorrections,
+  ids: Iterable<ProductId>,
+): string {
+  const named = new Set(ids);
+  const pairs = (edges: Iterable<readonly [ProductId, ProductId]>) =>
+    [...edges]
+      .filter(([a, b]) => named.has(a) || named.has(b))
+      .map((pair) => pair.join(" "))
+      .sort();
+  return JSON.stringify([
+    [...none].filter((id) => named.has(id)).sort(),
+    pairs(assigned),
+    pairs(
+      [...vetoed].flatMap(([subject, others]) =>
+        [...others].map((other) => [subject, other] as const),
+      ),
+    ),
+  ]);
+}
 
 /** Every Product a correction holds together with this one, itself included. */
 export function heldWith(
@@ -180,7 +205,7 @@ export function cleanSplit(
  * veto separates two units, the held one stays, then the one that did not ask
  * to be kept apart. `keep` names a unit that must not be the one to leave.
  */
-export function settleGroups(
+function settleGroups(
   split: readonly (readonly ProductId[])[],
   corrections: GroupCorrections,
   keep?: ProductId,
@@ -247,58 +272,71 @@ export function settleSet(
   );
 }
 
-/** The lowest member id no other group already uses. */
-export function newGroupKey(
-  members: readonly ProductId[],
-  used: ReadonlySet<ProductId>,
-): ProductId {
-  const key = [...members].sort().find((id) => !used.has(id));
-  if (!key) throw new Error("Every member id already names another group");
-  return key;
-}
-
 /**
- * Keys for a re-cut set: the group most of its members are in keeps its key,
- * so a group that did not change is not rewritten.
+ * Each group's key. The group most of a key's holders are in keeps it, so an
+ * unchanged group is not rewritten, but only when nobody outside these groups
+ * holds that key (`heldElsewhere`). Any other group gets a new random key, so
+ * a key never comes to name a different group.
  */
 export function keysForSplit(
   groups: readonly (readonly ProductId[])[],
-  current: ReadonlyMap<ProductId, ProductId>,
-  corrections: GroupCorrections,
-): Map<ProductId, ProductId> {
-  const inSet = new Set(groups.flat());
-  const outside = new Map<ProductId, ProductId[]>();
-  for (const [id, key] of current)
-    if (!inSet.has(id)) outside.set(key, [...(outside.get(key) ?? []), id]);
+  current: ReadonlyMap<ProductId, string>,
+  heldElsewhere: ReadonlySet<string>,
+): Map<ProductId, string> {
   const claims = groups
     .flatMap((group, index) => {
-      const votes = new Map<ProductId, number>();
+      const votes = new Map<string, number>();
       for (const id of group) {
         const key = current.get(id);
-        if (key) votes.set(key, (votes.get(key) ?? 0) + 1);
+        if (key && !heldElsewhere.has(key))
+          votes.set(key, (votes.get(key) ?? 0) + 1);
       }
       return [...votes].map(([key, count]) => ({ index, key, count }));
     })
     .sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : 1));
-  const keys = new Map<number, ProductId>();
-  const used = new Set(current.values());
-  const claimed = new Set<ProductId>();
+  const keys = new Map<number, string>();
+  const claimed = new Set<string>();
   for (const { index, key } of claims) {
     if (keys.has(index) || claimed.has(key)) continue;
-    const vetoed = (outside.get(key) ?? []).some((other) =>
-      groups[index]!.some((id) => vetoBetween(corrections, id, other)),
-    );
-    if (vetoed) continue;
     keys.set(index, key);
     claimed.add(key);
   }
-  const result = new Map<ProductId, ProductId>();
-  groups.forEach((group, index) => {
-    const key = keys.get(index) ?? newGroupKey(group, used);
-    used.add(key);
-    for (const id of group) result.set(id, key);
-  });
-  return result;
+  return new Map(
+    groups.flatMap((group, index) => {
+      const key = keys.get(index) ?? crypto.randomUUID();
+      return group.map((id) => [id, key] as const);
+    }),
+  );
+}
+
+/**
+ * Settle what a correction decides about one Product: everyone it is held
+ * with ends together, and the groups any of them were in are settled around
+ * that. Returns the key, or null, of every Product in those groups.
+ */
+export function settleAround(
+  id: ProductId,
+  corrections: GroupCorrections,
+  current: ReadonlyMap<ProductId, string>,
+  heldElsewhere: ReadonlySet<string>,
+  keep?: ProductId,
+): Map<ProductId, string | null> {
+  const held = [...heldWith(corrections, id)];
+  const touched = new Set(held.flatMap((member) => current.get(member) ?? []));
+  const groups = [
+    ...[...touched].map((key) =>
+      [...current].flatMap(([member, own]) => (own === key ? [member] : [])),
+    ),
+    ...held.filter((member) => !current.has(member)).map((member) => [member]),
+  ];
+  const keys = keysForSplit(
+    settleGroups(groups, corrections, keep),
+    current,
+    heldElsewhere,
+  );
+  return new Map(
+    groups.flat().map((member) => [member, keys.get(member) ?? null]),
+  );
 }
 
 /**
@@ -310,15 +348,16 @@ export function placeOne(
   id: ProductId,
   answerGroup: readonly ProductId[],
   candidates: ReadonlySet<ProductId>,
-  current: ReadonlyMap<ProductId, ProductId>,
+  current: ReadonlyMap<ProductId, string>,
   corrections: GroupCorrections,
-): { key: ProductId } | { peers: ProductId[] } | null {
-  if (corrections.none.has(id)) return null;
+): { key: string } | { peers: ProductId[] } | null {
   const peers = answerGroup.filter(
     (other) =>
       other !== id &&
       !corrections.none.has(other) &&
-      !vetoBetween(corrections, id, other),
+      !vetoBetween(corrections, id, other) &&
+      // Never start a group with part of what a correction holds together.
+      (current.has(other) || heldWith(corrections, other).size === 1),
   );
   const keys = new Set(peers.flatMap((peer) => current.get(peer) ?? []));
   if (keys.size > 1) {
