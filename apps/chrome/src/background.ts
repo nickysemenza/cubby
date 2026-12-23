@@ -21,6 +21,7 @@ import {
   type ClipIntent,
   type InvestigateRequest,
   type InvestigateResponse,
+  type QuickActionRequest,
   type QuickActionResponse,
   type RunInterventionResponse,
   type RunStatusResponse,
@@ -69,6 +70,7 @@ import {
   reviewKind,
   showsOrder,
 } from "./inspect.ts";
+import { turnPage } from "./turn-page.ts";
 import type {
   Detected,
   WorkerRequest,
@@ -769,8 +771,8 @@ chrome.permissions.onRemoved.addListener(() => {
 });
 
 /** Tells an open popup what the worker is doing for it now. */
-function tellStep(tabId: number, step: WorkerStep) {
-  const told: WorkerStepMessage = { type: "step", tabId, step };
+function tellStep(tabId: number, step: WorkerStep, page = 1) {
+  const told: WorkerStepMessage = { type: "step", tabId, step, page };
   void chrome.runtime.sendMessage(told).catch(() => {});
 }
 
@@ -1181,6 +1183,43 @@ async function popupPost<T>(
     : { ok: false, message: res.body.message ?? failure };
 }
 
+/** Sends the page in view, and the one after it for as long as Cubby asks. */
+async function fillFromPages(
+  tabId: number,
+  action: Extract<QuickActionRequest, { action: "fill_charges" }>,
+  expectedGrantId?: string,
+): Promise<PopupResult<QuickActionResponse>> {
+  const turn = async (press: boolean) => {
+    const [injected] = await chrome.scripting
+      .executeScript({ target: { tabId }, func: turnPage, args: [press] })
+      .catch(() => []);
+    return injected?.result ?? false;
+  };
+  let last: PopupResult<QuickActionResponse> = {
+    ok: false,
+    message: "The page changed. Open Capture again.",
+  };
+  tellStep(tabId, "read");
+  for (;;) {
+    const bundle = await readBundle(tabId).catch(() => null);
+    if (bundle?.pageUrl !== action.url) return last;
+    action.tables.push(...bundle.tables);
+    const done = await popupPost<QuickActionResponse>(
+      "quick-action",
+      { ...action, hasNext: await turn(false) },
+      expectedGrantId,
+      "Couldn’t save this. Try again.",
+    );
+    if (!done.ok && last.ok)
+      return { ok: false, message: `${last.result.summary} ${done.message}` };
+    last = done;
+    if (!last.ok || !last.result.next) return last;
+    action.after = last.result.next;
+    tellStep(tabId, "read", action.after.page);
+    if (!(await turn(true))) return last;
+  }
+}
+
 async function startPopupInvestigate(
   request: Extract<WorkerRequest, { type: "investigate" }>,
 ): Promise<PopupResult<InvestigateResponse>> {
@@ -1349,15 +1388,8 @@ async function handle(
       );
     case "quick-action": {
       const { action } = request;
-      if (action.action === "fill_charges") {
-        const bundle = await readBundle(request.tabId).catch(() => null);
-        if (bundle?.pageUrl !== action.url)
-          return {
-            ok: false,
-            message: "The page changed. Open Capture again.",
-          };
-        action.tables = bundle.tables;
-      }
+      if (action.action === "fill_charges")
+        return fillFromPages(request.tabId, action, request.expectedGrantId);
       return popupPost<QuickActionResponse>(
         "quick-action",
         action,

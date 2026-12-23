@@ -857,6 +857,14 @@ export const browserSearchOut = z.object({
 });
 export type BrowserSearchOut = z.infer<typeof browserSearchOut>;
 
+export const BILLING_PAGES = 8;
+/** What Cubby hands Capture to send back with the next page of a history. It
+ * only words the answer and ends the reading. */
+const nextPage = z.strictObject({
+  page: z.int().min(2).max(BILLING_PAGES),
+  filled: z.array(purchaseShortcode).max(320),
+});
+
 /** `POST /api/capture/quick-action`: explicit 1-click non-financial household actions. */
 export const browserQuickActionInput = z.discriminatedUnion("action", [
   z.strictObject({
@@ -902,7 +910,11 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("fill_charges"),
     url: httpsUrl,
-    tables: browserCommandObservation.shape.tables,
+    /** Of the page in view, behind those of the pages read before it. */
+    tables: z.array(browserCommandObservation.shape.tables.element).max(60),
+    /** Whether Capture can turn to the next page. */
+    hasNext: z.boolean().default(false),
+    after: nextPage.optional(),
   }),
 ]);
 export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;
@@ -910,7 +922,10 @@ export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;
 export const browserQuickActionOut = z.object({
   ok: z.literal(true),
   summary: z.string(),
-  entityUrl: z.string(),
+  /** Missing when nothing was saved. */
+  entityUrl: z.string().optional(),
+  /** Turn to the next page and send the action again with this. */
+  next: nextPage.optional(),
 });
 export type BrowserQuickActionOut = z.infer<typeof browserQuickActionOut>;
 

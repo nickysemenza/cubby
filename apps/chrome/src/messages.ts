@@ -101,6 +101,7 @@ export type WorkerStepMessage = {
   type: "step";
   tabId: number;
   step: WorkerStep;
+  page?: number;
 };
 
 /** `browserContextInput` for the detected page. */

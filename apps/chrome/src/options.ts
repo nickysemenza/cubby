@@ -1454,7 +1454,10 @@ function savePage(
 }
 
 function quickAction(info: PageInfo, action: QuickActionRequest) {
-  act(info, "Saving…", async () => {
+  if (busy || page !== info) return;
+  const isRead = action.action === "fill_charges";
+  if (isRead) beginSteps(0);
+  act(info, isRead ? "" : "Saving…", async (live) => {
     const res = await sendToWorker<
       | { ok: true; result: QuickActionResponse }
       | { ok: false; message: string }
@@ -1465,13 +1468,16 @@ function quickAction(info: PageInfo, action: QuickActionRequest) {
       tabId: info.tab.id!,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
     });
+    if (isRead && live()) endSteps();
     if (!res) return null;
     if (!res.ok) return { text: res.message, problem: true };
+    const { summary, entityUrl } = res.result;
+    if (!entityUrl) return { text: summary, problem: true };
     const { origin } = new URL(info.connKey!.split("|")[0]!);
     return {
-      text: res.result.summary,
+      text: summary,
       link: {
-        href: new URL(res.result.entityUrl, origin).href,
+        href: new URL(entityUrl, origin).href,
         text: "Open what you saved",
       },
       saved: true,
@@ -1998,7 +2004,7 @@ let renderQueued = false;
 chrome.runtime.onMessage.addListener((message) => {
   const told = message as WorkerStepMessage | null;
   if (told?.type === "step" && (!page || told.tabId === page.tab.id))
-    beginStep(told.step);
+    beginStep(told.step, told.page);
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && Object.hasOwn(changes, "activeRuns"))

@@ -1,6 +1,7 @@
-import type {
-  BrowserQuickActionInput,
-  BrowserQuickActionOut,
+import {
+  BILLING_PAGES,
+  type BrowserQuickActionInput,
+  type BrowserQuickActionOut,
 } from "@cubby/schemas/browser-companion";
 import {
   browserPageReference,
@@ -26,10 +27,10 @@ import { ledgerParty, run as runTable } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createLogger } from "~/server/observability/log";
 
-import { hasRowOf, listsCharges } from "../policy/billing-row";
+import { endsWith, hasRowOf, isChargeList } from "../policy/billing-row";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { fenceGrant } from "../repo/grants";
-import { chargeLabel, memberCharges } from "../repo/open-charges";
+import { chargeLabel, filledLately, memberCharges } from "../repo/open-charges";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import { maybeInsertSeedObservationInTx } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -52,10 +53,17 @@ export async function fillCharges(
   db: Database,
   grant: ActiveGrant,
   actor: ActorContext,
-  { url, tables }: Extract<BrowserQuickActionInput, { action: "fill_charges" }>,
+  {
+    url,
+    tables,
+    hasNext,
+    after,
+  }: Extract<BrowserQuickActionInput, { action: "fill_charges" }>,
   timing: PhaseLog,
 ): Promise<BrowserQuickActionOut> {
   const started = Date.now();
+  const pages = after?.page ?? 1;
+  const lists = tables.filter(isChargeList);
   const { member } = grant;
   const { hostname, origin } = new URL(url);
   const page: BrowserCommandObservation = {
@@ -66,7 +74,7 @@ export async function fillCharges(
     title: "Billing history",
     headings: [],
     text: "",
-    tables,
+    tables: lists,
     identifiers: {},
     links: [],
     images: [],
@@ -74,7 +82,7 @@ export async function fillCharges(
     truncated: false,
     observedAt: new Date().toISOString(),
   };
-  if (!listsCharges(page))
+  if (!lists.length)
     throw new ClipRefusal(
       "conflict",
       "This page has no list of charges Cubby can read. Open the store’s billing history, then try again.",
@@ -86,7 +94,7 @@ export async function fillCharges(
       : [];
   timing.mark("chargesMs");
   const listed = open.filter((charge) => hasRowOf(page, charge));
-  if (store.kind !== "resolved" || !open.length)
+  if (store.kind !== "resolved" || (!open.length && !after))
     throw new ClipRefusal(
       "conflict",
       "No charge of yours here needs details. If a charge has no purchaser, set who bought it in Cubby first.",
@@ -170,10 +178,16 @@ export async function fillCharges(
   };
 
   const filled: string[] = [];
+  const held = hasNext ? listed.filter((charge) => endsWith(page, charge)) : [];
   const doubts = new Map<string, string[]>();
   for (const charge of listed) {
-    const result =
-      Date.now() - started > START_WITHIN_MS
+    const result = held.includes(charge)
+      ? {
+          status: "held" as const,
+          detail:
+            "The next page could have another row of that day and amount.",
+        }
+      : Date.now() - started > START_WITHIN_MS
         ? { status: "late" as const, detail: "Press the button again." }
         : await fill(charge).catch((error: unknown) => {
             if (!filled.length) throw error;
@@ -193,26 +207,50 @@ export async function fillCharges(
       ]);
   }
   const count = (n: number) => (n === 1 ? "1 charge" : `${n} charges`);
+  const absent = open.filter((charge) => !listed.includes(charge));
   const months = new Set(
-    open
-      .filter((charge) => !listed.includes(charge))
-      .map(({ date }) => formatPlainDate(date).replace(/ \d+,/u, "")),
+    absent.map(({ date }) => formatPlainDate(date).replace(/ \d+,/u, "")),
   );
   const named = [...months].slice(0, MONTHS_NAMED).join(", ");
+  const isMissing = absent.length + held.length > 0;
+  const before = after?.filled.length
+    ? (await filledLately(db, member, store.vendor.vendorIds)).flatMap(
+        ({ shortcode }) =>
+          after.filled.some((one) => one === shortcode) ? shortcode : [],
+      )
+    : [];
+  const all = [...new Set([...before, ...filled])];
   const summary = [
-    filled.length && `Filled in ${count(filled.length)}.`,
+    all.length && `Filled in ${count(all.length)}.`,
     ...[...doubts].map(
       ([detail, labels]) => `Not filled in: ${labels.join("; ")}. ${detail}`,
     ),
+    pages > 1 &&
+      `Cubby read ${pages} pages, and this page is now on the last of them.`,
     months.size &&
-      `Not on this page: ${named}${months.size > MONTHS_NAMED ? " and older" : ""}. If the history has more pages, go to the next one and press the button again.`,
+      `Not on ${pages > 1 ? "these pages" : "this page"}: ${named}${months.size > MONTHS_NAMED ? " and older" : ""}.`,
+    isMissing &&
+      (hasNext || pages === 1) &&
+      "If the history has more pages, go to the next one and press the button again.",
   ]
     .filter(Boolean)
     .join(" ");
-  if (!filled.length) throw new ClipRefusal("conflict", summary);
+  // A Run keeps no more tables than this.
+  const hasRoom = lists.length + lists.length / pages <= 12;
+  const next = hasNext && isMissing && hasRoom && pages < BILLING_PAGES;
+  if (!all.length && !next && !after)
+    throw new ClipRefusal("conflict", summary);
   return {
     ok: true,
     summary,
-    entityUrl: `/${filled.length === 1 ? filled[0]! : store.vendor.vendorShortcode}`,
+    ...(all.length && {
+      entityUrl: `/${all.length === 1 ? all[0]! : store.vendor.vendorShortcode}`,
+    }),
+    ...(next && {
+      next: {
+        page: pages + 1,
+        filled: all.map((one) => parseShortcodeFor("purchase", one)),
+      },
+    }),
   };
 }

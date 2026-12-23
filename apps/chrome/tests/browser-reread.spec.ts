@@ -1025,6 +1025,7 @@ for (const [name, title, table] of [
         action: "fill_charges",
         url,
         tables: [BILLING_TABLE],
+        hasNext: false,
       };
       const presses = () =>
         mock.callsTo("quick-action").map((call) => call.body);
@@ -1034,6 +1035,149 @@ for (const [name, title, table] of [
       await button.click();
       await options.close();
       await expect.poll(presses).toEqual([sent, sent]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+/** A billing history whose buttons turn its three pages in place. */
+const pagedHistory = (
+  onNext = "",
+) => `<title>Billing</title><main>${BILLING_TEXT}
+  <table><thead><tr>${BILLING_HEADER.map((text) => `<th>${text}</th>`).join("")}</tr></thead><tbody></tbody></table>
+  <div><div><button id="previous">Previous</button></div><span>Page <b></b></span><div><button id="next"><svg aria-hidden="true"></svg>Next</button></div></div></main>
+  <button style="position:fixed;right:0;bottom:0" aria-label="Open chat">Chat</button>
+  <script>
+    let at = 1;
+    window.presses = 0;
+    const [previous, next, body] = ["#previous", "#next", "tbody"].map((one) => document.querySelector(one));
+    const show = () => {
+      body.innerHTML = "<tr>" + ["Page " + at, "Kiln AI Pro Plan", "$12.00 USD", "Paid"].map((text) => "<td>" + text + "</td>").join("") + "</tr>";
+      document.querySelector("b").textContent = at;
+      previous.disabled = at === 1;
+      next.disabled = at === 3;
+    };
+    next.onclick = () => {
+      window.presses++;
+      body.innerHTML = "<tr><td colspan=8>Loading</td></tr>";
+      setTimeout(() => { at++; show(); ${onNext} }, 400);
+    };
+    show();
+  </script>`;
+
+for (const [name, html, asks, sent, presses] of [
+  [
+    "reads on where the buttons and the page number share one bar",
+    pagedHistory()
+      .replace('<div><button id="previous">', '<button id="previous">')
+      .replace("Previous</button></div>", "Previous</button>")
+      .replace('<div><button id="next">', '<button id="next">')
+      .replace("Next</button></div>", "Next</button>"),
+    9,
+    [1, 2, 3],
+    2,
+  ],
+  [
+    "reads on while Cubby asks and a page follows",
+    pagedHistory(),
+    9,
+    [1, 2, 3],
+    2,
+  ],
+  ["stops when Cubby asks no more", pagedHistory(), 1, [1, 2], 1],
+  [
+    "sends nothing once the address changed",
+    pagedHistory('history.pushState({}, "", "?elsewhere=1")'),
+    9,
+    [1],
+    1,
+  ],
+  [
+    "sends nothing when no other rows come",
+    pagedHistory("at--; show()"),
+    9,
+    [1],
+    1,
+  ],
+  [
+    "presses nothing in a form",
+    pagedHistory()
+      .replace("<div><div>", "<form><div>")
+      .replace("</div></div></main>", "</div></form></main>"),
+    9,
+    [1],
+    0,
+  ],
+  [
+    "presses nothing where two buttons fit",
+    pagedHistory().replace(
+      "</main>",
+      "<div><button>Previous</button><button>Next</button></div></main>",
+    ),
+    9,
+    [1],
+    0,
+  ],
+  [
+    "presses nothing beside other words",
+    pagedHistory().replace("<span>Page", "<span>Cancel plan"),
+    9,
+    [1],
+    0,
+  ],
+  [
+    "follows no link",
+    pagedHistory()
+      .replace('<button id="next">', '<a href="/elsewhere"><button id="next">')
+      .replace("Next</button>", "Next</button></a>"),
+    9,
+    [1],
+    0,
+  ],
+] as const)
+  test(`one press on a billing history ${name}`, async () => {
+    const harness = await launch("consented");
+    const { mock } = harness;
+    const url = "https://account.store.example/billing";
+    const button = "Fill in from this page";
+    try {
+      await harness.serve(url, html);
+      mock.contexts.set(url, {
+        charges: { title: "2 charges here need details", detail: "", button },
+      });
+      mock.setPagesAsked(asks);
+      const options = await connect(harness);
+      const tab = await visit(harness, url);
+      await popupFor(options, tab);
+      await options.getByRole("button", { name: button }).click();
+      if (sent.length > 1)
+        await expect(options.locator("#progress")).toContainText(
+          "Reading page 2",
+        );
+      await expect(options.locator("#answer-note")).toContainText(
+        "Saved this page.",
+        { timeout: 15_000 },
+      );
+      await expect(options.locator("#progress")).toBeHidden();
+      // Every request has the rows of all pages so far, and what Cubby gave.
+      const pages = sent.map((page) => `Page ${page}`);
+      expect(
+        mock.callsTo("quick-action").map(({ body }) => {
+          const { tables, after, hasNext } = body as {
+            tables: { rows: string[][] }[];
+            after?: { page: number };
+            hasNext: boolean;
+          };
+          return [tables.map(({ rows }) => rows[1]![0]), after?.page, hasNext];
+        }),
+      ).toEqual(
+        pages.map((_, at) => [
+          pages.slice(0, at + 1),
+          at ? at + 1 : undefined,
+          at < 2 && (presses > 0 || sent.length > 1),
+        ]),
+      );
+      expect(await tab.evaluate("window.presses")).toBe(presses);
     } finally {
       await harness.cleanup();
     }
