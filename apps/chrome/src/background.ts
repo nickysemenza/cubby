@@ -37,6 +37,7 @@ import {
   waitingSite,
   runAgentCommands,
   wakeAgentCommandsBurst,
+  waitForLoad,
   waitForTabDom,
 } from "./background-tasks.ts";
 import { BROWSER_TARGET, UPDATER_ENABLED } from "./capture-origins.ts";
@@ -68,7 +69,12 @@ import {
   reviewKind,
   showsOrder,
 } from "./inspect.ts";
-import type { Detected, WorkerRequest } from "./messages.ts";
+import type {
+  Detected,
+  WorkerRequest,
+  WorkerStep,
+  WorkerStepMessage,
+} from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   evidencePaused,
@@ -772,15 +778,26 @@ chrome.permissions.onRemoved.addListener(() => {
   void refreshConfig().catch(() => {});
 });
 
+/** Tells an open popup what the worker is doing for it now. */
+function tellStep(tabId: number, step: WorkerStep) {
+  const told: WorkerStepMessage = { type: "step", tabId, step };
+  void chrome.runtime.sendMessage(told).catch(() => {});
+}
+
 async function detect(tabId: number): Promise<Detected | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
   if (/\.pdf$/iu.test(new URL(tab.url).pathname)) return null;
+  if (tab.status === "loading") tellStep(tabId, "load");
+  const partial =
+    tab.status === "loading" && !(await waitForLoad(tabId, tab.url, 8_000));
+  tellStep(tabId, "read");
   const bundle = await readBundle(tabId, "context").catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
   const bare = {
+    partial,
     title: "",
     pageUrl: bundle.pageUrl,
     canonicalUrl: null,
@@ -821,6 +838,7 @@ async function detect(tabId: number): Promise<Detected | null> {
       ? inspection.visibleOrders.map((row) => row.orderId).slice(0, 60)
       : [];
   return {
+    ...bare,
     kind: inspection.kind,
     title: bundle.title,
     pageUrl: bundle.pageUrl,
@@ -1313,32 +1331,18 @@ async function handle(
       }
       activeManualClips++;
       try {
+        const { type: _type, expectedTabUrl, ...clip } = request;
         return await clipTab({
-          tabId: request.tabId,
-          destination: request.destination,
+          ...clip,
           trigger: "manual",
-          ...(request.intent ? { intent: request.intent } : {}),
-          ...(request.targets ? { targets: request.targets } : {}),
-          ...(request.expectedPageUrl
-            ? { expectedPageUrl: request.expectedPageUrl }
-            : {}),
-          ...(request.expectedGrantId
-            ? { expectedGrantId: request.expectedGrantId }
-            : {}),
-          ...(request.expectedTabUrl
-            ? {
-                stillValid: async () => {
-                  const live = await chrome.tabs
-                    .get(request.tabId)
-                    .catch(() => null);
-                  return live &&
-                    live.url === request.expectedTabUrl &&
-                    !live.pendingUrl
-                    ? null
-                    : "The page changed before saving.";
-                },
-              }
-            : {}),
+          onStep: (step) => tellStep(clip.tabId, step),
+          stillValid: async () => {
+            if (!expectedTabUrl) return null;
+            const live = await chrome.tabs.get(clip.tabId).catch(() => null);
+            return live?.url === expectedTabUrl && !live.pendingUrl
+              ? null
+              : "The page changed before saving.";
+          },
         });
       } finally {
         activeManualClips = Math.max(0, activeManualClips - 1);

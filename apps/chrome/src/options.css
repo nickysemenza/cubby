@@ -276,6 +276,49 @@ main {
   gap: 12px;
 }
 
+/* While a check runs, as tall as a new page's answer: nothing moves then. */
+#answer:has(#answer-actions[hidden] ~ #progress:not([hidden])) {
+  min-height: 152px;
+}
+
+#progress li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--brand-foreground);
+}
+
+#progress li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand-foreground);
+}
+
+#progress li.done {
+  color: var(--brand-foreground-secondary);
+}
+
+#progress li.done::before {
+  content: "✓";
+  height: auto;
+  background: none;
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #progress li:not(.done)::before {
+    animation: waiting 1.2s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes waiting {
+  to {
+    opacity: 0.25;
+  }
+}
+
 #answer-detail {
   margin-top: 4px;
   color: var(--brand-foreground-secondary);

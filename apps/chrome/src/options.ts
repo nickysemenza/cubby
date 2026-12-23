@@ -32,7 +32,13 @@ import {
 } from "./config-sync.ts";
 import { displayDomain } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
-import { contextRequest, sendToWorker, type Detected } from "./messages.ts";
+import {
+  contextRequest,
+  sendToWorker,
+  type Detected,
+  type WorkerStepMessage,
+} from "./messages.ts";
+import { beginStep, beginSteps, endSteps } from "./progress.ts";
 import {
   changePause,
   initSettings,
@@ -277,6 +283,9 @@ async function loadPage(
     type: "detect",
     tabId: tab.id,
   }).catch(() => null);
+  // A page that moved on while it loaded is a new page to check.
+  if (rev === pageRevision && !isSidePanel && (await currentTab())?.url !== url)
+    return start(true);
   if (rev !== pageRevision) return;
   if (
     mode === "known_only" &&
@@ -298,6 +307,7 @@ async function loadPage(
   }
   info.contextState = "loading";
   await render();
+  beginStep("lookup");
   await loadContext(info, rev);
   if (rev !== pageRevision) return;
   await render();
@@ -368,6 +378,8 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
       }).catch(() => {});
     if (body.similar === "pending") {
       info.similarPending = true;
+      beginSteps();
+      beginStep("similar");
       const similar = ask("similar").then(async (found) => {
         if (info.similar !== similar || !(await stateFor(info, rev)))
           return false;
@@ -377,6 +389,7 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
           info.context = { ...body, fuzzyProduct, fuzzyRecipe };
           if (hasContextMatch(info.context)) info.contextState = "matched";
         }
+        if (!busy) endSteps(true);
         void render();
         return found?.ok === true && found.body.similar === "checked";
       });
@@ -484,6 +497,12 @@ async function pollRuns() {
     () => void pollRuns(),
     Math.min(15_000, 2_500 * 2 ** Math.max(0, runPollFailures - 1)),
   );
+}
+
+/** Ends a check's list, unless a later look or a save still uses it. */
+function endCheck() {
+  if (!busy && !page?.similarPending) endSteps();
+  return render();
 }
 
 /** Forgets everything read for the previous account. */
@@ -723,8 +742,13 @@ function answerFor(
         primary("resume", "Resume Cubby", () => void changePause(false)),
       ],
     };
-  if (!info) return waitingAnswer(state, hint);
+  if (!info) return waitingAnswer(hint);
   const answer = pageAnswer(origin, info, hint?.known ?? false);
+  if (info.detected?.partial && isSettled(info))
+    answer.facts = [
+      ...(answer.facts ?? []),
+      "Read before the page finished loading",
+    ];
   const run = pageRun(session);
   if (!run || !isSettled(info)) return { ...answer, note: actionNote(info) };
   const status = runStatuses.get(run.runShortcode);
@@ -842,7 +866,7 @@ function accountAnswer(state: ExtensionState): Answer | null {
   return state.config ? null : { title: "Checking Cubby…" };
 }
 
-function waitingAnswer(state: ExtensionState, hint: typeof localPage): Answer {
+function waitingAnswer(hint: typeof localPage): Answer {
   if (!hint)
     return {
       title: "Open a website",
@@ -850,11 +874,7 @@ function waitingAnswer(state: ExtensionState, hint: typeof localPage): Answer {
     };
   return {
     title: hint.known ? "This page is in Cubby" : "Checking this page…",
-    detail: hint.known
-      ? isConfigFresh(state.config)
-        ? "Checking the record…"
-        : "Known from the last sync. Checking the record…"
-      : displayDomain(hint.url),
+    detail: displayDomain(hint.url),
   };
 }
 
@@ -878,7 +898,8 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
     case "failed":
       return {
         title: "Cubby is unavailable",
-        detail: "This page wasn’t checked. Try again in a moment.",
+        detail:
+          "“Looking it up in Cubby” didn’t finish. Try again in a moment.",
         actions: [
           primary("retry-page", "Try again", () => {
             void loadContext(info).then(render);
@@ -899,7 +920,7 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
       if (!record)
         return {
           title: known ? "This page is in Cubby" : "Checking this page…",
-          detail: known ? "Checking the record…" : domain,
+          detail: domain,
         };
       break;
     case "matched":
@@ -1107,8 +1128,7 @@ function photoAction(
     {
       id: "add-photo",
       label: "Add photo",
-      go: () =>
-        savePage(info, "Adding the photo…", destination, targets, intent),
+      go: () => savePage(info, destination, targets, intent),
     },
   ];
 }
@@ -1126,18 +1146,12 @@ function similarAnswer(
     detail: name,
     actions: [
       primary("link-match", "Link this page", () =>
-        savePage(
-          info,
-          "Linking…",
-          kind,
-          targets,
-          kind === "recipe" ? "enrich" : undefined,
-        ),
+        savePage(info, kind, targets, kind === "recipe" ? "enrich" : undefined),
       ),
       {
         id: "save-new",
         label: `Save as new ${kind}`,
-        go: () => savePage(info, "Saving…", kind, { forceCreate: true }),
+        go: () => savePage(info, kind, { forceCreate: true }),
       },
     ],
     link: match ?? null,
@@ -1165,10 +1179,7 @@ function newPageAnswer(info: PageInfo, open: Open): Answer {
   const answer = {
     title: "Not in Cubby yet",
     detail: detected?.title || null,
-    facts: [
-      displayDomain(info.url),
-      info.similarPending && "Checking for similar items…",
-    ],
+    facts: [displayDomain(info.url)],
   };
   const kind = detected?.kind ?? "page";
   if (kind === "pdf")
@@ -1182,7 +1193,6 @@ function newPageAnswer(info: PageInfo, open: Open): Answer {
     () =>
       savePage(
         info,
-        "Saving…",
         known ? kind : "auto",
         product ? noteTargets() : {},
         kind === "order" ? "save" : undefined,
@@ -1205,7 +1215,7 @@ async function checkPage(info: PageInfo) {
   const state = await stateFor(info, rev);
   if (state && (await ensureFreshConfig(state.connection)))
     await readAgain(info, rev).catch(() => {});
-  await render();
+  await endCheck();
 }
 
 /** The one action under way, and the page it is for, if any. */
@@ -1280,7 +1290,7 @@ function act(
 ) {
   if (busy || page !== info) return;
   const at = { url: info.url, connKey: info.connKey };
-  note = { ...at, text };
+  note = text ? { ...at, text } : null;
   once(info, async (live) => {
     void render();
     const done = await work().catch(() => null);
@@ -1367,7 +1377,6 @@ async function similarChecked(info: PageInfo): Promise<boolean | null> {
 
 function savePage(
   info: PageInfo,
-  text: string,
   destination: ClipDestination,
   targets: ClipTargets,
   intent?: ClipIntent,
@@ -1375,13 +1384,14 @@ function savePage(
   const tabId = info.tab.id;
   if (tabId === undefined) return;
   const waiting = info.similarPending;
-  act(info, waiting ? "Checking for similar items first…" : text, async () => {
+  if (busy || page !== info) return;
+  beginSteps(0);
+  if (waiting) beginStep("similar");
+  act(info, "", async () => {
     const checked = await similarChecked(info);
-    if (waiting) {
-      if (info.context?.fuzzyProduct || info.context?.fuzzyRecipe)
-        return { text: "Not saved yet. Check this match first." };
-      if (note) note.text = text;
-      void render();
+    if (waiting && (info.context?.fuzzyProduct || info.context?.fuzzyRecipe)) {
+      endSteps();
+      return { text: "Not saved yet. Check this match first." };
     }
     const res = await sendToWorker<ClipResult | null>({
       type: "clip",
@@ -1392,8 +1402,13 @@ function savePage(
       ...(info.detected ? { expectedPageUrl: info.detected.pageUrl } : {}),
       expectedTabUrl: info.url,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
-    });
-    if (!res) return null;
+    }).catch(() => null);
+    const stopped = endSteps();
+    if (!res || (stopped && !res.ok && res.reason === "unavailable"))
+      return {
+        text: `“${stopped ?? "Saving to Cubby"}” didn’t finish. Try again in a moment.`,
+        problem: true,
+      };
     if (!res.ok) return { text: res.message, problem: true };
     const { response } = res;
     return {
@@ -1460,7 +1475,7 @@ function saveToWishlist(info: PageInfo) {
     .split(",")
     .map((tag) => tag.trim())
     .filter(Boolean);
-  savePage(info, "Saving…", "product", {
+  savePage(info, "product", {
     ...noteTargets(),
     wishlistPartyId: party,
     ...(text ? { wishlistNote: text } : {}),
@@ -1986,6 +2001,11 @@ byId("close-settings").addEventListener("click", () => showSettings(false));
 byId("open-panel").addEventListener("click", openSidePanel);
 
 let renderQueued = false;
+chrome.runtime.onMessage.addListener((message) => {
+  const told = message as WorkerStepMessage | null;
+  if (told?.type === "step" && (!page || told.tabId === page.tab.id))
+    beginStep(told.step);
+});
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && Object.hasOwn(changes, "activeRuns"))
     void pollRuns();
@@ -2020,6 +2040,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 async function ensureFreshConfig(
   connection: NonNullable<ExtensionState["connection"]>,
 ): Promise<boolean> {
+  beginSteps();
+  beginStep("connect");
   let synced = await sendToWorker<boolean>({ type: "sync-config" }).catch(
     () => false,
   );
@@ -2068,7 +2090,7 @@ if (isSidePanel) {
             pinnedTab: { id: tab.id, url: tab.url, rev },
           }).catch(() => {});
         }
-        await render();
+        await endCheck();
       })();
     }, 180);
   };
@@ -2098,7 +2120,10 @@ async function start(synced = false) {
   if (connection && !connection.refusedAt) {
     // A new account starts its own polling; this restarts one that gave up.
     if (runPollFailures) void pollRuns();
-    if (synced) configSyncFailed = false;
+    if (synced) {
+      configSyncFailed = false;
+      beginSteps();
+    }
     const fresh = synced || (await ensureFreshConfig(connection));
     if (fresh && rev === pageRevision) {
       await loadPage(await readState(), {
@@ -2109,7 +2134,7 @@ async function start(synced = false) {
       }).catch(() => {});
     }
   }
-  await render();
+  await endCheck();
 }
 
 initSettings({

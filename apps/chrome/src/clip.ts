@@ -11,6 +11,7 @@
  * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
  * sent when the page shows another.
  */
+import type { WorkerStep } from "./messages.ts";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
 import { bundleLimits, RECIPE_HTML_LIMIT } from "./bundle-limits.ts";
 import {
@@ -100,6 +101,8 @@ export type ClipRequest = {
   stillValid?: (readUrl: string) => Promise<string | null>;
   /** Explicit staged media keys (e.g. from right-click image/PDF menu). */
   stagedMediaKeys?: string[];
+  /** Told as each step of the clip begins. */
+  onStep?: (step: WorkerStep) => void;
 };
 
 type ClipFailure =
@@ -355,6 +358,7 @@ async function clipPayload(
   const { destination } = request;
   const targets = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
+  if (bundle.candidateImageUrls.length) request.onStep?.("photos");
   const orderPart = order
     ? await orderFields(
         connection,
@@ -567,7 +571,7 @@ async function sendClip(
     }
     if (!preState.config?.config.labelReview)
       delete payload.labelEvidenceComplete;
-    const { ok, body, revoked } = await cubby<ClipResponse>(
+    const { ok, status, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",
       {
@@ -576,6 +580,7 @@ async function sendClip(
       },
     );
     if (revoked) return failure("refused", "Reconnect in Cubby.");
+    if (status >= 500) throw new Error("Cubby failed");
     if (!ok)
       return failure("refused", body.message ?? "Cubby refused this clip.");
     await appendActivity(
@@ -714,6 +719,7 @@ export async function clipBundle(
   if (late) return failure("navigated", late);
   if (request.connection && !(await clipConnection(request.connection)))
     return failure("refused", "The Cubby connection changed.");
+  request.onStep?.("save");
   return sendClip(connection, payload, inspection, boundGrantId);
 }
 
@@ -744,6 +750,7 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
     return failure("refused", "The Cubby connection changed.");
   }
   const initiatingGrantId = request.expectedGrantId ?? liveGrantId;
+  request.onStep?.("read");
   let bundle: PageBundle | null;
   try {
     bundle = await readBundle(request.tabId);
@@ -826,6 +833,7 @@ export async function clipDirectMedia(options: {
       ? { identifiers: inspection.identifiers.slice(0, 10) }
       : {}),
     ...(bundle.title ? { title: bundle.title.slice(0, 500) } : {}),
+    match: "exact",
   };
   const contextRes = await cubby<PageContext>(connection, "context", {
     body: contextBody,
