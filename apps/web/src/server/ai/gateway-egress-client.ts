@@ -10,23 +10,15 @@ import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { retryAfterMs, sleep } from "~/lib/retry";
-import {
-  classifyPlanLedgerRefusal,
-  gatewayFundingRefused,
-} from "~/server/ai/funding-refusal";
+import { gatewayFundingRefused } from "~/server/ai/funding-refusal";
 import type {
   GatewayControls,
   GatewayFetchRequest,
 } from "~/server/ai/gateway-request";
-import {
-  markTransmitted,
-  recordProviderResponse,
-  refusedBeforeSending,
-} from "~/server/ai/produce-ledger";
+import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { fundingResumeAt } from "./budget-window";
-import type { ChatGptCallOptions } from "./chatgpt/client";
 import type { AiGatewayEgressRpc } from "./gateway-egress-contract";
 
 export class GatewayAdmissionWaitError extends Error {
@@ -154,37 +146,25 @@ export async function coordinatedGatewayRequest(
 }
 
 /**
- * Record a provider response in the produce ledger (ADR 0029 section 8). A
- * classified funding or configuration stop is the provider refusing the
- * request without paid work; the ledger classifies every other status.
+ * Declare a provider's funding or configuration stop in the produce ledger,
+ * so a caller that sees only the failed response can wait for it.
  */
 export async function receivedGatewayResponse(
   response: Response,
 ): Promise<Response> {
-  if (response.ok) {
-    recordProviderResponse(response.status, "");
-    return response;
-  }
+  if (response.ok) return response;
   const body = await response
     .clone()
     .text()
     .catch(() => "");
   const stop = gatewayProviderStop(response.status, body);
   if (stop) refusedBeforeSending(stop);
-  else recordProviderResponse(response.status, body);
   return response;
 }
 
-/**
- * Record a failed send in the produce ledger and rethrow it. The egress
- * object's shared-capacity wait refuses before the provider sees the request;
- * any other failure may have left.
- */
+/** Rethrow a failed send, declaring the egress object's shared-capacity wait. */
 export function failedGatewaySend(error: UnparsedError): never {
-  if (!(error instanceof GatewayAdmissionWaitError)) {
-    markTransmitted();
-    throw error;
-  }
+  if (!(error instanceof GatewayAdmissionWaitError)) throw error;
   throw refusedBeforeSending(
     error,
     new WorkDeferredError(
@@ -195,38 +175,4 @@ export function failedGatewaySend(error: UnparsedError): never {
       error.reason,
     ),
   );
-}
-
-/**
- * Record a connected ChatGPT plan call in the produce ledger. Its response
- * classifies as a gateway response does, so a plan's definite rejection is
- * proven unbilled; a definitive plan refusal leaves the funding ladder free
- * to try another source. A call that fails or yields no response after the plan
- * was selected may have left.
- */
-export async function recordedPlanInference(
-  infer: (options: ChatGptCallOptions) => Promise<Response | null>,
-  options: ChatGptCallOptions = {},
-): Promise<Response | null> {
-  let selected = false;
-  let response: Response | null;
-  try {
-    response = await infer({
-      ...options,
-      onSelected: () => {
-        selected = true;
-        options.onSelected?.();
-      },
-    });
-  } catch (error) {
-    if (selected) markTransmitted();
-    throw error;
-  }
-  if (!response) {
-    if (selected) markTransmitted();
-    return null;
-  }
-  return !response.ok && (await classifyPlanLedgerRefusal(response)) !== null
-    ? response
-    : receivedGatewayResponse(response);
 }
