@@ -1,13 +1,15 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 
-import { IMAGE_CLOUD_ASK_FEATURE } from "~/domains/image-processing/server/repo/processor-policy";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { answer } from "~/server/db/tables/field-provenance";
 
-/** Retain synthetic metering in `Answer` for AI usage cost tests (ADR 0036). */
+/**
+ * The cost copy image jobs stored on an `Answer` until 2026-12-09. Nothing
+ * writes it now: a test of current jobs seeds `AiUsage` and a receipt instead.
+ */
 export async function seedImageAnswerCost(
   db: Database,
   input: {
@@ -15,7 +17,6 @@ export async function seedImageAnswerCost(
     token: string;
     chargedCost: number;
     standardCost: number;
-    generation?: number;
     includesJobCost?: boolean;
   },
 ): Promise<void> {
@@ -28,8 +29,8 @@ export async function seedImageAnswerCost(
   await getDb(db)
     .insert(answer)
     .values({
-      inputHash: `synthetic-image-cost:${job.id}:${input.token}:${input.generation ?? 0}`,
-      feature: IMAGE_CLOUD_ASK_FEATURE,
+      inputHash: `synthetic-image-cost:${job.id}:${input.token}`,
+      feature: "image.cloud",
       producer: "image",
       promptVersion: "1",
       recordKey: `image:${job.imageId}`,
