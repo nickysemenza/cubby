@@ -436,7 +436,9 @@ button must be called "Next" or "Next page" and stand among nothing but page
 numbers and other paging buttons, never in a form, dialog or link. Cubby stops
 asking when nothing is missing or after eight pages, and the tab stays on the
 last page. A charge whose row is the last one waits for the next page, which
-could contradict it. Rows of all pages are checked together. In a history that
+could contradict it. A page that is still loading gets 20 seconds. When a page
+does not come, the popup says why and what was filled in until then, and the
+timing log keeps the reason. Rows of all pages are checked together. In a history that
 is not in date order, a contradicting row on a page nobody read goes unseen.
 
 A request that Cubby received finishes when the popup closes. Reading on is not

@@ -1,9 +1,13 @@
+import type { BillingStop } from "@cubby/schemas/browser-companion";
+
 /**
- * Whether the page has one button to the next page of its table. With `press`,
- * whether pressing it brought other rows, at the same address, that stayed.
- * Self-contained, to be injected.
+ * Finds the one button to the next page of the page's table. With `press`, says
+ * whether pressing it brought other rows, at the same address, that stayed, or
+ * why not. Self-contained, to be injected.
  */
-export async function turnPage(press: boolean) {
+export async function turnPage(
+  press: boolean,
+): Promise<"found" | "turned" | BillingStop> {
   const CELLS = "td,th,[role$=cell],[role$=header]";
   const shown = (element: Element) =>
     !element.closest("[inert],[aria-hidden=true]") &&
@@ -46,8 +50,8 @@ export async function turnPage(press: boolean) {
       !one.closest("a,form,dialog,[role$=dialog],[contenteditable]") &&
       isAmongPages(one),
   );
-  if (!button || another) return false;
-  if (!press) return true;
+  if (!button || another) return "no_button";
+  if (!press) return "found";
 
   /** The rows in view that have several cells, or nothing while they load. */
   const rows = () =>
@@ -64,14 +68,20 @@ export async function turnPage(press: boolean) {
   const before = rows().join("\n");
   const { href } = location;
   let last = before;
+  const until = Date.now() + 20_000;
   button.click();
-  for (let waited = 0, still = 0; waited < 4_000; waited += 100) {
+  for (let still = 0, idle = 0; Date.now() < until;) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    if (location.href !== href) return false;
+    if (location.href !== href) return "address";
     const now = rows();
     still = now.join("\n") === last ? still + 1 : 0;
     last = now.join("\n");
-    if (last !== before && now.length > 1 && still > 2) return true;
+    if (last !== before && now.length > 1 && still > 2) return "turned";
+    // The old rows and a button to press again: nothing is loading.
+    const isIdle =
+      last === before && !button.matches(":disabled,[aria-disabled=true]");
+    idle = isIdle ? idle + 1 : 0;
+    if (idle > 40) return "same_rows";
   }
-  return false;
+  return "no_rows";
 }

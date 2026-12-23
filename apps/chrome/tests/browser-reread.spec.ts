@@ -1065,7 +1065,22 @@ const pagedHistory = (
     show();
   </script>`;
 
-for (const [name, html, asks, sent, presses] of [
+/** The same, but the table leaves for a spinner and no button works. */
+const slowHistory = (loaded: string) =>
+  pagedHistory("spinner.replaceWith(table);")
+    .replace(
+      'body.innerHTML = "<tr><td colspan=8>Loading</td></tr>";',
+      "previous.disabled = next.disabled = true; table.replaceWith(spinner);",
+    )
+    .replace(
+      "window.presses = 0;",
+      `window.presses = 0;
+    const table = document.querySelector("table");
+    const spinner = document.createElement("div");`,
+    )
+    .replace(", 400);", loaded);
+
+for (const [name, html, asks, sent, presses, stopped] of [
   [
     "reads on where the buttons and the page number share one bar",
     pagedHistory()
@@ -1086,11 +1101,39 @@ for (const [name, html, asks, sent, presses] of [
   ],
   ["stops when Cubby asks no more", pagedHistory(), 1, [1, 2], 1],
   [
+    "waits for a page that takes 6 seconds",
+    slowHistory(", 6_000);"),
+    1,
+    [1, 2],
+    1,
+  ],
+  [
+    "waits while the old rows stay and the button is off",
+    pagedHistory()
+      .replace(
+        'body.innerHTML = "<tr><td colspan=8>Loading</td></tr>";',
+        "next.disabled = true;",
+      )
+      .replace(", 400);", ", 6_000);"),
+    1,
+    [1, 2],
+    1,
+  ],
+  [
+    "says so when the next page never loads",
+    slowHistory(", 600_000);"),
+    9,
+    [1],
+    1,
+    "no_rows",
+  ],
+  [
     "sends nothing once the address changed",
     pagedHistory('history.pushState({}, "", "?elsewhere=1")'),
     9,
     [1],
     1,
+    "address",
   ],
   [
     "sends nothing when no other rows come",
@@ -1098,6 +1141,7 @@ for (const [name, html, asks, sent, presses] of [
     9,
     [1],
     1,
+    "same_rows",
   ],
   [
     "presses nothing in a form",
@@ -1155,14 +1199,21 @@ for (const [name, html, asks, sent, presses] of [
           "Reading page 2",
         );
       await expect(options.locator("#answer-note")).toContainText(
-        "Saved this page.",
-        { timeout: 15_000 },
+        stopped ? `Stopped: ${stopped}.` : "Saved this page.",
+        { timeout: 25_000 },
       );
       await expect(options.locator("#progress")).toBeHidden();
       // Every request has the rows of all pages so far, and what Cubby gave.
       const pages = sent.map((page) => `Page ${page}`);
+      const calls = mock.callsTo("quick-action");
+      if (stopped)
+        expect(calls.pop()!.body).toEqual({
+          ...(calls.at(-1)!.body as object),
+          after: { page: 2, filled: [] },
+          stopped,
+        });
       expect(
-        mock.callsTo("quick-action").map(({ body }) => {
+        calls.map(({ body }) => {
           const { tables, after, hasNext } = body as {
             tables: { rows: string[][] }[];
             after?: { page: number };

@@ -825,6 +825,16 @@ const nextPage = z.strictObject({
   filled: z.array(purchaseShortcode).max(320),
 });
 
+/** Why Capture could not turn to the page Cubby asked for. */
+const billingStop = z.enum([
+  "no_button",
+  "no_rows",
+  "same_rows",
+  "address",
+  "lost",
+]);
+export type BillingStop = z.infer<typeof billingStop>;
+
 /** `POST /api/capture/quick-action`: explicit 1-click non-financial household actions. */
 export const browserQuickActionInput = z.discriminatedUnion("action", [
   z.strictObject({
@@ -860,6 +870,8 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
     /** Whether Capture can turn to the next page. */
     hasNext: z.boolean().default(false),
     after: nextPage.optional(),
+    /** The page of `after` was not read: only word the answer. */
+    stopped: billingStop.optional(),
   }),
 ]);
 export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;

@@ -1,5 +1,6 @@
 import {
   BILLING_PAGES,
+  type BillingStop,
   type BrowserQuickActionInput,
   type BrowserQuickActionOut,
 } from "@cubby/schemas/browser-companion";
@@ -42,6 +43,13 @@ const logger = createLogger("fill-charges");
 /** A Worker outlives its closed request by 30 seconds. Start no charge late. */
 const START_WITHIN_MS = 15_000;
 const MONTHS_NAMED = 12;
+const STOPPED: Record<BillingStop, string> = {
+  no_button: "Cubby found no button to the next page.",
+  no_rows: "The next page took too long to load.",
+  same_rows: "The button to the next page brought no other rows.",
+  address: "The page’s address changed on the way to the next page.",
+  lost: "Cubby could not read the next page.",
+};
 
 /**
  * Fill in the member's charges at a store from the billing history they have
@@ -58,11 +66,12 @@ export async function fillCharges(
     tables,
     hasNext,
     after,
+    stopped,
   }: Extract<BrowserQuickActionInput, { action: "fill_charges" }>,
   timing: PhaseLog,
 ): Promise<BrowserQuickActionOut> {
   const started = Date.now();
-  const pages = after?.page ?? 1;
+  const pages = (after?.page ?? 1) - (stopped ? 1 : 0);
   const lists = tables.filter(isChargeList);
   const { member } = grant;
   const { hostname, origin } = new URL(url);
@@ -220,24 +229,31 @@ export async function fillCharges(
       )
     : [];
   const all = [...new Set([...before, ...filled])];
+  // A Run keeps no more tables than this.
+  const hasRoom = lists.length + lists.length / pages <= 12;
+  const next =
+    hasNext && isMissing && hasRoom && pages < BILLING_PAGES && !stopped;
+  // Also the answer when Capture cannot come back with the next page.
+  const isUnread = next || stopped;
   const summary = [
     all.length && `Filled in ${count(all.length)}.`,
     ...[...doubts].map(
       ([detail, labels]) => `Not filled in: ${labels.join("; ")}. ${detail}`,
     ),
     pages > 1 &&
-      `Cubby read ${pages} pages, and this page is now on the last of them.`,
-    months.size &&
+      `Cubby read ${pages} pages${isUnread ? "" : ", and this page is now on the last of them"}.`,
+    isUnread &&
+      `${stopped ? STOPPED[stopped] : "Cubby has not read the next page."} Once it shows, press the button again.`,
+    !isUnread &&
+      months.size &&
       `Not on ${pages > 1 ? "these pages" : "this page"}: ${named}${months.size > MONTHS_NAMED ? " and older" : ""}.`,
-    isMissing &&
+    !isUnread &&
+      isMissing &&
       (hasNext || pages === 1) &&
       "If the history has more pages, go to the next one and press the button again.",
   ]
     .filter(Boolean)
     .join(" ");
-  // A Run keeps no more tables than this.
-  const hasRoom = lists.length + lists.length / pages <= 12;
-  const next = hasNext && isMissing && hasRoom && pages < BILLING_PAGES;
   if (!all.length && !next && !after)
     throw new ClipRefusal("conflict", summary);
   return {
