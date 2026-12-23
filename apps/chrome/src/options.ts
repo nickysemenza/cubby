@@ -145,6 +145,9 @@ type PageInfo = {
   detected: Detected | null;
   context: PageContext | null;
   contextState: ContextState;
+  /** The slower look for the same thing under another name; true once done. */
+  similar?: Promise<boolean> | null;
+  similarPending?: boolean;
 };
 
 let page: PageInfo | null = null;
@@ -343,10 +346,14 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
     info.contextState = "unmatched";
     return;
   }
-  const response = await cubby<PageContext>(state.connection, "context", {
-    body: contextRequest(detected),
-    expectedGrantId: state.grantId,
-  }).catch(() => null);
+  const ask = (match: "exact" | "similar") =>
+    cubby<PageContext>(state.connection, "context", {
+      body: { ...contextRequest(detected), match },
+      expectedGrantId: state.grantId,
+    }).catch(() => null);
+  info.similar = null;
+  info.similarPending = false;
+  const response = await ask("exact");
   if (!(await stateFor(info, rev))) return;
   if (response?.ok) {
     const { body } = response;
@@ -359,6 +366,22 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
         tabId: info.tab.id!,
         title: `In Cubby · ${hit.shortcode}`,
       }).catch(() => {});
+    if (body.similar === "pending") {
+      info.similarPending = true;
+      const similar = ask("similar").then(async (found) => {
+        if (info.similar !== similar || !(await stateFor(info, rev)))
+          return false;
+        info.similarPending = false;
+        if (found?.ok) {
+          const { fuzzyProduct, fuzzyRecipe } = found.body;
+          info.context = { ...body, fuzzyProduct, fuzzyRecipe };
+          if (hasContextMatch(info.context)) info.contextState = "matched";
+        }
+        void render();
+        return found?.ok === true && found.body.similar === "checked";
+      });
+      info.similar = similar;
+    }
   } else if (response?.status === 409) {
     info.context = null;
     info.contextState = "account_changed";
@@ -1142,7 +1165,10 @@ function newPageAnswer(info: PageInfo, open: Open): Answer {
   const answer = {
     title: "Not in Cubby yet",
     detail: detected?.title || null,
-    facts: [displayDomain(info.url)],
+    facts: [
+      displayDomain(info.url),
+      info.similarPending && "Checking for similar items…",
+    ],
   };
   const kind = detected?.kind ?? "page";
   if (kind === "pdf")
@@ -1323,6 +1349,22 @@ function fillIn(
   });
 }
 
+/** The longest a save waits for the similar check before it goes ahead. */
+const SIMILAR_WAIT_MS = 8_000;
+
+/** Whether similar items were checked, or null when none had to be. */
+async function similarChecked(info: PageInfo): Promise<boolean | null> {
+  if (!info.similar) return null;
+  const late = new Promise<false>((resolve) => {
+    setTimeout(() => resolve(false), SIMILAR_WAIT_MS);
+  });
+  const checked = await Promise.race([info.similar, late]);
+  // A match that arrives after the save has started has nothing to ask.
+  info.similar = null;
+  info.similarPending = false;
+  return checked;
+}
+
 function savePage(
   info: PageInfo,
   text: string,
@@ -1332,7 +1374,15 @@ function savePage(
 ) {
   const tabId = info.tab.id;
   if (tabId === undefined) return;
-  act(info, text, async () => {
+  const waiting = info.similarPending;
+  act(info, waiting ? "Checking for similar items first…" : text, async () => {
+    const checked = await similarChecked(info);
+    if (waiting) {
+      if (info.context?.fuzzyProduct || info.context?.fuzzyRecipe)
+        return { text: "Not saved yet. Check this match first." };
+      if (note) note.text = text;
+      void render();
+    }
     const res = await sendToWorker<ClipResult | null>({
       type: "clip",
       tabId,
@@ -1347,7 +1397,7 @@ function savePage(
     if (!res.ok) return { text: res.message, problem: true };
     const { response } = res;
     return {
-      text: clipSummary(response),
+      text: `${clipSummary(response)}${checked === false ? " Similar items weren’t checked." : ""}`,
       problem:
         response.stage === "needs_review" || response.reviewReasons.length > 0,
       shortcode: response.entity?.shortcode ?? null,

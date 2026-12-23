@@ -326,7 +326,7 @@ test("a filtered history with only one detail control stays out of receipt captu
     );
     expect(lookups.length).toBeGreaterThan(0);
     for (const lookup of lookups)
-      expect(lookup.body).toEqual({ url: `${ACCOUNT}/` });
+      expect(lookup.body).toEqual({ url: `${ACCOUNT}/`, match: "exact" });
     await options.getByRole("button", { name: "Check these orders" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({

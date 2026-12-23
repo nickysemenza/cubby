@@ -600,6 +600,11 @@ export const browserContextInput = z.strictObject({
   /** Optional single-unit offer price detected on a product page (USD/comparable). */
   pagePrice: z.number().finite().positive().max(1_000_000).optional(),
   pageCurrency: z.string().trim().length(3).optional(),
+  /**
+   * `exact` answers at once and says whether a similar check is still wanted;
+   * `similar` runs only that check. Omitted, one answer waits for both.
+   */
+  match: z.enum(["exact", "similar"]).optional(),
 });
 export type BrowserContextInput = z.infer<typeof browserContextInput>;
 
@@ -654,22 +659,6 @@ const browserMatchedProduct = z.object({
   hasCover: z.boolean(),
 });
 
-const browserRecipeShortfall = z.object({
-  name: z.string(),
-  /** Human-readable shortfall quantity + unit (e.g. "200 g"), or null when amount-less. */
-  needed: z.string().nullable(),
-});
-
-const browserRecipePantry = z.object({
-  status: z.enum(["ready", "partial", "missing", "unknown"]),
-  availableCount: z.int().nonnegative(),
-  insufficientCount: z.int().nonnegative(),
-  unknownCount: z.int().nonnegative(),
-  totalCount: z.int().nonnegative(),
-  missingNames: z.array(z.string()).max(6),
-  shortfalls: z.array(browserRecipeShortfall).max(8),
-});
-
 const browserMatchedRecipe = z.object({
   shortcode: recipeShortcode,
   title: z.string(),
@@ -677,7 +666,6 @@ const browserMatchedRecipe = z.object({
   cookCount: z.int().nonnegative(),
   lastCookedAt: z.string().nullable(),
   hasCover: z.boolean(),
-  pantry: browserRecipePantry.nullable(),
 });
 
 export const browserContextOut = z.object({
@@ -716,21 +704,13 @@ export const browserContextOut = z.object({
   fuzzyProduct: browserMatchedProduct
     .extend({ confidence: z.number().min(0).max(1) })
     .nullable(),
-  /** Up to 3 close cousins in the household catalog for popup awareness. */
-  similarProducts: z.array(
-    z.object({
-      shortcode: productShortcode,
-      name: z.string(),
-      purchaseCount: z.int().nonnegative(),
-      lastPrice: z.number().nullable(),
-      hasCover: z.boolean(),
-    }),
-  ),
   recipe: browserMatchedRecipe.nullable(),
   /** High-confidence Jev fuzzy Recipe match when exact URL matching found nothing. */
   fuzzyRecipe: browserMatchedRecipe
     .extend({ confidence: z.number().min(0).max(1) })
     .nullable(),
+  /** The similar check behind the two fuzzy matches; absent when not wanted. */
+  similar: z.enum(["pending", "checked", "failed"]).optional(),
   /** The Vendor whose recorded domain covers the page, with or without an account. */
   vendor: z
     .object({

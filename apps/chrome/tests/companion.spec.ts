@@ -252,6 +252,31 @@ test("the answer follows what Cubby knows: complete, held for review, or not sav
   }
 });
 
+const SIMILAR_KETTLE: MockContext["fuzzyProduct"] = {
+  shortcode: "PRD-SYN88",
+  name: "Synthetic Matte Kettle",
+  productKind: "durable",
+  packageForm: null,
+  purchaseCount: 1,
+  lastPurchasedAt: "2026-01-10",
+  lastPrice: 18.5,
+  lastPriceCurrency: "USD",
+  lastUnitPrice: 18.5,
+  lastUnitQuantity: 1,
+  lastPurchaseShortcode: null,
+  stockCount: 1,
+  stockUnit: "each",
+  stockUpdatedAt: "2026-12-01",
+  stockStale: false,
+  primaryLocation: "Kitchen",
+  otherLocationCount: 0,
+  stockLocations: [{ locationName: "Kitchen", count: 1, unit: "each" }],
+  maintenanceHistory: [],
+  projectTools: [],
+  hasCover: false,
+  confidence: 0.91,
+};
+
 test("a known product says so, and a possible match needs an explicit choice", async () => {
   const harness = await launch("consented");
   try {
@@ -323,39 +348,7 @@ test("a known product says so, and a possible match needs an explicit choice", a
     // A possible match asks instead of guessing.
     harness.mock.contexts.set(PRODUCT_URL, {
       product: null,
-      fuzzyProduct: {
-        shortcode: "PRD-SYN88",
-        name: "Synthetic Matte Kettle",
-        productKind: "durable",
-        packageForm: null,
-        purchaseCount: 1,
-        lastPurchasedAt: "2026-01-10",
-        lastPrice: 18.5,
-        lastPriceCurrency: "USD",
-        lastUnitPrice: 18.5,
-        lastUnitQuantity: 1,
-        lastPurchaseShortcode: null,
-        stockCount: 1,
-        stockUnit: "each",
-        stockUpdatedAt: "2026-12-01",
-        stockStale: false,
-        primaryLocation: "Kitchen",
-        otherLocationCount: 0,
-        stockLocations: [{ locationName: "Kitchen", count: 1, unit: "each" }],
-        maintenanceHistory: [],
-        projectTools: [],
-        hasCover: false,
-        confidence: 0.91,
-      },
-      similarProducts: [
-        {
-          shortcode: "PRD-SYN89",
-          name: "Synthetic Pour-Over Kettle",
-          purchaseCount: 0,
-          lastPrice: null,
-          hasCover: true,
-        },
-      ],
+      fuzzyProduct: SIMILAR_KETTLE,
     });
     await popupFor(options, product);
     await expect(answer).toContainText("Is this a product you already have?");
@@ -371,6 +364,40 @@ test("a known product says so, and a possible match needs an explicit choice", a
     await answer.getByRole("button", { name: "Link this page" }).click();
     await expect.poll(() => harness.mock.clips.length).toBe(2);
     expect(harness.mock.clips[1]!.targetProductId).toBe("PRD-SYN88");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a new page answers before the look for similar items, and an early save waits for it", async () => {
+  const harness = await launch("consented");
+  try {
+    await serveFixtures(harness);
+    const options = await connect(harness);
+    const product = await visit(harness, PRODUCT_URL);
+    const answer = options.locator("#answer");
+    const { similar, contexts, clips } = harness.mock;
+    contexts.set(PRODUCT_URL, { fuzzyProduct: SIMILAR_KETTLE });
+    let finish = () => {};
+    similar.until = new Promise((resolve) => (finish = resolve));
+
+    await popupFor(options, product);
+    await expect(answer).toContainText("Not in Cubby yet");
+    await expect(answer).toContainText("Checking for similar items");
+    await answer.getByRole("button", { name: "Save product" }).click();
+    await expect(answer).toContainText("Checking for similar items first");
+    finish();
+    await expect(answer).toContainText("Is this a product you already have?");
+    await expect(answer).toContainText("Not saved yet.");
+    expect(clips).toHaveLength(0);
+
+    // A look that fails never blocks the save, and the member is told.
+    similar.check = "failed";
+    contexts.delete(PRODUCT_URL);
+    await popupFor(options, product);
+    await answer.getByRole("button", { name: "Save product" }).click();
+    await expect(answer).toContainText("Similar items weren’t checked.");
+    expect(clips).toHaveLength(1);
   } finally {
     await harness.cleanup();
   }

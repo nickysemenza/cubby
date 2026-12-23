@@ -641,7 +641,6 @@ test("listing URLs without structured metadata detect as products cleanly and kn
         cookCount: 2,
         lastCookedAt: "2026-11-10",
         hasCover: false,
-        pantry: null,
       },
     });
 

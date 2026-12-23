@@ -2158,6 +2158,19 @@ describe("Browser Companion guards", () => {
         })
       ).body as BrowserContextOut;
       expect(byNumber.purchase?.shortcode).toBe(shortcode);
+      // A new page answers at once and leaves the slow look to a second ask;
+      // a page that names an order is never compared with similar Products.
+      const page = { url: `https://${SHOP_HOST}/p/9`, title: "Synthetic item" };
+      expect((await context({ ...page, match: "exact" })).body).toMatchObject({
+        product: null,
+        similar: "pending",
+      });
+      expect(
+        (await context({ ...page, orderId: "777001", match: "exact" })).body,
+      ).not.toHaveProperty("similar");
+      expect((await context({ ...page, match: "similar" })).body).toMatchObject(
+        { fuzzyProduct: null, similar: "checked" },
+      );
       // Another member's browser never sees this member's order.
       expect(
         (

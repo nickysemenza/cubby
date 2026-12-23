@@ -123,6 +123,8 @@ export type MockCubby = {
   config: MockConfig;
   setConfig(edit: (config: MockConfig) => void): void;
   contexts: Map<string, Partial<MockContext>>;
+  /** How the separate look for similar items ends, and when. */
+  similar: { check: "checked" | "failed"; until: Promise<void> | null };
   investigations: BrowserInvestigateInput[];
   runStatuses: Map<string, BrowserRunStatusOut>;
   configResponses: number[];
@@ -209,6 +211,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     config: defaultConfig(),
     configVersion: 1,
     contexts: new Map<string, Partial<MockContext>>(),
+    similar: { check: "checked", until: null } as MockCubby["similar"],
     investigations: [] as BrowserInvestigateInput[],
     runStatuses: new Map<string, BrowserRunStatusOut>(),
     configResponses: [] as number[],
@@ -387,12 +390,16 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
   };
 
-  const answerContext = (path: string, body: unknown, send: Send) => {
+  const answerContext = async (path: string, body: unknown, send: Send) => {
     const input = accept(path, browserContextInput, body, send);
     if (!input) return;
     const match = [...state.contexts.entries()].find(([prefix]) =>
       input.url.startsWith(prefix),
     );
+    const known = match?.[1];
+    const found =
+      input.orderId || known?.purchase || known?.product || known?.recipe;
+    if (input.match === "similar") await state.similar.until;
     const host = new URL(input.url).hostname;
     const matchedShop = covers(shopAccount.vendorDomains, host);
     return reply(
@@ -403,7 +410,6 @@ export async function startMockCubby(): Promise<MockCubby> {
         orderStatus: input.orderId ? "missing" : null,
         product: null,
         fuzzyProduct: null,
-        similarProducts: [],
         recipe: null,
         fuzzyRecipe: null,
         vendor: matchedShop
@@ -420,7 +426,12 @@ export async function startMockCubby(): Promise<MockCubby> {
           : null,
         orderListDiff: null,
         recentProjects: [],
-        ...match?.[1],
+        ...known,
+        ...(input.match === "similar"
+          ? { similar: state.similar.check }
+          : input.match === "exact" && input.title && !found
+            ? { fuzzyProduct: null, fuzzyRecipe: null, similar: "pending" }
+            : {}),
       },
       send,
     );
@@ -887,6 +898,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       edit(state.config);
       state.configVersion += 1;
     },
+    similar: state.similar,
     get contexts() {
       return state.contexts;
     },

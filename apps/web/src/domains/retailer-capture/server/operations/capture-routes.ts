@@ -188,6 +188,7 @@ import {
   isRecordedInFull,
   matchesOrderVariant,
 } from "./order-enrichment";
+import { phaseLog } from "./phase-log";
 
 const gapLog = createLogger("purchase-gap");
 
@@ -1438,13 +1439,15 @@ export function captureDepsForDatabase(
       };
     },
     clip: async (grant, input, request) => {
+      const timing = phaseLog("clip");
       const settings = await readMemberSettings(db, grant.member);
+      timing.mark("settingsMs");
       const actor = actorFor(grant.member, request);
       try {
         return await handleClip(
           {
             deniedDomains: effectiveDeniedDomains(settings),
-            ports: {
+            ports: timing.timed({
               ...clipPorts(
                 db,
                 grant,
@@ -1452,7 +1455,7 @@ export function captureDepsForDatabase(
                 new Request("https://cubby.invalid/"),
               ),
               ...readers,
-            },
+            }),
           },
           input,
         );
@@ -1469,73 +1472,10 @@ export function captureDepsForDatabase(
             submitted,
           ).catch(() => undefined);
         }
+        timing.done({ destination: input.destination });
       }
     },
-    context: async (grant, input) => {
-      const crudServices = buildCrudServices(db);
-      return lookupContext(db, grant.member, input, {
-        getRecipePantry: async (shortcode) => {
-          const [avail] =
-            await crudServices.services.availability.getRecipesAvailability([
-              shortcode,
-            ]);
-          if (!avail) return null;
-          const ingredients = avail.ingredients.filter(
-            (row) => row.status !== "subrecipe",
-          );
-          let availableCount = 0;
-          let insufficientCount = 0;
-          let unknownCount = 0;
-          const missingNames: string[] = [];
-          const shortfalls: Array<{ name: string; needed: string | null }> = [];
-          for (const row of ingredients) {
-            if (row.status === "ok" || row.covered) availableCount++;
-            else if (row.status === "unconvertible") unknownCount++;
-            else {
-              insufficientCount++;
-              if (missingNames.length < 6) missingNames.push(row.name);
-              if (shortfalls.length < 8) {
-                let needed: string | null = null;
-                if (row.needValue !== null && row.basisUnit) {
-                  const diff = Math.max(
-                    0,
-                    row.needValue - (row.haveValue ?? 0),
-                  );
-                  if (diff > 0) {
-                    const rounded = Math.round(diff * 100) / 100;
-                    needed = `${rounded} ${row.basisUnit}`;
-                  }
-                } else if (row.need) {
-                  const rounded = Math.round(row.need.value * 100) / 100;
-                  needed = `${rounded} ${row.need.unit}`;
-                }
-                shortfalls.push({ name: row.name, needed });
-              }
-            }
-          }
-          const totalCount = ingredients.length;
-          const status =
-            totalCount === 0
-              ? "unknown"
-              : insufficientCount === 0 && unknownCount === 0
-                ? "ready"
-                : availableCount > 0
-                  ? "partial"
-                  : insufficientCount > 0
-                    ? "missing"
-                    : "unknown";
-          return {
-            status,
-            availableCount,
-            insufficientCount,
-            unknownCount,
-            totalCount,
-            missingNames,
-            shortfalls,
-          };
-        },
-      });
-    },
+    context: (grant, input) => lookupContext(db, grant.member, input),
     investigate: (grant, input) =>
       startBrowserInvestigateFromGrant(db, grant, input),
     runStatus: (grant, shortcode) =>

@@ -197,6 +197,7 @@ export async function embedTexts(
     interactive?: boolean;
     feature?: string;
     entity?: { entityKind: string; entityId: string };
+    cache?: boolean;
   },
   ports: EmbeddingPorts = productionEmbeddingPorts,
 ): Promise<number[][]> {
@@ -223,7 +224,7 @@ export async function embedTexts(
       {
         texts,
         dimensions: config.dimensions,
-        cache: ports === productionEmbeddingPorts,
+        cache: ports === productionEmbeddingPorts && opts?.cache !== false,
         embed: async (batch, observers) => {
           const response = await ports.fetchFor(metadata, observers)(
             `${gatewayBaseURL("workers-ai")}/run/${config.model}`,
@@ -298,6 +299,9 @@ async function produceQueryEmbedding(
     config: queryEmbeddingConfig,
     feature: SEMANTIC_QUERY_FEATURE.feature,
     operation: "queryEmbedding",
+    // The vector is already kept as an Answer, at the edge and in memory. The
+    // shared cache would add two Durable Object calls somebody waits on.
+    cache: false,
     interactive: input.interactive,
     ...(runId ? { runId: runEntityId.parse(runId) } : {}),
   });
