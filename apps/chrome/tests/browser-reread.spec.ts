@@ -2903,6 +2903,86 @@ test("product reads keep the visible label with its exact image variant", async 
   }
 });
 
+for (const failed of [false, true])
+  test(`a product read keeps a visible picture that ${failed ? "failed to load" : "is still loading"}`, async () => {
+    const harness = await launch("consented");
+    const { mock } = harness;
+    let finishRead = () => {};
+    const read = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    try {
+      mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      const { PNG } = await import("./mock-cubby.ts");
+      // The page's own request waits for the whole read; the worker's does not.
+      await harness.context.route(
+        "https://cdn.shop.example/slow/**",
+        async (route) => {
+          if (failed) return route.abort();
+          if (route.request().resourceType() === "image") await read;
+          await route
+            .fulfill({
+              contentType: "image/png",
+              body: PNG,
+              headers: { "Access-Control-Allow-Origin": "*" },
+            })
+            .catch(() => {});
+        },
+      );
+      const url = "https://store.example/products/cup";
+      const slow = "https://cdn.shop.example/slow";
+      await harness.serve(
+        url,
+        `<title>Stoneware cup</title>
+        <meta property="og:type" content="product">
+        <main><h1>Stoneware cup</h1><p>$12.00</p>
+        <p>${"A hand-thrown cup with a speckled glaze and a wide handle. ".repeat(8)}</p>
+        <img src="${slow}/cup.png" alt="Blue cup" width="240" height="240">
+        <img src="https://cdn.shop.example/side.png" alt="Cup from the side" width="210" height="210">
+        <img src="${slow}/hidden.png" alt="Hidden cup" width="240" height="240" style="display:none">
+        <img src="${slow}/no-box.png" alt="" style="display:block;width:0;height:0">
+        <img src="${slow}/icon.png" alt="Dishwasher safe" width="32" height="32">
+        <img src="${slow}/tracker.png" width="240" height="240">
+        <img alt="Cup without an address" width="240" height="240">
+        </main>`,
+      );
+      queueRead(mock, url, "store.example");
+      await connect(harness);
+      await expect.poll(() => mock.results.length).toBe(1);
+      const result = mock.results[0];
+      if (result?.outcome !== "completed") throw new Error("Missing detail");
+      // The loaded picture stays first.
+      expect(
+        result.observation.images.map(
+          ({ src, alt, width, stagedMediaKey }) => ({
+            src,
+            alt,
+            width,
+            uploaded: Boolean(stagedMediaKey),
+          }),
+        ),
+      ).toEqual([
+        {
+          src: "https://cdn.shop.example/side.png",
+          alt: "Cup from the side",
+          width: 240,
+          uploaded: true,
+        },
+        {
+          src: `${slow}/cup.png`,
+          alt: "Blue cup",
+          width: 0,
+          uploaded: !failed,
+        },
+      ]);
+    } finally {
+      finishRead();
+      await harness.cleanup();
+    }
+  });
+
 test("repair stages linked compact receipt photos beyond the gallery preview", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
