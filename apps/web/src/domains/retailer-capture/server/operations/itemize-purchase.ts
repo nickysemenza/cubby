@@ -112,6 +112,7 @@ import { checkRecordedPayment } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
+import { ORDER_READING } from "./link-products";
 import {
   assertSameRequest,
   lockRepairTarget,
@@ -345,7 +346,7 @@ async function readPageOnce(
       {
         runId,
         operationId: `order-reading:${digestValue(page)}`,
-        kind: "browser.order_reading",
+        kind: ORDER_READING,
         payload: { page: digestValue(page) },
       },
       () => read(page, { db, ...owner }),
