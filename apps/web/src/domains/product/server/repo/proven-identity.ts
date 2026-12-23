@@ -890,7 +890,7 @@ function identitySize(fields: ProvenIdentityFields) {
   return extractSizeFromText(identityNames(fields).join(" "));
 }
 
-export const hasApparelSignals = (fields: ProvenIdentityFields) =>
+const hasApparelSignals = (fields: ProvenIdentityFields) =>
   Boolean(fields.fit?.trim()) ||
   normalizeSizeSystem(fields.sizeSystem) !== null ||
   (Boolean(fields.size?.trim()) && !isNetQuantityText(fields.size));
@@ -901,7 +901,7 @@ const netQuantitiesOf = (fields: ProvenIdentityFields) =>
     isNetQuantityText(fields.size) ? fields.size : null,
   ]);
 
-export const flavorQualifiersOf = (fields: ProvenIdentityFields) =>
+const flavorQualifiersOf = (fields: ProvenIdentityFields) =>
   extractVariantQualifiers(
     identityNames(fields).map((name) =>
       stripBrandFromText(name, fields.brandName),

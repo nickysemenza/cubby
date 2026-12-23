@@ -660,14 +660,7 @@ function orderLineConvergenceIdentity(
 const linePackage = ({
   title,
   size,
-  sizeSystem,
-  fit,
-}: ExtractedPurchaseLine): PackageFields => ({
-  name: title,
-  size,
-  sizeSystem,
-  fit,
-});
+}: ExtractedPurchaseLine): PackageFields => ({ name: title, size });
 
 /** A pooled catalog candidate as a convergence identity. */
 function candidateConvergenceIdentity(candidate: {
@@ -843,9 +836,6 @@ function rankProductCandidates({
         name: candidate.name,
         aliases: candidateIdentity?.aliases,
         size: candidateIdentity?.size,
-        sizeSystem: candidateIdentity?.sizeSystem,
-        fit: candidateIdentity?.fit,
-        brandName: candidate.brandName,
       })
     )
       continue;

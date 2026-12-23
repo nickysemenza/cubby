@@ -8,21 +8,15 @@
 
 import {
   compareNetQuantities,
-  compareVariantQualifiers,
   extractNetQuantities,
-  extractVariantQualifiers,
   type NetQuantities,
 } from "./product-identity-variant-guards";
-import {
-  flavorQualifiersOf,
-  hasApparelSignals,
-  type ProvenIdentityFields,
-} from "./proven-identity";
+import type { ProvenIdentityFields } from "./proven-identity";
 
 /** An item's own words: its title and any separate package fields. */
 export type PackageFields = { name: string } & Pick<
   ProvenIdentityFields,
-  "aliases" | "size" | "sizeSystem" | "fit"
+  "aliases" | "size"
 >;
 
 /** Lowercase words only, as the resemblance query compares titles and Brands. */
@@ -144,7 +138,15 @@ const weightReadings = ({ weights, counts }: DeclaredSize) =>
     ]),
   );
 
-function sizeClearlyDiffers(line: PackageFields, candidate: PackageFields) {
+/**
+ * The one answer both an import's preview and its commit use, for a candidate
+ * whose Brand the line's title names (`titleNamesBrand`). Flavor is left to a
+ * member: title claims (`sweetened`, `gluten free`) read as flavors too often.
+ */
+export function isSeparatePackage(
+  line: PackageFields,
+  candidate: PackageFields,
+): boolean {
   const left = declaredSize(line);
   const right = declaredSize(candidate);
   if (
@@ -159,43 +161,4 @@ function sizeClearlyDiffers(line: PackageFields, candidate: PackageFields) {
   if (!comparable || weightsAgree(left.weights, right.weights))
     return countsClearlyDiffer(left.counts, right.counts);
   return !weightsAgree(weightReadings(left), weightReadings(right));
-}
-
-/**
- * Different flavors, ignoring the Brand's own words on both sides: a line
- * rarely has a brand field, and titles drop or respell the Brand
- * ("Pine-Acme", "Pine Acme").
- */
-function flavorDiffers(
-  line: PackageFields,
-  candidate: PackageFields,
-  brandName: string,
-) {
-  // Flavor words are also apparel colors (`lavender`, `mint`).
-  if (hasApparelSignals(line) || hasApparelSignals(candidate)) return false;
-  const brandWords = extractVariantQualifiers([brandName]);
-  const flavorsOf = (fields: PackageFields) =>
-    new Set(
-      [...flavorQualifiersOf({ ...fields, brandName })].filter(
-        (word) => !brandWords.has(word),
-      ),
-    );
-  return (
-    compareVariantQualifiers(flavorsOf(line), flavorsOf(candidate)) ===
-    "different"
-  );
-}
-
-/**
- * The one answer both an import's preview and its commit use, for a candidate
- * whose Brand the line's title names (`titleNamesBrand`).
- */
-export function isSeparatePackage(
-  line: PackageFields,
-  candidate: PackageFields & { brandName: string | null },
-): boolean {
-  return (
-    sizeClearlyDiffers(line, candidate) ||
-    flavorDiffers(line, candidate, candidate.brandName ?? "")
-  );
 }

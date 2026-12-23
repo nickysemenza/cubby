@@ -1653,8 +1653,6 @@ export async function createProvenProduct(
     const entry = {
       name: data.name,
       size: data.size,
-      sizeSystem: data.sizeSystem,
-      fit: data.fit,
       identifiers: desiredExternalIds,
     };
     const facts = await loadProductCreationFacts(tx, [entry]);

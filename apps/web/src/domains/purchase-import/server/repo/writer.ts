@@ -151,8 +151,6 @@ const lineProof = (line: ExtractedPurchaseLine, source: string) => ({
   line,
   name: line.title,
   size: line.size,
-  sizeSystem: line.sizeSystem,
-  fit: line.fit,
   identifiers: lineIdentifierRequests(source, line),
 });
 

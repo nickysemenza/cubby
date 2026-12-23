@@ -1052,9 +1052,9 @@ describe("member prepare and commit identity fences", () => {
     expect(await liveProductIds()).toHaveLength(2);
   });
 
-  // A new size or flavor waits for a member as if it were a duplicate, or a
+  // A new size waits for a member as if it were a duplicate, or a
   // line that never states its size forks the Product it describes.
-  describe("package size and flavor", () => {
+  describe("package size", () => {
     type Existing = Omit<Parameters<typeof existingProduct>[0], "brandId"> & {
       brand?: string;
     };
@@ -1099,11 +1099,6 @@ describe("member prepare and commit identity fences", () => {
         line: { title: "Acme CA100 Citric Acid 5 lb" },
       },
       {
-        difference: "flavor",
-        existing: { name: "Acme Protein Powder Vanilla" },
-        line: { title: "Acme Protein Powder Chocolate" },
-      },
-      {
         difference: "weight, 8 or 16 oz",
         existing: { name: "Acme Oat Bars 8 oz" },
         line: { title: "Acme Oat Bars 16 oz" },
@@ -1127,11 +1122,6 @@ describe("member prepare and commit identity fences", () => {
         difference: "count of one size, 32 or 64",
         existing: { name: "Acme Yard Sacks 30 Gal (32-Count)" },
         line: { title: "Acme Yard Sacks 30 Gal (64-Count)" },
-      },
-      {
-        difference: "roast, though Medium reads as a clothing size",
-        existing: { name: "Acme Dark Roast Coffee Beans" },
-        line: { title: "Acme Medium Roast Coffee Beans" },
       },
     ])(
       "creates a Product without review for a different $difference",
@@ -1265,14 +1255,9 @@ describe("member prepare and commit identity fences", () => {
         line: { title: "Acme Lamp Wicks 5-pack" },
       },
       {
-        reason: "the title spells the Brand without its hyphen",
-        existing: { brand: "Pine-Acme", name: "Pine-Acme Hand Soap Rose" },
-        line: { title: "Pine Acme Hand Soap Bar" },
-      },
-      {
-        reason: "the flavor words are clothing colors",
-        existing: { name: "Acme Camp Shirt Lavender", size: "M" },
-        line: { title: "Acme Camp Shirt Mint", size: "M" },
+        reason: "only the flavor differs",
+        existing: { name: "Acme Protein Powder Vanilla" },
+        line: { title: "Acme Protein Powder Chocolate" },
       },
     ])(
       "still refuses a new Product when $reason",
@@ -1290,22 +1275,6 @@ describe("member prepare and commit identity fences", () => {
         expect(await liveProductIds()).toEqual([held.id]);
       },
     );
-
-    // The line has no brand field, so only the Product says "honey" is a Brand.
-    it("keeps a shared style number for review when the Brand is a flavor word", async () => {
-      const held = await acme({
-        brand: "Honey Acme",
-        name: "HM100 Countertop Oven Chocolate",
-        model: "HM100",
-      });
-      const { prepared } = await prepareLine({
-        title: "Honey Acme HM100 Slow Cooker",
-      });
-      expect(prepared.orders[0]?.lines[0]).toMatchObject({
-        requiresProductResolution: true,
-        candidates: [expect.objectContaining({ productId: held.shortcode })],
-      });
-    });
 
     it("creates only the different size from a structured receipt", async () => {
       const { vendor } = await memberImportWorld(ctx.db, ctx.actor);

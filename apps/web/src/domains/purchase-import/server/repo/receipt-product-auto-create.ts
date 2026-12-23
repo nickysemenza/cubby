@@ -207,8 +207,6 @@ export async function ensureReceiptLineProducts(
       entry: {
         name,
         size: line.size,
-        sizeSystem: line.sizeSystem,
-        fit: line.fit,
         identifiers: lineIdentifierRequests(source, line),
       },
     });

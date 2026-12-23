@@ -108,7 +108,7 @@ export const findExactProductNameMatchesByName = async (
 /**
  * Live lexical review fence, one candidate list per entry in order. Brand and
  * item words can suggest a duplicate for review; a Product of a clearly
- * different size or flavor is another item, not a duplicate.
+ * different size is another item, not a duplicate.
  */
 export async function findProductIdentityReviewCandidates(
   db: Database | DrizzleTransaction,
@@ -127,8 +127,6 @@ export async function findProductIdentityReviewCandidates(
           model: product.model,
           aliases: product.aliases,
           size: product.size,
-          sizeSystem: product.sizeSystem,
-          fit: product.fit,
         })
         .from(product)
         .where(
