@@ -48,7 +48,6 @@ import {
 import {
   type AiRunContext,
   recordApplicationCacheHit,
-  askUsage,
 } from "~/server/ai/usage";
 import { traced } from "~/server/lib/effect-runtime";
 
@@ -881,11 +880,11 @@ async function runDecisionChoiceInternal(
       args.usage.db,
       {
         ...kind,
-        async produce(_input, owner) {
+        async produce() {
           const value = await runDecisionChoiceInternal(
             {
               ...args,
-              usage: askUsage(args.usage, owner),
+              usage: { ...args.usage, applicationCache: false },
             },
             pending,
           );
