@@ -598,14 +598,26 @@ function sameEntries<T>(
  * One reading may add the variant the page prints on the line under the item's
  * name. That line must label the variant: "Color: Navy" may follow the shirt,
  * but "Mug" above "Warmer / Coaster" is not the "Mug Warmer / Coaster".
+ * For a mail's lone item, the claim may be a printed line the reader added to,
+ * unless the reader's name is printed whole: that can be another item.
  */
-function sameTitle(lines: readonly string[], left: string, right: string) {
+function sameTitle(
+  lines: readonly string[],
+  left: string,
+  right: string,
+  lone: boolean,
+) {
   const [short, long] = [tokens(left), tokens(right)].toSorted(
     (a, b) => a.length - b.length,
   );
   if (!short) return false;
+  const printed = lines.map(tokens);
   return (
     short === long ||
+    (lone &&
+      tokens(right).startsWith(`${tokens(left)} `) &&
+      printed.includes(short) &&
+      !printed.includes(long!)) ||
     lines.some(
       (line, index) =>
         tokens(line) === short &&
@@ -666,7 +678,9 @@ export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
   { lines, cardEndings }: PageFacts,
+  mailed = false,
 ) {
+  const lone = mailed && claimed.lines.length === 1;
   const agree = (
     field: ItemizationField,
     same: boolean,
@@ -699,7 +713,7 @@ export function checkReadingsAgree(
   type Line = BrowserExtractedOrder["lines"][number];
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
-    ["title", (left, right) => sameTitle(lines, left.title, right.title)],
+    ["title", (left, right) => sameTitle(lines, left.title, right.title, lone)],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
     ["price", (left, right) => cents(left.amount, right.amount)],

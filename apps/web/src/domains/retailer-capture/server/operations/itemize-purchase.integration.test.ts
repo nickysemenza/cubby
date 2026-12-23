@@ -4388,6 +4388,70 @@ Manage your subscription in your account settings.`,
       },
     );
 
+    const NAME = "Pine Plan: Meal Tracker";
+    // The reader's own dash, and without the name's middle line.
+    const JOINED = `${NAME} \u2014 Monthly Subscription (Monthly)`;
+    it.each([
+      ["applied", "the name's first line", [NAME], [JOINED], ""],
+      [
+        "readings_disagree",
+        "more of the name than the reader",
+        [`${NAME} Subscription`],
+        [NAME],
+        "",
+      ],
+      ["readings_disagree", "part of a line", ["Pine Plan"], [JOINED], ""],
+      [
+        "readings_disagree",
+        "the first line of one of two items",
+        [NAME, "Oak tray"],
+        [JOINED, "Oak tray"],
+        "Oak tray\n$5.00\n",
+      ],
+      [
+        "readings_disagree",
+        "another item whose name starts the same",
+        [NAME],
+        [`${NAME} refill`],
+        `${NAME} refill\n`,
+      ],
+    ])(
+      "answers %s for a receipt whose claim gives %s",
+      async (answer, _what, claimed, given, more) => {
+        const home = await household();
+        const target = await bankPurchase(home, { amount: 11 });
+        const amounts = claimed.length > 1 ? [6, 5] : [11];
+        const titled = (titles: string[]) =>
+          titles.map((title, at) => line(title, amounts[at]!));
+        const order = { ...plan, lines: titled(claimed) };
+        const name = `${NAME}\nSubscription\nMonthly Subscription (Monthly)`;
+        const mail = await receive(home, target, {
+          text: receipt(`$${amounts[0]}.00\n${more}Subtotal\n$11.00`).replace(
+            "Pine plan, monthly",
+            name,
+          ),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: {
+            ...claimAsExtraction(order),
+            lines: claimAsExtraction({ ...order, lines: titled(given) }).lines,
+          },
+        });
+        const result = await itemize({ ...mail.cite, order });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+        const booked = await q()
+          .select({ name: expense.name })
+          .from(expense)
+          .where(
+            and(
+              eq(expense.purchaseId, target.id),
+              eq(expense.lineBasis, "item_line"),
+            ),
+          );
+        expect(booked).toEqual(answer === "applied" ? [{ name: NAME }] : []);
+      },
+    );
+
     it("dates an order without a printed day by the day its mail came", async () => {
       const home = await household();
       const target = await bankPurchase(home);

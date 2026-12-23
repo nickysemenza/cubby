@@ -625,7 +625,7 @@ async function writeItemization(
       )
     : reading.order;
   const read = withWholePayment(stated);
-  checkReadingsAgree(order, read, facts);
+  checkReadingsAgree(order, read, facts, mail !== null);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),

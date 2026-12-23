@@ -523,10 +523,36 @@ total or an amount paid or charged, the reader's total must now equal one of
 those amounts. When a mail names no total at all, the reader's is ignored.
 
 Pi with a stubbed reader then claimed a $20 receipt of this shape five times.
-Two were refused, because Pi gave only one of the item's two title lines. That
-still refuses. Pi and the real reader then ran together five times per price.
-The $20 item was booked 5 of 5 times and the $18 item refused 5 of 5 times. Pi
-gave the full title in all ten.
+Two were refused, because Pi gave only one of the item's two title lines. Pi and
+the real reader then ran together five times per price. The $20 item was booked
+5 of 5 times and the $18 item refused 5 of 5 times. Pi gave the full title in
+all ten.
+
+A name printed over three lines still failed on a real receipt: Pi gave the
+first line and the reader joined two of the three. The first printed line now
+passes for a receipt's only item. With a stubbed reader and a help page Pi may
+open, Pi sent the claim before any page in 7 of 10 runs. A clause that asks for
+the claim first made that 10 of 10.
+
+Pi and the real reader then ran five times per receipt with that clause. A
+trial prompt also said that a value the receipt leaves out does not lower
+`confidence`. Each cell gives the runs booked, then how Pi rated its claims:
+
+| Receipt, $20 paid               | Prompt in use           | With the trial sentence       |
+| ------------------------------- | ----------------------- | ----------------------------- |
+| $20 item                        | 1 of 5, 1 high 4 medium | 5 of 5, all high              |
+| $18 item                        | 0 of 5, 2 high 3 medium | 0 of 5, all high              |
+| $20 and $18, subtotal $20       | 0 of 5, 2 medium 3 low  | 0 of 5, all medium            |
+| $20 and $18, no subtotal        | 0 of 5, all low         | 0 of 5, 2 high 2 medium 1 low |
+| $20 item, title printed cut off | 0 of 5, 3 medium 2 low  | 3 of 5, all high              |
+
+The server's total check refused every receipt of rows two to four. The trial
+sentence is not in use, because it booked a cut-off title.
+
+**Proof gap.** No server check sees that a printed title is cut off. In four of
+five runs only Pi's own rating refused it. The same rating refuses most plain
+receipts of this shape, so the command above can fail. No real receipt and no
+real Run with several help pages has been repeated.
 
 ### Saving from the order page · J1, J9 and J12
 
