@@ -128,6 +128,12 @@ export function sharesTitleWord(title: string, name: string): boolean {
   return titleWords(title).some((word) => words.has(word));
 }
 
+/** Whether a name has the first such word of the title. */
+export function hasFirstWord(title: string, name: string): boolean {
+  const [first] = titleWords(title);
+  return !first || titleWords(name).includes(first);
+}
+
 const NUMBER_OR_SIZE =
   /((?:(?!x)\p{L}+)?\d+(?:[.,/]\d+)*\+?)(?=[\s-]*((?!x\b(?!\s*\d))\p{L}*))|(?<![\p{L}\p{N}'’]|\d\s)(?:(?:(?:x|extra)[\s-]*)*(?:small|large|[sl])|medium|m)(?![\p{L}\p{N}'’])/gu;
 
