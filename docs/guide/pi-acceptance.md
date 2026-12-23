@@ -457,6 +457,16 @@ With Pi Durable 1.10.0 and zero inline schema budget, the generated discovery se
 
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
 
+### Pi 1.11 · J3, J5
+
+The scripted Mail replay matched 7/7 synthetic cases on Pi 1.11.0 and Agents SDK
+0.38.1. It uses a scripted model, so live latency, cost and tool choice are
+unmeasured. Pi 1.11 tells the model to call an unloaded tool from a Code Mode
+script. A local harness run showed that advice on a write that scripts refuse, so
+Cubby drops the hint and keeps the plain unavailable error. Recheck Code Mode
+hooks on each Pi upgrade. After deployment, confirm that a session stored by
+Pi 1.10 opens and that a new Mail Run settles.
+
 ### Itemizing a bank placeholder · J1, J9 and J12
 
 A private repair Run gained its first write, `run.itemize_purchase`.
