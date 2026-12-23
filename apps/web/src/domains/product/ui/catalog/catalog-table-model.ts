@@ -46,6 +46,8 @@ interface CatalogFilterColumn {
   readonly key: string;
   readonly label: string;
   readonly options: readonly string[];
+  /** Each cell text to the option that stands for it. */
+  readonly optionOf: ReadonlyMap<string, string>;
 }
 
 export type CatalogDisplayEntry =
@@ -106,6 +108,22 @@ export function specSortKey(columnKey: string): CatalogSortKey {
   return `${SPEC_KEY_PREFIX}${columnKey}`;
 }
 
+/** Letter sizes in wearing order, below every measured value. */
+const LETTER_SIZE_ORDER = new Map(
+  [
+    ["xxs", "2xs"],
+    ["xs", "x-small", "extra small"],
+    ["s", "sm", "small"],
+    ["m", "med", "medium"],
+    ["l", "lg", "large"],
+    ["xl", "x-large", "extra large"],
+    ["xxl", "2xl", "xx-large"],
+    ["xxxl", "3xl"],
+  ].flatMap((names, index, sizes) =>
+    names.map((name) => [name, index - sizes.length] as const),
+  ),
+);
+
 export function normalizeSpecCell(
   cell: CatalogRowOut["specs"][string] | undefined,
 ): NormalizedSpecCell {
@@ -114,7 +132,7 @@ export function normalizeSpecCell(
   const sortValue =
     typeof cell.sortValue === "number" && Number.isFinite(cell.sortValue)
       ? cell.sortValue
-      : null;
+      : (LETTER_SIZE_ORDER.get(trimmed.toLowerCase()) ?? null);
   return {
     text: trimmed.length > 0 ? trimmed : null,
     sortValue: trimmed.length > 0 ? sortValue : null,
@@ -179,7 +197,8 @@ export function resolveCatalogColumns(
 
 /**
  * Collect filter chip columns for visible columns that have 2 to 12 distinct
- * values, only when the table has at least 8 rows.
+ * values, only when the table has at least 8 rows. Texts for one value ("M" and
+ * "MEDIUM", "5" and "5-Pack") share one chip, labelled with the commonest text.
  */
 export function collectSpecFilterColumns(
   table: CatalogTableSectionOut,
@@ -191,24 +210,33 @@ export function collectSpecFilterColumns(
 
   const columns: CatalogFilterColumn[] = [];
   for (const column of specColumns) {
-    const values = new Map<string, number | null>();
+    const values = new Map<
+      string,
+      { sortValue: number | null; texts: Map<string, number> }
+    >();
     for (const row of table.rows) {
       const { text, sortValue } = normalizeSpecCell(row.specs[column.key]);
       if (text == null) continue;
-      const existing = values.get(text);
-      if (existing === undefined) {
-        values.set(text, sortValue);
-      } else if (
-        sortValue !== null &&
-        (existing === null || sortValue < existing)
-      ) {
-        values.set(text, sortValue);
-      }
+      const key =
+        sortValue === null
+          ? normalizeForSizeMatch(text)
+          : `= ${Math.round(sortValue * 10_000)}`;
+      const value = values.get(key) ?? { sortValue, texts: new Map() };
+      value.texts.set(text, (value.texts.get(text) ?? 0) + 1);
+      values.set(key, value);
     }
     if (values.size < MIN_FILTER_VALUES || values.size > MAX_FILTER_VALUES) {
       continue;
     }
-    const options = [...values.entries()]
+    const optionOf = new Map<string, string>();
+    const options = [...values.values()]
+      .map(({ sortValue, texts }) => {
+        const [option] = [...texts].reduce((best, next) =>
+          next[1] > best[1] ? next : best,
+        );
+        for (const text of texts.keys()) optionOf.set(text, option);
+        return [option, sortValue] as const;
+      })
       .sort(([textA, numA], [textB, numB]) => {
         if (numA !== null && numB !== null && numA !== numB) {
           return numA - numB;
@@ -221,7 +249,7 @@ export function collectSpecFilterColumns(
         });
       })
       .map(([text]) => text);
-    columns.push({ key: column.key, label: column.label, options });
+    columns.push({ key: column.key, label: column.label, options, optionOf });
   }
 
   return columns;
@@ -271,11 +299,13 @@ export function countActiveFilters(filters: CatalogFilterState): number {
 function rowMatchesFilters(
   row: CatalogRowOut,
   filters: CatalogFilterState,
+  optionOf: ReadonlyMap<string, ReadonlyMap<string, string>>,
 ): boolean {
   for (const [columnKey, selected] of Object.entries(filters)) {
     if (selected.size === 0) continue;
     const { text } = normalizeSpecCell(row.specs[columnKey]);
-    if (text === null || !selected.has(text)) return false;
+    if (text === null) return false;
+    if (!selected.has(optionOf.get(columnKey)?.get(text) ?? text)) return false;
   }
   return true;
 }
@@ -377,7 +407,15 @@ export function filterAndSortCatalogTable(
   filters: CatalogFilterState,
   sort: CatalogSortState | null,
 ): CatalogProcessedTable {
-  const filtered = table.rows.filter((row) => rowMatchesFilters(row, filters));
+  const optionOf = new Map(
+    collectSpecFilterColumns(table).map((column) => [
+      column.key,
+      column.optionOf,
+    ]),
+  );
+  const filtered = table.rows.filter((row) =>
+    rowMatchesFilters(row, filters, optionOf),
+  );
 
   if (sort) {
     const sorted =

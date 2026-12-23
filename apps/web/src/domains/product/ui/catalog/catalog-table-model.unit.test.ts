@@ -198,6 +198,25 @@ describe("catalog-table-model", () => {
         "12 mm",
       ]);
     });
+
+    it("gives texts for one value one chip, in wearing order, and filters by all of them", () => {
+      const sizes = ["L", "MEDIUM", "M", "M", "SM", "S", "S", "15R US"];
+      const table = makeTableWithRows(
+        sizes.length,
+        (i) => ({ size: { text: sizes[i]!, sortValue: null } }),
+        [{ key: "size", label: "Size", kind: "text", align: "start" }],
+      );
+      expect(collectSpecFilterColumns(table)[0]!.options).toEqual([
+        "S",
+        "M",
+        "L",
+        "15R US",
+      ]);
+      expect(
+        filterAndSortCatalogTable(table, { size: new Set(["M"]) }, null)
+          .matchingRowCount,
+      ).toBe(3);
+    });
   });
 
   describe("repeated-size rule", () => {
