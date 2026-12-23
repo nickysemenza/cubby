@@ -61,6 +61,37 @@ export function verifiedFacts(
   return facts;
 }
 
+/** Notation aside, what one stated value says: "16 oz" is "16 Ounce". */
+function statedValue(value: string): string {
+  const { quantities } = declaredSize({
+    name: value,
+    size: null,
+    aliases: null,
+  });
+  return quantities.size
+    ? JSON.stringify([...quantities].sort(([a], [b]) => a.localeCompare(b)))
+    : plain(value)
+        .replace(/[”"″]/gu, " in")
+        .replace(/[^\p{L}\p{N}/]+/gu, " ")
+        .trim();
+}
+
+/**
+ * Whether these Products state at least two different versions. Ones that all
+ * state the same, or nothing, are duplicates or look-alikes, not versions.
+ */
+export const statesVersions = (members: readonly ProductGroupFacts[]) =>
+  new Set(
+    members.map((facts) =>
+      JSON.stringify(
+        productGroupFactKey.options.map((key) => {
+          const fact = facts[key];
+          return fact ? statedValue(fact.value) : null;
+        }),
+      ),
+    ),
+  ).size > 1;
+
 type PricedMember = FactColumns & {
   id: string;
   facts: ProductGroupFacts;
