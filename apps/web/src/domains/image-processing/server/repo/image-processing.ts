@@ -65,6 +65,7 @@ import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
+  cloudProcessorRevision,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/domains/image-processing/server/repo/processor-policy";
 import { readConfirmedDescription } from "~/domains/image/server/repo/image-description-read";
@@ -428,6 +429,7 @@ export async function findCachedImageDescriptionAnalysis(
 export async function createImageProcessingJob(
   db: Database,
   input: JobIdentity & { derivativeId?: string | null },
+  options: { replaceOutdated?: boolean } = {},
 ): Promise<ImageJobId | null> {
   return withTransaction(db, async (tx) => {
     const [liveImage] = await tx
@@ -440,6 +442,23 @@ export async function createImageProcessingJob(
       liveImage.sha256 !== input.sourceContentHash
     )
       return null;
+
+    // A finished job keeps its own answer; a new job runs the current processor.
+    // An unfinished one is left alone: its next claim moves to that processor.
+    if (options.replaceOutdated)
+      await tx
+        .update(imageProcessingJob)
+        .set({ supersededAt: new Date() })
+        .where(
+          and(
+            eq(imageProcessingJob.imageId, input.imageId),
+            eq(imageProcessingJob.kind, input.kind),
+            ne(imageProcessingJob.processorRevision, input.processorRevision),
+            ne(imageProcessingJob.state, "pending"),
+            isNull(imageProcessingJob.supersededAt),
+            notDeleted(imageProcessingJob),
+          ),
+        );
 
     const job = await ensureImageProcessingJob(tx, {
       ...input,
@@ -1051,6 +1070,12 @@ export async function claimImageProcessingJob(
         candidate;
       const attemptId = crypto.randomUUID();
       const leaseExpiresAt = new Date(now.getTime() + input.leaseMs);
+      // A cloud job queued before a processor change runs the current one, so
+      // its result must be recorded, and adopted, under that revision.
+      const processorRevision =
+        (candidate.lane === "cloud"
+          ? cloudProcessorRevision(candidate.kind)
+          : null) ?? candidate.processorRevision;
       // A cloud attempt that provably never left the provider does not spend a failure on reclaim.
       const previousCloudUnsent = await isPreviousCloudAttemptUnsent(
         tx,
@@ -1126,6 +1151,7 @@ export async function claimImageProcessingJob(
         .update(imageProcessingJob)
         .set({
           attemptId,
+          processorRevision,
           dispatchedAt: now,
           leaseUntil: leaseExpiresAt,
           waitReason: null,
@@ -1161,7 +1187,7 @@ export async function claimImageProcessingJob(
         imageId: parseEntityId("image", candidate.imageId),
         kind: candidate.kind,
         sourceContentHash: candidate.sourceContentHash,
-        processorRevision: candidate.processorRevision,
+        processorRevision,
         originalKey: candidate.originalKey,
         originalContentType: candidate.originalContentType,
         runId: candidate.runId,
@@ -2430,14 +2456,11 @@ export async function getImageProcessingReadProjection(
         jobs.find(
           (job) =>
             job.kind === "describe_image" &&
-            job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+            job.processorRevision !==
+              IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
         )?.state ?? null,
       identification:
-        jobs.find(
-          (job) =>
-            job.kind === "identify_image" &&
-            job.processorRevision === IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
-        )?.state ?? null,
+        jobs.find((job) => job.kind === "identify_image")?.state ?? null,
     },
     analyses,
     correction: correction

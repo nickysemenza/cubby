@@ -77,7 +77,10 @@ export const imageProcessingHandlers = implementOperationDomain(
     retry: async (context, input) =>
       retryImageProcessingFailures(context.db, input),
     schedule: async (context, input) =>
-      persistImageProcessingSubmission(context.db, input),
+      persistImageProcessingSubmission(context.db, {
+        ...input,
+        reidentify: true,
+      }),
     evaluateAppleDescription: async (context, input) =>
       persistAppleImageDescriptionSubmission(context.db, input),
   },

@@ -206,6 +206,18 @@ export const IMAGE_IDENTIFICATION_PROCESSOR_REVISION = stableProcessorRevision(
 );
 
 /**
+ * The revision a cloud attempt runs, whatever revision its job was queued
+ * under. Null for a kind the server never runs.
+ */
+export function cloudProcessorRevision(
+  kind: ImageProcessingJobKind,
+): number | null {
+  if (kind === "identify_image") return IMAGE_IDENTIFICATION_PROCESSOR_REVISION;
+  if (kind === "describe_image") return IMAGE_DESCRIPTION_PROCESSOR_REVISION;
+  return null;
+}
+
+/**
  * Companions take subject lifts and explicit Apple comparisons. The server
  * runs identification and the default description.
  */

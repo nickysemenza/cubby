@@ -32,6 +32,7 @@ import * as externalFetch from "~/server/external-fetch";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
+  getImageProcessingReadProjection,
 } from "./image-processing";
 import { assignImageProcessingExecutor } from "./image-processing-history";
 import { persistImageProcessingSubmission } from "./image-processing-submission";
@@ -156,6 +157,66 @@ describe("independent durable image identification", () => {
       state: "pending",
       attempts: 0,
     });
+  });
+
+  it("runs an earlier model's finished identification again only when asked", async () => {
+    const { row, identification } = await setup();
+    const imageId = parseEntityId("image", row.id);
+    const outdated = IMAGE_IDENTIFICATION_PROCESSOR_REVISION + 1;
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({ state: "ready", processorRevision: outdated })
+      .where(eq(imageProcessingJob.id, identification.id));
+    const schedule = async (reidentify?: boolean) =>
+      (
+        await persistImageProcessingSubmission(ctx.db, {
+          id: row.shortcode,
+          kinds: ["identify_image"],
+          reidentify,
+        })
+      ).jobIds;
+    const state = async () =>
+      (await getImageProcessingReadProjection(ctx.db, imageId)).status
+        .identification;
+
+    expect(await schedule()).toEqual([identification.id]);
+    expect(await state()).toBe("ready");
+
+    const rerun = await schedule(true);
+    expect(rerun).toHaveLength(1);
+    expect(rerun).not.toEqual([identification.id]);
+    expect(await state()).toBe("pending");
+    // Asking twice waits for the same job.
+    expect(await schedule(true)).toEqual(rerun);
+
+    const claimed = await lease(rerun[0]!);
+    expect(
+      (
+        await completeImageProcessingJob(
+          ctx.db,
+          completion(rerun[0]!, claimed.attemptId),
+        )
+      ).adopted,
+    ).toBe(true);
+    // The current model's answer is reused.
+    expect(await schedule(true)).toEqual(rerun);
+  });
+
+  it("adopts the result of a job queued before the model changed", async () => {
+    const { identification } = await setup();
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({ processorRevision: IMAGE_IDENTIFICATION_PROCESSOR_REVISION + 1 })
+      .where(eq(imageProcessingJob.id, identification.id));
+    const claimed = await lease(identification.id);
+    expect(
+      (
+        await completeImageProcessingJob(
+          ctx.db,
+          completion(identification.id, claimed.attemptId),
+        )
+      ).adopted,
+    ).toBe(true);
   });
 
   it("reuses only a verified snapshot for the current source, never staging or old source bytes", async () => {

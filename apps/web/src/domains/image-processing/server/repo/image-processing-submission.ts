@@ -87,7 +87,7 @@ export async function ensureCurrentImageWork(
     "describe_image",
     "subject_lift",
   ],
-  options: { automatic?: boolean } = {},
+  options: { automatic?: boolean; reidentify?: boolean } = {},
 ): Promise<ImageJobId[]> {
   const automatic = options.automatic !== false;
   let effectiveKinds = [...new Set(kinds)];
@@ -99,13 +99,20 @@ export async function ensureCurrentImageWork(
   }
   const jobIds: ImageJobId[] = [];
   for (const kind of effectiveKinds) {
-    const id = await createImageProcessingJob(db, {
-      imageId,
-      kind,
-      sourceContentHash,
-      processorRevision: PROCESSORS[kind],
-      runId,
-    });
+    const id = await createImageProcessingJob(
+      db,
+      {
+        imageId,
+        kind,
+        sourceContentHash,
+        processorRevision: PROCESSORS[kind],
+        runId,
+      },
+      {
+        replaceOutdated:
+          options.reidentify === true && kind === "identify_image",
+      },
+    );
     if (id) jobIds.push(id);
   }
   return jobIds;
@@ -239,6 +246,11 @@ export async function persistImageProcessingSubmission(
     id: string;
     kinds: readonly ImageProcessingJobKind[];
     automatic?: boolean;
+    /**
+     * Someone asked for this image: a finished identification from an earlier
+     * model runs again. Cubby's own scheduling leaves it unset and reuses it.
+     */
+    reidentify?: boolean;
     submission?: { id: string; publicId: string };
     /** The Run that requested this submission, when the caller has one. */
     runId?: RunId | null;
@@ -254,7 +266,10 @@ export async function persistImageProcessingSubmission(
       source.sha256,
       input.runId,
       input.kinds,
-      { automatic: input.automatic === true },
+      {
+        automatic: input.automatic === true,
+        reidentify: input.reidentify,
+      },
     );
     if (submission)
       await attachSubmissionJobs(tx, submission.id, unique, existingIds);
