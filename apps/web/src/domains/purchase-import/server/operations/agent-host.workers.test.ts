@@ -1662,7 +1662,7 @@ describe("coordinator idle settlement", () => {
         model: "gemini-4-carbon",
         status: "failed",
       },
-      { provider: "openai", model: "gpt-6.1-sol", status: "failed" },
+      { provider: "openai", model: "gpt-6.2-sol", status: "failed" },
     ]);
     expect(nonFunding401.fundingUnavailable).toBe("");
 
@@ -1683,7 +1683,7 @@ describe("coordinator idle settlement", () => {
         model: "gemini-4-carbon",
         status: "failed",
       },
-      { provider: "openai", model: "gpt-6.1-sol", status: "failed" },
+      { provider: "openai", model: "gpt-6.2-sol", status: "failed" },
     ]);
     expect(paid403BalanceEmpty.fundingUnavailable).toBe("op-funding-check");
   });

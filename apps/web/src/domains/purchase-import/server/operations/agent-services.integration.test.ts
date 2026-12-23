@@ -206,7 +206,7 @@ beforeEach(() => {
     String(input).includes("models.dev")
       ? Response.json({
           openai: {
-            models: { "gpt-6.1-sol": { cost: { input: 2, output: 10 } } },
+            models: { "gpt-6.2-sol": { cost: { input: 2, output: 10 } } },
           },
         })
       : realFetch(input, init),
@@ -10740,7 +10740,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       },
     ))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.1-sol");
+    const model = models.getModel("openai", "gpt-6.2-sol");
     if (!model) throw new Error("The fixture model must be declared");
     const message = await models.complete(model, { messages: [] });
     const accounting = piTokenUsage(message);
@@ -11018,7 +11018,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       const usageInput = (eventId: string) => ({
         eventId,
         provider: "openai" as const,
-        model: "gpt-6.1-sol",
+        model: "gpt-6.2-sol",
         feature: "purchase_import_agent" as const,
         operation: "agent.generation",
         attempt: 1,

@@ -70,7 +70,7 @@ describe("inference funding", () => {
       const query: GatewayQuery =
         provider === "openai"
           ? {
-              model: "gpt-6.1-sol",
+              model: "gpt-6.2-sol",
               input: [],
               stream: true,
               reasoning: { effort: "high" },
@@ -129,7 +129,7 @@ describe("inference funding", () => {
         funding === "paid" ? "cubby" : null,
       );
       expect(query.model).toBe(
-        provider === "openai" ? "gpt-6.1-sol" : "claude-sonnet-5-6",
+        provider === "openai" ? "gpt-6.2-sol" : "claude-sonnet-5-6",
       );
       expect(await sent?.json()).toEqual(
         funding === "paid"
@@ -137,7 +137,7 @@ describe("inference funding", () => {
               ...query,
               model:
                 provider === "openai"
-                  ? "openai/gpt-6.1-sol"
+                  ? "openai/gpt-6.2-sol"
                   : "anthropic/claude-sonnet-5.6",
             }
           : query,

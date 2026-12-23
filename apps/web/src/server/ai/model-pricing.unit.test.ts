@@ -79,8 +79,8 @@ describe("ai.modelPricing", () => {
     expect(result.catalogAvailable).toBe(false);
 
     const byModel = new Map(result.items.map((item) => [item.model, item]));
-    expect(byModel.get("gpt-6.1-sol")?.pricingSource).toBe("pi_sdk");
-    expect(byModel.get("gpt-6.1-sol")?.tiers[0]).toMatchObject({
+    expect(byModel.get("gpt-6.2-sol")?.pricingSource).toBe("pi_sdk");
+    expect(byModel.get("gpt-6.2-sol")?.tiers[0]).toMatchObject({
       inputTokensAbove: 272_000,
     });
     expect(byModel.get("typesafe/jev")).toMatchObject({

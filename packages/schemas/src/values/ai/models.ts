@@ -30,7 +30,7 @@ export const CHAT_PROVIDERS = {
     models: {
       fast: "gpt-6-luna",
       standard: "gpt-6.1-terra",
-      quality: "gpt-6.1-sol",
+      quality: "gpt-6.2-sol",
     },
     paidEndpoint: ["responses", "responses"],
   },

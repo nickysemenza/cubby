@@ -87,7 +87,7 @@ describe("createCubbyGatewayFetch", () => {
       expect(requests).toEqual([
         {
           path: "/openai/responses",
-          body: expect.objectContaining({ model: "gpt-6.1-sol", input: [] }),
+          body: expect.objectContaining({ model: "gpt-6.2-sol", input: [] }),
           credit: null,
         },
       ]);
@@ -114,7 +114,7 @@ describe("createCubbyGatewayFetch", () => {
         recorder: createContextRecorder(),
       }))
         models.setProvider(provider);
-      const selected = cubbyAgentModel("gpt-6.1-sol");
+      const selected = cubbyAgentModel("gpt-6.2-sol");
       const model = models.getModel(selected.provider, selected.modelId);
       if (!model) throw new Error("Missing test model");
 
@@ -207,7 +207,7 @@ describe("createCubbyGatewayFetch", () => {
       }))
         models.setProvider(provider);
       allowPaid = !includedOnly;
-      const selected = cubbyAgentModel("gpt-6.1-sol");
+      const selected = cubbyAgentModel("gpt-6.2-sol");
       const model = models.getModel(selected.provider, selected.modelId);
       if (!model) throw new Error("Missing test model");
       for (const search of [false, true]) {
@@ -281,7 +281,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const selected = cubbyAgentModel("gpt-6.1-sol");
+    const selected = cubbyAgentModel("gpt-6.2-sol");
     const model = models.getModel(selected.provider, selected.modelId);
     if (!model) throw new Error("Missing test model");
     const result = await models.completeSimple(
@@ -372,7 +372,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const selected = cubbyAgentModel("gpt-6.1-sol");
+    const selected = cubbyAgentModel("gpt-6.2-sol");
     const model = models.getModel(selected.provider, selected.modelId);
     if (!model) throw new Error("Missing test model");
     const result = await models.complete(
@@ -418,7 +418,7 @@ describe("createCubbyGatewayFetch", () => {
       "https://api.openai.com/v1/responses",
       {
         method: "POST",
-        body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
+        body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
       },
     );
     expect(response.status).toBe(429);
@@ -457,7 +457,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.1-sol");
+    const model = models.getModel("openai", "gpt-6.2-sol");
     if (!model) throw new Error("Missing test model");
     const stream = models.stream(model, { messages: [] });
     let terminalCost: number | undefined;
@@ -553,7 +553,7 @@ describe("createCubbyGatewayFetch", () => {
         onTransport: (transport) => transports.push(transport),
       }))
         models.setProvider(provider);
-      const model = models.getModel("openai", "gpt-6.1-sol");
+      const model = models.getModel("openai", "gpt-6.2-sol");
       if (!model) throw new Error("Missing test model");
       const stream = models.stream(model, {
         messages: [
@@ -599,7 +599,7 @@ describe("createCubbyGatewayFetch", () => {
       onResponse: (info) => observed.push(info),
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.1-sol");
+    const model = models.getModel("openai", "gpt-6.2-sol");
     if (!model) throw new Error("Missing test model");
     const message = await models.complete(model, { messages: [] });
     expect(message.usage.cost.total).toBe(0);
@@ -648,7 +648,7 @@ describe("createCubbyGatewayFetch", () => {
       },
     }))
       models.setProvider(provider);
-    const model = models.getModel("openai", "gpt-6.1-sol");
+    const model = models.getModel("openai", "gpt-6.2-sol");
     if (!model) throw new Error("Missing test model");
     const failed = await models.complete(
       model,
@@ -681,7 +681,7 @@ describe("createCubbyGatewayFetch", () => {
     });
     const response = await gatewayFetch(
       "https://ai-gateway.invalid/openai/responses",
-      { method: "POST", body: JSON.stringify({ model: "gpt-6.1-sol" }) },
+      { method: "POST", body: JSON.stringify({ model: "gpt-6.2-sol" }) },
     );
     expect(response.status).toBe(502);
     expect(await response.text()).toMatch(/connection reset/);

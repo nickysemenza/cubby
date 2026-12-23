@@ -156,7 +156,7 @@ describe("gateway required subscription", () => {
   const url = `${gatewayBaseURL("openai")}/responses`;
   const init = {
     method: "POST",
-    body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
+    body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
   };
 
   it.each([16_384, 16_385])(
@@ -884,7 +884,7 @@ describe("runProviderGateway paid chat routing", () => {
     });
 
   it.each([
-    ["openai", "responses", "gpt-6.1-sol", "responses", "gpt-6.1-sol"],
+    ["openai", "responses", "gpt-6.2-sol", "responses", "gpt-6.2-sol"],
     [
       "anthropic",
       "v1/messages?beta=true",
@@ -911,14 +911,14 @@ describe("runProviderGateway paid chat routing", () => {
     const response = await dispatch(
       "openai",
       "responses",
-      "gpt-6.1-sol",
+      "gpt-6.2-sol",
       new Headers({ [header]: value }),
     );
     expect(await response.json()).toEqual({
       url: "https://gateway.ai.cloudflare.com/v1/example/cubby/openai/responses",
       auth: null,
       gatewayAuth: "Bearer example-token",
-      body: { model: "gpt-6.1-sol", messages: [] },
+      body: { model: "gpt-6.2-sol", messages: [] },
     });
   });
 
