@@ -178,7 +178,11 @@ import {
   lookupContext,
   matchProduct,
 } from "./context-lookup";
-import { enrichOrderLines, matchesOrderVariant } from "./order-enrichment";
+import {
+  enrichOrderLines,
+  isRecordedInFull,
+  matchesOrderVariant,
+} from "./order-enrichment";
 
 const gapLog = createLogger("purchase-gap");
 
@@ -550,6 +554,7 @@ function clipPorts(
       clipPurchaseOf(
         await readMemberPurchaseByShortcode(db, member, shortcode),
       ),
+    isRecordedInFull: (known, order) => isRecordedInFull(db, known, order),
     enrichOrder: (input) =>
       enrichOrderLines(
         {

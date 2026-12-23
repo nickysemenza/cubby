@@ -33,6 +33,7 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
       status: financialTransaction.status,
       account: financialAccount,
       amountMinor: financialTransactionAllocation.amountMinor,
+      chargeMinor: financialTransaction.amount,
     })
     .from(financialTransactionAllocation)
     .innerJoin(
@@ -49,10 +50,10 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
         notDeleted(financialTransactionAllocation),
       ),
     );
-  return rows.map(({ account, date, postedDate, status, amountMinor }) => {
+  return rows.map(({ date, postedDate, ...payment }) => {
     const paidAt = date ?? postedDate;
-    const known = cardLastFoursOn(account.cardNumbers, paidAt);
-    return { account, paidAt, status, amountMinor, known };
+    const known = cardLastFoursOn(payment.account.cardNumbers, paidAt);
+    return { ...payment, paidAt, known };
   });
 }
 
