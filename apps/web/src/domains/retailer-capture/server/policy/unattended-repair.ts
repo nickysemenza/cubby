@@ -16,7 +16,8 @@ import { foldTitle } from "./order-item-evidence";
  * nothing but its own purchase. The stored trigger is the only mark, so resuming a Run cannot
  * widen it. A member's restart makes a manual Run. Nothing has shown yet whose
  * login the browser has. Only an order page that matches the recorded payment in
- * full does, so nothing is saved before.
+ * full does, or before any payment the mail in which its store confirmed the
+ * order to the member. Nothing is saved before.
  */
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;

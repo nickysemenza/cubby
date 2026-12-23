@@ -547,12 +547,27 @@ vendor.
 The same setting has an `unattended` flag. It is off until a member
 turns it on, and covers only that member and their own browsers. The household
 stop stays above it. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
-items. The Purchase needs a recorded payment, and the order page itself has to
+items. The Purchase needs a recorded payment or, before it, the mail described below, and the order page itself has to
 show whose login it is: its number, date, total and
 card must all match before anything is saved. The page has to print one card
 in the payment itself and one clear total, and the order's day may be at most a week before the recorded date. If
 others use that card too, the items are filled and the store account stays
-empty. The proof holds for that one dispatch and payment: every read of the
+empty.
+
+Before any payment is recorded, one mail can take its place: the store's own
+order confirmation in that member's mailbox. The mail provider must have
+confirmed the sender by DMARC, the copy must not be a forwarded one, and the
+Purchase's number, total and date must be the mail's. A mail that prints no order
+date counts for the household day it came on, without tolerance, so an order placed just before
+midnight waits for its payment. The page then has to show the same number, date
+and total, but need not name a card, and the store account stays empty. A
+second confirmation, a cancellation, a refund or a mail about the order that is not settled
+yet makes it wait. Once a payment is recorded, only the payment counts. A later
+charge of the exact total leaves the items and their undo as they are. A
+charge of another amount is booked on a Purchase of its own, and shows as a settlement
+mismatch once it is linked to the order.
+
+The proof holds for that one dispatch and payment: every read of the
 page, before and after the items are saved, has to show the same total and card.
 A later dispatch does not read the page again. Such a Run makes the same changes as any other except a cover, for that one Purchase alone,
 and asks its owner where only they can decide. The order page must stay
@@ -566,7 +581,7 @@ The order number has to be a part of the address's path. If it is only in the
 query, the vendor needs a saved order list address, which the order page must
 differ from. Any other store waits for a
 member. Everything the Run started on is checked again before each page, model
-request and write: the flag, the payment, the member's
+request and write: the flag, the payment or mail, the member's
 blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
 Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things

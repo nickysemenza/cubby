@@ -5,7 +5,7 @@ import {
   type BrowserEvidenceRunInput,
   type PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -46,7 +46,13 @@ import {
 } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { purchaseFinancialMismatch } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
+import {
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+} from "~/domains/mail/server/repo/order-mail-content-storage";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import {
@@ -54,8 +60,14 @@ import {
   browserRepairExtension,
 } from "~/domains/purchase-agent/server/service/browser-tools";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import {
+  mailSource,
+  memberImport,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
+import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -69,7 +81,11 @@ import {
 } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
@@ -82,6 +98,7 @@ import {
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor, vendorAccount } from "~/server/db/schema";
 import {
@@ -92,6 +109,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   image,
+  orderMail,
   orderMailEvent,
   purchase,
   run,
@@ -2382,6 +2400,22 @@ describe("a repair Run that Cubby starts by itself", () => {
       const day = shiftPlainDate(target.date!, -lag);
       const { card, charge } = await pay(home, target, day);
       if (tip) await chargedApart(home, target, charge, tip);
+      const read = await readPage(home, target, day, { ending, tip, printed });
+      return { home, target, charge, card, ...read };
+    }
+
+    /** Start the Run of an order, read its page, and get ready to save it. */
+    async function readPage(
+      home: Awaited<ReturnType<typeof household>>,
+      target: { id: PurchaseId; shortcode: string },
+      /** The order's day as its page prints it. */
+      day: string,
+      {
+        ending,
+        tip,
+        printed,
+      }: { ending: string; tip: number; printed: string },
+    ) {
       const code = await home.admit();
       const active = await load(code);
       await visit(code, pageOf("SYN-1001"));
@@ -2462,18 +2496,447 @@ ${printed}`;
             ),
           },
         );
-      return {
-        home,
-        target,
-        code,
-        charge,
-        card,
-        itemize,
-        enter,
-        pageRef,
-        text,
-      };
+      return { code, itemize, enter, pageRef, text };
     }
+
+    describe("an order its store confirmed by mail, before any payment", () => {
+      const NOON = 12 * 3_600_000;
+      const provenBy = (domain: string) =>
+        `mx.google.com; dmarc=pass header.from=${domain}`;
+      type Home = Awaited<ReturnType<typeof household>>;
+      type MailShape = {
+        key?: string;
+        owner?: LedgerPartyId;
+        /** The address's part after the @. */
+        from?: string;
+        /** After the start of yesterday, for the household. */
+        cameAfter?: number;
+        total?: number;
+        orderedAt?: string | null;
+        authentication?: string | null;
+        subject?: string;
+        event?: "confirmation" | "cancelled";
+      };
+      type Refusal = [
+        what: string,
+        shape: MailShape,
+        change?: (order: Awaited<ReturnType<typeof booked>>) => Promise<void>,
+      ];
+      const yesterday = () => shiftPlainDate(today(), -1);
+
+      /** Import one mail about the order, as Pi would. */
+      async function mailed(home: Home, shape: MailShape = {}) {
+        const { key = "a", total = 20, event = "confirmation" } = shape;
+        const received = new Date(
+          householdDateTime(yesterday()).getTime() + (shape.cameAfter ?? NOON),
+        );
+        const { from = HOST, authentication = provenBy(from) } = shape;
+        // The store wrote to the member's own address, so the order is theirs.
+        const [{ to } = { to: "" }] = await q()
+          .select({ to: user.email })
+          .from(user)
+          .where(eq(user.id, home.primary.member.userId));
+        const mail = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: shape.owner ?? home.party.id,
+          messageId: `synthetic-confirmation-${key}`,
+          checksum: key.repeat(64),
+          sender: `orders@${from}`,
+          subject: shape.subject ?? "Your order SYN-1001",
+          receivedAt: received,
+          content: {
+            snippet: null,
+            bodyText: `Order SYN-1001\nTotal $${total}.00`,
+            bodyHtml: null,
+            headers: {
+              from: `orders@${from}`,
+              to,
+              ...(authentication && {
+                "authentication-results": authentication,
+              }),
+            },
+          },
+        });
+        const { committed } = await memberImport(ctx.db, ctx.actor, {
+          key: `mail-${key}`,
+          orders: [
+            {
+              stableOrderId: `mail-${key}`,
+              vendorId: parseShortcodeFor("vendor", home.vendor.shortcode),
+              source: mailSource(mail),
+              extraction: {
+                ...(event === "cancelled"
+                  ? { status: "ready" }
+                  : {
+                      status: "needs_review",
+                      reason: "open_total",
+                      detail: "Synthetic items leave part of the total open.",
+                    }),
+                candidate: {
+                  orderId: "SYN-1001",
+                  orderedAt: shape.orderedAt ?? null,
+                  merchant: "Synthetic store",
+                  currency: "USD",
+                  printedGrandTotal: total,
+                  sourceEvent: event,
+                  lines: [
+                    { title: "Pine mug", amount: 12, lineKind: "principal" },
+                    {
+                      title: "Oak tray",
+                      amount: event === "cancelled" ? total - 12 : 6,
+                      lineKind: "principal",
+                    },
+                  ],
+                  payments: [],
+                },
+              },
+            },
+          ],
+        });
+        return { mail, committed };
+      }
+
+      async function booked(shape: MailShape = {}) {
+        const home = await household();
+        const { committed, mail } = await mailed(home, shape);
+        const [target] = await q()
+          .update(purchase)
+          .set({ itemizationExpectation: "required" })
+          .where(eq(purchase.shortcode, committed.items[0]!.purchaseId!))
+          .returning();
+        return { home, target: target!, mail };
+      }
+
+      /** Its Run, with the page read. */
+      async function read({
+        day,
+        printed = "Visa ending in 4242",
+        ending = "4242",
+        ...shape
+      }: MailShape & {
+        day?: string;
+        printed?: string;
+        ending?: string;
+      } = {}) {
+        const order = await booked(shape);
+        const page = await readPage(
+          order.home,
+          order.target,
+          day ?? order.target.date!,
+          { ending, tip: 0, printed },
+        );
+        return { ...order, ...page };
+      }
+
+      /** The bank's charge, matched as its feed matches it. */
+      async function charged(home: Home, amount: number) {
+        const card = await insert(ctx.db, "financialAccount", {
+          name: "Synthetic card",
+          identity: { kind: "cash" },
+          ledgerPartyId: home.party.id,
+          cardNumbers: [
+            {
+              last4: "4242",
+              kind: "primary",
+              validFrom: null,
+              validTo: null,
+              note: null,
+            },
+          ],
+        });
+        const charge = await seedBankTransaction(ctx.db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(amount),
+          transactionDate: today(),
+          postedDate: today(),
+          merchant: home.vendor.name,
+        });
+        const outcome = await convergeFinancialEvidence(
+          ctx.db,
+          {
+            transactionId: parseShortcodeFor(
+              "financialTransaction",
+              charge.shortcode,
+            ),
+          },
+          systemActor(),
+        );
+        return { charge, outcome };
+      }
+      const linesOf = async (id: PurchaseId) =>
+        (
+          await q()
+            .select({ basis: expense.lineBasis, cost: expense.cost })
+            .from(expense)
+            .where(and(eq(expense.purchaseId, id), notDeleted(expense)))
+            .orderBy(expense.cost)
+        ).map(({ basis, cost }) => [basis, cost]);
+      const ITEMS = [
+        ["item_line", 800n],
+        ["item_line", 1200n],
+      ];
+      const TOTAL = [["allocation", 2000n]];
+      const paidFor = async (id: PurchaseId) =>
+        (
+          await q()
+            .select({ amount: financialTransactionAllocation.amountMinor })
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                eq(financialTransactionAllocation.purchaseId, id),
+                notDeleted(financialTransactionAllocation),
+              ),
+            )
+        ).map(({ amount }) => amount);
+
+      it.each([
+        ["prints its card", {}],
+        ["prints no card", { printed: "Visa $20.00", ending: "" }],
+      ])(
+        "saves its items and page when that %s, and undoes both after the charge",
+        async (_what, change) => {
+          const ready = await read(change);
+          const { home, target } = ready;
+          expect(await linesOf(target.id)).toEqual(TOTAL);
+          const receipt = await ready.itemize();
+          if (receipt.status !== "applied")
+            throw new Error(JSON.stringify(receipt));
+          const page = await saveOrderPage(
+            ctx.db,
+            { ...ctx.actor, writeSource: "pi_repair" },
+            ready.enter,
+            {
+              requestKey: "page",
+              purchaseShortcode: parseShortcodeFor(
+                "purchase",
+                target.shortcode,
+              ),
+              pageRef: ready.pageRef,
+              orderId: "SYN-1001",
+            },
+          );
+          if (page.status !== "applied") throw new Error(JSON.stringify(page));
+          expect(await linesOf(target.id)).toEqual(ITEMS);
+
+          await charged(home, 20);
+          expect(await paidFor(target.id)).toEqual([2000n]);
+          expect(await linesOf(target.id)).toEqual(ITEMS);
+
+          for (const { receiptRef } of [page, receipt])
+            await undoRepairWrite(
+              ctx.db,
+              { ...ctx.actor, writeSource: "repair_undo" },
+              home.party.id,
+              {
+                purchaseShortcode: parseShortcodeFor(
+                  "purchase",
+                  target.shortcode,
+                ),
+                receiptRef,
+              },
+            );
+          expect(await linesOf(target.id)).toEqual(TOTAL);
+          expect(await paidFor(target.id)).toEqual([2000n]);
+          await finish(ready.code);
+          expect(await home.admit()).toBeNull();
+        },
+      );
+
+      it.each<Refusal>([
+        ["no result about its sender", { authentication: null }],
+        [
+          "a failed one",
+          { authentication: provenBy(HOST).replace("=pass", "=fail") },
+        ],
+        ["an ordering platform's mail", { from: "toasttab.com" }],
+        [
+          "a forwarded copy",
+          {},
+          async ({ mail }) => {
+            const contentObjectKey = orderMailContentKey(
+              mail.id,
+              crypto.randomUUID(),
+            );
+            await putOrderMailContent(
+              productionOrderMailContentStorage,
+              contentObjectKey,
+              {
+                ...mail.content,
+                bodyText: `---------- Forwarded message ----------\n${mail.content.bodyText}`,
+              },
+            );
+            await q()
+              .update(orderMail)
+              .set({ contentObjectKey })
+              .where(eq(orderMail.id, mail.id));
+          },
+        ],
+        [
+          "another printed day than the recorded one",
+          {},
+          async ({ target }) => {
+            await q()
+              .update(purchase)
+              .set({ date: shiftPlainDate(target.date!, -1) })
+              .where(eq(purchase.id, target.id));
+          },
+        ],
+        [
+          "another total than the recorded one",
+          {},
+          async ({ target }) => {
+            await q()
+              .update(purchase)
+              .set({ statedTotal: 2100n })
+              .where(eq(purchase.id, target.id));
+          },
+        ],
+        [
+          "a second confirmation of its number",
+          {},
+          async ({ home }) => {
+            await mailed(home, { key: "b" });
+          },
+        ],
+        [
+          "a cancellation",
+          {},
+          async ({ home }) => {
+            await mailed(home, { key: "c", event: "cancelled" });
+          },
+        ],
+        [
+          "an original that cannot be read",
+          {},
+          async ({ mail }) => {
+            await q()
+              .update(orderMail)
+              .set({ contentObjectKey: "order-mail-content/gone/gone.json.gz" })
+              .where(eq(orderMail.id, mail.id));
+          },
+        ],
+      ])("starts nothing on %s", async (_what, shape, change) => {
+        const order = await booked(shape);
+        await change?.(order);
+        expect(await order.home.admit()).toBeNull();
+        expect(await repairs()).toBe(0);
+      });
+
+      it("starts nothing on a mail in another member's mailbox", async () => {
+        const { home, target, mail } = await booked();
+        const partner = await partnerOf(home);
+        await q()
+          .update(email)
+          .set({ ledgerPartyId: partner.party.id })
+          .where(eq(email.id, mail.emailId));
+        await q()
+          .update(orderMail)
+          .set({ ledgerPartyId: partner.party.id })
+          .where(eq(orderMail.id, mail.id));
+        expect(await home.admit()).toBeNull();
+        expect(await home.admit(partner.primary)).toBeNull();
+        expect(await linesOf(target.id)).toEqual(TOTAL);
+      });
+
+      it.each([
+        ["another day", { day: shiftPlainDate(today(), -2) }],
+        [
+          "the evening before a mail that came after midnight",
+          { cameAfter: 5 * 60_000, day: shiftPlainDate(today(), -2) },
+        ],
+        [
+          "the day it came, when the mail prints another",
+          {
+            orderedAt: shiftPlainDate(today(), -2),
+            day: shiftPlainDate(today(), -1),
+          },
+        ],
+        [
+          "a second total",
+          { printed: "Visa ending in 4242\nAmount charged $25.00" },
+        ],
+      ])("saves nothing from a page that prints %s", async (_what, change) => {
+        const { target, itemize } = await read(change);
+        expect(await itemize()).toMatchObject({
+          status: "refused",
+          reason: "needs_member",
+        });
+        expect(await linesOf(target.id)).toEqual(TOTAL);
+      });
+
+      it("takes the day the mail prints over the day it came", async () => {
+        const day = shiftPlainDate(today(), -2);
+        const { target, itemize } = await read({ orderedAt: day, day });
+        expect(await itemize()).toMatchObject({ status: "applied" });
+        expect(await linesOf(target.id)).toEqual(ITEMS);
+      });
+
+      it("saves the items when the exact charge comes while the page is read", async () => {
+        const { home, target, itemize } = await read();
+        expect(
+          await itemize("first", async () => {
+            await charged(home, 20);
+          }),
+        ).toMatchObject({ status: "applied" });
+        expect(await paidFor(target.id)).toEqual([2000n]);
+        expect(await linesOf(target.id)).toEqual(ITEMS);
+      });
+
+      it.each([
+        ["a second confirmation", { key: "b" }],
+        ["a cancellation", { key: "c", event: "cancelled" }],
+      ] satisfies [string, MailShape][])(
+        "stops when %s comes while the page is read",
+        async (_what, shape) => {
+          const { home, target, itemize } = await read();
+          await expect(
+            itemize("first", async () => {
+              await mailed(home, shape);
+            }),
+          ).rejects.toThrow(/no longer active/);
+          expect(
+            (await linesOf(target.id)).some(([basis]) => basis === "item_line"),
+          ).toBe(false);
+        },
+      );
+
+      it("keeps the items when another amount is charged later", async () => {
+        const { home, target, itemize } = await read();
+        expect(await itemize()).toMatchObject({ status: "applied" });
+        const { charge } = await charged(home, 23);
+        expect(await linesOf(target.id)).toEqual(ITEMS);
+        expect(await paidFor(target.id)).toEqual([]);
+        // The bank booked it on a purchase of its own. Linked to the order, it
+        // shows as a settlement mismatch there.
+        const mismatch = async () =>
+          (
+            await q()
+              .select({
+                is: sql<boolean>`${purchaseFinancialMismatch(sql`${outer(purchase.id)}`)}`,
+              })
+              .from(purchase)
+              .where(eq(purchase.id, target.id))
+          )[0]!.is;
+        expect(await mismatch()).toBe(false);
+        await q()
+          .update(financialTransactionAllocation)
+          .set({ purchaseId: target.id })
+          .where(eq(financialTransactionAllocation.transactionId, charge.id));
+        expect(await mismatch()).toBe(true);
+      });
+
+      it("tries again on the payment after the page did not fit the mail", async () => {
+        const { home, code, itemize } = await read({
+          day: shiftPlainDate(today(), -2),
+        });
+        expect(await itemize()).toMatchObject({ status: "refused" });
+        await finish(code);
+        expect(await home.admit()).toBeNull();
+        await charged(home, 20);
+        expect(await home.admit()).not.toBeNull();
+      });
+    });
 
     describe("a login nothing has proven", () => {
       const lines = () =>

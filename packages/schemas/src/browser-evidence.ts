@@ -319,6 +319,8 @@ export const repairAdmission = z.strictObject({
   history: historyBinding.optional(),
   orderNumber: historyOrderNumber,
   binding: identityDigest,
+  /** The store's own mail that confirms an order nothing has paid yet. */
+  confirmation: identityDigest.optional(),
 });
 export type RepairAdmission = z.infer<typeof repairAdmission>;
 
