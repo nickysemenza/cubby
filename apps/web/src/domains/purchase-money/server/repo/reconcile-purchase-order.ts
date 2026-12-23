@@ -45,7 +45,6 @@ import {
   moneyToMinor,
   sourceMinorToMajor,
 } from "@cubby/schemas/values/money";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   arrayOverlaps,
@@ -2171,7 +2170,6 @@ async function createPurchaseFromBankTransaction(
   const { createdPurchase, createdExpense, createdAllocation } =
     await withTransaction(tx, async (innerTx) => {
       const insertedPurchase = await insertPurchaseWithIdentity(innerTx, {
-        shortcode: generateShortcode("purchase"),
         vendorId: resolvedVendor.id,
         vendorAccountId: null,
         purchaserOverrideId: purchaserId,
@@ -2189,7 +2187,6 @@ async function createPurchaseFromBankTransaction(
         expense,
         "expense",
         {
-          shortcode: generateShortcode("expense"),
           purchaseId: insertedPurchase.id,
           name: expSpec.name,
           cost: expSpec.costMinor,
@@ -2691,7 +2688,6 @@ async function reconcileExplicitPurchaseTarget(
           expense,
           "expense",
           {
-            shortcode: generateShortcode("expense"),
             purchaseId: targetRow.id,
             name: chargeName,
             cost: ft.amount,
@@ -7608,7 +7604,6 @@ async function insertItemizedOrderExpenses(
         expense,
         "expense",
         {
-          shortcode: generateShortcode("expense"),
           purchaseId,
           name: line.title.slice(0, 200),
           cost: booking.policy.unpriced ? null : line.amountMinor,
@@ -7670,7 +7665,6 @@ async function insertUnpricedAllocationExpense(
 ): Promise<ExpenseId> {
   const inserted = await repositoryTransaction(tx, (innerTx) =>
     insertPayloadWithIdentity(innerTx, expense, "expense", {
-      shortcode: generateShortcode("expense"),
       purchaseId: input.purchaseId,
       name: input.name.slice(0, 200),
       cost: input.cost,
@@ -11673,7 +11667,6 @@ async function resolveOrCreateSettlementSetSurvivor(
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
   const survivorRow = await repositoryTransaction(tx, async (innerTx) =>
     insertPurchaseWithIdentity(innerTx, {
-      shortcode: generateShortcode("purchase"),
       vendorId: effectiveVendorId,
       vendorAccountId,
       purchaserOverrideId,
@@ -14443,7 +14436,6 @@ async function handleOrderCancellation(
         expense,
         "expense",
         {
-          shortcode: generateShortcode("expense"),
           purchaseId: existingRow.id,
           name: offset.name,
           offsetsExpenseId: offset.offsetsExpenseId,
@@ -16866,7 +16858,6 @@ async function createNewPurchaseFromOrder(
 
   const createdPurchase = await repositoryTransaction(tx, async (innerTx) =>
     insertPurchaseWithIdentity(innerTx, {
-      shortcode: generateShortcode("purchase"),
       vendorId: effectiveVendorId,
       vendorAccountId,
       purchaserOverrideId,

@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 
 import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
@@ -186,7 +185,6 @@ export async function createTransferEvent(
 
     const created = await repositoryTransaction(tx, async (innerTx) =>
       insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
-        shortcode: generateShortcode("ledgerTransfer"),
         fromPartyId: values.fromPartyId,
         toPartyId: values.toPartyId,
         amount: values.amount,

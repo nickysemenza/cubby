@@ -3,7 +3,6 @@ import {
   parseEntityId,
   type LedgerTransferId,
 } from "@cubby/schemas/identifiers";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   desc,
@@ -746,7 +745,6 @@ export async function matchTransferPair(
 
     const created = await repositoryTransaction(tx, async (innerTx) =>
       insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
-        shortcode: generateShortcode("ledgerTransfer"),
         fromPartyId,
         toPartyId,
         amount,
@@ -865,10 +863,8 @@ export async function linkConfirmedTransferPair(
     throw new Error("Transfer legs must carry a date.");
   }
 
-  const shortcode = generateShortcode("ledgerTransfer");
   const created = await repositoryTransaction(tx, async (innerTx) =>
     insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
-      shortcode,
       fromPartyId: outAcc.ledgerPartyId!,
       toPartyId: inAcc.ledgerPartyId!,
       amount: outflow.amount,

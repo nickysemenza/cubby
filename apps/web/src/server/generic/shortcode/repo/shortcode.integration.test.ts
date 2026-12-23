@@ -3,15 +3,9 @@ import { entityRefKey } from "@cubby/schemas/entity";
  * The shortcode invariants, against a real Postgres.
  *
  * These are DB-level guarantees, not TypeScript ones — the unique index is the
- * authority, and the point of most of these cases is that the index (not the
- * pre-check, which any concurrent writer can invalidate) is what holds the line.
+ * authority, and the point of most of these cases is that it holds the line.
  */
-import type {
-  ImageShortcode,
-  IngredientShortcode,
-  ProductId,
-  ProductShortcode,
-} from "@cubby/schemas/identifiers";
+import type { LocationShortcode, ProductId } from "@cubby/schemas/identifiers";
 import { locationType } from "@cubby/schemas/location-fields";
 import { testEntityId } from "@cubby/schemas/testing";
 import {
@@ -22,10 +16,21 @@ import {
 } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { entityIdentity, location, product } from "~/server/db/schema";
+import {
+  insertPayloadWithIdentity,
+  shortcodeGenerator,
+} from "~/server/entity-kernel/repo/entity-identity-writer";
 import { findPgError } from "~/server/errors/db-errors";
 import {
   createLocationFixture as createLocation,
@@ -41,8 +46,8 @@ import {
   resolveShortcodes,
 } from "./shortcode-resolver";
 import {
-  generateUniqueShortcode,
   findOrCreateWithShortcode,
+  insertManyWithShortcode,
   insertWithShortcode,
   type ShortcodeGeneratorPort,
 } from "./shortcode-utils";
@@ -70,22 +75,6 @@ function createPinnedShortcodeGenerator(): PinnedShortcodeGenerator {
   };
 }
 
-describe("shortcode minting", () => {
-  const ctx = withTestDb();
-
-  it("preserves exact entity brands through generic minting", async () => {
-    expectTypeOf(
-      await generateUniqueShortcode(ctx.db, "product"),
-    ).toEqualTypeOf<ProductShortcode>();
-    expectTypeOf(
-      await generateUniqueShortcode(ctx.db, "ingredient"),
-    ).toEqualTypeOf<IngredientShortcode>();
-    expectTypeOf(
-      await generateUniqueShortcode(ctx.db, "image"),
-    ).toEqualTypeOf<ImageShortcode>();
-  });
-});
-
 describe("uniqueness spans soft-deleted rows", () => {
   const ctx = withTestDb();
 
@@ -102,16 +91,20 @@ describe("uniqueness spans soft-deleted rows", () => {
       .set({ deletedAt: new Date() })
       .where(eq(location.id, created.entityId));
 
-    // The pre-check must see the tombstone. (Pinning the generator makes this
-    // exact rather than probabilistic: it hands out the retired code, and
-    // generateUniqueShortcode has to reject it and try again.)
+    // The writer must see the tombstone. (Pinning the generator makes this
+    // exact rather than probabilistic: it hands out the retired code first.)
     const generator = createPinnedShortcodeGenerator();
     generator.pin(retired);
-    expect(
-      await generateUniqueShortcode(ctx.db, "location", generator.port),
-    ).not.toBe(retired);
+    const replacement = await insertWithShortcode(
+      ctx.db,
+      "location",
+      { name: "Other Shelf", type: "shelf" },
+      generator.port,
+    );
+    expectTypeOf(replacement.shortcode).toEqualTypeOf<LocationShortcode>();
+    expect(replacement.shortcode).not.toBe(retired);
 
-    // And the index must reject it even if something bypassed the pre-check.
+    // And the index must reject it even if something bypassed the writer.
     // This is the case the old partial `WHERE deletedAt IS NULL` index allowed,
     // and how 269 production codes ended up owned by two rows.
     await expect(
@@ -125,6 +118,7 @@ describe("uniqueness spans soft-deleted rows", () => {
 
 describe("insertWithShortcode", () => {
   const ctx = withTestDb();
+  afterEach(() => vi.restoreAllMocks());
 
   // With identity triggers absent, a payload must never precede its identity;
   // rejected payloads and losing find-or-create attempts must not reserve codes.
@@ -147,13 +141,106 @@ describe("insertWithShortcode", () => {
     });
   });
 
+  /** Hands out these codes first, then random ones. */
+  const drawing = (codes: string[]) =>
+    vi.spyOn(shortcodeGenerator, "generate").mockImplementation((entity) => {
+      const code = codes.shift();
+      return code ? parseShortcodeFor(entity, code) : generateShortcode(entity);
+    });
+  const shelf = (name: string) => ({ name, type: "shelf" as const });
+
+  it("draws again for the rows of one batch that share or hit a taken code", async () => {
+    const { shortcode: taken } = await insertWithShortcode(
+      ctx.db,
+      "location",
+      shelf("First"),
+    );
+    const twice = generateShortcode("location");
+    const draw = drawing([twice, twice, taken]);
+    const stored = await insertManyWithShortcode(ctx.db, "location", [
+      shelf("Second"),
+      shelf("Third"),
+      shelf("Fourth"),
+    ]);
+    expect(stored.map(({ name }) => name)).toEqual([
+      "Second",
+      "Third",
+      "Fourth",
+    ]);
+    const codes = stored.map(({ shortcode }) => shortcode);
+    expect(codes).toContain(twice);
+    expect(new Set([taken, ...codes]).size).toBe(4);
+    // Only the two that lost drew again.
+    expect(draw).toHaveBeenCalledTimes(5);
+  });
+
+  it("waits for a transaction that holds the drawn code, then draws again", async () => {
+    const contested = generateShortcode("location");
+    const { winner, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ markWinnerReady, releaseSignal }) =>
+        getDb(ctx.db).transaction(async (tx) => {
+          const row = await insertPayloadWithIdentity(
+            tx,
+            location,
+            "location",
+            { ...shelf("Holder"), shortcode: contested },
+          );
+          markWinnerReady();
+          await releaseSignal;
+          return row;
+        }),
+      loser: () => {
+        drawing([contested]);
+        return insertWithShortcode(ctx.db, "location", shelf("Waiter"));
+      },
+    });
+    expect(winner.shortcode).toBe(contested);
+    expect(loser.shortcode).not.toBe(contested);
+  });
+
+  it("still refuses a code its caller chose", async () => {
+    const { shortcode } = await insertWithShortcode(
+      ctx.db,
+      "location",
+      shelf("Taken"),
+    );
+    const draw = drawing([]);
+    const error = await getDb(ctx.db)
+      .transaction((tx) =>
+        insertPayloadWithIdentity(tx, location, "location", {
+          ...shelf("Fixed"),
+          shortcode,
+        }),
+      )
+      .catch((cause: unknown) => cause);
+    expect(findPgError(error)).toMatchObject({
+      code: "23505",
+      constraint: "Entity_shortcode_unique",
+    });
+    expect(draw).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry when it finds no free code", async () => {
+    const { shortcode } = await insertWithShortcode(
+      ctx.db,
+      "location",
+      shelf("Everywhere"),
+    );
+    drawing(Array.from({ length: 10 }, () => shortcode));
+    await expect(
+      insertWithShortcode(ctx.db, "location", shelf("Nowhere")),
+    ).rejects.toMatchObject({ reason: "DATABASE_WRITE_BUSY" });
+    expect(
+      await insertWithShortcode(ctx.db, "location", shelf("Nowhere")),
+    ).toMatchObject({ name: "Nowhere" });
+  });
+
   it.each(["transaction", "facade"])(
-    "survives a collision inside an open %s via its savepoint",
+    "survives a collision inside an open %s",
     async (mode) => {
-      // Without the SAVEPOINT the 23505 aborts the CALLER's transaction, and every
-      // later statement in it fails with "current transaction is aborted" — the
-      // retry would be strictly worse than no retry at all. So: force a collision
-      // inside a transaction, then keep using that same transaction.
+      // A 23505 would abort the CALLER's transaction, and every later statement
+      // in it would fail with "current transaction is aborted". So: force a
+      // collision inside a transaction, then keep using that same transaction.
       const squatter = await createProduct(
         ctx.db,
         makeProductInput({ name: "Squatter" }),
@@ -184,8 +271,7 @@ describe("insertWithShortcode", () => {
           { id, kind: "product", shortcode: created.shortcode },
         ]);
 
-        // The caller's transaction is still alive — this is the assertion that
-        // fails loudly if the savepoint is ever removed.
+        // The caller's transaction is still alive.
         const rows = await tx
           .select({ n: sql<number>`count(*)::int` })
           .from(product);

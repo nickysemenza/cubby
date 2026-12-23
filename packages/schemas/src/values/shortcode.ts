@@ -146,8 +146,8 @@ export function shortcode(code: string): AnyShortcode {
 const shortcodeBody = customAlphabet(SHORTCODE_CHARS, SHORTCODE_BODY_LENGTH);
 
 /**
- * Generate a shortcode for `type`. Uniqueness is NOT checked here — the DB
- * unique constraint is authoritative; see `generateUniqueShortcode`.
+ * Generate a shortcode for `type`. Uniqueness is NOT checked here. Server
+ * inserts omit the code, and `entity-identity-writer` draws a free one.
  */
 export function generateShortcode<T extends ShortcodeType>(
   type: T,

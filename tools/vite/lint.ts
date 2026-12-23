@@ -116,6 +116,14 @@ const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, WEB_IMPORTS, PICKER_IMPORTS];
 const SERVER_IMPORTS = [
   ...WEB_SOURCE_IMPORTS,
   {
+    paths: [
+      {
+        name: "@cubby/schemas/values/shortcode",
+        importNames: ["generateShortcode"],
+        message:
+          "Omit `shortcode` on insert: entity-identity-writer draws it, and draws again when it is taken.",
+      },
+    ],
     patterns: [
       {
         regex: "(^|/)db/helpers/query(\\.ts)?$",

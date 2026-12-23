@@ -1,15 +1,91 @@
-import { eq } from "drizzle-orm";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { eq, ne } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import { updateTransferEvent } from "~/domains/ledger-transfer/server/repo/transfer-mutations";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { financialTransaction } from "~/server/db/schema";
+import { financialTransaction, ledgerTransfer } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { shortcodeGenerator } from "~/server/entity-kernel/repo/entity-identity-writer";
+
+describe("matchTransferPair with a taken code", () => {
+  const ctx = withTestDb("mcp");
+
+  it("books the transfer under another code", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Alex",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const memberCode = parseShortcodeFor("ledgerParty", member.shortcode);
+    const { output: household } = await createLedgerParty(
+      ctx.db,
+      { name: "Household", kind: "household", notes: null },
+      ctx.actor,
+    );
+    const { output: unrelated } = await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: memberCode,
+        toPartyId: household.id,
+        amount: 75,
+        date: "2030-01-10",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [],
+      },
+      ctx.actor,
+    );
+    const legs = [];
+    for (const amount of [-250, 250]) {
+      const { output: account } = await createRepoEntity(
+        ctx,
+        "financialAccount",
+        {
+          name: `Synthetic checking ${amount}`,
+          identity: { kind: "bank_account", accountType: "checking" },
+          ledgerPartyId: memberCode,
+        },
+      );
+      const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
+        accountId: account.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount,
+        transactionDate: "2030-05-10",
+        rawDescription: "Synthetic transfer",
+      });
+      legs.push(entityId);
+    }
+
+    const draw = vi
+      .spyOn(shortcodeGenerator, "generate")
+      .mockImplementationOnce((entity) =>
+        parseShortcodeFor(entity, unrelated.id),
+      );
+    const result = await matchTransferPair(ctx.db, legs[1]!, {
+      actor: ctx.actor,
+    });
+    expect(draw).toHaveBeenCalledTimes(2);
+    draw.mockRestore();
+
+    const [booked] = await unwrapDb(ctx.db)
+      .select({ shortcode: ledgerTransfer.shortcode })
+      .from(ledgerTransfer)
+      .where(ne(ledgerTransfer.shortcode, unrelated.id));
+    // The result names the code that was stored.
+    expect(result).toMatchObject({
+      kind: "matched",
+      transferShortcode: booked!.shortcode,
+    });
+  });
+});
 
 describe("matchTransferPair one-sided transfer completion", () => {
   const ctx = withTestDb("mcp");

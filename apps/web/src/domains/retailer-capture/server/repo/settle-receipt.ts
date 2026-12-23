@@ -8,7 +8,6 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
@@ -720,7 +719,6 @@ async function settleGiftCardRefund(
     books.expenseBookings.add(outcome.transactionShortcode);
     const adjustment = await repositoryTransaction(db, (tx) =>
       insertPayloadWithIdentity(tx, expense, "expense", {
-        shortcode: generateShortcode("expense"),
         purchaseId: books.id,
         name: "Gift card refund",
         date: creditedOn,

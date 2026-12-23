@@ -23,7 +23,6 @@ import {
 } from "@cubby/schemas/source-transaction-record-fields";
 import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   desc,
@@ -2956,7 +2955,6 @@ async function createBankTransaction(
       financialTransaction,
       "financialTransaction",
       {
-        shortcode: generateShortcode("financialTransaction"),
         accountId: resolvedAccount.id,
         kind: plan.transactionKind,
         proofTier: plan.proofTier,

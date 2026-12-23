@@ -1,4 +1,8 @@
-import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
+import {
+  // oxlint-disable-next-line no-restricted-imports -- The one place that draws codes.
+  generateShortcode,
+  type ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
 import {
   getTableColumns,
   type InferInsertModel,
@@ -6,6 +10,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { partition } from "es-toolkit";
 
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -16,14 +21,28 @@ import {
   type RepositoryQueryInput,
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
-import {
-  findPgError,
-  type UnparsedDatabaseError,
-} from "~/server/errors/db-errors";
+import { createAppError } from "~/server/errors/app-error";
 import { liveAliasSql, liveColumnSql } from "~/server/lib/live-row";
 
-export type EntityPayloadValues<T extends PgTable> = InferInsertModel<T> & {
-  shortcode: string;
+export interface ShortcodeGeneratorPort {
+  readonly generate: typeof generateShortcode;
+}
+
+/** Draws every new code. Tests spy on it to force a collision. */
+export const shortcodeGenerator: ShortcodeGeneratorPort = {
+  generate: generateShortcode,
+};
+
+/** How often one write may draw codes before it gives up. */
+const MAX_DRAWS = 10;
+
+/** Without a `shortcode` the writer draws a free one; a given one is kept, and
+ * fails the insert when it is taken. */
+export type EntityPayloadValues<T extends PgTable> = Omit<
+  InferInsertModel<T>,
+  "shortcode"
+> & {
+  shortcode?: string;
   id?: string;
   createdAt?: Date;
   updatedAt?: Date;
@@ -156,12 +175,64 @@ export async function insertEntityIdentities(
   });
 }
 
-/** The caller owns the transaction/savepoint, including collision rollback. */
+/** A row whose code was drawn at random, before its identity is reserved. */
+export type DrawnIdentity = {
+  kind: ShortcodeType;
+  row: {
+    id: string;
+    shortcode: string;
+    createdAt: Date;
+    deletedAt: Date | null;
+  };
+};
+
+/**
+ * Reserve identities whose codes were drawn at random. A code that is taken,
+ * also by a tombstone, by another row here or by a transaction this waited
+ * for, is skipped instead of rejected, so the transaction stays usable without
+ * a savepoint. Those rows get another code, written onto `row`. Costs no
+ * extra round trip unless a code is taken, then one for all that were.
+ */
+export async function reserveDrawnIdentities(
+  tx: RepositoryQueryTransaction,
+  identities: readonly DrawnIdentity[],
+  generator: ShortcodeGeneratorPort,
+): Promise<void> {
+  let pending = identities;
+  for (let draw = 1; pending.length; draw++) {
+    const reserved = new Set(
+      (
+        await insertEntityIdentities(
+          tx,
+          pending.map(({ kind, row }) => ({
+            id: row.id,
+            kind,
+            shortcode: row.shortcode,
+            createdAt: row.createdAt,
+            deletedAt: row.deletedAt,
+          })),
+          { onConflictDoNothing: "shortcode" },
+        )
+      ).map(({ id }) => id),
+    );
+    pending = pending.filter(({ row }) => !reserved.has(row.id));
+    if (pending.length && draw === MAX_DRAWS)
+      throw createAppError(
+        "DATABASE_WRITE_BUSY",
+        "Cubby could not find a free code for a new record. Retry the unchanged operation with the same operation ID.",
+      );
+    for (const { kind, row } of pending)
+      row.shortcode = generator.generate(kind);
+  }
+}
+
+/** The caller owns the transaction. Read each row's code from the result. */
 export async function insertPayloadsWithIdentities<T extends PgTable>(
   tx: RepositoryQueryTransaction,
   table: T,
   kind: ShortcodeType,
   values: readonly EntityPayloadValues<T>[],
+  generator: ShortcodeGeneratorPort = shortcodeGenerator,
 ): Promise<InferSelectModel<T>[]> {
   if (values.length === 0) return [];
   const columns = getTableColumns(table);
@@ -171,22 +242,31 @@ export async function insertPayloadsWithIdentities<T extends PgTable>(
     return {
       ...value,
       id: value.id ?? crypto.randomUUID(),
+      shortcode: value.shortcode ?? generator.generate(kind),
       createdAt,
       ...(hasUpdatedAt ? { updatedAt: value.updatedAt ?? createdAt } : {}),
       deletedAt: value.deletedAt ?? null,
     };
   });
+  const [given, drawn] = partition(rows, (_, i) => values[i]!.shortcode);
   await insertEntityIdentities(
     tx,
-    rows.map((row) => ({
-      id: row.id,
+    given.map(({ id, shortcode, createdAt, deletedAt }) => ({
+      id,
       kind,
-      shortcode: row.shortcode,
-      createdAt: row.createdAt,
-      deletedAt: row.deletedAt,
+      shortcode,
+      createdAt,
+      deletedAt,
     })),
   );
-  const created = await tx.insert(table).values(rows).returning(columns);
+  await reserveDrawnIdentities(
+    tx,
+    drawn.map((row) => ({ kind, row })),
+    generator,
+  );
+  // SAFETY: these rows are T's insert model with the identity columns filled.
+  const payload = rows as never[];
+  const created = await tx.insert(table).values(payload).returning(columns);
   // SAFETY: The returning projection contains every column of this same T.
   return created as InferSelectModel<T>[];
 }
@@ -202,19 +282,6 @@ export async function insertPayloadWithIdentity<T extends PgTable>(
   ]);
   if (!created) throw new Error("Failed to insert record");
   return created;
-}
-
-/** Only shortcode collisions justify minting another code. */
-export function isEntityShortcodeCollision(
-  error: UnparsedDatabaseError,
-  tableName: string,
-): boolean {
-  const pg = findPgError(error);
-  if (pg?.code !== "23505") return false;
-  return [`${tableName}_shortcode_unique`, "Entity_shortcode_unique"].some(
-    (indexName) =>
-      pg.constraint === indexName || (pg.message?.includes(indexName) ?? false),
-  );
 }
 
 /**
