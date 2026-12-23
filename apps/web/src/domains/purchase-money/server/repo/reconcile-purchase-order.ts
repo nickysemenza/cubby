@@ -14503,6 +14503,7 @@ type ExistingOrderPurchaseInput = {
   priorAcceptedObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
   memberEditedExpenseIds: ReadonlySet<string>;
   isReplaceableLump: boolean;
+  placeholderId?: string;
   booking: ReturnType<typeof orderBookingInput>;
   candidate: NonNullable<
     (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
@@ -15142,6 +15143,29 @@ async function tryHandleReviewedOrderSource(
   };
 }
 
+/** The caller asked to replace this placeholder, and the Purchase already has
+ * the order's number and its one posted payment. Naming the Purchase for this
+ * order then says nothing its number does not. */
+const isOwnPlaceholder = async (
+  tx: Database,
+  {
+    placeholderId,
+    existingRow: { orderId },
+    existingAllocs: [paid, ...others],
+    candidate,
+  }: ExistingOrderPurchaseInput,
+) =>
+  placeholderId !== undefined &&
+  orderId !== null &&
+  canonicalOrderId(orderId) === canonicalOrderId(candidate.orderId) &&
+  candidate.payments.length === 1 &&
+  paid !== undefined &&
+  !others.length &&
+  (await repositoryQueries(tx).$count(
+    financialTransaction,
+    sql`${financialTransaction.id} = ${paid.transactionId} AND ${financialTransaction.status} = ${"posted"}`,
+  )) === 1;
+
 async function handleAggregateLumpExistingOrderPurchase(
   tx: Database,
   input: ExistingOrderPurchaseInput,
@@ -15223,7 +15247,11 @@ async function handleAggregateLumpExistingOrderPurchase(
     };
   }
 
-  if (hasExplicitTarget || !isReplaceableLump || existingAllocs.length === 0) {
+  if (
+    (hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) ||
+    !isReplaceableLump ||
+    existingAllocs.length === 0
+  ) {
     await linkObservationToPurchase(
       tx,
       observation,
@@ -18795,6 +18823,7 @@ async function reconcileRegularOrderObservationTarget(
               priorAcceptedObs,
               memberEditedExpenseIds: graph.memberEditedExpenseIds,
               isReplaceableLump: match.purchase.isReplaceableLump,
+              placeholderId,
               booking,
               candidate,
               enrichment: existingEnrichment,
