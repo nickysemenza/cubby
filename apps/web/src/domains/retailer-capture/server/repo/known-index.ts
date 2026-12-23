@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
+
 import {
   extractUrlAsin,
-  knownIndexHash,
   knownOrderAccountSentinelKey,
   knownOrderIndexKey,
   normalizeKnownUrl,
@@ -136,6 +137,10 @@ export async function buildKnownIndex(
   for (const row of locatorRows) addUrl(row.detailUrl);
 
   const bounded = [...rawKeys].slice(0, MAX_KNOWN_INDEX_HASHES);
-  const hashed = await Promise.all(bounded.map((key) => knownIndexHash(key)));
+  // `knownIndexHash`, synchronously: every config sync hashes the whole index,
+  // and one WebCrypto promise per key costs more than the hash.
+  const hashed = bounded.map((key) =>
+    createHash("sha256").update(key).digest("hex").slice(0, 16),
+  );
   return { hashes: [...new Set(hashed)].sort() };
 }
