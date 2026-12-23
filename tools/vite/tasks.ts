@@ -157,7 +157,6 @@ function test(
       input: [...files, "crates/**", "!crates/**/target/**"],
       env: [
         ...runtime,
-        "CUBBY_TEST_SHUFFLE_SEED",
         "CUBBY_TEST_INTEGRATION",
         "CUBBY_E2E_VIDEO",
         "E2E_TEST_USER_EMAIL",
@@ -182,7 +181,7 @@ function wasm(key: string, outputs: string[]) {
     input: [
       `.cubby-tasks/${key}.key`,
       "tools/{ensure,wasm,rust-fingerprint}.ts",
-      "tools/lib/{tree-digest,artifact-stamp}.ts",
+      "tools/lib/tree-digest.ts",
       "packages/wasm/*.{js,json}",
     ],
     output: outputs.map((name) => `packages/wasm/${name}/**`),
@@ -229,10 +228,16 @@ export const run: NonNullable<UserConfig["run"]> = {
       command: "node tools/ensure.ts wasm --keys",
       cache: false,
     },
-    "capture-web": {
+    "capture-web-build": {
       command: "node tools/ensure.ts capture-web --build",
       dependsOn: ["wasm-keys"],
       cache: wasm("capture-web", ["capture-web"]),
+    },
+    // The Chrome release ships this module, so check what the cache restored.
+    "capture-web": {
+      command: "node tools/ensure.ts capture-web --validate",
+      dependsOn: ["capture-web-build"],
+      cache: false,
     },
     "web-wasm": {
       command: "node tools/ensure.ts wasm --build",
@@ -286,7 +291,7 @@ export const run: NonNullable<UserConfig["run"]> = {
     },
     "knip-web": {
       command:
-        "CUBBY_TASK=1 ./node_modules/.bin/knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && ./node_modules/.bin/knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
+        "CUBBY_TASK=1 ./node_modules/.bin/knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && CUBBY_TASK=1 ./node_modules/.bin/knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
       dependsOn: web,
       cache: checkCache,
     },
@@ -334,8 +339,9 @@ export const run: NonNullable<UserConfig["run"]> = {
       dependsOn: [...web, "clean-worker"],
       cache: {
         input: workerSource,
-        // A preview build re-derives its checkout identity from the instance.
-        env: [...runtime, "CUBBY_DEV_INSTANCE"],
+        // A preview build re-derives its checkout identity and embeds its
+        // database URL. CI sets neither.
+        env: [...runtime, "CUBBY_DEV_INSTANCE", "CUBBY_DEV_DB_NAME"],
         output: worker.map((path) => path + "/**"),
       },
     },

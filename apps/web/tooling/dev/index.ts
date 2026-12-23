@@ -6,11 +6,6 @@ import {
   devSessionSchema as sessionSchema,
   type DevSession as Session,
 } from "./state";
-import {
-  acquirePreviewBuildLock,
-  isPreviewBuildCurrent,
-  recordPreviewBuildStamp,
-} from "./preview-build-stamp.ts";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
@@ -23,6 +18,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import type { Effect as EffectNamespace } from "effect";
+import { lockCheckout } from "../../../../tools/ensure.ts";
 import { pollUntil, retryWithBackoff } from "../../src/lib/retry.ts";
 import {
   groupIsAlive,
@@ -487,31 +483,23 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     // (the checkout's database URL and its fixed development password), so it
     // stays local. The runtime origin is per port: leave it out of the build's
     // environment and key so one build serves any port, collision retries
-    // included.
+    // included. A build clears the shared output first, so previews in one
+    // checkout take turns.
     const { R2_PUBLIC_URL: _runtimeOrigin, ...buildEnvironment } =
       devProcessEnvironment(profile);
-    const previewBuildEnvironment = {
-      ...buildEnvironment,
-      CUBBY_DEV_PREVIEW_BUILD: "true",
-    };
     const prepare = preview
       ? phase(
           "build",
           Effect.scoped(
             Effect.gen(function* () {
               yield* Effect.acquireRelease(
-                Effect.promise(() => acquirePreviewBuildLock(profile.repoRoot)),
+                Effect.promise(lockCheckout),
                 (release) => Effect.promise(() => release()),
               );
-              if (isPreviewBuildCurrent(profile, previewBuildEnvironment)) {
-                return;
-              }
-              yield* step(
-                "vp",
-                ["run", "--remote-cache", "off", "build-cf"],
-                previewBuildEnvironment,
-              );
-              recordPreviewBuildStamp(profile, previewBuildEnvironment);
+              yield* step("vp", ["run", "--remote-cache", "off", "build-cf"], {
+                ...buildEnvironment,
+                CUBBY_DEV_PREVIEW_BUILD: "true",
+              });
             }),
           ),
         )
