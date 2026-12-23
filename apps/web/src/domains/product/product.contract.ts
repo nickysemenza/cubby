@@ -1,3 +1,8 @@
+import {
+  productCatalogHomeOutSchema,
+  productCatalogInputSchema,
+  productCatalogOutSchema,
+} from "@cubby/schemas/catalog-table";
 import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import {
@@ -317,6 +322,24 @@ export const productContract = defineContract(
       input: z.object({ id: productShortcode }),
       output: productGroupOut,
       cache: { tags: [["product"], ["inventory"], ["expense"]] },
+    }),
+    catalog: query({
+      exposure: "capability",
+      description:
+        "McMaster-style catalog tables for one ProductCategory: ordered tables with non-empty spec columns and rows (Product id, name, brand, size, last paid price in dollars and date, on-hand units, cover image, verified spec cells with numeric sort values, and product group id/title), plus a final Other table for unplaced Products.",
+      input: productCatalogInputSchema,
+      output: productCatalogOutSchema,
+      cache: {
+        tags: [["product"], ["productCategory"], ["inventory"], ["expense"]],
+      },
+    }),
+    catalogHome: query({
+      exposure: "capability",
+      description:
+        "Catalog home across the ProductCategory tree: each category with its subtree Product count, configured catalog table titles, and up to 4 cover photos.",
+      input: z.undefined(),
+      output: productCatalogHomeOutSchema,
+      cache: { tags: [["product"], ["productCategory"]] },
     }),
     correctGroup: mutation({
       exposure: "capability",

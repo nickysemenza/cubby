@@ -115,10 +115,21 @@ const childTableRelations = (
       to: [r.product.id],
     }),
   },
+  catalogTable: {
+    category: r.one.productCategory({
+      from: [r.catalogTable.categoryId],
+      to: [r.productCategory.id],
+      optional: false,
+    }),
+  },
   productCatalogEntry: {
     product: r.one.product({
       from: [r.productCatalogEntry.productId],
       to: [r.product.id],
+    }),
+    table: r.one.catalogTable({
+      from: [r.productCatalogEntry.tableId],
+      to: [r.catalogTable.id],
     }),
   },
   recipeSection: {

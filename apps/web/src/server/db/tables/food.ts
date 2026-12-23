@@ -1,3 +1,7 @@
+import type {
+  CatalogCells,
+  CatalogTableColumn,
+} from "@cubby/schemas/catalog-table";
 import type { Amount } from "@cubby/schemas/codec";
 import type {
   IngredientId,
@@ -6,6 +10,7 @@ import type {
   MealId,
   MealRecipeId,
   MealRecipePortionId,
+  ProductCategoryId,
   ProductId,
   RecipeId,
   RunId,
@@ -58,6 +63,7 @@ import {
   ledgerParty,
   meal,
   product,
+  productCategory,
   recipe,
 } from "~/server/generated/entity-table-definitions.gen";
 
@@ -136,8 +142,47 @@ export const productConversionCoverage = pgTable(
 );
 
 /**
+ * McMaster-style catalog table layout for one ProductCategory: a rebuildable
+ * projection of 1-8 tables and their ordered spec columns.
+ */
+export const catalogTable = pgTable(
+  "CatalogTable",
+  {
+    id: pkUuid(),
+    categoryId: uuid("categoryId").notNull().$type<ProductCategoryId>(),
+    title: text("title").notNull(),
+    columns: jsonb("columns")
+      .$type<CatalogTableColumn[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    position: integer("position").notNull().default(0),
+    /** The last backfill Run that wrote this table and was not undone. */
+    runId: uuid("runId").$type<RunId>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "CatalogTable",
+        "categoryId",
+        getTableName(productCategory),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.categoryId],
+      foreignColumns: [productCategory.id],
+    }).onDelete("cascade"),
+    index("CatalogTable_categoryId_idx").on(table.categoryId, table.position),
+  ],
+);
+
+/**
  * Which other Products are the same maker's same item in another size, count,
- * color or flavor (ADR 0022). A projection: any writer may drop a row and it
+ * color or flavor, plus which catalog table and verified spec cells this
+ * Product carries (ADR 0022). A projection: any writer may drop a row and it
  * is rebuilt. Corrections live in `Decision`, model output in `Answer`.
  */
 export const productCatalogEntry = pgTable(
@@ -153,6 +198,16 @@ export const productCatalogEntry = pgTable(
     answerHash: text("answerHash"),
     /** The last backfill Run that changed it and was not undone. Any at all lets Cubby place Products by itself. */
     runId: uuid("runId").$type<RunId>(),
+    /** Which CatalogTable in its category this Product sits in; null when unplaced ("Other"). */
+    tableId: uuid("tableId"),
+    /** Verified spec cells keyed by CatalogTable column key. */
+    cells: jsonb("cells").$type<CatalogCells>().notNull().default({}),
+    /** Hash of the Product columns its table/cells were placed from; stale when they move on. */
+    cellsHash: text("cellsHash").notNull().default(""),
+    /** The `Answer` that placed its table/cells; null when no model was asked. */
+    catalogAnswerHash: text("catalogAnswerHash"),
+    /** The last catalog backfill Run that changed its table/cells and was not undone. */
+    catalogRunId: uuid("catalogRunId").$type<RunId>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
@@ -170,9 +225,25 @@ export const productCatalogEntry = pgTable(
       columns: [table.productId],
       foreignColumns: [product.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: [
+        "ProductCatalogEntry",
+        "tableId",
+        getTableName(catalogTable),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.tableId],
+      foreignColumns: [catalogTable.id],
+    }).onDelete("set null"),
     index("ProductCatalogEntry_groupKey_idx")
       .on(table.groupKey)
       .where(sql`${table.groupKey} IS NOT NULL`),
+    index("ProductCatalogEntry_tableId_idx")
+      .on(table.tableId)
+      .where(sql`${table.tableId} IS NOT NULL`),
   ],
 );
 

@@ -12,6 +12,7 @@ import type { ProductGroupFactKey } from "@cubby/schemas/product-group";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { partition } from "es-toolkit";
 
+import { automaticCatalogPlacementOpen } from "~/domains/product/server/repo/catalog-tables";
 import {
   statesVersions,
   verifiedFacts,
@@ -48,6 +49,11 @@ import {
   type GroupInput,
   type GroupPlacement,
 } from "~/domains/product/server/repo/product-groups";
+import {
+  catalogTablePorts,
+  placeCatalogProduct,
+  type CatalogTablePorts,
+} from "~/domains/product/server/service/catalog-tables";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { findFundingWait } from "~/server/ai/budget";
@@ -184,7 +190,13 @@ export async function placeProduct(
   if (!(await automaticPlacementOpen(db))) return false;
   const row = await loadGroupInput(db, id);
   if (!row || row.entry?.factsHash === row.inputsHash) return false;
-  if (!row.brandId && !row.entry) return false;
+  const hasGroupState = Boolean(
+    row.entry &&
+    (row.entry.groupKey ||
+      row.entry.factsHash ||
+      Object.keys(row.entry.facts).length),
+  );
+  if (!row.brandId && !hasGroupState) return false;
   const before = await loadGroupCorrections(db);
   const decided = before.none.has(id) || heldWith(before, id).size > 1;
   const peers =
@@ -260,9 +272,11 @@ export async function runProductGroupJob(
   db: Database,
   id: ProductId,
   ports: ProductGroupPorts = productGroupPorts,
+  catalogPorts: CatalogTablePorts = catalogTablePorts,
 ): Promise<void> {
   try {
     await placeProduct(db, id, ports);
+    await placeCatalogProduct(db, id, catalogPorts);
   } catch (error) {
     const wait = findFundingWait(error);
     if (!wait) throw error;
@@ -288,19 +302,31 @@ export async function placeAwaitingProductsPage(
   db: Database,
   { afterId, limit = 10 }: { afterId: ProductId | null; limit?: number },
   ports: ProductGroupPorts = productGroupPorts,
+  catalogPorts: CatalogTablePorts = catalogTablePorts,
 ): Promise<{
   placed: number;
   failures: Error[];
   nextAfterId: ProductId | null;
 }> {
-  if (!(await automaticPlacementOpen(db)))
+  const [groupOpen, catalogOpen] = await Promise.all([
+    automaticPlacementOpen(db),
+    automaticCatalogPlacementOpen(db),
+  ]);
+  if (!groupOpen && !catalogOpen)
     return { placed: 0, failures: [], nextAfterId: null };
-  const ids = await productsAwaitingPlacement(db, afterId, limit);
+  const ids = await productsAwaitingPlacement(db, afterId, limit, {
+    groups: groupOpen,
+    catalog: catalogOpen,
+  });
   let placed = 0;
   const failures: Error[] = [];
   for (const id of ids) {
     try {
-      if (await placeProduct(db, id, ports)) placed += 1;
+      const grouped = groupOpen ? await placeProduct(db, id, ports) : false;
+      const cataloged = catalogOpen
+        ? await placeCatalogProduct(db, id, catalogPorts)
+        : false;
+      if (grouped || cataloged) placed += 1;
     } catch (error) {
       failures.push(
         error instanceof Error ? error : new Error(getErrorMessage(error)),

@@ -13,6 +13,10 @@ import {
   groupProducts,
   undoProductGroups,
 } from "~/domains/maintenance/server/operations/group-products";
+import {
+  layoutCatalog,
+  undoCatalogLayout,
+} from "~/domains/maintenance/server/operations/layout-catalog";
 import { repairReferentialLiveness } from "~/domains/maintenance/server/operations/repair-referential-liveness";
 import {
   launchMaintenanceRun,
@@ -76,6 +80,10 @@ export const maintenanceHandlers = implementOperationDomain(
       groupProducts(context.db, context.actorContext, input),
     undoProductGroups: (context, input) =>
       undoProductGroups(context.db, context.actorContext, input),
+    layoutCatalog: (context, input) =>
+      layoutCatalog(context.db, context.actorContext, input),
+    undoCatalogLayout: (context, input) =>
+      undoCatalogLayout(context.db, context.actorContext, input),
     repairReferentialLiveness: (context, input) =>
       repairReferentialLiveness(context.db, context.actorContext, input),
     doSqlRead: async (context, input): Promise<DoSqlOut> => {

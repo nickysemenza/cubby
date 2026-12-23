@@ -87,6 +87,25 @@ const { definition, readSchemas } = defineEntityModel({
           "Deleting a category clears it from a proposed photo group's new Product, which is then created unclassified.",
       },
     }),
+    fkEdge({
+      column: "CatalogTable.categoryId",
+      from: "row:CatalogTable",
+      to: "productCategory",
+      ownership: { kind: "column", column: "CatalogTable.categoryId" },
+      toEnd: {
+        role: "metadata",
+        label: "catalog tables",
+        description:
+          "Rebuildable catalog table layouts owned by this product category.",
+      },
+      order: 3,
+      onDelete: {
+        code: "hard-delete-catalog-tables",
+        effect: "hard-delete",
+        description:
+          "Rebuildable catalog table layouts are deleted with the category.",
+      },
+    }),
   ],
 
   names: { singular: "Item category", plural: "Item categories" },

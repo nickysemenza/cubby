@@ -79,6 +79,12 @@ import {
   type BrowserExtractedProduct,
 } from "./prompts/browser-clip";
 import {
+  catalogLayoutOutput,
+  catalogLayoutRequest,
+  catalogRowsOutput,
+  catalogRowsRequest,
+} from "./prompts/catalog-tables";
+import {
   COOKBOOK_IMAGE_CLASSES,
   COOKBOOK_QA_VERDICTS,
   COOKBOOK_SECTION_CLASSES,
@@ -531,6 +537,30 @@ export const PRODUCT_GROUP_FEATURE = defineFeature({
   // One line of facts per candidate, for up to MAX_CANDIDATES Products.
   maxTokens: 4_000,
   schema: productGroupSplit,
+});
+
+/** Designs 1-8 McMaster-style tables and spec columns for one ProductCategory. */
+export const CATALOG_LAYOUT_FEATURE = defineFeature({
+  request: catalogLayoutRequest,
+  feature: "catalog-layout",
+  promptVersion: "2026-12-23.1",
+  tier: "fast",
+  effort: "low",
+  cache: true,
+  maxTokens: 2_500,
+  schema: catalogLayoutOutput,
+});
+
+/** Places a batch of Products into their category's catalog tables and extracts spec cells. */
+export const CATALOG_ROWS_FEATURE = defineFeature({
+  request: catalogRowsRequest,
+  feature: "catalog-rows",
+  promptVersion: "2026-12-23.1",
+  tier: "fast",
+  effort: "low",
+  cache: true,
+  maxTokens: 4_000,
+  schema: catalogRowsOutput,
 });
 
 export const PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE = defineFeature({

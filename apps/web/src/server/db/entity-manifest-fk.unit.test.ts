@@ -87,6 +87,8 @@ const NON_ENTITY_FK_TARGETS = {
     "owned wholly by its recipe section, not independently addressable",
   MealRecipe:
     "a UUID-addressed recipe occurrence owned by its meal, not an entity",
+  CatalogTable:
+    "rebuildable catalog table layout projection owned by its ProductCategory, not a domain entity",
   // Background-job bookkeeping (queue/inline processing metadata), not a
   // domain entity a user ever looks up by id.
   BackgroundBatch: "operational bookkeeping, not a domain entity",
@@ -643,6 +645,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "ProductCatalogEntry.productId": {
     classification: "ownership",
     reason: "derived product-group state owned by the product",
+  },
+  "CatalogTable.categoryId": {
+    classification: "ownership",
+    reason: "derived catalog table layout owned by the product category",
   },
   "ExternalSource.vendorId": {
     classification: "metadata",
