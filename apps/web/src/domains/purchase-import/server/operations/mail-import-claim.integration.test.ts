@@ -615,6 +615,8 @@ describe("Mail import claim", () => {
       { twoStores: true, excluded: true },
     ],
     ["matches only a much older order", { date: "2026-01-02" }],
+    ["links to its own order", { linked: "SYN-7001" }],
+    ["links to another order", { linked: "SYN-7002" }],
   ] as const)(
     "offers a link for mail from a domain several stores share only when proven: it %s",
     async (_name, options) => {
@@ -629,6 +631,7 @@ describe("Mail import claim", () => {
         elsewhere,
         excluded,
         date = "2026-09-18",
+        linked,
       }: {
         auth?: string | null;
         forwarded?: boolean;
@@ -640,6 +643,7 @@ describe("Mail import claim", () => {
         elsewhere?: boolean;
         excluded?: boolean;
         date?: string;
+        linked?: string;
       } = options;
       const { party, itemize } = await world();
       const [store, other] = await Promise.all(
@@ -714,6 +718,12 @@ describe("Mail import claim", () => {
       expect(await senderWebsiteVendors(ctx.db, from)).toHaveLength(
         twoStores ? 0 : 2,
       );
+      const bodyText = ["SYN-7001", also]
+        .flatMap((id) => (id ? [`Order #${id} was delivered.`] : []))
+        .join("\n");
+      const track = encodeURIComponent(
+        `https://mall.example/track?orderId=${linked}`,
+      );
       const notice = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
         mailboxId,
@@ -723,10 +733,10 @@ describe("Mail import claim", () => {
         checksum: "7".repeat(64),
         content: {
           snippet: null,
-          bodyText: ["SYN-7001", also]
-            .flatMap((id) => (id ? [`Order #${id} was delivered.`] : []))
-            .join("\n"),
-          bodyHtml: null,
+          bodyText,
+          bodyHtml: linked
+            ? `<p>${bodyText}</p><a href="https://mall.example/go?u=${track}">Track package</a>`
+            : null,
           headers: {
             from,
             to: "member@mailbox.example",
@@ -741,7 +751,9 @@ describe("Mail import claim", () => {
       });
       const { owner, pi } = await admit(party, [notice]);
       const work = await claimMailImportWork(ctx.db, owner.id);
-      const proven = ["", "twoStores"].includes(Object.keys(options).join());
+      const proven =
+        linked === "SYN-7001" ||
+        ["", "twoStores"].includes(Object.keys(options).join());
       expect(work).toMatchObject({
         kind: "email",
         known: {

@@ -392,18 +392,20 @@ export function retainedMailEvidence(
   };
 }
 
+/** Every link of the original, not only its read's bounded page. */
+export const retainedLinks = (mail: Pick<RetainedMail, "content">) =>
+  mail.content.bodyHtml
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
+    : mailReadContent(mail.content, {}).links;
+
 /**
  * The original's tracking links with their hrefs intact, for the resolver
  * alone: the Email itself retains only redacted candidates.
  */
-export function retainedTrackingLinks(
+export const retainedTrackingLinks = (
   mail: Pick<RetainedMail, "content">,
-): { href: string; text: string; wrapped: boolean }[] {
-  const links = mail.content.bodyHtml
-    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
-    : mailReadContent(mail.content, {}).links;
-  return selectTrackingLinks(links);
-}
+): { href: string; text: string; wrapped: boolean }[] =>
+  selectTrackingLinks(retainedLinks(mail));
 
 /**
  * The Email's keys and structured signals for this retained checksum. Missing or stale keys

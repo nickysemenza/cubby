@@ -15,6 +15,24 @@ const BUTTON =
 export const isMailIdentifier = (value: string) =>
   IDENTIFIER.test(value) && /\d/u.test(value) && !BUTTON.test(value);
 
+/** An order number in a link's query or path, or in a link a redirect wraps. */
+const LINKED_ORDER =
+  /orders?(?:[-_]?(?:id|no|num|number))?(?:[=/]|%(?:25)*(?:3D|2F))([A-Z0-9][A-Z0-9_-]*)/giu;
+const orderShape = (key: string) =>
+  key.replace(/\d/gu, "0").replace(/[A-Z]/gu, "A");
+
+/** Whether a link names an order other than this one, by a number of its form. */
+export const linksNameAnotherOrder = (
+  links: readonly { href: string }[],
+  orderKey: string,
+) =>
+  links.some(({ href }) =>
+    [...href.matchAll(LINKED_ORDER)].some(([, id]) => {
+      const linked = normalizeOrderKey(id!);
+      return linked !== orderKey && orderShape(linked) === orderShape(orderKey);
+    }),
+  );
+
 /** Pi supplies the meaning. Verify the exact token and its contiguous citation
  * against the two retained fields, never a generated snippet or a sibling. */
 export function corroboratesOrderId(
