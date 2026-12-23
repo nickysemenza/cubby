@@ -1,6 +1,5 @@
 import {
   browserHostMatchesDomain,
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
   type BrowserContextInput,
   type BrowserContextOut,
@@ -62,10 +61,7 @@ import {
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 
-import {
-  effectiveDeniedDomains,
-  vendorDomainsOf,
-} from "../policy/browser-policy";
+import { vendorDomainsOf } from "../policy/browser-policy";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { extractUrlAsin, sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
@@ -81,7 +77,6 @@ import {
 import { productsByEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { orderStatusOf, recommendedActionOf } from "../repo/purchase-state";
-import { readMemberSettings } from "../repo/settings";
 import {
   resolveStoreVendor,
   type StoreResolution,
@@ -1125,28 +1120,16 @@ export async function lookupContext(
   input: BrowserContextInput,
 ): Promise<BrowserContextOut> {
   const timing = phaseLog("context lookup");
-  const settings = await readMemberSettings(db, member);
-  const denied = effectiveDeniedDomains(settings);
   const host = normalizeBrowserDomain(input.url);
-  if (!host || isDeniedBrowserHost(host, denied)) {
-    throw new ClipRefusal(
-      "domain_denied",
-      "Cubby does not read pages on this site.",
-    );
-  }
-  const canonicalHost = input.canonicalUrl
-    ? normalizeBrowserDomain(input.canonicalUrl)
-    : null;
   if (
-    input.canonicalUrl &&
-    (!canonicalHost || isDeniedBrowserHost(canonicalHost, denied))
+    !host ||
+    (input.canonicalUrl && !normalizeBrowserDomain(input.canonicalUrl))
   ) {
     throw new ClipRefusal(
       "domain_denied",
-      "Cubby does not read pages on this site.",
+      "Cubby cannot read this page's address.",
     );
   }
-  timing.mark("settingsMs");
   if (input.match === "similar") {
     const similar = await matchSimilar(
       db,

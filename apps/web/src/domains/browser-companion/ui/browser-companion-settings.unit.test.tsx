@@ -1,4 +1,3 @@
-import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
 import {
   fireEvent,
   render,
@@ -102,64 +101,6 @@ describe("BrowserCompanionSettings", () => {
       {
         operation: "browserCompanion.revokeGrant",
         input: { grantId: "00000000-0000-4000-8000-000000000001" },
-      },
-    ]);
-  });
-
-  it("starts a new member with no denied sites", async () => {
-    expect(DEFAULT_BROWSER_COMPANION_SETTINGS.deniedDomains).toEqual([]);
-    stubCaptureServer(harness, overview());
-    renderSettings();
-    expect(
-      await screen.findByText(
-        "None — Cubby Capture is enabled on every HTTPS site.",
-      ),
-    ).toBeVisible();
-    expect(screen.queryByRole("list", { name: "Denied sites" })).toBeNull();
-  });
-
-  it("adds and removes denied sites", async () => {
-    const server = stubCaptureServer(
-      harness,
-      overview({
-        settings: {
-          deniedDomains: ["example-store.test"],
-        },
-      }),
-    );
-    renderSettings();
-    const deniedInput = await screen.findByLabelText("Add to Denied sites", {
-      selector: "input",
-    });
-
-    fireEvent.change(deniedInput, {
-      target: { value: "https://www.Second-Store.test/cart" },
-    });
-    fireEvent.submit(deniedInput.closest("form")!);
-    await screen.findByRole("button", {
-      name: "Remove second-store.test from Denied sites",
-    });
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Remove example-store.test from Denied sites",
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", {
-          name: "Remove example-store.test from Denied sites",
-        }),
-      ).toBeNull(),
-    );
-    expect(server.writes()).toEqual([
-      {
-        operation: "browserCompanion.updateSettings",
-        input: { deniedDomains: ["example-store.test", "second-store.test"] },
-      },
-      {
-        operation: "browserCompanion.updateSettings",
-        input: { deniedDomains: ["second-store.test"] },
       },
     ]);
   });

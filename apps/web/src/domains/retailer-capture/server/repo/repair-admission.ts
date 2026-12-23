@@ -48,10 +48,7 @@ import {
 } from "~/server/db/schema";
 
 import type { loadRepairRun } from "../operations/browser-command-lifecycle";
-import {
-  isAllowedBrowserHost,
-  isForbiddenBrowserHost,
-} from "../policy/browser-policy";
+import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import {
   isUnattended,
   namesOrder,
@@ -64,7 +61,6 @@ import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
 import { orderConfirmation } from "./order-mail";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
-import { readMemberSettings } from "./settings";
 import { resolveStoreVendor } from "./store-resolver";
 
 export const CANDIDATE_LIMIT = 50;
@@ -206,7 +202,6 @@ export async function* repairableOrders(
   const { grantId, member } = browser;
   const accounts = await memberAccounts(db, member);
   if (!accounts.length) return;
-  const settings = await readMemberSettings(db, member);
   const leads = await orderLeads(db, grantId, accounts);
   const rows = await purchasesToRepair(
     db,
@@ -283,7 +278,6 @@ export async function* repairableOrders(
         !start &&
         page &&
         !isForbiddenBrowserHost(page.hostname) &&
-        isAllowedBrowserHost(page.hostname, settings) &&
         (!own || sameAddress(page.href, own.url)) &&
         (await namesOrder(page, admission, account.historyBookmark))
       )

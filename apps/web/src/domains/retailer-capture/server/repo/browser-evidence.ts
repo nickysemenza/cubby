@@ -36,9 +36,8 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
 import type { ActiveGrant } from "../operations/capture-endpoint";
-import { isAllowedBrowserHost } from "../policy/browser-policy";
+import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import { withGrantFence, type AccountRow, type CaptureMember } from "./grants";
-import { lockMemberSettings } from "./settings";
 import { stoppedAccounts } from "./store-stops";
 
 const RETRY_MS = 5 * 60_000;
@@ -106,9 +105,7 @@ async function authorizedTarget(
   if (!resolved || resolved.covered || resolved.binding !== input.binding)
     return null;
   const destination = browserEvidenceDestination(resolved.target);
-  const settings = await lockMemberSettings(db, grant.member, "share");
-  if (!destination || !isAllowedBrowserHost(destination.hostname, settings))
-    return null;
+  if (!destination || isForbiddenBrowserHost(destination.hostname)) return null;
   const { target } = resolved;
   if (
     savedLink &&
@@ -222,14 +219,7 @@ async function approveBrowserEvidence(
   );
   const target = await resolveTarget(tx, grant.member, approval);
   const destination = target && browserEvidenceDestination(target.target);
-  if (
-    !destination ||
-    !target ||
-    !isAllowedBrowserHost(
-      destination.hostname,
-      await lockMemberSettings(tx, grant.member, "share"),
-    )
-  ) {
+  if (!destination || !target || isForbiddenBrowserHost(destination.hostname)) {
     return { run: null, state: "unavailable" };
   }
   if (target.covered) return { run: null, state: "already_covered" };
@@ -599,20 +589,18 @@ async function discoverEvidence(
   if (pending.claim || request.pendingOnly || !trackingOrigins.length)
     return pending;
   const busy = await busyEvidenceScopes(tx, grant, now);
-  const settings = await lockMemberSettings(tx, grant.member, "share");
   let skippedBusy = false;
   const finishClaim = (result: typeof pending) =>
     skippedBusy && !result.claim ? { ...result, busy: true as const } : result;
   const claimNext = async () =>
     finishClaim(await claimBrowserEvidence(tx, grant, scope, now));
-  const allowedOrigins = trackingOrigins.filter((origin) =>
-    isAllowedBrowserHost(new URL(origin).hostname, settings),
+  const allowedOrigins = trackingOrigins.filter(
+    (origin) => !isForbiddenBrowserHost(new URL(origin).hostname),
   );
   const candidates = await carrierCandidates(tx, grant.member, {
     origins: allowedOrigins,
   });
   for (const { code, origin } of candidates) {
-    if (!isAllowedBrowserHost(new URL(origin).hostname, settings)) continue;
     if (busy.tracking(origin)) {
       skippedBusy = true;
       continue;

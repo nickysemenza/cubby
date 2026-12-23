@@ -38,12 +38,6 @@ struct BrowserCompanionTests {
         return seen.withLock { $0 }
     }
 
-    private static let settingsJSON = """
-        {
-          "deniedDomains": []
-        }
-        """
-
     @Test func overviewDecodesTheWireContract() throws {
         let json = """
             {
@@ -71,7 +65,7 @@ struct BrowserCompanionTests {
                   "captureCount": 0
                 }
               ],
-              "settings": \(Self.settingsJSON)
+              "settings": {"deniedDomains": []}
             }
             """
         let overview = try JSONDecoder.cubby().decode(BrowserCompanionOverview.self, from: Data(json.utf8))
@@ -80,22 +74,6 @@ struct BrowserCompanionTests {
         #expect(overview.grants[0].extensionVersion == "0.12.0")
         #expect(overview.grants[1].revokedAt != nil)
         #expect(overview.settings.deniedDomains.isEmpty)
-    }
-
-    @Test func settingsUpdateDecodesTopLevelBody() throws {
-        // `browserCompanion.updateSettings` answers with the settings themselves, not a wrapper.
-        let settings = try JSONDecoder.cubby().decode(
-            BrowserCompanionSettings.self, from: Data(Self.settingsJSON.utf8))
-        // New members start with no denied domains.
-        #expect(settings.deniedDomains.isEmpty)
-    }
-
-    @Test func settingsPatchSendsOnlySetFields() throws {
-        let data = try JSONEncoder.cubby().encode(
-            UpdateMemberBrowserCompanionSettingsInput(deniedDomains: ["example.test"]))
-        #expect(String(decoding: data, as: UTF8.self) == #"{"deniedDomains":["example.test"]}"#)
-        let empty = try JSONEncoder.cubby().encode(UpdateMemberBrowserCompanionSettingsInput())
-        #expect(String(decoding: empty, as: UTF8.self) == "{}")
     }
 
     @Test func readsAndWritesGoThroughTheOperationTransport() async throws {
@@ -108,16 +86,6 @@ struct BrowserCompanionTests {
             })
         #expect(revoke.map(\.operation) == ["browserCompanion.revokeGrant"])
         #expect(revoke.first?.input?["grantId"]?.stringValue == "00000000-0000-4000-8000-000000000001")
-
-        let settings = try await capture(
-            reply: #"{"deniedDomains":["example.test"]}"#,
-            { client in
-                let out = try await client.updateBrowserCompanionSettings(
-                    UpdateMemberBrowserCompanionSettingsInput(deniedDomains: ["example.test"]))
-                #expect(out.deniedDomains == ["example.test"])
-            })
-        #expect(settings.map(\.operation) == ["browserCompanion.updateSettings"])
-        #expect(settings.first?.input?.objectValue?.keys.sorted() == ["deniedDomains"])
 
         let release = try await capture(
             reply: #"{"released":true,"purchaseShortcode":null}"#,

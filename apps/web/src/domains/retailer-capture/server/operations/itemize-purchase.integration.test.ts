@@ -172,7 +172,6 @@ import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { readRunAsks } from "../repo/repair-ask";
 import { repairReceiptSource } from "../repo/repair-receipt";
 import { findRepairWrites, readRunRepairWrites } from "../repo/repair-writes";
-import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
 import {
   claimNextBrowserCommand,
@@ -10042,27 +10041,6 @@ Manage your subscription in your account settings.`,
           {
             page: orderPage("Pine mug", {
               links: [listed("https://unrelated.example/mug")],
-            }),
-          },
-        ],
-      ],
-      [
-        "a listing on a host the member denied after the read",
-        "needs_choice",
-        "links no listing",
-        async ({ home: { party } }) => {
-          await updateMemberSettings(
-            ctx.db,
-            { userId: ctx.actor.userId, ledgerPartyId: party.id },
-            { deniedDomains: ["other.example"] },
-          );
-          return [newMug];
-        },
-        [
-          undefined,
-          {
-            page: orderPage("Pine mug", {
-              links: [listed("https://other.example/mug")],
             }),
           },
         ],

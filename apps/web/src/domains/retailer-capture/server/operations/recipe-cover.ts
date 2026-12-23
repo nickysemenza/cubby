@@ -23,10 +23,8 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-import { effectiveDeniedDomains } from "../policy/browser-policy";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { fenceGrant, type CaptureMember } from "../repo/grants";
-import { readMemberSettings } from "../repo/settings";
 import { pickHeroImage } from "./clip-ai";
 import { safeImageUrl } from "./clip-handler";
 
@@ -64,8 +62,8 @@ export async function queueRecipeCover(
 /**
  * Fetches the page's photos for a saved recipe without one and attaches the
  * best. `unfetched` means no address could be read, so only the browser can
- * help. Every address and redirect passes the member's block list, and a
- * recipe deleted meanwhile, or given a photo, is left alone.
+ * help. Every address and redirect has to be a public one, and a recipe
+ * deleted meanwhile, or given a photo, is left alone.
  */
 export async function addRecipeCover(
   db: Database,
@@ -79,11 +77,8 @@ export async function addRecipeCover(
   const recipe = await findLiveRecipeByShortcode(db, recipeShortcode);
   if (!recipe) return { outcome: "gone" };
   if (recipe.hasCover) return { outcome: "present" };
-  const denied = effectiveDeniedDomains(
-    await readMemberSettings(db, grant.member),
-  );
   const allowed = (url: string) => {
-    if (!safeImageUrl(url, denied))
+    if (!safeImageUrl(url))
       throw new Error("The photo is at an address Cubby never reads.");
     return url;
   };

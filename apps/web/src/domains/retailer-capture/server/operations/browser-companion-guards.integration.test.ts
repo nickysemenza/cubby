@@ -102,7 +102,6 @@ import {
   recordProductEvidence,
 } from "../repo/product-evidence";
 import { readPurchaseStates } from "../repo/purchase-state";
-import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   BROWSER_INSTANCE_HEADER,
@@ -844,22 +843,6 @@ describe("Browser Companion guards", () => {
       purchase: { shortcode: theirs.shortcode },
     });
     expect((await context(b)).body).toMatchObject({ purchase: null });
-  });
-
-  it("applies concurrent settings updates cleanly and normalizes deniedDomains", async () => {
-    const t = await setup();
-    const { db, first: a } = t;
-    await Promise.all([
-      updateMemberSettings(db, a.key, {
-        deniedDomains: ["https://www.Alpha-Shop.test/path"],
-      }),
-      updateMemberSettings(db, a.key, {
-        deniedDomains: ["gamma-shop.test", "alpha-shop.test"],
-      }),
-    ]);
-    const settings = await readMemberSettings(db, a.key);
-    expect(settings.deniedDomains.length).toBeGreaterThanOrEqual(1);
-    expect(settings.deniedDomains).toContain("alpha-shop.test");
   });
 
   it("fences every key-driven write on a live key and a live member", async () => {
@@ -2128,9 +2111,6 @@ describe("Browser Companion guards", () => {
       const t = await setup();
       const { db, first: a } = t;
       memoryBucket();
-      await updateMemberSettings(db, a.key, {
-        deniedDomains: ["blocked.example.com"],
-      });
       const asked: string[] = [];
       let meanwhile: (() => Promise<unknown>) | null = null;
       onTestFinished(() => void vi.unstubAllGlobals());
@@ -2143,7 +2123,7 @@ describe("Browser Companion guards", () => {
         if (pathname === "/moved.png")
           return new Response(null, {
             status: 302,
-            headers: { location: "https://img.blocked.example.com/soup.png" },
+            headers: { location: "https://192.168.1.20/soup.png" },
           });
         return pathname === "/soup.png"
           ? new Response(ONE_PIXEL_PNG, {
@@ -2168,14 +2148,17 @@ describe("Browser Companion guards", () => {
       const photo = "https://recipes.example.com/soup.png";
 
       const recipe = await soup();
-      // Neither a blocked address nor one a photo moved to is ever asked.
+      // No local address is ever asked, not even one a photo moved to.
       for (const url of [
-        "https://img.blocked.example.com/soup.png",
+        "https://photos.internal/soup.png",
+        "https://127.0.0.1/soup.png",
         "https://recipes.example.com/moved.png",
         "https://recipes.example.com/forbidden.png",
       ])
         expect(await recipe.add(url)).toEqual({ outcome: "unfetched" });
-      expect(asked.join(" ")).not.toContain("blocked.example.com");
+      expect(new Set(asked.map((url) => new URL(url).hostname))).toEqual(
+        new Set(["recipes.example.com"]),
+      );
       expect(await recipeHasImages(db, recipe.id)).toBe(false);
 
       const added = await recipe.add(photo);
@@ -2281,12 +2264,6 @@ describe("Browser Companion guards", () => {
           .select({ id: sourceOrderObservation.id })
           .from(sourceOrderObservation);
       const before = (await observations()).length;
-      // A passive visit on a member-denied store is refused; otherwise deduped cleanly.
-      await updateMemberSettings(db, a.key, { deniedDomains: [SHOP_HOST] });
-      expect((await clip("passive")).body).toMatchObject({
-        error: "domain_denied",
-      });
-      await updateMemberSettings(db, a.key, { deniedDomains: [] });
       const again = await clip("passive");
       expect(again.body).toMatchObject({
         deduped: true,

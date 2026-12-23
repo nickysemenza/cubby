@@ -1,7 +1,6 @@
 import {
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
 import { z } from "zod";
@@ -28,8 +27,7 @@ import {
 
 /**
  * The Cubby Browser Companion: one revocable grant per member Chrome
- * installation, member-wide denied-domain exclusions, and the typed endpoints
- * the extension and Cubby web call. Every route authenticates the member
+ * installation and the typed endpoints the extension and Cubby web call. Every route authenticates the member
  * (a capture token or a Cubby session) and derives ownership itself; a client
  * never names another member's account, Purchase or Product.
  */
@@ -43,49 +41,17 @@ export const BROWSER_COMPANION_CONFIG_VERSION = 2 as const;
 export {
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
 };
 
-const browserDomain = z
-  .string()
-  .max(300)
-  .transform((value, context) => {
-    const domain = normalizeBrowserDomain(value);
-    if (!domain) {
-      context.addIssue({ code: "custom", message: "Not a domain." });
-      return z.NEVER;
-    }
-    return domain;
-  });
-
-const browserDomainList = z
-  .array(browserDomain)
-  .max(200)
-  .transform((domains) => [...new Set(domains)].sort());
-
-// ---------------------------------------------------------------------------
-// Member defaults
-// ---------------------------------------------------------------------------
-
-/** Member-wide Browser Companion settings; everything is active everywhere unless denied. */
+/** Always empty. Installed extensions and Apple apps refuse an answer without
+ * the list of blocked sites that Cubby once kept. */
 export const browserCompanionSettings = z.object({
-  /** Domains the member explicitly chose to exclude from Browser Companion. */
   deniedDomains: z.array(z.string()),
 });
-export type BrowserCompanionSettings = z.infer<typeof browserCompanionSettings>;
-
-export const DEFAULT_BROWSER_COMPANION_SETTINGS: BrowserCompanionSettings = {
-  deniedDomains: [],
-};
-
-/** `browserCompanion.updateSettings`: any subset; omitted fields keep their value. */
-export const updateMemberBrowserCompanionSettingsInput = z.strictObject({
-  deniedDomains: browserDomainList.optional(),
-});
-export type UpdateMemberBrowserCompanionSettingsInput = z.infer<
-  typeof updateMemberBrowserCompanionSettingsInput
->;
+export const DEFAULT_BROWSER_COMPANION_SETTINGS: z.infer<
+  typeof browserCompanionSettings
+> = { deniedDomains: [] };
 
 // ---------------------------------------------------------------------------
 // Grants
@@ -176,7 +142,7 @@ export const browserCompanionConfig = z.object({
   member: z.object({ name: z.string().nullable() }),
   grant: z.object({ id: z.uuid(), deviceLabel: z.string() }),
   settings: browserCompanionSettings,
-  /** Member's custom denied domains (empty by default; no hardcoded site blocklist). */
+  /** Always empty, as in `settings`. */
   effectiveDeniedDomains: z.array(z.string()),
   /**
    * Compact offline lookup index of 16-hex-char SHA-256 prefixes for the

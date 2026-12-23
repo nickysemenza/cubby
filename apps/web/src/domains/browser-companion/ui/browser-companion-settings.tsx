@@ -9,11 +9,10 @@ import {
   useBrowserCompanionOverview,
 } from "./browser-companion-data";
 import { BrowserInstallHint, ConnectedBrowserList } from "./connected-browsers";
-import { MemberDefaults } from "./member-defaults";
 
 /**
  * Settings → Connections → Browser Companion: the member's connected Chrome
- * browsers and the defaults every browser reads.
+ * browsers.
  */
 export function BrowserCompanionSettings() {
   const overview = useBrowserCompanionOverview();
@@ -26,7 +25,7 @@ export function BrowserCompanionSettings() {
     );
   if (!overview.data)
     return <StatusText>Loading Browser Companion…</StatusText>;
-  const { grants, settings } = overview.data;
+  const { grants } = overview.data;
   return (
     <Stack gap="lg">
       <Description size="xs" className="max-w-prose">
@@ -47,7 +46,6 @@ export function BrowserCompanionSettings() {
           <BrowserInstallHint />
         </Stack>
       </Section>
-      <MemberDefaults settings={settings} />
     </Stack>
   );
 }

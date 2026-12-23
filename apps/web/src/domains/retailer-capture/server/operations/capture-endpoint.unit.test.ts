@@ -419,7 +419,7 @@ describe("GET /api/capture/config", () => {
     const etag = (await get(handlers)).headers.get("etag")!;
     deps.config.mockResolvedValueOnce({
       ...config,
-      effectiveDeniedDomains: ["blocked.example.test"],
+      member: { name: "Renamed member" },
     });
     const changed = await get(handlers, { "if-none-match": etag });
     expect(changed.status).toBe(200);

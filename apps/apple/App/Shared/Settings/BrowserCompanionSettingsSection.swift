@@ -153,7 +153,7 @@ struct BrowserCompanionSettingsSection: View {
                 Label("All browser settings on the web", systemImage: CubbyIcon.externalLink.systemName)
             }
         } footer: {
-            Text("Denied sites and browser status are managed on the web.")
+            Text("Browser status and setup are managed on the web.")
         }
     }
 

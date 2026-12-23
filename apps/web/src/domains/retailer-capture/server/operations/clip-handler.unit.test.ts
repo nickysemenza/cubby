@@ -1,6 +1,5 @@
 import {
   browserClipInput,
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserClipInput,
   type BrowserEvidenceDocument,
 } from "@cubby/schemas/browser-companion";
@@ -24,6 +23,7 @@ import {
   handleClip,
   replayAliases,
   resolveEvidenceBindings,
+  safeImageUrl,
   titlesMatch,
   type ClipOrderMemory,
   type ClipPorts,
@@ -178,22 +178,8 @@ const input = (patch: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
   ...patch,
 });
 
-const APPROVED = DEFAULT_BROWSER_COMPANION_SETTINGS;
-
-const run = (
-  clip: BrowserClipInput,
-  p: ClipPorts,
-  settings = DEFAULT_BROWSER_COMPANION_SETTINGS,
-) =>
-  handleClip(
-    {
-      deniedDomains: [
-        ...new Set(["bank.example.test", ...settings.deniedDomains]),
-      ],
-      ports: p,
-    },
-    clip,
-  );
+const run = (clip: BrowserClipInput, p: ClipPorts) =>
+  handleClip({ ports: p }, clip);
 
 describe("order clips", () => {
   it("settles a conserved, single-tender order the ledger corroborates", async () => {
@@ -514,24 +500,40 @@ describe("order clips", () => {
     );
     expect(withText.extractOrder).toHaveBeenCalledOnce();
   });
+});
 
-  it("refuses a denied domain before reading anything", async () => {
-    const p = ports();
-    await expect(
-      run(input({ pageUrl: "https://www.bank.example.test/statement" }), p),
-    ).rejects.toBeInstanceOf(ClipRefusal);
-    expect(p.extractOrder).not.toHaveBeenCalled();
+describe("safeImageUrl", () => {
+  it.each([
+    "http://images.example.test/a.jpg",
+    "https://images.example.test:8443/a.jpg",
+    "https://localhost/a.jpg",
+    "https://static.localhost/a.jpg",
+    "https://printer.local/a.jpg",
+    "https://photos.internal/a.jpg",
+    "https://nas.lan/a.jpg",
+    "https://127.0.0.1/a.jpg",
+    "https://10.0.0.8/a.jpg",
+    "https://172.16.0.8/a.jpg",
+    "https://192.168.1.20/a.jpg",
+    "https://169.254.169.254/a.jpg",
+    "https://2130706433/a.jpg",
+    "https://8.8.8.8/a.jpg",
+    "https://[::1]/a.jpg",
+    "https://[fd00::1]/a.jpg",
+  ])("refuses %s", (url) => {
+    expect(safeImageUrl(url)).toBeNull();
+  });
+
+  it("keeps a picture on any public host", () => {
+    const url = "https://cdn.other.test/a.jpg";
+    expect(safeImageUrl(url)).toBe(url);
   });
 });
 
 describe("generic order memory", () => {
   it("answers a passive revisit of an unchanged order with zero AI calls", async () => {
     const first = ports();
-    await run(
-      input({ trigger: "passive", orderId: "SYN-1001" }),
-      first,
-      APPROVED,
-    );
+    await run(input({ trigger: "passive", orderId: "SYN-1001" }), first);
     const remembered = vi.mocked(first.rememberOrder).mock.calls[0]![0];
     expect(remembered).toMatchObject({
       orderKey: "order:SYN-1001",
@@ -549,7 +551,6 @@ describe("generic order memory", () => {
     const out = await run(
       input({ trigger: "passive", orderId: "SYN-1001" }),
       again,
-      APPROVED,
     );
     expect(out).toMatchObject({
       deduped: true,
@@ -571,7 +572,6 @@ describe("generic order memory", () => {
     const out = await run(
       input({ trigger: "passive", orderId: "SYN-1001" }),
       p,
-      APPROVED,
     );
     expect(out.deduped).toBe(false);
     expect(p.extractOrder).toHaveBeenCalledOnce();
@@ -581,7 +581,7 @@ describe("generic order memory", () => {
     const p = ports({
       resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
     });
-    const out = await run(input({ trigger: "passive" }), p, APPROVED);
+    const out = await run(input({ trigger: "passive" }), p);
     expect(out).toMatchObject({
       stage: "needs_review",
       reviewReasons: ["vendor_unknown"],
@@ -758,7 +758,7 @@ describe("enrich clips", () => {
           ],
         })),
       });
-      const out = await run({ ...refunded, trigger }, p, APPROVED);
+      const out = await run({ ...refunded, trigger }, p);
       expect(p.enrichOrder).not.toHaveBeenCalled();
       expect(p.extractOrder).toHaveBeenCalledOnce();
       expect(p.ingestOrder).toHaveBeenCalledOnce();
@@ -1081,21 +1081,7 @@ describe("review blockers", () => {
     expect(p.extractOrder).toHaveBeenCalledOnce();
   });
 
-  it("refuses passive clips on member-denied domains", async () => {
-    const p = ports();
-    await expect(
-      run(
-        input({
-          trigger: "passive",
-          pageUrl: "https://bank.example.test/orders/SYN-1001",
-        }),
-        p,
-      ),
-    ).rejects.toMatchObject({ code: "domain_denied" });
-    expect(p.extractOrder).not.toHaveBeenCalled();
-  });
-
-  it("keeps public CDN image links, drops off-store product links and denied hosts", () => {
+  it("keeps public CDN image links, drops off-store product links", () => {
     const { lineLinks: links } = resolveEvidenceBindings(
       {
         ...extracted,
@@ -1135,44 +1121,10 @@ describe("review blockers", () => {
         ],
       },
       "shop.example.test",
-      { vendorDomains: ["shop.example.test"], deniedDomains: [] },
     );
     expect(links.get(0)).toEqual({
       imageUrl: "https://cdn.other.test/widget.jpg",
     });
-    const { lineLinks: denied } = resolveEvidenceBindings(
-      {
-        ...extracted,
-        lines: [
-          {
-            ...extracted.lines[0]!,
-            sourceBlockIds: ["b1"],
-            imageId: "I1",
-          },
-        ],
-      },
-      {
-        blocks: [
-          {
-            id: "b1",
-            text: "Synthetic widget $10.00",
-            groupId: "g1",
-            imageIds: ["I1"],
-          },
-        ],
-        links: [],
-        images: [
-          {
-            id: "I1",
-            url: "https://images.shopcdn.test/widget.jpg",
-            groupId: "g1",
-          },
-        ],
-      },
-      "shop.example.test",
-      { vendorDomains: ["shopcdn.test"], deniedDomains: ["shopcdn.test"] },
-    );
-    expect(denied.size).toBe(0);
   });
 });
 
@@ -1599,7 +1551,7 @@ describe("round 2 containment", () => {
           },
           {
             id: "I3",
-            url: "https://bank.example.test/thing.jpg",
+            url: "https://192.168.1.20/thing.jpg",
             groupId: "g3",
             stagedMediaKey: STAGED,
           },
@@ -1651,7 +1603,7 @@ describe("round 2 containment", () => {
           lines: [
             baseLine("Synthetic widget", "b1", "L1", "I1", "SKU-1"),
             baseLine("Synthetic gadget", "b2", "L2", "I2"),
-            baseLine("Synthetic denied", "b3", null, "I3"),
+            baseLine("Synthetic network", "b3", null, "I3"),
             baseLine("Synthetic loopback", "b4", null, "I4"),
             baseLine("Synthetic local", "b5", null, "I5"),
             baseLine("Synthetic internal", "b6", null, "I6"),
@@ -1660,10 +1612,6 @@ describe("round 2 containment", () => {
         },
         docWithHosts,
         "shop.example.test",
-        {
-          vendorDomains: ["vendor.example.test"],
-          deniedDomains: ["bank.example.test"],
-        },
       );
       expect(boundLines).toEqual([
         {
@@ -1678,7 +1626,7 @@ describe("round 2 containment", () => {
           imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
           stagedMediaKey: parseShortcodeFor("image", "IMG-DDDE"),
         },
-        { title: "Synthetic denied" },
+        { title: "Synthetic network" },
         { title: "Synthetic loopback" },
         { title: "Synthetic local" },
         { title: "Synthetic internal" },
@@ -1687,7 +1635,7 @@ describe("round 2 containment", () => {
     });
 
     it("enables product linking only when trigger is explicitly manual", async () => {
-      const deniedDoc: BrowserEvidenceDocument = {
+      const localDoc: BrowserEvidenceDocument = {
         blocks: [
           {
             id: "b1",
@@ -1700,7 +1648,7 @@ describe("round 2 containment", () => {
         images: [
           {
             id: "I1",
-            url: "https://bank.example.test/pixel.jpg",
+            url: "https://images.internal/pixel.jpg",
             groupId: "g1",
             stagedMediaKey: STAGED,
           },
@@ -1726,13 +1674,9 @@ describe("round 2 containment", () => {
           intent: "enrich",
           trigger: "passive",
           orderId: "SYN-1001",
-          evidenceDoc: deniedDoc,
+          evidenceDoc: localDoc,
         }),
         p,
-        {
-          ...APPROVED,
-          deniedDomains: ["bank.example.test"],
-        },
       );
       expect(p.enrichOrder).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -1752,7 +1696,6 @@ describe("round 2 containment", () => {
           },
         }),
         p,
-        APPROVED,
       );
       expect(p.enrichOrder).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -2108,7 +2051,6 @@ describe("round 2 containment", () => {
           evidenceDoc: doc,
         }),
         p,
-        APPROVED,
       );
       expect(out.stage).toBe("updated");
       expect(p.ingestOrder).not.toHaveBeenCalled();
@@ -2160,7 +2102,6 @@ describe("round 2 containment", () => {
           evidenceDoc: doc,
         }),
         p,
-        APPROVED,
       );
       expect(p.ingestOrder).toHaveBeenCalledOnce();
     });
@@ -2325,7 +2266,6 @@ describe("round 2 containment", () => {
           ],
         }),
         p,
-        APPROVED,
       );
       expect(out.stage).toBe("needs_review");
       expect(out.reviewReasons).toContain("extraction_warnings");
@@ -2378,7 +2318,6 @@ describe("round 2 containment", () => {
           evidenceDoc: doc,
         }),
         p,
-        APPROVED,
       );
       expect(out.stage).toBe("updated");
       expect(p.enrichOrder).toHaveBeenCalledWith(

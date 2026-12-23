@@ -1,8 +1,4 @@
 import {
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
-  updateMemberBrowserCompanionSettingsInput,
-} from "@cubby/schemas/browser-companion";
-import {
   canonicalOrderId as sharedCanonicalOrderId,
   normalizeOrderKey as sharedNormalizeOrderKey,
 } from "@cubby/schemas/purchase-order-identity";
@@ -30,11 +26,7 @@ import {
   withWholePayment,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
-import {
-  etagMatches,
-  isAllowedBrowserHost,
-  resolveBrowserSettings,
-} from "./browser-policy";
+import { etagMatches } from "./browser-policy";
 import {
   approvalScope,
   bestVendorMatch,
@@ -43,35 +35,7 @@ import {
   sameStoreOrigin,
 } from "./domain-scope";
 
-const settings = DEFAULT_BROWSER_COMPANION_SETTINGS;
-
 describe("domains", () => {
-  it("starts new members with no denied sites (all HTTPS sites enabled)", () => {
-    expect(settings.deniedDomains).toEqual([]);
-    expect(isAllowedBrowserHost("www.example-retailer.test", settings)).toBe(
-      true,
-    );
-  });
-
-  it("blocks member-denied domains and their subdomains", () => {
-    const denied = resolveBrowserSettings({
-      deniedDomains: ["example-retailer.test"],
-    });
-    expect(isAllowedBrowserHost("example-retailer.test", denied)).toBe(false);
-    expect(isAllowedBrowserHost("smile.example-retailer.test", denied)).toBe(
-      false,
-    );
-    expect(isAllowedBrowserHost("other-retailer.test", denied)).toBe(true);
-  });
-
-  it("rejects wildcards in deniedDomains", () => {
-    expect(() =>
-      updateMemberBrowserCompanionSettingsInput.parse({
-        deniedDomains: ["*"],
-      }),
-    ).toThrow(/Not a domain/i);
-  });
-
   it("recognizes private suffix roots as non-registrable", () => {
     for (const root of ["pages.dev", "github.io", "myshopify.com"]) {
       expect(registrableDomain(root)).toBeNull();
@@ -772,39 +736,12 @@ describe("store scope", () => {
     );
   });
 
-  it("approves the verified Vendor domain, else the registrable domain", () => {
-    const deniedDomains: string[] = [];
-    expect(
-      approvalScope("orders.shop.example.com", {
-        vendorDomains: ["shop.example.com"],
-        deniedDomains,
-      }),
-    ).toBe("shop.example.com");
-    expect(approvalScope("account.example.com", { deniedDomains })).toBe(
-      "example.com",
-    );
-    expect(
-      approvalScope("account.example.com", {
-        deniedDomains: ["account.example.com"],
-      }),
-    ).toBeNull();
-  });
-
-  it("scopes shared platforms to the tenant", () => {
-    const deniedDomains: string[] = [];
-    expect(approvalScope("acme.myshopify.com", { deniedDomains })).toBe(
-      "acme.myshopify.com",
-    );
-    expect(approvalScope("myshopify.com", { deniedDomains })).toBeNull();
-    expect(approvalScope("shop.acme.square.site", { deniedDomains })).toBe(
-      "acme.square.site",
-    );
-    expect(
-      approvalScope("www.etsy.com", {
-        vendorDomains: ["etsy.com"],
-        deniedDomains,
-      }),
-    ).toBe("etsy.com");
+  it("scopes a page to its store, or to the tenant on a shared platform", () => {
+    expect(approvalScope("account.example.com")).toBe("example.com");
+    expect(approvalScope("acme.myshopify.com")).toBe("acme.myshopify.com");
+    expect(approvalScope("myshopify.com")).toBeNull();
+    expect(approvalScope("shop.acme.square.site")).toBe("acme.square.site");
+    expect(approvalScope("www.etsy.com")).toBe("etsy.com");
     expect(sameStoreOrigin("acme.myshopify.com", "other.myshopify.com")).toBe(
       false,
     );

@@ -1,7 +1,6 @@
 import {
   MARKETPLACE_DOMAINS as SHARED_MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
 import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
@@ -302,35 +301,17 @@ export function bestVendorMatch<T extends VendorDomainRow>(
 }
 
 /**
- * The exact domain "Remember this store" approves for a page: the matched
- * Vendor's recorded domain covering the host when there is one, else the
- * host's registrable domain (`account.shop.example` → `shop.example`). On a
- * shared multi-merchant platform it is the tenant's own subdomain, and null
- * on the bare platform host. Null as well for a denied or unreadable host:
- * denial always wins.
+ * The store scope of a page: the host's registrable domain
+ * (`account.shop.example` → `shop.example`). On a shared multi-merchant
+ * platform it is the tenant's own subdomain, and null on the bare platform
+ * host. Null as well for an unreadable host.
  */
-export function approvalScope(
-  host: string,
-  options: {
-    vendorDomains?: readonly string[];
-    deniedDomains: readonly string[];
-  },
-): string | null {
+export function approvalScope(host: string): string | null {
   const normalized = normalizeBrowserDomain(host);
-  if (
-    !normalized ||
-    browserHostMatchesDomain(normalized, "amazonaws.com") ||
-    isDeniedBrowserHost(normalized, options.deniedDomains)
-  )
+  if (!normalized || browserHostMatchesDomain(normalized, "amazonaws.com"))
     return null;
-  const vendorDomain = (options.vendorDomains ?? [])
-    .filter((domain) => browserHostMatchesDomain(normalized, domain))
-    .map((domain) => safeScope(normalized, domain))
-    .filter((domain): domain is string => domain !== null)
-    .sort((left, right) => right.length - left.length)[0];
   const registrable = registrableDomain(normalized);
-  const scope =
-    vendorDomain ??
+  return (
     (registrable ? safeScope(normalized, registrable) : null) ??
     // `acme.myshopify.com` is registrable itself under its private suffix;
     // its public registrable domain is the platform.
@@ -339,9 +320,8 @@ export function approvalScope(
       return publicDomain && isHostingPlatformDomain(publicDomain)
         ? tenantScope(normalized, publicDomain)
         : null;
-    })();
-  if (!scope || isDeniedBrowserHost(scope, options.deniedDomains)) return null;
-  return scope;
+    })()
+  );
 }
 
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
@@ -349,7 +329,7 @@ export function sameStoreOrigin(left: string, right: string): boolean {
   const a = normalizeBrowserDomain(left);
   const b = normalizeBrowserDomain(right);
   if (!a || !b) return false;
-  const scopeA = approvalScope(a, { deniedDomains: [] });
-  const scopeB = approvalScope(b, { deniedDomains: [] });
+  const scopeA = approvalScope(a);
+  const scopeB = approvalScope(b);
   return scopeA !== null && scopeA === scopeB;
 }

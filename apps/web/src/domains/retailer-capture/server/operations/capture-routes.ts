@@ -2,7 +2,7 @@ import {
   BROWSER_COMPANION_CONFIG_VERSION,
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
-  isDeniedBrowserHost,
+  DEFAULT_BROWSER_COMPANION_SETTINGS,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
@@ -102,7 +102,6 @@ import {
 import { createLogger } from "~/server/observability/log";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
-import { effectiveDeniedDomains } from "../policy/browser-policy";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { stageCapturedLabel } from "../repo/captured-label";
 import {
@@ -145,7 +144,6 @@ import { recordProductEvidence } from "../repo/product-evidence";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
-import { readMemberSettings } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import { admitPurchaseGap } from "./admit-purchase-gap";
@@ -1392,8 +1390,7 @@ export function captureDepsForDatabase(
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
-      const [settings, version, trackingSiteConfig] = await Promise.all([
-        readMemberSettings(db, grant.member),
+      const [version, trackingSiteConfig] = await Promise.all([
         knownIndexVersion(db, grant.member),
         listTrackingSiteConfig(db),
       ]);
@@ -1402,8 +1399,8 @@ export function captureDepsForDatabase(
         labelReview: true as const,
         member: { name: grant.memberName },
         grant: { id: grant.grantId, deviceLabel: grant.deviceLabel },
-        settings,
-        effectiveDeniedDomains: effectiveDeniedDomains(settings),
+        settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
+        effectiveDeniedDomains: [],
         knownIndex: {
           version,
           build: () => buildKnownIndex(db, grant.member),
@@ -1445,13 +1442,10 @@ export function captureDepsForDatabase(
     },
     clip: async (grant, input, request) => {
       const timing = phaseLog("clip");
-      const settings = await readMemberSettings(db, grant.member);
-      timing.mark("settingsMs");
       const actor = actorFor(grant.member, request);
       try {
         return await handleClip(
           {
-            deniedDomains: effectiveDeniedDomains(settings),
             ports: timing.timed({
               ...clipPorts(
                 db,
@@ -1603,15 +1597,11 @@ export function captureDepsForDatabase(
         };
       }
       if (input.action === "save_page_to_project") {
-        const settings = await readMemberSettings(db, grant.member);
         const host = normalizeBrowserDomain(input.url);
-        if (
-          !host ||
-          isDeniedBrowserHost(host, effectiveDeniedDomains(settings))
-        ) {
+        if (!host) {
           throw new ClipRefusal(
             "domain_denied",
-            "Cubby does not save pages from this site.",
+            "Cubby cannot read this page's address.",
           );
         }
         const safeTitle = input.title

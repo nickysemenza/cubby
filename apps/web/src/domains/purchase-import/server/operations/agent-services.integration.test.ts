@@ -8,7 +8,6 @@ import {
   type PurchaseRepairRunInput,
   startPurchaseRepairInput,
   runRepairWrite,
-  browserLiveStateSchema,
 } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
@@ -86,7 +85,6 @@ import {
   saveBrowserRepairProposal,
   undoBrowserRepairProposal,
   computeStagedMediaDigests,
-  loadAuthorizedStagedImageBytes,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import {
   readCaptureExchange,
@@ -102,10 +100,6 @@ import {
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
-import {
-  readMemberSettings,
-  updateMemberSettings,
-} from "~/domains/retailer-capture/server/repo/settings";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -142,7 +136,6 @@ import {
   orderMailEvent,
   aiUsage,
   browserAgentCommand,
-  browserRunScreenshot,
   browserCompanionGrant,
   browserProductEvidence,
   browserMediaReservation,
@@ -1105,25 +1098,20 @@ describe("non-agent host service authority", () => {
     expect((await context()).purchase?.gaps).not.toContain("missing_items");
 
     // A Run that ends with findings alone still reads as applied work.
-    const state = await overlayLiveBrowserRepairState(
-      ctx.db,
-      owned.id,
-      {
-        stage: "completed",
-        stageLabel: "Investigation complete",
-        observationsUsed: 1,
-        maxObservations: 8,
-        visitedPages: [],
-        pendingIntervention: null,
-        latestProposal: {
-          proposalId: crypto.randomUUID(),
-          taskId: "1",
-          status: "findings_only",
-          proposal: { summary: "Synthetic", findings: [], actions: [] },
-        },
+    const state = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+      stage: "completed",
+      stageLabel: "Investigation complete",
+      observationsUsed: 1,
+      maxObservations: 8,
+      visitedPages: [],
+      pendingIntervention: null,
+      latestProposal: {
+        proposalId: crypto.randomUUID(),
+        taskId: "1",
+        status: "findings_only",
+        proposal: { summary: "Synthetic", findings: [], actions: [] },
       },
-      { deniedDomains: [] },
-    );
+    });
     expect(state).toMatchObject({
       stageLabel: "Added 2 items",
       repairWrites: [{ receiptRef, itemCount: 2, undone: false }],
@@ -1951,18 +1939,13 @@ describe("non-agent host service authority", () => {
       deviceLabel: one.deviceLabel,
       observation: null,
     });
-    const overlay = await overlayLiveBrowserRepairState(
-      ctx.db,
-      owned.id,
-      {
-        observationsUsed: 0,
-        maxObservations: 8,
-        visitedPages: [],
-        pendingIntervention: null,
-        latestProposal: null,
-      },
-      { deniedDomains: [] },
-    );
+    const overlay = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+      observationsUsed: 0,
+      maxObservations: 8,
+      visitedPages: [],
+      pendingIntervention: null,
+      latestProposal: null,
+    });
     expect(overlay.browserCommands).toEqual([
       expect.objectContaining({
         source: "Pi",
@@ -2056,106 +2039,6 @@ describe("non-agent host service authority", () => {
       },
     });
     expect(JSON.stringify(exchange)).not.toContain(command.claimToken);
-    const block = (deniedDomains: string[]) =>
-      updateMemberSettings(ctx.db, one.member, { deniedDomains });
-    await block([new URL(url).hostname]);
-    expect(
-      await readCaptureExchange(
-        ctx.db,
-        one.member,
-        command.runShortcode,
-        pageRef,
-      ),
-    ).toMatchObject({ response: { status: "completed", observation: null } });
-    // Everything the Run kept from that site is hidden, and nothing else.
-    const shot = "IMG-2222A";
-    await db.insert(browserRunScreenshot).values({
-      runId: owned.id,
-      ledgerPartyId: one.member.ledgerPartyId,
-      userId: one.member.userId,
-      imageShortcode: shot,
-      storageKey: "synthetic/shot",
-      contentType: "image/png",
-      pageUrl: url,
-      title: "Synthetic shot",
-    });
-    const elsewhere = "https://other.example.net/orders/1";
-    const finding = (id: string, sourceUrl: string) => ({
-      id,
-      severity: "info" as const,
-      title: "Synthetic",
-      detail: "Synthetic",
-      sourceUrl,
-    });
-    const held = async () =>
-      overlayLiveBrowserRepairState(
-        ctx.db,
-        owned.id,
-        {
-          observationsUsed: 2,
-          maxObservations: 8,
-          activeUrl: url,
-          visitedPages: [url, elsewhere].map((page) => ({
-            pageRef: page,
-            url: page,
-            title: "Synthetic page",
-            kind: "order",
-          })),
-          pendingIntervention: null,
-          latestProposal: {
-            proposalId: crypto.randomUUID(),
-            taskId: "1",
-            status: "findings_only",
-            proposal: {
-              summary: `Read ${url}`,
-              findings: [finding("a", url), finding("b", elsewhere)],
-              actions: [
-                {
-                  id: "old",
-                  kind: "record_browser_evidence",
-                  label: "Saved the page",
-                  rationale: "Synthetic",
-                  detailUrl: url,
-                },
-              ],
-            },
-          },
-        },
-        await readMemberSettings(ctx.db, one.member),
-      );
-    const picture = async () => {
-      using store = vi
-        .spyOn(mediaStore, "getS3Object")
-        .mockImplementation(async () => new Response("synthetic"));
-      const loaded = await loadAuthorizedStagedImageBytes(
-        ctx.db,
-        { userId: one.member.userId },
-        { id: one.member.ledgerPartyId, shortcode: "", name: "" } as never,
-        owned.shortcode,
-        parseShortcodeFor("image", shot),
-      );
-      return { loaded: loaded !== null, reads: store.mock.calls.length };
-    };
-    const hidden = await held();
-    expect(JSON.stringify(hidden)).not.toContain(new URL(url).hostname);
-    expect(browserLiveStateSchema.safeParse(hidden).success).toBe(true);
-    expect(hidden.visitedPages.map((page) => page.url)).toEqual([elsewhere]);
-    expect(
-      hidden.latestProposal?.proposal.findings.map(({ id }) => id),
-    ).toEqual(["b"]);
-    expect(hidden.latestProposal?.proposal.actions).toHaveLength(1);
-    expect(hidden.browserCommands?.length).toBeGreaterThan(0);
-    expect(await picture()).toEqual({ loaded: false, reads: 0 });
-    expect(
-      (await readBrowserRunStatusForGrant(ctx.db, one, owned.shortcode))?.steps,
-    ).toEqual([]);
-    await block([]);
-    const shown = await held();
-    expect(shown.visitedPages).toHaveLength(2);
-    expect(shown.latestProposal?.proposal.findings).toHaveLength(2);
-    expect(shown.screenshots).toHaveLength(1);
-    expect(shown.activeUrl).toBe(url);
-    expect(await picture()).toEqual({ loaded: true, reads: 1 });
     expect(
       await readCaptureExchange(
         ctx.db,
@@ -2177,7 +2060,6 @@ describe("non-agent host service authority", () => {
       ctx.db,
       owned.id,
       overlay,
-      { deniedDomains: [] },
     );
     const timing = timed.browserCommands?.[0];
     expect(timing?.captureMs).toEqual(captureMs);
@@ -3118,18 +3000,13 @@ describe("non-agent host service authority", () => {
       .where(eq(run.id, owned.id));
 
     const read = async () => {
-      const web = await overlayLiveBrowserRepairState(
-        ctx.db,
-        owned.id,
-        {
-          observationsUsed: 1,
-          maxObservations: 8,
-          visitedPages: [],
-          pendingIntervention: null,
-          latestProposal: null,
-        },
-        { deniedDomains: [] },
-      );
+      const web = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+        observationsUsed: 1,
+        maxObservations: 8,
+        visitedPages: [],
+        pendingIntervention: null,
+        latestProposal: null,
+      });
       return web.latestProposal?.proposal.findings[0];
     };
     const reviewed = await read();
@@ -5259,18 +5136,13 @@ describe("non-agent host service authority", () => {
       })
       .where(eq(browserRepairProposal.id, proposalId));
     const review = async (stale = false, number = "70005") => {
-      const web = await overlayLiveBrowserRepairState(
-        ctx.db,
-        owned.id,
-        {
-          observationsUsed: 1,
-          maxObservations: 8,
-          visitedPages: [],
-          pendingIntervention: null,
-          latestProposal: null,
-        },
-        { deniedDomains: [] },
-      );
+      const web = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+        observationsUsed: 1,
+        maxObservations: 8,
+        visitedPages: [],
+        pendingIntervention: null,
+        latestProposal: null,
+      });
       const chrome = await readBrowserRunStatusForGrant(
         ctx.db,
         {

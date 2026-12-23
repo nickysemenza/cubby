@@ -88,18 +88,6 @@ export function normalizeBrowserDomain(value: string): string | null {
 export const browserHostMatchesDomain = (host: string, domain: string) =>
   host === domain || host.endsWith(`.${domain}`);
 
-/** Whether a page host falls under any denied domain. */
-export function isDeniedBrowserHost(
-  host: string,
-  deniedDomains: readonly string[],
-): boolean {
-  const normalized = normalizeBrowserDomain(host);
-  if (!normalized) return true;
-  return deniedDomains.some((domain) =>
-    browserHostMatchesDomain(normalized, domain),
-  );
-}
-
 /** Whether a Chrome host permission pattern covers a normalized store domain (or `*`). */
 export function originCoversDomain(pattern: string, domain: string): boolean {
   const match = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern);
