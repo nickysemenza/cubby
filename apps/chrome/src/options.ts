@@ -26,7 +26,6 @@ import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
   carrierEligibility,
   isConfigFresh,
-  isConfigUsableForSettledPage,
   isDenied,
   isKnownUrlOffline,
   syncConfig,
@@ -218,16 +217,12 @@ async function resolveLoadPageTab(pinnedTab?: {
   return tab;
 }
 
-const readPage = (tabId: number) =>
-  sendToWorker<Detected | null>({ type: "detect", tabId }).catch(() => null);
-
 /** Reads the current page, with explicit revision-guarded context states. */
 async function loadPage(
   state: ExtensionState,
   options: {
     mode?: "active" | "known_only";
     pinnedTab?: { id: number; url: string; rev: number };
-    early?: Promise<Detected | null> | null;
   } = {},
 ) {
   const mode = options.mode ?? "active";
@@ -278,7 +273,10 @@ async function loadPage(
   await render();
   if (rev !== pageRevision || denied || state.paused || !allowAutoContext)
     return;
-  const detected = (await options.early) ?? (await readPage(tab.id));
+  const detected = await sendToWorker<Detected | null>({
+    type: "detect",
+    tabId: tab.id,
+  }).catch(() => null);
   if (rev !== pageRevision) return;
   if (
     mode === "known_only" &&
@@ -2101,23 +2099,10 @@ async function start(synced = false) {
     // A new account starts its own polling; this restarts one that gave up.
     if (runPollFailures) void pollRuns();
     if (synced) configSyncFailed = false;
-    // The page is read here under the last config while the fresh one loads;
-    // nothing read is sent, or shown, before that config allows the page.
-    const early =
-      !isSidePanel &&
-      !synced &&
-      hint &&
-      !hint.denied &&
-      !state.paused &&
-      tab?.id !== undefined &&
-      isConfigUsableForSettledPage(state.config)
-        ? readPage(tab.id)
-        : null;
     const fresh = synced || (await ensureFreshConfig(connection));
     if (fresh && rev === pageRevision) {
       await loadPage(await readState(), {
         mode: isSidePanel ? "known_only" : "active",
-        early,
         ...(tab?.url && tab.id !== undefined
           ? { pinnedTab: { id: tab.id, url: tab.url, rev } }
           : {}),
