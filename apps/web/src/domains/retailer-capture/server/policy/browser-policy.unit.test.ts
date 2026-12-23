@@ -26,6 +26,7 @@ import {
   orderFromJsonLd,
   pageConflictCues,
   tenderClean,
+  withWholePayment,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
 import {
@@ -215,6 +216,100 @@ describe("AI receipt gates", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  type Payment = BrowserExtractedOrder["payments"][number];
+  const unpriced = (patch: Partial<Payment> = {}) => ({
+    ...order().payments[0]!,
+    amount: null,
+    ...patch,
+  });
+  it.each<[string, Partial<BrowserExtractedOrder>, boolean]>([
+    ["one card", {}, true],
+    ["one wallet", { payments: [unpriced({ tender: "wallet" })] }, true],
+    ["one bank", { payments: [unpriced({ tender: "bank" })] }, true],
+    ["a split", { tender: "split_or_stored_value" }, false],
+    ["an unknown tender", { payments: [unpriced({ tender: "other" })] }, false],
+    ["points", { payments: [unpriced({ tender: "points" })] }, false],
+    ["two cards", { payments: [unpriced(), unpriced()] }, false],
+    ["no payment", { payments: [] }, false],
+    ["a printed amount", { payments: order().payments }, false],
+    ["cash", { payments: [unpriced({ label: "Cash" })] }, false],
+    [
+      "a gift card label",
+      { payments: [unpriced({ label: "Gift card" })] },
+      false,
+    ],
+    ["a warning", { warnings: ["A refund is pending"] }, false],
+    ["a tender note", { tenderNotes: ["Paid partly by card"] }, false],
+    ["no total", { total: null }, false],
+  ])(
+    "reads a payment not printed as the whole total for %s: %j",
+    (_what, patch, clean) => {
+      const read = order({
+        tender: "not_printed",
+        payments: [unpriced()],
+        ...patch,
+      });
+      expect(tenderClean(read)).toBe(false);
+      expect(tenderClean(withWholePayment(read))).toBe(clean);
+    },
+  );
+
+  const off = (
+    label: string,
+    amount: number,
+    kind: "discount" | "fee" = "discount",
+  ) => ({ kind, label, amount });
+  const missing = line({ title: "Synthetic lamp", amount: 4 });
+  const [widget] = order().lines;
+  const [tax] = order().charges;
+  it.each([
+    "Out of stock (1)",
+    "Out-of-stock",
+    "Item unavailable",
+    "Removed",
+    "Not charged",
+  ])("drops the item a charge takes off again: %s", (label) => {
+    const read = order({
+      lines: [widget!, missing],
+      charges: [off(label, -4), tax!],
+    });
+    expect(conservationRefusal(read)).toBe("subtotal_mismatch");
+    expect(withWholePayment(read)).toEqual(order());
+  });
+
+  it("drops an item printed with only its unit price", () => {
+    const read = order({
+      lines: [widget!, { ...missing, amount: null, unitPrice: 4 }],
+      charges: [tax!, off("Out of stock", -4)],
+    });
+    expect(withWholePayment(read)).toEqual(order());
+  });
+
+  it.each<[string, Partial<BrowserExtractedOrder>]>([
+    ["no line of that price", { charges: [off("Out of stock", -3)] }],
+    [
+      "two lines of that price",
+      { lines: [missing, { ...missing, title: "Synthetic rug" }] },
+    ],
+    [
+      "one of two units, beside an item of that price",
+      { lines: [missing, line({ title: "Pair", quantity: 2, amount: 8 })] },
+    ],
+    [
+      "a fee of that price",
+      { charges: [off("Bag fee", 4, "fee"), off("Bag fee removed", -4)] },
+    ],
+    ["an ordinary discount", { charges: [off("Coupon", -4)] }],
+    ["a positive charge", { charges: [off("Out of stock fee", 4, "fee")] }],
+  ])("keeps every line and charge with %s", (_what, patch) => {
+    const read = order({
+      lines: [widget!, missing],
+      charges: [off("Out of stock", -4)],
+      ...patch,
+    });
+    expect(withWholePayment(read)).toEqual(read);
   });
 
   it.each<[string, number | null, boolean]>([
