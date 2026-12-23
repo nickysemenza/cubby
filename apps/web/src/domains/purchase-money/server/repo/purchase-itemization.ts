@@ -939,9 +939,27 @@ export async function ownUndoneHolds(
   });
 }
 
+/** Whether one charge of the exact total is all that was ever paid. */
+function isPaidByOneCharge(graph: ItemizationGraph) {
+  const { purchase: bought, allocations, transactions } = graph;
+  return (
+    allocations.length === 1 &&
+    transactions.length === 1 &&
+    [...allocations, ...transactions].every(
+      ({ amountMinor }) => amountMinor === bought.statedTotalMinor,
+    )
+  );
+}
+const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
+  ...graph,
+  allocations: [],
+  transactions: [],
+});
+
 /**
  * Put the placeholder back exactly as it stood. Refuses when anything that
- * hangs off the Purchase changed since. Afterwards the order itself is marked
+ * hangs off the Purchase changed since, but for the charge that then paid
+ * exactly what was itemized: it changed none of that, and stays. Afterwards the order itself is marked
  * undone for this member and store, its evidence held and the placeholder
  * protected: no replay, release or new evidence books it again by itself.
  */
@@ -970,8 +988,14 @@ export async function undoPurchaseItemization(
     const copies = await Promise.all(
       receipt.heldCopies.map(({ id }) => heldCopyDigest(tx, id)),
     );
+    const isAsLeft = (graph: ItemizationGraph) =>
+      digestValue(graph) === receipt.afterDigest;
+    const paidSince =
+      !isAsLeft(current) &&
+      isPaidByOneCharge(current) &&
+      isAsLeft(unpaid(current));
     if (
-      digestValue(current) !== receipt.afterDigest ||
+      !(isAsLeft(current) || paidSince) ||
       receipt.heldCopies.some((copy, at) => copy.afterDigest !== copies[at])
     )
       return constraintViolation(
@@ -1141,9 +1165,12 @@ export async function undoPurchaseItemization(
       if (open) await reconcileEmail(tx, open.id);
     }
 
+    const restored = await load();
     if (
-      restorableDigest(await load(), new Set(receipt.retiredExpenseIds)) !==
-      receipt.beforeDigest
+      restorableDigest(
+        paidSince ? unpaid(restored) : restored,
+        new Set(receipt.retiredExpenseIds),
+      ) !== receipt.beforeDigest
     )
       return constraintViolation(
         "The itemization could not be put back exactly, so nothing was undone.",

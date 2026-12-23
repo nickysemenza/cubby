@@ -6,14 +6,29 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
+  emailStatus,
   mailboxClassification,
+  mailEvent,
   type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { isOldObserved } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
   hydrateRetainedMailRows,
@@ -45,15 +60,19 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
   orderMail,
+  orderMailEvent,
   purchase,
+  sourceOrderObservation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderAuthentication } from "../policy/mail-authentication";
 import { printsAmount, printsName, refuse } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
+import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 import {
   freeReceipt,
@@ -61,7 +80,10 @@ import {
   settledReceipt,
 } from "./repair-receipt";
 
-/** A receipt mail as the evidence for an itemization, in place of a page. */
+/** A receipt mail as the evidence for an itemization, in place of a page or of
+ * a payment. */
+
+const log = createLogger("order-mail");
 
 type Scope = Pick<RepairScope, "target"> & {
   loaded: Pick<RepairScope["loaded"], "member" | "run">;
@@ -93,7 +115,19 @@ const currentKeys = sql<
  * that could be its receipt: those with its order number or, when it has none,
  * those without another purchase's.
  */
-async function storeMails(tx: Database, { loaded, target }: Scope) {
+async function storeMails(
+  tx: Database,
+  {
+    loaded,
+    target,
+  }: {
+    loaded: { member: CaptureMember; run: { trigger: string | null } };
+    target: Pick<
+      typeof purchase.$inferSelect,
+      "id" | "date" | "vendorId" | "orderId"
+    >;
+  },
+) {
   const { member, run } = loaded;
   const linkedIds = sql`SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`;
   const linked = sql<boolean>`${email.id} IN (${linkedIds})`;
@@ -348,6 +382,189 @@ export async function loadOrderMails(
   return hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1));
 }
 
+/** Why a mail does not prove that its store sent it, or null. */
+function senderDoubt(
+  mail: LoadedMail,
+  text: string,
+  mayBePlatform = false,
+): [reason: "sender_unproven" | "wrong_store", detail: string] | null {
+  // Only the full stored copy keeps the provider's result.
+  const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
+  // On a forwarded copy the result speaks for the forwarder.
+  if (
+    hasMailForwardingEvidence({
+      headers,
+      subject: mail.subject,
+      bodyText: mail.content.bodyText,
+      htmlText: text,
+    })
+  )
+    return ["sender_unproven", "This mail is a forwarded copy."];
+  const address = senderAddress(mail.sender);
+  if (!address || !(mayBePlatform || distinctSenderDomain(address)))
+    return [
+      "sender_unproven",
+      "The mail came through a service that many senders share.",
+    ];
+  switch (senderAuthentication(headers, address)) {
+    case "missing":
+      return [
+        "sender_unproven",
+        "The stored mail has no result from the member's mail provider about who sent it.",
+      ];
+    case "fail":
+      return [
+        "wrong_store",
+        "The member's mail provider could not confirm that the store sent this mail.",
+      ];
+    case "pass":
+      return null;
+  }
+}
+
+/** Whether the store itself sent this mail. An ordering platform's never counts,
+ * as it needs a settled charge (`checkPlatformReceipt`). A stored copy never changes, so
+ * its answer holds for as long as the mail names that copy. Reads storage, so
+ * call it outside every transaction. */
+export async function isSentByStore({ mail }: OrderConfirmation) {
+  try {
+    const [loaded] = await hydrateRetainedMailRows([mail]);
+    return !!loaded && !senderDoubt(loaded, mailPage(loaded).text);
+  } catch (error) {
+    log.warn("stored mail unreadable", { emailId: mail.emailId, error });
+    return false;
+  }
+}
+
+export type OrderConfirmation = NonNullable<
+  Awaited<ReturnType<typeof orderConfirmation>>
+>;
+
+/**
+ * The one mail in the member's own mailbox that confirms this order as Cubby
+ * recorded it: its number, total and day. A mail that prints no day counts for
+ * the household's day it came on. Nothing else about the order may be open: no
+ * second confirmation, no cancellation or refund, and no mail still unread.
+ * Whether the store sent it is for `isSentByStore`; the digest ties that answer
+ * to this copy and these facts.
+ */
+export async function orderConfirmation(
+  tx: Database,
+  member: CaptureMember,
+  target: Parameters<typeof storeMails>[1]["target"] &
+    Pick<typeof purchase.$inferSelect, "statedTotal">,
+) {
+  const key = normalizeOrderKey(target.orderId ?? "");
+  if (!key || target.statedTotal === null) return null;
+  const { mails, unread, vendorIds } = await storeMails(tx, {
+    loaded: { member, run: { trigger: null } },
+    target,
+  });
+  if (!mails.length || unread.length) return null;
+  const { cancelled, refunded, confirmation } = mailEvent.enum;
+  const q = repositoryQueries(tx);
+  const [undone, observations] = await Promise.all([
+    q.$count(
+      orderMailEvent,
+      and(
+        inArray(
+          orderMailEvent.orderMailId,
+          mails.map(({ id }) => id),
+        ),
+        inArray(orderMailEvent.event, [cancelled, refunded]),
+        isNull(orderMailEvent.supersededAt),
+      ),
+    ),
+    // Whoever's mailbox it came to, and also where it is on no purchase yet.
+    q
+      .selectDistinctOn([sourceOrderObservation.sourceExternalKey], {
+        source: sourceOrderObservation.sourceExternalKey,
+        checksum: sourceOrderObservation.checksum,
+        purchaseId: sourceOrderObservation.purchaseId,
+        extraction: sourceOrderObservation.extraction,
+      })
+      .from(sourceOrderObservation)
+      .where(
+        and(
+          eq(sourceOrderObservation.sourceKind, "mail_message"),
+          or(
+            eq(sourceOrderObservation.purchaseId, target.id),
+            and(
+              inArray(sourceOrderObservation.vendorId, vendorIds),
+              sql`${normalizedOrderIdSql(sql`${sourceOrderObservation.extraction}#>>'{candidate,orderId}'`)} = ${key}`,
+            ),
+          ),
+        ),
+      )
+      .orderBy(
+        sourceOrderObservation.sourceExternalKey,
+        desc(sourceOrderObservation.createdAt),
+      ),
+  ]);
+  const eventOf = ({ extraction }: (typeof observations)[number]) =>
+    extraction.candidate?.sourceEvent ?? confirmation;
+  const [found, ...more] = observations.filter(
+    (one) => eventOf(one) === confirmation,
+  );
+  if (
+    !found ||
+    more.length ||
+    undone ||
+    observations.some(
+      (one) => eventOf(one) === cancelled || eventOf(one) === refunded,
+    )
+  )
+    return null;
+  const mail = mails.find(
+    ({ provider, mailboxId, messageId, rawChecksum }) =>
+      `${provider}:${mailboxId}:${messageId}` === found.source &&
+      rawChecksum === found.checksum,
+  );
+  const { extraction } = found;
+  const { candidate } = extraction;
+  if (
+    !mail?.linked ||
+    !mail.receivedAt ||
+    mails.some(
+      (other) => other !== mail && other.status !== emailStatus.enum.completed,
+    ) ||
+    found.purchaseId !== target.id ||
+    candidate?.currency !== "USD" ||
+    candidate.printedGrandTotal === null ||
+    extraction.browserReviewHold ||
+    !(
+      extraction.status === "ready" ||
+      (extraction.status === "needs_review" &&
+        ["open_total", "unpriced_itemization"].includes(extraction.reason))
+    )
+  )
+    return null;
+  const total = moneyToMinor(candidate.printedGrandTotal);
+  const day = candidate.orderedAt ?? householdLocalDate(mail.receivedAt);
+  if (
+    normalizeOrderKey(candidate.orderId ?? "") !== key ||
+    total !== target.statedTotal ||
+    day !== target.date
+  )
+    return null;
+  const { emailId, contentObjectKey, rawChecksum, sender, subject } = mail;
+  return {
+    mail,
+    total,
+    day,
+    digest: digestValue([
+      emailId,
+      contentObjectKey,
+      rawChecksum,
+      sender,
+      subject,
+      key,
+      String(total),
+      day,
+    ]),
+  };
+}
+
 /**
  * The cited mail as a page, once it is unchanged, from the purchase's own
  * store and, for a purchase without an order number, the only one that fits.
@@ -399,36 +616,10 @@ export async function citedOrderMail(
     );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
-  // Only the full stored copy keeps the provider's result.
-  const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
-  // On a forwarded copy the result speaks for the forwarder.
-  if (
-    hasMailForwardingEvidence({
-      headers,
-      subject: mail.subject,
-      bodyText: mail.content.bodyText,
-      htmlText: page.text,
-    })
-  )
-    refuse("sender_unproven", "This mail is a forwarded copy.");
-  const address = senderAddress(mail.sender)!;
-  const isPlatform = isOrderingPlatform(address);
-  if (!isPlatform && !distinctSenderDomain(address))
-    refuse(
-      "sender_unproven",
-      "The mail came through a service that many senders share.",
-    );
-  const seen = senderAuthentication(headers, address);
-  if (seen === "missing")
-    refuse(
-      "sender_unproven",
-      "The stored mail has no result from the member's mail provider about who sent it.",
-    );
-  if (seen === "fail")
-    refuse(
-      "wrong_store",
-      "The member's mail provider could not confirm that the store sent this mail.",
-    );
+  const isPlatform = isOrderingPlatform(senderAddress(mail.sender)!);
+  // `checkPlatformReceipt` asks more of a platform's mail below.
+  const doubt = senderDoubt(mail, page.text, isPlatform);
+  if (doubt) refuse(...doubt);
   if (!mail.receivedAt)
     refuse("page_unusable", "The stored mail does not say when it came.");
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>

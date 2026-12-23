@@ -40,7 +40,12 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, run, vendorAccount } from "~/server/db/schema";
+import {
+  purchase,
+  run,
+  sourceOrderObservation,
+  vendorAccount,
+} from "~/server/db/schema";
 
 import type { loadRepairRun } from "../operations/browser-command-lifecycle";
 import {
@@ -56,12 +61,20 @@ import { signedInSince } from "./browser-evidence";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { orderLeads, searchFacts, searchInput } from "./history-walk";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
+import { orderConfirmation } from "./order-mail";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
 import { readMemberSettings } from "./settings";
 import { resolveStoreVendor } from "./store-resolver";
 
 export const CANDIDATE_LIMIT = 50;
+
+/** Whether the member's mail gave Cubby this order. `orderConfirmation` then
+ * decides if it can stand in for a payment. */
+const mailed = (member: CaptureMember) =>
+  sql`EXISTS (SELECT 1 FROM ${sourceOrderObservation} mailed
+    WHERE mailed."purchaseId" = ${outer(purchase.id)} AND mailed."sourceKind" = ${"mail_message"}
+      AND mailed."ledgerPartyId" = ${member.ledgerPartyId})`;
 
 export const openRun = inArray(run.status, [
   "running",
@@ -115,6 +128,8 @@ export function purchasesToRepair(
       orderId: purchase.orderId,
       vendorId: purchase.vendorId,
       vendorAccountId: purchase.vendorAccountId,
+      statedTotal: purchase.statedTotal,
+      paid,
       // An allocation or a total that arrives later is new evidence.
       money: sql<string>`jsonb_build_array(${purchase.statedTotal},
         (SELECT sum(e."costMinor") FROM "Expense" e WHERE e."purchaseId" = ${purchaseId} AND ${notDeleted("e")}),
@@ -174,8 +189,10 @@ export function purchasesToRepair(
 
 /**
  * The purchases a Run nobody asked for may itemize, newest first, each with
- * the page to start on and a recorded payment for that page to match. A
- * purchase without a number also needs the one order a search found for it.
+ * the page to start on and a recorded payment for that page to match. Before
+ * the payment, a mail that confirms the order takes its place, and the caller
+ * has to see that its store sent it. A purchase without a number needs the
+ * payment, and the one order a search found for it.
  * Admission picks one. The Run it starts goes on only while `own` still finds
  * the same facts, or after its own items took the purchase off the list.
  */
@@ -193,12 +210,9 @@ export async function* repairableOrders(
     db,
     browser,
     accounts,
-    and(
-      paid,
-      or(
-        isNotNull(purchase.orderId),
-        inArray(purchase.shortcode, [...leads.keys()]),
-      ),
+    or(
+      and(isNotNull(purchase.orderId), or(paid, mailed(member))),
+      and(paid, inArray(purchase.shortcode, [...leads.keys()])),
     ),
     own,
   );
@@ -277,13 +291,22 @@ export async function* repairableOrders(
     // The same store and account rule the write will apply to the page.
     const store = await resolveStoreVendor(db, member, start.hostname);
     if (
-      store.kind === "resolved" &&
-      store.account?.vendorAccountId === account.vendorAccountId
+      store.kind !== "resolved" ||
+      store.account?.vendorAccountId !== account.vendorAccountId
     )
+      continue;
+    const confirmation = row.paid
+      ? null
+      : await orderConfirmation(db, member, row);
+    if (row.paid || confirmation)
       yield {
         ...row,
         key,
-        admission,
+        confirmation,
+        admission: {
+          ...admission,
+          ...(confirmation && { confirmation: confirmation.digest }),
+        },
         url: start.href,
       };
   }
@@ -332,6 +355,9 @@ export async function mayContinue(
     for await (const order of orders)
       return (
         order.admission.binding === admission.binding &&
+        // A payment that came since takes over from the mail.
+        (order.paid ||
+          order.admission.confirmation === admission.confirmation) &&
         order.key === normalizeOrderKey(admission.orderNumber)
       );
     return false;

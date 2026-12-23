@@ -181,6 +181,23 @@ function paymentEntry(page: BrowserCommandObservation) {
   });
 }
 
+/** Whether every read of an order page clearly prints this total, and no other. */
+export const provesTotal = (
+  pages: readonly BrowserCommandObservation[],
+  totalMinor: bigint | null,
+) =>
+  pages.length > 0 &&
+  pages.every((page) => {
+    const totals = totalsIn(printedLines(page));
+    const stated = toCents(documentOrder(page)?.total ?? Number.NaN);
+    return (
+      totals.length > 0 &&
+      [stated, ...totals].every(
+        (amount) => totalMinor !== null && amount === Number(totalMinor),
+      )
+    );
+  });
+
 /**
  * The one card every read of an order page proves this total was paid with, or
  * null. Each must print it in the payment itself, no other card anywhere, and
@@ -190,20 +207,18 @@ export function provenCard(
   pages: readonly BrowserCommandObservation[],
   totalMinor: bigint | null,
 ): string | null {
+  if (!provesTotal(pages, totalMinor)) return null;
   const [card = null, ...others] = new Set(
     pages.map((page) => {
       const lines = printedLines(page);
       const entry = paymentEntry(page).join(" ");
       const [paid, ...more] = new Set(cardEndingsIn(lines.join(" ")));
-      const totals = totalsIn(lines);
-      const stated = toCents(documentOrder(page)?.total ?? Number.NaN);
       return paid &&
         !more.length &&
         !lines.some((line) => KEPT_CARDS.test(tokens(line))) &&
         cardEndingsIn(entry).includes(paid) &&
-        totals.length &&
-        [stated, ...totals, ...printedAmounts(entry)].every(
-          (amount) => totalMinor !== null && amount === Number(totalMinor),
+        [...printedAmounts(entry)].every(
+          (amount) => amount === Number(totalMinor),
         )
         ? paid
         : null;

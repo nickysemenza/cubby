@@ -16,6 +16,7 @@ import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
 import { fenceGrant, GrantFenceError } from "../repo/grants";
 import { unattendedEnabled } from "../repo/itemization-switch";
+import { isSentByStore, type OrderConfirmation } from "../repo/order-mail";
 import { repairableOrders } from "../repo/repair-admission";
 import {
   DAILY_LIMIT,
@@ -43,7 +44,8 @@ class RepairNotAdmitted extends Error {}
 /**
  * Start a private repair Run for the newest purchase that lacks its required
  * items. The Run saves nothing until the order page itself matches the
- * recorded payment. Nothing else about the browser is taken as proof.
+ * recorded payment or, before that, the store's own mail confirming the order.
+ * Nothing else about the browser is taken as proof.
  * Failing that, start a search for the order numbers purchases still lack.
  */
 export async function admitPurchaseGap(
@@ -58,7 +60,12 @@ export async function admitPurchaseGap(
     (await closed(db, grant, now))
   )
     return null;
-  const candidate = await nextCandidate(db, grant, now);
+  // Its stored original is read here, outside the transaction.
+  const sent = new Set<string>();
+  const candidate = await nextCandidate(db, grant, now, async (mail) => {
+    if (await isSentByStore(mail)) sent.add(mail.digest);
+    return sent.has(mail.digest);
+  });
   if (!candidate) return null;
   try {
     const { runShortcode } = await startPurchaseRepairRun(
@@ -79,8 +86,11 @@ export async function admitPurchaseGap(
           );
           if (
             (await closed(tx, grant, now)) ||
-            (await nextCandidate(tx, grant, now))?.scheduled.clientKey !==
-              candidate.scheduled.clientKey
+            (
+              await nextCandidate(tx, grant, now, ({ digest }) =>
+                sent.has(digest),
+              )
+            )?.scheduled.clientKey !== candidate.scheduled.clientKey
           )
             throw new RepairNotAdmitted();
         },
@@ -121,9 +131,11 @@ async function nextCandidate(
   db: Database,
   grant: ActiveGrant,
   now: Date,
+  isSent: (mail: OrderConfirmation) => boolean | Promise<boolean>,
 ): Promise<Candidate | null> {
   for await (const order of repairableOrders(db, grant)) {
-    const { id, key, admission, url, money, askedAt, lost } = order;
+    const { id, key, admission, url, money, askedAt, lost, confirmation } =
+      order;
     // A member already had this repaired or looked at, or no browser came.
     if (order.open || (lost === null ? askedAt : !lost)) continue;
     const evidence = [EVIDENCE_VERSION, id, key, admission.binding, url, money];
@@ -134,7 +146,7 @@ async function nextCandidate(
       .select({ id: run.id })
       .from(run)
       .where(eq(run.clientKey, clientKey));
-    if (spent) continue;
+    if (spent || (confirmation && !(await isSent(confirmation)))) continue;
     const purchaseShortcode = parseShortcodeFor("purchase", order.shortcode);
     return {
       target: { purchaseShortcode, mode: "repair", includedOnly: true, url },

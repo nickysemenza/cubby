@@ -61,6 +61,7 @@ export const lostRepairs = sql`(SELECT r.input->>'purchaseId' AS "purchaseId",
     count(*) FILTER (WHERE r.lost) > 2
       OR bool_or(NOT r.lost AND r.trigger <> ${runTrigger.enum.scheduled}) AS over,
     bool_or(r.input->'admission' IS NOT NULL) AS found,
+    bool_or(r.input->'admission'->>'confirmation' IS NOT NULL) AS confirmed,
     array_remove(array_agg(DISTINCT r.input->>'targetGrantId') FILTER (WHERE r.lost), NULL) AS browsers,
     (array_agg(r.id ORDER BY r."createdAt" DESC, r.id DESC))[1] AS "lastRun",
     (array_agg(r.lost ORDER BY r."createdAt" DESC, r.id DESC))[1] AS waits,
@@ -73,7 +74,7 @@ export const lostRepairs = sql`(SELECT r.input->>'purchaseId' AS "purchaseId",
  * Cubby tries again, or that it will not. */
 export const waitingForChrome = sql`(SELECT ${outer(purchase.id)}, tried."lastRun",
     CASE WHEN NOT tried.over AND sample.total < ${TOTAL_LIMIT}
-      AND ${unattendedSwitchHint(sql`tried.member`)} AND ${paid}
+      AND ${unattendedSwitchHint(sql`tried.member`)} AND (${paid} OR tried.confirmed)
       AND (tried.found OR ${outer(purchase.orderId)} IS NOT NULL)
       AND ${outer(purchase.date)} >= current_date - ${WINDOW_DAYS}::int
       AND cardinality(tried.browsers) < 2 AND NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} gone

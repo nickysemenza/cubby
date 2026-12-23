@@ -89,6 +89,7 @@ import {
   printsOnly,
   printsTotal,
   provenCard,
+  provesTotal,
   readingsGiveCard,
   refuse,
   withoutIncluded,
@@ -112,15 +113,20 @@ import { repairWritesEnabled } from "../repo/itemization-switch";
 import {
   citedOrderMail,
   loadOrderMails,
+  orderConfirmation,
   type LoadedMail,
 } from "../repo/order-mail";
 import { isOrderTakenBack } from "../repo/order-number-guard";
 import { ORDER_READING } from "../repo/printed-counts";
-import { checkRecordedPayment } from "../repo/recorded-payments";
+import {
+  checkRecordedPayment,
+  recordedPayments,
+} from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
+  admittedByMail,
   assertSameRequest,
   lockRepairTarget,
   purchaseStore,
@@ -128,6 +134,7 @@ import {
   repairUnauthorized,
   type EnterRepair,
   type RepairDispatch,
+  type RepairScope,
 } from "./repair-target";
 
 const log = createLogger("itemize-purchase");
@@ -572,6 +579,31 @@ const lockTarget = (
     verb: "itemized",
   });
 
+/** Whether the order on the page is the one its store confirmed to the member by
+ * mail. That holds only until a payment is recorded, which then has to match. */
+async function isConfirmedByMail(
+  tx: Database,
+  { loaded, target }: RepairScope,
+  { total, orderedAt }: ItemizePurchaseRequest["order"],
+  pages: Parameters<typeof provesTotal>[0],
+) {
+  const admitted = admittedByMail(loaded);
+  if (!admitted || (await recordedPayments(tx, target.id)).length) return false;
+  const confirmed = await orderConfirmation(tx, loaded.member, target);
+  const totalMinor = moneyToMinor(total);
+  if (
+    confirmed?.digest !== admitted ||
+    confirmed.total !== totalMinor ||
+    confirmed.day !== orderedAt ||
+    !provesTotal(pages, totalMinor)
+  )
+    refuse(
+      "needs_member",
+      "No payment is recorded yet, and this page does not show the very day and total of the store's confirmation mail.",
+    );
+  return true;
+}
+
 /** Everything that can be settled without the second reading. */
 async function checkRequest(
   tx: Database,
@@ -640,8 +672,12 @@ async function checkRequest(
     ? { account: null, vendor: cited.vendor }
     : await purchaseStore(tx, scope, page.finalUrl, refuse);
   // A mail is the member's own by its mailbox, whoever the browser is.
+  const byMail =
+    read !== null &&
+    isUnattended(scope.loaded.run) &&
+    (await isConfirmedByMail(tx, scope, order, read.pages));
   const card =
-    read && isUnattended(scope.loaded.run)
+    read && isUnattended(scope.loaded.run) && !byMail
       ? (provenCard(read.pages, moneyToMinor(request.order.total)) ??
         refuse(
           "needs_member",
@@ -652,6 +688,7 @@ async function checkRequest(
   return {
     ...scope,
     card,
+    byMail,
     requestDigest,
     receipts,
     page,
@@ -749,6 +786,7 @@ async function writeItemization(
     requestDigest,
     page,
     card,
+    byMail,
     grantId,
     commandId,
     mail,
@@ -802,9 +840,11 @@ async function writeItemization(
         yearInferred: facts.yearInferred,
         mailedOn,
         mailLinked,
-        tenderInferred: [request.order, reading.order].some(({ payments }) =>
-          payments.some((payment) => payment.amount === null),
-        ),
+        tenderInferred:
+          !byMail &&
+          [request.order, reading.order].some(({ payments }) =>
+            payments.some((payment) => payment.amount === null),
+          ),
         totalEstimated:
           (mail !== null && !printsTotal(facts, reading.order.total)) ||
           [request.order, stated].some(isOnlyEstimated),
@@ -817,6 +857,8 @@ async function writeItemization(
       },
       { orderedAt: request.order.orderedAt, totalMinor },
     ));
+    // No card shows yet that the login is the member's alone.
+    if (byMail) namesAccount = false;
     return recorded || target.orderId !== null;
   };
   // Both readings agree on the tip by now. A Purchase that recorded only it, or

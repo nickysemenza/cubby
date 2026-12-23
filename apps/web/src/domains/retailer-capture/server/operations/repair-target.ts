@@ -30,7 +30,7 @@ import { purchase, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
-import { provenCard } from "../policy/printed-order";
+import { provenCard, provesTotal } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
@@ -181,6 +181,12 @@ function targetPurchase(
     ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
     : null;
 }
+
+/** The confirmation mail a Run started on, before any payment. */
+export const admittedByMail = ({
+  input,
+}: Pick<RepairScope["loaded"], "input">) =>
+  "admission" in input ? input.admission?.confirmation : undefined;
 
 /** The live repair Run, its member and the target Purchase, under lock. */
 export async function lockRepairTarget(
@@ -343,11 +349,18 @@ export async function readOrderPage(
       "page_unusable",
       "The page is not one complete order with this purchase's order number.",
     );
-  // The proof stands for the payment it was made on, whatever is read later.
-  if (isUnattended(loaded.run) && !provenCard(read.pages, target.statedTotal))
+  // The proof stands for the payment or mail it was made on, whatever is read
+  // later.
+  if (
+    isUnattended(loaded.run) &&
+    !(admittedByMail(loaded) ? provesTotal : provenCard)(
+      read.pages,
+      target.statedTotal,
+    )
+  )
     refuse(
       "page_unusable",
-      "The page does not show the total and the card this purchase was itemized from.",
+      "The page does not show the total, or the card, this purchase was itemized from.",
     );
   const [other] = await repositoryQueries(tx)
     .select({ id: purchase.id })
