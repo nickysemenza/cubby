@@ -676,7 +676,7 @@ const FUZZY_RECIPE_EXACT_MIN = 0.75;
 /**
  * Jev fuzzy Product lookup when exact ASIN/GTIN/URL/SKU matching finds nothing.
  * Combines pg_trgm trigram similarity + existing semantic Product vector search,
- * then asks `typesafe/jev` in one closed-set call. Fails silently to null/empty
+ * then asks `DECISION_MODEL` in one closed-set call. Fails silently to null/empty
  * so popup open never stalls on transient AI or pg_trgm errors.
  */
 async function matchFuzzyProducts(

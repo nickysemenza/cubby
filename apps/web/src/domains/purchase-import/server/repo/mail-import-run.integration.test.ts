@@ -5,6 +5,11 @@ import {
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import {
+  CHAT_PROVIDERS,
+  FAST_MODEL,
+  QUALITY_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -2507,17 +2512,17 @@ describe("mail research admission", () => {
   it.each([
     {
       provider: "openai",
-      model: "gpt-6-luna",
+      model: FAST_MODEL,
       endpoint: "responses",
     },
     {
       provider: "openai",
-      model: "gpt-6.2-sol",
+      model: QUALITY_MODEL,
       endpoint: "responses",
     },
     {
       provider: "anthropic",
-      model: "claude-sonnet-5-6",
+      model: CHAT_PROVIDERS.anthropic.models.standard,
       endpoint: "v1/messages",
     },
   ] as const)(
@@ -2561,7 +2566,7 @@ describe("mail research admission", () => {
           runId: parseEntityId("run", admitted.runId),
           feature: "purchase_import_agent",
           provider: "openai",
-          model: "gpt-6-luna",
+          model: FAST_MODEL,
           operation: "agent.generation",
           durationMs: 1,
           chargedCost: 1,

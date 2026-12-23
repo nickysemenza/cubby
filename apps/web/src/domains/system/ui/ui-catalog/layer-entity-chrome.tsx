@@ -624,7 +624,7 @@ function AiProposalCardSpecimen() {
           }
           provenance={
             <AiProvenance
-              model="gemini-2.5-flash"
+              model="synthetic-model"
               analyzedAt={new Date("2026-12-17T18:00:00Z")}
               cacheStatus="miss"
             />
@@ -639,7 +639,7 @@ function AiProposalCardSpecimen() {
           reasoning="Matches pantry cooking oils used across 6 logged recipes."
           provenance={
             <AiProvenance
-              model="claude-haiku"
+              model="synthetic-model"
               analyzedAt={new Date("2026-12-17T12:30:00Z")}
               cacheStatus="hit"
             />

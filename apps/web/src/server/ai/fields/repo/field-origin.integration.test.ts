@@ -1,3 +1,7 @@
+import {
+  DECISION_MODEL,
+  INCLUDED_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { eq } from "drizzle-orm";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
@@ -219,7 +223,7 @@ describe("field-origin provenance and guess isolation", () => {
               options.outcome ?? (isResearch ? "research" : "pick"),
             ),
             runId: options.runId,
-            model: options.model ?? "gemini-decision-2",
+            model: options.model ?? INCLUDED_DECISION_MODEL,
             field,
             recordKey,
             ...(options.createdAt ? { createdAt: options.createdAt } : {}),
@@ -331,7 +335,7 @@ describe("field-origin provenance and guess isolation", () => {
     const expectedGuess = {
       run: owner!.shortcode,
       value: predicted.shortcode,
-      model: "gemini-decision-2",
+      model: INCLUDED_DECISION_MODEL,
       confidence: 0.91,
     };
     expect(await category.guess()).toMatchObject(expectedGuess);
@@ -516,7 +520,7 @@ describe("field-origin provenance and guess isolation", () => {
     );
     await missingRunnerUp.answer({
       ...pick(primaryBrand, 0.88),
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       runnerUp: { value: missingUuid, label: "Missing", confidence: 0.1 },
     });
     const guessWithMissingRunnerUp = await missingRunnerUp.guess();
@@ -533,7 +537,7 @@ describe("field-origin provenance and guess isolation", () => {
       "brandId",
     );
     await missingPrimary.answer({
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       value: missingUuid,
       label: "Deleted primary",
       confidence: 0.92,
@@ -551,7 +555,7 @@ describe("field-origin provenance and guess isolation", () => {
       "brandId",
     );
     await malformed.answer({
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       value: "not-a-uuid",
       confidence: 0.8,
     });
@@ -611,7 +615,7 @@ describe("field-origin provenance and guess isolation", () => {
       .where(eq(product.id, subject.id));
     await target.answer({
       ...pick(alternativeBrand),
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
     });
 
     expect(await target.guess()).toBeNull();
@@ -1076,7 +1080,7 @@ describe("field-origin provenance and guess isolation", () => {
           producer: "model",
           promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           output: { proposal: null, outcome: "none" },
-          model: "gemini-decision-2",
+          model: INCLUDED_DECISION_MODEL,
           field,
           recordKey: recordScopeKey(entity, recordId),
         });

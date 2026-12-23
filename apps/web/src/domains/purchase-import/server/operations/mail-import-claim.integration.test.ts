@@ -1,16 +1,3 @@
-/**
- * Failures: a lifecycle notice bypasses package extraction merely because
- * its Purchase is imported; a confident
- * unrelated classification is not disposed of exactly as `purchase_import.mail_resolve`
- * `unrelated` would; a refund notice is settled without the coordinator; the
- * claimed Email arrives without its compact read; a repeated claim duplicates
- * a rule outcome; a first-page order match hides a cancellation on a later
- * page and is incorrectly settled without the coordinator; the claim omits
- * the sender's proven Vendor or the recorded Purchases its printed order id
- * names, so the coordinator spends a model call looking each up; an exact
- * carrier notice reaches the coordinator, invents a Purchase link or settles
- * with its package held for review.
- */
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
@@ -26,6 +13,20 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+/**
+ * Failures: a lifecycle notice bypasses package extraction merely because
+ * its Purchase is imported; a confident
+ * unrelated classification is not disposed of exactly as `purchase_import.mail_resolve`
+ * `unrelated` would; a refund notice is settled without the coordinator; the
+ * claimed Email arrives without its compact read; a repeated claim duplicates
+ * a rule outcome; a first-page order match hides a cancellation on a later
+ * page and is incorrectly settled without the coordinator; the claim omits
+ * the sender's proven Vendor or the recorded Purchases its printed order id
+ * names, so the coordinator spends a model call looking each up; an exact
+ * carrier notice reaches the coordinator, invents a Purchase link or settles
+ * with its package held for review.
+ */
+import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -2044,7 +2045,7 @@ describe("Mail import claim", () => {
     const gatewayFailure = wrapAiGatewayError(
       new Error("Synthetic gateway outage"),
       {
-        model: "typesafe/jev",
+        model: DECISION_MODEL,
         provider: "typesafe",
         route: "typesafe-byok",
         feature: "mail-attribution",

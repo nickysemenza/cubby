@@ -1,0 +1,9 @@
+import { FAST_MODEL } from "@cubby/schemas/values/ai/models";
+
+export const direct = "gpt-9-nova";
+export const url = `/run/@cf/example/model?x=${FAST_MODEL}`;
+// Escalates to claude-opus-9.
+export const pattern = /model: gemini-9-pro/u;
+export const named = `/run/${FAST_MODEL}`;
+export const family = "gpt-5";
+export const synthetic = "synthetic-model";

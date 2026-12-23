@@ -772,6 +772,16 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       },
     },
     {
+      // The registry is the one file that spells model ids.
+      files: ["apps/**/*.{ts,tsx}", "packages/**/*.ts"],
+      excludeFiles: [
+        "packages/schemas/src/values/ai/models.ts",
+        "**/*.gen.*",
+        "**/generated/**",
+      ],
+      rules: { "cubby/no-model-id-literal": "error" },
+    },
+    {
       files: TEST_FILES,
       rules: {
         "cubby/no-pnpm-in-tests": "error",

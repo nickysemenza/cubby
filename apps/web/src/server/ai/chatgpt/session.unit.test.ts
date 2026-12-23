@@ -1,3 +1,4 @@
+import { FAST_MODEL, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -236,7 +237,7 @@ describe("ChatGPT credential ownership", () => {
       async () =>
         new Response('{"error":"temporarily_unavailable"}', { status: 503 }),
     );
-    await expect(session.infer({ input: [] }, "gpt-6-luna")).rejects.toThrow(
+    await expect(session.infer({ input: [] }, FAST_MODEL)).rejects.toThrow(
       "temporarily_unavailable",
     );
     expect(put).not.toHaveBeenCalled();
@@ -267,7 +268,7 @@ describe("ChatGPT credential ownership", () => {
         { get: async () => record, put: vi.fn(), delete: vi.fn() },
         async () => new Response(refusal, { status: 400 }),
       );
-      const response = await session.infer({ input: [] }, "gpt-6.2-sol");
+      const response = await session.infer({ input: [] }, QUALITY_MODEL);
       expect(response.status).toBe(400);
       expect(await response.text()).toBe(refusal);
       const logged = JSON.stringify(warn.mock.calls);
@@ -332,13 +333,13 @@ describe("ChatGPT credential ownership", () => {
             message: "Synthetic: prompt_cache_breakpoint is not supported",
           }),
         ]);
-        const response = await session.infer(body, "gpt-6.2-sol");
+        const response = await session.infer(body, QUALITY_MODEL);
         expect(response.status).toBe(200);
         expect([marked(0), marked(1)]).toEqual([true, false]);
         expect(JSON.stringify(warn.mock.calls)).toContain(
           "prompt_cache_breakpoint is not supported",
         );
-        await session.infer(body, "gpt-6.2-sol");
+        await session.infer(body, QUALITY_MODEL);
         expect(sent).toHaveLength(3);
         expect(marked(2)).toBe(false);
       } finally {
@@ -376,7 +377,7 @@ describe("ChatGPT credential ownership", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         const { session, sent } = harness([answer]);
-        const response = await session.infer(body, "gpt-6.2-sol");
+        const response = await session.infer(body, QUALITY_MODEL);
         expect(response.ok).toBe(false);
         expect(sent).toHaveLength(1);
       } finally {
@@ -405,7 +406,7 @@ describe("ChatGPT credential ownership", () => {
       },
       async () => new Response('{"error":"invalid_grant"}', { status: 400 }),
     );
-    await expect(session.infer({ input: [] }, "gpt-6-luna")).rejects.toThrow(
+    await expect(session.infer({ input: [] }, FAST_MODEL)).rejects.toThrow(
       "invalid_grant",
     );
     expect(saved).toMatchObject({
@@ -419,7 +420,7 @@ describe("ChatGPT credential ownership", () => {
       connected: true,
       needsReauthorization: true,
     });
-    await expect(session.infer({ input: [] }, "gpt-6-luna")).rejects.toThrow(
+    await expect(session.infer({ input: [] }, FAST_MODEL)).rejects.toThrow(
       "Reconnect",
     );
   });

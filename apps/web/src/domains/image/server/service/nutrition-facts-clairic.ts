@@ -295,8 +295,8 @@ function mapClairicAnswersToNutritionFacts(
 
 /**
  * Extract printed Nutrition Facts from a food/beverage package image using
- * Workers AI Clairic (`@cf/cloudflare/clairic-flash` with automatic escalation
- * to `@cf/cloudflare/clairic` when required serving or calorie slots are null
+ * Workers AI Clairic (`EXTRACTION_MODEL` with automatic escalation
+ * to `EXTRACTION_ESCALATION_MODEL` when required serving or calorie slots are null
  * or low-confidence).
  */
 export async function extractNutritionFactsWithClairic(args: {

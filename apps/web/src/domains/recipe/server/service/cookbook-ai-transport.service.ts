@@ -13,6 +13,7 @@ import type {
   startCookbookExtractionRunOut,
 } from "@cubby/schemas/import-recipe";
 import {
+  CHAT_CLASSIFIER_MODEL,
   DECISION_MODEL,
   FAST_MODEL,
   FAST_VISION_DECISION_MODEL,
@@ -71,9 +72,9 @@ const log = createLogger("cookbook.ai-transport");
 const COOKBOOK_TEXT_ESCALATION_MIN_PROBABILITY = 0.4;
 const COOKBOOK_TEXT_ESCALATION_MAX_PROBABILITY = 0.85;
 
-/** Primary vision classifier for cookbook image triage (never `typesafe/jev`). */
+/** Primary vision classifier for cookbook image triage (never `DECISION_MODEL`). */
 export const COOKBOOK_IMAGE_PRIMARY_MODEL: SupportedDecisionModel =
-  "classifier:gpt-6-luna";
+  CHAT_CLASSIFIER_MODEL;
 
 const COOKBOOK_IMAGE_DECISION_LADDER: readonly {
   readonly model: SupportedDecisionModel;
@@ -329,7 +330,7 @@ export async function runCookbookDecision(
     return { kind: "qa", verdict };
   }
 
-  // `triage_image`: vision-capable decision models ONLY (NEVER `typesafe/jev`).
+  // `triage_image`: vision-capable decision models ONLY (NEVER `DECISION_MODEL`).
   const prompt = cookbookImageTriagePrompt(input);
   const images = buildDecisionImages(
     input.imageBase64,

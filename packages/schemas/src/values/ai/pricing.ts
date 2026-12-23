@@ -12,6 +12,7 @@ import { getErrorMessage } from "../error-utils";
 import { mapRecord, recordKeys } from "../record";
 import {
   AI_MODELS,
+  getAiModelConfig,
   getChatProvider,
   type AiModelId,
   type AiProvider,
@@ -38,25 +39,15 @@ export const WORKERS_AI_DAILY_INCLUDED_NEURONS = 10_000;
 /** Cloudflare Workers AI paid overage rate ($0.011 per 1,000 neurons). */
 export const WORKERS_AI_USD_PER_NEURON = 0.011 / 1_000;
 
-/** USD per million tokens, only when the exact provider catalog row lacks rates. */
-const PROVIDER_LIST_COSTS: Partial<Record<AiModelId, ModelCost>> = {
-  // https://aistudio.google.com/docs/pricing#gemini-decision-2
-  "gemini-decision-1": { input: 0.1, output: 0 },
-  "gemini-decision-2": { input: 0.1, output: 0 },
-  "@cf/cloudflare/clef-2": { input: 0.24, output: 0 },
-  "@cf/cloudflare/clef-flash": { input: 0.038, output: 0 },
-  "@cf/cloudflare/clairic-flash": { input: 0.1, output: 0 },
-  "@cf/cloudflare/clairic": { input: 0.24, output: 0 },
-};
-
 /** Each declared model's row under its own catalog provider, with verified provider fallbacks. */
 export function projectAiModelPricing(providers: ProviderMap) {
   return mapRecord(recordKeys(AI_MODELS), (id): AiModelPrice => {
-    const catalogModel = providers[AI_MODELS[id].catalogProvider]?.models[id];
+    const model = getAiModelConfig(id);
+    const catalogModel = providers[model.catalogProvider]?.models[id];
     return {
-      provider: AI_MODELS[id].provider,
-      cost: catalogModel?.cost ?? PROVIDER_LIST_COSTS[id] ?? null,
-      ...(!catalogModel?.cost && PROVIDER_LIST_COSTS[id]
+      provider: model.provider,
+      cost: catalogModel?.cost ?? model.listCost ?? null,
+      ...(!catalogModel?.cost && model.listCost
         ? { fallback: "provider_list" as const }
         : {}),
       limit: catalogModel?.limit ?? null,

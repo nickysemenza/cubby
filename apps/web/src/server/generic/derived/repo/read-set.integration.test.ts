@@ -5,6 +5,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
+import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, isNull, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -206,7 +207,7 @@ describe("deterministic cache rebuild", () => {
         currentValue: null,
         suggestedValue: "Synthetic read-set model",
         confidence: 0.9,
-        model: "typesafe/jev",
+        model: DECISION_MODEL,
         kind: "addition",
         status: "pending",
       },

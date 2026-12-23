@@ -18,13 +18,14 @@ usage rows.
 
 A chat call names a **tier** — what it needs from a model, not which model:
 
-| Tier       | Meaning                                   | OpenAI routes   | Claude credit       | Gemini credit       |
-| ---------- | ----------------------------------------- | --------------- | ------------------- | ------------------- |
-| `fast`     | Interactive and bulk calls                | `gpt-6-luna`    | `claude-haiku-5-5`  | `gemini-4-hydrogen` |
-| `standard` | Evidence that writes money                | `gpt-6.1-terra` | `claude-sonnet-5-6` | `gemini-4-neon`     |
-| `quality`  | Calls whose accuracy outweighs their cost | `gpt-6.2-sol`   | `claude-sonnet-5-6` | `gemini-4-carbon`   |
+| Tier       | Meaning                                   |
+| ---------- | ----------------------------------------- |
+| `fast`     | Interactive and bulk calls                |
+| `standard` | Evidence that writes money                |
+| `quality`  | Calls whose accuracy outweighs their cost |
 
-`CHAT_PROVIDERS` in `packages/schemas/src/values/ai/models.ts` declares each provider's tier defaults.
+`CHAT_PROVIDERS` in `packages/schemas/src/values/ai/models.ts` declares each provider's model for every tier.
+It is the only file that spells a model id (`cubby/no-model-id-literal`).
 Callers keep naming a tier by its OpenAI model (feature records, agent manifests,
 cache keys), and the ladder substitutes each route's model, so changing a tier's
 model is one edit. Anthropic has no model priced like Terra; Sonnet serves both

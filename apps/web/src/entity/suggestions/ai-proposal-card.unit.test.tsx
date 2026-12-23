@@ -71,14 +71,14 @@ describe("AiProposalCard content", () => {
         {...base}
         provenance={
           <AiProvenance
-            model="claude-sonnet-5"
+            model="synthetic-model"
             analyzedAt={analyzedAt}
             cacheStatus="hit"
           />
         }
       />,
     );
-    const provenance = screen.getByText(/Analyzed by claude-sonnet-5/);
+    const provenance = screen.getByText(/Analyzed by synthetic-model/);
     expect(provenance).toHaveTextContent(
       formatInstant(analyzedAt, "dateShortTime"),
     );

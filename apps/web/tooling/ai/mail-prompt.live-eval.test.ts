@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { providerFor } from "@cubby/schemas/values/ai/models";
+import { providerFor, DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import {
   createAiModelPricing,
   estimateAiUsageCost,
@@ -244,7 +244,7 @@ async function evaluateDecisions() {
   const pricing = await createAiModelPricing({
     onError: (error) => console.error(error.message),
   }).current();
-  for (const model of ["typesafe/jev"] as const) {
+  for (const model of [DECISION_MODEL] as const) {
     for (const variant of process.env.MAIL_PROMPT_BASELINE_ONLY === "1" ||
     !candidateRules
       ? (["production"] as const)

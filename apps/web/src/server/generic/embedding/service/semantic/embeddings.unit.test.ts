@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,
@@ -108,7 +109,7 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     expect(sent).toHaveLength(1);
     const [call] = sent;
     expect(call?.url).toBe(
-      "https://gateway.ai.cloudflare.com/v1/9f10f078d35d86c78dedece2300a6b88/cubby/workers-ai/run/@cf/google/embeddinggemma-2",
+      `https://gateway.ai.cloudflare.com/v1/9f10f078d35d86c78dedece2300a6b88/cubby/workers-ai/run/${DEFAULT_EMBEDDING_MODEL}`,
     );
     expect(JSON.parse(String(call?.init?.body))).toMatchObject({
       dimensions: 512,

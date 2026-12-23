@@ -1,4 +1,5 @@
 import type { DecisionCatalogRow, DecisionCoverage } from "@cubby/schemas/ai";
+import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import {
   fireEvent,
   render,
@@ -24,7 +25,7 @@ function makeSyntheticRow(
     label: "Line kind",
     description: null,
     feature: "expense.lineKind",
-    model: "typesafe/jev",
+    model: DECISION_MODEL,
     promptVersion: "1",
     mode: "fill",
     choiceKind: "enum",

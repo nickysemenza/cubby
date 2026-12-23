@@ -1,5 +1,17 @@
 import { aiModelPricingInput, aiModelPricingOut } from "@cubby/schemas/ai";
-import { AI_MODELS } from "@cubby/schemas/values/ai/models";
+import {
+  AI_MODELS,
+  CHAT_CLASSIFIER_MODEL,
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  FAST_MODEL,
+  FAST_VISION_DECISION_MODEL,
+  INCLUDED_DECISION_MODEL,
+  QUALITY_MODEL,
+  RETIRED_EMBEDDING_MODEL,
+  RETIRED_INCLUDED_DECISION_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { projectAiModelPricing } from "@cubby/schemas/values/ai/pricing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -13,8 +25,8 @@ describe("ai.modelPricing", () => {
 
   it("includes every active declared model with telemetry ids and excludes retired models", () => {
     const pricing = projectAiModelPricing({});
-    pricing["typesafe/jev"].cost = { input: 0.042, output: 0, cache_read: 0 };
-    pricing["@cf/cloudflare/clef-2"].cost = { input: 0.24, output: 0 };
+    pricing[DECISION_MODEL].cost = { input: 0.042, output: 0, cache_read: 0 };
+    pricing[VISION_DECISION_MODEL].cost = { input: 0.24, output: 0 };
 
     const result = aiModelPricingOut.parse(buildAiModelPricingOut(pricing));
     expect(result.catalogAvailable).toBe(true);
@@ -24,12 +36,12 @@ describe("ai.modelPricing", () => {
       .map(([id]) => id);
     expect(result.items.map((item) => item.model)).toEqual(activeIds);
     expect(
-      result.items.some((item) => item.model === "text-embedding-3-small"),
+      result.items.some((item) => item.model === RETIRED_EMBEDDING_MODEL),
     ).toBe(false);
 
     const byModel = new Map(result.items.map((item) => [item.model, item]));
-    expect(byModel.get("classifier:gpt-6-luna")).toMatchObject({
-      model: "classifier:gpt-6-luna",
+    expect(byModel.get(CHAT_CLASSIFIER_MODEL)).toMatchObject({
+      model: CHAT_CLASSIFIER_MODEL,
       provider: "openai",
       role: "decision",
       inputPerMillion: 0.1,
@@ -37,8 +49,8 @@ describe("ai.modelPricing", () => {
       pricingSource: "pi_sdk",
       vision: true,
     });
-    expect(byModel.get("gpt-6-luna")).toMatchObject({
-      model: "gpt-6-luna",
+    expect(byModel.get(FAST_MODEL)).toMatchObject({
+      model: FAST_MODEL,
       provider: "openai",
       role: "chat",
       inputPerMillion: 0.1,
@@ -46,18 +58,17 @@ describe("ai.modelPricing", () => {
       pricingSource: "pi_sdk",
       chatTiers: ["fast"],
     });
-    expect(byModel.get("claude-sonnet-5-6")?.chatTiers).toEqual([
-      "standard",
-      "quality",
-    ]);
-    expect(byModel.get("typesafe/jev")).toMatchObject({
+    expect(
+      byModel.get(CHAT_PROVIDERS.anthropic.models.standard)?.chatTiers,
+    ).toEqual(["standard", "quality"]);
+    expect(byModel.get(DECISION_MODEL)).toMatchObject({
       provider: "typesafe",
       role: "decision",
       inputPerMillion: 0.042,
       outputPerMillion: 0,
       pricingSource: "models.dev",
     });
-    expect(byModel.get("@cf/cloudflare/clef-flash")).toMatchObject({
+    expect(byModel.get(FAST_VISION_DECISION_MODEL)).toMatchObject({
       provider: "cloudflare",
       role: "decision",
       inputPerMillion: 0.038,
@@ -65,7 +76,7 @@ describe("ai.modelPricing", () => {
       pricingSource: "provider_list",
       neuronsPerMillionInputTokens: 3_455,
     });
-    expect(byModel.get("gemini-decision-1")).toMatchObject({
+    expect(byModel.get(RETIRED_INCLUDED_DECISION_MODEL)).toMatchObject({
       provider: "google-ai-studio",
       role: "decision",
       inputPerMillion: 0.1,
@@ -79,16 +90,16 @@ describe("ai.modelPricing", () => {
     expect(result.catalogAvailable).toBe(false);
 
     const byModel = new Map(result.items.map((item) => [item.model, item]));
-    expect(byModel.get("gpt-6.2-sol")?.pricingSource).toBe("pi_sdk");
-    expect(byModel.get("gpt-6.2-sol")?.tiers[0]).toMatchObject({
+    expect(byModel.get(QUALITY_MODEL)?.pricingSource).toBe("pi_sdk");
+    expect(byModel.get(QUALITY_MODEL)?.tiers[0]).toMatchObject({
       inputTokensAbove: 272_000,
     });
-    expect(byModel.get("typesafe/jev")).toMatchObject({
+    expect(byModel.get(DECISION_MODEL)).toMatchObject({
       inputPerMillion: null,
       outputPerMillion: null,
       pricingSource: null,
     });
-    expect(byModel.get("@cf/cloudflare/clef-flash")).toMatchObject({
+    expect(byModel.get(FAST_VISION_DECISION_MODEL)).toMatchObject({
       inputPerMillion: null,
       outputPerMillion: null,
       pricingSource: null,
@@ -97,9 +108,9 @@ describe("ai.modelPricing", () => {
 
   it("sanitizes invalid or negative rates to null rather than zero", () => {
     const pricing = projectAiModelPricing({});
-    pricing["typesafe/jev"].cost = { input: Number.NaN, output: -1 };
-    delete pricing["gemini-decision-2"].fallback;
-    pricing["gemini-decision-2"].cost = {
+    pricing[DECISION_MODEL].cost = { input: Number.NaN, output: -1 };
+    delete pricing[INCLUDED_DECISION_MODEL].fallback;
+    pricing[INCLUDED_DECISION_MODEL].cost = {
       input: 0.5,
       output: 0,
       tiers: [
@@ -118,12 +129,12 @@ describe("ai.modelPricing", () => {
 
     const result = buildAiModelPricingOut(pricing, () => null);
     const byModel = new Map(result.items.map((item) => [item.model, item]));
-    expect(byModel.get("typesafe/jev")).toMatchObject({
+    expect(byModel.get(DECISION_MODEL)).toMatchObject({
       inputPerMillion: null,
       outputPerMillion: null,
       pricingSource: null,
     });
-    expect(byModel.get("gemini-decision-2")).toMatchObject({
+    expect(byModel.get(INCLUDED_DECISION_MODEL)).toMatchObject({
       inputPerMillion: 0.5,
       outputPerMillion: 0,
       pricingSource: "models.dev",

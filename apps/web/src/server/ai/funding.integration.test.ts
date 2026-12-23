@@ -1,4 +1,5 @@
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { DECISION_MODEL, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -52,7 +53,7 @@ describe("AI window spend", () => {
           runId,
           feature: "synthetic-budget",
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: QUALITY_MODEL,
           operation: "synthetic.generation",
           durationMs: 1,
           createdAt: now,
@@ -72,7 +73,7 @@ describe("AI window spend", () => {
           runId,
           feature: "synthetic-budget",
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: QUALITY_MODEL,
           operation: "synthetic.generation",
           durationMs: 1,
           standardCost: 10,
@@ -82,7 +83,7 @@ describe("AI window spend", () => {
           runId,
           feature: "synthetic-budget",
           provider: "typesafe",
-          model: "typesafe/jev",
+          model: DECISION_MODEL,
           operation: "synthetic.decision",
           durationMs: 1,
           standardCost: 10,

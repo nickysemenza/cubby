@@ -1,4 +1,11 @@
-import { providerFor } from "@cubby/schemas/values/ai/models";
+import {
+  providerFor,
+  DECISION_MODEL,
+  DEFAULT_EMBEDDING_MODEL,
+  QUALITY_MODEL,
+  RETIRED_EMBEDDING_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 /**
  * One model call records exactly one `AiUsage` row.
  *
@@ -99,17 +106,17 @@ function stubInferenceFetch(inference: typeof fetch) {
       ? Response.json({
           openai: {
             models: {
-              "gpt-6.2-sol": { cost: decisionCost },
-              "text-embedding-3-small": { cost: { input: 0.02, output: 0 } },
+              [QUALITY_MODEL]: { cost: decisionCost },
+              [RETIRED_EMBEDDING_MODEL]: { cost: { input: 0.02, output: 0 } },
             },
           },
           "cloudflare-ai-gateway": {
-            models: { "typesafe/jev": { cost: decisionCost } },
+            models: { [DECISION_MODEL]: { cost: decisionCost } },
           },
           "cloudflare-workers-ai": {
             models: {
-              "@cf/cloudflare/clef-2": { cost: decisionCost },
-              "@cf/google/embeddinggemma-2": {
+              [VISION_DECISION_MODEL]: { cost: decisionCost },
+              [DEFAULT_EMBEDDING_MODEL]: {
                 cost: { input: 0.012, output: 0 },
               },
             },
@@ -137,12 +144,12 @@ describe("AiUsage accounting", () => {
 
   it.each([
     {
-      model: "typesafe/jev" as const,
+      model: DECISION_MODEL,
       provider: "typesafe",
       billingReason: "standard",
     },
     {
-      model: "@cf/cloudflare/clef-2" as const,
+      model: VISION_DECISION_MODEL,
       provider: "cloudflare",
       billingReason: "included",
     },
@@ -237,7 +244,7 @@ describe("AiUsage accounting", () => {
     const { runDecisionChoice } = await import("./decision-model");
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     await runDecisionChoice({
-      decisionModel: "typesafe/jev",
+      decisionModel: DECISION_MODEL,
       feature: { ...FIELD_SUGGESTION_FEATURE, cache: false },
       subject: "synthetic decision",
       rules: "Choose one.",
@@ -301,7 +308,7 @@ describe("AiUsage accounting", () => {
     expect(rows[0]).toMatchObject({
       feature: "entity-embedding",
       provider: "cloudflare",
-      model: "@cf/google/embeddinggemma-2",
+      model: DEFAULT_EMBEDDING_MODEL,
       operation: "entityEmbeddingBackfill",
       runId,
       inputTokens: 4,
@@ -503,7 +510,7 @@ describe("AiUsage accounting", () => {
     expect(rows[0]).toMatchObject({
       feature: "field-suggestion",
       provider: "typesafe",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       inputTokens: 0,
       outputTokens: 0,
       chargedCost: 0,
@@ -862,7 +869,7 @@ describe("AiUsage accounting", () => {
     const { recordAiUsage } = await import("~/server/ai/usage");
     await recordAiUsage(ctx.db, {
       provider: "openai",
-      model: "gpt-6.2-sol",
+      model: QUALITY_MODEL,
       feature: "location-description",
       operation: "locationDescription",
       runId,

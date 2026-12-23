@@ -34,7 +34,7 @@ const RETRIEVAL_MATCH_THRESHOLD = 0.4;
 
 /**
  * Cross-encoder cutoff (`reranking.match_threshold`) calibrated on live
- * `cubby-documents` receipt/manual queries: `@cf/baai/bge-reranker-base`
+ * `cubby-documents` receipt/manual queries: `DEFAULT_RERANKER_MODEL`
  * scores unrelated PDFs <= 0.002 and real short-keyword receipt matches >= 0.03.
  */
 const RERANKING_MATCH_THRESHOLD = 0.02;

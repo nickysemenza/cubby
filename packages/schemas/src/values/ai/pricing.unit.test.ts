@@ -1,3 +1,15 @@
+import {
+  CHAT_PROVIDERS,
+  DECISION_MODEL,
+  EXTRACTION_ESCALATION_MODEL,
+  EXTRACTION_MODEL,
+  FAST_VISION_DECISION_MODEL,
+  INCLUDED_DECISION_MODEL,
+  QUALITY_MODEL,
+  RETIRED_EMBEDDING_MODEL,
+  RETIRED_INCLUDED_DECISION_MODEL,
+  VISION_DECISION_MODEL,
+} from "./models";
 import type {
   Model,
   ModelCost,
@@ -49,7 +61,7 @@ function catalog(): ProviderMap {
   });
   return {
     openai: provider("openai", {
-      "gpt-6.2-sol": {
+      [QUALITY_MODEL]: {
         input: 2,
         output: 10,
         cache_read: 0.2,
@@ -64,18 +76,18 @@ function catalog(): ProviderMap {
           },
         ],
       },
-      "text-embedding-3-small": { input: 0.02, output: 0 },
+      [RETIRED_EMBEDDING_MODEL]: { input: 0.02, output: 0 },
       // A same-id row under the wrong provider must never be selected.
-      "typesafe/jev": { input: 99, output: 99 },
+      DECISION_MODEL: { input: 99, output: 99 },
     }),
     "cloudflare-ai-gateway": provider("cloudflare-ai-gateway", {
-      "typesafe/jev": { input: 0.042, output: 0, cache_read: 0 },
+      [DECISION_MODEL]: { input: 0.042, output: 0, cache_read: 0 },
     }),
     "cloudflare-workers-ai": provider("cloudflare-workers-ai", {
-      "@cf/cloudflare/clef-2": { input: 0.24, output: 0 },
+      [VISION_DECISION_MODEL]: { input: 0.24, output: 0 },
     }),
     anthropic: provider("anthropic", {
-      "claude-haiku-5-5": { input: 1, output: 5 },
+      [CHAT_PROVIDERS.anthropic.models.fast]: { input: 1, output: 5 },
     }),
   };
 }
@@ -88,16 +100,16 @@ describe("projectAiModelPricing", () => {
 
   it("retains exact catalog token limits for a full-context decision reservation", () => {
     const providers = catalog();
-    const decision = providers["cloudflare-ai-gateway"]?.models["typesafe/jev"];
+    const decision = providers["cloudflare-ai-gateway"]?.models[DECISION_MODEL];
     if (!decision) throw new Error("Synthetic decision catalog row missing.");
     decision.limit = { context: 10_000, input: 9_000, output: 0 };
-    expect(projectAiModelPricing(providers)["typesafe/jev"]).toMatchObject({
+    expect(projectAiModelPricing(providers)[DECISION_MODEL]).toMatchObject({
       limit: { context: 10_000, input: 9_000, output: 0 },
     });
   });
 
   it("selects each model under its declared catalog provider, keeping the stored vendor", () => {
-    expect(pricing["typesafe/jev"]).toEqual({
+    expect(pricing[DECISION_MODEL]).toEqual({
       provider: "typesafe",
       cost: { input: 0.042, output: 0, cache_read: 0 },
       limit: { context: 1_000_000, output: 100_000 },
@@ -105,67 +117,70 @@ describe("projectAiModelPricing", () => {
     expect(
       quoteAiChatRequest(pricing, {
         provider: "anthropic",
-        model: "claude-haiku-5-5",
+        model: CHAT_PROVIDERS.anthropic.models.fast,
       })?.maxCostUsd,
     ).toBe(2.5);
-    expect(pricing["@cf/cloudflare/clef-2"]?.provider).toBe("cloudflare");
+    expect(pricing[VISION_DECISION_MODEL]?.provider).toBe("cloudflare");
   });
 
   it("leaves a model the catalog does not list unpriced, never free", () => {
-    expect(pricing["claude-sonnet-5-6"]).toEqual({
+    expect(pricing[CHAT_PROVIDERS.anthropic.models.standard]).toEqual({
       provider: "anthropic",
       cost: null,
       limit: null,
     });
     expect(
-      estimateAiUsageCost(pricing, "anthropic", "claude-sonnet-5-6", {
-        inputTokens: 1000,
-      }),
+      estimateAiUsageCost(
+        pricing,
+        "anthropic",
+        CHAT_PROVIDERS.anthropic.models.standard,
+        {
+          inputTokens: 1000,
+        },
+      ),
     ).toBeNull();
   });
 
   it("falls back to verified Workers AI rates for newly added Cloudflare slugs absent from models.dev", () => {
-    expect(pricing["@cf/cloudflare/clef-flash"]).toEqual({
+    expect(pricing[FAST_VISION_DECISION_MODEL]).toEqual({
       provider: "cloudflare",
       fallback: "provider_list",
       cost: { input: 0.038, output: 0 },
       limit: null,
     });
-    expect(pricing["@cf/cloudflare/clairic-flash"]).toEqual({
+    expect(pricing[EXTRACTION_MODEL]).toEqual({
       provider: "cloudflare",
       fallback: "provider_list",
       cost: { input: 0.1, output: 0 },
       limit: null,
     });
-    expect(pricing["@cf/cloudflare/clairic"]).toEqual({
+    expect(pricing[EXTRACTION_ESCALATION_MODEL]).toEqual({
       provider: "cloudflare",
       fallback: "provider_list",
       cost: { input: 0.24, output: 0 },
       limit: null,
     });
     expect(
-      estimateAiUsageCost(pricing, "cloudflare", "@cf/cloudflare/clef-flash", {
+      estimateAiUsageCost(pricing, "cloudflare", FAST_VISION_DECISION_MODEL, {
         inputTokens: 1_000_000,
         outputTokens: 0,
       }),
     ).toBeCloseTo(0.038, 8);
     expect(
-      estimateAiUsageCost(
-        pricing,
-        "cloudflare",
-        "@cf/cloudflare/clairic-flash",
-        { inputTokens: 1_000_000, outputTokens: 0 },
-      ),
+      estimateAiUsageCost(pricing, "cloudflare", EXTRACTION_MODEL, {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+      }),
     ).toBeCloseTo(0.1, 8);
     expect(
-      estimateAiUsageCost(pricing, "cloudflare", "@cf/cloudflare/clairic", {
+      estimateAiUsageCost(pricing, "cloudflare", EXTRACTION_ESCALATION_MODEL, {
         inputTokens: 1_000_000,
         outputTokens: 0,
       }),
     ).toBeCloseTo(0.24, 8);
   });
 
-  it.each(["gemini-decision-1", "gemini-decision-2"])(
+  it.each([RETIRED_INCLUDED_DECISION_MODEL, INCLUDED_DECISION_MODEL])(
     "records Google's input-only list price for %s without enabling paid admission",
     (model) => {
       const missing = projectAiModelPricing({});
@@ -196,16 +211,15 @@ describe("projectAiModelPricing", () => {
 
   it("prefers live models.dev pricing over Workers AI fallbacks when present", () => {
     const providers = catalog();
-    providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clairic-flash"] =
-      {
-        ...providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clef-2"]!,
-        id: "@cf/cloudflare/clairic-flash",
-        name: "@cf/cloudflare/clairic-flash",
-        cost: { input: 0.12, output: 0 },
-      };
+    providers["cloudflare-workers-ai"]!.models[EXTRACTION_MODEL] = {
+      ...providers["cloudflare-workers-ai"]!.models[VISION_DECISION_MODEL]!,
+      id: EXTRACTION_MODEL,
+      name: EXTRACTION_MODEL,
+      cost: { input: 0.12, output: 0 },
+    };
     const projected = projectAiModelPricing(providers);
-    expect(projected["@cf/cloudflare/clairic-flash"].fallback).toBeUndefined();
-    expect(projected["@cf/cloudflare/clairic-flash"]?.cost).toEqual({
+    expect(projected[EXTRACTION_MODEL].fallback).toBeUndefined();
+    expect(projected[EXTRACTION_MODEL]?.cost).toEqual({
       input: 0.12,
       output: 0,
     });
@@ -217,7 +231,7 @@ describe("projectAiModelPricing", () => {
 describe("quoteAiDecisionRequest", () => {
   function decisionCatalog() {
     const providers = catalog();
-    const decision = providers["cloudflare-ai-gateway"]?.models["typesafe/jev"];
+    const decision = providers["cloudflare-ai-gateway"]?.models[DECISION_MODEL];
     if (!decision) throw new Error("Synthetic decision catalog row missing.");
     decision.limit = { context: 10_000, input: 9_000, output: 0 };
     decision.cost = {
@@ -237,7 +251,7 @@ describe("quoteAiDecisionRequest", () => {
   }
   const request = {
     provider: "typesafe",
-    model: "typesafe/jev",
+    model: DECISION_MODEL,
     questionCount: 3,
   };
 
@@ -245,7 +259,7 @@ describe("quoteAiDecisionRequest", () => {
     const { providers } = decisionCatalog();
     expect(quote(projectAiModelPricing(providers), request)).toEqual({
       provider: "typesafe",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       inputTokens: 30_000,
       outputTokens: 0,
       maxCostUsd: 0.21,
@@ -260,7 +274,7 @@ describe("quoteAiDecisionRequest", () => {
       quote(projectAiModelPricing(providers), { ...request, questionCount: 2 }),
     ).toEqual({
       provider: "typesafe",
-      model: "typesafe/jev",
+      model: DECISION_MODEL,
       inputTokens: 20_000,
       outputTokens: 4_000,
       maxCostUsd: 0.076,
@@ -270,7 +284,7 @@ describe("quoteAiDecisionRequest", () => {
   it("refuses unsupported models, mismatched providers, missing catalog rows, and invalid question counts", () => {
     const { providers } = decisionCatalog();
     const pricing = projectAiModelPricing(providers);
-    expect(quote(pricing, { ...request, model: "gpt-6.2-sol" })).toBeNull();
+    expect(quote(pricing, { ...request, model: QUALITY_MODEL })).toBeNull();
     expect(
       quote(pricing, { ...request, model: "unknown-decision" }),
     ).toBeNull();
@@ -294,7 +308,7 @@ describe("quoteAiDecisionRequest", () => {
     expect(quote(projectAiModelPricing(providers), request)).toBeNull();
     delete decision.cost;
     expect(quote(projectAiModelPricing(providers), request)).toBeNull();
-    delete providers["cloudflare-ai-gateway"]!.models["typesafe/jev"];
+    delete providers["cloudflare-ai-gateway"]!.models[DECISION_MODEL];
     expect(quote(projectAiModelPricing(providers), request)).toBeNull();
   });
 });
@@ -304,7 +318,7 @@ describe("estimateAiUsageCost", () => {
 
   it("prices base and cache token classes", () => {
     expect(
-      estimateAiUsageCost(pricing, "openai", "gpt-6.2-sol", {
+      estimateAiUsageCost(pricing, "openai", QUALITY_MODEL, {
         inputTokens: 1000,
         outputTokens: 1000,
         cacheReadTokens: 10_000,
@@ -312,13 +326,13 @@ describe("estimateAiUsageCost", () => {
       }),
     ).toBeCloseTo(0.039, 8);
     expect(
-      estimateAiUsageCost(pricing, "typesafe", "typesafe/jev", {
+      estimateAiUsageCost(pricing, "typesafe", DECISION_MODEL, {
         inputTokens: 1_000_000,
         outputTokens: 50,
       }),
     ).toBeCloseTo(0.042, 6);
     expect(
-      estimateAiUsageCost(pricing, "openai", "text-embedding-3-small", {
+      estimateAiUsageCost(pricing, "openai", RETIRED_EMBEDDING_MODEL, {
         inputTokens: 45,
         outputTokens: null,
       }),
@@ -327,7 +341,7 @@ describe("estimateAiUsageCost", () => {
 
   it("prices a prompt above a context tier at that tier's rates", () => {
     expect(
-      estimateAiUsageCost(pricing, "openai", "gpt-6.2-sol", {
+      estimateAiUsageCost(pricing, "openai", QUALITY_MODEL, {
         inputTokens: 200_000,
         cacheReadTokens: 100_000,
         outputTokens: 1000,
@@ -337,10 +351,15 @@ describe("estimateAiUsageCost", () => {
 
   it("refuses cache tokens the catalog has no rate for", () => {
     expect(
-      estimateAiUsageCost(pricing, "anthropic", "claude-haiku-5-5", {
-        inputTokens: 1000,
-        cacheReadTokens: 1000,
-      }),
+      estimateAiUsageCost(
+        pricing,
+        "anthropic",
+        CHAT_PROVIDERS.anthropic.models.fast,
+        {
+          inputTokens: 1000,
+          cacheReadTokens: 1000,
+        },
+      ),
     ).toBeNull();
   });
 
@@ -351,12 +370,12 @@ describe("estimateAiUsageCost", () => {
       }),
     ).toBeNull();
     expect(
-      estimateAiUsageCost(pricing, "typesafe", "@cf/cloudflare/clef-2", {
+      estimateAiUsageCost(pricing, "typesafe", VISION_DECISION_MODEL, {
         inputTokens: 1000,
       }),
     ).toBeNull();
     expect(
-      estimateAiUsageCost(pricing, "openai", "gpt-6.2-sol", {
+      estimateAiUsageCost(pricing, "openai", QUALITY_MODEL, {
         inputTokens: null,
         outputTokens: undefined,
       }),
@@ -380,7 +399,7 @@ describe("createAiModelPricing", () => {
   it("requests every model type, including decision models", async () => {
     const { fetch, urls } = catalogFetch(async () => Response.json(catalog()));
     const pricing = createAiModelPricing({ fetch, onError: () => {} });
-    expect((await pricing.current())?.["typesafe/jev"]?.cost).not.toBeNull();
+    expect((await pricing.current())?.[DECISION_MODEL]?.cost).not.toBeNull();
     expect(new URL(urls[0] ?? "").searchParams.get("type")).toBe("all");
   });
 
@@ -453,12 +472,12 @@ it("retains a token-class pricing snapshot independent of subsequent catalog edi
   const priced = priceAiUsage(
     projectAiModelPricing(providers),
     "openai",
-    "gpt-6.2-sol",
+    QUALITY_MODEL,
     { inputTokens: 300_000, outputTokens: 0 },
   );
   expect(priced.amount).toBe(1.2);
   expect(priced.evidence?.pricingSnapshot.rates.input).toBe(4);
-  providers.openai!.models["gpt-6.2-sol"]!.cost!.tiers![0]!.input = 99;
+  providers.openai!.models[QUALITY_MODEL]!.cost!.tiers![0]!.input = 99;
   expect(priced.evidence?.pricingSnapshot.rates.input).toBe(4);
   expect(priced.amount).toBe(1.2);
 });

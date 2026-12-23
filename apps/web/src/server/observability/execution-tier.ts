@@ -4,6 +4,7 @@ import {
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
   FAST_VISION_DECISION_MODEL,
+  RETIRED_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 
@@ -12,7 +13,7 @@ export function usageModelTier(model: string): string {
   if (
     model === VISION_DECISION_MODEL ||
     model === FAST_VISION_DECISION_MODEL ||
-    model === "@cf/cloudflare/clef"
+    model === RETIRED_VISION_DECISION_MODEL
   )
     return "decision";
   if (model === EXTRACTION_MODEL || model === EXTRACTION_ESCALATION_MODEL)

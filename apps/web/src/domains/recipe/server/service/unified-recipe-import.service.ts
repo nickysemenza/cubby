@@ -103,12 +103,12 @@ export interface UnifiedRecipeImportOptions {
     input: RecipePageGateInput,
     ctx: AiRunContext,
   ) => Promise<{ choice: RecipePageGateChoice; probability: number | null }>;
-  /** Test seam for fast (`gpt-6-luna`) structured extraction. */
+  /** Test seam for fast (`FAST_MODEL`) structured extraction. */
   extractStructured?: (
     request: AiChatRequest,
     ctx: AiRunContext<RecipeExtractModelOutput>,
   ) => Promise<RecipeExtractModelOutput>;
-  /** Test seam for standard (`gpt-6.1-terra`) escalation extraction. */
+  /** Test seam for standard (`STANDARD_MODEL`) escalation extraction. */
   extractEscalation?: (
     request: AiChatRequest,
     ctx: AiRunContext<RecipeExtractModelOutput>,
@@ -397,7 +397,7 @@ function pageGateErrorFor(choice: RecipePageGateChoice): Error {
  * Unified single-recipe import pipeline for every source (`url`, `html`, `text`,
  * `image`, `pdf`). Always returns a canonical v2 `ImportRecipe` whose
  * ingredient lines have passed through Pass A Rust WASM + Pass B batched
- * `gpt-6-luna` repair.
+ * `FAST_MODEL` repair.
  */
 export async function importSingleRecipe(
   source: UnifiedRecipeImportSource,
@@ -610,7 +610,7 @@ export async function importSingleRecipe(
       };
 
   // Escalation attaches the raw PDF document alongside any extracted Markdown so
-  // scanned/complex layouts can be read visually by `gpt-6.1-terra`.
+  // scanned/complex layouts can be read visually by `STANDARD_MODEL`.
   const escalationInput: RecipeExtractRequestInput = {
     kind: "pdf",
     markdown: converted?.markdown,

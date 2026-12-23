@@ -1,6 +1,9 @@
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import { gatewayProviderSchema } from "@cubby/schemas/values/ai/models";
+import {
+  DECISION_MODEL,
+  gatewayProviderSchema,
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { aiGatewayMetadataSchema } from "~/server/ai/gateway-metadata";
@@ -29,7 +32,7 @@ export const GATEWAY_EGRESS_LIMITS = {
 // Share its 429 cooldown, not speculative concurrency or JSON-byte token caps.
 // https://docs.typesafe.ai/models#rate-limits
 export const isByokJevEndpoint = (provider: string, endpoint: string) =>
-  provider === "workers-ai" && endpoint === "run/typesafe/jev";
+  provider === "workers-ai" && endpoint === `run/${DECISION_MODEL}`;
 
 export const gatewayEgressInput = z.object({
   provider: gatewayProviderSchema,

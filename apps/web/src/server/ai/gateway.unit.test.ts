@@ -1,3 +1,8 @@
+import {
+  CHAT_PROVIDERS,
+  QUALITY_MODEL,
+  getChatModelConfig,
+} from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,
@@ -59,7 +64,7 @@ describe("gatewayFetch provider transport", () => {
         authorization: "Bearer placeholder",
         "content-length": "17",
       },
-      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
+      body: JSON.stringify({ model: CHAT_PROVIDERS.anthropic.models.standard }),
       signal: controller.signal,
     });
 
@@ -77,7 +82,8 @@ describe("gatewayFetch provider transport", () => {
       outbound,
     );
     expect(await sent?.json()).toEqual({
-      model: "anthropic/claude-sonnet-5.6",
+      model: getChatModelConfig(CHAT_PROVIDERS.anthropic.models.standard)
+        .unifiedModelId,
     });
     controller.abort();
     expect(sent?.signal.aborted).toBe(true);
@@ -128,7 +134,7 @@ describe("gatewayFetch provider transport", () => {
 
     const response = await gatewayFetch("openai", { metadata })(
       `${gatewayBaseURL("openai")}/responses`,
-      { method: "POST", body: JSON.stringify({ model: "gpt-6.2-sol" }) },
+      { method: "POST", body: JSON.stringify({ model: QUALITY_MODEL }) },
     );
 
     expect(response).toBe(streamed);
@@ -150,7 +156,7 @@ describe("gatewayFetch provider transport", () => {
       onErrorResponse: (details) => observed.push(details),
     })(`${gatewayBaseURL("openai")}/responses`, {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-6.2-sol" }),
+      body: JSON.stringify({ model: QUALITY_MODEL }),
     });
 
     expect(response).toBe(failure);
@@ -179,7 +185,9 @@ describe("gatewayFetch transport selection", () => {
         `${gatewayBaseURL("anthropic")}/v1/messages`,
         {
           method: "POST",
-          body: JSON.stringify({ model: "claude-sonnet-5-6" }),
+          body: JSON.stringify({
+            model: CHAT_PROVIDERS.anthropic.models.standard,
+          }),
         },
       ),
     ).rejects.toThrow(/allowance exhausted/);
@@ -200,7 +208,7 @@ describe("gatewayFetch transport selection", () => {
           `${gatewayBaseURL("openai")}/responses`,
           {
             method: "POST",
-            body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
+            body: JSON.stringify({ model: QUALITY_MODEL, input: [] }),
           },
         ),
       ).rejects.toThrow("Run cancelled");
@@ -218,7 +226,7 @@ describe("gatewayFetch transport selection", () => {
       `${gatewayBaseURL("openai")}/responses`,
       {
         method: "POST",
-        body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
+        body: JSON.stringify({ model: QUALITY_MODEL, input: [] }),
       },
     );
     expect(response.status).toBe(429);
@@ -264,7 +272,7 @@ describe("gatewayFetch transport selection", () => {
         onTransport: (transport) => transports.push(transport),
       })(`${gatewayBaseURL("openai")}/responses`, {
         method: "POST",
-        body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
+        body: JSON.stringify({ model: QUALITY_MODEL, input: [] }),
       }),
     ).rejects.toThrow(/connection reset/);
 
@@ -282,7 +290,7 @@ describe("gatewayFetch transport selection", () => {
       onTransport: (transport) => transports.push(transport),
     })(`${gatewayBaseURL("openai")}/responses`, {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-6.2-sol", input: [] }),
+      body: JSON.stringify({ model: QUALITY_MODEL, input: [] }),
     });
 
     expect(infer).not.toHaveBeenCalled();
@@ -314,7 +322,7 @@ describe("gatewayFetch metadata contract", () => {
         `${gatewayBaseURL("openai")}/responses`,
         {
           method: "POST",
-          body: JSON.stringify({ model: "gpt-6.2-sol" }),
+          body: JSON.stringify({ model: QUALITY_MODEL }),
         },
       );
     } finally {
@@ -370,7 +378,7 @@ describe("gatewayFetch metadata contract", () => {
       metadata: { ...metadata, entityKind: "location" },
     })(`${gatewayBaseURL("openai")}/responses`, {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-6.2-sol" }),
+      body: JSON.stringify({ model: QUALITY_MODEL }),
     });
     expect(
       JSON.parse(calls[0]?.headers.get("cf-aig-metadata") ?? "{}"),
@@ -403,7 +411,7 @@ describe("gatewayFetch response observation", () => {
       onResponse: (info) => observed.push(info),
     })(`${gatewayBaseURL("anthropic")}/v1/messages`, {
       method: "POST",
-      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
+      body: JSON.stringify({ model: CHAT_PROVIDERS.anthropic.models.standard }),
     });
 
     expect(observed).toEqual([
@@ -431,7 +439,7 @@ describe("gatewayFetch response observation", () => {
       onErrorResponse: (failure) => failures.push(failure),
     })(`${gatewayBaseURL("openai")}/responses`, {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-6.2-sol" }),
+      body: JSON.stringify({ model: QUALITY_MODEL }),
     });
 
     expect(universal).not.toHaveBeenCalled();
@@ -457,7 +465,7 @@ describe("gatewayFetch response observation", () => {
       onErrorResponse: (failure) => failures.push(failure),
     })(`${gatewayBaseURL("openai")}/responses`, {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-6.2-sol" }),
+      body: JSON.stringify({ model: QUALITY_MODEL }),
     });
 
     expect(observed).toEqual([
@@ -493,7 +501,7 @@ it("preserves sanitized provider headers through shared Gateway coordination", a
         "anthropic-beta": "synthetic-beta",
         "x-api-key": "synthetic-secret",
       },
-      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
+      body: JSON.stringify({ model: CHAT_PROVIDERS.anthropic.models.standard }),
     },
   );
   expect(await response.text()).toBe("synthetic stream");

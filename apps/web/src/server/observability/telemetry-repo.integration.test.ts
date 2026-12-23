@@ -20,7 +20,7 @@ describe("AiUsage run attribution", () => {
     type: "ai_usage",
     feature: "suggest",
     provider: "openai",
-    model: "gpt-5-mini",
+    model: "synthetic-model",
     operation: "suggestCategory",
     inputTokens: 120,
     outputTokens: 30,

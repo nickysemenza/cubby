@@ -638,7 +638,7 @@ function looksLikeErrorPage(
 /**
  * Clips an already read page: checks identity and the caller's guard, stages
  * the pictures, checks again, and sends. Subtle error/404 and ambiguous
- * page-type classification also happen server-side (`typesafe/jev`).
+ * page-type classification also happen server-side (`DECISION_MODEL`).
  */
 export async function clipBundle(
   connection: Connection,

@@ -5,6 +5,13 @@ import type {
 } from "@cubby/schemas/ai";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
+import {
+  CHAT_CLASSIFIER_MODEL,
+  DECISION_MODEL,
+  EXTRACTION_ESCALATION_MODEL,
+  EXTRACTION_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -1574,7 +1581,7 @@ describe("suggestFields with Clairic enum decision models", () => {
     return sent;
   }
 
-  it.each(["@cf/cloudflare/clairic-flash", "@cf/cloudflare/clairic"] as const)(
+  it.each([EXTRACTION_MODEL, EXTRACTION_ESCALATION_MODEL] as const)(
     "evaluates reference, enum, and prune targets via %s as review-only without auto-qualification",
     async (decisionModel) => {
       const usageSpy = vi
@@ -1726,9 +1733,9 @@ describe("suggestFields with Clairic enum decision models", () => {
     expect(description).toContain("Clairic");
     expect(description).toContain("Gemini Decisions");
     expect(description).toContain("OpenAI Decisions");
-    expect(description).not.toContain("typesafe/jev");
-    expect(description).not.toContain("@cf/cloudflare/clef-2");
-    expect(description).not.toContain("classifier:gpt-6-luna");
+    expect(description).not.toContain(DECISION_MODEL);
+    expect(description).not.toContain(VISION_DECISION_MODEL);
+    expect(description).not.toContain(CHAT_CLASSIFIER_MODEL);
   });
 
   it("keeps outcome none when Clairic returns null with no ranking on a bestGuess field", async () => {
@@ -1765,7 +1772,7 @@ describe("suggestFields with Clairic enum decision models", () => {
         },
         {
           applicationCache: false,
-          decisionModel: "@cf/cloudflare/clairic-flash",
+          decisionModel: EXTRACTION_MODEL,
           resolveInheritance: async () => ({}),
           classification: async () => true,
           registry: {

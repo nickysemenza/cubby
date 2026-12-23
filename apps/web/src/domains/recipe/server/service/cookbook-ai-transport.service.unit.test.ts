@@ -102,7 +102,7 @@ function createPorts(
     ),
     runDecisionChoice: vi.fn(async () => makeChoiceResult(0, 0.95)),
     runStructuredFeature: vi.fn(async (_spec, _req, ctx) => {
-      ctx.onAnswered?.("gpt-6-luna");
+      ctx.onAnswered?.(FAST_MODEL);
       return {
         items: [
           {
@@ -208,7 +208,7 @@ describe("cookbook-ai-transport.service", () => {
       preview: "Serves 4\n2 lb carrots\n2 tbsp olive oil",
     };
 
-    it("uses typesafe/jev without escalating when confidence is above 0.85", async () => {
+    it("uses DECISION_MODEL without escalating when confidence is above 0.85", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -230,7 +230,7 @@ describe("cookbook-ai-transport.service", () => {
       expect(calls[0]?.usage.interactive).toBe(false);
     });
 
-    it("escalates probabilities in [0.40, 0.85] from typesafe/jev to @cf/cloudflare/clef-2", async () => {
+    it("escalates probabilities in [0.40, 0.85] from DECISION_MODEL to VISION_DECISION_MODEL", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -270,7 +270,7 @@ describe("cookbook-ai-transport.service", () => {
       imageMime: "image/jpeg",
     };
 
-    it("routes to classifier:gpt-6-luna primary with embedded image and never typesafe/jev", async () => {
+    it("routes to CHAT_CLASSIFIER_MODEL primary with embedded image and never DECISION_MODEL", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -295,7 +295,7 @@ describe("cookbook-ai-transport.service", () => {
       expect(calls[0]?.usage.runId).toBe(SYNTHETIC_RUN_ID);
     });
 
-    it("falls back to @cf/cloudflare/clef-flash and then @cf/cloudflare/clef-2 when primary fails, never typesafe/jev", async () => {
+    it("falls back to FAST_VISION_DECISION_MODEL and then VISION_DECISION_MODEL when primary fails, never DECISION_MODEL", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -324,7 +324,7 @@ describe("cookbook-ai-transport.service", () => {
       expect(calls.every((c) => c.decisionModel !== DECISION_MODEL)).toBe(true);
     });
 
-    it("still uses classifier:gpt-6-luna (never typesafe/jev) when imageBase64 is omitted", async () => {
+    it("still uses CHAT_CLASSIFIER_MODEL (never DECISION_MODEL) when imageBase64 is omitted", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -393,7 +393,7 @@ describe("cookbook-ai-transport.service", () => {
       titles: ["Roasted Carrots", "Herb Oil"],
     };
 
-    it("escalates ambiguous QA scores in [0.40, 0.85] from typesafe/jev to @cf/cloudflare/clef-2", async () => {
+    it("escalates ambiguous QA scores in [0.40, 0.85] from DECISION_MODEL to VISION_DECISION_MODEL", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -420,7 +420,7 @@ describe("cookbook-ai-transport.service", () => {
   });
 
   describe("runCookbookStructuredExtraction", () => {
-    it("routes gpt-6-luna to COOKBOOK_EXTRACT_SPANS_FEATURE with interactive: false (Flex) and runId", async () => {
+    it("routes FAST_MODEL to COOKBOOK_EXTRACT_SPANS_FEATURE with interactive: false (Flex) and runId", async () => {
       const captured: Array<{
         spec: Parameters<CookbookAiTransportPorts["runStructuredFeature"]>[0];
         ctx: Parameters<CookbookAiTransportPorts["runStructuredFeature"]>[2];
@@ -428,7 +428,7 @@ describe("cookbook-ai-transport.service", () => {
       const ports = createPorts({
         runStructuredFeature: vi.fn(async (spec, _request, ctx) => {
           captured.push({ spec, ctx });
-          ctx.onAnswered?.("gpt-6-luna");
+          ctx.onAnswered?.(FAST_MODEL);
           ctx.onUsage?.({
             inputTokens: 1200,
             outputTokens: 340,
@@ -451,7 +451,7 @@ describe("cookbook-ai-transport.service", () => {
         { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
         {
           runId: SYNTHETIC_RUN_SHORTCODE,
-          model: "gpt-6-luna",
+          model: FAST_MODEL,
           system: "Synthetic system prompt",
           user: "0: Soup\n1: 1 cup broth",
           toolName: "emit_items",
@@ -466,13 +466,13 @@ describe("cookbook-ai-transport.service", () => {
         COOKBOOK_EXTRACT_SPANS_FEATURE.feature,
       );
       expect(captured[0]?.spec.tier).toBe("fast");
-      expect(captured[0]?.spec.model).toBe("gpt-6-luna");
+      expect(captured[0]?.spec.model).toBe(FAST_MODEL);
       expect(captured[0]?.spec.effort).toBe("none");
       expect(captured[0]?.spec.maxTokens).toBe(12_000);
       expect(captured[0]?.ctx.interactive).toBe(false);
       expect(captured[0]?.ctx.runId).toBe(SYNTHETIC_RUN_ID);
       expect(captured[0]?.ctx.minTier).toBeUndefined();
-      expect(out.actual_model).toBe("gpt-6-luna");
+      expect(out.actual_model).toBe(FAST_MODEL);
       expect(out.truncated).toBe(false);
       expect(out.usage).toEqual({
         input_tokens: 1200,
@@ -491,7 +491,7 @@ describe("cookbook-ai-transport.service", () => {
       });
     });
 
-    it("routes gpt-6.1-terra escalation requests to COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE with interactive: false", async () => {
+    it("routes STANDARD_MODEL escalation requests to COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE with interactive: false", async () => {
       const captured: Array<{
         spec: Parameters<CookbookAiTransportPorts["runStructuredFeature"]>[0];
         ctx: Parameters<CookbookAiTransportPorts["runStructuredFeature"]>[2];
@@ -499,7 +499,7 @@ describe("cookbook-ai-transport.service", () => {
       const ports = createPorts({
         runStructuredFeature: vi.fn(async (spec, _request, ctx) => {
           captured.push({ spec, ctx });
-          ctx.onAnswered?.("gpt-6.1-terra");
+          ctx.onAnswered?.(STANDARD_MODEL);
           return {
             items: [
               {
@@ -516,7 +516,7 @@ describe("cookbook-ai-transport.service", () => {
         { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
         {
           runId: SYNTHETIC_RUN_SHORTCODE,
-          model: "gpt-6.1-terra",
+          model: STANDARD_MODEL,
           system: "Synthetic system prompt",
           user: "0: Tart\n1: 200 g flour",
           toolName: "emit_items",
@@ -531,7 +531,7 @@ describe("cookbook-ai-transport.service", () => {
         COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE.feature,
       );
       expect(captured[0]?.spec.tier).toBe("standard");
-      expect(captured[0]?.spec.model).toBe("gpt-6.1-terra");
+      expect(captured[0]?.spec.model).toBe(STANDARD_MODEL);
       expect(captured[0]?.spec.effort).toBe("medium");
       // Clamped to feature ceiling (16_384).
       expect(captured[0]?.spec.maxTokens).toBe(16_384);
@@ -541,7 +541,7 @@ describe("cookbook-ai-transport.service", () => {
       expect(captured[0]?.ctx.operation).toBe(
         "cookbook.extract_spans.escalate",
       );
-      expect(out.actual_model).toBe("gpt-6.1-terra");
+      expect(out.actual_model).toBe(STANDARD_MODEL);
       expect(out.truncated).toBe(false);
       expect(Object.hasOwn(out, "usage")).toBe(false);
     });

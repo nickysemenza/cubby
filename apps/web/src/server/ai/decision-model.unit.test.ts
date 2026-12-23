@@ -1,4 +1,15 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import {
+  CHAT_CLASSIFIER_MODEL,
+  DECISION_MODEL,
+  EXTRACTION_ESCALATION_MODEL,
+  EXTRACTION_MODEL,
+  FAST_MODEL,
+  FAST_VISION_DECISION_MODEL,
+  INCLUDED_DECISION_MODEL,
+  RETIRED_INCLUDED_DECISION_MODEL,
+  VISION_DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,
@@ -26,7 +37,7 @@ import { FIELD_SUGGESTION_FEATURE } from "./policy/features";
 // Pinned so routing never depends on the input-keyed trial split; the split
 // itself is exercised by the unpinned cases below.
 const base = {
-  decisionModel: "typesafe/jev" as const,
+  decisionModel: DECISION_MODEL,
   feature: { ...FIELD_SUGGESTION_FEATURE, cache: false },
   subject: "pick one",
   rules: "Choose one.",
@@ -204,12 +215,12 @@ describe("runDecisionChoice", () => {
     await request({
       ...base,
       choices: ["one"],
-      decisionModel: "typesafe/jev",
+      decisionModel: DECISION_MODEL,
       images,
     });
     const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
     expect(body).toMatchObject({
-      model: "@cf/cloudflare/clef-2",
+      model: VISION_DECISION_MODEL,
       input: { model: "clef-2", images },
     });
   });
@@ -506,9 +517,9 @@ describe("runDecisionChoice", () => {
   });
 
   it.each([
-    { model: "typesafe/jev" as const, selector: undefined },
-    { model: "@cf/cloudflare/clef-2" as const, selector: "clef-2" },
-    { model: "@cf/cloudflare/clef-flash" as const, selector: "clef-flash" },
+    { model: DECISION_MODEL, selector: undefined },
+    { model: VISION_DECISION_MODEL, selector: "clef-2" },
+    { model: FAST_VISION_DECISION_MODEL, selector: "clef-flash" },
   ])(
     "passes the selected $model through shared egress",
     async ({ model, selector }) => {
@@ -564,9 +575,9 @@ describe("runDecisionChoice", () => {
   );
 
   it.each([
-    "typesafe/jev",
-    "@cf/cloudflare/clef-2",
-    "@cf/cloudflare/clef-flash",
+    DECISION_MODEL,
+    VISION_DECISION_MODEL,
+    FAST_VISION_DECISION_MODEL,
   ] as const)(
     "refuses an included-only %s request before gateway transmission",
     async (decisionModel) => {
@@ -586,7 +597,7 @@ describe("runDecisionChoice", () => {
     },
   );
 
-  it.each(["gemini-decision-1", "gemini-decision-2"] as const)(
+  it.each([RETIRED_INCLUDED_DECISION_MODEL, INCLUDED_DECISION_MODEL] as const)(
     "routes %s through Gemini Decisions with named credit and validates usage",
     async (decisionModel) => {
       vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
@@ -685,7 +696,7 @@ describe("runDecisionChoice", () => {
     }[] = [];
     const textResult = await request({
       ...base,
-      decisionModel: "classifier:gpt-6-luna",
+      decisionModel: CHAT_CLASSIFIER_MODEL,
       subject: "pick blue",
       choices: ["red", "blue"],
       onTokenUsage: (usage) => tokens.push(usage),
@@ -703,7 +714,7 @@ describe("runDecisionChoice", () => {
     expect(sent[0]).toMatchObject({
       url: "https://gateway.ai.cloudflare.com/v1/acct/cubby/openai/decisions",
       body: {
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         input: JSON.stringify({ state: "pick blue" }),
         questions: [
           expect.objectContaining({
@@ -723,7 +734,7 @@ describe("runDecisionChoice", () => {
     // Vision-capable pinned Luna stays pinned on image questions and forwards input_image parts.
     await request({
       ...base,
-      decisionModel: "classifier:gpt-6-luna",
+      decisionModel: CHAT_CLASSIFIER_MODEL,
       subject: "inspect photo",
       choices: ["red", "blue"],
       images: [{ content_type: "image/png", base64: "aGVsbG8=" }],
@@ -731,7 +742,7 @@ describe("runDecisionChoice", () => {
     expect(sent[1]).toMatchObject({
       url: "https://gateway.ai.cloudflare.com/v1/acct/cubby/openai/decisions",
       body: {
-        model: "gpt-6-luna",
+        model: FAST_MODEL,
         input: [
           {
             role: "user",
@@ -753,7 +764,7 @@ describe("runDecisionChoice", () => {
     await expect(
       request({
         ...base,
-        decisionModel: "classifier:gpt-6-luna",
+        decisionModel: CHAT_CLASSIFIER_MODEL,
         subject: "refused",
         choices: ["red", "blue"],
       }),
@@ -792,7 +803,7 @@ describe("runDecisionChoice", () => {
     await expect(
       request({
         ...base,
-        decisionModel: "@cf/cloudflare/clef-2",
+        decisionModel: VISION_DECISION_MODEL,
         choices: ["one"],
       }),
     ).rejects.toThrow("Decision model returned an invalid choice response.");
@@ -814,7 +825,7 @@ describe("runDecisionChoice", () => {
     }[] = [];
     await request({
       ...base,
-      decisionModel: "@cf/cloudflare/clef-2",
+      decisionModel: VISION_DECISION_MODEL,
       choices: ["one"],
       onTokenUsage: (usage) => tokens.push(usage),
     });
@@ -836,7 +847,7 @@ describe("runDecisionChoice", () => {
       return sent.length === 1
         ? new Response("Rate limited", { status: 429 })
         : Response.json(
-            model === "@cf/cloudflare/clef-2" ? answer : { result: answer },
+            model === VISION_DECISION_MODEL ? answer : { result: answer },
           );
     });
     await Promise.all([
@@ -861,9 +872,7 @@ describe("runDecisionChoice", () => {
       sent.push(sentModel(init));
       const answer = answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 });
       return Response.json(
-        sentModel(init) === "@cf/cloudflare/clef-2"
-          ? answer
-          : { result: answer },
+        sentModel(init) === VISION_DECISION_MODEL ? answer : { result: answer },
       );
     });
     const input = {
@@ -885,7 +894,7 @@ describe("runDecisionChoice", () => {
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       sent.push(sentModel(init));
-      const clef = sentModel(init) === "@cf/cloudflare/clef-2";
+      const clef = sentModel(init) === VISION_DECISION_MODEL;
       return Response.json(
         clef
           ? answerFor("c1", { c0: 0.05, c1: 0.9, none: 0.05 })
@@ -898,8 +907,8 @@ describe("runDecisionChoice", () => {
       subject: `synthetic cache trial ${crypto.randomUUID()}`,
       choices: ["red", "blue"],
     };
-    const jev = { ...input, decisionModel: "typesafe/jev" as const };
-    const clef = { ...input, decisionModel: "@cf/cloudflare/clef-2" as const };
+    const jev = { ...input, decisionModel: DECISION_MODEL };
+    const clef = { ...input, decisionModel: VISION_DECISION_MODEL };
     expect((await request(jev)).selectedIndex).toBe(0);
     expect((await request(clef)).selectedIndex).toBe(1);
     expect((await request(jev)).selectedIndex).toBe(0);
@@ -1236,20 +1245,17 @@ describe("runDecisionChoices", () => {
       subject: `synthetic item ${index}`,
       choices: ["one"],
       allowNone: false,
-      decisionModel:
-        index === 65
-          ? ("@cf/cloudflare/clef-2" as const)
-          : ("typesafe/jev" as const),
+      decisionModel: index === 65 ? VISION_DECISION_MODEL : DECISION_MODEL,
     }));
     expect(await runDecisionChoices(inputs)).toHaveLength(66);
     expect(
       requests
-        .filter(({ model }) => model === "typesafe/jev")
+        .filter(({ model }) => model === DECISION_MODEL)
         .map(({ count }) => count),
     ).toEqual([64, 1]);
     expect(
       requests
-        .filter(({ model }) => model === "@cf/cloudflare/clef-2")
+        .filter(({ model }) => model === VISION_DECISION_MODEL)
         .map(({ count }) => count),
     ).toEqual([1]);
   });
@@ -1266,7 +1272,7 @@ describe("shared-image decision batches", () => {
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       count++;
       const { model, input } = JSON.parse(String(init?.body));
-      expect(model).toBe("@cf/cloudflare/clef-2");
+      expect(model).toBe(VISION_DECISION_MODEL);
       expect(input.images).toEqual([{ content_type: "image/png", base64 }]);
       expect(Object.keys(input.questions)).toHaveLength(2);
       return Response.json({
@@ -1288,7 +1294,7 @@ describe("shared-image decision batches", () => {
       subject: `synthetic ${subject} ${crypto.randomUUID()}`,
       feature: FIELD_SUGGESTION_FEATURE,
       choices: ["one"],
-      decisionModel: "typesafe/jev" as const,
+      decisionModel: DECISION_MODEL,
       images: [{ content_type: "image/png" as const, base64 }],
     }));
     const results = await runDecisionChoices(inputs);
@@ -1323,7 +1329,7 @@ describe("shared-image decision batches", () => {
       ...base,
       subject,
       choices: ["one"],
-      decisionModel: "@cf/cloudflare/clef-2" as const,
+      decisionModel: VISION_DECISION_MODEL,
     });
     const results = await runDecisionChoices([
       { ...make("first"), images: ["data:image/png;base64,AAAA"] },
@@ -1351,8 +1357,8 @@ describe("Clairic enum decision path", () => {
     const { decisionModelFor } = await import("./decision-model");
 
     for (const model of [
-      "@cf/cloudflare/clairic-flash",
-      "@cf/cloudflare/clairic",
+      EXTRACTION_MODEL,
+      EXTRACTION_ESCALATION_MODEL,
     ] as const) {
       expect(AI_MODELS[model].role).toBe("extraction");
       expect(supportedDecisionModelSchema.safeParse(model).success).toBe(true);
@@ -1398,7 +1404,7 @@ describe("Clairic enum decision path", () => {
     ).toBe(VISION_DECISION_MODEL);
   });
 
-  it.each(["@cf/cloudflare/clairic-flash", "@cf/cloudflare/clairic"] as const)(
+  it.each([EXTRACTION_MODEL, EXTRACTION_ESCALATION_MODEL] as const)(
     "routes %s via enum extraction without Clef dispatch or fabricated confidence",
     async (decisionModel) => {
       resetDecisionTransport();
@@ -1422,7 +1428,7 @@ describe("Clairic enum decision path", () => {
         return Response.json({
           result: {
             model:
-              decisionModel === "@cf/cloudflare/clairic"
+              decisionModel === EXTRACTION_ESCALATION_MODEL
                 ? "clairic-27b"
                 : "clairic-flash",
             answers: {
@@ -1511,7 +1517,7 @@ describe("Clairic enum decision path", () => {
     },
   );
 
-  it.each(["@cf/cloudflare/clairic-flash", "@cf/cloudflare/clairic"] as const)(
+  it.each([EXTRACTION_MODEL, EXTRACTION_ESCALATION_MODEL] as const)(
     "refuses included-only %s before gateway transmission and reuses extraction response cache",
     async (decisionModel) => {
       resetDecisionTransport();
@@ -1584,7 +1590,7 @@ describe("Clairic enum decision path", () => {
     await expect(
       request({
         ...base,
-        decisionModel: "@cf/cloudflare/clairic-flash",
+        decisionModel: EXTRACTION_MODEL,
         choices: ["Alpha", "Beta"],
       }),
     ).rejects.toThrow(/Clairic returned/);
@@ -1592,7 +1598,7 @@ describe("Clairic enum decision path", () => {
     await expect(
       request({
         ...base,
-        decisionModel: "@cf/cloudflare/clairic-flash",
+        decisionModel: EXTRACTION_MODEL,
         choices: ["Alpha", "Beta"],
         port: decisionPortFor("c0", { c0: 0.9, none: 0.1 }),
       }),

@@ -70,6 +70,7 @@ import {
   type TrackingPageExtraction,
 } from "@cubby/schemas/shipment-evidence";
 import { STATEMENT_ANSWER_VERSIONS } from "@cubby/schemas/statement-answers";
+import { CHAT_CLASSIFIER_MODEL } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import {
@@ -235,7 +236,7 @@ export const SUB_RECIPE_MATCH_FEATURE = defineFeature({
   promptVersion: "2026-12-05.1",
 }) satisfies AiDecisionFeature;
 
-/** Pre-extraction spine/section triage for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef-2`). */
+/** Pre-extraction spine/section triage for cookbook extraction (`DECISION_MODEL` -> `VISION_DECISION_MODEL`). */
 export const COOKBOOK_SECTION_TRIAGE_FEATURE = defineFeature({
   prompt: cookbookSectionTriagePrompt,
   choices: COOKBOOK_SECTION_CLASSES,
@@ -281,7 +282,7 @@ export const BROWSER_STAGED_IMAGE_VERIFY_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Closed-set Jev fuzzy matching for Browser Companion popup memory (`typesafe/jev`). */
+/** Closed-set Jev fuzzy matching for Browser Companion popup memory (`DECISION_MODEL`). */
 export const BROWSER_CONTEXT_MATCH_FEATURE = defineFeature({
   feature: "browser-context-match",
   tier: "decision",
@@ -290,7 +291,7 @@ export const BROWSER_CONTEXT_MATCH_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Closed-set Jev page-type and refund-vs-policy classifier for browser clips (`typesafe/jev`). */
+/** Closed-set Jev page-type and refund-vs-policy classifier for browser clips (`DECISION_MODEL`). */
 export const BROWSER_CLIP_CLASSIFY_FEATURE = defineFeature({
   feature: "browser-clip-classify",
   tier: "decision",
@@ -299,7 +300,7 @@ export const BROWSER_CLIP_CLASSIFY_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Clef-flash hero-photo selector for staged browser clip candidate images (`@cf/cloudflare/clef-flash` -> `@cf/cloudflare/clef-2`). */
+/** Clef-flash hero-photo selector for staged browser clip candidate images (`FAST_VISION_DECISION_MODEL` -> `VISION_DECISION_MODEL`). */
 export const BROWSER_HERO_PHOTO_PICK_FEATURE = defineFeature({
   feature: "browser-hero-photo-pick",
   tier: "decision",
@@ -308,7 +309,7 @@ export const BROWSER_HERO_PHOTO_PICK_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Typed Clairic slot extraction for browser Product/Order clips (`@cf/cloudflare/clairic-flash` -> `@cf/cloudflare/clairic`). */
+/** Typed Clairic slot extraction for browser Product/Order clips (`EXTRACTION_MODEL` -> `EXTRACTION_ESCALATION_MODEL`). */
 export const BROWSER_CLIP_EXTRACT_FEATURE = defineFeature({
   feature: "browser-clip-extract",
   tier: "extraction",
@@ -326,10 +327,10 @@ export const COOKBOOK_IMAGE_TRIAGE_FEATURE = {
     collectPayload: false,
     promptVersion: "2026-12-05.1",
   }),
-  model: "classifier:gpt-6-luna" as const,
+  model: CHAT_CLASSIFIER_MODEL,
 } satisfies AiDecisionFeature;
 
-/** Post-extraction chunk QA gate for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef-2`). */
+/** Post-extraction chunk QA gate for cookbook extraction (`DECISION_MODEL` -> `VISION_DECISION_MODEL`). */
 export const COOKBOOK_CHUNK_QA_FEATURE = defineFeature({
   prompt: cookbookChunkQaPrompt,
   choices: COOKBOOK_QA_VERDICTS,
@@ -892,7 +893,7 @@ export const RECIPE_FLOW_PRIMARY_FEATURE = defineFeature({
 }) satisfies AiStructuredFeature<RecipeFlowAiPlan> &
   AiAnalysisFeature<RecipeFlowArtifact>;
 
-/** Fast single-recipe extraction from Markdown, prose, images, or PDFs (`gpt-6-luna`). */
+/** Fast single-recipe extraction from Markdown, prose, images, or PDFs (`FAST_MODEL`). */
 export const RECIPE_EXTRACT_STRUCTURED_FEATURE = defineFeature({
   request: recipeExtractRequest,
   feature: "recipe-extract-structured",
@@ -904,7 +905,7 @@ export const RECIPE_EXTRACT_STRUCTURED_FEATURE = defineFeature({
   schema: recipeExtractModelOutputSchema,
 }) satisfies AiStructuredFeature<RecipeExtractModelOutput>;
 
-/** Standard-tier escalation when fast recipe extraction fails validation (`gpt-6.1-terra`). */
+/** Standard-tier escalation when fast recipe extraction fails validation (`STANDARD_MODEL`). */
 export const RECIPE_EXTRACT_ESCALATION_FEATURE = defineFeature({
   request: recipeExtractEscalationRequest,
   feature: "recipe-extract-escalation",
@@ -916,7 +917,7 @@ export const RECIPE_EXTRACT_ESCALATION_FEATURE = defineFeature({
   schema: recipeExtractModelOutputSchema,
 }) satisfies AiStructuredFeature<RecipeExtractModelOutput>;
 
-/** Batched repair for ambiguous/hard ingredient lines (`gpt-6-luna`, `effort: "none"`). */
+/** Batched repair for ambiguous/hard ingredient lines (`FAST_MODEL`, `effort: "none"`). */
 export const INGREDIENT_BATCH_PARSE_FEATURE = defineFeature({
   request: ingredientBatchParseRequest,
   feature: "ingredient-batch-parse",
@@ -928,7 +929,7 @@ export const INGREDIENT_BATCH_PARSE_FEATURE = defineFeature({
   schema: ingredientBatchParseOutputSchema,
 }) satisfies AiStructuredFeature<IngredientBatchParseOutput>;
 
-/** Structured cookbook chunk spans extraction (`gpt-6-luna`, `interactive: false` Flex tier). */
+/** Structured cookbook chunk spans extraction (`FAST_MODEL`, `interactive: false` Flex tier). */
 export const COOKBOOK_EXTRACT_SPANS_FEATURE = defineFeature({
   request: cookbookSpansExtractRequest,
   feature: "cookbook-extract-spans",
@@ -940,7 +941,7 @@ export const COOKBOOK_EXTRACT_SPANS_FEATURE = defineFeature({
   schema: cookbookSpansPayloadSchema,
 }) satisfies AiStructuredFeature<CookbookSpansPayload>;
 
-/** Escalation cookbook chunk spans extraction (`gpt-6.1-terra`, `interactive: false` Flex tier). */
+/** Escalation cookbook chunk spans extraction (`STANDARD_MODEL`, `interactive: false` Flex tier). */
 export const COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE = defineFeature({
   request: cookbookSpansExtractRequest,
   feature: "cookbook-extract-spans-escalation",

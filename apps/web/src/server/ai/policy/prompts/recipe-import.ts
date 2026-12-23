@@ -21,7 +21,7 @@ const boundedText = (value: string, max: number): string =>
   value.length > max ? `${value.slice(0, max)}\n[truncated]` : value;
 
 // ---------------------------------------------------------------------------
-// 1. Web page gate (typesafe/jev)
+// 1. Web page gate (DECISION_MODEL)
 // ---------------------------------------------------------------------------
 
 export const RECIPE_PAGE_GATE_CHOICES = [
@@ -69,7 +69,7 @@ export function recipePageGatePrompt(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Sub-recipe disambiguation (typesafe/jev) — exported for P2-C's 4-stage resolver
+// 2. Sub-recipe disambiguation (DECISION_MODEL) — exported for P2-C's 4-stage resolver
 // ---------------------------------------------------------------------------
 
 export interface SubRecipeMatchCandidate {
@@ -133,7 +133,7 @@ export function subRecipeMatchSubject(input: {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Structured single-recipe extraction (gpt-6-luna + gpt-6.1-terra escalation)
+// 3. Structured single-recipe extraction (FAST_MODEL + STANDARD_MODEL escalation)
 // ---------------------------------------------------------------------------
 
 const recipeExtractTimesSchema = z.object({
@@ -311,7 +311,7 @@ export function recipeExtractEscalationRequest(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Batched hard-ingredient repair (gpt-6-luna, effort: "none")
+// 4. Batched hard-ingredient repair (FAST_MODEL, effort: "none")
 // ---------------------------------------------------------------------------
 
 const batchAmountMeasureSchema = z.object({

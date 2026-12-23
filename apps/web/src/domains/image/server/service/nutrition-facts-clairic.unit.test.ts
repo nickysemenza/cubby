@@ -1,3 +1,7 @@
+import {
+  EXTRACTION_ESCALATION_MODEL,
+  EXTRACTION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ClairicPort } from "~/server/ai/clairic-model";
@@ -86,9 +90,9 @@ describe("nutrition-facts-clairic", () => {
       port,
     });
 
-    expect(calledModels).toEqual(["@cf/cloudflare/clairic-flash"]);
+    expect(calledModels).toEqual([EXTRACTION_MODEL]);
     expect(result.escalated).toBe(false);
-    expect(result.model).toBe("@cf/cloudflare/clairic-flash");
+    expect(result.model).toBe(EXTRACTION_MODEL);
     expect(result.nutritionFacts).toEqual({
       servingGrams: 44,
       nutrients: {
@@ -113,7 +117,7 @@ describe("nutrition-facts-clairic", () => {
     const calledModels: string[] = [];
     const port: ClairicPort = vi.fn(async ({ model }) => {
       calledModels.push(model);
-      if (model === "@cf/cloudflare/clairic-flash") {
+      if (model === EXTRACTION_MODEL) {
         return {
           body: buildClairicBody({
             serving_amount: { value: 30, confidence: 0.52 },
@@ -146,12 +150,12 @@ describe("nutrition-facts-clairic", () => {
     });
 
     expect(calledModels).toEqual([
-      "@cf/cloudflare/clairic-flash",
-      "@cf/cloudflare/clairic",
+      EXTRACTION_MODEL,
+      EXTRACTION_ESCALATION_MODEL,
     ]);
     expect(result.escalated).toBe(true);
     expect(result.escalatedFields).toEqual(["serving_amount", "calories"]);
-    expect(result.model).toBe("@cf/cloudflare/clairic");
+    expect(result.model).toBe(EXTRACTION_ESCALATION_MODEL);
     expect(result.nutritionFacts).toEqual({
       servingGrams: 32,
       nutrients: { kcal: 160, protein: 5, sodium: 0 },

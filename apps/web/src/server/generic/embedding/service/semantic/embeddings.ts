@@ -182,7 +182,7 @@ export function semanticEmbeddingsConfigured(
 }
 
 /**
- * One Workers AI request for the array's uncached texts — `@cf/google/embeddinggemma-2`
+ * One Workers AI request for the array's uncached texts — `DEFAULT_EMBEDDING_MODEL`
  * batches natively via `input: string[]` with Matryoshka `dimensions: 512`.
  */
 export async function embedTexts(
@@ -411,7 +411,7 @@ export interface MultimodalImageInput {
 }
 
 /**
- * Embed one or more JPEG/PNG images into the shared 512d `@cf/google/embeddinggemma-2`
+ * Embed one or more JPEG/PNG images into the shared 512d `DEFAULT_EMBEDDING_MODEL`
  * multimodal vector space via Workers AI + AI Gateway.
  */
 export async function embedImages(

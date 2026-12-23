@@ -166,7 +166,7 @@ function summarizeClipForJev(input: BrowserClipInput): string {
 }
 
 /**
- * Cheap closed-set page classification with `typesafe/jev` (~$0.00004/call).
+ * Cheap closed-set page classification with `DECISION_MODEL` (~$0.00004/call).
  * Replaces brittle client-side regex/DOM classifiers for error/404 pages,
  * login/CAPTCHA walls, order lists vs single receipts, products, and recipes.
  */
@@ -208,7 +208,7 @@ export async function classifyBrowserClipPage(
 
 /**
  * Distinguishes actual refund/return/cancellation events on an order from
- * boilerplate store guarantee / return-policy / FAQ prose using `typesafe/jev`.
+ * boilerplate store guarantee / return-policy / FAQ prose using `DECISION_MODEL`.
  */
 export async function classifyOrderRefundSignal(
   db: Database,
@@ -245,7 +245,7 @@ export async function classifyOrderRefundSignal(
 }
 
 /**
- * Uses `@cf/cloudflare/clef-flash` (escalating to `@cf/cloudflare/clef-2` on low
+ * Uses `FAST_VISION_DECISION_MODEL` (escalating to `VISION_DECISION_MODEL` on low
  * confidence) to pick the single best real product/recipe cover photo from up
  * to 4 staged candidate images, rejecting store logos, promo banners, icons,
  * and unrelated products. Unused staged keys are released by the caller.
@@ -484,8 +484,8 @@ const PRODUCT_CLAIRIC_FIELDS = {
 };
 
 /**
- * Fast, low-cost typed Product slot extraction on `@cf/cloudflare/clairic-flash`
- * (escalating to `@cf/cloudflare/clairic` when `title` is null or low-confidence).
+ * Fast, low-cost typed Product slot extraction on `EXTRACTION_MODEL`
+ * (escalating to `EXTRACTION_ESCALATION_MODEL` when `title` is null or low-confidence).
  */
 export async function extractProductWithClairic(
   db: Database,
