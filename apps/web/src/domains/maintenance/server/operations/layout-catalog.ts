@@ -66,6 +66,7 @@ export async function layoutCatalog(
     failures: page.failures,
     remaining: page.remaining,
     nextAfterCategoryId: nextAfter ? nextAfter.id : null,
+    retrySamePage: page.retrySamePage,
   });
 }
 
@@ -76,20 +77,11 @@ export async function undoCatalogLayout(
 ): Promise<UndoCatalogLayoutOut> {
   requireMemberControl(actor);
   const { runId, dryRun } = undoCatalogLayoutInputSchema.parse(rawInput);
-  const { tablesRestored, restored, skipped } = await undoCatalogLayoutRun(
+  const result = await undoCatalogLayoutRun(
     db,
     actor,
     await resolveOrThrow(db, "run", runId),
     dryRun,
   );
-  return undoCatalogLayoutOutSchema.parse({
-    dryRun,
-    tablesRestored,
-    restored: restored.map(({ shortcode, name }) => ({ id: shortcode, name })),
-    skipped: skipped.map(({ shortcode, name, reason }) => ({
-      id: shortcode,
-      name,
-      reason,
-    })),
-  });
+  return undoCatalogLayoutOutSchema.parse({ dryRun, ...result });
 }

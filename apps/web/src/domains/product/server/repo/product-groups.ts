@@ -310,6 +310,50 @@ async function upsertEntries(
       "runId" = excluded."runId", "updatedAt" = now()`);
 }
 
+/** Clear `cellsHash` on Products whose groupKey changed and on members of groups left or joined. */
+async function invalidateCatalogForGroupChanges(
+  tx: RepositoryQueryInput,
+  changes: readonly {
+    productId: ProductId;
+    brandId: VendorId | null;
+    fromKey: string | null;
+    toKey: string | null;
+  }[],
+) {
+  const movedIds: ProductId[] = [];
+  const pairs: { brandId: VendorId; groupKey: string }[] = [];
+  const seenPairs = new Set<string>();
+  const addPair = (brandId: VendorId | null, key: string | null) => {
+    if (!brandId || !key) return;
+    const slot = `${brandId}:${key}`;
+    if (seenPairs.has(slot)) return;
+    seenPairs.add(slot);
+    pairs.push({ brandId, groupKey: key });
+  };
+  for (const c of changes) {
+    if (c.fromKey === c.toKey) continue;
+    movedIds.push(c.productId);
+    addPair(c.brandId, c.fromKey);
+    addPair(c.brandId, c.toKey);
+  }
+  if (!movedIds.length && !pairs.length) return;
+  const matchProduct = movedIds.length
+    ? sql`entry."productId" = ANY(${uuidArrayParam(movedIds)})`
+    : sql`false`;
+  const matchGroup = pairs.length
+    ? sql`EXISTS (
+        SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(pairs)}::jsonb)
+          AS g("brandId" uuid, "groupKey" uuid)
+        WHERE p."brandId" = g."brandId" AND entry."groupKey" = g."groupKey")`
+    : sql`false`;
+  await repositoryQueries(tx).execute(sql`
+    UPDATE "ProductCatalogEntry" entry
+    SET "cellsHash" = '', "updatedAt" = now()
+    FROM "Product" p
+    WHERE p.id = entry."productId"
+      AND (${matchProduct} OR ${matchGroup})`);
+}
+
 /**
  * Write placements decided from rows read under the lock, with one audit row
  * per Product whose group or facts changed. A placement that only confirms the
@@ -349,6 +393,15 @@ export async function writePlacements(
   await upsertEntries(
     tx,
     next.map(({ row, entry }) => ({ productId: row.id, ...entry })),
+  );
+  await invalidateCatalogForGroupChanges(
+    tx,
+    next.map(({ row, entry }) => ({
+      productId: row.id,
+      brandId: row.brandId,
+      fromKey: row.entry?.groupKey ?? null,
+      toKey: entry.groupKey,
+    })),
   );
   const changed = next.filter((placement) => placement.changed);
   await logAuditEntries(
@@ -397,16 +450,26 @@ const markStale = (
       "updatedAt" = now()
     WHERE "productId" = ${id}::uuid`);
 
-/** Merge edge handler: the absorbed rows go, the keeper is placed again. */
+/** Merge edge handler: the absorbed rows go, the keeper and affected groups are placed again. */
 export async function discardMergedCatalogEntries(
   db: RepositoryQueryInput,
   keepId: ProductId,
   loserIds: readonly ProductId[],
 ) {
+  const touched = await loadGroupInputs(db, [keepId, ...loserIds]);
   await repositoryQueries(db).execute(sql`
     DELETE FROM "ProductCatalogEntry"
     WHERE "productId" = ANY(${uuidArrayParam([...loserIds])})`);
   await markStale(db, keepId, true);
+  await invalidateCatalogForGroupChanges(
+    db,
+    touched.map((row) => ({
+      productId: row.id,
+      brandId: row.brandId,
+      fromKey: row.entry?.groupKey ?? null,
+      toKey: null,
+    })),
+  );
   await wakePlacement(db, keepId);
 }
 
@@ -425,7 +488,8 @@ export async function productsAwaitingPlacement(
 ): Promise<ProductId[]> {
   const needsGroup = options.groups
     ? sql`(CASE WHEN entry."productId" IS NULL THEN brand.id IS NOT NULL
-        ELSE (brand.id IS NOT NULL OR entry."groupKey" IS NOT NULL OR entry."factsHash" <> '')
+        ELSE (brand.id IS NOT NULL OR entry."groupKey" IS NOT NULL
+          OR entry."factsHash" <> '' OR entry.facts <> '{}'::jsonb)
           AND entry."factsHash" <> ${inputsHashSql} END)`
     : sql`false`;
   const needsCatalog = options.catalog
@@ -708,6 +772,15 @@ export async function undoProductGroupRun(
       await upsertEntries(
         tx,
         restored.map(({ productId, entry }) => ({ productId, ...entry })),
+      );
+      await invalidateCatalogForGroupChanges(
+        tx,
+        restored.map(({ productId, entry, to }) => ({
+          productId,
+          brandId: live.get(productId)?.brandId ?? null,
+          fromKey: to.groupKey,
+          toKey: entry.groupKey,
+        })),
       );
       await repositoryQueries(tx).execute(
         sql`UPDATE "ProductCatalogEntry" SET "runId" = NULL WHERE "runId" = ${runId}::uuid`,

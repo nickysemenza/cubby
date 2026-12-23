@@ -12,7 +12,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
-import { loadProductPaidPrices } from "~/domains/product/server/repo/pricing";
+import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
@@ -63,23 +63,11 @@ export async function readProductGroup(
   const members = sortProductGroupMembers(parsedMembers);
 
   const ids = members.map((member) => member.id);
-  const [covers, quantities, paid] = await Promise.all([
+  const [covers, quantities, lastPaid] = await Promise.all([
     getProductCoverImageUrlsByProductIds(db, ids),
     loadProductQuantitySummaries(db, ids),
-    loadProductPaidPrices(db, ids),
+    loadLatestProductPaidPrices(db, ids),
   ]);
-  // Newest first per Product; a free line is not a price paid.
-  const lastPaid = new Map<
-    string,
-    { date: string; price: number; quantity: number }
-  >();
-  for (const { productId, date, costMinor, quantity } of paid)
-    if (costMinor > 0 && !lastPaid.has(productId))
-      lastPaid.set(productId, {
-        date,
-        price: costMinor / 100 / quantity,
-        quantity,
-      });
   const unitPrices = comparableUnitPrices(
     members.map((member) => ({
       ...member,

@@ -11,6 +11,7 @@ import {
 import {
   parseSortableNumber,
   sortProductGroupMembers,
+  verifiedColumns,
 } from "./product-group-facts";
 
 const pid = (n: number) =>
@@ -25,7 +26,7 @@ const vid = (n: number) =>
   );
 
 describe("catalog-tables-plan", () => {
-  it("keeps existing tables/columns sticky unless relayout is true and drops forbidden columns", () => {
+  it("keeps tables sticky unless relayout is true and drops forbidden or duplicate-label columns", () => {
     const existing: PlannedCatalogTable[] = [
       {
         id: "11111111-1111-4111-8111-111111111111",
@@ -44,8 +45,9 @@ describe("catalog-tables-plan", () => {
           { key: "brand", label: "Brand", kind: "text" as const },
           { key: "size", label: "Size", kind: "text" as const },
           { key: "price", label: "Last Price", kind: "number" as const },
-          { key: "length", label: "Renamed", kind: "text" as const },
-          { key: "head", label: "Head", kind: "text" as const },
+          { key: "screw_len", label: "Length!", kind: "length" as const },
+          { key: "head", label: "Head Style", kind: "text" as const },
+          { key: "head_type", label: "head style ", kind: "text" as const },
         ],
       },
       {
@@ -60,17 +62,20 @@ describe("catalog-tables-plan", () => {
       ...existing[0],
       columns: [
         ...existing[0]!.columns,
-        { key: "head", label: "Head", kind: "text" },
+        { key: "head", label: "Head Style", kind: "text" },
       ],
     });
     expect(sticky[1]!.title).toBe("Wood screws");
 
     const rebuilt = mergeCatalogLayout(existing, proposed, true, "Fasteners");
     expect(rebuilt[0]!.id).not.toBe(existing[0]!.id);
-    expect(rebuilt[0]!.columns.map((c) => c.key)).toEqual(["length", "head"]);
+    expect(rebuilt[0]!.columns.map((c) => c.key)).toEqual([
+      "screw_len",
+      "head",
+    ]);
   });
 
-  it("enforces group cohesion, drops foreign/invented cells, and batches groups together", () => {
+  it("enforces group cohesion, drops foreign/invented cells, and splits groups over 24", () => {
     const tables: PlannedCatalogTable[] = [
       {
         id: "t1",
@@ -130,7 +135,8 @@ describe("catalog-tables-plan", () => {
       material: { value: "Steel", from: "name" },
     });
 
-    const batches = batchCategoryProducts(
+    // Small group stays together across boundary; group > 24 splits into chunks of 24.
+    const smallBatches = batchCategoryProducts(
       [
         { id: pid(1), name: "A", brandId: null, groupKey: null },
         { id: pid(2), name: "B", brandId: null, groupKey: null },
@@ -139,10 +145,38 @@ describe("catalog-tables-plan", () => {
       ],
       3,
     );
-    expect(batches[1]!.map((i) => i.id)).toEqual([pid(3), pid(4)]);
+    expect(smallBatches[1]!.map((i) => i.id)).toEqual([pid(3), pid(4)]);
+
+    const hugeGroup = Array.from({ length: 30 }, (_, i) => ({
+      id: pid(100 + i),
+      name: `Bolt ${i}`,
+      brandId,
+      groupKey,
+    }));
+    expect(batchCategoryProducts(hugeGroup, 24).map((b) => b.length)).toEqual([
+      24, 6,
+    ]);
   });
 
-  it("parses sortable numbers across kinds, sorts lengths, and derives group titles", () => {
+  it("normalizes unicode fractions on boundary checks, parses metric M-sizes, and sorts lengths", () => {
+    // I: "Screw ½ in" must not verify "2 in" (U+2044 normalized to "/")
+    expect(
+      verifiedColumns(
+        { name: "Screw ½ in", size: null, color: null },
+        ["bad", "goodFrac", "goodAscii"],
+        { bad: "2 in", goodFrac: "½ in", goodAscii: "1/2 in" },
+      ),
+    ).toEqual({
+      goodFrac: { value: "½ in", from: "name" },
+      goodAscii: { value: "1/2 in", from: "name" },
+    });
+
+    // J: M8, M10, M12, M20 sort numerically; never match inside a number or non-M code
+    expect(
+      ["M20", "M8", "M12", "M10"].map((v) => parseSortableNumber(v, "number")),
+    ).toEqual([20, 8, 12, 10]);
+    expect(parseSortableNumber("M10x25", "number")).toBe(10);
+    expect(parseSortableNumber("B12", "number")).toBeNull();
     expect(parseSortableNumber("1/2 in", "length")).toBeCloseTo(12.7);
     expect(parseSortableNumber("1-1/2 in", "length")).toBeCloseTo(38.1);
     expect(parseSortableNumber("25 mm", "length")).toBe(25);

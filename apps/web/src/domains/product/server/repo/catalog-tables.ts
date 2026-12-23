@@ -1,5 +1,5 @@
 /**
- * Catalog tables persistence, undo, and bulk reads.
+ * Catalog tables persistence, per-category undo, and bulk reads.
  * `CatalogTable` and `ProductCatalogEntry`'s table/cells columns are rebuildable
  * projections; writes hold the money lock (`groupWrite`) with no model call inside.
  */
@@ -8,9 +8,9 @@ import {
   catalogTableColumnSchema,
   type CatalogCells,
   type CatalogHomeCategory,
-  type CatalogLayoutUndoSkip,
   type CatalogRowOut,
   type CatalogTableSectionOut,
+  type CatalogUndoCategorySkip,
   type ProductCatalogHomeOut,
   type ProductCatalogOut,
 } from "@cubby/schemas/catalog-table";
@@ -23,6 +23,7 @@ import {
   runEntityId,
   vendorId,
   type ProductCategoryId,
+  type ProductCategoryShortcode,
   type ProductId,
   type RunId,
 } from "@cubby/schemas/identifiers";
@@ -31,7 +32,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
-import { loadProductPaidPrices } from "~/domains/product/server/repo/pricing";
+import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
@@ -54,14 +55,12 @@ import {
   parseSortableNumber,
   sortableScalarValue,
   sortProductGroupMembers,
-  verifiedColumns,
 } from "./product-group-facts";
 import { groupWrite, inputsHashSql } from "./product-groups";
 
 const productCategoryId = entityIdSchema("productCategory");
 const namesMaker = namesMakerSql("brand");
 const LAYOUT_KEY = "catalogLayout";
-const ENTRY_KEY = "catalogEntry";
 
 const storedTableSchema = z.object({
   id: z.uuid(),
@@ -71,6 +70,16 @@ const storedTableSchema = z.object({
   runId: runEntityId.nullable(),
 });
 export type StoredCatalogTable = z.infer<typeof storedTableSchema>;
+
+const tableShape = (tables: readonly StoredCatalogTable[]) =>
+  canonicalJson(
+    tables.map(({ id, title, columns, position }) => ({
+      id,
+      title,
+      columns,
+      position,
+    })),
+  );
 
 const entryStateSchema = z.object({
   tableId: z.uuid().nullable(),
@@ -190,6 +199,7 @@ export const catalogUnmoved = (
 ) =>
   now?.inputsHash === before.inputsHash &&
   now.categoryId === before.categoryId &&
+  now.groupKey === before.groupKey &&
   canonicalJson(now.catalogEntry ?? EMPTY_ENTRY) ===
     canonicalJson(before.catalogEntry ?? EMPTY_ENTRY);
 
@@ -201,6 +211,7 @@ export const catalogPlacementChanges = (
   (row.catalogEntry?.tableId ?? null) !== tableId ||
   canonicalJson(row.catalogEntry?.cells ?? {}) !== canonicalJson(cells);
 
+/** Upserts only catalog columns; never touches groupKey, facts, factsHash, answerHash or runId. */
 async function upsertEntries(
   tx: Database,
   entries: readonly (EntryState & { productId: ProductId })[],
@@ -247,7 +258,6 @@ async function syncTables(
 
 export async function writeCatalogEntries(
   tx: Database,
-  actor: ActorContext,
   runId: RunId | null,
   placements: readonly (VerifiedCatalogPlacement<CatalogInput> & {
     cellsHash?: string;
@@ -256,40 +266,30 @@ export async function writeCatalogEntries(
   const next = placements.map((p) => {
     const changed = catalogPlacementChanges(p.row, p.tableId, p.cells);
     return {
-      row: p.row,
       changed,
-      entry: {
-        tableId: p.tableId,
-        cells: p.cells,
-        cellsHash: p.cellsHash ?? p.row.inputsHash,
-        catalogAnswerHash: p.answerHash,
-        catalogRunId:
-          (changed && runId) || (p.row.catalogEntry?.catalogRunId ?? null),
-      },
+      productId: p.row.id,
+      tableId: p.tableId,
+      cells: p.cells,
+      cellsHash: p.cellsHash ?? p.row.inputsHash,
+      catalogAnswerHash: p.answerHash,
+      catalogRunId:
+        (changed && runId) || (p.row.catalogEntry?.catalogRunId ?? null),
     };
   });
-  await upsertEntries(
-    tx,
-    next.map(({ row, entry }) => ({ productId: row.id, ...entry })),
-  );
-  const changed = next.filter((n) => n.changed);
-  if (changed.length) {
-    await logAuditEntries(
-      tx,
-      runId ? { ...actor, runId } : actor,
-      changed.map(({ row, entry }) => ({
-        entityKind: "product",
-        entityId: row.id,
-        action: "update",
-        changes: {
-          [ENTRY_KEY]: { from: row.catalogEntry ?? EMPTY_ENTRY, to: entry },
-        },
-      })),
-    );
-  }
-  return changed.length;
+  await upsertEntries(tx, next);
+  return next.filter((n) => n.changed).length;
 }
 
+const savedEntrySchema = z.object({
+  productId,
+  tableId: z.uuid().nullable(),
+  cells: catalogCellsSchema,
+  inputsHash: z.string(),
+  catalogAnswerHash: z.string().nullable(),
+  catalogRunId: runEntityId.nullable(),
+});
+
+/** Write one category whole-or-nothing and record one per-category audit snapshot for undo. */
 export async function writeCategoryCatalog(
   tx: Database,
   actor: ActorContext,
@@ -309,249 +309,209 @@ export async function writeCategoryCatalog(
       canonicalJson(prev.columns) !== canonicalJson(t.columns);
     return { ...t, runId: (diff && runId) || (prev?.runId ?? null) };
   });
-  if (canonicalJson([...beforeTables]) !== canonicalJson(afterTables)) {
+  const tablesChanged =
+    canonicalJson([...beforeTables]) !== canonicalJson(afterTables);
+  if (tablesChanged)
     await syncTables(tx, categoryId, beforeTables, afterTables);
+
+  const changedCount = await writeCatalogEntries(tx, runId, placements);
+  if (tablesChanged || changedCount > 0) {
+    const beforeEntries = placements.map(({ row }) => ({
+      productId: row.id,
+      tableId: row.catalogEntry?.tableId ?? null,
+      cells: row.catalogEntry?.cells ?? {},
+      inputsHash: row.inputsHash,
+      catalogAnswerHash: row.catalogEntry?.catalogAnswerHash ?? null,
+      catalogRunId: row.catalogEntry?.catalogRunId ?? null,
+    }));
     await logAuditEntries(tx, runId ? { ...actor, runId } : actor, [
       {
         entityKind: "productCategory",
         entityId: categoryId,
         action: "update",
-        changes: { [LAYOUT_KEY]: { from: beforeTables, to: afterTables } },
+        changes: {
+          [LAYOUT_KEY]: {
+            from: { tables: beforeTables, entries: beforeEntries },
+            to: { tables: afterTables },
+          },
+        },
       },
     ]);
   }
-  return writeCatalogEntries(tx, actor, runId, placements);
+  return changedCount;
 }
 
-const layoutAuditSchema = z.object({
+const categoryAuditSchema = z.object({
   categoryId: productCategoryId,
-  from: z.array(storedTableSchema),
-  to: z.array(storedTableSchema),
-});
-const entryAuditSchema = z.object({
-  productId,
+  shortcode: productCategoryShortcode,
   name: z.string(),
-  shortcode: productShortcode,
-  from: entryStateSchema,
-  to: entryStateSchema,
+  deletedAt: z.unknown().nullable(),
+  from: z.object({
+    tables: z.array(storedTableSchema),
+    entries: z.array(savedEntrySchema),
+  }),
+  to: z.object({ tables: z.array(storedTableSchema) }),
 });
 
-const stillStatesCells = (row: CatalogInput, cells: CatalogCells) => {
-  const keys = Object.keys(cells);
-  if (!keys.length) return true;
-  const restated = verifiedColumns(
-    row,
-    keys,
-    Object.fromEntries(keys.map((k) => [k, cells[k]!.value])),
-  );
-  return keys.every((k) => restated[k]?.value === cells[k]!.value);
-};
-
-/** Reverse one `layoutCatalog` Run, skipping rows or layouts changed since. */
+/**
+ * Per-category undo for one `layoutCatalog` Run.
+ * Skips any category whose tables no longer match what the Run left (by id,
+ * title, columns, position). Otherwise restores its tables, restores unchanged
+ * Products whose prior table exists again, and clears every other live Product
+ * in that category (`tableId: null, cells: {}, cellsHash: ''`) for upkeep.
+ */
 export async function undoCatalogLayoutRun(
   db: Database,
   actor: ActorContext,
   runId: RunId,
   dryRun: boolean,
 ): Promise<{
-  tablesRestored: number;
-  restored: Pick<CatalogInput, "shortcode" | "name">[];
-  skipped: (Pick<CatalogInput, "shortcode" | "name"> & {
-    reason: CatalogLayoutUndoSkip;
-  })[];
+  categoriesRestored: { id: ProductCategoryShortcode; name: string }[];
+  categoriesSkipped: {
+    id: ProductCategoryShortcode;
+    name: string;
+    reason: CatalogUndoCategorySkip;
+  }[];
+  productsRestored: number;
+  productsCleared: number;
 }> {
   return groupWrite(db, async (tx) => {
-    const [{ rows: layoutRows }, { rows: entryRows }] = await Promise.all([
-      repositoryQueries(tx).execute<Record<string, unknown>>(sql`
-        SELECT audit."entityId" AS "categoryId",
-          audit.changes->${LAYOUT_KEY}->'from' AS "from", audit.changes->${LAYOUT_KEY}->'to' AS "to"
-        FROM "AuditLog" audit
-        WHERE audit."runId" = ${runId}::uuid AND audit."entityKind" = ${"productCategory"}
-          AND audit.changes ? ${LAYOUT_KEY}
-        ORDER BY audit."createdAt" DESC, audit.id DESC`),
-      repositoryQueries(tx).execute<Record<string, unknown>>(sql`
-        SELECT p.id AS "productId", p.name, p.shortcode,
-          audit.changes->${ENTRY_KEY}->'from' AS "from", audit.changes->${ENTRY_KEY}->'to' AS "to"
-        FROM "AuditLog" audit JOIN "Product" p ON p.id = audit."entityId"
-        WHERE audit."runId" = ${runId}::uuid AND audit."entityKind" = ${"product"}
-          AND audit.changes->${ENTRY_KEY}->'to'->>'catalogRunId' = ${runId}
-        ORDER BY p.id`),
-    ]);
-    const layoutChanges = z.array(layoutAuditSchema).parse(layoutRows);
-    const written = z.array(entryAuditSchema).parse(entryRows);
-    if (!layoutChanges.length && !written.length)
-      return { tablesRestored: 0, restored: [], skipped: [] };
+    const { rows } = await repositoryQueries(tx).execute<
+      Record<string, unknown>
+    >(sql`
+      SELECT cat.id AS "categoryId", cat.shortcode, cat.name, cat."deletedAt",
+        audit.changes->${LAYOUT_KEY}->'from' AS "from",
+        audit.changes->${LAYOUT_KEY}->'to' AS "to"
+      FROM "AuditLog" audit
+      JOIN "ProductCategory" cat ON cat.id = audit."entityId"
+      WHERE audit."runId" = ${runId}::uuid
+        AND audit."entityKind" = ${"productCategory"}
+        AND audit.changes ? ${LAYOUT_KEY}
+      ORDER BY cat.id, audit."createdAt" DESC, audit.id DESC`);
 
-    const ids = written.map((c) => c.productId);
-    const live = new Map(
-      (ids.length
-        ? await loadInputsWhere(tx, sql`p.id = ANY(${uuidArrayParam(ids)})`)
-        : []
-      ).map((r) => [r.id, r]),
-    );
-    const layouts = new Map<
-      ProductCategoryId,
-      {
-        from: StoredCatalogTable[];
-        to: StoredCatalogTable[];
-        current: StoredCatalogTable[];
-        unchanged: boolean;
-      }
-    >();
-    const validTables = new Set<string>();
-    for (const c of layoutChanges) {
-      if (layouts.has(c.categoryId)) continue;
-      const current = await loadCategoryTables(tx, c.categoryId);
-      const unchanged = canonicalJson(current) === canonicalJson(c.to);
-      layouts.set(c.categoryId, { ...c, current, unchanged });
-      for (const t of current) validTables.add(t.id);
-      if (unchanged) for (const t of c.from) validTables.add(t.id);
-    }
-    const fromTableIds = [
-      ...new Set(written.flatMap((c) => c.from.tableId ?? [])),
-    ];
-    if (fromTableIds.length) {
-      const { rows } = await repositoryQueries(tx).execute<
-        Record<string, unknown>
-      >(
-        sql`SELECT id FROM "CatalogTable" WHERE id = ANY(${uuidArrayParam(fromTableIds)})`,
-      );
-      for (const r of rows) validTables.add(String(r.id));
-    }
+    const seen = new Set<ProductCategoryId>();
+    const changes = z
+      .array(categoryAuditSchema)
+      .parse(rows)
+      .filter((row) => {
+        if (seen.has(row.categoryId)) return false;
+        seen.add(row.categoryId);
+        return true;
+      });
 
-    const skipped: (Pick<CatalogInput, "shortcode" | "name"> & {
-      reason: CatalogLayoutUndoSkip;
-    })[] = [];
-    const restorable: {
-      productId: ProductId;
-      shortcode: CatalogInput["shortcode"];
+    const categoriesRestored: { id: ProductCategoryShortcode; name: string }[] =
+      [];
+    const categoriesSkipped: {
+      id: ProductCategoryShortcode;
       name: string;
-      entry: EntryState;
-      to: EntryState;
+      reason: CatalogUndoCategorySkip;
     }[] = [];
-    for (const c of written) {
-      const row = live.get(c.productId);
-      const reason: CatalogLayoutUndoSkip | null = !row
-        ? "product_removed"
-        : row.inputsHash !== c.to.cellsHash ||
-            canonicalJson(row.catalogEntry ?? EMPTY_ENTRY) !==
-              canonicalJson(c.to)
-          ? "changed_since"
-          : !stillStatesCells(row, c.from.cells)
-            ? "cells_changed"
-            : c.from.tableId && !validTables.has(c.from.tableId)
-              ? "table_changed"
-              : null;
-      if (reason)
-        skipped.push({ shortcode: c.shortcode, name: c.name, reason });
-      else
-        restorable.push({
-          productId: c.productId,
-          shortcode: c.shortcode,
-          name: c.name,
-          entry: { ...c.from, cellsHash: c.to.cellsHash },
-          to: c.to,
-        });
-    }
+    let productsRestored = 0;
+    let productsCleared = 0;
 
-    const restoringIds = new Set(restorable.map((r) => r.productId));
-    const tablePlans: {
-      categoryId: ProductCategoryId;
-      before: StoredCatalogTable[];
-      after: StoredCatalogTable[];
-      restoredCount: number;
-    }[] = [];
-    for (const [categoryId, info] of layouts) {
-      if (!info.unchanged) continue;
-      const fromIds = new Set(info.from.map((t) => t.id));
-      const dropIds = info.to
-        .filter((t) => !fromIds.has(t.id))
-        .map((t) => t.id);
-      const retained = new Set<string>();
-      if (dropIds.length) {
-        const { rows } = await repositoryQueries(tx).execute<
-          Record<string, unknown>
-        >(
-          sql`SELECT "productId", "tableId" FROM "ProductCatalogEntry" WHERE "tableId" = ANY(${uuidArrayParam(dropIds)})`,
-        );
-        for (const h of rows)
-          if (!restoringIds.has(productId.parse(h.productId)))
-            retained.add(String(h.tableId));
-      }
-      const after = [
-        ...info.from,
-        ...info.current
-          .filter((t) => retained.has(t.id))
-          .map((t, i) => ({
-            ...t,
-            runId: null,
-            position: info.from.length + i,
-          })),
-      ];
-      const restoredCount =
-        info.from.filter(
-          (t) =>
-            canonicalJson(info.current.find((c) => c.id === t.id) ?? null) !==
-            canonicalJson(t),
-        ).length + dropIds.filter((id) => !retained.has(id)).length;
-      if (restoredCount)
-        tablePlans.push({
-          categoryId,
-          before: info.current,
-          after,
-          restoredCount,
+    for (const change of changes) {
+      if (change.deletedAt !== null) {
+        categoriesSkipped.push({
+          id: change.shortcode,
+          name: change.name,
+          reason: "category_removed",
         });
-    }
-
-    if (!dryRun) {
-      for (const p of tablePlans) {
-        const missing = p.after.filter(
-          (t) => !p.before.some((b) => b.id === t.id),
-        );
-        if (missing.length)
-          await syncTables(tx, p.categoryId, p.before, [
-            ...p.before,
-            ...missing,
-          ]);
+        continue;
       }
-      await upsertEntries(
-        tx,
-        restorable.map(({ productId, entry }) => ({ productId, ...entry })),
+      const currentTables = await loadCategoryTables(tx, change.categoryId);
+      if (tableShape(currentTables) !== tableShape(change.to.tables)) {
+        categoriesSkipped.push({
+          id: change.shortcode,
+          name: change.name,
+          reason: "tables_changed_since",
+        });
+        continue;
+      }
+
+      const liveProducts = await loadCategoryCatalogInputs(tx, [
+        change.categoryId,
+      ]);
+      const savedByProduct = new Map(
+        change.from.entries.map((entry) => [entry.productId, entry]),
       );
-      for (const p of tablePlans) {
-        await syncTables(tx, p.categoryId, p.before, p.after);
+      const restoredTableIds = new Set(change.from.tables.map((t) => t.id));
+      const nextEntries: (EntryState & { productId: ProductId })[] = [];
+
+      for (const product of liveProducts) {
+        const saved = savedByProduct.get(product.id);
+        const canRestore =
+          saved &&
+          saved.inputsHash === product.inputsHash &&
+          (saved.tableId === null || restoredTableIds.has(saved.tableId));
+        if (canRestore) {
+          productsRestored += 1;
+          nextEntries.push({
+            productId: product.id,
+            tableId: saved.tableId,
+            cells: saved.cells,
+            cellsHash: change.from.tables.length ? product.inputsHash : "",
+            catalogAnswerHash: saved.catalogAnswerHash,
+            catalogRunId:
+              saved.catalogRunId === runId ? null : saved.catalogRunId,
+          });
+        } else {
+          productsCleared += 1;
+          nextEntries.push({
+            productId: product.id,
+            ...EMPTY_ENTRY,
+          });
+        }
+      }
+
+      categoriesRestored.push({ id: change.shortcode, name: change.name });
+
+      if (!dryRun) {
+        const missingFrom = change.from.tables.filter(
+          (t) => !currentTables.some((c) => c.id === t.id),
+        );
+        if (missingFrom.length) {
+          await syncTables(tx, change.categoryId, currentTables, [
+            ...currentTables,
+            ...missingFrom,
+          ]);
+        }
+        await upsertEntries(tx, nextEntries);
+        await syncTables(
+          tx,
+          change.categoryId,
+          currentTables,
+          change.from.tables,
+        );
+        await repositoryQueries(tx).execute(sql`
+          UPDATE "CatalogTable" SET "runId" = NULL
+          WHERE "categoryId" = ${change.categoryId}::uuid AND "runId" = ${runId}::uuid`);
+        const savedIds = change.from.entries.map((e) => e.productId);
+        await repositoryQueries(tx).execute(sql`
+          UPDATE "ProductCatalogEntry" SET "catalogRunId" = NULL
+          WHERE "catalogRunId" = ${runId}::uuid
+            AND (${savedIds.length ? sql`"productId" = ANY(${uuidArrayParam(savedIds)})` : sql`false`}
+              OR "productId" IN (SELECT id FROM "Product" WHERE "categoryId" = ${change.categoryId}::uuid))`);
         await logAuditEntries(tx, actor, [
           {
             entityKind: "productCategory",
-            entityId: p.categoryId,
+            entityId: change.categoryId,
             action: "update",
-            changes: { undoCatalogLayout: { from: p.before, to: p.after } },
+            changes: {
+              undoCatalogLayout: {
+                from: currentTables,
+                to: change.from.tables,
+              },
+            },
           },
         ]);
       }
-      await repositoryQueries(tx).execute(
-        sql`UPDATE "ProductCatalogEntry" SET "catalogRunId" = NULL WHERE "catalogRunId" = ${runId}::uuid`,
-      );
-      await repositoryQueries(tx).execute(
-        sql`UPDATE "CatalogTable" SET "runId" = NULL WHERE "runId" = ${runId}::uuid`,
-      );
-      if (restorable.length) {
-        await logAuditEntries(
-          tx,
-          actor,
-          restorable.map(({ productId, entry, to }) => ({
-            entityKind: "product",
-            entityId: productId,
-            action: "update",
-            changes: { undoCatalogEntry: { from: to, to: entry } },
-          })),
-        );
-      }
     }
+
     return {
-      tablesRestored: tablePlans.reduce((sum, p) => sum + p.restoredCount, 0),
-      restored: restorable.map(({ shortcode, name }) => ({ shortcode, name })),
-      skipped,
+      categoriesRestored,
+      categoriesSkipped,
+      productsRestored,
+      productsCleared,
     };
   });
 }
@@ -596,7 +556,9 @@ export async function readProductCatalog(
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
       SELECT p.id, p.shortcode, p.name, brand.id AS "brandId", brand.name AS brand,
         p.size, p.color, entry."groupKey", coalesce(entry.facts, '{}'::jsonb) AS facts,
-        entry."tableId", coalesce(entry.cells, '{}'::jsonb) AS cells
+        entry."tableId",
+        CASE WHEN entry."cellsHash" = ${inputsHashSql}
+          THEN coalesce(entry.cells, '{}'::jsonb) ELSE '{}'::jsonb END AS cells
       FROM "Product" p
       LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
       LEFT JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMaker}
@@ -626,16 +588,11 @@ export async function readProductCatalog(
     };
 
   const ids = products.map((p) => p.id);
-  const [covers, quantities, paid] = await Promise.all([
+  const [covers, quantities, lastPaid] = await Promise.all([
     getProductCoverImageUrlsByProductIds(db, ids),
     loadProductQuantitySummaries(db, ids),
-    loadProductPaidPrices(db, ids),
+    loadLatestProductPaidPrices(db, ids),
   ]);
-  const lastPaid = new Map<string, { price: number; date: string }>();
-  for (const { productId: code, date, costMinor, quantity } of paid) {
-    if (costMinor > 0 && !lastPaid.has(code))
-      lastPaid.set(code, { price: costMinor / 100 / quantity, date });
-  }
 
   const validTableIds = new Set(tables.map((t) => t.id));
   const byTable = new Map<string, CatalogProductRow[]>();

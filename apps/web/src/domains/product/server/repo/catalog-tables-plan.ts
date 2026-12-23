@@ -44,23 +44,27 @@ const cleanKey = (raw: string) =>
 
 function sanitizeColumns(
   cols: readonly CatalogTableColumn[],
-  existing: ReadonlySet<string> = new Set(),
+  existing: readonly CatalogTableColumn[] = [],
 ): CatalogTableColumn[] {
-  const seen = new Set(existing);
+  const seenKeys = new Set(existing.map((c) => c.key));
+  const seenLabels = new Set(existing.map((c) => cleanKey(c.label)));
   const out: CatalogTableColumn[] = [];
   for (const col of cols) {
-    if (seen.size >= MAX_COLS) break;
+    if (seenKeys.size >= MAX_COLS) break;
     const key = cleanKey(col.key);
     const label = col.label.trim().slice(0, 40);
+    const labelKey = cleanKey(label);
     if (
       !key ||
-      !label ||
+      !labelKey ||
       FORBIDDEN.has(key) ||
-      FORBIDDEN.has(cleanKey(label)) ||
-      seen.has(key)
+      FORBIDDEN.has(labelKey) ||
+      seenKeys.has(key) ||
+      seenLabels.has(labelKey)
     )
       continue;
-    seen.add(key);
+    seenKeys.add(key);
+    seenLabels.add(labelKey);
     out.push({ key, label, kind: col.kind });
   }
   return out;
@@ -89,9 +93,7 @@ export function mergeCatalogLayout(
   if (!relayout && existing.length) {
     const out: PlannedCatalogTable[] = existing.map((t, position) => {
       const match = byTitle.get(t.title.trim().toLowerCase());
-      const added = match
-        ? sanitizeColumns(match.columns, new Set(t.columns.map((c) => c.key)))
-        : [];
+      const added = match ? sanitizeColumns(match.columns, t.columns) : [];
       return {
         id: t.id,
         title: t.title,
@@ -181,11 +183,14 @@ export function batchCategoryProducts<T extends Groupable>(
   const batches: T[][] = [];
   let cur: T[] = [];
   for (const bundle of bundles) {
-    if (cur.length && cur.length + bundle.length > maxBatch) {
-      batches.push(cur);
-      cur = [];
+    for (let i = 0; i < bundle.length; i += maxBatch) {
+      const slice = bundle.slice(i, i + maxBatch);
+      if (cur.length && cur.length + slice.length > maxBatch) {
+        batches.push(cur);
+        cur = [];
+      }
+      cur.push(...slice);
     }
-    cur.push(...bundle);
   }
   if (cur.length) batches.push(cur);
   return batches;

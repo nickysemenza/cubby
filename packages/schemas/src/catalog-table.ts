@@ -153,6 +153,8 @@ export const layoutCatalogOutSchema = z.object({
   ),
   remaining: count,
   nextAfterCategoryId: productCategoryShortcode.nullable(),
+  /** True when time ran out before any category finished; call the same page again. */
+  retrySamePage: z.boolean(),
 });
 export type LayoutCatalogOut = z.infer<typeof layoutCatalogOutSchema>;
 
@@ -161,18 +163,24 @@ export const undoCatalogLayoutInputSchema = z.object({
   dryRun: z.boolean().default(true),
 });
 
-const catalogLayoutUndoSkip = z.enum([
-  "changed_since",
-  "product_removed",
-  "cells_changed",
-  "table_changed",
+const catalogUndoCategorySkip = z.enum([
+  "tables_changed_since",
+  "category_removed",
 ]);
-export type CatalogLayoutUndoSkip = z.infer<typeof catalogLayoutUndoSkip>;
+export type CatalogUndoCategorySkip = z.infer<typeof catalogUndoCategorySkip>;
+
+const namedCategory = z.object({
+  id: productCategoryShortcode,
+  name: z.string(),
+});
 
 export const undoCatalogLayoutOutSchema = z.object({
   dryRun: z.boolean(),
-  tablesRestored: count,
-  restored: z.array(namedProduct),
-  skipped: z.array(namedProduct.extend({ reason: catalogLayoutUndoSkip })),
+  categoriesRestored: z.array(namedCategory),
+  categoriesSkipped: z.array(
+    namedCategory.extend({ reason: catalogUndoCategorySkip }),
+  ),
+  productsRestored: count,
+  productsCleared: count,
 });
 export type UndoCatalogLayoutOut = z.infer<typeof undoCatalogLayoutOutSchema>;

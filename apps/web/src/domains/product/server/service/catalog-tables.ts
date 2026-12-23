@@ -1,12 +1,13 @@
 /**
  * Orchestrating catalog table layout & row placement (backfill + upkeep).
- * Model calls run outside the money lock; inputs & tables are re-checked under it.
+ * Model calls run outside the money lock; categories write whole-or-nothing
+ * after re-checking tables and every Product under the lock.
  */
 import type {
   CatalogCells,
   CatalogTableColumn,
 } from "@cubby/schemas/catalog-table";
-import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ProductCategoryId,
   ProductCategoryShortcode,
@@ -66,6 +67,13 @@ import { canonicalJson } from "~/server/lib/canonical-json";
 
 const MODEL_CONCURRENCY = 2;
 const ASK_FOR_MS = 45_000;
+const BUDGET_MESSAGE = "This call ran out of time to ask. Run it again.";
+
+class AskBudgetError extends Error {
+  constructor() {
+    super(BUDGET_MESSAGE);
+  }
+}
 
 export type CatalogTablePorts = {
   layout(
@@ -81,6 +89,7 @@ export type CatalogTablePorts = {
     tables: readonly CatalogPromptTable[],
     products: readonly CatalogPromptProduct[],
     runId: RunId | null,
+    options?: { force?: boolean },
   ): Promise<{ rows: CatalogRowsOutput; answerHash: string }>;
 };
 
@@ -89,7 +98,12 @@ const toProduct = ({
   brand,
   size,
   color,
-}: CatalogInput): CatalogPromptProduct => ({ name, brand, size, color });
+}: CatalogInput): CatalogPromptProduct => ({
+  name,
+  brand,
+  size,
+  color,
+});
 const toTable = ({
   title,
   columns,
@@ -125,38 +139,108 @@ export const catalogTablePorts: CatalogTablePorts = {
       answerHash: await structuredHash(CATALOG_LAYOUT_FEATURE, req),
     };
   },
-  rows: async (db, categoryName, tables, products, runId) => {
+  rows: async (db, categoryName, tables, products, runId, options) => {
     const req = CATALOG_ROWS_FEATURE.request(categoryName, tables, products);
     return {
       rows: await runStructuredFeature(CATALOG_ROWS_FEATURE, req, {
         db,
         operation: "catalogRows",
         ...(runId && { runId }),
+        ...(options?.force && { force: true }),
       }),
       answerHash: await structuredHash(CATALOG_ROWS_FEATURE, req),
     };
   },
 };
 
-function decodeBatch(
+function splitValidRows(
   batch: readonly CatalogInput[],
   tables: readonly PlannedCatalogTable[],
   output: CatalogRowsOutput,
   answerHash: string,
-): RawCatalogPlacement<CatalogInput>[] {
+) {
+  const counts = new Map<number, number>();
   const byItem = new Map<number, CatalogRowsOutput["rows"][number]>();
-  for (const r of output.rows) if (!byItem.has(r.item)) byItem.set(r.item, r);
-  return batch.map((row, i) => {
-    const ans = byItem.get(i + 1);
-    const proposedCells: Record<string, string | null> = {};
-    for (const c of ans?.cells ?? []) proposedCells[c.key] = c.value;
-    return {
-      row,
-      tableId: ans?.table != null ? (tables[ans.table - 1]?.id ?? null) : null,
-      proposedCells,
-      answerHash,
-    };
+  for (const r of output.rows) {
+    counts.set(r.item, (counts.get(r.item) ?? 0) + 1);
+    byItem.set(r.item, r);
+  }
+  const good: RawCatalogPlacement<CatalogInput>[] = [];
+  const bad: CatalogInput[] = [];
+  batch.forEach((row, index) => {
+    const item = index + 1;
+    const ans = byItem.get(item);
+    const validTable =
+      ans != null &&
+      (ans.table === null ||
+        (Number.isInteger(ans.table) &&
+          ans.table >= 1 &&
+          ans.table <= tables.length));
+    if (counts.get(item) === 1 && validTable) {
+      const proposedCells: Record<string, string | null> = {};
+      for (const c of ans.cells) proposedCells[c.key] = c.value;
+      good.push({
+        row,
+        tableId: ans.table === null ? null : tables[ans.table - 1]!.id,
+        proposedCells,
+        answerHash,
+      });
+    } else {
+      bad.push(row);
+    }
   });
+  return { good, bad };
+}
+
+/**
+ * Ask for one batch and validate: each item must appear once with a valid table
+ * (or null). Retry missing/duplicate/invalid items once with `force: true` so a
+ * stored bad Answer is bypassed and superseded; fail if still invalid.
+ */
+async function askValidatedBatch(
+  db: Database,
+  categoryName: string,
+  tables: readonly PlannedCatalogTable[],
+  batch: readonly CatalogInput[],
+  runId: RunId | null,
+  ports: CatalogTablePorts,
+  deadline?: number,
+): Promise<RawCatalogPlacement<CatalogInput>[]> {
+  if (deadline !== undefined && Date.now() > deadline)
+    throw new AskBudgetError();
+  const promptTables = tables.map(toTable);
+  const first = await ports.rows(
+    db,
+    categoryName,
+    promptTables,
+    batch.map(toProduct),
+    runId,
+  );
+  const { good, bad } = splitValidRows(
+    batch,
+    tables,
+    first.rows,
+    first.answerHash,
+  );
+  if (!bad.length) return good;
+
+  if (deadline !== undefined && Date.now() > deadline)
+    throw new AskBudgetError();
+  const retried = await ports.rows(
+    db,
+    categoryName,
+    promptTables,
+    bad.map(toProduct),
+    runId,
+    { force: true },
+  );
+  const second = splitValidRows(bad, tables, retried.rows, retried.answerHash);
+  if (second.bad.length) {
+    throw new Error(
+      "Model returned missing, duplicate or invalid table assignments.",
+    );
+  }
+  return [...good, ...second.good];
 }
 
 /** Place one new, renamed or recategorized Product into its category's existing layout. */
@@ -184,7 +268,7 @@ export async function placeCatalogProduct(
       )
         return false;
       return (
-        (await writeCatalogEntries(tx, systemActor(), null, [
+        (await writeCatalogEntries(tx, null, [
           {
             row: own,
             tableId: null,
@@ -206,14 +290,15 @@ export async function placeCatalogProduct(
   const pinnedId = await findGroupSiblingTableId(db, row);
   const pinned = pinnedId ? tables.find((t) => t.id === pinnedId) : undefined;
   const askTables = pinned ? [pinned] : tables;
-  const { rows: output, answerHash } = await ports.rows(
+  const [decoded] = await askValidatedBatch(
     db,
     row.categoryName ?? "",
-    askTables.map(toTable),
-    [toProduct(row)],
+    askTables,
+    [row],
     null,
+    ports,
   );
-  const decoded = decodeBatch([row], askTables, output, answerHash)[0]!;
+  if (!decoded) return false;
 
   return groupWrite(db, async (tx) => {
     if (!(await automaticCatalogPlacementOpen(tx))) return false;
@@ -233,7 +318,7 @@ export async function placeCatalogProduct(
         )
       : {};
     return (
-      (await writeCatalogEntries(tx, systemActor(), null, [
+      (await writeCatalogEntries(tx, null, [
         {
           row: own,
           tableId: chosen?.id ?? null,
@@ -373,14 +458,16 @@ export async function layoutCatalogCategories(
     message: string;
   }[] = [];
   let changed = 0;
+  let lastCompletedCategoryId: ProductCategoryId | null = null;
+  let stoppedAt: number | null = null;
   const deadline = Date.now() + askBudgetMs;
 
-  for (const cat of page) {
+  for (let idx = 0; idx < page.length; idx++) {
+    const cat = page[idx]!;
     const existing = await loadCategoryTables(db, cat.categoryId);
     let planned: PlannedCatalogTable[];
     try {
-      if (Date.now() > deadline)
-        throw new Error("This call ran out of time to ask. Run it again.");
+      if (Date.now() > deadline) throw new AskBudgetError();
       const { layout } = await ports.layout(
         db,
         cat.name,
@@ -395,27 +482,35 @@ export async function layoutCatalogCategories(
         productIds: cat.rows.map((r) => r.shortcode),
         message: getErrorMessage(error),
       });
+      if (error instanceof AskBudgetError) {
+        stoppedAt = idx;
+        break;
+      }
+      lastCompletedCategoryId = cat.categoryId;
       continue;
     }
 
     const raw: RawCatalogPlacement<CatalogInput>[] = [];
     const failedBefore = failures.length;
+    let hitBudget = false;
     await mapConcurrently(
       batchCategoryProducts(cat.rows),
       MODEL_CONCURRENCY,
       async (batch) => {
         try {
-          if (Date.now() > deadline)
-            throw new Error("This call ran out of time to ask. Run it again.");
-          const { rows: output, answerHash } = await ports.rows(
-            db,
-            cat.name,
-            planned.map(toTable),
-            batch.map(toProduct),
-            runId,
+          raw.push(
+            ...(await askValidatedBatch(
+              db,
+              cat.name,
+              planned,
+              batch,
+              runId,
+              ports,
+              deadline,
+            )),
           );
-          raw.push(...decodeBatch(batch, planned, output, answerHash));
         } catch (error) {
+          if (error instanceof AskBudgetError) hitBudget = true;
           failures.push({
             categoryId: cat.shortcode,
             productIds: batch.map((r) => r.shortcode),
@@ -425,65 +520,54 @@ export async function layoutCatalogCategories(
       },
     );
 
-    // A category is written whole or not at all: a replaced table would drop
-    // the unread Products out of it with nothing for undo to restore. The
-    // answers already read are stored, so asking again only asks the rest.
-    if (failures.length > failedBefore) continue;
+    if (failures.length > failedBefore) {
+      if (hitBudget) {
+        stoppedAt = idx;
+        break;
+      }
+      lastCompletedCategoryId = cat.categoryId;
+      continue;
+    }
 
     const verified = enforceGroupTableCohesion(raw, planned);
-    let applied = verified;
     if (input.dryRun) {
       changed += verified.filter((p) =>
         catalogPlacementChanges(p.row, p.tableId, p.cells),
       ).length;
     } else {
       try {
-        const res = await groupWrite(db, async (tx) => {
+        changed += await groupWrite(db, async (tx) => {
           const freshTables = await loadCategoryTables(tx, cat.categoryId);
-          if (canonicalJson(freshTables) !== canonicalJson(existing)) {
+          const freshRows = await loadCategoryCatalogInputs(tx, [
+            cat.categoryId,
+          ]);
+          const freshById = new Map(freshRows.map((r) => [r.id, r]));
+          const unchanged =
+            canonicalJson(freshTables) === canonicalJson(existing) &&
+            freshRows.length === cat.rows.length &&
+            cat.rows.every((row) => catalogUnmoved(row, freshById.get(row.id)));
+          if (!unchanged) {
             throw new Error(
-              "Category tables changed while the layout was being read. Run it again.",
+              "Category products or tables changed while being read. Run it again.",
             );
           }
-          const freshRows = new Map(
-            (await loadCategoryCatalogInputs(tx, [cat.categoryId])).map((r) => [
-              r.id,
-              r,
-            ]),
-          );
-          const usable = verified.filter((p) =>
-            catalogUnmoved(p.row, freshRows.get(p.row.id)),
-          );
-          const moved = verified
-            .filter((p) => !catalogUnmoved(p.row, freshRows.get(p.row.id)))
-            .map((p) => p.row);
-          const count = await writeCategoryCatalog(
+          return writeCategoryCatalog(
             tx,
             actor,
             runId,
             cat.categoryId,
             freshTables,
             planned,
-            usable,
+            verified,
           );
-          return { usable, moved, count };
         });
-        applied = res.usable;
-        changed += res.count;
-        if (res.moved.length) {
-          failures.push({
-            categoryId: cat.shortcode,
-            productIds: res.moved.map((r) => r.shortcode),
-            message:
-              "A Product changed while its batch was being read. Run it again.",
-          });
-        }
       } catch (error) {
         failures.push({
           categoryId: cat.shortcode,
           productIds: cat.rows.map((r) => r.shortcode),
           message: getErrorMessage(error),
         });
+        lastCompletedCategoryId = cat.categoryId;
         continue;
       }
     }
@@ -492,11 +576,22 @@ export async function layoutCatalogCategories(
         cat.shortcode,
         cat.name,
         planned,
-        applied,
+        verified,
         input.dryRun,
       ),
     );
+    lastCompletedCategoryId = cat.categoryId;
   }
+
+  const unfinished =
+    stoppedAt !== null ? [...page.slice(stoppedAt), ...rest] : rest;
+  const remaining = unfinished.reduce((s, item) => s + item.rows.length, 0);
+  const retrySamePage = stoppedAt !== null && lastCompletedCategoryId === null;
+  const nextAfterCategoryId = !unfinished.length
+    ? null
+    : retrySamePage
+      ? (input.afterCategoryId ?? null)
+      : lastCompletedCategoryId;
 
   return {
     runId,
@@ -504,7 +599,8 @@ export async function layoutCatalogCategories(
     changed,
     categories,
     failures,
-    remaining: rest.reduce((s, item) => s + item.rows.length, 0),
-    nextAfterCategoryId: rest.length ? (page.at(-1)?.categoryId ?? null) : null,
+    remaining,
+    nextAfterCategoryId,
+    retrySamePage,
   };
 }

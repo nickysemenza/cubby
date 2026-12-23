@@ -212,6 +212,45 @@ export async function loadProductPaidPrices(
   );
 }
 
+const latestPaidPriceRow = z.object({
+  productId: z.string(),
+  date: z.iso.date(),
+  costMinor: z.number(),
+  quantity: z.number(),
+});
+
+/** Latest positive-cost acquisition per Product, filtered before LIMIT 1. */
+export async function loadLatestProductPaidPrices(
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<Map<string, { date: string; price: number; quantity: number }>> {
+  if (!ids.length) return new Map();
+  const rows = projectionRows(
+    await unwrapDb(db).execute(sql`
+      SELECT p.shortcode AS "productId", paid.*
+      FROM "Product" p
+      CROSS JOIN LATERAL (
+        SELECT coalesce(po.date, kpe.date)::text AS date,
+               kpe."costMinor"::float8 AS "costMinor", kpe."productQuantity" AS quantity
+        FROM "Expense" kpe
+        LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
+        WHERE kpe."productId" = p.id AND ${sql.raw(PRICING_OWN_PREDICATES)}
+          AND coalesce(po.date, kpe.date) IS NOT NULL AND kpe."productQuantity" > 0
+        ORDER BY coalesce(po.date, kpe.date) DESC, kpe.id DESC
+        LIMIT 1
+      ) paid
+      WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${sql.raw(liveAliasSqlText("p"))}
+    `),
+    latestPaidPriceRow,
+  );
+  return new Map(
+    rows.map(({ productId: code, date, costMinor, quantity }) => [
+      code,
+      { date, price: costMinor / 100 / quantity, quantity },
+    ]),
+  );
+}
+
 const inventoryPaidLine = z.object({
   id: expenseId,
   shortcode: expenseShortcode,

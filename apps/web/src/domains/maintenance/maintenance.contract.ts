@@ -128,14 +128,14 @@ export const maintenanceContract = defineContract(
     }),
     layoutCatalog: mutation({
       description:
-        "Lay out ProductCategories into McMaster-style catalog tables (1 to 8 tables, up to 6 spec columns each) and fill verified spec cells from each Product's own words. Existing layouts only add tables or columns unless relayout is true. dryRun (default true) returns table/cell counts and sample rows while storing model answers so applying the same page reuses them. A real call is one Run (runId) reversed by undoCatalogLayout. Pass nextAfterCategoryId as afterCategoryId until null.",
+        "Lay out ProductCategories into McMaster-style catalog tables (1 to 8 tables, up to 6 spec columns each) and fill verified spec cells from each Product's own words. Existing layouts only add tables or columns unless relayout is true. dryRun (default true) returns table/cell counts and sample rows while storing model answers so applying the same page reuses them. A real call is one Run (runId) reversed by undoCatalogLayout. Pass nextAfterCategoryId as afterCategoryId until remaining is 0; when retrySamePage is true, repeat the same page.",
       input: layoutCatalogInputSchema,
       output: layoutCatalogOutSchema,
       invalidates: ["maintenance", "product", "productCategory", "runOnly"],
     }),
     undoCatalogLayout: mutation({
       description:
-        "Reverse one layoutCatalog Run. Restores each Product's table and cells and each category's tables only while unchanged since that Run; skipped lists the rest and why. dryRun (default true) only lists.",
+        "Reverse one layoutCatalog Run per category. Restores each category's tables while they still match what that Run left, restores unchanged Products whose prior table exists again, and clears other live Products in that category for upkeep; skipped lists categories changed since. dryRun (default true) only previews.",
       input: undoCatalogLayoutInputSchema,
       output: undoCatalogLayoutOutSchema,
       invalidates: ["maintenance", "product", "productCategory"],

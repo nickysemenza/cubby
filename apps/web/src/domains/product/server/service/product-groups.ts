@@ -190,8 +190,13 @@ export async function placeProduct(
   if (!(await automaticPlacementOpen(db))) return false;
   const row = await loadGroupInput(db, id);
   if (!row || row.entry?.factsHash === row.inputsHash) return false;
-  if (!row.brandId && !row.entry?.factsHash && !row.entry?.groupKey)
-    return false;
+  const hasGroupState = Boolean(
+    row.entry &&
+    (row.entry.groupKey ||
+      row.entry.factsHash ||
+      Object.keys(row.entry.facts).length),
+  );
+  if (!row.brandId && !hasGroupState) return false;
   const before = await loadGroupCorrections(db);
   const decided = before.none.has(id) || heldWith(before, id).size > 1;
   const peers =

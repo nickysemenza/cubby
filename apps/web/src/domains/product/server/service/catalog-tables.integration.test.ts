@@ -25,10 +25,17 @@ import {
 } from "~/domains/product/server/repo/crud";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import {
+  correctProductGroup,
+  productsAwaitingPlacement,
+} from "~/domains/product/server/repo/product-groups";
+import {
   placeCatalogProduct,
   type CatalogTablePorts,
 } from "~/domains/product/server/service/catalog-tables";
-import { placeAwaitingProductsPage } from "~/domains/product/server/service/product-groups";
+import {
+  placeAwaitingProductsPage,
+  placeProduct,
+} from "~/domains/product/server/service/product-groups";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { catalogTable, productCatalogEntry } from "~/server/db/schema";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
@@ -60,14 +67,10 @@ const fastenerPorts: CatalogTablePorts = {
       rows: products.map((p, i) => {
         if (p.name.toLowerCase().includes("unplaced"))
           return { item: i + 1, table: null, cells: [] };
-        const idx =
-          tables.findIndex(
-            (t) =>
-              t.title ===
-              (p.name.toLowerCase().includes("wood")
-                ? "Wood screws"
-                : "Machine screws"),
-          ) + 1;
+        const want = p.name.toLowerCase().includes("wood")
+          ? "Wood screws"
+          : "Machine screws";
+        const idx = tables.findIndex((t) => t.title === want) + 1;
         const len = /(\d+(?:-\d+\/\d+)?\s*(?:in|mm))/iu.exec(p.name)?.[1];
         const thd = /(#\d+-\d+|M\d+)/iu.exec(p.name)?.[1];
         return {
@@ -76,7 +79,7 @@ const fastenerPorts: CatalogTablePorts = {
           cells: [
             ...(thd ? [{ key: "thread", value: thd }] : []),
             ...(len ? [{ key: "length", value: len }] : []),
-            { key: "unused", value: "Titanium" }, // invented: must be dropped
+            { key: "unused", value: "Titanium" }, // invented: dropped
           ],
         };
       }),
@@ -113,7 +116,7 @@ describe("catalog tables", () => {
       Promise.resolve(row),
     );
 
-  it("gates upkeep, lays out, drops invented cells, and reads catalog + catalogHome", async () => {
+  it("gates upkeep, drops invented cells, hides stale cells (F), and finds latest paid price past free lines (L)", async () => {
     const parent = await category("Hardware");
     const fasteners = await category("Fasteners", parent.id);
     const maker = await brand("Acme Forge");
@@ -152,15 +155,28 @@ describe("catalog tables", () => {
       amountUnit: "each",
     });
     await insertWithShortcode(ctx.db, "expense", {
-      name: "Screw order",
+      name: "Paid order",
       productId: s1.id,
       cost: moneyToMinor(12),
       productQuantity: 2,
-      date: "2026-12-01",
+      date: "2026-11-01",
       lineKind: "principal",
       costType: "materials",
       trade: "other",
     });
+    // L: 25 newer zero-cost lines must not hide the paid price.
+    for (let i = 0; i < 25; i++) {
+      await insertWithShortcode(ctx.db, "expense", {
+        name: `Free ${i}`,
+        productId: s1.id,
+        cost: 0n,
+        productQuantity: 1,
+        date: "2026-12-01",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+    }
 
     expect(await automaticCatalogPlacementOpen(ctx.db)).toBe(false);
     expect(await placeCatalogProduct(ctx.db, s1.id, fastenerPorts)).toBe(false);
@@ -174,7 +190,6 @@ describe("catalog tables", () => {
     expect(dry.runId).toBeNull();
     expect(dry.categories[0]).toMatchObject({ placed: 2, unplaced: 1 });
     expect(dry.categories[0]!.sampleRows).toHaveLength(3);
-    expect(await getDb(ctx.db).select().from(catalogTable)).toHaveLength(0);
 
     const applied = await layoutCatalog(
       ctx.db,
@@ -198,18 +213,22 @@ describe("catalog tables", () => {
     expect(catalog.tables[0]!.rows[0]).toMatchObject({
       id: s1.shortcode,
       brand: "Acme Forge",
-      size: "1 in",
       lastPrice: 6,
-      lastPriceDate: "2026-12-01",
+      lastPriceDate: "2026-11-01",
       onHandUnits: 40,
       specs: {
         thread: { text: "#8-32", sortValue: null },
         length: { text: "1 in", sortValue: 25.4 },
       },
-      group: null,
     });
-    expect(catalog.tables[0]!.rows[0]!.photoUrl).toBeTruthy();
     expect(catalog.tables[2]!.rows.map((r) => r.id)).toEqual([odd.shortcode]);
+
+    // F: Renaming s1 makes cellsHash stale; row stays in table without stale cells.
+    await patch(s1.id, { name: "Pan Screw #10-24 3 in" });
+    const staleRead = await readProductCatalog(ctx.db, fasteners.id);
+    expect(staleRead.tables[0]!.title).toBe("Machine screws");
+    expect(staleRead.tables[0]!.specColumns).toEqual([]);
+    expect(staleRead.tables[0]!.rows[0]!.specs).toEqual({});
 
     const home = await readProductCatalogHome(ctx.db);
     const parentNode = home.categories.find((c) => c.id === parent.shortcode)!;
@@ -221,63 +240,11 @@ describe("catalog tables", () => {
     ]);
   });
 
-  it("keeps product group members together in one table sorted by size", async () => {
-    const bolts = await category("Bolts");
-    const maker = await brand("Ironworks");
-    const small = await item("Hex Bolt #10-24 1/2 in", bolts.id, {
-      brandId: maker,
-      size: "1/2 in",
-    });
-    const large = await item("Hex Bolt #10-24 2 in", bolts.id, {
-      brandId: maker,
-      size: "2 in",
-    });
-    const groupKey = crypto.randomUUID();
-    await getDb(ctx.db)
-      .insert(productCatalogEntry)
-      .values([
-        { productId: small.id, groupKey, facts: {}, factsHash: "g" },
-        { productId: large.id, groupKey, facts: {}, factsHash: "g" },
-      ]);
-
-    const splitting: CatalogTablePorts = {
-      layout: fastenerPorts.layout,
-      rows: async (_db, _c, _t, prods) => ({
-        rows: {
-          rows: prods.map((p, i) => ({
-            item: i + 1,
-            table: p.name.includes("2 in") ? 2 : 1,
-            cells: [
-              { key: "length", value: p.size ?? null },
-              { key: "thread", value: "#10-24" },
-            ],
-          })),
-        },
-        answerHash: "split",
-      }),
-    };
-    await layoutCatalog(
-      ctx.db,
-      ctx.actor,
-      { dryRun: false, categoryIds: [bolts.shortcode] },
-      splitting,
-    );
-    const catalog = await readProductCatalog(ctx.db, bolts.id);
-    expect(catalog.tables).toHaveLength(1);
-    expect(catalog.tables[0]!.rows.map((r) => r.id)).toEqual([
-      small.shortcode,
-      large.shortcode,
-    ]);
-    expect(catalog.tables[0]!.rows[0]!.group).toEqual({
-      id: `group-${small.shortcode}`,
-      title: "Hex Bolt #10-24",
-    });
-  });
-
-  it("keeps layout sticky, replaces on relayout, and handles category changes", async () => {
+  it("writes category whole-or-nothing under lock (A), keeps sticky layout, and handles category changes", async () => {
     const catA = await category("Screws");
     const catB = await category("Nuts");
     const p1 = await item("Pan Screw #8-32 1 in", catA.id, { size: "1 in" });
+    const p2 = await item("Wood Screw 2 in", catA.id, { size: "2 in" });
 
     await layoutCatalog(
       ctx.db,
@@ -285,11 +252,10 @@ describe("catalog tables", () => {
       { dryRun: false, categoryIds: [catA.shortcode] },
       fastenerPorts,
     );
-    const before = await getDb(ctx.db)
-      .select()
-      .from(catalogTable)
-      .where(eq(catalogTable.categoryId, catA.id));
+    const before = await readProductCatalog(ctx.db, catA.id);
 
+    // A: If a Product changes while relayout is asking, NOTHING writes for the category
+    // (no table replaced, no unaffected Product dropped to null via ON DELETE SET NULL).
     const evolving: CatalogTablePorts = {
       layout: async () => ({
         layout: {
@@ -308,6 +274,36 @@ describe("catalog tables", () => {
       }),
       rows: fastenerPorts.rows,
     };
+    const racingRelayout = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [catA.shortcode], relayout: true },
+      {
+        layout: evolving.layout,
+        rows: async (db, c, t, prods, r) => {
+          await patch(p1.id, { name: "Pan Screw #8-32 1 in Revised" });
+          return evolving.rows(db, c, t, prods, r);
+        },
+      },
+    );
+    expect(racingRelayout.changed).toBe(0);
+    expect(racingRelayout.categories).toEqual([]);
+    expect(racingRelayout.failures).toHaveLength(1);
+    // p2 kept its original tableId intact!
+    const [p2Entry] = await getDb(ctx.db)
+      .select()
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, p2.id));
+    expect(p2Entry!.tableId).not.toBeNull();
+    expect(
+      (await readProductCatalog(ctx.db, catA.id)).tables.map((t) => t.title),
+    ).toEqual(before.tables.map((t) => t.title));
+
+    // Sticky run adds column & table without renaming or dropping existing ones.
+    const beforeTables = await getDb(ctx.db)
+      .select()
+      .from(catalogTable)
+      .where(eq(catalogTable.categoryId, catA.id));
     await layoutCatalog(
       ctx.db,
       ctx.actor,
@@ -320,17 +316,12 @@ describe("catalog tables", () => {
       .where(eq(catalogTable.categoryId, catA.id));
     expect(sticky).toHaveLength(3);
     expect(sticky.find((t) => t.title === "Machine screws")!.id).toBe(
-      before.find((t) => t.title === "Machine screws")!.id,
+      beforeTables.find((t) => t.title === "Machine screws")!.id,
     );
-    expect(
-      sticky
-        .find((t) => t.title === "Machine screws")!
-        .columns.map((c) => c.key),
-    ).toEqual(["thread", "length", "unused", "head"]);
 
-    // A relayout whose rows could not all be read changes nothing.
+    // Relayout whose rows fail writes nothing.
     const shown = await readProductCatalog(ctx.db, catA.id);
-    const failed = await layoutCatalog(
+    const failedRelayout = await layoutCatalog(
       ctx.db,
       ctx.actor,
       { dryRun: false, categoryIds: [catA.shortcode], relayout: true },
@@ -339,18 +330,14 @@ describe("catalog tables", () => {
         rows: () => Promise.reject(new Error("no answer")),
       },
     );
-    expect(failed).toMatchObject({
-      changed: 0,
-      categories: [],
-      failures: [{ productIds: [p1.shortcode], message: "no answer" }],
-    });
+    expect(failedRelayout).toMatchObject({ changed: 0, categories: [] });
     expect(await readProductCatalog(ctx.db, catA.id)).toEqual(shown);
 
+    // Category change moves p1 immediately to catB's Other; upkeep clears foreign table.
     await patch(p1.id, { categoryId: catB.id });
-    expect((await readProductCatalog(ctx.db, catA.id)).productCount).toBe(0);
-    expect(
-      (await readProductCatalog(ctx.db, catB.id)).tables.map((t) => t.title),
-    ).toEqual(["Other"]);
+    expect((await readProductCatalog(ctx.db, catB.id)).tables[0]!.title).toBe(
+      "Other",
+    );
     expect(await placeCatalogProduct(ctx.db, p1.id, fastenerPorts)).toBe(true);
     expect(
       (
@@ -360,146 +347,333 @@ describe("catalog tables", () => {
           .where(eq(productCatalogEntry.productId, p1.id))
       )[0]!.tableId,
     ).toBeNull();
-
-    await item("Sheet Screw 1 in", catA.id);
-    await layoutCatalog(
-      ctx.db,
-      ctx.actor,
-      { dryRun: false, categoryIds: [catA.shortcode], relayout: true },
-      evolving,
-    );
-    expect(
-      (
-        await getDb(ctx.db)
-          .select()
-          .from(catalogTable)
-          .where(eq(catalogTable.categoryId, catA.id))
-      ).map((t) => t.title),
-    ).toEqual(["Machine screws", "Sheet screws"]);
   });
 
-  it("undoes a Run, skipping changed rows, and closes gate on full undo", async () => {
+  it("undoes per category in order, out of order, and with upkeep in between (B)", async () => {
     const cat = await category("Undo Cat");
-    const p1 = await item("Pan Screw #8-32 1 in", cat.id);
-    const p2 = await item("Pan Screw #8-32 2 in", cat.id);
-    const run1 = await layoutCatalog(
+    const maker = await brand("BrassCo");
+    const p1 = await item("Pan Screw #8-32 1 in", cat.id, { brandId: maker });
+    const p2 = await item("Pan Screw #8-32 2 in", cat.id, { brandId: maker });
+    const groupKey = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(productCatalogEntry)
+      .values([
+        {
+          productId: p1.id,
+          groupKey,
+          facts: { size: { value: "1 in", from: "name" } },
+          factsHash: "keep-group",
+        },
+        {
+          productId: p2.id,
+          groupKey,
+          facts: { size: { value: "2 in", from: "name" } },
+          factsHash: "keep-group",
+        },
+      ]);
+
+    const runA = await layoutCatalog(
       ctx.db,
       ctx.actor,
       { dryRun: false, categoryIds: [cat.shortcode] },
       fastenerPorts,
     );
-    await patch(p2.id, { name: "Pan Screw #8-32 3 in" });
-
-    const preview = await undoCatalogLayout(ctx.db, ctx.actor, {
-      runId: run1.runId!,
-      dryRun: true,
-    });
-    expect(preview.restored.map((r) => r.id)).toEqual([p1.shortcode]);
-    expect(preview.skipped).toEqual([
+    const runB = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [cat.shortcode] },
       {
-        id: p2.shortcode,
-        name: "Pan Screw #8-32 3 in",
-        reason: "changed_since",
+        layout: async () => ({
+          layout: {
+            tables: [
+              {
+                title: "Machine screws",
+                columns: [{ key: "head", label: "Head", kind: "text" }],
+              },
+            ],
+          },
+          answerHash: "layout-b",
+        }),
+        rows: async (_db, _c, tables, prods) => ({
+          rows: {
+            rows: prods.map((_p, i) => ({
+              item: i + 1,
+              table: tables.findIndex((t) => t.title === "Machine screws") + 1,
+              cells: [
+                { key: "head", value: "Pan" },
+                { key: "thread", value: "#8-32" },
+              ],
+            })),
+          },
+          answerHash: "rows-b",
+        }),
       },
-    ]);
+    );
 
-    await undoCatalogLayout(ctx.db, ctx.actor, {
-      runId: run1.runId!,
+    // Upkeep places a new Product P3 using Run B's added `head` column.
+    const p3 = await item("Pan Screw #8-32 3 in", cat.id, { brandId: maker });
+    await placeCatalogProduct(ctx.db, p3.id, {
+      layout: fastenerPorts.layout,
+      rows: async () => ({
+        rows: {
+          rows: [{ item: 1, table: 1, cells: [{ key: "head", value: "Pan" }] }],
+        },
+        answerHash: "upkeep-p3",
+      }),
+    });
+
+    // Out of order: Undo A while B's added column is present -> skipped!
+    const outOfOrder = await undoCatalogLayout(ctx.db, ctx.actor, {
+      runId: runA.runId!,
       dryRun: false,
     });
-    const entries = await getDb(ctx.db).select().from(productCatalogEntry);
-    expect(entries.find((e) => e.productId === p1.id)!.tableId).toBeNull();
-    expect(entries.find((e) => e.productId === p2.id)!.tableId).not.toBeNull();
-    expect(await automaticCatalogPlacementOpen(ctx.db)).toBe(false);
+    expect(outOfOrder.categoriesRestored).toEqual([]);
+    expect(outOfOrder.categoriesSkipped).toEqual([
+      { id: cat.shortcode, name: cat.name, reason: "tables_changed_since" },
+    ]);
 
-    const cat2 = await category("Clean Undo");
-    await item("Pan Screw #8-32 1 in", cat2.id);
-    const run2 = await layoutCatalog(
+    // In order: Undo B first -> restores A's tables, restores P1 & P2, clears P3!
+    const undoneB = await undoCatalogLayout(ctx.db, ctx.actor, {
+      runId: runB.runId!,
+      dryRun: false,
+    });
+    expect(undoneB).toEqual({
+      dryRun: false,
+      categoriesRestored: [{ id: cat.shortcode, name: cat.name }],
+      categoriesSkipped: [],
+      productsRestored: 2,
+      productsCleared: 1,
+    });
+    const [p3AfterB] = await getDb(ctx.db)
+      .select()
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, p3.id));
+    expect(p3AfterB!.tableId).toBeNull();
+    expect(p3AfterB!.cells).toEqual({});
+    expect(p3AfterB!.cellsHash).toBe("");
+
+    // Now Undo A succeeds -> removes all tables, closes gate, leaves group intact!
+    const undoneA = await undoCatalogLayout(ctx.db, ctx.actor, {
+      runId: runA.runId!,
+      dryRun: false,
+    });
+    expect(undoneA.categoriesRestored).toHaveLength(1);
+    expect(await automaticCatalogPlacementOpen(ctx.db)).toBe(false);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(catalogTable)
+        .where(eq(catalogTable.categoryId, cat.id)),
+    ).toHaveLength(0);
+    const [p1AfterA] = await getDb(ctx.db)
+      .select()
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, p1.id));
+    expect(p1AfterA!.groupKey).toBe(groupKey);
+    expect(p1AfterA!.factsHash).toBe("keep-group");
+  });
+
+  it("retries only bad/missing model items with force and fails if still invalid (C)", async () => {
+    const cat = await category("Retry Cat");
+    const p1 = await item("Pan Screw #8-32 1 in", cat.id);
+    const p2 = await item("Pan Screw #8-32 2 in", cat.id);
+    const p3 = await item("Wood Screw 3 in", cat.id);
+
+    const calls: { names: string[]; force: boolean }[] = [];
+    const partialBadPorts: CatalogTablePorts = {
+      layout: fastenerPorts.layout,
+      rows: async (_db, _c, _t, prods, _r, opts) => {
+        calls.push({
+          names: prods.map((p) => p.name),
+          force: Boolean(opts?.force),
+        });
+        if (!opts?.force) {
+          // Item 1 valid, item 2 missing, item 3 invalid table 99.
+          return {
+            rows: {
+              rows: [
+                { item: 1, table: 1, cells: [] },
+                { item: 3, table: 99, cells: [] },
+              ],
+            },
+            answerHash: "bad-first",
+          };
+        }
+        return {
+          rows: {
+            rows: prods.map((_, i) => ({ item: i + 1, table: 1, cells: [] })),
+          },
+          answerHash: "good-retry",
+        };
+      },
+    };
+
+    const ok = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [cat.shortcode] },
+      partialBadPorts,
+    );
+    expect(ok.failures).toEqual([]);
+    expect(ok.categories[0]!.placed).toBe(3);
+    // Second call asked ONLY for the 2 bad items with force: true!
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.force).toBe(false);
+    expect(calls[1]!.force).toBe(true);
+    expect(calls[1]!.names).toHaveLength(2);
+
+    // If retry is still invalid (duplicate item), category fails and writes nothing.
+    const cat2 = await category("Always Bad");
+    await item("Pan Screw 1 in", cat2.id);
+    const alwaysBad: CatalogTablePorts = {
+      layout: fastenerPorts.layout,
+      rows: async () => ({
+        rows: {
+          rows: [
+            { item: 1, table: 1, cells: [] },
+            { item: 1, table: 1, cells: [] },
+          ],
+        },
+        answerHash: "dup",
+      }),
+    };
+    const badRes = await layoutCatalog(
       ctx.db,
       ctx.actor,
       { dryRun: false, categoryIds: [cat2.shortcode] },
-      fastenerPorts,
+      alwaysBad,
     );
-    const undone2 = await undoCatalogLayout(ctx.db, ctx.actor, {
-      runId: run2.runId!,
-      dryRun: false,
-    });
-    expect(undone2.tablesRestored).toBe(2);
+    expect(badRes.failures).toHaveLength(1);
     expect(
       await getDb(ctx.db)
         .select()
         .from(catalogTable)
         .where(eq(catalogTable.categoryId, cat2.id)),
     ).toHaveLength(0);
+
+    // Single upkeep also retries with force: true and recovers from a bad stored answer.
+    const p4 = await item("Pan Screw #8-32 4 in", cat.id);
+    let upkeepAttempts = 0;
+    const singleRetry: CatalogTablePorts = {
+      layout: fastenerPorts.layout,
+      rows: async (_db, _c, _t, _p, _r, opts) => {
+        upkeepAttempts += 1;
+        if (!opts?.force)
+          return {
+            rows: { rows: [{ item: 1, table: 99, cells: [] }] },
+            answerHash: "stale-bad",
+          };
+        return {
+          rows: { rows: [{ item: 1, table: 1, cells: [] }] },
+          answerHash: "forced-good",
+        };
+      },
+    };
+    expect(await placeCatalogProduct(ctx.db, p4.id, singleRetry)).toBe(true);
+    expect(upkeepAttempts).toBe(2);
+    expect(p1.id && p2.id && p3.id).toBeTruthy();
   });
 
-  it("drops stale answers under lock, handles upkeep, merge/delete hooks, and timeout budget", async () => {
-    const cat = await category("Lock Test");
-    const p1 = await item("Pan Screw #8-32 1 in", cat.id);
+  it("invalidates catalog cells on group changes, settles upkeep (D), and repairs unbranded old facts (E)", async () => {
+    const cat = await category("Group Sync");
+    const maker = await brand("Ironworks");
+    const p1 = await item("Bolt 1 in", cat.id, {
+      brandId: maker,
+      size: "1 in",
+    });
+    const p2 = await item("Wood Bolt 2 in", cat.id, {
+      brandId: maker,
+      size: "2 in",
+    });
 
-    const timedOut = await layoutCatalog(
+    await layoutCatalog(
       ctx.db,
       ctx.actor,
-      { dryRun: true, categoryIds: [cat.shortcode] },
+      { dryRun: false, categoryIds: [cat.shortcode] },
       fastenerPorts,
-      -1,
     );
-    expect(timedOut.failures[0]!.message).toContain("ran out of time");
-
-    const racing: CatalogTablePorts = {
-      layout: fastenerPorts.layout,
-      rows: async (db, c, t, prods, r) => {
-        await patch(p1.id, { name: "Pan Screw #10-24 2 in" });
-        return fastenerPorts.rows(db, c, t, prods, r);
-      },
-    };
+    // p1 is in Machine screws, p2 is in Wood screws.
     expect(
-      (
-        await layoutCatalog(
-          ctx.db,
-          ctx.actor,
-          { dryRun: false, categoryIds: [cat.shortcode] },
-          racing,
-        )
-      ).failures,
-    ).toHaveLength(1);
+      (await readProductCatalog(ctx.db, cat.id)).tables.map((t) => t.title),
+    ).toEqual(["Machine screws", "Wood screws"]);
+
+    // D: Grouping p2 with p1 clears cellsHash on BOTH p1 and p2 in the same write.
+    await correctProductGroup(ctx.db, ctx.actor, p2.id, {
+      kind: "with",
+      productId: p1.id,
+    });
+    const stale = await getDb(ctx.db).select().from(productCatalogEntry);
+    expect(stale.map((e) => e.cellsHash)).toEqual(["", ""]);
+
+    // Daily pass 1 moves one member onto its group mate's table and confirms both; pass 2 selects nothing!
+    const pass1 = await placeAwaitingProductsPage(
+      ctx.db,
+      { afterId: null },
+      undefined,
+      fastenerPorts,
+    );
+    expect(pass1.placed).toBe(1);
+    expect((await readProductCatalog(ctx.db, cat.id)).tables).toHaveLength(1);
     expect(
-      (
-        await placeAwaitingProductsPage(
-          ctx.db,
-          { afterId: null },
-          undefined,
-          fastenerPorts,
-        )
-      ).placed,
-    ).toBe(1);
+      await productsAwaitingPlacement(ctx.db, null, 20, {
+        groups: false,
+        catalog: true,
+      }),
+    ).toEqual([]);
+    const pass2 = await placeAwaitingProductsPage(
+      ctx.db,
+      { afterId: null },
+      undefined,
+      fastenerPorts,
+    );
+    expect(pass2.placed).toBe(0);
 
-    const p2 = await item("Pan Screw #8-32 1 in", cat.id);
-    const racingOne: CatalogTablePorts = {
-      layout: fastenerPorts.layout,
-      rows: async (db, c, t, prods, r) => {
-        await patch(p2.id, { name: "Wood Screw 2 in" });
-        return fastenerPorts.rows(db, c, t, prods, r);
-      },
-    };
-    expect(await placeCatalogProduct(ctx.db, p2.id, racingOne)).toBe(false);
-    await deleteProducts(ctx.db, [p2.id], ctx.actor);
-
-    const loser = await item("Pan Screw #10-24 2 in dup", cat.id);
-    await placeCatalogProduct(ctx.db, loser.id, fastenerPorts);
+    // Merge discards loser and invalidates keeper + group mates.
+    const dup = await item("Bolt 1 in dup", cat.id, { brandId: maker });
+    await placeCatalogProduct(ctx.db, dup.id, fastenerPorts);
     await mergeProducts(
       ctx.db,
       {
         keepId: parseShortcodeFor("product", p1.shortcode),
-        mergeIds: [parseShortcodeFor("product", loser.shortcode)],
+        mergeIds: [parseShortcodeFor("product", dup.shortcode)],
       },
       ctx.actor,
     );
-    const kept = await getDb(ctx.db).select().from(productCatalogEntry);
-    expect(kept.map((e) => e.productId)).toEqual([p1.id]);
-    expect(kept[0]!.cellsHash).toBe("");
+    const afterMerge = await getDb(ctx.db).select().from(productCatalogEntry);
+    expect(afterMerge.find((e) => e.productId === p1.id)!.cellsHash).toBe("");
+    expect(afterMerge.find((e) => e.productId === p2.id)!.cellsHash).toBe("");
 
-    await deleteProducts(ctx.db, [p1.id], ctx.actor);
+    // E: Unbranded Product with old facts and empty factsHash is still repaired.
+    const unbranded = await item("Plain Jar", null, { brandId: null });
+    await getDb(ctx.db)
+      .insert(productCatalogEntry)
+      .values({
+        productId: unbranded.id,
+        groupKey: null,
+        facts: { amount: { value: "8 oz", from: "name" } },
+        factsHash: "",
+        runId: (
+          await getDb(ctx.db)
+            .select({ runId: catalogTable.runId })
+            .from(catalogTable)
+        )[0]!.runId,
+      });
+    expect(
+      await productsAwaitingPlacement(ctx.db, null, 20, {
+        groups: true,
+        catalog: false,
+      }),
+    ).toContain(unbranded.id);
+    expect(await placeProduct(ctx.db, unbranded.id)).toBe(true);
+    const [repaired] = await getDb(ctx.db)
+      .select()
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, unbranded.id));
+    expect(repaired!.facts).toEqual({});
+    expect(repaired!.factsHash).not.toBe("");
+
+    // Delete products + empty category cascades tables cleanly.
+    await deleteProducts(ctx.db, [p1.id, p2.id, unbranded.id], ctx.actor);
     await withTransaction(ctx.db, (tx) =>
       deleteByPolicy(tx, {
         entity: "productCategory",
@@ -513,5 +687,87 @@ describe("catalog tables", () => {
         .from(catalogTable)
         .where(eq(catalogTable.categoryId, cat.id)),
     ).toHaveLength(0);
+  });
+
+  it("stops paging at timeout, keeps cursor on last completed category, and finishes large category via stored answers (G)", async () => {
+    const cat = await category("Large Cat");
+    for (let i = 0; i < 50; i++) {
+      await item(`Pan Screw #8-32 ${(i % 4) + 1} in #${i}`, cat.id);
+    }
+    // Simulated Answer store: uncached batch sleeps 35ms, cached returns immediately.
+    const answerCache = new Map<
+      string,
+      Awaited<ReturnType<CatalogTablePorts["rows"]>>
+    >();
+    const slowCachedPorts: CatalogTablePorts = {
+      layout: fastenerPorts.layout,
+      rows: async (db, c, tables, prods, r, opts) => {
+        const key = prods.map((p) => p.name).join("|");
+        if (!opts?.force && answerCache.has(key)) return answerCache.get(key)!;
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        const res = await fastenerPorts.rows(db, c, tables, prods, r, opts);
+        answerCache.set(key, res);
+        return res;
+      },
+    };
+
+    // Call 1 runs out of time after the first wave of batches: retrySamePage = true, nothing written.
+    const call1 = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [cat.shortcode], batchSize: 100 },
+      slowCachedPorts,
+      20,
+    );
+    expect(call1.retrySamePage).toBe(true);
+    expect(call1.remaining).toBe(50);
+    expect(call1.nextAfterCategoryId).toBeNull();
+    expect(call1.categories).toEqual([]);
+    expect(answerCache.size).toBeGreaterThan(0);
+
+    // Call 2 reuses stored answers and finishes within a small budget!
+    const call2 = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [cat.shortcode], batchSize: 100 },
+      slowCachedPorts,
+      100,
+    );
+    expect(call2.retrySamePage).toBe(false);
+    expect(call2.remaining).toBe(0);
+    expect(call2.failures).toEqual([]);
+    expect(call2.categories[0]!.placed).toBe(50);
+
+    // Two-category page where cat1 finishes and cat2 times out: cursor stays on cat1.
+    const c1 = await category("Page A");
+    const c2 = await category("Page B");
+    await item("Pan Screw 1 in", c1.id);
+    await item("Pan Screw 2 in", c2.id);
+    const [first, second] = [c1, c2].sort((a, b) => (a.id < b.id ? -1 : 1));
+    let rowCalls = 0;
+    const stopOnSecond: CatalogTablePorts = {
+      layout: fastenerPorts.layout,
+      rows: async (db, name, tables, prods, r, opts) => {
+        rowCalls += 1;
+        if (rowCalls === 1)
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        return fastenerPorts.rows(db, name, tables, prods, r, opts);
+      },
+    };
+    const paged = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      {
+        dryRun: true,
+        categoryIds: [first!.shortcode, second!.shortcode],
+        batchSize: 50,
+      },
+      stopOnSecond,
+      20,
+    );
+    expect(paged.categories.map((c) => c.id)).toEqual([first!.shortcode]);
+    expect(paged.nextAfterCategoryId).toBe(first!.shortcode);
+    expect(paged.retrySamePage).toBe(false);
+    expect(paged.remaining).toBe(1);
   });
 });

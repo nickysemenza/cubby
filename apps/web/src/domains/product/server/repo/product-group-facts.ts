@@ -23,7 +23,12 @@ type FactSource = "name" | "size" | "color";
 export type VerifiedValue = { value: string; from: FactSource };
 
 const plain = (text: string) =>
-  text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+  text
+    .normalize("NFKC")
+    .replaceAll("\u2044", "/")
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .trim();
 
 /** Whole words only: "red" is not stated by "shredded", nor "6" by "16". */
 function statesWords(text: string | null, words: string): boolean {
@@ -316,8 +321,11 @@ function parseLengthMm(raw: string): number | null {
 }
 
 const firstNumber = (raw: string): number | null => {
-  const m = /(?<![a-z])-?(?:\d+(?:\.\d+)?|\.\d+)/iu.exec(expandFractions(raw));
-  const n = m ? Number(m[0]) : NaN;
+  const text = expandFractions(raw.normalize("NFKC").replaceAll("\u2044", "/"));
+  const metric = /(?<![a-z\d.])m(\d+(?:\.\d+)?)(?![a-wyz\d])/iu.exec(text);
+  const m =
+    metric ?? /(?<![a-z\d./])-?(?:\d+(?:\.\d+)?|\.\d+)(?!\s*\/)/iu.exec(text);
+  const n = m ? Number(metric ? m[1] : m[0]) : NaN;
   return Number.isFinite(n) ? n : null;
 };
 
