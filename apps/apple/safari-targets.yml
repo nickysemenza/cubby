@@ -76,6 +76,7 @@ targetTemplates:
           mkdir -p "${dest}"
           rm -rf "${dest}/wasm" "${dest}/icons"
           cp -R "${src}/." "${dest}/"
+          sed "s/__CUBBY_APP_BUILD__/${CURRENT_PROJECT_VERSION}/" "${src}/options.html" > "${dest}/options.html"
 targets:
   CubbySafariExtension-iOS:
     templates: [CubbySafariExtension]

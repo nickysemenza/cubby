@@ -1,3 +1,5 @@
+import { sourceFileUrl } from "@cubby/schemas/values/repository";
+
 export function docSlug(path: string): string {
   return path.replace(/\.md$/, "").replaceAll("/", "--").toLowerCase();
 }
@@ -16,5 +18,5 @@ export function resolveDocHref(href: string, sourcePath: string): string {
     return `/docs/${docSlug(target.slice("docs/guide/".length))}${resolved.hash}`;
   }
 
-  return `https://github.com/nickysemenza/cubby/blob/main/${target}${resolved.hash}`;
+  return `${sourceFileUrl(target)}${resolved.hash}`;
 }
