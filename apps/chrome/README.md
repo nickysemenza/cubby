@@ -188,7 +188,8 @@ When Pi queues a command, Cubby signals connected Chrome browsers for the
 member who started the Run. No Cubby tab needs to be open. The signal carries
 only a revision. Capture checks for commands with its existing grant, even
 during quiet hours for a manual Run. The signal never starts a parcel check. If the connection drops, Capture checks for a missed signal
-on reconnect and keeps its regular minute alarm outside quiet hours.
+on reconnect and keeps its regular minute alarm outside quiet hours. After
+repeated failures it tries again every 15 minutes, including overnight.
 
 When a store asks a Run for a sign-in or a check, Capture leaves that page open
 in the background, one per site, and stops using the tab. **Open the site**

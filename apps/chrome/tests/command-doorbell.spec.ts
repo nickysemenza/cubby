@@ -472,6 +472,52 @@ test("closes the doorbell while activating a staged update and reconnects if act
   }
 });
 
+test("restores a doorbell whose retries ran out during quiet hours", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    const hour = new Date().getUTCHours();
+    mock.setConfig((config) => {
+      config.quietHours = {
+        timeZone: "UTC",
+        startHour: hour,
+        endHour: (hour + 2) % 24,
+      };
+    });
+    await harness.serve(ORDER_ONE, orderHtml("501234"));
+    mock.doorbell.setRejectStatus(400);
+
+    const options = await connect(harness);
+    await options.close();
+    await expect
+      .poll(() => mock.doorbell.attempts.length, { timeout: 10_000 })
+      .toBe(3);
+    mock.doorbell.setRejectStatus(null);
+
+    // The minute alarm stays silent overnight.
+    await fireAlarm(harness, "cubby-tasks");
+    await quiet(500);
+    expect(mock.doorbell.attempts).toHaveLength(3);
+
+    const pollsBefore = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-config");
+    await expect.poll(() => mock.doorbell.connections.length).toBe(1);
+    expect(mock.callsTo("commands/next")).toHaveLength(pollsBefore);
+
+    // An open connection is left alone.
+    await fireAlarm(harness, "cubby-config");
+    await quiet(500);
+    expect(mock.doorbell.attempts).toHaveLength(4);
+
+    queueReadCommand(mock, ORDER_ONE);
+    expect(mock.doorbell.ring()).toBe(1);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]?.outcome).toBe("completed");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("avoids noisy retries when doorbell is unsupported and preserves minute alarm fallback", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
