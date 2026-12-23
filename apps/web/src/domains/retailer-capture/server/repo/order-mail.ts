@@ -12,18 +12,7 @@ import {
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import {
-  and,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  lt,
-  ne,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
 
 import {
   hydrateRetainedMailRows,
@@ -87,33 +76,38 @@ const currentKeys = sql<
  */
 async function storeMails(tx: Database, { loaded, target }: Scope) {
   const { member, run } = loaded;
-  const linked = sql<boolean>`${email.id} IN (SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source)`;
+  const linkedIds = sql`SELECT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`;
+  const linked = sql<boolean>`${email.id} IN (${linkedIds})`;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
   const vendorIds = [
     target.vendorId,
     ...(await loadSiblingVendorIds(tx, target.vendorId)),
   ];
-  const names = (key: SQL) => sql`coalesce(${currentKeys} ? (${key}), false)`;
-  const unbound = target.date
-    ? and(
-        gte(email.receivedAt, day(-ORDER_BANK_MATCH_WINDOW_DAYS)),
-        lt(email.receivedAt, day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)),
-        target.orderId
-          ? names(sql`${normalizeOrderKey(target.orderId)}`)
-          : sql`NOT EXISTS (SELECT 1 FROM ${purchase} WHERE ${notDeleted("Purchase")} AND ${and(
-              ne(purchase.id, target.id),
-              inArray(purchase.vendorId, vendorIds),
-              isNotNull(purchase.orderId),
-              names(normalizedOrderIdSql(purchase.orderId)),
-            )})`,
-        sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
-        freeReceipt,
-      )
-    : sql`false`;
   const own = and(
     eq(email.ledgerPartyId, member.ledgerPartyId),
     notDeleted(email),
+  );
+  const near = target.date
+    ? and(
+        gte(email.receivedAt, day(-ORDER_BANK_MATCH_WINDOW_DAYS)),
+        lt(email.receivedAt, day(ORDER_BANK_MATCH_WINDOW_DAYS + 1)),
+      )
+    : sql`false`;
+  // Uncorrelated, so the store's orders are read once and not for every mail.
+  const otherOrders = sql`ARRAY(SELECT ${normalizedOrderIdSql(purchase.orderId)} FROM ${purchase} WHERE ${and(
+    notDeleted(purchase),
+    ne(purchase.id, target.id),
+    inArray(purchase.vendorId, vendorIds),
+    isNotNull(purchase.orderId),
+  )})`;
+  const unbound = and(
+    near,
+    sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
+    target.orderId
+      ? sql`coalesce(${currentKeys} ? ${normalizeOrderKey(target.orderId)}, false)`
+      : sql`NOT coalesce(${currentKeys} ?| ${otherOrders}, false)`,
+    freeReceipt,
   );
   const rows = await repositoryQueries(tx)
     .select({
@@ -138,7 +132,12 @@ async function storeMails(tx: Database, { loaded, target }: Scope) {
     .from(email)
     .leftJoin(orderMail, retainedMailJoin)
     .where(
-      and(own, or(and(linked, isNotNull(orderMail.contentObjectKey)), unbound)),
+      and(
+        own,
+        // Implied by the next condition, whose OR can use no index.
+        sql`${email.id} IN (${linkedIds} UNION ALL SELECT ${email.id} FROM ${email} WHERE ${and(own, near)})`,
+        or(and(linked, isNotNull(orderMail.contentObjectKey)), unbound),
+      ),
     )
     .orderBy(email.id);
   const senders = await senderProofVendors(
