@@ -138,6 +138,41 @@ export const vetoBetween = (
     corrections.vetoed.get(a)?.has(b) || corrections.vetoed.get(b)?.has(a),
   );
 
+export type GroupPairCorrection = {
+  subject: ProductId;
+  other: ProductId;
+  /** Kept apart, rather than held together. */
+  apart: boolean;
+};
+
+/**
+ * Newest first, each correction applies unless a newer one already says
+ * otherwise: nobody is both held together, however indirectly, and kept apart.
+ * A Product held in no group holds nobody, whoever was told to belong with it.
+ */
+export function correctionsInForce(
+  none: ReadonlySet<ProductId>,
+  newestFirst: readonly GroupPairCorrection[],
+): GroupCorrections {
+  const assigned = new Map<ProductId, ProductId>();
+  const vetoed = new Map<ProductId, Set<ProductId>>();
+  const inForce = { none, assigned, vetoed };
+  for (const { subject, other, apart } of newestFirst) {
+    const held = heldWith(inForce, subject);
+    if (apart) {
+      if (!held.has(other))
+        vetoed.set(subject, (vetoed.get(subject) ?? new Set()).add(other));
+    } else if (!none.has(subject) && !none.has(other)) {
+      const joining = [...heldWith(inForce, other)];
+      if (
+        ![...held].some((a) => joining.some((b) => vetoBetween(inForce, a, b)))
+      )
+        assigned.set(subject, other);
+    }
+  }
+  return inForce;
+}
+
 /**
  * The corrections naming any of these Products, in a comparable form. An
  * answer applies only while they still read as they did when it was asked.
@@ -274,14 +309,14 @@ export function settleSet(
 
 /**
  * Each group's key. The group most of a key's holders are in keeps it, so an
- * unchanged group is not rewritten, but only when nobody outside these groups
- * holds that key (`heldElsewhere`). Any other group gets a new random key, so
- * a key never comes to name a different group.
+ * unchanged group is not rewritten, but only when nobody of the brand outside
+ * these groups holds that key (`heldElsewhere`). Any other group gets a new
+ * random key, so a key never comes to name a different group.
  */
 export function keysForSplit(
   groups: readonly (readonly ProductId[])[],
   current: ReadonlyMap<ProductId, string>,
-  heldElsewhere: ReadonlySet<string>,
+  heldElsewhere: ReadonlySet<string> = new Set(),
 ): Map<ProductId, string> {
   const claims = groups
     .flatMap((group, index) => {
@@ -318,7 +353,6 @@ export function settleAround(
   id: ProductId,
   corrections: GroupCorrections,
   current: ReadonlyMap<ProductId, string>,
-  heldElsewhere: ReadonlySet<string>,
   keep?: ProductId,
 ): Map<ProductId, string | null> {
   const held = [...heldWith(corrections, id)];
@@ -329,11 +363,7 @@ export function settleAround(
     ),
     ...held.filter((member) => !current.has(member)).map((member) => [member]),
   ];
-  const keys = keysForSplit(
-    settleGroups(groups, corrections, keep),
-    current,
-    heldElsewhere,
-  );
+  const keys = keysForSplit(settleGroups(groups, corrections, keep), current);
   return new Map(
     groups.flat().map((member) => [member, keys.get(member) ?? null]),
   );

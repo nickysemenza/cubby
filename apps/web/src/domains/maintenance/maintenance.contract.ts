@@ -108,7 +108,7 @@ export const maintenanceContract = defineContract(
     }),
     groupProducts: mutation({
       description:
-        "Group Products that are the same maker's same item in other package amounts, counts, sizes, colors or flavors, cutting existing groups again. Only Products of one brand are compared. dryRun (default true) returns every group it would leave with its member names and writes no group; it does keep the model's answers, so applying the same page asks nothing new. A real call is one Run, returned as runId, that undoProductGroups reverses. Corrections made with product_enrichment.correct_group always win. Limit it with brandIds or productIds; pass nextAfterProductId as afterProductId until it is null.",
+        "Group Products that are the same maker's same item in other package amounts, counts, sizes, colors or flavors, cutting existing groups again. Only Products of one brand are compared. dryRun (default true) returns every group it would leave with its member names and writes no group; it does keep the model's answers, so applying the same page asks nothing new. A real call is one Run, returned as runId, that undoProductGroups reverses. Corrections made with product_enrichment.correct_group always win. Limit it with brandIds or productIds; pass nextAfterBrandId as afterBrandId until it is null.",
       input: groupProductsInputSchema,
       output: groupProductsOutSchema,
       invalidates: ["maintenance", "product", "runOnly"],

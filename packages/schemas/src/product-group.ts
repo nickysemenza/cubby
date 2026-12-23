@@ -104,7 +104,7 @@ export const groupProductsOutSchema = z.object({
   /** The batch to pass to `undoProductGroups`; null when nothing was written. */
   runId: runShortcode.nullable(),
   scanned: count,
-  /** Entries written, or that would be written. */
+  /** Products whose group or facts change; every one scanned gets an entry. */
   changed: count,
   groups: z.array(
     z.object({
@@ -139,8 +139,6 @@ const productGroupUndoSkip = z.enum([
   "changed_since",
   "held_by_correction",
   "product_removed",
-  /** It no longer has the brand it had, or has none to be grouped under. */
-  "brand_changed",
   /** Its name or columns no longer state the facts it would get back. */
   "facts_changed",
   /** The group it would return to now holds a Product it was not with. */

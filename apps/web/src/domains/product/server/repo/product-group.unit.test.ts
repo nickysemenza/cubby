@@ -5,6 +5,7 @@ import { comparableUnitPrices, verifiedFacts } from "./product-group-facts";
 import {
   candidateSets,
   cleanSplit,
+  correctionsInForce,
   keysForSplit,
   MAX_CANDIDATES,
   nameWords,
@@ -94,6 +95,22 @@ describe("product group facts", () => {
     ).toBe(0);
   });
 
+  it("reads a fraction, and never a nutrition claim, as the amount", () => {
+    const prices = comparableUnitPrices([
+      priced("a", 2, { amount: "1/2 oz" }),
+      priced(
+        "b",
+        4,
+        { amount: "2 oz" },
+        "Quillmoor Oat Bar, 11g protein, 2 oz",
+      ),
+      priced("c", 3, { amount: "11g" }, "Quillmoor Oat Bar, 11g protein"),
+    ]);
+    expect(prices.get("a")?.price).toBeCloseTo(4, 5);
+    expect(prices.get("b")?.price).toBeCloseTo(2, 5);
+    expect(prices.has("c")).toBe(false);
+  });
+
   it("does not price a pack as one of its pieces", () => {
     const prices = comparableUnitPrices([
       priced("a", 12, { amount: "1 oz" }, "Quillmoor Lamp Oil, 12 x 1 oz"),
@@ -105,6 +122,35 @@ describe("product group facts", () => {
 });
 
 describe("product group plan", () => {
+  it("applies corrections newest first and drops what they contradict", () => {
+    const pair = (subject: ProductId, other: ProductId, apart = false) => ({
+      subject,
+      other,
+      apart,
+    });
+    const inForce = (...newestFirst: ReturnType<typeof pair>[]) => {
+      const { assigned, vetoed } = correctionsInForce(new Set(), newestFirst);
+      return {
+        together: [...assigned],
+        apart: [...vetoed].map(([subject, others]) => [subject, ...others]),
+      };
+    };
+    expect(inForce(pair(a, b), pair(b, c), pair(a, c, true))).toEqual({
+      together: [
+        [a, b],
+        [b, c],
+      ],
+      apart: [],
+    });
+    expect(inForce(pair(a, c, true), pair(b, c), pair(a, b))).toEqual({
+      together: [[b, c]],
+      apart: [[a, c]],
+    });
+    expect(correctionsInForce(new Set([b]), [pair(a, b)]).assigned.size).toBe(
+      0,
+    );
+  });
+
   it("drops a Product the model put in two groups", () => {
     expect(
       cleanSplit(
@@ -146,7 +192,7 @@ describe("product group plan", () => {
       [a, d],
       [b, c],
     ];
-    const keys = keysForSplit(split, current, new Set());
+    const keys = keysForSplit(split, current);
     expect([keys.get(b), keys.get(c)]).toEqual(["old", "old"]);
     expect(keys.get(a)).toBe(keys.get(d));
     expect(keys.get(a)).not.toBe("old");
@@ -169,7 +215,7 @@ describe("product group plan", () => {
       ],
     });
     for (const start of [a, b, d]) {
-      const keys = settleAround(start, chain, current, new Set());
+      const keys = settleAround(start, chain, current);
       expect(new Set(keys.values()).size).toBe(1);
       expect(keys.size).toBe(4);
     }

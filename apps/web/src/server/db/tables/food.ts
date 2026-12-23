@@ -144,14 +144,14 @@ export const productCatalogEntry = pgTable(
   "ProductCatalogEntry",
   {
     productId: uuid("productId").primaryKey().$type<ProductId>(),
-    /** A random key made with the group and never reused, read within one brand; null is ungrouped. */
+    /** A random key made with the group and never reused. A group is a brand and a key; null is ungrouped. */
     groupKey: uuid("groupKey"),
     facts: jsonb("facts").$type<ProductGroupFacts>().notNull().default({}),
     /** Hash of the Product columns this row was placed from; stale when they move on. */
     factsHash: text("factsHash").notNull(),
     /** The `Answer` that placed it; null when no model was asked. */
     answerHash: text("answerHash"),
-    /** The backfill Run that wrote it; null for automatic placement and corrections. */
+    /** The last backfill Run that changed it and was not undone. Any at all lets Cubby place Products by itself. */
     runId: uuid("runId").$type<RunId>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),

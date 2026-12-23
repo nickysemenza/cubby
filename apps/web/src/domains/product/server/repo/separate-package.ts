@@ -67,7 +67,8 @@ type DeclaredSize = {
   counts: number[];
 };
 
-function declaredSize(fields: PackageFields): DeclaredSize {
+/** Every net weight, volume and count an item's own words state. */
+export function declaredSize(fields: PackageFields): DeclaredSize {
   const texts = [fields.name, ...(fields.aliases ?? []), fields.size].flatMap(
     (text) => (text ? [packageText(text)] : []),
   );

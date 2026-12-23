@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/product-group";
 
 import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
+import { declaredSize } from "~/domains/product/server/repo/separate-package";
 import { formatPerUnitPrice } from "~/lib/unit-price-format";
 
 type FactColumns = { name: string; size: string | null; color: string | null };
@@ -103,28 +104,38 @@ export function comparableUnitPrices(
   for (const member of members) {
     if (!member.price || member.price <= 0) continue;
     const { amount, count } = member.facts;
-    const stated = extractNetQuantities([member.name, member.size]);
-    const counts = [...stated].filter(([key]) => isCount(key));
+    const { quantities, weights, counts } = declaredSize({
+      name: member.name,
+      size: member.size,
+      aliases: null,
+    });
     if (count) {
-      const [only] = counts;
-      if (only && counts.length === 1 && only[1].length === 1)
+      const [only, ...others] = [...quantities].filter(([key]) => isCount(key));
+      const [pieces, ...more] = only?.[1] ?? [];
+      if (
+        only &&
+        pieces &&
+        ![...others, ...more].length &&
+        counts.every((n) => n === pieces)
+      )
         add(
           `${only[0]}:${amount ? plain(amount.value) : ""}`,
           "each",
           member,
-          only[1][0]!,
+          pieces,
         );
       continue;
     }
     // A pack whose count is not one of its facts leaves each-or-total open.
-    if (!amount || counts.some(([, values]) => values.some((n) => n !== 1)))
-      continue;
-    const mass = stated.get("mass");
-    const volume = stated.get("volume");
-    if (mass?.length === 1)
-      add("mass", "oz", member, mass[0]! / GRAMS_PER_OUNCE);
-    if (volume?.length === 1)
-      add("volume", "fl oz", member, volume[0]! / ML_PER_FLUID_OUNCE);
+    if (!amount || counts.length) continue;
+    const only = (dimension: string) => {
+      const values = weights.filter(([key]) => key === dimension);
+      return values.length === 1 ? values[0]![1] : null;
+    };
+    const mass = only("mass");
+    const volume = only("volume");
+    if (mass) add("mass", "oz", member, mass / GRAMS_PER_OUNCE);
+    if (volume) add("volume", "fl oz", member, volume / ML_PER_FLUID_OUNCE);
   }
   // Mass is inserted before volume for a bare "oz", so a tie reads as weight.
   let best: { unit: UnitPrice["unit"]; rows: Quantity[] } | null = null;

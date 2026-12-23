@@ -3,15 +3,15 @@
  * daily pass finds behind, and the operator's full regrouping.
  *
  * The model only splits a candidate set. What it may change is decided under
- * the group lock from rows read again there: an answer is dropped when a Product
+ * the money lock from rows read again there: an answer is dropped when a Product
  * it would write, its entry or a correction naming it has changed since.
  */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import type { ProductId, RunId, VendorId } from "@cubby/schemas/identifiers";
 import type { ProductGroupFactKey } from "@cubby/schemas/product-group";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { partition } from "es-toolkit";
 
-import { withProductGroups } from "~/domains/product/server/repo/product-group-entry";
 import { verifiedFacts } from "~/domains/product/server/repo/product-group-facts";
 import {
   candidateSets,
@@ -27,9 +27,10 @@ import {
   type GroupCorrections,
 } from "~/domains/product/server/repo/product-group-plan";
 import {
+  automaticPlacementOpen,
   currentKeys,
+  groupWrite,
   keptFacts,
-  keysHeldOutsideBrand,
   loadAllGroupInputs,
   loadBrandInputs,
   loadGroupCorrections,
@@ -154,15 +155,18 @@ const withWords = (rows: readonly GroupInput[]) =>
  * Place one Product. Only its own membership moves; ungrouped siblings may
  * start a group with it, but nobody else leaves the group they are in. A
  * correction moves everyone it holds together. A dropped answer is not asked
- * again here: the Product stays stale for the daily pass.
+ * again here: the Product stays stale for the daily pass. Does nothing until
+ * {@link automaticPlacementOpen}.
  */
 export async function placeProduct(
   db: Database,
   id: ProductId,
   ports: ProductGroupPorts = productGroupPorts,
 ): Promise<boolean> {
+  if (!(await automaticPlacementOpen(db))) return false;
   const row = await loadGroupInput(db, id);
   if (!row || row.entry?.factsHash === row.inputsHash) return false;
+  if (!row.brandId && !row.entry) return false;
   const before = await loadGroupCorrections(db);
   const decided = before.none.has(id) || heldWith(before, id).size > 1;
   const peers =
@@ -174,12 +178,10 @@ export async function placeProduct(
           ),
         )
       : [];
-  // Nothing to say about a Product that is alone and never had an entry.
-  if (!peers.length && !row.entry && !decided) return false;
   const asked = [row, ...peers].sort((a, b) => (a.id < b.id ? -1 : 1));
   const answered = await answerSet(db, asked, null, ports);
 
-  return withProductGroups(db, async (tx) => {
+  return groupWrite(db, async (tx) => {
     const fresh = new Map(
       (row.brandId
         ? await loadBrandInputs(tx, [row.brandId])
@@ -188,9 +190,11 @@ export async function placeProduct(
     );
     const own = fresh.get(id);
     const corrections = await loadGroupCorrections(tx);
+    // An undo or an edit may have landed while the model was answering.
     if (
       !own ||
       !unmoved(row, own) ||
+      !(await automaticPlacementOpen(tx)) ||
       correctionsTouching(corrections, [id]) !==
         correctionsTouching(before, [id])
     )
@@ -199,15 +203,10 @@ export async function placeProduct(
     const write = async (placements: GroupPlacement[]) =>
       (await writePlacements(tx, systemActor(), null, placements, current)) > 0;
 
-    if (decided && row.brandId) {
-      const keys = settleAround(
-        id,
-        corrections,
-        current,
-        await keysHeldOutsideBrand(tx, row.brandId),
+    if (decided)
+      return write(
+        settledPlacements(id, fresh, settleAround(id, corrections, current)),
       );
-      return write(settledPlacements(id, fresh, keys));
-    }
 
     const usable = new Set(
       asked.flatMap((peer) =>
@@ -276,6 +275,8 @@ export async function placeAwaitingProductsPage(
   failures: Error[];
   nextAfterId: ProductId | null;
 }> {
+  if (!(await automaticPlacementOpen(db)))
+    return { placed: 0, failures: [], nextAfterId: null };
   const ids = await productsAwaitingPlacement(db, afterId, limit);
   let placed = 0;
   const failures: Error[] = [];
@@ -302,12 +303,11 @@ type AnsweredSet = { set: readonly GroupInput[]; answered: Answered };
 
 /**
  * One brand's placements, all its sets keyed together: two sets can never
- * claim one key, and a key someone outside them still holds is not claimed.
+ * claim one key, and a key someone in an unanswered set holds is not claimed.
  */
 function regroup(
   sets: readonly AnsweredSet[],
   brandRows: readonly GroupInput[],
-  heldOutsideBrand: ReadonlySet<string>,
   corrections: GroupCorrections,
 ): GroupPlacement[] {
   const planned = new Set(sets.flatMap(({ set }) => set.map((row) => row.id)));
@@ -320,12 +320,11 @@ function regroup(
       ),
     ),
     currentKeys(brandRows),
-    new Set([
-      ...heldOutsideBrand,
-      ...brandRows.flatMap((row) =>
+    new Set(
+      brandRows.flatMap((row) =>
         planned.has(row.id) ? [] : (row.entry?.groupKey ?? []),
       ),
-    ]),
+    ),
   );
   return sets.flatMap(({ set, answered }) =>
     set.map((row) => ({
@@ -353,8 +352,7 @@ function brandSets(
   rows: readonly GroupInput[],
   corrections: GroupCorrections,
 ): GroupInput[][] {
-  const alone = (row: GroupInput) =>
-    !row.brandId || corrections.none.has(row.id);
+  const alone = (row: GroupInput) => corrections.none.has(row.id);
   return [
     ...rows.filter(alone).map((row) => [row]),
     ...candidateSets(
@@ -367,10 +365,11 @@ function brandSets(
 
 /**
  * Regroup one page of whole brands, the only place existing groups are cut
- * again. Brands page in id order, so no edit moves a Product past the cursor
- * except to a brand whose own job places it. A dry run returns every group it
- * would leave and writes nothing but the model's `Answer`s, so applying the
- * same page asks nothing new.
+ * again. Every Product examined gets an entry, so one without was never placed.
+ * Brands page in id order, so no edit moves a Product past the cursor except to
+ * a brand whose own job places it. A dry run returns every group it would leave
+ * and writes nothing but the model's `Answer`s, so applying the same page asks
+ * nothing new.
  */
 export async function regroupProducts(
   db: Database,
@@ -385,25 +384,22 @@ export async function regroupProducts(
   ports: ProductGroupPorts = productGroupPorts,
 ): Promise<RegroupPage> {
   const corrections = await loadGroupCorrections(db);
-  // Products that lost their brand come first, under no brand id.
-  const brands = new Map<VendorId | null, GroupInput[]>();
+  const brands = new Map<VendorId, GroupInput[]>();
   for (const row of await loadAllGroupInputs(db))
-    brands.set(row.brandId, [...(brands.get(row.brandId) ?? []), row]);
+    if (row.brandId)
+      brands.set(row.brandId, [...(brands.get(row.brandId) ?? []), row]);
   const wantedBrands = input.brandIds && new Set(input.brandIds);
   const wantedIds = input.productIds && new Set(input.productIds);
   const work = [...brands]
     .filter(
       ([brandId]) =>
-        (!wantedBrands || wantedBrands.has(brandId ?? "")) &&
-        (!input.afterBrandId || (brandId ?? "") > input.afterBrandId),
+        (!wantedBrands || wantedBrands.has(brandId)) &&
+        (!input.afterBrandId || brandId > input.afterBrandId),
     )
-    .sort(([a], [b]) => ((a ?? "") < (b ?? "") ? -1 : 1))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
     .flatMap(([brandId, rows]) => {
       const sets = brandSets(rows, corrections).filter(
-        (set) =>
-          // One Product on its own matters only if it must leave a group.
-          (set.length > 1 || set[0]?.entry?.groupKey) &&
-          (!wantedIds || set.some((row) => wantedIds.has(row.id))),
+        (set) => !wantedIds || set.some((row) => wantedIds.has(row.id)),
       );
       const size = sets.reduce((sum, set) => sum + set.length, 0);
       return size ? [{ brandId, rows, sets, size }] : [];
@@ -463,47 +459,42 @@ export async function regroupProducts(
       const answered = answers.get(set);
       return answered ? [{ set, answered }] : [];
     });
-    const placements = input.dryRun
-      ? regroup(
-          answeredSets,
-          rows,
-          brandId ? await keysHeldOutsideBrand(db, brandId) : new Set(),
-          corrections,
-        )
-      : await withProductGroups(db, async (tx) => {
-          const now = brandId
-            ? await loadBrandInputs(tx, [brandId])
-            : await loadGroupInputs(
-                tx,
-                rows.map((row) => row.id),
-              );
-          const fresh = new Map(now.map((row) => [row.id, row]));
-          const latest = await loadGroupCorrections(tx);
-          // A set holds everyone its corrections connect, so one that reads
-          // the same still reaches nobody outside it.
-          const usable = answeredSets.filter(({ set }) => {
-            const ids = set.map((row) => row.id);
-            const same =
-              set.every((row) => unmoved(row, fresh.get(row.id))) &&
-              correctionsTouching(latest, ids) ===
-                correctionsTouching(corrections, ids);
-            if (!same)
-              result.failures.push({
-                rows: set,
-                message:
-                  "A Product or correction changed while its set was being read. Run it again.",
-              });
-            return same;
-          });
-          const planned = regroup(
-            usable,
-            now,
-            brandId ? await keysHeldOutsideBrand(tx, brandId) : new Set(),
-            latest,
+    const fail = (set: readonly GroupInput[], message: string) =>
+      result.failures.push({ rows: set, message });
+    const apply = () =>
+      groupWrite(db, async (tx) => {
+        const now = await loadBrandInputs(tx, [brandId]);
+        const fresh = new Map(now.map((row) => [row.id, row]));
+        const latest = await loadGroupCorrections(tx);
+        // A set holds everyone its corrections connect, so one that reads
+        // the same still reaches nobody outside it.
+        const [usable, moved] = partition(answeredSets, ({ set }) => {
+          const ids = set.map((row) => row.id);
+          return (
+            set.every((row) => unmoved(row, fresh.get(row.id))) &&
+            correctionsTouching(latest, ids) ===
+              correctionsTouching(corrections, ids)
           );
-          await writePlacements(tx, actor, runId, planned, currentKeys(now));
-          return planned;
         });
+        const planned = regroup(usable, now, latest);
+        await writePlacements(tx, actor, runId, planned, currentKeys(now));
+        return { planned, moved };
+      });
+    let placements: GroupPlacement[] = [];
+    if (input.dryRun) placements = regroup(answeredSets, rows, corrections);
+    else
+      try {
+        const { planned, moved } = await apply();
+        placements = planned;
+        for (const { set } of moved)
+          fail(
+            set,
+            "A Product or correction changed while its set was being read. Run it again.",
+          );
+      } catch (error) {
+        // The Run's other brands stand, so its id must still be returned.
+        for (const { set } of answeredSets) fail(set, getErrorMessage(error));
+      }
     const members = new Map<string, GroupPlacement[]>();
     for (const placement of placements) {
       const { row, groupKey } = placement;
