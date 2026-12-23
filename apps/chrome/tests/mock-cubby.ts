@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocketServer } from "ws";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
 import {
@@ -852,8 +852,10 @@ export async function startMockCubby(): Promise<MockCubby> {
       attempt.accepted = true;
       const conn: MockDoorbellSocket = {
         since,
+        // Closed and gone from the list are one fact: a socket that is still
+        // closing is neither.
         get closed() {
-          return ws.readyState !== WebSocket.OPEN;
+          return !doorbellConnections.includes(conn);
         },
         send(frame) {
           ws.send(typeof frame === "string" ? frame : JSON.stringify(frame));
