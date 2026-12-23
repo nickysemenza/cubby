@@ -1,6 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
-import { listGroupFoldSchema } from "@cubby/schemas/pagination";
+import {
+  listGroupDiffSchema,
+  listGroupFoldSchema,
+} from "@cubby/schemas/pagination";
 import type { ProductGroupFacts } from "@cubby/schemas/product-group";
 import { testUserId } from "@cubby/schemas/testing";
 import { withTestDb } from "tooling/test/test-setup";
@@ -10,6 +13,7 @@ import { z } from "zod";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
 import { readProductGroup } from "~/domains/product/server/repo/product-group-read";
+import { loadEntityListSchemas } from "~/entity/model/read-schemas/loaders";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { productCatalogEntry } from "~/server/db/schema";
@@ -30,6 +34,7 @@ const foldedPageSchema = z.object({
       id: z.string(),
       name: z.string(),
       groupFold: listGroupFoldSchema,
+      groupDiff: listGroupDiffSchema,
     }),
   ),
   meta: z.object({
@@ -173,8 +178,9 @@ describe("product list server-side group folding", () => {
       amount: { value: "16 oz", from: "size" },
     });
 
-    // Through the operation endpoint: the browser's request is parsed twice on
-    // the way to the repository, and a field either schema omits is dropped.
+    // Through the endpoint and the browser's own row schema: the request is
+    // parsed twice and the page once, and a field any of them omits is dropped.
+    const { selectedListOutput } = await loadEntityListSchemas("product");
     const apiContext = requireActor(
       createTestRequestContext(ctx.db, {
         auth: { userId: testUserId("test-user-id") },
@@ -202,8 +208,10 @@ describe("product list server-side group folding", () => {
           },
         }),
       );
-      return z.object({ data: foldedPageSchema }).parse(await response.json())
-        .data;
+      const { data } = z
+        .object({ data: z.unknown() })
+        .parse(await response.json());
+      return foldedPageSchema.parse(selectedListOutput.parse(data));
     };
 
     // 1. Flat read stays unchanged: all 8 products, zero groupFold metadata
@@ -431,6 +439,10 @@ describe("product list server-side group folding", () => {
     expect(members.items.every((item) => item.groupFold === undefined)).toBe(
       true,
     );
+    expect(members.items.map((item) => item.groupDiff)).toEqual([
+      "64 oz",
+      "32 oz",
+    ]);
 
     // 11. Count-only folded read and out-of-range page still report leader count
     const countOnly = await productScaffold.read(ctx.db, {
