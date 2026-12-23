@@ -1,7 +1,13 @@
+import type { BrowserContextOut } from "@cubby/schemas/browser-companion";
+import { decisionKind } from "@cubby/schemas/field-provenance";
+import type { VendorId } from "@cubby/schemas/identifiers";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import {
   and,
+  desc,
   eq,
   getTableColumns,
+  inArray,
   isNotNull,
   isNull,
   sql,
@@ -9,11 +15,16 @@ import {
 } from "drizzle-orm";
 
 import { productLinkHeld } from "~/domains/expense/server/repo/product-link-hold";
+import { formatPlainDate } from "~/lib/date-format";
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, purchase } from "~/server/db/schema";
+import { decisionCurrentState, expense, purchase } from "~/server/db/schema";
+
+import type { CaptureMember } from "./grants";
+import { memberOwnsPurchase } from "./purchase-scope";
 
 /** The lines of Purchases that are one charge in US dollars, paid at once and
  * without an order, of which Cubby does not yet know what it was for. */
@@ -25,6 +36,8 @@ export async function openCharges(db: Database, where: SQL | undefined) {
       shortcode,
       name,
       productQuantity,
+      purchaseId: purchase.id,
+      purchaseShortcode: purchase.shortcode,
       held: productLinkHeld(sql`${expense.id}`),
       date: purchase.date,
       amountMinor: expense.cost,
@@ -47,8 +60,64 @@ export async function openCharges(db: Database, where: SQL | undefined) {
           WHERE paid."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("paid")})
           = ARRAY[${outer(expense.cost)}]`,
       ),
-    );
+    )
+    .orderBy(desc(purchase.date), purchase.id);
   return rows.flatMap(({ date, amountMinor, ...line }) =>
     date === null || amountMinor === null ? [] : { ...line, date, amountMinor },
   );
+}
+
+const ownAtStore = (member: CaptureMember, vendorIds: VendorId[]) =>
+  and(inArray(purchase.vendorId, vendorIds), memberOwnsPurchase(member));
+
+export const memberCharges = (
+  db: Database,
+  member: CaptureMember,
+  vendorIds: VendorId[],
+) => openCharges(db, ownAtStore(member, vendorIds));
+
+export const chargeLabel = (charge: { date: string; amountMinor: bigint }) =>
+  `${formatPlainDate(charge.date)}, ${formatCurrency(minorToMoney(charge.amountMinor), 2, { fixedCents: true })}`;
+
+/** What Capture says of the member's charges at a store: those that need
+ * details, or that the last ones got them, also once its popup was closed. */
+export async function chargesNotice(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: VendorId[],
+): Promise<BrowserContextOut["charges"]> {
+  if (!vendorIds.length) return undefined;
+  const [open, filled] = await Promise.all([
+    memberCharges(db, member, vendorIds),
+    repositoryQueries(db).$count(
+      purchase,
+      and(
+        ownAtStore(member, vendorIds),
+        notDeleted(purchase),
+        sql`EXISTS (SELECT 1 FROM ${decisionCurrentState} fill
+          WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum.set}
+            AND fill.value->>'kind' = 'fill_from_billing'
+            AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text
+            AND fill.at > now() - interval '1 day')`,
+      ),
+    ),
+  ]);
+  const recent = filled
+    ? `Cubby filled in ${filled} here in the last day. `
+    : "";
+  if (!open.length)
+    return recent
+      ? {
+          title: "Your charges here have details",
+          detail: `${recent}No other needs any.`,
+        }
+      : undefined;
+  return {
+    title:
+      open.length === 1
+        ? "1 charge here needs details"
+        : `${open.length} charges here need details`,
+    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in.`,
+    button: "Fill in from this page",
+  };
 }

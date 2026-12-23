@@ -69,6 +69,7 @@ import {
 import { ClipRefusal } from "../policy/clip-refusal";
 import { extractUrlAsin, sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
+import { chargesNotice } from "../repo/open-charges";
 import {
   classifyOrder,
   findMemberPurchasesByOrder,
@@ -1175,13 +1176,16 @@ export async function lookupContext(
   timing.mark("exactMs");
   const title = input.title?.trim() ?? "";
   // A page that names an order is that order, never a similar Product.
+  const isUnknown =
+    !order.purchase && !productMatch && !recipeMatch && !orderListDiff;
+  // A plain page can be the store's billing history. The popup reads its rows
+  // only when the member asks for it.
+  const charges =
+    isUnknown && !input.orderId && !input.identifiers?.length && !input.snippet
+      ? await chargesNotice(db, member, vendorIds)
+      : undefined;
   const wantsSimilar =
-    title.length >= 4 &&
-    !order.status &&
-    !order.purchase &&
-    !productMatch &&
-    !recipeMatch &&
-    !orderListDiff;
+    title.length >= 4 && isUnknown && !order.status && !charges;
   const similar =
     wantsSimilar && input.match !== "exact"
       ? await matchSimilar(db, member, input, title, timing)
@@ -1215,6 +1219,7 @@ export async function lookupContext(
           }
         : null,
     orderListDiff,
+    ...(charges && { charges }),
     ...recent,
   };
 }

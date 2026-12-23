@@ -108,6 +108,7 @@ import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purch
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import * as runFeature from "~/server/ai/run-feature";
+import { runWithExecutionCtx } from "~/server/cf-env";
 import * as mediaStore from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
@@ -170,7 +171,7 @@ import { ORDER_READING, printedCounts } from "../repo/printed-counts";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { readRunAsks } from "../repo/repair-ask";
 import { repairReceiptSource } from "../repo/repair-receipt";
-import { readRunRepairWrites } from "../repo/repair-writes";
+import { findRepairWrites, readRunRepairWrites } from "../repo/repair-writes";
 import { updateMemberSettings } from "../repo/settings";
 import { answerRepairQuestion } from "./answer-repair-question";
 import {
@@ -186,6 +187,12 @@ import {
   undoBrowserRepairProposal,
   startPurchaseRepairRun,
 } from "./browser-repair";
+import {
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
 import { replayAliases } from "./clip-handler";
 import { fillFromBilling } from "./fill-from-billing";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
@@ -7904,6 +7911,30 @@ Manage your subscription in your account settings.`,
       "Payment Method",
       "Credits Used",
     ];
+    /** A store's billing page as it prints one: a dozen months of one plan. */
+    const PRINTED = [
+      "Date",
+      "Description",
+      "Charge Amount",
+      "Status",
+      "Payment Method",
+      "Reason",
+      "Credits Used",
+      "Invoice Details",
+    ];
+    const MONTHS = [
+      ...["Jun", "May", "Apr", "Mar", "Feb", "Jan"].map((m) => `${m} 3, 2026`),
+      ...["Dec", "Nov", "Oct", "Sep", "Aug", "Jul"].map((m) => `${m} 3, 2025`),
+    ].map((date) => [
+      date,
+      "Kiln AI Pro Plan",
+      "$20.00 USD",
+      "Paid",
+      "AMEX 4242 (4/2030)",
+      "Subscription",
+      "$0 USD",
+      "Download Invoice",
+    ]);
     const billed = (over: Record<number, string> = {}) =>
       [
         "February 3, 2026",
@@ -8114,42 +8145,15 @@ Manage your subscription in your account settings.`,
         .set({ name: "Kiln Ai Pro Plan" })
         .where(eq(expense.purchaseId, target.id));
       const before = [await stateOf(target.id), await lineOf(target.id)];
-      const header = [
-        "Date",
-        "Description",
-        "Charge Amount",
-        "Status",
-        "Payment Method",
-        "Reason",
-        "Credits Used",
-        "Invoice Details",
-      ];
-      const rows = [
-        ...["Jun", "May", "Apr", "Mar", "Feb", "Jan"].map(
-          (m) => `${m} 3, 2026`,
-        ),
-        ...["Dec", "Nov", "Oct", "Sep", "Aug", "Jul"].map(
-          (m) => `${m} 3, 2025`,
-        ),
-      ].map((date) => [
-        date,
-        PLAN,
-        "$20.00 USD",
-        "Paid",
-        "AMEX 4242 (4/2030)",
-        "Subscription",
-        "$0 USD",
-        "Download Invoice",
-      ]);
       const repair = await repairRun(home, target);
       const { stored, pictures } = await arrive(home, repair, {
         kind: "page",
         title: "Billing",
         text: "Credits apply before tax. Download invoice. Bought your subscription in another store? Manage it there.",
-        tables: [{ rows: [header, ...rows] }],
+        tables: [{ rows: [PRINTED, ...MONTHS] }],
       });
       expect(stored!.observation!.tables).toEqual([
-        { rows: [header, rows[4]] },
+        { rows: [PRINTED, MONTHS[4]] },
       ]);
       expect(stored!.observation!.images).toEqual([]);
       expect(pictures).toBe(0);
@@ -8421,6 +8425,232 @@ Manage your subscription in your account settings.`,
         expect(filled(await repair.fill()).name).toBe("Kiln Watch Plan");
       },
     );
+
+    describe("from Capture", () => {
+      const url = `https://${HOST}/billing`;
+      const page = [{ rows: [PRINTED, ...MONTHS] }];
+      const instance = crypto.randomUUID();
+      const noAccounts = () =>
+        q().update(vendorAccount).set({ deletedAt: new Date() });
+      /** What Capture asks as this member, of the routes it uses. */
+      const capture = () => {
+        const { context, quickAction } = createCaptureHandlers(
+          captureDepsForDatabase(
+            ctx.db,
+            {
+              extractOrder: () => {
+                throw new Error("Capture asked a model");
+              },
+            },
+            { authenticateSession: async () => ctx.actor },
+          ),
+        );
+        const post = async (handler: typeof context, body: object) => {
+          const response = await handler.POST({
+            params: {},
+            request: new Request("https://cubby.example.test/api/capture", {
+              method: "POST",
+              headers: {
+                [BROWSER_INSTANCE_HEADER]: instance,
+                origin: PINNED_CHROME_EXTENSION_ORIGIN,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify(body),
+            }),
+          });
+          return { status: response.status, body: await response.json() };
+        };
+        return {
+          look: async (more: object = {}) =>
+            (
+              await post(context, {
+                url,
+                title: "Billing",
+                match: "exact",
+                ...more,
+              })
+            ).body,
+          press: (tables: object[] = page) =>
+            post(quickAction, { action: "fill_charges", url, tables }),
+        };
+      };
+      const receiptOf = async (purchaseId: PurchaseId) => {
+        const [write] = await findRepairWrites(ctx.db, { purchaseId });
+        return write!.receipt.receiptRef;
+      };
+
+      it("fills every charge that fits with one press, without a store account, and undoes each", async () => {
+        const home = await household();
+        await noAccounts();
+        const { look, press } = capture();
+        expect(await look()).toMatchObject({ similar: "pending" });
+        expect((await look()).charges).toBeUndefined();
+
+        const february = await bankPurchase(home);
+        const march = await bankPurchase(home, { date: "2026-03-03" });
+        const april = await bankPurchase(home, { date: "2026-04-03" });
+        const old = await bankPurchase(home, { date: "2024-02-03" });
+        const roommate = await insert(ctx.db, "ledgerParty", {
+          kind: "member",
+          name: "Synthetic roommate",
+        });
+        const theirs = await bankPurchase(
+          { ...home, party: roommate },
+          { date: "2026-01-03" },
+        );
+        const nobodys = await bankPurchase(home, { date: "2026-05-03" });
+        await q()
+          .update(purchase)
+          .set({ purchaserOverrideId: null })
+          .where(eq(purchase.id, nobodys.id));
+        const all = [february, march, april, old, theirs, nobodys];
+        const states = () => Promise.all(all.map(({ id }) => stateOf(id)));
+        const before = await states();
+        expect((await look()).charges).toEqual({
+          title: "4 charges here need details",
+          detail: "Open this store’s billing history to fill them in.",
+          button: "Fill in from this page",
+        });
+        for (const record of [{ orderId: "SYN-1001" }, { snippet: "A pot" }])
+          expect((await look(record)).charges).toBeUndefined();
+
+        const tables = [
+          {
+            rows: [
+              PRINTED,
+              ...MONTHS.map((row) =>
+                row[0] === "Apr 3, 2026"
+                  ? row.map((cell) => (cell === "Paid" ? "Refunded" : cell))
+                  : row,
+              ),
+            ],
+          },
+        ];
+        const pressed = await press(tables);
+        expect(pressed).toMatchObject({
+          status: 200,
+          body: {
+            summary:
+              "Filled in 2 charges. Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: 1 charge.",
+            entityUrl: `/${home.vendor.shortcode}`,
+          },
+        });
+        for (const { id } of [february, march])
+          expect(await lineOf(id)).toMatchObject({
+            name: "Kiln AI Pro Plan",
+            lineBasis: "item_line",
+          });
+        expect((await states()).slice(2)).toEqual(before.slice(2));
+        const runs = await q()
+          .select({
+            status: run.status,
+            endedAt: run.endedAt,
+            page: browserAgentCommand.observation,
+          })
+          .from(run)
+          .innerJoin(browserAgentCommand, eq(browserAgentCommand.runId, run.id))
+          .orderBy(asc(run.createdAt), asc(run.id));
+        expect(runs.map(({ status }) => status)).toEqual([
+          "completed",
+          "completed",
+        ]);
+        expect(runs.every(({ endedAt }) => endedAt !== null)).toBe(true);
+        expect(runs.map((one) => one.page!.tables[0]!.rows.length)).toEqual([
+          2, 2,
+        ]);
+        expect(await q().$count(runOperation)).toBe(0);
+
+        expect((await look()).charges).toEqual({
+          title: "2 charges here need details",
+          detail:
+            "Cubby filled in 2 here in the last day. Apr 3, 2026, $20.00; Feb 3, 2024, $20.00. Open this store’s billing history to fill them in.",
+          button: "Fill in from this page",
+        });
+        expect(await press(tables)).toMatchObject({
+          status: 409,
+          body: {
+            message:
+              "Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: 1 charge.",
+          },
+        });
+
+        for (const { id } of [february, march])
+          await undoWrite(home, id, await receiptOf(id));
+        expect(await states()).toEqual(before);
+        expect((await look()).charges).toMatchObject({
+          title: "4 charges here need details",
+          detail: "Open this store’s billing history to fill them in.",
+        });
+      });
+
+      it("finishes when the popup is closed, and says so when it opens again", async () => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const { look, press } = capture();
+        const kept: Promise<unknown>[] = [];
+        void runWithExecutionCtx(
+          { waitUntil: (work) => void kept.push(work) },
+          () => press(),
+        );
+        await vi.waitFor(() => expect(kept).toHaveLength(1));
+        await kept[0];
+        expect((await lineOf(target.id)).name).toBe("Kiln AI Pro Plan");
+        expect((await look()).charges).toEqual({
+          title: "Your charges here have details",
+          detail: "Cubby filled in 1 here in the last day. No other needs any.",
+        });
+      });
+
+      it.each([
+        [
+          "at a store where only another member has an account",
+          async (home: Household) => {
+            await noAccounts();
+            const roommate = await insert(ctx.db, "ledgerParty", {
+              kind: "member",
+              name: "Synthetic roommate",
+            });
+            await insert(ctx.db, "vendorAccount", {
+              ledgerPartyId: roommate.id,
+              vendorId: home.vendor.id,
+            });
+          },
+          page,
+          "Not filled in: Feb 3, 2026, $20.00. The purchase is not on the member's one account at this store.",
+        ],
+        [
+          "of another member",
+          async () => {
+            const roommate = await insert(ctx.db, "ledgerParty", {
+              kind: "member",
+              name: "Synthetic roommate",
+            });
+            await q()
+              .update(purchase)
+              .set({ purchaserOverrideId: roommate.id });
+          },
+          page,
+          "None of your charges without details is on this page. If a charge has no purchaser, set who bought it in Cubby first.",
+        ],
+        [
+          "from a page without a list of charges",
+          async () => {},
+          [{ rows: [["Plan", "Price"]] }],
+          "This page has no list of charges Cubby can read. Open the store’s billing history, then try again.",
+        ],
+      ])("fills no charge %s", async (_, change, tables, message) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        await change(home);
+        const before = await stateOf(target.id);
+        expect(await capture().press(tables)).toMatchObject({
+          status: 409,
+          body: { message },
+        });
+        expect(await stateOf(target.id)).toEqual(before);
+        expect(await q().$count(run)).toBe(0);
+      });
+    });
   });
 
   describe("saving the order page", () => {

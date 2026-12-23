@@ -421,6 +421,16 @@ item gets the Product of the store's other charges with the same plan name and
 price, before or after it, if there is exactly one. Undo restores the line, and no Run links a Product to
 it again.
 
+A member can do the same without Pi. On a page Cubby has no record of, Capture
+says how many of the member's charges at that store need details. One press
+sends the page's address and tables, and Cubby fills in every charge that a row
+fits. Each charge gets its own Run, which starts and completes with the fill, so
+each has its own receipt and undo. The popup says how many were filled in and
+why any was not. The work goes on when the popup closes. Opened again, it says
+what was filled in during the last day. A store where nobody in the household
+has an account also works, if the Purchase's purchaser is this member. That
+holds for Pi's own fills too.
+
 A page counts as a billing history when a table has a date, a description and
 an amount column, and none for orders, items or quantities. HTML tables and
 ARIA tables and grids are read. Before Cubby stores such a page for a Run, it

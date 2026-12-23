@@ -401,7 +401,11 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
     const known = match?.[1];
     const found =
-      input.orderId || known?.purchase || known?.product || known?.recipe;
+      input.orderId ||
+      known?.purchase ||
+      known?.product ||
+      known?.recipe ||
+      known?.charges;
     if (input.match === "similar") await state.similar.until;
     const host = new URL(input.url).hostname;
     const matchedShop = covers(shopAccount.vendorDomains, host);
