@@ -1,5 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vite-plus/test";
@@ -12,7 +13,7 @@ import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-ru
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { setCfEnv } from "~/server/cf-env";
+import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -31,7 +32,7 @@ import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
 import { shopShipmentCaptures } from "../policy/shipments";
 import { countLinkedShopPurchases, intakeShopOrder } from "./order-intake";
-import { startShopSync } from "./sync";
+import { runDirectShopDiscovery, startShopSync } from "./sync";
 
 const ctx = withTestDb();
 afterEach(() => setCfEnv(undefined));
@@ -375,4 +376,43 @@ it("does not override a different member's direct merchant email with a checkout
   expect(
     await db.select({ purchaseId: shipment.purchaseId }).from(shipment),
   ).toEqual([{ purchaseId: null }]);
+});
+
+it("does not wake purchase-discovery when runDirectShopDiscovery leaves more than one unlinked ShopOrder page", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  for (let index = 0; index < 26; index++) {
+    await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      await mapShopOrder(
+        {
+          ...shopOrderFixture(),
+          id: `synthetic-unlinked-${index}`,
+          source: "email",
+          shopify_order_id: null,
+          totals: [],
+          permalink_url: null,
+        },
+        false,
+      ),
+    );
+  }
+  const queued: unknown[] = [];
+  const env = fromPartial<Env>({
+    BACKGROUND_QUEUE: {
+      send: async (body: unknown) => {
+        queued.push(body);
+      },
+      sendBatch: async (batch: Iterable<{ body: unknown }>) => {
+        for (const item of batch) queued.push(item.body);
+      },
+    },
+  });
+  await withCfEnv(env, async () => {
+    await runDirectShopDiscovery(ctx.db);
+  });
+  expect(queued).toEqual([]);
 });

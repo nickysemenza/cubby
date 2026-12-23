@@ -19,7 +19,6 @@ import { externalAccountStub } from "~/server/generic/external-account/client";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
-  wakePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
 
 import type { ShopSyncMode } from "../policy/read";
@@ -202,9 +201,8 @@ export async function runDirectShopDiscovery(db: Database): Promise<void> {
       }
     }
   }
-  // Re-link durable unlinked ShopOrders when late email or bank evidence
-  // landed. More than one page hands the rest to the singleton
-  // `purchase-discovery` sweep instead of holding up `shop-sync`.
-  if (await relinkUnlinkedShopOrdersPage(db, null))
-    await wakePurchaseDiscovery("shop_orders_remaining");
+  // Re-link one page of durable unlinked ShopOrders when late email or bank
+  // evidence landed. Any remaining pages are drained by the scheduled daily
+  // `purchase-discovery` sweep (`shop_orders` phase in `discoverPurchases`).
+  await relinkUnlinkedShopOrdersPage(db, null);
 }
