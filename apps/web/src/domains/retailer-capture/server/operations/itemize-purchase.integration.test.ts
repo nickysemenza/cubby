@@ -3160,6 +3160,304 @@ Visa ending in 4242 $61.39`;
     });
   });
 
+  describe("with a discount the printed prices already contain", () => {
+    // A shop builder's text mail: the shipping price is the reduced one.
+    const ROW = "3.00 USD (-$3.00)";
+    const MAIL = `Order details
+Order # ${ORDER}
+Order placed February 3, 2026
+Pine mug
+$31.40
+Oak tray
+$20.00
+Subtotal $51.40
+Shipping $9.99
+${ROW}
+Taxes $0.00
+Total $61.39 USD
+You saved $3.00
+Payment method
+Visa ending in 4242 $61.39`;
+    type Charge = Claim["charges"][number];
+    const charge = (label: string, amount: number, kind: Charge["kind"]) => ({
+      kind,
+      label,
+      amount,
+    });
+    const row = charge("3.00 USD", -3, "discount");
+    const saved = charge("You saved", -3, "discount");
+    const shipping = charge("Shipping", 9.99, "shipping");
+    const gift = charge("Gift wrap", 3, "fee");
+    const [mug, tray] = claim.lines.map((own) => ({
+      ...own,
+      quantity: null,
+      unitPrice: null,
+    }));
+    const order = (
+      charges: Charge[],
+      { total = 61.39, subtotal = 51.4, oak = 20, ...rest } = {},
+    ): Claim => ({
+      ...claim,
+      total,
+      subtotal,
+      lines: [
+        { ...mug!, amount: 31.4 },
+        { ...tray!, amount: oak },
+      ],
+      charges: [shipping, ...charges],
+      payments: [{ ...claim.payments[0]!, amount: total }],
+      ...rest,
+    });
+    /** A page with another row for the discount, and another total. */
+    const page = (rows: string, total = "61.39") =>
+      MAIL.replace(ROW, rows).replaceAll("61.39", total);
+    const bare = (charges: Charge[]) => ({
+      ...order(charges),
+      subtotal: null,
+    });
+    const answer = async (
+      claimed: Claim,
+      read: Claim,
+      text = MAIL,
+      amount = claimed.total,
+    ) => {
+      const home = await household();
+      const target = await bankPurchase(home, { amount });
+      const { itemize } = await repairRun(home, target, {
+        page: { text },
+        reading: claimAsExtraction(read),
+      });
+      const result = await itemize({ order: claimed });
+      if (result.status === "refused") {
+        expect(await lines(target.id)).toHaveLength(1);
+        return result.reason;
+      }
+      const booked = await lines(target.id);
+      expect(booked.reduce((sum, { cost }) => sum + cost!, 0n)).toBe(
+        moneyToMinor(amount),
+      );
+      const [entry] = await readItemizations(ctx.db, target.id);
+      return {
+        charges: booked
+          .map(({ name }) => name)
+          .filter((name) => !["Oak tray", "Pine mug"].includes(name)),
+        kept: entry!.receipt.includedDiscount?.label ?? null,
+      };
+    };
+    const books = (kept: string | null, ...charges: string[]) => ({
+      charges: [...charges, "Shipping"].toSorted(),
+      kept,
+    });
+
+    it.each<[string, Claim, Claim, unknown]>([
+      ["neither", order([]), order([]), books(null)],
+      ["only the claim", order([row]), order([]), books("3.00 USD")],
+      ["only the reader", order([]), order([row]), books("3.00 USD")],
+      ["both", order([row]), order([row]), books("3.00 USD")],
+      [
+        "each in another place",
+        order([row]),
+        order([saved]),
+        books("3.00 USD"),
+      ],
+      ["the claim twice", order([row, saved]), order([]), "does_not_add_up"],
+      [
+        "the reader twice",
+        order([row]),
+        order([row, saved]),
+        "readings_disagree",
+      ],
+      [
+        "a claim without the subtotal",
+        bare([row]),
+        order([row]),
+        "does_not_add_up",
+      ],
+      [
+        "a reader without the subtotal",
+        order([row]),
+        bare([row]),
+        books("3.00 USD"),
+      ],
+      [
+        "only the reader, and no claimed subtotal",
+        bare([]),
+        order([row]),
+        books("3.00 USD"),
+      ],
+      [
+        "only the reader, and no subtotal at all",
+        bare([]),
+        bare([row]),
+        "readings_disagree",
+      ],
+    ])(
+      "settles a discount listed by %s",
+      async (_who, claimed, read, result) => {
+        expect(await answer(claimed, read)).toEqual(result);
+      },
+    );
+
+    const real = charge("Discount", -3, "discount");
+    const spring = charge("Spring sale", -5, "discount");
+    const less = { total: 58.39 };
+    it.each<
+      [string, { text: string; claimed: Claim; read?: Claim; result: unknown }]
+    >([
+      [
+        "books a discount that still comes off",
+        {
+          text: page("Discount -$3.00", "58.39"),
+          claimed: order([real], less),
+          result: books(null, "Discount"),
+        },
+      ],
+      [
+        "books such a discount when its price names it",
+        {
+          text: page(ROW, "58.39"),
+          claimed: order([row], less),
+          result: books(null, "3.00 USD"),
+        },
+      ],
+      [
+        "refuses a claim without a discount that still comes off",
+        {
+          text: page("Discount -$3.00", "58.39"),
+          claimed: order([], less),
+          read: order([real], less),
+          result: "does_not_add_up",
+        },
+      ],
+      [
+        "refuses when the reader misses a discount that still comes off",
+        {
+          text: page("Discount -$3.00", "58.39"),
+          claimed: order([real], less),
+          read: order([], less),
+          result: "readings_disagree",
+        },
+      ],
+      [
+        "refuses a real discount claimed twice, by its row and its summary",
+        {
+          text: page("Discount -$3.00", "58.39"),
+          claimed: order([real, saved], less),
+          read: order([real], less),
+          result: "does_not_add_up",
+        },
+      ],
+      [
+        "books the real one of two discounts",
+        {
+          text: page(`Spring sale -$5.00\n${ROW}`, "56.39"),
+          claimed: order([spring, row], { total: 56.39 }),
+          result: books("3.00 USD", "Spring sale"),
+        },
+      ],
+      [
+        "refuses two discounts that only fit together",
+        {
+          text: page(`Spring sale -$5.00\n${ROW}`),
+          claimed: order([spring, row]),
+          result: "does_not_add_up",
+        },
+      ],
+      [
+        "takes a tax of the same amount",
+        {
+          text: page(ROW, "64.39").replace("Taxes $0.00", "Taxes\n$3.00"),
+          claimed: order([charge("Taxes", 3, "tax"), row], { total: 64.39 }),
+          result: books("3.00 USD", "Taxes"),
+        },
+      ],
+      [
+        "takes an item of the same amount",
+        {
+          text: page(ROW, "44.39")
+            .replace("$20.00", "$3.00")
+            .replace("$51.40", "$34.40"),
+          claimed: order([row], { total: 44.39, subtotal: 34.4, oak: 3 }),
+          result: books("3.00 USD"),
+        },
+      ],
+      [
+        "books a charge of the same amount and its discount",
+        {
+          text: page("Gift wrap $3.00\nDiscount -$3.00"),
+          claimed: order([gift, real]),
+          result: books(null, "Discount", "Gift wrap"),
+        },
+      ],
+      ...["Gift wrap $3.00", "Gift wrap\n$3.00", "Shipping cover $3.00"].map(
+        (
+          missed,
+        ): [string, { text: string; claimed: Claim; result: string }] => [
+          `refuses when both readings miss "${missed}"`,
+          {
+            text: page(`${missed}\nDiscount -$3.00`),
+            claimed: order([real]),
+            result: "does_not_add_up",
+          },
+        ],
+      ),
+      [
+        "refuses a subtotal the page does not print",
+        {
+          text: MAIL.replace("Subtotal $51.40\n", ""),
+          claimed: order([row]),
+          result: "does_not_add_up",
+        },
+      ],
+      [
+        "refuses with a second subtotal",
+        {
+          text: page("Subtotal before discount $54.40\nDiscount -$3.00"),
+          claimed: order([real]),
+          result: "does_not_add_up",
+        },
+      ],
+      [
+        "refuses a deduction that is no discount",
+        {
+          text: MAIL,
+          claimed: order([{ ...row, kind: "fee" }]),
+          result: "does_not_add_up",
+        },
+      ],
+      [
+        "refuses points, which paid a part",
+        {
+          text: page("Points -$3.00"),
+          claimed: order([charge("Points", -3, "discount")]),
+          result: "does_not_add_up",
+        },
+      ],
+    ])("%s", async (_what, { text, claimed, read = claimed, result }) => {
+      expect(await answer(claimed, read, text)).toEqual(result);
+    });
+
+    it("asks the reader once, and undoes the booking exactly", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { amount: 61.39 });
+      const before = await stateOf(target.id);
+      const { itemize, reads } = await repairRun(home, target, {
+        page: { text: MAIL },
+        reading: claimAsExtraction(order([row])),
+      });
+      const receipt = applied(await itemize({ order: order([row]) }));
+      expect(reads).toHaveLength(1);
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    it("refuses when the bank charged the total less the discount", async () => {
+      expect(await answer(order([row]), order([row]), MAIL, 58.39)).toBe(
+        "total_differs",
+      );
+    });
+  });
+
   it("refuses a Run bound to another store account", async () => {
     const home = await household();
     const target = await bankPurchase(home);

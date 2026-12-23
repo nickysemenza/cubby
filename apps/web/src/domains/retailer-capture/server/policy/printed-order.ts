@@ -15,6 +15,7 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 import {
   claimAsExtraction,
   conservationRefusal,
+  includedDiscount,
   jsonLdConflicts,
   jsonLdOrderIds,
   normalizeExtractedDate,
@@ -136,9 +137,9 @@ const TOTAL_LABEL =
   /\b(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)/u;
 
 /** Every total a page labels. The amount can stand on the line after it. */
-const totalsIn = (lines: readonly string[]) =>
+const totalsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
   lines.flatMap((line, index) => {
-    if (!TOTAL_LABEL.test(tokens(line.replace(MONEY, " ")))) return [];
+    if (!label.test(tokens(line.replace(MONEY, " ")))) return [];
     const own = printedAmounts(line);
     return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
   });
@@ -420,13 +421,57 @@ export function isLabelled({ lines }: PageFacts, id: string) {
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
 
+const SUBTOTAL = /\bsub ?total\b/u;
+const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
+const TAKEN_OFF = new RegExp(`-\\s?(?:${MONEY.source})`, "gu");
+
+/**
+ * The order without the discount its printed prices already contain. The page
+ * must print this subtotal and no other. From there on it may print that amount
+ * only where it is taken off or the order has it: a charge both readings miss
+ * would make a real discount look included. A reading without a subtotal takes
+ * the claim's, whose items it must have anyway.
+ */
+export function withoutIncluded(
+  given: BrowserExtractedOrder,
+  lines: readonly string[],
+  claimed = given.subtotal,
+) {
+  const order = { ...given, subtotal: given.subtotal ?? claimed };
+  const included = includedDiscount(order);
+  const [subtotal, ...others] = new Set(totalsIn(lines, SUBTOTAL));
+  if (!included || others.length || subtotal !== toCents(order.subtotal!))
+    return { ...order, included: null };
+  const off = -toCents(included.amount);
+  const says = (line: string) =>
+    tokens(line.replace(MONEY, " ")).replace(/ ?\busd\b/u, "");
+  const named = [
+    ...order.lines.map(({ title, amount }) => ({ label: title, amount })),
+    ...order.charges,
+  ].filter(({ amount }) => Math.abs(toCents(amount!)) === off);
+  let label = "";
+  const isStray = (line: string) => {
+    label = says(line) || label;
+    return (
+      printedAmounts(line).has(off) &&
+      !printedAmounts(line.match(TAKEN_OFF)?.join(" ") ?? "").has(off) &&
+      !SAVED.test(label) &&
+      !named.some((own) => says(own.label) === label)
+    );
+  };
+  const from = lines.findIndex((line) => SUBTOTAL.test(tokens(line)));
+  if (lines.slice(from).some(isStray)) return { ...order, included: null };
+  const charges = order.charges.filter((charge) => charge !== included);
+  return { ...order, charges, included };
+}
+
 /**
  * Refuse a claim whose own amounts disagree, and say by how much. It tells the
  * agent nothing but its own numbers. A refund or a split tender can explain a
  * difference, so the gates before booking answer those.
  */
-function checkOwnSums(claim: ItemizedOrderClaim) {
-  const order = claimAsExtraction(claim);
+function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
+  const order = withoutIncluded(claimAsExtraction(claim), lines);
   if (order.refunds.length || order.tender === "split_or_stored_value") return;
   const cents = (value: number | null) => toCents(value ?? 0);
   const sum = (rows: readonly { amount: number | null }[]) =>
@@ -513,7 +558,7 @@ export function checkStoredPage(
 
   if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
-  checkOwnSums(order);
+  checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)
@@ -576,8 +621,9 @@ export function checkStoredPage(
     const label = words(charge.label).replace(/[:*\s]+$/u, "");
     if (!prints(text, label) || /\byou(?:'re| are) saving\b/u.test(label))
       missing("charges", "one of the stated charge labels");
-    // "$9.95 $0.00" right after a label strikes the first price out.
-    const struck = `${escapeRegExp(label)}[:*\\s]*(${MONEY.source}) (?:${MONEY.source})`;
+    // "$9.95 $0.00" right after a label strikes the first price out. A next row
+    // named by its price, "3.00 USD (-$3.00)", does not.
+    const struck = `${escapeRegExp(label)}[:*\\s]*(${MONEY.source}) (?:${MONEY.source})(?! (?:usd )?\\(-)`;
     for (const [, price] of text.matchAll(new RegExp(struck, "gu")))
       if (printedAmounts(price!).has(Math.abs(toCents(charge.amount))))
         missing("charges", "one of the stated amounts as a charge");

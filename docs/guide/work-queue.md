@@ -377,6 +377,13 @@ by itself joins nothing. The Purchase that joins the other may already have
 this order's number, unless another live Purchase has it too. The items take
 the order's date, and each bank charge keeps its own.
 
+A printed discount can already be in the printed prices: the order adds up
+without it and not with it. Cubby works that out from the sums, for the claim
+and the second reading alike. It books the prices as printed and keeps the
+discount in the receipt. The page must print the subtotal, and one discount alone
+must explain the difference. It is refused where the page prints that same amount
+on a row that neither the order nor the discount explains.
+
 A Run makes one claim about a purchase. When the claim's own amounts disagree,
 or its page does not print one of its amounts, titles, charges or its day, the
 Run may send one corrected claim for the same page or mail. Cubby counts the
