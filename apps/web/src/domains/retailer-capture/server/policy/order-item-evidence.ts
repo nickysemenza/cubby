@@ -203,6 +203,8 @@ export function orderItemEvidence(
     listing,
     /** The pages link the same address from another item too. */
     alsoLinks,
+    /** The listing when it is the item's one link and no other item's. */
+    ownListing: destinations.size === 1 && !alsoLinks ? listing : null,
     own,
     lines,
     mine,

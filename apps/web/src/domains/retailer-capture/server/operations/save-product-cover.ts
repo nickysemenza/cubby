@@ -313,15 +313,11 @@ async function proveListing(
       "No listing is saved for this Product. Give the order page that links it.",
     );
   const order = await readOrderPage(tx, scope, orderPageRef, orderId);
-  const links = its.some((name) => {
-    const { destinations, listing, alsoLinks } = orderItemEvidence(
-      order.page,
-      order.pages,
-      name,
-      others,
-    );
-    return destinations === 1 && listing === url && !alsoLinks;
-  });
+  const links = its.some(
+    (name) =>
+      orderItemEvidence(order.page, order.pages, name, others).ownListing ===
+      url,
+  );
   if (!links)
     refuse(
       "wrong_listing",

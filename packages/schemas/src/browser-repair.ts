@@ -37,6 +37,8 @@ export const BROWSER_READ_BATCH_SIZE = 8;
 export const ACCOUNT_RECONCILIATION_PAGE_LIMIT = 64;
 /** Order history pages one search Run may open. */
 export const ORDER_SEARCH_PAGE_LIMIT = 5;
+/** Listings a Run Cubby started by itself may open for a photo. */
+export const UNATTENDED_LISTING_LIMIT = 3;
 /** The bank may record an order some days late, and never early. */
 export const PROOF_LAG_DAYS = 7;
 export const browserPageLimit = (scope: {

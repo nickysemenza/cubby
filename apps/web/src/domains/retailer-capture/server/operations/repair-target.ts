@@ -350,11 +350,11 @@ export async function readOrderPage(
       "The page is not one complete order with this purchase's order number.",
     );
   // The proof stands for the payment or mail it was made on, whatever is read
-  // later.
+  // later. An item's listing says nothing about it.
   if (
     isUnattended(loaded.run) &&
     !(admittedByMail(loaded) ? provesTotal : provenCard)(
-      read.pages,
+      read.pages.filter((one) => one.url === read.page.url),
       target.statedTotal,
     )
   )

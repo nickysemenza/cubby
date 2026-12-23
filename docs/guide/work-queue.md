@@ -574,14 +574,24 @@ mismatch once it is linked to the order.
 
 The proof holds for that one dispatch and payment: every read of the
 page, before and after the items are saved, has to show the same total and card.
-A later dispatch does not read the page again. Such a Run makes the same changes as any other except a cover, for that one Purchase alone,
+A later dispatch does not read the page again. Such a Run makes the same changes as any other, for that one Purchase alone,
 and asks its owner where only they can decide. The order page must stay
 at the address the Run started at, be that order's own, and show no other number built like it. Cubby keeps
 its text and tables, and drops any other page unread. It keeps a link only
 when its label is the title of an item already saved on the Purchase, so the
-Run reads the page a second time after it itemized. It opens no item's
-listing, so a missing cover is a finding. Pictures of an order page never leave the browser.
+Run reads the page a second time after it itemized. Pictures of an order page never leave the browser.
 Capture neither reveals nor uploads them, and a Capture build too old for that is never given any of its pages.
+
+For a saved item whose Product has no photo, the Run may then open the item's
+listing and save its photo. Cubby allows only the address the proven order page
+links from that item's exact title, when the title has no other link, no other
+item has that one, and it is on the same store. It opens at most three listings
+in a Run, each once, and keeps only their title and pictures. A listing that
+fails, leads elsewhere or is refused leaves the saved items as they are, and
+its Product stays a finding. Nothing tries it again by itself. The photo
+has the same receipt and undo as in any other Run. A sign-in or a check on a listing
+counts as one on the order page.
+
 The order number has to be a part of the address's path. If it is only in the
 query, the vendor needs a saved order list address, which the order page must
 differ from. Any other store waits for a

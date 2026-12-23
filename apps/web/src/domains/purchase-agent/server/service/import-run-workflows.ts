@@ -2,6 +2,7 @@ import {
   ACCOUNT_RECONCILIATION_PAGE_LIMIT,
   BROWSER_READ_BATCH_SIZE,
   ORDER_SEARCH_PAGE_LIMIT,
+  UNATTENDED_LISTING_LIMIT,
   PROOF_LAG_DAYS,
 } from "@cubby/schemas/browser-repair";
 import {
@@ -318,9 +319,9 @@ save what they prove and report the rest with citations.
 
 /** Overrides the steps above that need a member or another page. */
 const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answer you. This overrides the steps above.
-- Read the target's own order page. Cubby refuses the store's home page, its order history, any other order and other views of this one. That page shows no links until its items are saved, and never a photo.
+- Read the target's own order page. Cubby refuses the store's home page, its order history, any other order and other views of this one. That page shows no links until its items are saved, and never a photo. The only other pages are the listings of step 5d.
 - Do step 5a first. In that same turn put one \`browser_reread\` of the order page behind \`inspect_target_purchase\`. Leave b for the next turn, and use that \`savedPageRef\` as the \`pageRef\` of steps 5b and 5c.
-- Skip step 5d. Cubby refuses every item's listing. Report a Product without a cover as a finding.
+- Do step 5d last, once \`link_products\` has answered, for at most ${UNATTENDED_LISTING_LIMIT} Products. Follow only the links the reread order page has for their items, each once. If a listing or its photo is refused or fails, leave it and never try another. Report each Product still without a cover as a finding.
 - If the store asks for a sign-in, shows another page or refuses the itemization, do not search for another way. Report the reason once in \`propose_purchase_repair\` and stop.
 - A \`vendor_account\` target with \`wanted\` is a search instead, and only this item applies. Those purchases have no order number yet.
   - Call \`browser_read\` without a URL first. It reads a known order's page, which has to show whose login this is. If that fails, report it and stop.

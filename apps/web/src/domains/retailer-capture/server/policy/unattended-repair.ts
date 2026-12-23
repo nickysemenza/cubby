@@ -1,5 +1,6 @@
 import type {
   BrowserCommandObservation,
+  PurchaseRepairRunInput,
   RepairAdmission,
 } from "@cubby/schemas/browser-repair";
 import { runTrigger } from "@cubby/schemas/run-fields";
@@ -12,7 +13,8 @@ import { documentOrder } from "./order-finding";
 import { foldTitle } from "./order-item-evidence";
 
 /**
- * A repair Run nobody asked for. It opens its one order page, and changes
+ * A repair Run nobody asked for. It opens its one order page, then the listings
+ * its saved items lack a photo of, and changes
  * nothing but its own purchase. The stored trigger is the only mark, so resuming a Run cannot
  * widen it. A member's restart makes a manual Run. Nothing has shown yet whose
  * login the browser has. Only an order page that matches the recorded payment in
@@ -21,6 +23,14 @@ import { foldTitle } from "./order-item-evidence";
  */
 export const isUnattended = (run: { trigger: string | null }) =>
   run.trigger === runTrigger.enum.scheduled;
+
+/** Whether an unattended Run's page is an item's listing. It is the only page
+ * whose pictures leave the browser. */
+export const isUnattendedListing = (
+  run: { trigger: string | null },
+  input: PurchaseRepairRunInput,
+  url: string,
+) => isUnattended(run) && "purchaseId" in input && url !== input.initialUrl;
 
 /** An address in one spelling, or null when its encoding could be read in
  * more than one way. */
@@ -186,6 +196,19 @@ export function unattendedList(
       ...(visibleOrders && { visibleOrders }),
     },
   };
+}
+
+/** An item's listing: its title and pictures, for the Product's photo. */
+export function unattendedListing(
+  page: BrowserCommandObservation,
+  address: string,
+): KeptPage {
+  const refusal = unusable(page, address);
+  if (refusal) return refusal;
+  const { kind, images } = page;
+  if (kind === "order" || kind === "order_list" || page.incomplete)
+    return refuse("other_page", "The page is not an item's listing.");
+  return { page: { ...bare(page, address), kind, images } };
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   browserAgentCommandResultInput,
   browserCommandStatus,
   purchaseRepairRunInput,
+  UNATTENDED_LISTING_LIMIT,
   type PurchaseRepairRunInput,
   type BrowserAgentCommandClaimOut,
   type BrowserCommandObservation,
@@ -77,6 +78,7 @@ import {
   runOperation,
   vendor,
 } from "~/server/db/schema";
+import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
@@ -85,10 +87,13 @@ import {
   isAllowedBrowserHost,
   isForbiddenBrowserHost,
 } from "../policy/browser-policy";
-import { foldTitle } from "../policy/order-item-evidence";
+import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
+import { provenCard, provesTotal } from "../policy/printed-order";
 import {
   isHistoryPage,
   isUnattended,
+  isUnattendedListing,
+  unattendedListing,
   unattendedPage,
 } from "../policy/unattended-repair";
 import {
@@ -105,10 +110,14 @@ import {
   purchaseWindow,
 } from "../repo/purchase-scope";
 import { mayContinue } from "../repo/repair-admission";
-import { currentReceiptStart } from "../repo/repair-receipt";
+import {
+  completedObservations,
+  currentReceiptStart,
+} from "../repo/repair-receipt";
 import { BROWSER_AWAY } from "../repo/repair-retry";
 import { repairLeftWork } from "../repo/repair-writes";
 import { readMemberSettings } from "../repo/settings";
+import { resolveStoreVendor } from "../repo/store-resolver";
 import type { ActiveGrant } from "./capture-endpoint";
 
 /**
@@ -463,7 +472,58 @@ async function purchaseItems(db: Database, { input }: BrowserTarget) {
 }
 
 /**
- * The Run's own order page, and no other. Items it booked in an earlier
+ * Whether a page is the listing of an item without a photo: this dispatch saved
+ * the items, and its proven order page links that title there alone, on the
+ * same store. One it read stays readable once the photo is saved.
+ */
+async function isMissingPhoto(
+  db: Database,
+  { input, member }: VisitTarget,
+  { runId, generation, url }: Omit<BrowserVisit, "kind">,
+) {
+  if (!("admission" in input)) return false;
+  const read = await completedObservations(db, runId, generation);
+  if (read.some((page) => page.url === url)) return true;
+  const pages = read.filter((page) => page.url === input.initialUrl);
+  const proof = input.admission?.confirmation ? provesTotal : provenCard;
+  const lines = await repositoryQueries(db)
+    .select({
+      name: expense.name,
+      total: purchase.statedTotal,
+      vendorId: purchase.vendorId,
+      lacksPhoto: sql<boolean>`${expense.productId} IS NOT NULL
+        AND NOT ${productHasDisplayableImageSql(expense.productId)}`,
+    })
+    .from(expense)
+    .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", input.purchaseId)),
+        itemizedByRun(purchase.id, runId, generation),
+        eq(expense.lineKind, "principal"),
+        notDeleted(expense),
+      ),
+    );
+  const item = lines.find(({ name, lacksPhoto }, at) => {
+    const others = lines.toSpliced(at, 1).map((line) => line.name);
+    return (
+      lacksPhoto &&
+      pages.some(
+        (page) =>
+          orderItemEvidence(page, pages, name, others).ownListing === url,
+      )
+    );
+  });
+  if (!item || !proof(pages, item.total)) return false;
+  const store = await resolveStoreVendor(db, member, url);
+  return (
+    store.kind === "resolved" && store.vendor.vendorIds.includes(item.vendorId)
+  );
+}
+
+/**
+ * The Run's own order page, and no other but the listings {@link isMissingPhoto}
+ * allows. Items it booked in an earlier
  * dispatch prove no login now, so there is nothing left to read it for. A
  * search for order numbers also opens its order history once the known order it
  * starts at has proved the login, and the history's pages that a page it read
@@ -499,6 +559,11 @@ async function unattendedVisitKind(
   if (walk && (await searchStopped(db, runId))) return null;
   const start = kind === "follow" ? (preferStart ? "read" : null) : kind;
   if (initialUrl === url && start) return start;
+  if (isUnattendedListing(target.run, target.input, url))
+    return kind !== "reread" &&
+      (await isMissingPhoto(db, target, { runId, generation, url }))
+      ? kind
+      : null;
   const history = walk?.search.history;
   if (!history || !initialUrl) return null;
   const read = (which: SQL) =>
@@ -1083,12 +1148,24 @@ export async function enqueueBrowserCommand(
         };
     }
 
-    const [countRow] = await tx
-      .select({ count: sql<number>`count(*)::int` })
+    const opened = await tx
+      .select({ url: browserAgentCommand.url })
       .from(browserAgentCommand)
       .where(eq(browserAgentCommand.runId, runId));
+    const listings = opened.filter(({ url }) =>
+      isUnattendedListing(loaded.run, loaded.input, url),
+    );
+    if (
+      isUnattendedListing(loaded.run, loaded.input, parsedUrl.href) &&
+      (listings.length >= UNATTENDED_LISTING_LIMIT ||
+        listings.some(({ url }) => url === parsedUrl.href))
+    )
+      return {
+        status: "refused" as const,
+        reason: `This Run opens at most ${UNATTENDED_LISTING_LIMIT} listings, each once. Report the Product without a cover as a finding.`,
+      };
     const limit = browserPageLimit(loaded.input);
-    if ((countRow?.count ?? 0) >= limit) {
+    if (opened.length >= limit) {
       return {
         status: "refused" as const,
         reason: `Observation limit (${limit}) reached for this Run.`,
@@ -1560,6 +1637,8 @@ export async function claimNextBrowserCommand(
         );
     }
     pickupMs = Math.max(0, now.getTime() - chosen.command.createdAt.getTime());
+    const run = { trigger: chosen.runTrigger };
+    const runInput = purchaseRepairRunInput.parse(chosen.runInput);
     return {
       command: {
         id: chosen.command.id,
@@ -1570,13 +1649,11 @@ export async function claimNextBrowserCommand(
         expectedHost: chosen.command.expectedHost,
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
-        ...(isUnattended({ trigger: chosen.runTrigger }) && {
-          skipImages: true as const,
-        }),
-        target: await claimTarget(
-          tx,
-          purchaseRepairRunInput.parse(chosen.runInput),
-        ),
+        ...(isUnattended(run) &&
+          !isUnattendedListing(run, runInput, chosen.command.url) && {
+            skipImages: true as const,
+          }),
+        target: await claimTarget(tx, runInput),
       },
       pendingCount: Math.max(0, valid.length - 1),
     };
@@ -1698,12 +1775,14 @@ export async function reportBrowserCommandResult(
             input.observation,
           ))) ||
         (admission &&
-          unattendedPage(
-            input.observation,
-            row.url,
-            admission.orderNumber,
-            await purchaseItems(tx, loaded),
-          ));
+          (isUnattendedListing(loaded.run, loaded.input, row.url)
+            ? unattendedListing(input.observation, row.url)
+            : unattendedPage(
+                input.observation,
+                row.url,
+                admission.orderNumber,
+                await purchaseItems(tx, loaded),
+              )));
       const refusal =
         (kept && !kept.page && kept) ||
         (landed
@@ -1834,12 +1913,15 @@ export async function reportBrowserCommandResult(
       : [];
   if (staged.length) {
     const [owner] = await repositoryQueries(db)
-      .select({ trigger: runTable.trigger })
+      .select({
+        trigger: runTable.trigger,
+        kept: browserAgentCommand.observation,
+      })
       .from(browserAgentCommand)
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
       .where(eq(browserAgentCommand.id, commandId));
-    // A Run nobody asked for keeps no picture.
-    if (owner && isUnattended(owner))
+    // A Run nobody asked for keeps no picture but those of a listing it kept.
+    if (owner && isUnattended(owner) && !owner.kept?.images.length)
       await releaseUnusedBrowserUploads(
         db,
         { ...grant.member, grantId: grant.grantId },
