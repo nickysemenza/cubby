@@ -1,4 +1,5 @@
 import { imageId } from "@cubby/schemas/identifiers";
+import { FAST_MODEL } from "@cubby/schemas/values/ai/models";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -8,6 +9,7 @@ import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
+  answer,
   inventoryEntry,
   location as locationTable,
 } from "~/server/db/schema";
@@ -26,6 +28,7 @@ import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 import {
   approveDetectedInventoryItem,
   describeLocation,
+  detectInventoryItems,
   type LocationVisionAiPort,
 } from "./location-vision";
 
@@ -250,6 +253,59 @@ describe("describeLocation previous description", () => {
 });
 
 // Concurrent approvals used to check the shelf before either inserted stock.
+describe("detectInventoryItems provenance", () => {
+  const ctx = withTestDb();
+
+  // Regression: the declared standard model was recorded for an answer the
+  // fast tier gave.
+  it("records and reports the model and tier that answered", async () => {
+    const location = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic detected shelf" }),
+      ctx.actor,
+    );
+    const photo = await createImageFixture(ctx.db, "synthetic-detected-shelf");
+    await insertEntityAttachments(ctx.db, {
+      entityId: location.entityId,
+      imageId: photo.id,
+      sortOrder: 0,
+    });
+    const ai: LocationVisionAiPort = {
+      describeLocation: async () => {
+        throw new Error("not used");
+      },
+      detectInventoryItems: async (_images, _name, usage) => {
+        usage.onAnswered?.(FAST_MODEL);
+        usage.onProduced?.({ raw: "{}", tier: "fast" });
+        return { items: [], summary: "Synthetic empty shelf." };
+      },
+    };
+    const detect = () =>
+      detectInventoryItems(
+        ctx.db,
+        location.entityId,
+        { interactive: true },
+        undefined,
+        ai,
+      );
+
+    expect((await detect()).cache).toMatchObject({
+      status: "miss",
+      model: FAST_MODEL,
+    });
+    expect((await detect()).cache).toMatchObject({
+      status: "hit",
+      model: FAST_MODEL,
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({ model: answer.model, tier: answer.tier })
+        .from(answer)
+        .where(eq(answer.recordKey, `location:${location.entityId}`)),
+    ).toEqual([{ model: FAST_MODEL, tier: "fast" }]);
+  });
+});
+
 describe("location vision stock approval", () => {
   const ctx = withTestDb();
 
