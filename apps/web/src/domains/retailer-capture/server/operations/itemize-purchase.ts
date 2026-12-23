@@ -11,8 +11,10 @@ import type {
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
+import { captureProductResolution } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -189,24 +191,43 @@ async function recordCapture(
     run: string;
     namesAccount: boolean;
     mail: CitedMail["mail"] | null;
+    purchaseId: PurchaseId;
   },
 ) {
   const { mail } = source;
+  const { orders } = captureInputFromExtraction(order, {
+    vendorShortcode: binding.vendorShortcode,
+    vendorName: binding.vendorName,
+    vendorAccountShortcode: source.namesAccount
+      ? binding.vendorAccountShortcode
+      : undefined,
+    externalKey: source.externalKey,
+  });
+  const [captured] = orders;
+  if (mail && captured) {
+    // Keep each live Product the mail's own import gave an item, where one line
+    // on either side has its title and amount.
+    const { rows } = await repositoryQueries(tx).execute<
+      Record<string, unknown>
+    >(sql`
+      SELECT ${"existing"}::text AS kind, min(own.n)::int - 1 AS "lineIndex", min(p.shortcode) AS "productId"
+      FROM (SELECT * FROM "SourceOrderObservation" WHERE "purchaseId" = ${source.purchaseId}
+          AND "sourceExternalKey" = ${mail.externalKey} AND checksum = ${mail.checksum}
+          ORDER BY "createdAt" DESC LIMIT 1) import
+        CROSS JOIN jsonb_array_elements(import.extraction#>'{candidate,lines}') WITH ORDINALITY read(line, n)
+        JOIN jsonb_array_elements(${JSON.stringify(captured.lines)}::jsonb) WITH ORDINALITY own(line, n)
+          ON own.line->'title' = read.line->'title' AND own.line->'amount' = read.line->'amount'
+        LEFT JOIN jsonb_array_elements(import."productBindings") bound ON (bound->>'lineIndex')::int = read.n - 1
+        LEFT JOIN "Entity" e ON e.id = (bound->>'productId')::uuid
+        LEFT JOIN "Product" p ON p.id = coalesce(e."mergedIntoId", e.id) AND ${notDeleted("p")}
+      GROUP BY read.line->'title', read.line->'amount' HAVING count(*) = 1 AND count(p.id) = 1`);
+    captured.productResolutions = z.array(captureProductResolution).parse(rows);
+  }
   const { items } = await ingestRetailerCapture(
     tx,
     actor,
     ledgerPartyId,
-    {
-      ...captureInputFromExtraction(order, {
-        vendorShortcode: binding.vendorShortcode,
-        vendorName: binding.vendorName,
-        vendorAccountShortcode: source.namesAccount
-          ? binding.vendorAccountShortcode
-          : undefined,
-        externalKey: source.externalKey,
-      }),
-      runId: parseShortcodeFor("run", source.run),
-    },
+    { orders, runId: parseShortcodeFor("run", source.run) },
     { parkNothing: true, mail: mail ?? undefined },
   );
   const [item] = items;
@@ -793,6 +814,7 @@ async function writeItemization(
       run: loaded.run.shortcode,
       namesAccount,
       mail,
+      purchaseId: target.id,
     });
   let observation = await capture();
   // The very page an undo or a member's review held: this request releases

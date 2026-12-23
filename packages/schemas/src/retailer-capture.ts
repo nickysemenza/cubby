@@ -91,7 +91,7 @@ export const retailerShortlistOut = z.object({
 });
 export type RetailerShortlistOut = z.infer<typeof retailerShortlistOut>;
 
-const captureProductResolution = z.discriminatedUnion("kind", [
+export const captureProductResolution = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("existing"),
     lineIndex: z.number().int().nonnegative(),
