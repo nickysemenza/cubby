@@ -4,6 +4,7 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
 
+import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import {
   buildCaptureSearchText,
   extractEmailCaptureEvidence,
@@ -60,10 +61,10 @@ const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
   "memberRequestedAt",
 ] as const;
 
-const RETIRED_ANSWER_FEATURES = [
-  "purchase.agent-turn",
-  "entity.embedding",
-] as const;
+/** A Run evicted mid-turn replays its stored model turn instead of paying again. */
+const AGENT_TURN_ANSWER_RETENTION_DAYS = 7;
+
+const RETIRED_ANSWER_FEATURES = ["entity.embedding"] as const;
 
 /** Wall-clock budget one retention page spends looping batches. */
 const RETENTION_PAGE_BUDGET_MS = 5_000;
@@ -123,8 +124,8 @@ export type MachineryRetentionPage = RetentionCounts & {
 };
 
 /**
- * Prune retired Answer features (purchase.agent-turn, entity.embedding,
- * legacy:*) and expired ephemeral semantic-query cache rows.
+ * Prune retired Answer features (entity.embedding, legacy:*), and expired
+ * agent turns and ephemeral semantic-query cache rows.
  */
 export async function pruneRetiredAndEphemeralAnswers(
   db: Database,
@@ -135,6 +136,9 @@ export async function pruneRetiredAndEphemeralAnswers(
   const cutoff = new Date(
     now.getTime() - EPHEMERAL_ANSWER_RETENTION_DAYS * DAY_MS,
   );
+  const turnCutoff = new Date(
+    now.getTime() - AGENT_TURN_ANSWER_RETENTION_DAYS * DAY_MS,
+  );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH doomed AS (
       SELECT a."inputHash"
@@ -142,6 +146,7 @@ export async function pruneRetiredAndEphemeralAnswers(
       WHERE a.feature = ANY(${textArrayParam(RETIRED_ANSWER_FEATURES)})
         OR a.feature LIKE ${"legacy:%"}
         OR (a.feature = ${"semantic-query"} AND a."createdAt" < ${cutoff})
+        OR (a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a."createdAt" < ${turnCutoff})
       LIMIT ${batchSize}
       FOR UPDATE OF a SKIP LOCKED
     ),
