@@ -1,5 +1,8 @@
-import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
-import { browserLiveStateSchema } from "@cubby/schemas/browser-repair";
+import {
+  agentConversationSchema,
+  type AgentConversation,
+} from "@cubby/schemas/agent-conversation";
+import type { BrowserCompanionSettings } from "@cubby/schemas/browser-companion";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/purchase-import";
 import {
@@ -9,10 +12,17 @@ import {
 import { z } from "zod";
 
 import {
+  jsonText,
   redactAgentValue,
   type AgentJsonValue,
 } from "~/domains/purchase-agent/server/service/transcript-value";
+import {
+  maskBlockedSites,
+  namesBlockedSite,
+} from "~/domains/retailer-capture/server/policy/browser-policy";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
+import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
+import { readMemberSettings } from "~/domains/retailer-capture/server/repo/settings";
 import {
   controlRun,
   findRunScopeByShortcode,
@@ -85,17 +95,24 @@ export async function readPurchaseAgentConversation(input: {
   const parsed = agentConversationSchema.parse(
     redactAgentValue(z.json().parse(await response.json())),
   );
-  if (scope.public.purpose === "purchase_repair" && parsed.browserState) {
-    return {
-      ...parsed,
+  if (scope.public.purpose !== "purchase_repair") return parsed;
+  const { db, auth } = input.context;
+  const settings = await readMemberSettings(db, {
+    userId: auth.userId,
+    ledgerPartyId: input.party.id,
+  });
+  return {
+    ...parsed,
+    messages: hideBlockedMessages(parsed.messages, settings),
+    ...(parsed.browserState && {
       browserState: await overlayLiveBrowserRepairState(
-        input.context.db,
+        db,
         scope.public.runId,
         parsed.browserState,
+        settings,
       ),
-    };
-  }
-  return parsed;
+    }),
+  };
 }
 
 export function purchaseAgentRequestIsWritable(input: {
@@ -182,7 +199,14 @@ export async function proxyPurchaseAgentRequest(input: {
   }
   const browserRepairOverlay =
     scope.public.purpose === "purchase_repair"
-      ? { db: input.context.db, runId: scope.public.runId }
+      ? {
+          db: input.context.db,
+          runId: scope.public.runId,
+          member: {
+            userId: input.context.auth.userId,
+            ledgerPartyId: input.party.id,
+          },
+        }
       : undefined;
   const redacted = await redactJsonAgentResponse(
     response,
@@ -238,6 +262,7 @@ export function createPurchaseAgentRequest(
 type BrowserRepairOverlayContext = {
   db: Database;
   runId: RunId;
+  member: CaptureMember;
 };
 
 /** Strip explicit `undefined` object properties before `z.json()` validation. */
@@ -248,30 +273,53 @@ export function normalizeAgentJsonValue(value: unknown): AgentJsonValue {
     .parse(serialized === undefined ? null : JSON.parse(serialized));
 }
 
+const HIDDEN = "Hidden, because you block this site in Capture.";
+
+/** A repair Run's transcript without the parts that name a blocked site. */
+export const hideBlockedMessages = (
+  messages: AgentConversation["messages"],
+  settings: BrowserCompanionSettings,
+): AgentConversation["messages"] =>
+  messages.map((message) => ({
+    ...maskBlockedSites({ ...message, parts: [] }, settings),
+    parts: message.parts.map((part) => {
+      if (!namesBlockedSite(part, settings)) return part;
+      if (part.type !== "tool") return { type: "text", text: HIDDEN };
+      const { errorText, refs: _refs, ...call } = part;
+      return {
+        ...call,
+        input: {},
+        ...(part.output !== undefined && { output: HIDDEN }),
+        ...(errorText && { errorText: HIDDEN }),
+      };
+    }),
+  }));
+
 async function applyBrowserRepairOverlayToValue(
   value: AgentJsonValue,
   overlay: BrowserRepairOverlayContext | undefined,
 ): Promise<AgentJsonValue> {
-  if (
-    !overlay ||
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    !("browserState" in value)
-  ) {
+  if (!overlay || !value || typeof value !== "object" || Array.isArray(value))
     return value;
-  }
-  const parsedState = browserLiveStateSchema.safeParse(value.browserState);
-  if (!parsedState.success) return value;
-  const merged = await overlayLiveBrowserRepairState(
-    overlay.db,
-    overlay.runId,
-    parsedState.data,
-  );
-  return {
+  const settings = await readMemberSettings(overlay.db, overlay.member);
+  if (!("messages" in value))
+    // One call's saved arguments and result.
+    return namesBlockedSite(value, settings)
+      ? { args: HIDDEN, result: HIDDEN, diagnostics: [] }
+      : value;
+  const conversation = agentConversationSchema.parse(value);
+  return normalizeAgentJsonValue({
     ...value,
-    browserState: normalizeAgentJsonValue(merged),
-  };
+    messages: hideBlockedMessages(conversation.messages, settings),
+    ...(conversation.browserState && {
+      browserState: await overlayLiveBrowserRepairState(
+        overlay.db,
+        overlay.runId,
+        conversation.browserState,
+        settings,
+      ),
+    }),
+  });
 }
 
 async function redactJsonAgentResponse(
@@ -308,15 +356,17 @@ async function overlayAgentEventLine(
   if (!overlay || !redacted.startsWith("data:")) return redacted;
   const prefix = redacted.startsWith("data: ") ? "data: " : "data:";
   const raw = redacted.slice(prefix.length);
-  if (!raw || raw === "[DONE]" || !raw.includes('"browserState"')) {
-    return redacted;
-  }
+  const parsed = jsonText.safeParse(raw);
+  if (!parsed.success) return redacted;
   try {
-    const parsed = z.json().parse(JSON.parse(raw));
-    const overlaid = await applyBrowserRepairOverlayToValue(parsed, overlay);
+    const overlaid = await applyBrowserRepairOverlayToValue(
+      parsed.data,
+      overlay,
+    );
     return `${prefix}${JSON.stringify(overlaid)}`;
   } catch {
-    return redacted;
+    // An unchecked snapshot could show a blocked site. The next one is whole.
+    return ":";
   }
 }
 

@@ -179,6 +179,7 @@ import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
   isForbiddenBrowserHost,
+  namesBlockedSite,
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import {
@@ -191,7 +192,7 @@ import {
   tokenSetCorroboratesTitle,
 } from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
-import { reviewedProposal } from "../repo/browser-repair-state";
+import { reviewedProposal, shownProposal } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
@@ -2776,8 +2777,13 @@ export async function loadAuthorizedStagedImageBytes(
   ) {
     return null;
   }
+  const settings = await readMemberSettings(db, {
+    userId: actor.userId,
+    ledgerPartyId: party.id,
+  });
   const [runScreenshot] = await repositoryQueries(db)
     .select({
+      pageUrl: browserRunScreenshot.pageUrl,
       storageKey: browserRunScreenshot.storageKey,
       contentType: browserRunScreenshot.contentType,
     })
@@ -2792,6 +2798,7 @@ export async function loadAuthorizedStagedImageBytes(
     )
     .limit(1);
   if (runScreenshot) {
+    if (namesBlockedSite(runScreenshot.pageUrl, settings)) return null;
     const shotResponse = await getS3Object(runScreenshot.storageKey);
     if (!shotResponse.ok) return null;
     return {
@@ -2809,10 +2816,14 @@ export async function loadAuthorizedStagedImageBytes(
         eq(browserAgentCommand.status, "completed"),
       ),
     );
-  const observedInRun = commands.some((row) =>
-    (row.observation?.images ?? []).some(
-      (img) => img.stagedMediaKey === uploadId,
-    ),
+  const observedInRun = commands.some(
+    ({ observation: page }) =>
+      !namesBlockedSite([page?.url, page?.finalUrl], settings) &&
+      page?.images.some(
+        (img) =>
+          img.stagedMediaKey === uploadId &&
+          !namesBlockedSite(img.src, settings),
+      ),
   );
   if (!observedInRun) return null;
 
@@ -4209,6 +4220,7 @@ export async function readBrowserRunStatusForGrant(
     row.status === "running" ||
     (row.status === "completed" && canReadSavedOrders);
 
+  const settings = await readMemberSettings(db, grant.member);
   const [latestProposal, commands, progress] = await Promise.all([
     q
       .select({
@@ -4227,11 +4239,14 @@ export async function readBrowserRunStatusForGrant(
         saved
           ? {
               ...saved,
-              proposal: await reviewedProposal(
-                db,
-                row.id,
-                saved.generation,
-                saved.proposal,
+              proposal: shownProposal(
+                await reviewedProposal(
+                  db,
+                  row.id,
+                  saved.generation,
+                  saved.proposal,
+                ),
+                settings,
               ),
             }
           : null,
@@ -4275,7 +4290,7 @@ export async function readBrowserRunStatusForGrant(
     summary: stoppedEarly(row)
       ? "Pi stopped before it finished. What it saved is kept."
       : (latestProposal?.proposal.summary ?? row.notes ?? null),
-    steps: commands,
+    steps: commands.filter((step) => !namesBlockedSite(step, settings)),
     pendingIntervention: pendingIntervention
       ? {
           interventionId: pendingIntervention.interventionId,
