@@ -115,7 +115,9 @@ import {
   findRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import { encodeBase64 } from "~/lib/base64";
 import { runDecisionChoice } from "~/server/ai/decision-model";
+import { EMBEDDED_IMAGE_MAX_BYTES } from "~/server/ai/policy/decision-choice";
 import {
   INCLUDED_COVER_FEATURE,
   BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
@@ -2100,17 +2102,6 @@ async function loadOrderContext(
 
 // ---- Visual verification for staged cover images --------------------
 
-const COVER_MAX_BYTES = 4 * 1024 * 1024;
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
 type CoverCheck = NonNullable<Awaited<ReturnType<typeof readCover>>> & {
   expectedProduct: string;
 };
@@ -2325,7 +2316,7 @@ async function fetchRepairPhoto(
     filename: row.attachmentId + "." + mimeType.slice(6),
     mimeType,
     checksum: (await inspectImageFile(bytes, mimeType)).sha256,
-    dataBase64: bytesToBase64(bytes),
+    dataBase64: encodeBase64(bytes),
   } as const;
 }
 
@@ -2364,7 +2355,8 @@ async function readCover(
     repairImageSources(db, runId, generation, [stagedMediaKey]);
   const [row] = await source();
   if (!row) throw createAppError("RUN_CONTROL_REFUSED", "Missing cover.");
-  if (row.byteLength <= 0 || row.byteLength > COVER_MAX_BYTES) return null;
+  if (row.byteLength <= 0 || row.byteLength > EMBEDDED_IMAGE_MAX_BYTES)
+    return null;
   const photo = await fetchRepairPhoto(row);
   const recheck = async () => {
     const [current] = await source();
