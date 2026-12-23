@@ -201,15 +201,7 @@ export async function renderEvidenceControls(
               box.type = "checkbox";
               box.value = origin;
               box.addEventListener("change", () => {
-                void setTrackingOriginChoice(
-                  currentGrantId,
-                  origin,
-                  box.checked,
-                  undefined,
-                  boxes()
-                    .filter((input) => input.checked)
-                    .map((input) => input.value),
-                );
+                void setTrackingOriginChoice(origin, box.checked);
               });
               label.append(box, " " + siteLabel);
               return label;

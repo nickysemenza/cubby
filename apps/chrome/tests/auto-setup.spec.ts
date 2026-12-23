@@ -8,92 +8,7 @@ const getStored = (harness: Harness, key: string) =>
     key,
   );
 
-test("resolveTrackingOriginEnabled handles edge cases", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    const result = await options.evaluate(async () => {
-      const mod: typeof import("../src/order-history.ts") = await import(
-        chrome.runtime.getURL("order-history.js")
-      );
-      return {
-        truthTable: {
-          offOverridesAll: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: "off",
-            hasLegacyList: true,
-            inLegacyList: true,
-            inAutomatic: true,
-          }),
-          offOverridesWithoutLegacy: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: "off",
-            hasLegacyList: false,
-            inLegacyList: false,
-            inAutomatic: true,
-          }),
-          onHonorsLegacyRemoval: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: "on",
-            hasLegacyList: true,
-            inLegacyList: false,
-            inAutomatic: true,
-          }),
-          onSurvivesGrantRotation: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: "on",
-            hasLegacyList: false,
-            inLegacyList: false,
-            inAutomatic: false,
-          }),
-          onWithLegacy: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: "on",
-            hasLegacyList: true,
-            inLegacyList: true,
-            inAutomatic: false,
-          }),
-          unsetUsesAutomatic: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: undefined,
-            hasLegacyList: false,
-            inLegacyList: false,
-            inAutomatic: true,
-          }),
-          unsetUsesLegacy: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: undefined,
-            hasLegacyList: true,
-            inLegacyList: true,
-            inAutomatic: false,
-          }),
-          unsetNeither: mod.resolveTrackingOriginEnabled({
-            origin: "https://carrier.example",
-            choice: undefined,
-            hasLegacyList: false,
-            inLegacyList: false,
-            inAutomatic: false,
-          }),
-        },
-      };
-    });
-
-    expect(result.truthTable).toEqual({
-      offOverridesAll: false,
-      offOverridesWithoutLegacy: false,
-      onHonorsLegacyRemoval: false,
-      onSurvivesGrantRotation: true,
-      onWithLegacy: true,
-      unsetUsesAutomatic: true,
-      unsetUsesLegacy: true,
-      unsetNeither: false,
-    });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a carrier the member turned off never comes back across grant rotation or rollback", async () => {
+test("a carrier the member turned off never comes back across grant rotation", async () => {
   const harness = await launch("consented");
   try {
     const carrierOrigin = "https://track.carrier.example";
@@ -137,32 +52,13 @@ test("a carrier the member turned off never comes back across grant rotation or 
       )
       .toBe(grant2);
 
-    const effectiveAfterRotate = await options.evaluate(
-      async ({ grantId, origin }) => {
-        const state: typeof import("../src/state.ts") = await import(
-          chrome.runtime.getURL("state.js")
-        );
-        return state.effectiveTrackingOrigins(grantId, [origin]);
-      },
-      { grantId: grant2, origin: carrierOrigin },
-    );
+    const effectiveAfterRotate = await options.evaluate(async (origin) => {
+      const state: typeof import("../src/state.ts") = await import(
+        chrome.runtime.getURL("state.js")
+      );
+      return state.effectiveTrackingOrigins([origin]);
+    }, carrierOrigin);
     expect(effectiveAfterRotate).toEqual([]);
-
-    // Rollback simulation: trackingChoice="on" while missing from trackingOrigins:<grant> stays off.
-    const rollbackCheck = await options.evaluate(
-      async ({ grantId, origin }) => {
-        const state: typeof import("../src/state.ts") = await import(
-          chrome.runtime.getURL("state.js")
-        );
-        await chrome.storage.local.set({
-          [`trackingChoice:${origin}`]: "on",
-          [`trackingOrigins:${grantId}`]: [],
-        });
-        return state.effectiveTrackingOrigins(grantId, [origin]);
-      },
-      { grantId: grant2, origin: carrierOrigin },
-    );
-    expect(rollbackCheck).toEqual([]);
   } finally {
     await harness.cleanup();
   }
@@ -177,6 +73,8 @@ test("starting up removes saved order-history addresses and keeps what the membe
       "historyOff:https://store.example": true,
       "historyPaused:VAC-MEMB": true,
       "evidencePause:grant:https://track.carrier.example": true,
+      "trackingChoice:https://track.carrier.example": "off",
+      packagesPaused: true,
     };
     const gone = {
       "orderHistoryProfiles:grant": [
@@ -193,6 +91,9 @@ test("starting up removes saved order-history addresses and keeps what the membe
         pausedAt: 1,
       },
       legacyHistoryPauseMigrated: true,
+      "trackingOrigins:grant": ["https://track.carrier.example"],
+      "trackingChoicesMigrated:grant": true,
+      "parcelChecksPaused:grant": true,
     };
     const left = await options.evaluate(
       async ({ kept, gone }) => {
@@ -222,9 +123,9 @@ test("tracking host safety blocks denied and unpermitted sites and caps effectiv
       { length: 12 },
       (_, idx) => `https://auto-${idx + 1}.carrier.example`,
     );
-    const legacyOrigins = Array.from(
+    const chosenOrigins = Array.from(
       { length: 12 },
-      (_, idx) => `https://legacy-${idx + 1}.carrier.example`,
+      (_, idx) => `https://chosen-${idx + 1}.carrier.example`,
     );
     harness.mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
@@ -246,8 +147,6 @@ test("tracking host safety blocks denied and unpermitted sites and caps effectiv
     }));
 
     const options = await connect(harness);
-    const grantId = harness.mock.config.grant.id;
-
     // Restricted build: Settings hides Allow / blocked alerts for non-userChosen automatic sites.
     const tracking = options.locator("#tracking-sites");
     await expect(tracking.getByRole("button", { name: /^Allow / })).toHaveCount(
@@ -259,24 +158,24 @@ test("tracking host safety blocks denied and unpermitted sites and caps effectiv
 
     // >20 candidate origins are capped at 20 after filtering opt-outs.
     const capped = await options.evaluate(
-      async ({ grantId, legacyOrigins, autoOrigins, deniedOrigin }) => {
+      async ({ chosenOrigins, autoOrigins, deniedOrigin }) => {
         const state: typeof import("../src/state.ts") = await import(
           chrome.runtime.getURL("state.js")
         );
-        await chrome.storage.local.set({
-          [`trackingOrigins:${grantId}`]: legacyOrigins,
-          [`trackingChoicesMigrated:${grantId}`]: true,
-          [`trackingChoice:${legacyOrigins[0]}`]: "off",
-        });
-        return state.effectiveTrackingOrigins(grantId, [
-          deniedOrigin,
-          ...autoOrigins,
-        ]);
+        await chrome.storage.local.set(
+          Object.fromEntries(
+            chosenOrigins.map((origin, idx) => [
+              `trackingChoice:${origin}`,
+              idx ? "on" : "off",
+            ]),
+          ),
+        );
+        return state.effectiveTrackingOrigins([deniedOrigin, ...autoOrigins]);
       },
-      { grantId, legacyOrigins, autoOrigins, deniedOrigin },
+      { chosenOrigins, autoOrigins, deniedOrigin },
     );
     expect(capped.length).toBe(20);
-    expect(capped).not.toContain(legacyOrigins[0]);
+    expect(capped).not.toContain(chosenOrigins[0]);
 
     // Denied/unpermitted sites are never visited on commands/next poll.
     let visitedDenied = 0;
@@ -295,154 +194,27 @@ test("tracking host safety blocks denied and unpermitted sites and caps effectiv
   }
 });
 
-test("legacy tracking list migration keeps unchecked carriers off, adds new carriers on, and preserves pauses and explicit opt-ins across rotation", async () => {
+test("a carrier turned back on and a package pause outlive the connection", async () => {
   const harness = await launch("consented");
   try {
-    const fedex = "https://www.fedex.com";
-    const ups = "https://www.ups.com";
-    const usps = "https://tools.usps.com";
-    const dhl = "https://www.dhl.com";
+    const origin = "https://track.carrier.example";
     const options = await connect(harness);
-    const grant1 = harness.mock.config.grant.id;
-
-    // 1. Upgrade from .140: trackingOrigins had [fedex, ups], automaticSetup adds usps.
-    //    USPS stays OFF; a brand-new 4th carrier (dhl) added later defaults ON.
-    const upgradeResult = await options.evaluate(
-      async ({ grantId, fedex, ups, usps, dhl }) => {
+    const kept = await options.evaluate(
+      async ({ grantId, origin }) => {
         const state: typeof import("../src/state.ts") = await import(
           chrome.runtime.getURL("state.js")
         );
-        await chrome.storage.local.set({
-          [`trackingOrigins:${grantId}`]: [fedex, ups],
-        });
-        const initial = await state.effectiveTrackingOrigins(grantId, [
-          fedex,
-          ups,
-          usps,
-        ]);
-        const withNewCarrier = await state.effectiveTrackingOrigins(grantId, [
-          fedex,
-          ups,
-          usps,
-          dhl,
-        ]);
-        const stored = await chrome.storage.local.get([
-          `trackingChoicesMigrated:${grantId}`,
-          `trackingChoice:${usps}`,
-        ]);
-        return { initial, withNewCarrier, stored };
+        await state.setTrackingOriginChoice(origin, false);
+        await state.setTrackingOriginChoice(origin, true);
+        await state.rotateBrowserInstallation();
+        const chosen = await state.effectiveTrackingOrigins([]);
+        await state.setParcelChecksPaused(grantId, true);
+        await state.rotateBrowserInstallation();
+        return [chosen, await state.effectiveTrackingOrigins([origin])];
       },
-      { grantId: grant1, fedex, ups, usps, dhl },
+      { grantId: harness.mock.config.grant.id, origin },
     );
-    expect(upgradeResult.initial).toEqual([fedex, ups]);
-    expect(upgradeResult.withNewCarrier).toEqual([fedex, ups, dhl]);
-    expect(upgradeResult.stored[`trackingChoicesMigrated:${grant1}`]).toBe(
-      true,
-    );
-    expect(upgradeResult.stored[`trackingChoice:${usps}`]).toBe("off");
-
-    // 2. Carrier explicitly turned OFF then ON in g1 survives grant rotation to g2.
-    await options.evaluate(
-      async ({ grantId, usps }) => {
-        const state: typeof import("../src/state.ts") = await import(
-          chrome.runtime.getURL("state.js")
-        );
-        await state.setTrackingOriginChoice(grantId, usps, false, [usps]);
-        await state.setTrackingOriginChoice(grantId, usps, true, [usps]);
-      },
-      { grantId: grant1, usps },
-    );
-    expect(await getStored(harness, `trackingChoice:${usps}`)).toBe("on");
-
-    const grant2 = "00000000-0000-4000-8000-000000000102";
-    harness.mock.setConfig((config) => {
-      config.grant = { id: grant2, deviceLabel: "Test Chrome" };
-    });
-    await options.evaluate(async () => {
-      const state: typeof import("../src/state.ts") = await import(
-        chrome.runtime.getURL("state.js")
-      );
-      await state.rotateBrowserInstallation();
-      await chrome.runtime.sendMessage({ type: "sync-config" });
-    });
-    await expect
-      .poll(
-        async () =>
-          (
-            (await getStored(harness, "config")) as {
-              config?: { grant?: { id?: string } };
-            }
-          )?.config?.grant?.id,
-      )
-      .toBe(grant2);
-
-    const afterOptInRotate = await options.evaluate(
-      async ({ grantId, usps }) => {
-        const state: typeof import("../src/state.ts") = await import(
-          chrome.runtime.getURL("state.js")
-        );
-        return {
-          withoutAuto: await state.effectiveTrackingOrigins(grantId, []),
-          withAuto: await state.effectiveTrackingOrigins(grantId, [usps]),
-        };
-      },
-      { grantId: grant2, usps },
-    );
-    expect(afterOptInRotate.withoutAuto).toContain(usps);
-    expect(afterOptInRotate.withAuto).toContain(usps);
-
-    // 3. Existing parcelChecksPaused:<g2> (without packagesPaused) persists across rotation to g3.
-    const pausedMigrated = await options.evaluate(
-      async ({ grantId, fedex }) => {
-        const state: typeof import("../src/state.ts") = await import(
-          chrome.runtime.getURL("state.js")
-        );
-        await chrome.storage.local.remove("packagesPaused");
-        await chrome.storage.local.set({
-          [`parcelChecksPaused:${grantId}`]: true,
-        });
-        return {
-          effective: await state.effectiveTrackingOrigins(grantId, [fedex]),
-          globalPaused: (await chrome.storage.local.get("packagesPaused"))[
-            "packagesPaused"
-          ],
-        };
-      },
-      { grantId: grant2, fedex },
-    );
-    expect(pausedMigrated).toEqual({ effective: [], globalPaused: true });
-
-    const grant3 = "00000000-0000-4000-8000-000000000103";
-    harness.mock.setConfig((config) => {
-      config.grant = { id: grant3, deviceLabel: "Test Chrome" };
-    });
-    await options.evaluate(async () => {
-      const state: typeof import("../src/state.ts") = await import(
-        chrome.runtime.getURL("state.js")
-      );
-      await state.rotateBrowserInstallation();
-      await chrome.runtime.sendMessage({ type: "sync-config" });
-    });
-    await expect
-      .poll(
-        async () =>
-          (
-            (await getStored(harness, "config")) as {
-              config?: { grant?: { id?: string } };
-            }
-          )?.config?.grant?.id,
-      )
-      .toBe(grant3);
-    const afterPauseRotate = await options.evaluate(
-      async ({ grantId, fedex }) => {
-        const state: typeof import("../src/state.ts") = await import(
-          chrome.runtime.getURL("state.js")
-        );
-        return state.effectiveTrackingOrigins(grantId, [fedex]);
-      },
-      { grantId: grant3, fedex },
-    );
-    expect(afterPauseRotate).toEqual([]);
+    expect(kept).toEqual([[origin], []]);
   } finally {
     await harness.cleanup();
   }

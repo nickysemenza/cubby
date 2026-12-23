@@ -97,11 +97,8 @@ describe("browser evidence acquisition", () => {
     }
     const primary = await browser();
     const other = await browser();
-    const send = (
-      request: BrowserEvidenceRequest,
-      time = now,
-      parcelReview = false,
-    ) => handleBrowserEvidence(db, primary, request, time, parcelReview);
+    const send = (request: BrowserEvidenceRequest, time = now) =>
+      handleBrowserEvidence(db, primary, request, time);
     return {
       db,
       actor,
@@ -219,15 +216,8 @@ describe("browser evidence acquisition", () => {
     ).rejects.toThrow(GrantFenceError);
   });
 
-  it("gives an older browser its parcels and no order history to open", async () => {
-    const { db, vendor, account, primary, send, now } = await setup();
-    const buy = await insert(db, "purchase", {
-      displayLabel: "Synthetic supplies",
-      date: householdLocalDate(),
-      vendorId: vendor.id,
-      vendorAccountId: account.id,
-      orderId: "SO-4567",
-    });
+  it("drops a page opened for an order search and ends its Run", async () => {
+    const { db, account, primary, send, now } = await setup();
     const profile = {
       vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
       accountIdentityDigest: "1".repeat(64),
@@ -262,24 +252,6 @@ describe("browser evidence acquisition", () => {
         result: null,
       },
     });
-    const poll = {
-      action: "claim" as const,
-      version: 1 as const,
-      histories: [profile],
-    };
-    const later = new Date(now.getTime() + 120_000);
-    for (const request of [
-      poll,
-      { ...poll, pendingOnly: true as const },
-      {
-        action: "claim" as const,
-        version: 1 as const,
-        trackingOrigins: [UPS_ORIGIN],
-        checkHistory: profile,
-      },
-    ])
-      expect(await send(request, later)).toMatchObject({ claim: null });
-    // A page it had already opened is dropped, and its Run ends.
     expect(
       await send({
         action: "check",
@@ -294,17 +266,6 @@ describe("browser evidence acquisition", () => {
         .from(run)
         .where(eq(run.id, open.id)),
     ).toEqual([{ status: "failed" }]);
-
-    await parcelFixture(
-      db,
-      buy,
-      await carrierWith(UPS_TEMPLATE),
-    )(["1Z6666666666666666"]);
-    expect(
-      await send({ ...poll, trackingOrigins: [UPS_ORIGIN] }, later),
-    ).toMatchObject({
-      claim: { target: { trackingNumber: "1Z6666666666666666" } },
-    });
   });
 
   it("serves a parcel to the poll older browsers send", async () => {
@@ -332,8 +293,8 @@ describe("browser evidence acquisition", () => {
         { authenticateSession: async () => ({ userId: actor.userId }) },
       ),
       // Quiet hours would hold the parcel back.
-      browserEvidence: (grant, request, parcelReview) =>
-        handleBrowserEvidence(db, grant, request, now, parcelReview),
+      browserEvidence: (grant, request) =>
+        handleBrowserEvidence(db, grant, request, now),
     });
     const response = await commandsNext.POST({
       params: {},
@@ -345,19 +306,11 @@ describe("browser evidence acquisition", () => {
           [BROWSER_INSTANCE_HEADER]: installation,
           [BROWSER_GRANT_HEADER]: older.grant.id,
         },
-        // Exactly what the last release that checked order histories sends.
+        // Exactly what the release before this one sends.
         body: JSON.stringify({
           parcelLinks: true,
           parcelPaths: true,
           parcelReview: true,
-          profilePause: true,
-          histories: [
-            {
-              vendorAccount: account.shortcode,
-              accountIdentityDigest: "1".repeat(64),
-              history: { origin: "https://store.example", key: "2".repeat(64) },
-            },
-          ],
           trackingOrigins: [UPS_ORIGIN],
           evidence: { version, action: "claim" },
           skipImages: true,
@@ -523,10 +476,8 @@ describe("browser evidence acquisition", () => {
         action: "claim",
         version,
         trackingOrigins: [UPS_ORIGIN],
-        parcelLinks: "paths",
       },
       now,
-      true,
     );
     if (
       got.action !== "claim" ||
@@ -616,7 +567,7 @@ describe("browser evidence acquisition", () => {
       trackingOrigins: [UPS_ORIGIN],
     };
     const review = (time: Date, grant = primary) =>
-      handleBrowserEvidence(db, grant, poll, time, true);
+      handleBrowserEvidence(db, grant, poll, time);
 
     const first = await review(now);
     if (first.action !== "claim" || !first.claim)
@@ -627,7 +578,6 @@ describe("browser evidence acquisition", () => {
     const otherOrigin = await send(
       { action: "claim", version, trackingOrigins: [USPS_ORIGIN] },
       now,
-      true,
     );
     expect(otherOrigin).toMatchObject({ claim: null });
     expect(otherOrigin).not.toHaveProperty("busy");
@@ -650,7 +600,6 @@ describe("browser evidence acquisition", () => {
           },
         },
         now,
-        true,
         async () => ({
           numberQuote: number,
           statusQuote: "in_transit",
@@ -717,7 +666,6 @@ describe("browser evidence acquisition", () => {
           resumeParcel: due.claim.run,
         },
         night,
-        true,
       ),
     ).toMatchObject({ claim: null });
     expect(
@@ -731,7 +679,6 @@ describe("browser evidence acquisition", () => {
           resumeParcel: due.claim.run,
         },
         night,
-        true,
       ),
     ).toMatchObject({ claim: null });
     const resumed = await handleBrowserEvidence(
@@ -744,7 +691,6 @@ describe("browser evidence acquisition", () => {
         resumeParcel: due.claim.run,
       },
       night,
-      true,
     );
     expect(resumed).toMatchObject({
       claim: { target: { trackingNumber: number } },
@@ -812,7 +758,6 @@ describe("browser evidence acquisition", () => {
         trackingOrigins: ["https://track.bettertrucks.example"],
       },
       now,
-      true,
     );
     expect(btClaim).toMatchObject({
       claim: {
@@ -844,7 +789,6 @@ describe("browser evidence acquisition", () => {
         trackingOrigins: ["https://www.fedex.com"],
       },
       now,
-      true,
     );
     expect(pendingClaim).toMatchObject({
       claim: {
@@ -887,7 +831,6 @@ describe("browser evidence acquisition", () => {
         trackingOrigins: ["https://www.fedex.com"],
       },
       new Date(now.getTime() + 5_000),
-      true,
     );
     expect(superseded).toMatchObject({
       claim: {

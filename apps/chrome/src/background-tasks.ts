@@ -2090,9 +2090,7 @@ async function executeEvidenceClaim(
   const initialAutomaticOrigins = (await readState()).config?.config
     .automaticSetup?.trackingOrigins;
   if (
-    !(
-      await effectiveTrackingOrigins(grantId, initialAutomaticOrigins)
-    ).includes(scope)
+    !(await effectiveTrackingOrigins(initialAutomaticOrigins)).includes(scope)
   )
     return;
   const exactUrl = (candidate: string) =>
@@ -2105,19 +2103,14 @@ async function executeEvidenceClaim(
   const localGrant = async (pausedHere = false) => {
     const state = await readState();
     return (
-      (!claim.automatic ||
-        pausedHere ||
-        !(await evidencePaused(grantId, scope))) &&
+      (pausedHere || !(await evidencePaused(grantId, scope))) &&
       (
         await effectiveTrackingOrigins(
-          grantId,
           state.config?.config.automaticSetup?.trackingOrigins,
         )
       ).includes(scope) &&
       Date.parse(claim.expiresAt) > Date.now() &&
-      (!claim.automatic ||
-        selectedEvidence ||
-        !isQuietHoursNow(state.config?.config.quietHours)) &&
+      (selectedEvidence || !isQuietHoursNow(state.config?.config.quietHours)) &&
       activeGrantId(connection, state) === grantId
     );
   };
@@ -2182,7 +2175,6 @@ async function executeEvidenceClaim(
       {
         key: "evidence:" + claim.run,
         retryOrigin:
-          claim.automatic &&
           result.kind === "refused" &&
           (paused || result.reason === "unavailable")
             ? scope
@@ -2202,10 +2194,7 @@ async function executeEvidenceClaim(
     explanation?: string,
   ) => {
     // Persist the pause before relinquishing the tab or sending the report.
-    if (
-      claim.automatic &&
-      (reason === "challenge" || reason === "permission")
-    ) {
+    if (reason === "challenge" || reason === "permission") {
       if (!(await localGrant()) || !stillOwnsTab()) return;
       await chrome.storage.local.set({
         [evidencePauseKey(grantId, scope)]: true,
@@ -2492,9 +2481,6 @@ function evidencePoll(
   return {
     discover,
     body: {
-      parcelLinks: true,
-      parcelPaths: true,
-      parcelReview: true,
       ...(authorized && { trackingOrigins }),
       evidence: {
         version: BROWSER_EVIDENCE_VERSION,

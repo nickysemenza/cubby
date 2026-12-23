@@ -21,7 +21,7 @@ type Parcel = Pick<
 
 // Include the membership identities. Removing and recreating the same facts
 // is a new decision even if the display text never changed.
-export async function parcelRevision(db: Database, parcel: Parcel) {
+async function parcelRevision(db: Database, parcel: Parcel) {
   const items = await getDb(db)
     .select({
       id: shipmentItem.id,

@@ -1992,13 +1992,12 @@ export function captureDepsForDatabase(
         entityUrl: `/${mealShortcode}`,
       };
     },
-    browserEvidence: (grant, request, parcelReview) =>
+    browserEvidence: (grant, request) =>
       handleBrowserEvidence(
         db,
         grant,
         request,
         undefined,
-        parcelReview,
         async (id, number, excerpt) =>
           runStructuredFeature(
             PARCEL_REVIEW_FEATURE,
@@ -2015,8 +2014,8 @@ export function captureDepsForDatabase(
       ),
     claimAgentCommand: (grant, skipImages) =>
       claimNextBrowserCommand(db, grant, undefined, skipImages),
-    admitPurchaseGap: (grant, histories) =>
-      admitPurchaseGap(db, grant, histories).then(
+    admitPurchaseGap: (grant) =>
+      admitPurchaseGap(db, grant).then(
         () => undefined,
         // The poll already has its answer. The next one tries again.
         (error: unknown) => gapLog.warn("admission failed", { error }),

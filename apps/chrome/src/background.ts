@@ -253,8 +253,8 @@ async function refreshCarrierBadge() {
     grantId &&
     (
       await Promise.all(
-        (await effectiveTrackingOrigins(grantId, automaticOrigins)).map(
-          (origin) => evidencePaused(grantId, origin),
+        (await effectiveTrackingOrigins(automaticOrigins)).map((origin) =>
+          evidencePaused(grantId, origin),
         ),
       )
     ).some(Boolean);
@@ -275,9 +275,7 @@ if (BROWSER_TARGET === "chrome") {
           key === "connection" ||
           key === "config" ||
           key === "packagesPaused" ||
-          key.startsWith("trackingOrigins:") ||
           key.startsWith("trackingChoice:") ||
-          key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),
       )
     )

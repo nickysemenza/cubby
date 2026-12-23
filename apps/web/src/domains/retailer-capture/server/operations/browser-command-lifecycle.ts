@@ -86,7 +86,6 @@ import { foldTitle } from "../policy/order-item-evidence";
 import {
   isHistoryPage,
   isUnattended,
-  loginUnproven,
   unattendedPage,
 } from "../policy/unattended-repair";
 import {
@@ -479,7 +478,7 @@ async function unattendedVisitKind(
   const { initialUrl } = target.input;
   if (
     (await orderBinding(db, target, url)) === false ||
-    (loginUnproven(target) &&
+    (isUnattended(target.run) &&
       "purchaseId" in target.input &&
       (await repositoryQueries(db).$count(
         purchase,

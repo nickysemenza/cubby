@@ -283,10 +283,9 @@ export async function carrierEligibility(
   state: ExtensionState,
 ) {
   const automaticOrigins = state.config?.config.automaticSetup?.trackingOrigins;
-  const snapshot = await trackingOriginsSnapshot(grantId, automaticOrigins);
-  const { enabled, paused: packagesPaused, choices, legacyList } = snapshot;
+  const snapshot = await trackingOriginsSnapshot(automaticOrigins);
+  const { enabled, paused: packagesPaused, choices } = snapshot;
   const enabledSet = new Set(enabled);
-  const legacySet = new Set(legacyList);
   const siteMap = new Map<string, string>();
   for (const site of state.config?.config.trackingSites ?? []) {
     siteMap.set(site.origin, site.label);
@@ -296,9 +295,7 @@ export async function carrierEligibility(
   }
   const entries: CarrierEligibility[] = [];
   for (const [origin, label] of siteMap) {
-    const choice = choices[origin];
-    const userChosen =
-      choice === "on" || (choice === undefined && legacySet.has(origin));
+    const userChosen = choices[origin] === "on";
     let status: ParcelSiteStatus;
     if (!enabledSet.has(origin)) status = "disabled";
     else if (packagesPaused) status = "package_paused";

@@ -4,9 +4,6 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
-import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { parcelRevision } from "~/domains/shipment/server/repo/parcel-receipt";
-import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -19,8 +16,6 @@ import {
   orderMailEvent,
   product,
   purchase,
-  shipment,
-  shipmentItem,
 } from "~/server/db/schema";
 
 import { undoBrowserRepairProposal } from "./browser-repair";
@@ -274,56 +269,6 @@ describe("undoing what an older repair Run applied", () => {
     ).toBe(0);
   });
 
-  it.each([false, true])(
-    "restores a Product's name, brand and notes unless edited since (%s)",
-    async (edited) => {
-      const { vendor, store, undo } = await household();
-      const after = {
-        name: "Pine cup 12 oz",
-        brandId: vendor.id,
-        notes: "Original\n\nListing checked",
-      };
-      const item = await insert(ctx.db, "product", after);
-      const proposalId = await store([
-        {
-          kind: "update_product_metadata",
-          productShortcode: parseShortcodeFor("product", item.shortcode),
-          name: after.name,
-          brand: vendor.name,
-          notes: "Listing checked",
-          undo: {
-            productShortcode: item.shortcode,
-            before: { name: "Pine cup", brandId: null, notes: "Original" },
-            after,
-          },
-        },
-      ]);
-      if (edited)
-        await q()
-          .update(product)
-          .set({ notes: "Member note" })
-          .where(eq(product.id, item.id));
-      expect(await undo(proposalId)).toMatchObject({
-        undoneCount: edited ? 0 : 1,
-        failedCount: edited ? 1 : 0,
-      });
-      expect(
-        await q()
-          .select({
-            name: product.name,
-            brandId: product.brandId,
-            notes: product.notes,
-          })
-          .from(product)
-          .where(eq(product.id, item.id)),
-      ).toEqual([
-        edited
-          ? { ...after, notes: "Member note" }
-          : { name: "Pine cup", brandId: null, notes: "Original" },
-      ]);
-    },
-  );
-
   const fillNumber = (code: ReturnType<typeof purchaseCode>): OlderChange => ({
     kind: "update_purchase_metadata",
     purchaseShortcode: code,
@@ -549,168 +494,43 @@ describe("undoing what an older repair Run applied", () => {
     },
   );
 
-  it.each(["applied", "proposed"] as const)(
-    "unwinds two notes in reverse, once (%s)",
-    async (status) => {
-      const { code, store, undo, editOrder, readOrder } = await household();
-      const notes = [null, "First", "First\n\nSecond"];
-      await editOrder({ notes: notes[2] });
-      const proposalId = await store(
-        [0, 1].map((step) => ({
-          kind: "note_financial_discrepancy",
-          purchaseShortcode: code,
-          note: step ? "Second" : "First",
-          undo: {
-            purchaseShortcode: code,
-            before: { notes: notes[step] },
-            after: { notes: notes[step + 1] },
-          },
-        })),
-        status,
-      );
-      await editOrder({ notes: "Member note" });
-      expect(await undo(proposalId)).toMatchObject({
-        undoneCount: 0,
-        failedCount: 2,
-      });
-      expect((await readOrder()).notes).toBe("Member note");
-      await editOrder({ notes: notes[2] });
-      // A report that still waited for its member kept what Cubby had applied.
-      expect(await undo(proposalId)).toMatchObject({
-        undoneActionIds: ["change-1", "change-0"],
-        status: status === "applied" ? "reverted" : "proposed",
-      });
-      expect((await readOrder()).notes).toBeNull();
-      expect(await undo(proposalId)).toMatchObject({ undoneCount: 0 });
-      expect(
-        await q().$count(
-          auditLog,
-          and(
-            eq(auditLog.writeSource, "repair_undo"),
-            sql`${auditLog.runId} = (select ${browserRepairProposal.runId} from ${browserRepairProposal} where ${browserRepairProposal.id} = ${proposalId})`,
-          ),
-        ),
-      ).toBe(2);
-    },
-  );
-
-  it.each(["primary", "alternate"] as const)(
-    "empties a parcel once, only while its contents are the same (%s number cited)",
-    async (cited) => {
-      const { order, code, line, store, undo, editOrder, giveAway } =
-        await household();
-      const item = await insert(ctx.db, "product", { name: "Pine cup" });
-      const booked = await line(item.id);
-      const trackingNumber = "TESTTRACKA";
-      const { shipmentIds } = await recordShipmentEvidence(
-        ctx.db,
-        {
-          source: {
-            kind: "tracking_page",
-            url: `https://tracking.example/${trackingNumber}`,
-            externalKey: trackingNumber,
-            capturedAt: `${DAY}T19:00:00Z`,
-            content: "Synthetic tracking evidence",
-          },
-          purchaseId: order.shortcode,
-          shipments: [
-            {
-              shipmentId: null,
-              sourceShipmentKey: trackingNumber,
-              distinctPackageEvidence: null,
-              carrierId: null,
-              carrierName: null,
-              trackingNumber,
-              extraTrackingNumbers: [],
-              purpose: "incoming",
-              observations: [
-                {
-                  sourceEventKey: "pickup",
-                  kind: "carrier_possession",
-                  timeBasis: "stated_event",
-                  time: { kind: "date", value: DAY },
-                  rawStatus: "Picked up",
-                  location: null,
-                  carrierId: null,
-                  carrierName: null,
-                  trackingNumber,
-                },
-              ],
-            },
-          ],
-        },
-        ctx.actor,
-      );
-      const [recorded] = await q()
-        .select()
-        .from(shipment)
-        .where(eq(shipment.shortcode, shipmentIds[0]!));
-      const parcel =
-        cited === "primary"
-          ? recorded
-          : await updateShipmentRowWithIdentity(ctx.db, recorded!.id, {
-              trackingNumber: "FIRSTLEG",
-              extraTrackingNumbers: [
-                { trackingNumber, carrierId: null, carrierName: null },
-              ],
-            });
-      await q().insert(shipmentItem).values({
-        shipmentId: parcel!.id,
-        productId: item.id,
-        expenseId: booked.id,
-        quantity: 2,
-      });
-      const facts = {
+  it("unwinds two notes in reverse, once", async () => {
+    const { code, store, undo, editOrder, readOrder } = await household();
+    const notes = [null, "First", "First\n\nSecond"];
+    await editOrder({ notes: notes[2] });
+    const proposalId = await store(
+      [0, 1].map((step) => ({
+        kind: "update_purchase_metadata",
         purchaseShortcode: code,
-        shipmentShortcode: parseShortcodeFor("shipment", parcel!.shortcode),
-        expenseShortcode: parseShortcodeFor("expense", booked.shortcode),
-        productShortcode: parseShortcodeFor("product", item.shortcode),
-        trackingNumber,
-        quantity: 2,
-      };
-      const { revision } = await parcelRevision(ctx.db, parcel!);
-      const proposalId = await store([
-        {
-          ...facts,
-          kind: "attach_parcel_line",
-          sourceUrl: PAGE,
-          evidenceQuote: `2 Pine cup in ${trackingNumber}`,
-          undo: { parcel: { ...facts, revision } },
+        notes: step ? "Second" : "First",
+        undo: {
+          purchaseShortcode: code,
+          before: { notes: notes[step] },
+          after: { notes: notes[step + 1] },
         },
-      ]);
-      const contents = () =>
-        q().select({ quantity: shipmentItem.quantity }).from(shipmentItem);
-      // A member corrects the cited number after the change. Undo still owns the
-      // exact contents, and must leave the corrected numbers alone.
-      if (cited === "alternate")
-        await updateShipmentRowWithIdentity(ctx.db, parcel!.id, {
-          extraTrackingNumbers: [],
-        });
-      await giveAway();
-      expect(await undo(proposalId)).toMatchObject({ failedCount: 1 });
-      await editOrder({ purchaserOverrideId: null });
-      await q().update(shipmentItem).set({ quantity: 1 });
-      expect(await undo(proposalId)).toMatchObject({ failedCount: 1 });
-      expect(await contents()).toEqual([{ quantity: 1 }]);
-      await q().update(shipmentItem).set({ quantity: 2 });
-      expect(await undo(proposalId)).toMatchObject({
-        undoneActionIds: ["change-0"],
-      });
-      expect(await contents()).toEqual([]);
-      expect(
-        await q()
-          .select({
-            number: shipment.trackingNumber,
-            others: shipment.extraTrackingNumbers,
-          })
-          .from(shipment),
-      ).toEqual([
-        {
-          number: cited === "primary" ? trackingNumber : "FIRSTLEG",
-          others: [],
-        },
-      ]);
-      expect(await undo(proposalId)).toMatchObject({ undoneCount: 0 });
-    },
-  );
+      })),
+    );
+    await editOrder({ notes: "Member note" });
+    expect(await undo(proposalId)).toMatchObject({
+      undoneCount: 0,
+      failedCount: 2,
+    });
+    expect((await readOrder()).notes).toBe("Member note");
+    await editOrder({ notes: notes[2] });
+    expect(await undo(proposalId)).toMatchObject({
+      undoneActionIds: ["change-1", "change-0"],
+      status: "reverted",
+    });
+    expect((await readOrder()).notes).toBeNull();
+    expect(await undo(proposalId)).toMatchObject({ undoneCount: 0 });
+    expect(
+      await q().$count(
+        auditLog,
+        and(
+          eq(auditLog.writeSource, "repair_undo"),
+          sql`${auditLog.runId} = (select ${browserRepairProposal.runId} from ${browserRepairProposal} where ${browserRepairProposal.id} = ${proposalId})`,
+        ),
+      ),
+    ).toBe(2);
+  });
 });

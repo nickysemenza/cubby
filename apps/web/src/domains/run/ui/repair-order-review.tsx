@@ -30,8 +30,6 @@ function source(action: BrowserRepairAction) {
       return action.detailUrl;
     case "update_purchase_metadata":
       return action.orderLocatorUrl;
-    case "attach_parcel_line":
-      return action.sourceUrl;
     default:
       return undefined;
   }

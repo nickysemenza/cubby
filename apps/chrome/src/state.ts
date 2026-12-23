@@ -1,6 +1,5 @@
 import { httpsOrigin } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { resolveTrackingOriginEnabled } from "./order-history.ts";
 /**
  * What the extension keeps on this Chrome profile, and nothing more.
  *
@@ -209,10 +208,11 @@ export async function prepareStorage() {
   const { config } = await chrome.storage.local.get("config");
   if (config !== undefined && !currentCachedConfig(config))
     await chrome.storage.local.remove("config");
-  // Order-history checks kept private store addresses here.
+  // Order-history checks kept private store addresses here. Carriers were once
+  // chosen and paused for each connection.
   const stored = await chrome.storage.local.get(null);
   const stale = Object.keys(stored).filter((key) =>
-    /^(?:orderHistoryProfiles:|observedPages$|evidencePause:[^:]*:[a-f0-9]{64}$|evidencePauseAuto:|evidenceAutoResumeAt:|legacyHistoryPauseMigrated$)/u.test(
+    /^(?:trackingOrigins:|trackingChoicesMigrated:|parcelChecksPaused:|orderHistoryProfiles:|observedPages$|evidencePause:[^:]*:[a-f0-9]{64}$|evidencePauseAuto:|evidenceAutoResumeAt:|legacyHistoryPauseMigrated$)/u.test(
       key,
     ),
   );
@@ -585,9 +585,6 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
 }
 
 const MAX_TRACKING_ORIGINS = 20;
-const trackingOriginsKey = (grantId: string) => "trackingOrigins:" + grantId;
-const trackingChoicesMigratedKey = (grantId: string) =>
-  "trackingChoicesMigrated:" + grantId;
 const TRACKING_CHOICE_PREFIX = "trackingChoice:";
 const trackingChoiceKey = (origin: string) => TRACKING_CHOICE_PREFIX + origin;
 const PACKAGES_PAUSED_KEY = "packagesPaused";
@@ -606,10 +603,6 @@ function parseValidTrackingOrigins(raw: unknown): string[] {
   return valid;
 }
 
-function parseTrackingOrigins(raw: unknown): string[] {
-  return parseValidTrackingOrigins(raw).slice(0, MAX_TRACKING_ORIGINS);
-}
-
 function extractTrackingChoices(
   all: Record<string, unknown>,
 ): Record<string, "on" | "off"> {
@@ -623,186 +616,59 @@ function extractTrackingChoices(
   return choices;
 }
 
-/**
- * Choices a person made under earlier keys, in the keys this build reads: a
- * paused grant, a carrier list they emptied, and carriers they unchecked.
- */
-function carriedTrackingChoices(
-  all: Record<string, unknown>,
-  grantId: string,
-  automaticOrigins: readonly string[] | undefined,
-): Record<string, unknown> {
-  const updates: Record<string, unknown> = {};
-  const list = all[trackingOriginsKey(grantId)];
-  const choices = extractTrackingChoices(all);
-  const pausedKey = parcelChecksPausedKey(grantId);
-  const migratedKey = trackingChoicesMigratedKey(grantId);
-  const undecided = all[PACKAGES_PAUSED_KEY] === undefined;
-  if (undecided && all[pausedKey] === true) updates[PACKAGES_PAUSED_KEY] = true;
-  if (!automaticOrigins || !Array.isArray(list)) return updates;
-  if (list.length === 0) {
-    if (undecided && Object.keys(choices).length === 0)
-      Object.assign(updates, {
-        [PACKAGES_PAUSED_KEY]: true,
-        [pausedKey]: true,
-        [migratedKey]: true,
-      });
-  } else if (automaticOrigins.length > 0 && all[migratedKey] !== true) {
-    updates[migratedKey] = true;
-    const kept = new Set(parseTrackingOrigins(list));
-    for (const origin of parseValidTrackingOrigins(automaticOrigins))
-      if (!Object.hasOwn(choices, origin))
-        updates[trackingChoiceKey(origin)] = kept.has(origin) ? "on" : "off";
-  }
-  return updates;
-}
-
 export type TrackingOriginsSnapshot = {
   enabled: string[];
   paused: boolean;
   choices: Record<string, "on" | "off">;
-  legacyList: string[];
 };
 
-async function trackingOriginsSnapshotInner(
-  grantId: string,
-  automaticOrigins: readonly string[] | undefined,
-  heldLock: boolean,
+/** Every carrier Cubby sets up and each one the member turned on, without those
+ * they turned off. */
+export async function trackingOriginsSnapshot(
+  automaticOrigins?: readonly string[],
 ): Promise<TrackingOriginsSnapshot> {
-  const carry = async (all: Record<string, unknown>) => {
-    const updates = carriedTrackingChoices(all, grantId, automaticOrigins);
-    if (
-      Object.keys(updates).length === 0 ||
-      !isActiveGrant(await readState(), null, grantId)
-    )
-      return all;
-    await chrome.storage.local.set(updates);
-    return { ...all, ...updates };
-  };
-  const readAll = () => chrome.storage.local.get(null);
-  let all: Record<string, unknown> = await readAll();
-  if (heldLock) all = await carry(all);
-  else if (
-    Object.keys(carriedTrackingChoices(all, grantId, automaticOrigins)).length
-  )
-    all = await writeInOrder(async () => carry(await readAll()));
-
+  const all: Record<string, unknown> = await chrome.storage.local.get(null);
   const choices = extractTrackingChoices(all);
-  const legacyRaw = all[trackingOriginsKey(grantId)];
-  const hasLegacyList = Array.isArray(legacyRaw);
-  const legacyList = parseTrackingOrigins(legacyRaw);
-  const legacySet = new Set(legacyList);
-  const autoList = parseValidTrackingOrigins(automaticOrigins ?? []);
-  const autoSet = new Set(autoList);
-  const candidates = new Set<string>([...legacyList, ...autoList]);
-  for (const [choiceOrigin, choiceValue] of Object.entries(choices)) {
-    if (choiceValue === "on" && httpsOrigin.safeParse(choiceOrigin).success) {
-      candidates.add(choiceOrigin);
-    }
-  }
-  const enabled: string[] = [];
-  for (const origin of candidates) {
-    if (
-      resolveTrackingOriginEnabled({
-        origin,
-        choice: choices[origin],
-        hasLegacyList,
-        inLegacyList: legacySet.has(origin),
-        inAutomatic: autoSet.has(origin),
-      })
-    ) {
-      enabled.push(origin);
-      if (enabled.length === MAX_TRACKING_ORIGINS) break;
-    }
-  }
+  const chosen = Object.keys(choices).filter(
+    (origin) => choices[origin] === "on",
+  );
+  const candidates = parseValidTrackingOrigins([
+    ...(automaticOrigins ?? []),
+    ...chosen,
+  ]);
   return {
-    enabled,
-    paused:
-      all[PACKAGES_PAUSED_KEY] === true ||
-      all[parcelChecksPausedKey(grantId)] === true,
+    enabled: candidates
+      .filter((origin) => choices[origin] !== "off")
+      .slice(0, MAX_TRACKING_ORIGINS),
+    paused: all[PACKAGES_PAUSED_KEY] === true,
     choices,
-    legacyList,
   };
-}
-
-export function trackingOriginsSnapshot(
-  grantId: string,
-  automaticOrigins?: readonly string[],
-): Promise<TrackingOriginsSnapshot> {
-  return trackingOriginsSnapshotInner(grantId, automaticOrigins, false);
-}
-
-async function enabledTrackingOrigins(
-  grantId: string,
-  automaticOrigins?: readonly string[],
-): Promise<string[]> {
-  return (await trackingOriginsSnapshot(grantId, automaticOrigins)).enabled;
 }
 
 export async function setTrackingOriginChoice(
-  grantId: string,
   origin: string,
   enabled: boolean,
-  automaticOrigins?: readonly string[],
-  selectedOrigins?: readonly string[],
-): Promise<string[]> {
+) {
   const parsed = httpsOrigin.safeParse(origin);
-  if (!parsed.success) {
-    return enabledTrackingOrigins(grantId, automaticOrigins);
-  }
-  const normalized = parsed.data;
-  if (selectedOrigins) {
-    // Submit immediately in one atomic write so a rapid popup close or Check now
-    // cannot race the toggle.
-    const next = parseTrackingOrigins(selectedOrigins);
+  if (parsed.success)
     await chrome.storage.local.set({
-      [trackingChoiceKey(normalized)]: enabled ? "on" : "off",
-      [trackingOriginsKey(grantId)]: next,
+      [trackingChoiceKey(parsed.data)]: enabled ? "on" : "off",
     });
-    return next;
-  }
-  return writeInOrder(async () => {
-    const snapshot = await trackingOriginsSnapshotInner(
-      grantId,
-      automaticOrigins,
-      true,
-    );
-    const nextSet = new Set(snapshot.enabled);
-    if (enabled) nextSet.add(normalized);
-    else nextSet.delete(normalized);
-    const next = [...nextSet].slice(0, MAX_TRACKING_ORIGINS);
-    await chrome.storage.local.set({
-      [trackingChoiceKey(normalized)]: enabled ? "on" : "off",
-      [trackingOriginsKey(grantId)]: next,
-    });
-    return next;
-  });
 }
 
-const parcelChecksPausedKey = (grantId: string) =>
-  "parcelChecksPaused:" + grantId;
 export function setParcelChecksPaused(grantId: string, paused: boolean) {
-  const key = parcelChecksPausedKey(grantId);
   // Submit the stop immediately, even if the popup closes on the next tick.
   // Resuming requires the same grant to still be active.
-  if (paused) {
-    return chrome.storage.local.set({
-      [PACKAGES_PAUSED_KEY]: true,
-      [key]: true,
-    });
-  }
+  if (paused) return chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: true });
   return writeInOrder(async () => {
-    if (isActiveGrant(await readState(), null, grantId)) {
+    if (isActiveGrant(await readState(), null, grantId))
       await chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: false });
-      await chrome.storage.local.remove(key);
-    }
   });
 }
 export async function effectiveTrackingOrigins(
-  grantId: string,
   automaticOrigins?: readonly string[],
 ): Promise<string[]> {
-  const snapshot = await trackingOriginsSnapshot(grantId, automaticOrigins);
+  const snapshot = await trackingOriginsSnapshot(automaticOrigins);
   return snapshot.paused ? [] : snapshot.enabled;
 }
 

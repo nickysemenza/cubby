@@ -525,9 +525,8 @@ vendor.
 The same setting has an `unattended` flag. It is off until a member
 turns it on, and covers only that member and their own browsers. The household
 stop stays above it. With it on, Cubby starts a repair by itself for a recent Purchase with an order number that lacks its
-items. It needs one of two permits, both tied to one browser. Either a
-history check that an earlier Capture ran in that browser found the order, or the Purchase has a recorded payment
-and the order page itself shows whose login it is: its number, date, total and
+items. The Purchase needs a recorded payment, and the order page itself has to
+show whose login it is: its number, date, total and
 card must all match before anything is saved. The page has to print one card
 in the payment itself and one clear total, and the order's day may be at most a week before the recorded date. If
 others use that card too, the items are filled and the store account stays
@@ -543,9 +542,9 @@ listing, so a missing cover is a finding. Pictures of an order page never leave 
 Capture neither reveals nor uploads them, and a Capture build too old for that is never given any of its pages.
 The order number has to be a part of the address's path. If it is only in the
 query, the vendor needs a saved order list address, which the order page must
-differ from. After a history check it must also be the page that was checked. Any other store waits for a
+differ from. Any other store waits for a
 member. Everything the Run started on is checked again before each page, model
-request and write: the flag, the permit, the member's
+request and write: the flag, the payment, the member's
 blocked sites, the Purchase, its number, date, account and address. When one
 fails, the Run stops. Its member can still see what it read, also after it ended, and undo what it wrote. A sign-in or a check ends these
 Runs for that account, and Work says "Needs sign-in" on its Purchases. Two things

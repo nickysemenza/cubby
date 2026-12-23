@@ -17,7 +17,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, shipment, vendor, run } from "~/server/db/schema";
+import { purchase, shipment, vendor } from "~/server/db/schema";
 
 import {
   carrierFamilyName,
@@ -89,7 +89,6 @@ export async function readBrowserCarrierTarget(
   member: CaptureMember,
   shipmentCode: string,
   scope: { origin?: string },
-  automatic: boolean,
 ) {
   if (!scope.origin) return null;
   const [record] = await repositoryQueries(db)
@@ -108,7 +107,7 @@ export async function readBrowserCarrierTarget(
     .where(
       and(
         eq(shipment.shortcode, shipmentCode),
-        automatic ? eq(shipment.purpose, "incoming") : undefined,
+        eq(shipment.purpose, "incoming"),
         memberOwnsPurchase(member),
         notDeleted(shipment),
         notDeleted(purchase),
@@ -130,7 +129,6 @@ export async function readBrowserCarrierTarget(
     row.shipmentId,
   );
   if (
-    automatic &&
     !currentParcel(
       state,
       purchaseDate,
@@ -158,7 +156,6 @@ export async function savedCarrierLink(
   code: string,
   destinationUrl: string,
   number: string,
-  allowPath: boolean,
 ) {
   const rows = await repositoryQueries(db).execute<{ url: string }>(sql`
     SELECT DISTINCT ev->>'tracking_url' AS url
@@ -174,8 +171,7 @@ export async function savedCarrierLink(
     LIMIT 2`);
   const [one] = rows.rows;
   if (rows.rows.length !== 1 || !one) return;
-  return parcelSourceDestination(destinationUrl, number, one.url, allowPath)
-    ?.href;
+  return parcelSourceDestination(destinationUrl, number, one.url)?.href;
 }
 
 /** Find recent open parcels matching granted tracking origins. */
@@ -185,7 +181,6 @@ export async function carrierCandidates(
   filter: {
     origins: readonly string[];
   },
-  parcelReview = false,
 ) {
   const origins = new Set(filter.origins);
   if (!origins.size) return [];
@@ -217,13 +212,6 @@ export async function carrierCandidates(
           select 1 from "ShipmentObservation" o
           where o."shipmentId" = ${shipment.id} and o."supersededById" is null
             and ${shipmentObservationDaySql} >= ${cutoff}::date))`,
-        parcelReview
-          ? undefined
-          : sql`not exists (select 1 from ${run} where ${run.actorUserId} = ${member.userId}
-        and ${run.ledgerPartyId} = ${member.ledgerPartyId}
-        and ${run.input}->>'kind' = 'browser_evidence'
-        and ${run.input}->'approval'->>'shipment' = ${shipment.shortcode}
-        and ${run.createdAt} >= ${shipment.updatedAt})`,
       ),
     )
     .orderBy(desc(purchase.date), desc(shipment.id));

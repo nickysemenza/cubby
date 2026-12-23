@@ -18,7 +18,7 @@ import { fenceGrant, GrantFenceError } from "../repo/grants";
 import { unattendedEnabled } from "../repo/itemization-switch";
 import { repairableOrders } from "../repo/repair-admission";
 import { resolveGrantParty, startPurchaseRepairRun } from "./browser-repair";
-import type { ActiveGrant, GapHistories } from "./capture-endpoint";
+import type { ActiveGrant } from "./capture-endpoint";
 import { nextOrderSearch } from "./order-search";
 
 /** Raise it to let purchases that were already tried run once more, after a
@@ -40,15 +40,13 @@ class RepairNotAdmitted extends Error {}
 
 /**
  * Start a private repair Run for the newest purchase that lacks its required
- * items. Either a completed history check of this browser has shown the order
- * in this login, or the Run saves nothing until the order page itself matches
- * the recorded payment. Nothing else about the browser is taken as proof.
+ * items. The Run saves nothing until the order page itself matches the
+ * recorded payment. Nothing else about the browser is taken as proof.
  * Failing that, start a search for the order numbers purchases still lack.
  */
 export async function admitPurchaseGap(
   db: Database,
   grant: ActiveGrant,
-  histories: GapHistories,
   now = new Date(),
 ): Promise<RunShortcode | null> {
   // Leave time to finish before the quiet hours, when its reads would stop.
@@ -58,7 +56,7 @@ export async function admitPurchaseGap(
     (await closed(db, grant, now))
   )
     return null;
-  const candidate = await nextCandidate(db, grant, histories, now);
+  const candidate = await nextCandidate(db, grant, now);
   if (!candidate) return null;
   try {
     const { runShortcode } = await startPurchaseRepairRun(
@@ -79,8 +77,8 @@ export async function admitPurchaseGap(
           );
           if (
             (await closed(tx, grant, now)) ||
-            (await nextCandidate(tx, grant, histories, now))?.scheduled
-              .clientKey !== candidate.scheduled.clientKey
+            (await nextCandidate(tx, grant, now))?.scheduled.clientKey !==
+              candidate.scheduled.clientKey
           )
             throw new RepairNotAdmitted();
         },
@@ -126,14 +124,12 @@ async function closed(db: Database, { member }: ActiveGrant, now: Date) {
 async function nextCandidate(
   db: Database,
   grant: ActiveGrant,
-  histories: GapHistories,
   now: Date,
 ): Promise<Candidate | null> {
-  for await (const order of repairableOrders(db, grant, histories)) {
-    const { id, key, admission, url, money, askedAt, foundAt } = order;
-    // A member already had this repaired or looked at, and no check found it
-    // since.
-    if (order.open || (askedAt && !(foundAt && foundAt >= askedAt))) continue;
+  for await (const order of repairableOrders(db, grant)) {
+    const { id, key, admission, url, money, askedAt } = order;
+    // A member already had this repaired or looked at.
+    if (order.open || askedAt) continue;
     const evidence = [EVIDENCE_VERSION, id, key, admission.binding, url, money];
     const clientKey = KEY_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
     const [spent] = await repositoryQueries(db)

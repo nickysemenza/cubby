@@ -344,7 +344,6 @@ export async function answerImportReview(
     authority?: "automatic";
     historyFingerprint?: string;
     appliedFix?: z.infer<ReturnType<typeof z.json>>;
-    retainGap?: boolean;
     metadata?: z.infer<ReturnType<typeof z.json>>;
     status: "applied" | "rejected" | "superseded";
   },
@@ -372,7 +371,6 @@ export async function answerImportReview(
         summary: gap.input,
         createdAt: gap.since,
         status: input.status,
-        ...(input.retainGap && { retainsPendingReview: true }),
         answers: [
           {
             id: crypto.randomUUID(),
@@ -399,18 +397,14 @@ export async function answerImportReview(
       },
     });
   }
-  if (!input.retainGap) await tx.delete(decision).where(pendingKey(id));
+  await tx.delete(decision).where(pendingKey(id));
   await notify(tx, gap.review.entityKind);
 }
 
-export async function keepRecordedImportReview(
+async function keepRecordedImportReview(
   tx: DrizzleTransaction,
   id: string,
   fingerprint: string,
-  actorUserId?: string,
-  metadata?: z.infer<ReturnType<typeof z.json>>,
-  canonicalFingerprint = fingerprint,
-  retainGap = false,
 ) {
   await lockImportReview(tx, id);
   const gap = await readGap(tx, id);
@@ -423,10 +417,10 @@ export async function keepRecordedImportReview(
         operationId: `recorded-order-history:${id}`,
         kind: "recorded_order_history",
         state: "completed",
-        inputFingerprint: canonicalFingerprint,
+        inputFingerprint: fingerprint,
         result: {
           outcome: "recorded_lines_kept",
-          evidenceFingerprint: canonicalFingerprint,
+          evidenceFingerprint: fingerprint,
         },
       },
       { ifAbsent: true },
@@ -435,11 +429,9 @@ export async function keepRecordedImportReview(
   await answerImportReview(tx, id, {
     verdict: "dismissed",
     intent: "history",
-    actorUserId: actorUserId ?? null,
-    ...(actorUserId === undefined && { authority: "automatic" }),
-    historyFingerprint: canonicalFingerprint,
-    retainGap,
-    metadata,
+    actorUserId: null,
+    authority: "automatic",
+    historyFingerprint: fingerprint,
     status: "rejected",
   });
   return true;

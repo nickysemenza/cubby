@@ -31,7 +31,7 @@ import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
 import { provenCard } from "../policy/printed-order";
-import { loginUnproven } from "../policy/unattended-repair";
+import { isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
@@ -233,7 +233,7 @@ export async function lockRepairTarget(
   if (
     !confirmed &&
     capability !== "itemize_purchase" &&
-    loginUnproven(loaded) &&
+    isUnattended(loaded.run) &&
     !(await q.$count(
       purchase,
       and(
@@ -344,7 +344,7 @@ export async function readOrderPage(
       "The page is not one complete order with this purchase's order number.",
     );
   // The proof stands for the payment it was made on, whatever is read later.
-  if (loginUnproven(loaded) && !provenCard(read.pages, target.statedTotal))
+  if (isUnattended(loaded.run) && !provenCard(read.pages, target.statedTotal))
     refuse(
       "page_unusable",
       "The page does not show the total and the card this purchase was itemized from.",
