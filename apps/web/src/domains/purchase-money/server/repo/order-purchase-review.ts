@@ -1437,3 +1437,23 @@ export async function readKeyedOrderTargets(
     },
   );
 }
+
+/** The one Purchase of these Vendors with this one order number, when it is on the member's own account. */
+export async function readSoleOwnOrder(
+  db: Database,
+  input: {
+    ledgerPartyId: LedgerPartyId;
+    vendorIds: readonly VendorId[];
+    orderKeys: readonly string[];
+  },
+) {
+  const { ledgerPartyId, vendorIds, orderKeys } = input;
+  if (orderKeys.length !== 1) return null;
+  const found = await Promise.all(
+    [...new Set(vendorIds)].map((vendorId) =>
+      readKeyedOrderTargets(db, { ledgerPartyId, vendorId, orderKeys }),
+    ),
+  );
+  const [only, ...others] = found.flat();
+  return only?.ownAccount && !others.length ? only : null;
+}

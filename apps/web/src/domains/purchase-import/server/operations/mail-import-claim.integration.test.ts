@@ -39,6 +39,7 @@ import {
   mailAttemptOutcome,
   mailWriterOutcome,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import { claimImportTool } from "~/domains/purchase-agent/server/service/mail-attempts";
 import { readMailClaimContext } from "~/domains/purchase-import/server/repo/mail-claim-context";
 import { storedMailOutcome } from "~/domains/purchase-money/server/repo/mail-outcome";
 import {
@@ -584,6 +585,185 @@ describe("Mail import claim", () => {
       target,
     };
   }
+
+  it.each([
+    ["names the store by its own order", {}],
+    ["fails the provider's check", { auth: "dmarc=fail" }],
+    ["has no provider result", { auth: null }],
+    ["is a forwarded copy", { forwarded: true }],
+    ["comes from a relay subdomain", { host: "relay.mall.example" }],
+    ["prints two orders", { also: "SYN-7002" }],
+    ["matches a sister store's order too", { sister: true }],
+    ["matches another member's order", { anotherBuyer: true }],
+  ] as const)(
+    "offers a link for mail from a domain several stores share only when proven: it %s",
+    async (_name, options) => {
+      const {
+        auth = "dmarc=pass",
+        forwarded,
+        host = "mall.example",
+        also,
+        sister,
+        anotherBuyer,
+      }: {
+        auth?: string | null;
+        forwarded?: boolean;
+        host?: string;
+        also?: string;
+        sister?: boolean;
+        anotherBuyer?: boolean;
+      } = options;
+      const { party } = await world();
+      const [store, other] = await Promise.all(
+        ["Synthetic Mall", "Synthetic Mall Books"].map((name) =>
+          insertWithShortcode(ctx.db, "vendor", {
+            name,
+            website: "https://mall.example",
+          }),
+        ),
+      );
+      const buyer = anotherBuyer
+        ? await insertWithShortcode(ctx.db, "ledgerParty", {
+            name: "Synthetic second buyer",
+            kind: "member",
+          })
+        : party;
+      const place = async (vendor: NonNullable<typeof store>) => {
+        const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+          vendorId: vendor.id,
+          ledgerPartyId: buyer.id,
+        });
+        return (
+          await createRepoIdentity(ctx, "purchase", {
+            vendorId: vendor.shortcode,
+            vendorAccountId: account.shortcode,
+            orderId: "SYN-7001",
+          })
+        ).output.id;
+      };
+      const target = await place(store!);
+      if (sister) await place(other!);
+      const from = `Synthetic Mall <update@${host}>`;
+      const notice = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "shared-domain",
+        sender: from,
+        subject: "Delivered: synthetic kettle",
+        checksum: "7".repeat(64),
+        content: {
+          snippet: null,
+          bodyText: ["SYN-7001", also]
+            .flatMap((id) => (id ? [`Order #${id} was delivered.`] : []))
+            .join("\n"),
+          bodyHtml: null,
+          headers: {
+            from,
+            to: "member@mailbox.example",
+            ...(auth && {
+              "authentication-results": `mx.google.com; ${auth} header.from=${host}`,
+            }),
+            ...(forwarded && {
+              "x-forwarded-for": "a@one.example b@two.example",
+            }),
+          },
+        },
+      });
+      const { owner, pi } = await admit(party, [notice]);
+      const work = await claimMailImportWork(ctx.db, owner.id);
+      const proven = Object.keys(options).length === 0;
+      expect(work).toMatchObject({
+        kind: "email",
+        known: {
+          senderVendor: proven ? { id: store!.shortcode } : null,
+          linkablePurchaseIds: proven ? [target] : [],
+        },
+      });
+      // Such mail links, or waits. It never books or changes an order.
+      expect(work).toHaveProperty(
+        "orderImportHold",
+        expect.stringContaining(proven ? "a link and no import" : "Vendor"),
+      );
+      expect(claimImportTool(work)).toBe("purchase_import.mail_resolve");
+      if (!proven) return;
+      const orders = () =>
+        Promise.all([
+          getDb(ctx.db)
+            .select({
+              id: purchase.shortcode,
+              date: purchase.date,
+              total: purchase.statedTotal,
+            })
+            .from(purchase),
+          getDb(ctx.db)
+            .select({ id: expense.id, cost: expense.cost })
+            .from(expense),
+        ]);
+      const before = await orders();
+      await resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: notice.messageId,
+          checksum: notice.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "delivered",
+            purchaseIds: [target],
+          },
+        },
+        pi,
+        undefined,
+        recipient,
+      );
+      expect(await linkRows(notice)).toMatchObject({
+        links: [{ decision: "linked", proposedBy: "agent" }],
+        email: { status: "completed" },
+      });
+      expect(await orders()).toEqual(before);
+    },
+  );
+
+  it("waits for an order no Purchase has instead of asking about it", async () => {
+    const { party, seller, order, retain } = await world();
+    const notice = await retain("no-order", "Order SYN-7101", "Order SYN-7101");
+    const ask = async () => {
+      const { owner, pi } = await admit(party, [notice]);
+      await claimMailImportWork(ctx.db, owner.id);
+      await resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: notice.messageId,
+          checksum: notice.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "member_decision",
+            question: "purchase_link",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-7101",
+              vendorId: seller.shortcode,
+            },
+            reason: "Synthetic question.",
+          },
+        },
+        pi,
+      );
+      const { id } = await emailOf(notice);
+      return (await loadEmailImportOutcomes(ctx.db, [{ id }])).get(id);
+    };
+    expect(await ask()).toMatchObject({
+      outcome: "waiting",
+      category: "missing_evidence",
+      waitingOn: { kind: "order", orderId: "SYN-7101" },
+    });
+    await order("SYN-7101");
+    expect(await ask()).toMatchObject({
+      outcome: "needs_member",
+      category: "member_decision",
+    });
+  });
 
   it("keeps Shop matches on the proven seller and identifies a purchase assigned to another buyer", async () => {
     const { party, seller, retain, order } = await world();

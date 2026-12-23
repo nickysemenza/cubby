@@ -164,6 +164,7 @@ const claimRead = mailReadOut
   .partial({ subject: true });
 const mailClaim = z.object({
   orderIdProof: z.literal("preheader_and_body").optional(),
+  orderImportHold: z.string().optional(),
   read: claimRead.nullish(),
   kind: z.literal("email"),
   email: z.object({
@@ -472,6 +473,11 @@ async function checkMailScope(
   };
   const linkedPurchases = () =>
     purchaseCodes.size ? [...purchaseCodes].join(", ") : "none";
+  if (
+    claim.orderImportHold &&
+    ["purchase_import.prepare", "purchase_import.commit"].includes(action)
+  )
+    throw noProof(claim.orderImportHold);
   if (action === "purchase_import.prepare")
     return checkPreparedSource(
       args,

@@ -52,6 +52,8 @@ import {
   assertNoMemberDistinctForStandaloneCompletion,
   assertNoMemberDistinctForTargets,
   assertPurchaseLinkQuestion,
+  answeredPurchaseLink,
+  purchaseLinkQuestionActions,
   readPurchaseLinkResolutionHistory,
   reopenAmbiguousAgentLink,
 } from "~/domains/email/server/repo/email-purchase-decision";
@@ -87,7 +89,6 @@ import {
   normalizeOrderKey,
   ORDER_ID_REUSE_DAYS,
 } from "~/domains/purchase-money/server/policy/order-identity";
-import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   assertMailFinancialEvidenceCurrent,
@@ -102,7 +103,7 @@ import {
   writeMailOutcomeReceipt,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
-import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { findVendorOrderOwner } from "~/domains/purchase-money/server/repo/order-identity";
 import { lockOrderLinkTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import {
   admitBankPaymentNotice,
@@ -1429,8 +1430,19 @@ export async function settleMail(
         );
       const emailId = settledEmails[0]!.id;
       const now = new Date();
+      const awaited = await withAwaitedOrder(
+        tx,
+        originalEmail,
+        settledMailJudgment(input),
+      );
       const judgment = assertNamedWait(
-        await withAwaitedOrder(tx, originalEmail, settledMailJudgment(input)),
+        input.importRunId
+          ? await withAnswerableQuestion(
+              databaseForTransaction(tx),
+              originalEmail.shortcode,
+              awaited,
+            )
+          : awaited,
         input.namedWait,
       );
       const purchaserGroup =
@@ -1551,8 +1563,8 @@ function assertNamedWait(
 }
 
 /**
- * A held source or an Evidence wait names what it waits on. Unless the
- * resolution named it, it waits on the one order number the Email prints, at
+ * A held source, an Evidence wait or an unproven identity names what it waits
+ * on, so its evidence can reopen it. Unless the resolution named it, it waits on the one order number the Email prints, at
  * its sender's Vendor; an Email printing none or several waits on nothing it
  * can name.
  */
@@ -1567,8 +1579,11 @@ async function withAwaitedOrder(
   const parsed = mailImportOutcome.parse(judgment);
   if (
     parsed.kind !== "unresolved" ||
-    (parsed.category !== "source_held" &&
-      parsed.category !== "missing_evidence") ||
+    !(
+      parsed.category === "source_held" ||
+      parsed.category === "missing_evidence" ||
+      (parsed.category === "identity_ambiguity" && !parsed.question)
+    ) ||
     parsed.waitingOn
   )
     return parsed;
@@ -1588,6 +1603,28 @@ async function withAwaitedOrder(
     ...parsed,
     waitingOn: { kind: "order", orderId, vendorId: original?.vendorId ?? null },
   };
+}
+
+/** A Mail import asks only what a member can answer. Until a Purchase has the order, it waits for that. */
+async function withAnswerableQuestion(
+  db: Database,
+  email: string,
+  judgment: z.infer<typeof mailImportOutcome>,
+): Promise<z.infer<typeof mailImportOutcome>> {
+  if (judgment.kind !== "unresolved" || judgment.question !== "purchase_link")
+    return judgment;
+  const { question: _question, ...rest } = judgment;
+  const { waitingOn: wait } = rest;
+  if (wait?.kind !== "order" || !wait.vendorId) return judgment;
+  const { vendorId, orderId } = wait;
+  const order = { vendorId: parseEntityId("vendor", vendorId), orderId };
+  const [owner, actions] = await Promise.all([
+    findVendorOrderOwner(db, order),
+    purchaseLinkQuestionActions(db, [email]),
+  ]);
+  return owner.kind !== "none" || actions.get(email)?.length
+    ? judgment
+    : { ...rest, category: "missing_evidence" };
 }
 
 /**
@@ -2512,23 +2549,11 @@ export async function resolveMail(
           if (proof.basis !== "authenticated_account") {
             if (disposition.purchaser || proof.basis !== "direct_mail")
               return false;
-            const receipt = acceptedOrdersBoundToSql(
-              (id) => sql`${id}=${target.id}::uuid`,
-            );
-            const [accepted] = await getDb(tdb)
-              .select({ id: sql<string>`receipt.id` })
-              .from(sql`${receipt} receipt`)
-              .where(
-                and(
-                  sql`receipt."vendorId" = ${vendorId}::uuid`,
-                  matchingOrderIdSql(
-                    sql`receipt.extraction#>>'{candidate,orderId}'`,
-                    sql`${orderId}::text`,
-                  ),
-                ),
-              )
-              .limit(1);
-            if (!accepted) return false;
+            if (
+              (await answeredPurchaseLink(tdb, mail, vendorId, [orderId])) !==
+              target.id
+            )
+              return false;
           }
           await assertRetainedOrder(
             tdb,
