@@ -598,7 +598,9 @@ describe("product groups", () => {
       },
     );
     expect(page).toMatchObject({ changed: 0, groups: [] });
-    expect(page.failures[0]?.productIds).toHaveLength(3);
+    // The set asked about, and the bracket's own: both were read before it.
+    const sizes = page.failures.map((set) => set.productIds.length);
+    expect(sizes.sort((a, b) => a - b)).toEqual([1, 3]);
     expect(await members(small.id)).toHaveLength(2);
   });
 
