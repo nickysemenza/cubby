@@ -53,6 +53,7 @@ export function verifiedFacts(
   for (const key of productGroupFactKey.options) {
     const value = proposed[key]?.trim();
     if (!value || facts[key]) continue;
+    if (key === "count" && !COUNTS.test(value)) continue;
     const from = (["name", "size", "color"] as const).find((column) =>
       statesWords(product[column], value),
     );
@@ -60,6 +61,10 @@ export function verifiedFacts(
   }
   return facts;
 }
+
+/** A count is a number of things: "Tool Only" and "XC Kit" are not one. */
+const COUNTS =
+  /\d|\b(?:single|pair|half|dozen|two|three|four|five|six|eight|ten|twelve)\b/iu;
 
 /** Notation aside, what one stated value says: "16 oz" is "16 Ounce". */
 function statedValue(value: string): string {

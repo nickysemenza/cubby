@@ -12,6 +12,7 @@ import {
   placeOne,
   settleAround,
   settleSet,
+  splitKits,
   type GroupCorrections,
 } from "./product-group-plan";
 
@@ -239,6 +240,21 @@ describe("product group plan", () => {
         corrections({ vetoed: [[c, a]] }),
       ),
     ).toBeNull();
+  });
+
+  it("keeps a bare tool, a kit and a plain listing apart", () => {
+    const names = (groups: { name: string }[][]) =>
+      groups.map((group) => group.map(({ name }) => name));
+    const saw = { name: "Quillmoor Band Saw XC Kit" };
+    const bare = { name: "Quillmoor Band Saw (Tool Only)" };
+    const small = { name: "Quillmoor Sewing Kit, Small" };
+    const large = { name: "Quillmoor Sewing Kit, Large" };
+    expect(names(splitKits([saw, bare]))).toEqual([]);
+    expect(names(splitKits([small, bare, large]))).toEqual([
+      [small.name, large.name],
+    ]);
+    const facts = { ...bare, size: null, color: null };
+    expect(verifiedFacts(facts, { count: "Tool Only" })).toEqual({});
   });
 
   it("splits a large brand into bounded sets", () => {

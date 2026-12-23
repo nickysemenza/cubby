@@ -215,6 +215,23 @@ export function heldWith(
   return held;
 }
 
+const BARE_TOOL = /\b(?:(?:bare[\s-]+)?tool[\s-]+only|bare[\s-]+tool)\b/iu;
+const KIT = /\bkit\b/iu;
+
+/**
+ * A bare tool, a kit and a plain listing are different items whatever the
+ * model says, so a proposed group is split between them.
+ */
+export function splitKits<T extends { name: string }>(
+  group: readonly T[],
+): T[][] {
+  const formOf = ({ name }: T) =>
+    BARE_TOOL.test(name) ? "bare" : KIT.test(name) ? "kit" : "plain";
+  return ["bare", "kit", "plain"]
+    .map((form) => group.filter((item) => formOf(item) === form))
+    .filter((part) => part.length > 1);
+}
+
 /** The model's split, kept only where it is unambiguous. */
 export function cleanSplit(
   groups: readonly (readonly number[])[],
