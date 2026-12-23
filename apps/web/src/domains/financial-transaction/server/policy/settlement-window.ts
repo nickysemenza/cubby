@@ -1,3 +1,5 @@
+import { shiftPlainDate } from "~/lib/household-date";
+
 /**
  * Payment lines and statement rows may disagree by posting lag, never more.
  * Two semantics share this width and must stay apart: a payment line carries an
@@ -17,3 +19,16 @@ export const withinPostingDateWindow = (
   b: string,
   days = POSTING_WINDOW_DAYS,
 ): boolean => Math.abs(Date.parse(a) - Date.parse(b)) <= days * DAY_MS;
+
+const OBSERVED_SETTLED_DAYS = 14;
+
+/** Whether a statement row its bank gave no status is old enough to count as
+ * posted. A fresh one may be an authorization, which can settle for less. */
+export const isOldObserved = (status: string, day: string | null): boolean =>
+  status === "observed" &&
+  day !== null &&
+  day <
+    shiftPlainDate(
+      new Date().toISOString().slice(0, 10),
+      -OBSERVED_SETTLED_DAYS,
+    );

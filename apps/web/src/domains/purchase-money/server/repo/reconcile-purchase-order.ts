@@ -92,7 +92,10 @@ import {
   opposesSettlementDirection,
   purchaseSettlementDirection,
 } from "~/domains/financial-transaction/server/policy/settlement-direction";
-import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import {
+  isOldObserved,
+  POSTING_WINDOW_DAYS,
+} from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
   commitSettlementAllocations,
   restoreSettlementAllocations,
@@ -10861,20 +10864,16 @@ const chargesNear = async (
   return rows.filter((row) => row.accountId === accountId);
 };
 
-const OBSERVED_SETTLED_DAYS = 14;
-
 /** A statement row its bank gave no status counts as posted once it is old,
  * unless a posted row may be the same charge. */
 async function withOldObservedCharges(
   tx: Database,
   candidates: readonly SettlementCandidateCharge[],
 ): Promise<SettlementCandidateCharge[]> {
-  const today = new Date().toISOString().slice(0, 10);
-  const oldest = shiftPlainDate(today, -OBSERVED_SETTLED_DAYS);
   return Promise.all(
     candidates.map(async (charge) => {
       const day = charge.occurredAt.toISOString().slice(0, 10);
-      if (charge.status !== "observed" || day >= oldest || !charge.accountId)
+      if (!isOldObserved(charge.status, day) || !charge.accountId)
         return charge;
       const near = await chargesNear(
         tx,
