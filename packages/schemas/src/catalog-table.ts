@@ -1,0 +1,178 @@
+import { z } from "zod";
+
+import {
+  productCategoryShortcode,
+  productShortcode,
+  runShortcode,
+} from "./identifier-fields";
+
+/** Column kinds the catalog reader uses for alignment and numeric sorting. */
+const catalogColumnKind = z.enum([
+  "text",
+  "number",
+  "length",
+  "mass",
+  "volume",
+  "count",
+]);
+export type CatalogColumnKind = z.infer<typeof catalogColumnKind>;
+
+export const catalogTableColumnSchema = z.object({
+  key: z.string().min(1).max(40),
+  label: z.string().min(1).max(40),
+  kind: catalogColumnKind,
+});
+export type CatalogTableColumn = z.infer<typeof catalogTableColumnSchema>;
+
+export const catalogCellsSchema = z.record(
+  z.string(),
+  z.object({
+    value: z.string().min(1),
+    from: z.enum(["name", "size", "color"]),
+  }),
+);
+export type CatalogCells = z.infer<typeof catalogCellsSchema>;
+
+const count = z.number().int().nonnegative();
+const namedProduct = z.object({ id: productShortcode, name: z.string() });
+
+export const productCatalogInputSchema = z.object({
+  categoryId: productCategoryShortcode,
+});
+
+const catalogRowOutSchema = z.object({
+  id: productShortcode,
+  name: z.string(),
+  brand: z.string().nullable(),
+  size: z.string().nullable(),
+  sizeSortValue: z.number().nullable(),
+  /** Last paid price in USD dollars, or null when unknown. */
+  lastPrice: z.number().nullable(),
+  lastPriceDate: z.iso.date().nullable(),
+  onHandUnits: z.number().nullable(),
+  photoUrl: z.string().nullable(),
+  specs: z.record(
+    z.string(),
+    z.object({ text: z.string().nullable(), sortValue: z.number().nullable() }),
+  ),
+  group: z.object({ id: z.string(), title: z.string() }).nullable(),
+});
+export type CatalogRowOut = z.infer<typeof catalogRowOutSchema>;
+
+const catalogTableSectionOutSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  specColumns: z.array(
+    catalogTableColumnSchema.extend({ align: z.enum(["start", "end"]) }),
+  ),
+  rows: z.array(catalogRowOutSchema),
+});
+export type CatalogTableSectionOut = z.infer<
+  typeof catalogTableSectionOutSchema
+>;
+
+export const productCatalogOutSchema = z.object({
+  categoryId: productCategoryShortcode,
+  categoryName: z.string(),
+  productCount: count,
+  tables: z.array(catalogTableSectionOutSchema),
+});
+export type ProductCatalogOut = z.infer<typeof productCatalogOutSchema>;
+
+const homeNodeBase = z.object({
+  id: productCategoryShortcode,
+  name: z.string(),
+  emoji: z.string().nullable(),
+  parentId: productCategoryShortcode.nullable(),
+  groupOnly: z.boolean(),
+  directProductCount: count,
+  productCount: count,
+  tableTitles: z.array(z.string()),
+  coverUrls: z.array(z.string()),
+});
+const homeLeaf = homeNodeBase.extend({
+  children: z.array(homeNodeBase).max(0),
+});
+const homeChild = homeNodeBase.extend({ children: z.array(homeLeaf) });
+const catalogHomeCategorySchema = homeNodeBase.extend({
+  children: z.array(homeChild),
+});
+export type CatalogHomeCategory = z.infer<typeof catalogHomeCategorySchema>;
+
+export const productCatalogHomeOutSchema = z.object({
+  categories: z.array(catalogHomeCategorySchema),
+});
+export type ProductCatalogHomeOut = z.infer<typeof productCatalogHomeOutSchema>;
+
+export const layoutCatalogInputSchema = z.object({
+  dryRun: z.boolean().default(true),
+  batchSize: z.number().int().positive().max(200).default(50),
+  categoryIds: z.array(productCategoryShortcode).min(1).max(100).optional(),
+  afterCategoryId: productCategoryShortcode.optional(),
+  relayout: z.boolean().default(false),
+});
+
+export const layoutCatalogOutSchema = z.object({
+  dryRun: z.boolean(),
+  runId: runShortcode.nullable(),
+  scanned: count,
+  changed: count,
+  categories: z.array(
+    z.object({
+      id: productCategoryShortcode,
+      name: z.string(),
+      tables: z.array(
+        z.object({
+          title: z.string(),
+          columns: z.array(catalogTableColumnSchema),
+          rowCount: count,
+          filledCells: count,
+          emptyCells: count,
+        }),
+      ),
+      placed: count,
+      unplaced: count,
+      filledCells: count,
+      emptyCells: count,
+      sampleRows: z
+        .array(
+          namedProduct.extend({
+            table: z.string().nullable(),
+            cells: catalogCellsSchema,
+          }),
+        )
+        .optional(),
+    }),
+  ),
+  failures: z.array(
+    z.object({
+      categoryId: productCategoryShortcode,
+      productIds: z.array(productShortcode),
+      message: z.string(),
+    }),
+  ),
+  remaining: count,
+  nextAfterCategoryId: productCategoryShortcode.nullable(),
+});
+export type LayoutCatalogOut = z.infer<typeof layoutCatalogOutSchema>;
+
+export const undoCatalogLayoutInputSchema = z.object({
+  runId: runShortcode,
+  dryRun: z.boolean().default(true),
+});
+
+const catalogLayoutUndoSkip = z.enum([
+  "changed_since",
+  "product_removed",
+  "cells_changed",
+  "table_changed",
+]);
+export type CatalogLayoutUndoSkip = z.infer<typeof catalogLayoutUndoSkip>;
+
+export const undoCatalogLayoutOutSchema = z.object({
+  dryRun: z.boolean(),
+  tablesRestored: count,
+  restored: z.array(namedProduct),
+  skipped: z.array(namedProduct.extend({ reason: catalogLayoutUndoSkip })),
+});
+export type UndoCatalogLayoutOut = z.infer<typeof undoCatalogLayoutOutSchema>;

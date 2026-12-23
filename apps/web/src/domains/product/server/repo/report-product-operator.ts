@@ -58,6 +58,8 @@ const groupEntryRow = z.object({
   own: z.boolean(),
   model: z.string().nullable(),
   runShortcode: z.string().nullable(),
+  tableTitle: z.string().nullable(),
+  catalogRunShortcode: z.string().nullable(),
   updatedAt: z.string().nullable(),
 });
 
@@ -251,6 +253,7 @@ export async function productOperatorReport(
       groupEntryRow,
       sql`SELECT peer.shortcode, peer.name, peer.id = held."productId" AS own,
           answer.model, run.shortcode AS "runShortcode",
+          ct.title AS "tableTitle", crun.shortcode AS "catalogRunShortcode",
           ${isoText(sql`entry."updatedAt"`)} AS "updatedAt"
         FROM "ProductCatalogEntry" held
         JOIN "ProductCatalogEntry" entry ON entry."productId" = held."productId"
@@ -259,6 +262,8 @@ export async function productOperatorReport(
           AND peer."brandId" IS NOT DISTINCT FROM (SELECT own."brandId" FROM "Product" own WHERE own.id = held."productId")
         LEFT JOIN "Answer" answer ON answer."inputHash" = entry."answerHash"
         LEFT JOIN "Run" run ON run.id = entry."runId"
+        LEFT JOIN "CatalogTable" ct ON ct.id = entry."tableId" AND ct."categoryId" = peer."categoryId"
+        LEFT JOIN "Run" crun ON crun.id = entry."catalogRunId"
         WHERE held."productId" = ${product.id}::uuid
         ORDER BY own DESC, peer.name LIMIT 25`,
     ),
@@ -518,6 +523,16 @@ export async function productOperatorReport(
                       : "Placed without a model",
                   tone: "muted" as const,
                 },
+                ...(entry.own && entry.tableTitle
+                  ? [
+                      {
+                        text: entry.catalogRunShortcode
+                          ? `Catalog table: ${entry.tableTitle} (${entry.catalogRunShortcode})`
+                          : `Catalog table: ${entry.tableTitle}`,
+                        tone: "muted" as const,
+                      },
+                    ]
+                  : []),
               ],
             })),
           },

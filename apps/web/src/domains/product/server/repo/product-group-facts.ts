@@ -2,6 +2,7 @@
  * What a Product states about its own amount, count, size, color and flavor.
  * Pure: a value is kept only as words the Product itself carries.
  */
+import type { CatalogColumnKind } from "@cubby/schemas/catalog-table";
 import {
   productGroupFactKey,
   type ProductGroupFactKey,
@@ -12,7 +13,14 @@ import { extractNetQuantities } from "~/domains/product/server/repo/product-iden
 import { declaredSize } from "~/domains/product/server/repo/separate-package";
 import { formatPerUnitPrice } from "~/lib/unit-price-format";
 
-type FactColumns = { name: string; size: string | null; color: string | null };
+export type FactColumns = {
+  name: string;
+  size: string | null;
+  color: string | null;
+};
+
+type FactSource = "name" | "size" | "color";
+export type VerifiedValue = { value: string; from: FactSource };
 
 const plain = (text: string) =>
   text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
@@ -26,6 +34,33 @@ function statesWords(text: string | null, words: string): boolean {
     String.raw`(?<![\p{L}\p{N}]|\d[.,/])${escaped}(?![\p{L}\p{N}]|[.,/]\d)`,
     "u",
   ).test(plain(text));
+}
+
+/** Which of the Product's own columns states these exact words, or null. */
+function verifyProductValue(
+  product: FactColumns,
+  rawValue: string | null | undefined,
+): VerifiedValue | null {
+  const value = rawValue?.trim();
+  if (!value) return null;
+  const from = (["name", "size", "color"] as const).find((column) =>
+    statesWords(product[column], value),
+  );
+  return from ? { value, from } : null;
+}
+
+/** Verify proposed key->value pairs against the Product's own columns; drop everything else. */
+export function verifiedColumns<K extends string>(
+  product: FactColumns,
+  keys: readonly K[],
+  proposed: Partial<Record<K, string | null | undefined>> = {},
+): Record<string, VerifiedValue> {
+  const out: Record<string, VerifiedValue> = {};
+  for (const key of keys) {
+    const verified = verifyProductValue(product, proposed[key]);
+    if (verified) out[key] = verified;
+  }
+  return out;
 }
 
 const isCount = (dimension: string) => dimension.startsWith("count:");
@@ -51,13 +86,11 @@ export function verifiedFacts(
   if (size) facts[sizeColumnKey(size)] = { value: size, from: "size" };
   if (color) facts.color = { value: color, from: "color" };
   for (const key of productGroupFactKey.options) {
-    const value = proposed[key]?.trim();
-    if (!value || facts[key]) continue;
-    if (key === "count" && !COUNTS.test(value)) continue;
-    const from = (["name", "size", "color"] as const).find((column) =>
-      statesWords(product[column], value),
-    );
-    if (from) facts[key] = { value, from };
+    if (facts[key]) continue;
+    const verified = verifyProductValue(product, proposed[key]);
+    if (!verified) continue;
+    if (key === "count" && !COUNTS.test(verified.value)) continue;
+    facts[key] = verified;
   }
   return facts;
 }
@@ -218,6 +251,98 @@ const APPAREL_ORDER = new Map<string, number>([
   ["4xl", 10],
 ]);
 
+const UNICODE_FRACS: Readonly<Record<string, number>> = {
+  "½": 0.5,
+  "¼": 0.25,
+  "¾": 0.75,
+  "⅛": 0.125,
+  "⅜": 0.375,
+  "⅝": 0.625,
+  "⅞": 0.875,
+  "⅓": 1 / 3,
+  "⅔": 2 / 3,
+};
+
+const expandFractions = (raw: string): string =>
+  raw
+    .replace(
+      /(?:(\d+)[\s-]*)?([½¼¾⅛⅜⅝⅞⅓⅔])/gu,
+      (_m, w: string | undefined, f: string) =>
+        String(Number(w ?? 0) + (UNICODE_FRACS[f] ?? 0)),
+    )
+    .replace(
+      /(?<![\d./])(?:(\d+)[\s-]+)?(\d{1,2})\/(\d{1,2})(?!\d)/gu,
+      (m, w: string | undefined, n: string, d: string) =>
+        Number(d) ? String(Number(w ?? 0) + Number(n) / Number(d)) : m,
+    )
+    .replace(/(\d),(\d{3})(?!\d)/gu, "$1$2");
+
+const LENGTH_MM: Readonly<Record<string, number>> = {
+  mm: 1,
+  cm: 10,
+  m: 1000,
+  in: 25.4,
+  ft: 304.8,
+  yd: 914.4,
+};
+const LENGTH_RE =
+  /(?<![a-z\d.])(\d+(?:\.\d+)?|\.\d+)\s*(mm|cm|yd|ft|in|m|millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|inch(?:es)?|foot|feet|yards?|["”″'’′])\.?(?![a-z\d])/iu;
+const FT_IN_RE =
+  /(?<![a-z\d.])(\d+(?:\.\d+)?)\s*(?:ft\.?|foot|feet|['’′])\s*(\d+(?:\.\d+)?)\s*(?:in\.?|inch(?:es)?|["”″])?(?![a-z\d])/iu;
+
+function parseLengthMm(raw: string): number | null {
+  const text = expandFractions(raw);
+  const comp = FT_IN_RE.exec(text);
+  if (comp) return Number(comp[1]) * 304.8 + Number(comp[2]) * 25.4;
+  const match = LENGTH_RE.exec(text);
+  if (!match) return null;
+  const u = match[2]!.toLowerCase();
+  const key =
+    /["”″]/u.test(u) || u.startsWith("inch")
+      ? "in"
+      : /['’′]/u.test(u) || u === "foot" || u === "feet"
+        ? "ft"
+        : u.startsWith("millim")
+          ? "mm"
+          : u.startsWith("centim")
+            ? "cm"
+            : u.startsWith("met")
+              ? "m"
+              : u.startsWith("yard")
+                ? "yd"
+                : u;
+  const val = (LENGTH_MM[key] ?? 0) * Number(match[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+const firstNumber = (raw: string): number | null => {
+  const m = /(?<![a-z])-?(?:\d+(?:\.\d+)?|\.\d+)/iu.exec(expandFractions(raw));
+  const n = m ? Number(m[0]) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+
+/** Sortable number for one catalog spec cell, reusing the quantity parsers. */
+export function parseSortableNumber(
+  value: string,
+  kind: CatalogColumnKind,
+): number | null {
+  if (kind === "text") return null;
+  if (kind === "length") return parseLengthMm(value) ?? firstNumber(value);
+  if (kind === "number") return firstNumber(value);
+  const { quantities, weights, counts } = declaredSize({
+    name: value,
+    size: null,
+    aliases: null,
+  });
+  if (kind === "mass" || kind === "volume") {
+    const vals = weights.filter(([dim]) => dim === kind);
+    return vals.length === 1 ? vals[0]![1] : firstNumber(value);
+  }
+  if (counts.length === 1) return counts[0]!;
+  const dims = [...quantities].filter(([d, v]) => isCount(d) && v.length === 1);
+  return dims.length === 1 ? dims[0]![1][0]! : firstNumber(value);
+}
+
 function sortableScalar(
   member: FactColumns & { facts: ProductGroupFacts },
 ): { dimension: string; value: number } | null {
@@ -247,6 +372,8 @@ function sortableScalar(
       value: vals[0]!,
     };
   }
+  const lengthMm = parseLengthMm(text);
+  if (lengthMm !== null) return { dimension: "length", value: lengthMm };
   const apparel = APPAREL_ORDER.get(plain(text));
   if (apparel !== undefined) return { dimension: "apparel", value: apparel };
   const bareNum = Number(plain(text));
@@ -255,6 +382,11 @@ function sortableScalar(
   }
   return null;
 }
+
+/** Numeric sort key for a Product's size/amount, or null when non-numeric. */
+export const sortableScalarValue = (
+  member: FactColumns & { facts: ProductGroupFacts },
+): number | null => sortableScalar(member)?.value ?? null;
 
 const compareByName = (
   a: { name: string; id: string },

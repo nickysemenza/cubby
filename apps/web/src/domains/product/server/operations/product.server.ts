@@ -42,6 +42,10 @@ import {
 import { lookupBulkProductCandidates } from "~/domains/product/server/repo/bulk-candidates";
 import { createProductWithInventory } from "~/domains/product/server/repo/capture";
 import {
+  readProductCatalog,
+  readProductCatalogHome,
+} from "~/domains/product/server/repo/catalog-tables";
+import {
   getProductPickerItemsByIds,
   readProducts,
   productSearch,
@@ -123,6 +127,7 @@ import { implementSubscriptionDomain } from "~/server/operation-runtime/subscrip
 export type ProductWorkflowContext = ReturnType<typeof requireActor>;
 
 const productShortcodes = bindShortcodeResolver("product");
+const categoryShortcodes = bindShortcodeResolver("productCategory");
 const locationShortcodes = bindShortcodeResolver("location");
 const inventoryShortcodes = bindShortcodeResolver("inventory");
 
@@ -531,6 +536,12 @@ export const productHandlers = implementOperationDomain(productContract, {
       context.db,
       await productShortcodes.one(context.db, input.id),
     ),
+  catalog: async (context, input) =>
+    readProductCatalog(
+      context.db,
+      await categoryShortcodes.one(context.db, input.categoryId),
+    ),
+  catalogHome: async (context) => readProductCatalogHome(context.db),
   correctGroup: async (context, { id: shortcode, correction }) => {
     const id = await productShortcodes.one(context.db, shortcode);
     await correctProductGroup(

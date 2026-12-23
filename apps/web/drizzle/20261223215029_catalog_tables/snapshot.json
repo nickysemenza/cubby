@@ -1,0 +1,532 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "fc681165-97cc-4426-b0b9-4d88af9ac5fc",
+  "prevIds": [
+    "2250511d-5143-4c7b-83d7-9dc05b8b9ff9"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "CatalogTable"
+      ],
+      "writes": [
+        "s|tbl|public.CatalogTable",
+        "n|tbl|public.CatalogTable",
+        "e|tbl|public.CatalogTable",
+        "n|rel|public.CatalogTable",
+        "n|type|public.CatalogTable",
+        "n|rel|public.CatalogTable_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCatalogEntry",
+        "tableId"
+      ],
+      "writes": [
+        "s|col|public.ProductCatalogEntry.tableId",
+        "n|col|public.ProductCatalogEntry.tableId",
+        "e|col|public.ProductCatalogEntry.tableId"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCatalogEntry",
+        "cells"
+      ],
+      "writes": [
+        "s|col|public.ProductCatalogEntry.cells",
+        "n|col|public.ProductCatalogEntry.cells",
+        "e|col|public.ProductCatalogEntry.cells"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCatalogEntry",
+        "cellsHash"
+      ],
+      "writes": [
+        "s|col|public.ProductCatalogEntry.cellsHash",
+        "n|col|public.ProductCatalogEntry.cellsHash",
+        "e|col|public.ProductCatalogEntry.cellsHash"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCatalogEntry",
+        "catalogAnswerHash"
+      ],
+      "writes": [
+        "s|col|public.ProductCatalogEntry.catalogAnswerHash",
+        "n|col|public.ProductCatalogEntry.catalogAnswerHash",
+        "e|col|public.ProductCatalogEntry.catalogAnswerHash"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCatalogEntry",
+        "catalogRunId"
+      ],
+      "writes": [
+        "s|col|public.ProductCatalogEntry.catalogRunId",
+        "n|col|public.ProductCatalogEntry.catalogRunId",
+        "e|col|public.ProductCatalogEntry.catalogRunId"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "CatalogTable",
+        "CatalogTable_categoryId_idx"
+      ],
+      "writes": [
+        "s|idx|public.CatalogTable_categoryId_idx",
+        "n|idx|public.CatalogTable_categoryId_idx",
+        "e|idx|public.CatalogTable_categoryId_idx",
+        "n|rel|public.CatalogTable_categoryId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.CatalogTable",
+        "n|sch|public",
+        "n|col|public.CatalogTable.categoryId",
+        "n|col|public.CatalogTable.position"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ProductCatalogEntry",
+        "ProductCatalogEntry_tableId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ProductCatalogEntry_tableId_idx",
+        "n|idx|public.ProductCatalogEntry_tableId_idx",
+        "e|idx|public.ProductCatalogEntry_tableId_idx",
+        "n|rel|public.ProductCatalogEntry_tableId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public",
+        "n|col|public.ProductCatalogEntry.tableId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "CatalogTable"
+      ],
+      "writes": [
+        "s|fk|public.CatalogTable.CatalogTable_categoryId_ProductCategory_id_fk",
+        "n|fk|public.CatalogTable.CatalogTable_categoryId_ProductCategory_id_fk",
+        "e|fk|public.CatalogTable.CatalogTable_categoryId_ProductCategory_id_fk",
+        "n|con|public.CatalogTable.CatalogTable_categoryId_ProductCategory_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.CatalogTable",
+        "n|sch|public",
+        "n|tbl|public.ProductCategory",
+        "n|sch|public",
+        "n|col|public.CatalogTable.categoryId",
+        "n|col|public.ProductCategory.id",
+        "e|uniqueness|public.ProductCategory.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProductCatalogEntry"
+      ],
+      "writes": [
+        "s|fk|public.ProductCatalogEntry.ProductCatalogEntry_tableId_CatalogTable_id_fk",
+        "n|fk|public.ProductCatalogEntry.ProductCatalogEntry_tableId_CatalogTable_id_fk",
+        "e|fk|public.ProductCatalogEntry.ProductCatalogEntry_tableId_CatalogTable_id_fk",
+        "n|con|public.ProductCatalogEntry.ProductCatalogEntry_tableId_CatalogTable_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCatalogEntry",
+        "n|sch|public",
+        "n|tbl|public.CatalogTable",
+        "n|sch|public",
+        "n|col|public.ProductCatalogEntry.tableId",
+        "n|col|public.CatalogTable.id",
+        "e|uniqueness|public.CatalogTable.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "CatalogTable",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "categoryId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "columns",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "runId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "tableId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "cells",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "cellsHash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "catalogAnswerHash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "catalogRunId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "CatalogTable_categoryId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "categoryId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "ProductCatalogEntry_tableId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "tableId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"tableId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "CatalogTable_categoryId_ProductCategory_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "categoryId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ProductCategory",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCatalogEntry",
+        "name": "ProductCatalogEntry_tableId_CatalogTable_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "tableId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "CatalogTable",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogTable",
+        "name": "CatalogTable_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

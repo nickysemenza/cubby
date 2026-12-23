@@ -1,4 +1,10 @@
 import {
+  layoutCatalogInputSchema,
+  layoutCatalogOutSchema,
+  undoCatalogLayoutInputSchema,
+  undoCatalogLayoutOutSchema,
+} from "@cubby/schemas/catalog-table";
+import {
   maintenanceRunOutSchema,
   maintenanceStatusSchema,
   repairImageDimensionsInputSchema,
@@ -119,6 +125,20 @@ export const maintenanceContract = defineContract(
       input: undoProductGroupsInputSchema,
       output: undoProductGroupsOutSchema,
       invalidates: ["maintenance", "product"],
+    }),
+    layoutCatalog: mutation({
+      description:
+        "Lay out ProductCategories into McMaster-style catalog tables (1 to 8 tables, up to 6 spec columns each) and fill verified spec cells from each Product's own words. Existing layouts only add tables or columns unless relayout is true. dryRun (default true) returns table/cell counts and sample rows while storing model answers so applying the same page reuses them. A real call is one Run (runId) reversed by undoCatalogLayout. Pass nextAfterCategoryId as afterCategoryId until null.",
+      input: layoutCatalogInputSchema,
+      output: layoutCatalogOutSchema,
+      invalidates: ["maintenance", "product", "productCategory", "runOnly"],
+    }),
+    undoCatalogLayout: mutation({
+      description:
+        "Reverse one layoutCatalog Run. Restores each Product's table and cells and each category's tables only while unchanged since that Run; skipped lists the rest and why. dryRun (default true) only lists.",
+      input: undoCatalogLayoutInputSchema,
+      output: undoCatalogLayoutOutSchema,
+      invalidates: ["maintenance", "product", "productCategory"],
     }),
     repairReferentialLiveness: mutation({
       description:

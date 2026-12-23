@@ -70,7 +70,7 @@ const AUDIT_KEY = "productGroup";
 const UNDO_AUDIT_KEY = "undoProductGroup";
 
 /** What a placement was decided from. */
-const inputsHashSql = sql`md5(jsonb_build_array(p.name, p."brandId", p."categoryId", p.size, p.color)::text)`;
+export const inputsHashSql = sql`md5(jsonb_build_array(p.name, p."brandId", p."categoryId", p.size, p.color)::text)`;
 
 const groupEntry = z.object({
   groupKey: z.uuid().nullable(),
@@ -385,9 +385,16 @@ async function wakePlacement(db: RepositoryQueryInput, id: ProductId) {
 }
 
 /** Have a placed Product placed again; one never placed already will be. */
-const markStale = (db: RepositoryQueryInput, id: ProductId) =>
+const markStale = (
+  db: RepositoryQueryInput,
+  id: ProductId,
+  includeCatalog = false,
+) =>
   repositoryQueries(db).execute(sql`
-    UPDATE "ProductCatalogEntry" SET "factsHash" = '', "updatedAt" = now()
+    UPDATE "ProductCatalogEntry"
+    SET "factsHash" = '',
+      ${includeCatalog ? sql`"cellsHash" = '',` : sql``}
+      "updatedAt" = now()
     WHERE "productId" = ${id}::uuid`);
 
 /** Merge edge handler: the absorbed rows go, the keeper is placed again. */
@@ -399,16 +406,42 @@ export async function discardMergedCatalogEntries(
   await repositoryQueries(db).execute(sql`
     DELETE FROM "ProductCatalogEntry"
     WHERE "productId" = ANY(${uuidArrayParam([...loserIds])})`);
-  await markStale(db, keepId);
+  await markStale(db, keepId, true);
   await wakePlacement(db, keepId);
 }
 
-/** Products whose entry is behind their columns, and branded ones never placed. */
+/**
+ * Products whose group or catalog entry is behind their columns, plus branded
+ * ones never grouped and ones in a laid-out category never catalog-placed.
+ */
 export async function productsAwaitingPlacement(
   db: Database,
   afterId: ProductId | null,
   limit: number,
+  options: { groups?: boolean; catalog?: boolean } = {
+    groups: true,
+    catalog: false,
+  },
 ): Promise<ProductId[]> {
+  const needsGroup = options.groups
+    ? sql`(CASE WHEN entry."productId" IS NULL THEN brand.id IS NOT NULL
+        ELSE (brand.id IS NOT NULL OR entry."groupKey" IS NOT NULL OR entry."factsHash" <> '')
+          AND entry."factsHash" <> ${inputsHashSql} END)`
+    : sql`false`;
+  const needsCatalog = options.catalog
+    ? sql`(
+        (p."categoryId" IS NOT NULL
+          AND EXISTS (SELECT 1 FROM "CatalogTable" ct WHERE ct."categoryId" = p."categoryId")
+          AND (entry."productId" IS NULL
+            OR entry."cellsHash" <> ${inputsHashSql}
+            OR (entry."tableId" IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM "CatalogTable" ct
+                WHERE ct.id = entry."tableId" AND ct."categoryId" = p."categoryId"))))
+        OR (entry."tableId" IS NOT NULL
+          AND (p."categoryId" IS NULL
+            OR NOT EXISTS (SELECT 1 FROM "CatalogTable" ct
+              WHERE ct.id = entry."tableId" AND ct."categoryId" = p."categoryId"))))`
+    : sql`false`;
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
@@ -417,8 +450,7 @@ export async function productsAwaitingPlacement(
     LEFT JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMaker}
     WHERE ${notDeleted("p")}
       AND ${afterId ? sql`p.id > ${afterId}::uuid` : sql`true`}
-      AND CASE WHEN entry."productId" IS NULL THEN brand.id IS NOT NULL
-        ELSE entry."factsHash" <> ${inputsHashSql} END
+      AND (${needsGroup} OR ${needsCatalog})
     ORDER BY p.id LIMIT ${limit}`);
   return z
     .array(z.object({ id: productId }))
