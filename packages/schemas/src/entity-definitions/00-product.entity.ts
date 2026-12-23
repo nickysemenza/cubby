@@ -599,6 +599,39 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
+        column: "ProductCatalogEntry.productId",
+        from: "row:ProductCatalogEntry",
+        to: "product",
+        ownership: {
+          kind: "column",
+          column: "ProductCatalogEntry.productId",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "product group entries",
+          description:
+            "A rebuildable record of which group of sizes, colors or flavors this product belongs to.",
+        },
+        order: 18,
+        onDelete: {
+          code: "hard-delete-group-entry",
+          effect: "hard-delete",
+          description:
+            "The rebuildable group entry is deleted with the product; its corrections stay in Decision.",
+        },
+        onMerge: {
+          code: "discard-rebuildable-projection",
+          effect: "hard-delete",
+          description:
+            "Absorbed products' group entries are discarded; the survivor is marked stale and placed again, honoring corrections made on either product.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "discardCatalogEntry",
+          },
+        },
+      }),
+      fkEdge({
         column: "PhotoGroupProposal.productId",
         from: "row:PhotoGroupProposal",
         to: "product",

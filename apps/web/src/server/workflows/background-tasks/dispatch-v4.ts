@@ -129,6 +129,10 @@ const runDirectProductCoverLookup = lazyJob(
   () => import("~/domains/product/server/service/cover-lookup"),
   "runDirectProductCoverLookup",
 );
+const runProductGroupJob = lazyJob(
+  () => import("~/domains/product/server/service/product-groups"),
+  "runProductGroupJob",
+);
 const reconcileHistoricalMailDiscovery = lazyJob(
   () => import("~/domains/purchase-import/server/operations/gmail/discovery"),
   "reconcileHistoricalMailDiscovery",
@@ -1132,6 +1136,9 @@ async function runBackgroundJobV4(
       );
       return;
     }
+    case "product_group":
+      await runProductGroupJob(db, parseEntityId("product", message.productId));
+      return;
     case "location_inventory": {
       if (!message.locationId) return;
       const vision = await import("~/server/ai/enrichment/location-vision");

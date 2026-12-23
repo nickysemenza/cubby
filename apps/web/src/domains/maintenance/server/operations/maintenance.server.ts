@@ -9,6 +9,10 @@ import { classifyImageProvenance } from "~/domains/image/server/service/image-pr
 import { backfillImageSearchDocuments } from "~/domains/image/server/service/image-search-backfill.service";
 import { maintenanceContract } from "~/domains/maintenance/maintenance.contract";
 import { convergeProductIdentity } from "~/domains/maintenance/server/operations/converge-product-identity";
+import {
+  groupProducts,
+  undoProductGroups,
+} from "~/domains/maintenance/server/operations/group-products";
 import { repairReferentialLiveness } from "~/domains/maintenance/server/operations/repair-referential-liveness";
 import {
   launchMaintenanceRun,
@@ -68,6 +72,10 @@ export const maintenanceHandlers = implementOperationDomain(
       recoverMailTracking(context.db, context.actorContext, input),
     convergeProductIdentity: (context, input) =>
       convergeProductIdentity(context.db, context.actorContext, input),
+    groupProducts: (context, input) =>
+      groupProducts(context.db, context.actorContext, input),
+    undoProductGroups: (context, input) =>
+      undoProductGroups(context.db, context.actorContext, input),
     repairReferentialLiveness: (context, input) =>
       repairReferentialLiveness(context.db, context.actorContext, input),
     doSqlRead: async (context, input): Promise<DoSqlOut> => {

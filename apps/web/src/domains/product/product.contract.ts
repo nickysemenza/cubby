@@ -18,6 +18,10 @@ import {
   productCreateWithInventoryOut,
 } from "@cubby/schemas/product-capture";
 import {
+  productGroupCorrectionInput,
+  productGroupOut,
+} from "@cubby/schemas/product-group";
+import {
   productBackfillUpcImagesEvent,
   productWorkflowSchemas,
 } from "@cubby/schemas/product-workflow";
@@ -305,6 +309,22 @@ export const productContract = defineContract(
       input: productFetchPageMarkdownInput,
       output: productFetchPageMarkdownOut,
       cache: { tags: [] },
+    }),
+    group: query({
+      exposure: "capability",
+      description:
+        "The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Each has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. members is empty for an ungrouped Product.",
+      input: z.object({ id: productShortcode }),
+      output: productGroupOut,
+      cache: { tags: [["product"], ["inventory"], ["expense"]] },
+    }),
+    correctGroup: mutation({
+      exposure: "capability",
+      description:
+        'Correct which group a Product belongs to. {kind:"with", productId} puts it in that Product\'s group, {kind:"not_with", productId} keeps the two apart, {kind:"none"} keeps it out of every group, and {kind:"clear"} drops its own corrections so Cubby decides again. A correction always wins over Cubby and survives merges, regrouping and undo. Both Products need the same brand. Returns the group afterwards.',
+      input: productGroupCorrectionInput,
+      output: productGroupOut,
+      invalidates: ["product"],
     }),
     /** Fetch every attached file from R2 and record its integrity state. */
     verifyImages: mutation({

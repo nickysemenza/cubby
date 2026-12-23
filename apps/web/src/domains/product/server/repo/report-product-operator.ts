@@ -52,6 +52,15 @@ const attachedImageSchema = z.object({
 });
 export type AttachedImage = z.infer<typeof attachedImageSchema>;
 
+const groupEntryRow = z.object({
+  shortcode: z.string(),
+  name: z.string(),
+  own: z.boolean(),
+  model: z.string().nullable(),
+  runShortcode: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+
 const duplicateQuestionRow = z.object({
   id: z.string(),
   peerShortcode: z.string().nullable(),
@@ -178,36 +187,42 @@ export async function productOperatorReport(
         { kind: "note", text: "This product is deleted.", tone: "muted" },
       ],
     };
-  const [[catalog], [cover], images, duplicateQuestions, preBoundProposals] =
-    await Promise.all([
-      operatorRows(
-        db,
-        z.object({
-          attempts: z.number(),
-          status: z.string(),
-          retry: z.string().nullable(),
-          source: z.string().nullable(),
-          recorded: z.string().nullable(),
-          candidate: z.string().nullable(),
-          reason: z.string().nullable(),
-        }),
-        sql`SELECT attempts,coalesce(outcome->>'status',${"pending"}) as status,
+  const [
+    [catalog],
+    [cover],
+    images,
+    duplicateQuestions,
+    preBoundProposals,
+    groupEntries,
+  ] = await Promise.all([
+    operatorRows(
+      db,
+      z.object({
+        attempts: z.number(),
+        status: z.string(),
+        retry: z.string().nullable(),
+        source: z.string().nullable(),
+        recorded: z.string().nullable(),
+        candidate: z.string().nullable(),
+        reason: z.string().nullable(),
+      }),
+      sql`SELECT attempts,coalesce(outcome->>'status',${"pending"}) as status,
       ${isoText(sql`"nextAttemptAt"`)} as retry, coalesce(outcome->>'sourceUrl',outcome#>>'{catalog,sourceUrl}') as source, outcome#>>'{recorded,gtin}' as recorded,
       coalesce(outcome->>'gtin',outcome#>>'{catalog,gtin}') as candidate,coalesce(outcome->>'reason',outcome->>'error',outcome#>>'{waits,0,reason}') as reason FROM "ProductCatalogLookup" WHERE "productId"=${product.id}::uuid`,
-      ),
-      operatorRows(
-        db,
-        coverRow,
-        sql`SELECT c.status, c.gtin, c."lookupCode", c.attempts, c."lastError", c."sourceUrl",
+    ),
+    operatorRows(
+      db,
+      coverRow,
+      sql`SELECT c.status, c.gtin, c."lookupCode", c.attempts, c."lastError", c."sourceUrl",
           ${isoText(sql`c."requestedAt"`)} AS "requestedAt", ${isoText(sql`c."completedAt"`)} AS "completedAt", i.shortcode AS image
         FROM "ProductCoverLookup" c LEFT JOIN "Image" i ON i.id = c."imageId"
         WHERE c."productId" = ${product.id}::uuid`,
-      ),
-      readAttachedImages(db, "product", product.id),
-      operatorRows(
-        db,
-        duplicateQuestionRow,
-        sql`SELECT q.id::text AS id,
+    ),
+    readAttachedImages(db, "product", product.id),
+    operatorRows(
+      db,
+      duplicateQuestionRow,
+      sql`SELECT q.id::text AS id,
           CASE WHEN q."primaryEntityId" = ${product.id}::uuid THEN q."secondaryShortcode" ELSE q."primaryShortcode" END AS "peerShortcode",
           q.prompt, ${isoText(sql`q."createdAt"`)} AS "createdAt"
         FROM "NeedsYouQuestion" q
@@ -215,11 +230,11 @@ export async function productOperatorReport(
           AND q.status = ${"open"}
           AND (q."primaryEntityId" = ${product.id}::uuid OR q."secondaryEntityId" = ${product.id}::uuid)
         ORDER BY q."createdAt" DESC LIMIT 10`,
-      ),
-      operatorRows(
-        db,
-        preBoundProposalRow,
-        sql`SELECT r.shortcode AS "runShortcode", p."groupKey",
+    ),
+    operatorRows(
+      db,
+      preBoundProposalRow,
+      sql`SELECT r.shortcode AS "runShortcode", p."groupKey",
           p.review->'provenMatch'->>'basis' AS basis,
           p.review->'provenMatch'->>'matchedAt' AS "matchedAt"
         FROM "PhotoGroupProposal" p
@@ -230,8 +245,24 @@ export async function productOperatorReport(
           AND r.status IN (${"running"}, ${"needs_review"})
           AND ${notDeleted("r")}
         ORDER BY p."updatedAt" DESC LIMIT 10`,
-      ),
-    ]);
+    ),
+    operatorRows(
+      db,
+      groupEntryRow,
+      sql`SELECT peer.shortcode, peer.name, peer.id = held."productId" AS own,
+          answer.model, run.shortcode AS "runShortcode",
+          ${isoText(sql`entry."updatedAt"`)} AS "updatedAt"
+        FROM "ProductCatalogEntry" held
+        JOIN "ProductCatalogEntry" entry ON entry."productId" = held."productId"
+          OR entry."groupKey" = held."groupKey"
+        JOIN "Product" peer ON peer.id = entry."productId" AND ${notDeleted("peer")}
+          AND peer."brandId" IS NOT DISTINCT FROM (SELECT own."brandId" FROM "Product" own WHERE own.id = held."productId")
+        LEFT JOIN "Answer" answer ON answer."inputHash" = entry."answerHash"
+        LEFT JOIN "Run" run ON run.id = entry."runId"
+        WHERE held."productId" = ${product.id}::uuid
+        ORDER BY own DESC, peer.name LIMIT 25`,
+    ),
+  ]);
 
   const integrity = attachedImageHealth(images);
   let health = integrity.health;
@@ -458,6 +489,37 @@ export async function productOperatorReport(
             title: "Catalog and covers",
             empty: "",
             rows: coverRows,
+          },
+        ]
+      : []),
+    ...(groupEntries.length
+      ? [
+          {
+            kind: "records" as const,
+            key: "operator:group",
+            title: "Product group",
+            empty: "",
+            rows: groupEntries.map((entry): ReportRecordRow => ({
+              entity: "product",
+              id: entry.shortcode,
+              key: `group:${entry.shortcode}`,
+              title: entry.name,
+              trailing: entry.updatedAt,
+              state:
+                groupEntries.length > 1
+                  ? { kind: "done", label: entry.own ? "This one" : "Grouped" }
+                  : { kind: "not_reached", label: "Ungrouped" },
+              lines: [
+                {
+                  text: entry.runShortcode
+                    ? `Placed by ${entry.runShortcode}`
+                    : entry.model
+                      ? `Placed automatically by ${entry.model}`
+                      : "Placed without a model",
+                  tone: "muted" as const,
+                },
+              ],
+            })),
           },
         ]
       : []),

@@ -1,0 +1,94 @@
+/** One Product's group as a finished answer for every client (ADR 0040). */
+import {
+  productId,
+  productShortcode,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
+import {
+  productGroupFacts,
+  type ProductGroupOut,
+} from "@cubby/schemas/product-group";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { loadProductPaidPrices } from "~/domains/product/server/repo/pricing";
+import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { createAppError } from "~/server/errors/app-error";
+
+import { comparableUnitPrices } from "./product-group-facts";
+
+const memberRow = z.object({
+  id: productId,
+  shortcode: productShortcode,
+  name: z.string(),
+  facts: productGroupFacts,
+});
+
+/**
+ * The live Products of one group with their own stock and last paid price.
+ * Nothing is summed or averaged, and one live member is no group.
+ */
+export async function readProductGroup(
+  db: Database,
+  id: ProductId,
+): Promise<ProductGroupOut> {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT p.id, p.shortcode, p.name, coalesce(entry.facts, '{}'::jsonb) AS facts
+    FROM "Product" own
+    LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
+    JOIN "Product" p ON p.id = own.id OR (
+      p."brandId" = own."brandId" AND ${notDeleted("p")} AND p.id IN (
+        SELECT peer."productId" FROM "ProductCatalogEntry" peer
+        WHERE peer."groupKey" = held."groupKey"))
+    LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
+    WHERE own.id = ${id}::uuid AND ${notDeleted("own")}
+    ORDER BY p.name, p.id`);
+  const members = z.array(memberRow).parse(rows);
+  const own = members.find((member) => member.id === id);
+  if (!own) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+  if (members.length < 2) return { productId: own.shortcode, members: [] };
+
+  const ids = members.map((member) => member.id);
+  const [covers, quantities, paid] = await Promise.all([
+    getProductCoverImageUrlsByProductIds(db, ids),
+    loadProductQuantitySummaries(db, ids),
+    loadProductPaidPrices(db, ids),
+  ]);
+  // Newest first per Product; a free line is not a price paid.
+  const lastPaid = new Map<
+    string,
+    { date: string; price: number; quantity: number }
+  >();
+  for (const { productId, date, costMinor, quantity } of paid)
+    if (costMinor > 0 && !lastPaid.has(productId))
+      lastPaid.set(productId, {
+        date,
+        price: costMinor / 100 / quantity,
+        quantity,
+      });
+  const unitPrices = comparableUnitPrices(
+    members.map(({ id, shortcode, facts }) => ({
+      id,
+      facts,
+      price: lastPaid.get(shortcode)?.price ?? null,
+    })),
+  );
+  return {
+    productId: own.shortcode,
+    members: members.map(({ id, shortcode, name, facts }) => ({
+      id: shortcode,
+      name,
+      imageUrl: covers.get(id) ?? null,
+      facts,
+      onHandUnits: quantities.get(id)?.onHandUnits ?? null,
+      lastPaid: lastPaid.get(shortcode) ?? null,
+      unitPrice: unitPrices.get(id) ?? null,
+    })),
+  };
+}

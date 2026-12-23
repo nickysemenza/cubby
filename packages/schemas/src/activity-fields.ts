@@ -541,6 +541,17 @@ export const RUN_KINDS = {
         input: once,
       },
       {
+        key: "product-groups",
+        scope:
+          "Places Products whose name, brand, category, size or color changed without being placed again, and new ones never placed; existing groups are not cut again.",
+        label: "Product groups",
+        purpose:
+          "Finds the other sizes, colors and flavors of new and changed Products.",
+        action: "Grouping Products",
+        unit: "products",
+        input: once,
+      },
+      {
         key: "calendar",
         scope:
           "Refreshes the household feed when an application origin is configured.",

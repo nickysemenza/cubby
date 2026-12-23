@@ -153,6 +153,7 @@
     "./product-fields": "./src/product-fields.ts",
     "./product-workflow": "./src/product-workflow.ts",
     "./product-components": "./src/product-components.ts",
+    "./product-group": "./src/product-group.ts",
     "./location": "./src/location.ts",
     "./location-fields": "./src/location-fields.ts",
     "./outing-fields": "./src/outing-fields.ts",

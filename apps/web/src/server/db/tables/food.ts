@@ -8,6 +8,7 @@ import type {
   MealRecipePortionId,
   ProductId,
   RecipeId,
+  RunId,
 } from "@cubby/schemas/identifiers";
 import type {
   MealIntakeIntent,
@@ -17,6 +18,7 @@ import type {
   StoredMealEntryEvidence,
   StoredMealFoodNutrients,
 } from "@cubby/schemas/meal-fields";
+import type { ProductGroupFacts } from "@cubby/schemas/product-group";
 import type {
   DensityQualifier,
   IngredientUsage,
@@ -130,6 +132,47 @@ export const productConversionCoverage = pgTable(
     index("ProductConversionCoverage_tier_idx").on(table.coverageTier),
     index("ProductConversionCoverage_island_idx").on(table.islandCount),
     index("ProductConversionCoverage_status_idx").on(table.status),
+  ],
+);
+
+/**
+ * Which other Products are the same maker's same item in another size, count,
+ * color or flavor (ADR 0022). A projection: any writer may drop a row and it
+ * is rebuilt. Corrections live in `Decision`, model output in `Answer`.
+ */
+export const productCatalogEntry = pgTable(
+  "ProductCatalogEntry",
+  {
+    productId: uuid("productId").primaryKey().$type<ProductId>(),
+    /** The lowest member Product id when the group was made, read within one brand; null is ungrouped. */
+    groupKey: uuid("groupKey").$type<ProductId>(),
+    facts: jsonb("facts").$type<ProductGroupFacts>().notNull().default({}),
+    /** Hash of the Product columns this row was placed from; stale when they move on. */
+    factsHash: text("factsHash").notNull(),
+    /** The `Answer` that placed it; null when no model was asked. */
+    answerHash: text("answerHash"),
+    /** The backfill Run that wrote it; null for automatic placement and corrections. */
+    runId: uuid("runId").$type<RunId>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ProductCatalogEntry",
+        "productId",
+        getTableName(product),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }).onDelete("cascade"),
+    index("ProductCatalogEntry_groupKey_idx")
+      .on(table.groupKey)
+      .where(sql`${table.groupKey} IS NOT NULL`),
   ],
 );
 

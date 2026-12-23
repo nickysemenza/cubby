@@ -1,0 +1,369 @@
+import {
+  parseShortcodeFor,
+  type ProductId,
+  type RunId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import { moneyToMinor } from "@cubby/schemas/values/money";
+import { eq, sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { attachExistingImageToEntity } from "~/domains/image/server/repo/image";
+import {
+  groupProducts,
+  undoProductGroups,
+} from "~/domains/maintenance/server/operations/group-products";
+import { convergePhotoPurchaseDuplicatesPage } from "~/domains/product/server/operations/converge-duplicates";
+import { updateProduct } from "~/domains/product/server/repo/crud";
+import { discardProductUnits } from "~/domains/product/server/repo/discard";
+import { mergeProducts } from "~/domains/product/server/repo/merge";
+import { readProductGroup } from "~/domains/product/server/repo/product-group-read";
+import {
+  correctProductGroup,
+  loadBrandInputs,
+} from "~/domains/product/server/repo/product-groups";
+import { modelAskSpecFor } from "~/server/ai/model-ask-spec";
+import { PRODUCT_GROUP_FEATURE } from "~/server/ai/policy/features";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  answer,
+  auditLog,
+  decision,
+  product,
+  productCatalogEntry,
+  run,
+} from "~/server/db/schema";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { createImageFixture } from "~/server/testing/repo.fixtures";
+
+import {
+  placeProduct,
+  productGroupAnswerHash,
+  productGroupPorts,
+  type ProductGroupPorts,
+} from "./product-groups";
+
+const noFacts = {
+  amount: null,
+  count: null,
+  size: null,
+  color: null,
+  flavor: null,
+};
+
+/** Stands in for the model: everything before the comma is the item. */
+const byItemName: ProductGroupPorts = {
+  split: async (_db, set) => {
+    const items = new Map<string, number[]>();
+    set.forEach(({ name }, index) => {
+      const item = name.split(",")[0]!;
+      items.set(item, [...(items.get(item) ?? []), index + 1]);
+    });
+    return {
+      split: {
+        groups: [...items.values()].filter((group) => group.length > 1),
+        items: set.map(({ name }, index) => ({
+          ...noFacts,
+          item: index + 1,
+          amount: name.split(", ")[1] ?? null,
+        })),
+      },
+      answerHash: "synthetic-answer",
+    };
+  },
+};
+
+describe("product groups", () => {
+  const ctx = withTestDb();
+
+  const brand = async (name = "Quillmoor") =>
+    (await insertWithShortcode(ctx.db, "vendor", { name })).id;
+  const item = (name: string, brandId: VendorId | null, extra = {}) =>
+    insertWithShortcode(ctx.db, "product", { name, brandId, ...extra });
+  const keyOf = async (id: ProductId) =>
+    (
+      await getDb(ctx.db)
+        .select({ key: productCatalogEntry.groupKey })
+        .from(productCatalogEntry)
+        .where(eq(productCatalogEntry.productId, id))
+    )[0]?.key ?? null;
+  const members = async (id: ProductId) =>
+    (await readProductGroup(ctx.db, id)).members.map((member) => member.name);
+  const apply = (input = {}) =>
+    groupProducts(ctx.db, ctx.actor, { dryRun: false, ...input }, byItemName);
+  const rename = (id: ProductId, name: string) =>
+    updateProduct(ctx.db, id, { name }, ctx.actor, (_tx, row) =>
+      Promise.resolve(row),
+    );
+  const counts = async () => {
+    const db = getDb(ctx.db);
+    return {
+      entries: await db.$count(productCatalogEntry),
+      audits: await db.$count(auditLog),
+      decisions: await db.$count(decision),
+      runs: await db.$count(run),
+    };
+  };
+  const three = async () => {
+    const brandId = await brand();
+    return {
+      brandId,
+      small: await item("Quillmoor Lamp Oil, 8 oz", brandId),
+      medium: await item("Quillmoor Lamp Oil, 16 oz", brandId),
+      large: await item("Quillmoor Lamp Oil, 32 oz", brandId),
+    };
+  };
+
+  it("proposes named groups in a dry run and writes nothing", async () => {
+    await three();
+    const before = await counts();
+    const page = await groupProducts(ctx.db, ctx.actor, {}, byItemName);
+    expect(page).toMatchObject({ dryRun: true, runId: null, changed: 3 });
+    expect(page.groups).toHaveLength(1);
+    expect(page.groups[0]!.members.map((member) => member.name)).toEqual(
+      expect.arrayContaining([
+        "Quillmoor Lamp Oil, 8 oz",
+        "Quillmoor Lamp Oil, 16 oz",
+        "Quillmoor Lamp Oil, 32 oz",
+      ]),
+    );
+    expect(await counts()).toEqual(before);
+  });
+
+  it("groups one brand's Products, never one without a brand", async () => {
+    const { small, medium, large } = await three();
+    const loose = await item("Quillmoor Lamp Oil, 64 oz", null);
+    const other = await item(
+      "Quillmoor Lamp Oil, 64 oz",
+      await brand("Fennwick"),
+    );
+    await apply();
+    await placeProduct(ctx.db, loose.id, byItemName);
+    await placeProduct(ctx.db, other.id, byItemName);
+    const lowest = [small.id, medium.id, large.id].sort()[0];
+    expect(await keyOf(small.id)).toBe(lowest);
+    expect(await keyOf(large.id)).toBe(lowest);
+    expect(await keyOf(loose.id)).toBeNull();
+    expect(await keyOf(other.id)).toBeNull();
+    await expect(
+      correctProductGroup(ctx.db, ctx.actor, loose.id, {
+        kind: "with",
+        productId: small.id,
+      }),
+    ).rejects.toThrow(/no brand/u);
+    expect((await readProductGroup(ctx.db, small.id)).members).toHaveLength(3);
+  });
+
+  it("places a renamed Product without moving the others", async () => {
+    const { brandId, small, medium } = await three();
+    await apply();
+    const key = await keyOf(small.id);
+    const late = await item("Quillmoor Lamp Wick, 4 oz", brandId);
+    await placeProduct(ctx.db, late.id, byItemName);
+    expect(await keyOf(late.id)).toBeNull();
+    await rename(late.id, "Quillmoor Lamp Oil, 4 oz");
+    await placeProduct(ctx.db, late.id, byItemName);
+    expect(await keyOf(late.id)).toBe(key);
+    expect(await keyOf(medium.id)).toBe(key);
+  });
+
+  it("keeps corrections through placement, discard, a dropped entry, regrouping, undo and merge", async () => {
+    const { brandId, small, medium, large } = await three();
+    const batch = await apply();
+    await correctProductGroup(ctx.db, ctx.actor, small.id, { kind: "none" });
+    await correctProductGroup(ctx.db, ctx.actor, medium.id, {
+      kind: "not_with",
+      productId: large.id,
+    });
+    const holds = async () => {
+      expect(await members(small.id)).toEqual([]);
+      const [m, l] = [await keyOf(medium.id), await keyOf(large.id)];
+      expect(m === null || m !== l).toBe(true);
+    };
+    await holds();
+
+    await rename(small.id, "Quillmoor Lamp Oil, 9 oz");
+    await rename(medium.id, "Quillmoor Lamp Oil, 17 oz");
+    await placeProduct(ctx.db, small.id, byItemName);
+    await placeProduct(ctx.db, medium.id, byItemName);
+    await holds();
+
+    await discardProductUnits(
+      ctx.db,
+      {
+        productId: small.id,
+        quantity: 1,
+        date: "2026-09-22",
+        trade: "other",
+        reason: null,
+        inventoryEntryId: null,
+      },
+      ctx.actor,
+    );
+    await getDb(ctx.db).delete(productCatalogEntry);
+    await placeProduct(ctx.db, medium.id, byItemName);
+    await apply();
+    await holds();
+
+    await undoProductGroups(ctx.db, ctx.actor, {
+      runId: batch.runId,
+      dryRun: false,
+    });
+    await holds();
+
+    // The keeper inherits what was said about the Product merged into it.
+    const keeper = await item("Quillmoor Lamp Oil, 9 oz can", brandId);
+    await mergeProducts(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("product", keeper.shortcode),
+        mergeIds: [parseShortcodeFor("product", small.shortcode)],
+      },
+      ctx.actor,
+    );
+    await placeProduct(ctx.db, keeper.id, byItemName);
+    await apply();
+    expect(await members(keeper.id)).toEqual([]);
+    expect(await keyOf(small.id)).toBeNull();
+  });
+
+  it("holds an assigned Product against the model and undo", async () => {
+    const { brandId, small, medium } = await three();
+    const odd = await item("Quillmoor Lantern Fuel, 16 oz", brandId);
+    const batch = await apply();
+    await correctProductGroup(ctx.db, ctx.actor, odd.id, {
+      kind: "with",
+      productId: small.id,
+    });
+    expect(await members(odd.id)).toHaveLength(4);
+    await apply();
+    expect(await members(odd.id)).toHaveLength(4);
+    const undone = await undoProductGroups(ctx.db, ctx.actor, {
+      runId: batch.runId,
+      dryRun: false,
+    });
+    expect(undone.skipped).toEqual([
+      expect.objectContaining({
+        id: small.shortcode,
+        reason: "held_by_correction",
+      }),
+    ]);
+    expect(await members(odd.id)).toHaveLength(2);
+    expect(await keyOf(medium.id)).toBeNull();
+    expect(await getDb(ctx.db).$count(decision)).toBeGreaterThan(0);
+  });
+
+  it("undoes one Run, skipping entries written since", async () => {
+    const { brandId, small, medium, large } = await three();
+    const batch = await apply();
+    expect(batch).toMatchObject({ changed: 3, remaining: 0 });
+    const runId: RunId = await resolveOrThrow(ctx.db, "run", batch.runId!);
+    expect(
+      await getDb(ctx.db).$count(auditLog, eq(auditLog.runId, runId)),
+    ).toBe(3);
+
+    await rename(large.id, "Quillmoor Wax Polish, 32 oz");
+    await placeProduct(ctx.db, large.id, byItemName);
+    const undo = (dryRun: boolean) =>
+      undoProductGroups(ctx.db, ctx.actor, { runId: batch.runId, dryRun });
+    const preview = await undo(true);
+    expect(await members(small.id)).toHaveLength(2);
+    const undone = await undo(false);
+    expect({ ...undone, dryRun: true }).toEqual(preview);
+    expect(undone.restored.map((row) => row.id).sort()).toEqual(
+      [small.shortcode, medium.shortcode].sort(),
+    );
+    expect(undone.skipped).toEqual([
+      expect.objectContaining({ id: large.shortcode, reason: "changed_since" }),
+    ]);
+    expect(await keyOf(small.id)).toBeNull();
+    // Undone placements are not repeated until the Product changes.
+    expect(await placeProduct(ctx.db, small.id, byItemName)).toBe(false);
+    expect((await undo(false)).restored).toEqual([]);
+    expect(brandId).toBeTruthy();
+  });
+
+  it("refuses an automatic merge inside a group but not a requested one", async () => {
+    const brandId = await brand();
+    const twin = { model: "QM-50", color: "Slate", size: "M" };
+    const bought = await item("Quillmoor Apron", brandId, twin);
+    const seen = await item("Quillmoor Apron, photographed", brandId, twin);
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: brandId,
+      date: "2026-08-01",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Quillmoor Apron",
+      cost: moneyToMinor(10),
+      date: "2026-08-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      productId: bought.id,
+      productQuantity: 1,
+      purchaseId: order.id,
+    });
+    const photo = await createImageFixture(ctx.db, "synthetic-apron", {
+      source: "own",
+    });
+    await attachExistingImageToEntity(
+      ctx.db,
+      {
+        imageId: parseShortcodeFor("image", photo.shortcode),
+        targetId: seen.shortcode,
+        purpose: "item",
+      },
+      ctx.actor,
+    );
+    const sweep = (dryRun: boolean) =>
+      convergePhotoPurchaseDuplicatesPage(ctx.db, { dryRun });
+    expect(await sweep(true)).toMatchObject({ merged: 1 });
+
+    await correctProductGroup(ctx.db, ctx.actor, bought.id, {
+      kind: "with",
+      productId: seen.id,
+    });
+    expect(await sweep(false)).toMatchObject({
+      merged: 0,
+      skippedBlocked: 1,
+      skipReasons: ["in one product group as different versions"],
+    });
+    await mergeProducts(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("product", bought.shortcode),
+        mergeIds: [parseShortcodeFor("product", seen.shortcode)],
+      },
+      ctx.actor,
+    );
+    const [merged] = await getDb(ctx.db)
+      .select({ deletedAt: product.deletedAt })
+      .from(product)
+      .where(eq(product.id, seen.id));
+    expect(merged?.deletedAt).not.toBeNull();
+    expect(await members(bought.id)).toEqual([]);
+  });
+
+  it("replays a stored Answer under the hash it records", async () => {
+    const { brandId } = await three();
+    const set = await loadBrandInputs(ctx.db, [brandId]);
+    const spec = modelAskSpecFor(PRODUCT_GROUP_FEATURE);
+    const value = { groups: [[1, 2]], items: [] };
+    const answerHash = await productGroupAnswerHash(set);
+    await getDb(ctx.db)
+      .insert(answer)
+      .values({
+        inputHash: answerHash,
+        feature: spec.feature,
+        producer: spec.producer,
+        promptVersion: spec.promptVersion,
+        output: sql`${JSON.stringify({ value, model: PRODUCT_GROUP_FEATURE.model })}::jsonb`,
+      });
+    expect(await productGroupPorts.split(ctx.db, set, null)).toEqual({
+      split: value,
+      answerHash,
+    });
+  });
+});

@@ -17,6 +17,12 @@ import {
   repairReferentialLivenessInputSchema,
   repairReferentialLivenessOutSchema,
 } from "@cubby/schemas/maintenance";
+import {
+  groupProductsInputSchema,
+  groupProductsOutSchema,
+  undoProductGroupsInputSchema,
+  undoProductGroupsOutSchema,
+} from "@cubby/schemas/product-group";
 import { providerGateState } from "@cubby/schemas/provider-gate";
 import { z } from "zod";
 
@@ -99,6 +105,20 @@ export const maintenanceContract = defineContract(
       input: convergeProductIdentityInputSchema,
       output: convergeProductIdentityOutSchema,
       invalidates: ["maintenance", "productMerge", "purchase", "runOnly"],
+    }),
+    groupProducts: mutation({
+      description:
+        "Group Products that are the same maker's same item in other package amounts, counts, sizes, colors or flavors, cutting existing groups again. Only Products of one brand are compared. dryRun (default true) returns every group it would leave with its member names and writes no group; it does keep the model's answers, so applying the same page asks nothing new. A real call is one Run, returned as runId, that undoProductGroups reverses. Corrections made with product_enrichment.correct_group always win. Limit it with brandIds or productIds; pass nextAfterProductId as afterProductId until it is null.",
+      input: groupProductsInputSchema,
+      output: groupProductsOutSchema,
+      invalidates: ["maintenance", "product", "runOnly"],
+    }),
+    undoProductGroups: mutation({
+      description:
+        "Reverse one groupProducts Run. Each Product returns to its earlier group only while its entry is still what that Run wrote and no correction holds it; skipped lists the others and why. Corrections are never touched. dryRun (default true) only lists.",
+      input: undoProductGroupsInputSchema,
+      output: undoProductGroupsOutSchema,
+      invalidates: ["maintenance", "product"],
     }),
     repairReferentialLiveness: mutation({
       description:
