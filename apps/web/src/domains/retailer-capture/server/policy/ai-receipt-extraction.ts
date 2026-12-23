@@ -794,6 +794,26 @@ const isTenderLine = ({
     TENDER_PATTERN.test(title.replace(LOYALTY_WORDS, " ")));
 
 /**
+ * The one discount that the printed prices already contain, or null: with it
+ * the order misses its total, and without it every sum holds.
+ */
+export function includedDiscount(order: BrowserExtractedOrder) {
+  if (order.subtotal === null || conservationRefusal(order) !== "sum_mismatch")
+    return null;
+  const [only = null, ...more] = order.charges.filter(
+    (charge) =>
+      charge.kind === "discount" &&
+      charge.amount < 0 &&
+      !TENDER_PATTERN.test(charge.label) &&
+      conservationRefusal({
+        ...order,
+        charges: order.charges.filter((other) => other !== charge),
+      }) === null,
+  );
+  return more.length ? null : only;
+}
+
+/**
  * Why an extracted order is only a preview, never an observation: no lines,
  * no printed total or no stated currency (the intake needs all three to
  * record an order). Every reason that applies, so a page missing both its

@@ -6754,11 +6754,49 @@ describe("non-agent host service authority", () => {
   );
 
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
-    { price: "20.00", booked: true },
-    { price: "18.00", booked: false },
+    {
+      what: "a receipt without a total or quantity, item 20.00 of 20.00 paid",
+      price: "20.00",
+      booked: true,
+    },
+    {
+      what: "a receipt without a total or quantity, item 18.00 of 20.00 paid",
+      price: "18.00",
+      booked: false,
+    },
+    {
+      what: "a mail whose shipping price already has the printed discount",
+      price: "31.40",
+      booked: true,
+      discounted: `Synthetic Store
+
+Order #TEST-1001
+Order placed February 3, 2026
+
+Thank you for your purchase!
+We're getting your order ready to be shipped.
+
+Order summary
+------------
+
+Pine Plan: Meal Tracker × 1 - $31.40
+Oak tray × 1 - $20.00
+
+Subtotal $51.40
+Shipping $9.99
+3.00 USD (-$3.00)
+Taxes $0.00
+Total $61.39 USD
+
+You saved $3.00
+
+Payment method
+Visa ending in 4242 - $61.39`,
+    },
   ])(
-    "Pi claims a receipt without a total or quantity, item $price of 20.00 paid (booked $booked)",
-    async ({ price, booked }) => {
+    "Pi claims $what (booked $booked)",
+    async ({ what, price, booked, discounted }) => {
+      const paid = discounted ? 6139n : 2000n;
       const { investigateFixture } =
         await import("tooling/ai/browser-investigation");
       const { vendor, account, party, owned, host } = await paperAccount();
@@ -6790,7 +6828,7 @@ describe("non-agent host service authority", () => {
         accountId: card.id,
         kind: "purchase",
         status: "posted",
-        amount: 2000n,
+        amount: paid,
         transactionDate: day,
         postedDate: day,
         merchant: vendor.name,
@@ -6798,7 +6836,7 @@ describe("non-agent host service authority", () => {
       await db.insert(financialTransactionAllocation).values({
         transactionId: charge.id,
         purchaseId: target!.id,
-        amountMinor: 2000n,
+        amountMinor: paid,
       });
       await createPurchaseEventRecords(
         ctx.db,
@@ -6807,7 +6845,7 @@ describe("non-agent host service authority", () => {
           {
             purchaseId: target!.id,
             name: vendor.name,
-            cost: 2000n,
+            cost: paid,
             date: day,
             lineBasis: "allocation",
             lineKind: "principal",
@@ -6831,7 +6869,9 @@ describe("non-agent host service authority", () => {
         receivedAt: new Date(`${day}T20:00:00Z`),
         rawChecksum: checksum,
         content: {
-          bodyText: `Receipt\nFebruary 3, 2026\nOrder ID:\nTEST-1001\nDocument:\n123456789012\nSynthetic Store\nPine Plan: Meal Tracker\nSubscription\nMonthly Subscription (Monthly)\nRenews February 23, 2026\n$${price}\nBilling and Payment\nSample Member\n1 Example Street\nSampletown, CA 90000\nSubtotal\n$${price}\nApple Card\n$20.00\nManage your subscription in your account settings.`,
+          bodyText:
+            discounted ??
+            `Receipt\nFebruary 3, 2026\nOrder ID:\nTEST-1001\nDocument:\n123456789012\nSynthetic Store\nPine Plan: Meal Tracker\nSubscription\nMonthly Subscription (Monthly)\nRenews February 23, 2026\n$${price}\nBilling and Payment\nSample Member\n1 Example Street\nSampletown, CA 90000\nSubtotal\n$${price}\nApple Card\n$20.00\nManage your subscription in your account settings.`,
           bodyHtml: null,
           snippet: null,
           headers: {
@@ -6883,6 +6923,17 @@ describe("non-agent host service authority", () => {
       // As a real reader joined such a name: its own dash, a line left out.
       const name = "Pine Plan: Meal Tracker";
       const title = `${name} \u2014 Monthly Subscription (Monthly)`;
+      const item = {
+        title,
+        quantity: null,
+        unit: null,
+        unitPrice: null,
+        amount: Number(price),
+        sku: null,
+        sourceBlockIds: [],
+        productLinkId: null,
+        imageId: null,
+      };
       using _reader = vi
         .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
         .mockResolvedValue({
@@ -6892,19 +6943,7 @@ describe("non-agent host service authority", () => {
           merchantName: null,
           total: null,
           subtotal: Number(price),
-          lines: [
-            {
-              title,
-              quantity: null,
-              unit: null,
-              unitPrice: null,
-              amount: Number(price),
-              sku: null,
-              sourceBlockIds: [],
-              productLinkId: null,
-              imageId: null,
-            },
-          ],
+          lines: [item],
           charges: [],
           payments: [
             {
@@ -6919,11 +6958,33 @@ describe("non-agent host service authority", () => {
           tender: "single_payment",
           confidence: "medium",
           warnings: ["Grand total is missing"],
+          ...(discounted && {
+            total: 61.39,
+            subtotal: 51.4,
+            lines: [
+              { ...item, title: name },
+              { ...item, title: "Oak tray", amount: 20 },
+            ],
+            charges: [
+              { kind: "shipping", label: "Shipping", amount: 9.99 },
+              { kind: "discount", label: "3.00 USD", amount: -3 },
+            ],
+            payments: [
+              {
+                tender: "card",
+                label: "Visa ending in 4242",
+                amount: 61.39,
+                cardLastFour: "4242",
+              },
+            ],
+            confidence: "high",
+            warnings: [],
+          }),
         });
       const writes: unknown[] = [];
       const proposals: unknown[] = [];
       await investigateFixture(
-        "receipt without a total, item " + price,
+        what,
         [],
         "Repair this purchase.",
         async (selection) => ({
@@ -6964,23 +7025,33 @@ describe("non-agent host service authority", () => {
             ),
         },
       );
-      console.log(JSON.stringify({ price, writes, proposals }));
+      console.log(JSON.stringify({ what, writes, proposals }));
       // Pi may correct a refused title once.
       expect(writes.at(-1)).toMatchObject({
-        input: { order: { lines: [{ quantity: null }] } },
+        ...(!discounted && {
+          input: { order: { lines: [{ quantity: null }] } },
+        }),
         result: { status: booked ? "applied" : "refused" },
       });
       const booking = await db
         .select({ name: expense.name, cost: expense.cost })
         .from(expense)
-        .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense)));
+        .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense)))
+        .orderBy(expense.cost);
       // Pi may claim the name's first line or all three.
-      expect(booking).toEqual([
-        {
-          name: expect.stringContaining(booked ? name : vendor.name),
-          cost: 2000n,
-        },
-      ]);
+      const whole = {
+        name: expect.stringContaining(booked ? name : vendor.name),
+        cost: discounted ? 3140n : 2000n,
+      };
+      expect(booking).toEqual(
+        discounted
+          ? [
+              { name: "Shipping", cost: 999n },
+              { name: "Oak tray", cost: 2000n },
+              whole,
+            ]
+          : [whole],
+      );
     },
     150000,
   );

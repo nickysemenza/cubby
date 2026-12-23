@@ -716,6 +716,31 @@ cover both claims, the third, two at once and each refusal without a second try.
 often Pi corrects the right value, and how many orders the end of corrections
 after `readings_disagree` leaves unfinished.
 
+### A discount the prices already contain · J1, G1
+
+23 December 2026 · Baseline `c38fa93fea`. A shop builder's text mail prints
+"Shipping $9.99", "3.00 USD (-$3.00)" and a total that the shipping price reaches
+only without the discount. Pi claimed that row as printed, and Cubby refused the
+sum. Cubby now settles it by arithmetic, so the instructions stay as they were and
+Pi marks nothing.
+[Integration tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase.integration.test.ts)
+cross what the claim lists with what the reader lists, and cover discounts that
+still come off.
+
+| Invented mail, both readers with their real prompts  | Runs | Discount listed | Right on the first answer |
+| ---------------------------------------------------- | ---: | --------------: | ------------------------: |
+| Pi (Terra), claim sent to the server, stubbed reader |   10 |              10 |                 10 booked |
+| Second reader (Luna)                                 |   10 |              10 |                        10 |
+| Second reader, same mail, discount still comes off   |   10 |              10 |                        10 |
+
+Reproduce Pi's runs with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1` and
+`-t "Pi claims a mail"` on the coordinator tests linked above.
+
+**Proof gap.** One layout, through the Codex CLI and not the Gateway, and Pi and
+the real reader ran apart. If both miss a printed charge that costs exactly what
+the discount takes off, a real discount looks included. Cubby refuses that when
+the charge has its own row below the subtotal. Totals never change.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

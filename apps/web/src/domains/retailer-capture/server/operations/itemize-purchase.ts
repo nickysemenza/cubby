@@ -74,6 +74,7 @@ import {
   captureInputFromExtraction,
   claimAsExtraction,
   conservationRefusal,
+  includedDiscount,
   isOnlyEstimated,
   previewOnlyReasons,
   tenderClean,
@@ -90,6 +91,7 @@ import {
   provenCard,
   readingsGiveCard,
   refuse,
+  withoutIncluded,
 } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import {
@@ -350,9 +352,11 @@ const readClipOrder: OrderReader = async (
 };
 
 /** Its own lines and charges are not its own total. A refund, a split tender, a
- * missing amount or a doubt it names can each explain that, so those stand. */
+ * missing amount, a discount its prices contain or a doubt it names can each
+ * explain that, so those stand. */
 const contradictsItself = (order: BrowserExtractedOrder) =>
   conservationRefusal(order) === "sum_mismatch" &&
+  !includedDiscount(order) &&
   !order.refunds.length &&
   !order.warnings.length &&
   order.tender !== "split_or_stored_value";
@@ -756,7 +760,7 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const order = claimAsExtraction(request.order);
+  const order = withoutIncluded(claimAsExtraction(request.order), facts.lines);
   const stated = mail
     ? withMailFacts(
         withPaidTotal(reading.order, facts),
@@ -767,7 +771,11 @@ async function writeItemization(
         facts,
       )
     : reading.order;
-  const read = withWholePayment(stated);
+  const read = withoutIncluded(
+    withWholePayment(stated),
+    facts.lines,
+    order.subtotal,
+  );
   checkReadingsAgree(order, read, facts, mail !== null);
 
   const orderSubjects = [
@@ -1015,6 +1023,7 @@ async function writeItemization(
     claimModel: loaded.run.coordinatorModel,
     readerModel: reading.model,
     readingDigest: digestValue(reading.order),
+    includedDiscount: order.included ?? read.included,
     generation: checked.generation,
     observationId: observation.id,
     effectiveVendorId: target.vendorId,

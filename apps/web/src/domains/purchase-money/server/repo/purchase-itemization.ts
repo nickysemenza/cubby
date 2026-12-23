@@ -317,6 +317,11 @@ const receiptSchema = z.object({
   claimModel: z.string().nullable(),
   readerModel: z.string(),
   readingDigest: z.string(),
+  /** A printed discount the booked prices already contain, so not booked. */
+  includedDiscount: z
+    .object({ label: z.string(), amount: z.number() })
+    .nullable()
+    .default(null),
   generation: z.string(),
   observationId: z.string(),
   observationWasLinked: z.boolean(),
@@ -728,6 +733,7 @@ export async function recordItemization(
     | "claimModel"
     | "readerModel"
     | "readingDigest"
+    | "includedDiscount"
     | "generation"
     | "observationId"
     | "effectiveVendorId"
