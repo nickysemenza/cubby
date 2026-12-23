@@ -590,6 +590,44 @@ chose. Pi and the real reader ran again with the rule above:
 **Proof gap.** Only Pi's own rating refused 16 of the 20 cut-off titles. The
 real receipt has not run with this prompt.
 
+**A second reading that contradicts itself.** The reader (Luna, low effort)
+often lists an item whose price the page takes back beneath it ("Out of stock",
+"-$4.79") and drops the minus amount, so its own lines and charges miss its own
+total. The response cache then gave the same answer to later Runs. On 23
+December 2026 it read invented pages on the Codex subscription, a new page per
+reading:
+
+| Reader, on pages with a price taken back or reduced | Right    |
+| --------------------------------------------------- | -------- |
+| Luna, first answer, on the shipped prompt           | 21 of 60 |
+| Terra, the prompt before this change                | 40 of 40 |
+| Luna, then Terra once where Luna contradicts itself | 52 of 60 |
+
+Terra reread 33 of the 60 and got 31 right. Rereading with Luna fixed about a
+quarter. Several other wordings, a list of the page's minus amounts and medium effort
+each left Luna wrong on many pages, so none is in use. Cubby rereads only when
+the reading adds up to another total, with every amount given and no refund, split
+tender or named doubt. A page whose amounts truly do not add up costs one
+extra call per Run.
+
+**A plan in place of a name.** A receipt can print "Lumenote - Daily Journal",
+"Lumenote" and "Premium Subscription (Annual)" above one price. Both readers now
+share one title rule:
+
+| Title gives the name, then the plan | Before   | After    |
+| ----------------------------------- | -------- | -------- |
+| Reader                              | 15 of 25 | 25 of 25 |
+| Pi's itemize step                   | 1 of 20  | 20 of 20 |
+
+Before, 5 of 25 readings and 5 of 20 claims gave only the plan. Ordinary titles
+stayed as printed in all 40 readings and 40 claims with the rule. Pi rated none of
+40 cut-off titles `high` with it, and 1 of 40 without it.
+
+**Proof gap.** These calls used the real prompts and schemas through the Codex
+CLI, not the Gateway, and Pi saw only its itemize step. When both readers give only
+a plan, Cubby cannot refuse it: a heading such as "Your items" above an ordinary
+name looks the same as a name above a plan.
+
 ### Saving from the order page · J1, J9 and J12
 
 A repair Run now saves an order's page and number, its Product links and first

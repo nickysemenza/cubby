@@ -25,6 +25,10 @@ const dollars = z.number().finite().min(-1_000_000).max(1_000_000);
 export const WEIGHED_ITEM_RULE =
   "For a weighed or measured item (produce, deli, meat), such as '2 / 1.50 lb ($4.00/lb) / $6.00', set quantity to the printed weight/measure (1.5), unit to its printed unit (lb, kg, oz — never 'each') and unitPrice to the printed price per unit (4); amount is the final printed charge for that line (6). Leave out a count of pieces printed beside the weight (the 2). An estimated weight or charge is never the quantity or amount. A weight adjusted from an estimate is final and needs no warning.";
 
+/** Said to both readers of an order, so a title says what was bought. */
+export const SUBSCRIPTION_TITLE_RULE =
+  "When a subscription, app or membership prints its name and its plan or term on separate lines above one price, the title is the first printed line of the name, then the plan: 'Acorn - Day Planner', 'Acorn', 'Plus (Yearly)' is 'Acorn - Day Planner Plus (Yearly)'. Never give only the plan or term. Every other title is the item's own name line: never add a color, size, seller or heading line to it.";
+
 const itemizedOrderClaim = z.strictObject({
   orderId: z
     .string()
