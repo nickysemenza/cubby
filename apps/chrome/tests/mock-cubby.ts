@@ -122,6 +122,8 @@ export type MockCubby = {
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
   setConfig(edit: (config: MockConfig) => void): void;
+  /** After how many pages of a billing history it still asks for the next. */
+  setPagesAsked(count: number): void;
   contexts: Map<string, Partial<MockContext>>;
   /** How the separate look for similar items ends, and when. */
   similar: { check: "checked" | "failed"; until: Promise<void> | null };
@@ -222,6 +224,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     revokedBy: null as MockCubby["revokedBy"],
     uploadCount: 0,
     runCount: 0,
+    pagesAsked: 0,
   };
   let origin = "";
   const recordingDir = process.env["CUBBY_CAPTURE_RECORD_DIR"];
@@ -477,11 +480,21 @@ export async function startMockCubby(): Promise<MockCubby> {
     }
   }
   const answerQuickAction = (path: string, body: unknown, send: Send) => {
-    if (!accept(path, browserQuickActionInput, body, send)) return;
+    const action = accept(path, browserQuickActionInput, body, send);
+    if (!action) return;
+    const isHistory = action.action === "fill_charges" && action.hasNext;
+    const page = isHistory ? (action.after?.page ?? 1) : Infinity;
     return reply(
       path,
       browserQuickActionOut,
-      { ok: true, summary: "Saved this page.", entityUrl: "/PRJ-SYN23" },
+      {
+        ok: true,
+        summary: "Saved this page.",
+        entityUrl: "/PRJ-SYN23",
+        ...(page <= state.pagesAsked && {
+          next: { page: page + 1, filled: [] },
+        }),
+      },
       send,
     );
   };
@@ -907,6 +920,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     get config() {
       return state.config;
+    },
+    setPagesAsked(count) {
+      state.pagesAsked = count;
     },
     setConfig(edit) {
       edit(state.config);

@@ -25,7 +25,9 @@ export function beginSteps(quietMs = 300) {
 }
 
 /** Begins a step, which ends the one before it. */
-export function beginStep(step: Step) {
+export function beginStep(step: Step, page = 1) {
+  if (step === "read")
+    LABELS.read = page > 1 ? `Reading page ${page}` : "Reading the page";
   steps = steps && [...steps.filter((begun) => begun !== step), step];
   draw();
 }

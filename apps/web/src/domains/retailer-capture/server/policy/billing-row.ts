@@ -72,30 +72,42 @@ function chargesIn({ rows }: Table) {
   for (const row of rows.slice(at + 1))
     if (row.length === header.length) body.push([row]);
     else body.at(-1)?.push(row);
-  // 13/01/2026 anywhere means the first number is the day.
   const isDayFirst = body
     .flatMap(([row = []]) => cellsOf(row, "date"))
     .some((cell) => Number(/^(\d{1,2})\//u.exec(cell)?.[1]) > 12);
   const isOf = ([row = []]: string[][], { date, amountMinor }: Charge) =>
-    cellsOf(row, "date").some(
-      (cell) => !(isDayFirst && cell.includes("/")) && dayOf(cell) === date,
-    ) &&
+    cellsOf(row, "date").some((cell) => dayOf(cell) === date) &&
     cellsOf(row, "amount").some(
       (cell) => amountIn(cell) === minorToMoney(amountMinor),
     );
   const isCut = rows.length >= TABLE_ROWS;
-  return { header, body, cellsOf, isOf, isCut };
+  return { header, body, cellsOf, isOf, isCut, isDayFirst };
 }
 type Charges = NonNullable<ReturnType<typeof chargesIn>>;
 
-const chargeTables = (page: BrowserCommandObservation): Charges[] =>
-  page.kind === "page" && !page.visibleOrders?.length
-    ? page.tables.flatMap((table) => chargesIn(table) ?? [])
-    : [];
+function chargeTables(page: BrowserCommandObservation): Charges[] {
+  if (page.kind !== "page" || page.visibleOrders?.length) return [];
+  const tables = page.tables.flatMap((table) => chargesIn(table) ?? []);
+  // 13/01/2026 anywhere means the first number is the day, on every page.
+  if (!tables.some(({ isDayFirst }) => isDayFirst)) return tables;
+  return tables.map((table) => ({
+    ...table,
+    isOf: (row, charge) =>
+      !table.cellsOf(row[0] ?? [], "date").some((cell) => cell.includes("/")) &&
+      table.isOf(row, charge),
+  }));
+}
 
-/** Whether the page lists charges, as a store's billing history does. */
-export const listsCharges = (page: BrowserCommandObservation) =>
-  chargeTables(page).length > 0;
+/** Whether a table lists charges, as a store's billing history does. */
+export const isChargeList = (table: Table) => chargesIn(table) !== null;
+
+/** Whether this charge's row ends the history, where the next page could go on
+ * with another of the same day and amount. */
+export function endsWith(page: BrowserCommandObservation, charge: Charge) {
+  const last = chargeTables(page).at(-1);
+  const row = last?.body.at(-1);
+  return !!row && !!last?.isOf(row, charge);
+}
 
 /** Whether a row of the page has this charge's date and amount. */
 export const hasRowOf = (page: BrowserCommandObservation, charge: Charge) =>
@@ -143,7 +155,11 @@ export function describeCharge(
     return unclear(
       "The history is longer than Capture reads, and another row could be of this charge.",
     );
-  if (found.length < alike)
+  // A row can be read on two pages, so each table has to have enough.
+  const most = Math.max(
+    ...tables.map((one) => found.filter(({ table }) => table === one).length),
+  );
+  if (most < alike)
     return unclear("Several purchases have the date and amount of this row.");
   const cells = (name: Column) =>
     found.flatMap(({ row, table }) => table.cellsOf(row, name));

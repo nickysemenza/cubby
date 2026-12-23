@@ -535,8 +535,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         return {
           look: async (more: object = {}) =>
             (await post(context, { ...billingLookup, ...more })).body,
-          press: (tables: object[] = page) =>
-            post(quickAction, { action: "fill_charges", url, tables }),
+          press: (tables: object[] = page, more: object = {}) =>
+            post(quickAction, {
+              action: "fill_charges",
+              url,
+              tables,
+              ...more,
+            }),
         };
       };
       const receiptOf = async (purchaseId: PurchaseId) => {
@@ -573,7 +578,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const before = await states();
         expect((await look()).charges).toEqual({
           title: "4 charges here need details",
-          detail: "Open this store’s billing history to fill them in.",
+          detail:
+            "Open this store’s billing history to fill them in, and keep Capture open until it is done.",
           button: "Fill in from this page",
         });
         for (const record of [{ orderId: "SYN-1001" }, { snippet: "A pot" }])
@@ -628,7 +634,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect((await look()).charges).toEqual({
           title: "2 charges here need details",
           detail:
-            "Cubby filled in 2 here in the last day. Apr 3, 2026, $20.00; Feb 3, 2024, $20.00. Open this store’s billing history to fill them in.",
+            "Cubby filled in 2 here in the last day. Apr 3, 2026, $20.00; Feb 3, 2024, $20.00. Open this store’s billing history to fill them in, and keep Capture open until it is done.",
           button: "Fill in from this page",
         });
         expect(await press(tables)).toMatchObject({
@@ -653,7 +659,119 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await states()).toEqual(before);
         expect((await look()).charges).toMatchObject({
           title: "4 charges here need details",
-          detail: "Open this store’s billing history to fill them in.",
+          detail:
+            "Open this store’s billing history to fill them in, and keep Capture open until it is done.",
+        });
+      });
+
+      describe("over several pages", () => {
+        const pages = [MONTHS.slice(0, 5), MONTHS.slice(5), []].map((rows) => ({
+          rows: [PRINTED, ...rows],
+        }));
+
+        it("goes on while charges are missing, and answers for all pages", async () => {
+          const home = await household();
+          const { press } = capture();
+          const march = await bankPurchase(home, { date: "2026-03-03" });
+          // The last row of the first page.
+          const february = await bankPurchase(home);
+          const december = await bankPurchase(home, { date: "2025-12-03" });
+          await bankPurchase(home, { date: "2024-02-03" });
+
+          const first = await press(pages.slice(0, 1), { hasNext: true });
+          expect(first.body).toEqual({
+            ok: true,
+            summary:
+              "Filled in 1 charge. Not filled in: Feb 3, 2026, $20.00. The next page could have another row of that day and amount. Not on this page: Dec 2025, Feb 2024. If the history has more pages, go to the next one and press the button again.",
+            entityUrl: `/${march.shortcode}`,
+            next: { page: 2, filled: [march.shortcode] },
+          });
+          const second = await press(pages.slice(0, 2), {
+            hasNext: true,
+            after: first.body.next,
+          });
+          expect(second.body.next).toEqual({
+            page: 3,
+            filled: expect.arrayContaining([
+              march.shortcode,
+              february.shortcode,
+              december.shortcode,
+            ]),
+          });
+          for (const { id } of [march, february, december])
+            expect((await lineOf(id)).name).toBe("Kiln AI Pro Plan");
+          const last = await press(pages, { after: second.body.next });
+          expect(last.body).toEqual({
+            ok: true,
+            summary:
+              "Filled in 3 charges. Cubby read 3 pages, and this page is now on the last of them. Not on these pages: Feb 2024.",
+            entityUrl: `/${home.vendor.shortcode}`,
+          });
+          expect(await q().$count(run)).toBe(3);
+        });
+
+        it("leaves a charge that the next page contradicts", async () => {
+          const home = await household();
+          const target = await bankPurchase(home);
+          const { press } = capture();
+          const first = await press(pages.slice(0, 1), { hasNext: true });
+          expect(first.body).toMatchObject({ next: { page: 2, filled: [] } });
+          expect(first.body).not.toHaveProperty("entityUrl");
+          const other = MONTHS[4]!.map((cell) =>
+            cell === "Kiln AI Pro Plan" ? "Kiln AI Team Plan" : cell,
+          );
+          const before = await stateOf(target.id);
+          const second = await press(
+            [pages[0]!, { rows: [PRINTED, other, ...MONTHS.slice(5)] }],
+            { hasNext: true, after: first.body.next },
+          );
+          expect(second.body.summary).toContain(
+            "Several rows have this date and amount and do not say the same.",
+          );
+          expect(second.body).not.toHaveProperty("next");
+          expect(await stateOf(target.id)).toEqual(before);
+          expect(await q().$count(run)).toBe(0);
+        });
+
+        it("ends after eight pages and counts only charges it filled in", async () => {
+          const home = await household();
+          const missing = await bankPurchase(home, { date: "2024-02-03" });
+          const { press } = capture();
+          // Filled in by an earlier press, which this one does not count.
+          await bankPurchase(home);
+          await press();
+          const at = (page: number) =>
+            press(page === 8 ? pages : pages.slice(0, 1), {
+              hasNext: true,
+              after: { page, filled: [missing.shortcode] },
+            });
+          expect((await at(7)).body.next).toEqual({ page: 8, filled: [] });
+          const last = await at(8);
+          expect(last.body).toEqual({
+            ok: true,
+            summary:
+              "Cubby read 8 pages, and this page is now on the last of them. Not on these pages: Feb 2024. If the history has more pages, go to the next one and press the button again.",
+          });
+        });
+      });
+
+      it("offers the button where an amount recurs, also after a new price", async () => {
+        const home = await household();
+        const { look, press } = capture();
+        const march = await bankPurchase(home, { date: "2026-03-03" });
+        expect((await look()).charges).toBeUndefined();
+        await bankPurchase(home, { date: "2026-03-20" });
+        expect((await look()).charges).toBeUndefined();
+        const february = await bankPurchase(home);
+        await bankPurchase(home, { date: "2026-04-03", amount: 25 });
+        expect((await look()).charges).toHaveProperty("button");
+        // Those with details count too.
+        await press();
+        expect((await lineOf(march.id)).lineBasis).toBe("item_line");
+        expect((await lineOf(february.id)).lineBasis).toBe("item_line");
+        expect((await look()).charges).toMatchObject({
+          title: "2 charges here need details",
+          button: "Fill in from this page",
         });
       });
 

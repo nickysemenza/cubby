@@ -70,6 +70,31 @@ export async function openCharges(db: Database, where: SQL | undefined) {
 const ownAtStore = (member: CaptureMember, vendorIds: VendorId[]) =>
   and(inArray(purchase.vendorId, vendorIds), memberOwnsPurchase(member));
 
+/** Whether one of these amounts is charged at the store in another month too,
+ * as a plan's is. Charges that already have their details count. */
+async function recurs(db: Database, where: SQL | undefined, amounts: bigint[]) {
+  const amount = sql`(SELECT sum(line."costMinor") FROM "Expense" line
+    WHERE line."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("line")})`;
+  const [found] = await repositoryQueries(db)
+    .select({ amount })
+    .from(purchase)
+    .where(
+      and(
+        where,
+        isNull(purchase.orderId),
+        notDeleted(purchase),
+        sql`${amount} IN (${sql.join(
+          [...new Set(amounts)].map((one) => sql`${one}`),
+          sql`, `,
+        )})`,
+      ),
+    )
+    .groupBy(amount)
+    .having(sql`count(DISTINCT to_char(${purchase.date}, 'YYYY-MM')) > 1`)
+    .limit(1);
+  return !!found;
+}
+
 export const memberCharges = (
   db: Database,
   member: CaptureMember,
@@ -78,6 +103,27 @@ export const memberCharges = (
 
 export const chargeLabel = (charge: { date: string; amountMinor: bigint }) =>
   `${formatPlainDate(charge.date)}, ${formatCurrency(minorToMoney(charge.amountMinor), 2, { fixedCents: true })}`;
+
+/** Which of the member's charges at a store got their details in the last day. */
+export const filledLately = (
+  db: Database,
+  member: CaptureMember,
+  vendorIds: VendorId[],
+) =>
+  repositoryQueries(db)
+    .select({ shortcode: purchase.shortcode })
+    .from(purchase)
+    .where(
+      and(
+        ownAtStore(member, vendorIds),
+        notDeleted(purchase),
+        sql`EXISTS (SELECT 1 FROM ${decisionCurrentState} fill
+          WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum.set}
+            AND fill.value->>'kind' = 'fill_from_billing'
+            AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text
+            AND fill.at > now() - interval '1 day')`,
+      ),
+    );
 
 /** What Capture says of the member's charges at a store: those that need
  * details, or that the last ones got them, also once its popup was closed. */
@@ -89,21 +135,10 @@ export async function chargesNotice(
   if (!vendorIds.length) return undefined;
   const [open, filled] = await Promise.all([
     memberCharges(db, member, vendorIds),
-    repositoryQueries(db).$count(
-      purchase,
-      and(
-        ownAtStore(member, vendorIds),
-        notDeleted(purchase),
-        sql`EXISTS (SELECT 1 FROM ${decisionCurrentState} fill
-          WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum.set}
-            AND fill.value->>'kind' = 'fill_from_billing'
-            AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text
-            AND fill.at > now() - interval '1 day')`,
-      ),
-    ),
+    filledLately(db, member, vendorIds),
   ]);
-  const recent = filled
-    ? `Cubby filled in ${filled} here in the last day. `
+  const recent = filled.length
+    ? `Cubby filled in ${filled.length} here in the last day. `
     : "";
   if (!open.length)
     return recent
@@ -112,12 +147,18 @@ export async function chargesNotice(
           detail: `${recent}No other needs any.`,
         }
       : undefined;
+  // Any shop has payments without details, but not a billing history.
+  const amounts = open.map(({ amountMinor }) => amountMinor);
+  if (!(await recurs(db, ownAtStore(member, vendorIds), amounts)))
+    return recent
+      ? { title: "Cubby filled in charges here", detail: recent.trim() }
+      : undefined;
   return {
     title:
       open.length === 1
         ? "1 charge here needs details"
         : `${open.length} charges here need details`,
-    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in.`,
+    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in, and keep Capture open until it is done.`,
     button: "Fill in from this page",
   };
 }

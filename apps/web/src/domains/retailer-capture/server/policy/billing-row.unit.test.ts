@@ -1,12 +1,7 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  describeCharge,
-  hasRowOf,
-  listsCharges,
-  planName,
-} from "./billing-row";
+import { describeCharge, endsWith, hasRowOf, planName } from "./billing-row";
 
 const HEADER = [
   "Date",
@@ -92,7 +87,6 @@ describe("a store's billing history", () => {
       ]),
     ],
   ])("takes %s for no billing history", (_, page) => {
-    expect(listsCharges(page)).toBe(false);
     expect(hasRowOf(page, CHARGE)).toBe(false);
     expect(describeCharge(page, CHARGE, 1)).toMatchObject({
       reason: "page_unusable",
@@ -191,6 +185,40 @@ describe("a store's billing history", () => {
     });
   });
 
+  it("reads several pages of a history as one", () => {
+    const pages = (...of: string[][][]) => ({
+      ...history([]),
+      tables: of.map((rows) => ({ rows: [HEADER, ...rows] })),
+    });
+    const name = PLAIN.name;
+    const unclear = { reason: "row_unclear" };
+    expect(describeCharge(pages([OTHER], [row()]), CHARGE, 1)).toMatchObject({
+      name,
+    });
+    // The same row can be read on two pages, so it stands for one purchase.
+    expect(
+      describeCharge(pages([OTHER, row()], [row()]), CHARGE, 1),
+    ).toMatchObject({ name });
+    expect(
+      describeCharge(pages([OTHER, row()], [row()]), CHARGE, 2),
+    ).toMatchObject(unclear);
+    expect(
+      describeCharge(
+        pages([row()], [row({ 1: "Kiln Alarm Plan" })]),
+        CHARGE,
+        1,
+      ),
+    ).toMatchObject(unclear);
+    // The other page shows that the day comes first.
+    expect(
+      describeCharge(
+        pages([row({ 0: "3/4/2026" })], [row({ 0: "13/2/2026" })]),
+        CHARGE,
+        1,
+      ),
+    ).toMatchObject(unclear);
+  });
+
   it("leaves a row that could go on where Capture stopped reading", () => {
     const full = Array.from({ length: 38 }, () => OTHER);
     const cut = {
@@ -209,6 +237,11 @@ describe("a store's billing history", () => {
     expect(describeCharge({ ...page, truncated: true }, CHARGE, 1)).toEqual(
       PLAIN,
     );
+  });
+
+  it("knows the charge its last row is of", () => {
+    expect(endsWith(history([HEADER, OTHER, row()]), CHARGE)).toBe(true);
+    expect(endsWith(history([HEADER, row(), OTHER]), CHARGE)).toBe(false);
   });
 
   it("compares a plan's name without its note", () => {

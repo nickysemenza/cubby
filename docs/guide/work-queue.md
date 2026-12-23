@@ -426,8 +426,22 @@ says how many of the member's charges at that store need details. One press
 sends the page's address and tables, and Cubby fills in every charge that a row
 fits. Each charge gets its own Run, which starts and completes with the fill, so
 each has its own receipt and undo. The popup says how many were filled in and
-why any was not. The work goes on when the popup closes. Opened again, it says
-what was filled in during the last day. A store where nobody in the household
+why any was not. The button shows only where an open charge's amount was paid
+in another month too.
+
+While charges are missing and the page has a next page, the answer asks for it.
+Capture then presses that one button in the member's own tab, waits for other
+rows and sends the rows of all pages it read. It decides nothing else. The
+button must be called "Next" or "Next page" and stand among nothing but page
+numbers and other paging buttons, never in a form, dialog or link. Cubby stops
+asking when nothing is missing or after eight pages, and the tab stays on the
+last page. A charge whose row is the last one waits for the next page, which
+could contradict it. Rows of all pages are checked together. In a history that
+is not in date order, a contradicting row on a page nobody read goes unseen.
+
+A request that Cubby received finishes when the popup closes. Reading on is not
+proven to, so the popup asks to stay open. Opened again, it says what was filled
+in during the last day. A store where nobody in the household
 has an account also works, if the Purchase's purchaser is this member. That
 holds for Pi's own fills too.
 
