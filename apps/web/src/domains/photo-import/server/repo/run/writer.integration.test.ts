@@ -1,5 +1,6 @@
 import { actorInRun } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq } from "drizzle-orm";
 import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
@@ -66,6 +67,7 @@ describe("commitPhotoGroup", () => {
         actorLedgerPartyKind: "member",
         agentSessionId: `photo-import-run-test:${id}`,
         purpose: "photo_inventory",
+        coordinatorModel: coordinatorModelFor("photo_inventory"),
         trigger: "manual",
         status: "running",
         ...overrides,

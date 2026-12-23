@@ -1,4 +1,5 @@
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq } from "drizzle-orm";
 /**
  * Selected-Email import failure modes: a shipment with no order id or vendor
@@ -69,6 +70,7 @@ describe("selected Email import", () => {
       .where(eq(ledgerParty.id, ledgerPartyId));
     const row = await insertWithShortcode(ctx.db, "run", {
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       ledgerPartyId,
       actorLedgerPartyShortcode: party!.shortcode,
       actorUserId: ctx.actor.userId,

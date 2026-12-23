@@ -1,4 +1,5 @@
 import { runShortcode, userId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -418,7 +419,11 @@ describe("Mail import switch and discovery through MCP", () => {
       userId: ctx.actor.userId,
     });
     return insertWithShortcode(ctx.db, "run", {
-      ...(purpose && { purpose, status: "running" }),
+      ...(purpose && {
+        purpose,
+        status: "running",
+        coordinatorModel: coordinatorModelFor(purpose),
+      }),
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
       actorName: party.name,

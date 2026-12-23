@@ -1,3 +1,5 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 /**
  * Failures: a transfer, incoming payment or reimbursement Email can only stay
  * unresolved or becomes a Purchase/Expense; Pi associates it with a
@@ -5,8 +7,7 @@
  * identifier another transaction also holds; a forwarded copy's event is
  * trusted; a member's explicit review is refused for lacking a model verdict.
  */
-import type { ActorContext } from "@cubby/schemas/context";
-import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   mailResolveInput,
   type MailFinancialEventModelOutput,
@@ -120,6 +121,7 @@ describe("financial-only Email evidence", () => {
     });
     const owner = await insertWithShortcode(ctx.db, "run", {
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "running",
       trigger: "discovery",
       ledgerPartyId: party.id,

@@ -17,6 +17,7 @@ import {
   type RunShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -763,6 +764,7 @@ describe("a repair Run that Cubby starts by itself", () => {
           actorLedgerPartyKind: "person",
           ledgerPartyId: home.party.id,
           purpose: "purchase_repair",
+          coordinatorModel: coordinatorModelFor("purchase_repair"),
           trigger: "scheduled",
           status: "completed",
           clientKey: `purchase-gap:synthetic-${i}`,
@@ -1019,6 +1021,7 @@ describe("a repair Run that Cubby starts by itself", () => {
           actorLedgerPartyKind: "person",
           ledgerPartyId: home.party.id,
           purpose: "purchase_repair",
+          coordinatorModel: coordinatorModelFor("purchase_repair"),
           trigger: "scheduled",
           status: "completed",
           clientKey: `purchase-gap:synthetic-${i}`,
@@ -2148,6 +2151,7 @@ describe("a repair Run that Cubby starts by itself", () => {
             actorLedgerPartyKind: "person",
             ledgerPartyId: home.party.id,
             purpose: "purchase_repair",
+            coordinatorModel: coordinatorModelFor("purchase_repair"),
             trigger: "scheduled",
             status: "completed",
             clientKey: "purchase-gap:other-" + i,
@@ -4095,6 +4099,7 @@ Visa ending in 4242 $45.00`;
           actorLedgerPartyKind: "person",
           ledgerPartyId: home.party.id,
           purpose: "purchase_repair",
+          coordinatorModel: coordinatorModelFor("purchase_repair"),
           trigger: "manual",
           status: "completed",
         });

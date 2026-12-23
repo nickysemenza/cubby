@@ -1058,7 +1058,8 @@ export const runScope = z.object({
   vendorLabel: z.string().trim().min(1).max(500).nullable(),
   allowedHosts: z.array(z.string().trim().min(1).max(253)).max(20),
   navigationHints: z.unknown(),
-  coordinatorModel: z.string().trim().min(1).max(200),
+  /** Null for a Run no agent coordinates. */
+  coordinatorModel: z.string().trim().min(1).max(200).nullable(),
   skillRevision: z.string().trim().min(1).max(200),
   runtimeRevision: z.string().trim().min(1).max(200),
   dispatchEventId: z.string().uuid().nullable(),

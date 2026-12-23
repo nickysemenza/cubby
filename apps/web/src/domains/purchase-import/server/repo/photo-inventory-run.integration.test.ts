@@ -4,7 +4,10 @@ import {
   runShortcode,
   shortcode,
 } from "@cubby/schemas/identifiers";
-import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
+import {
+  coordinatorModelFor,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -602,6 +605,7 @@ describe("photo import finalize", () => {
     const party = await createMember();
     const repairRun = await insertWithShortcode(ctx.db, "run", {
       purpose: "purchase_repair",
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
       actorName: "Repair test actor",

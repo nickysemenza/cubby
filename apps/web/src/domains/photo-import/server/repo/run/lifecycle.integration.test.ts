@@ -1,5 +1,6 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   storedPhotoRunInput,
   type PhotoInventoryRunInput,
@@ -174,6 +175,7 @@ describe("photo run lifecycle", () => {
         dispatchEventId: input.generation ? crypto.randomUUID() : null,
         coordinatorStartedAt: input.generation ? new Date() : null,
         purpose: "photo_inventory",
+        coordinatorModel: coordinatorModelFor("photo_inventory"),
         trigger: "manual",
         status: "running",
         input: runInput,

@@ -1,4 +1,5 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -39,6 +40,7 @@ describe("member Run transcript through MCP", () => {
       trigger: "manual",
       agentSessionId: "synthetic-transcript",
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "completed",
       endedAt: new Date(),
     });
@@ -57,6 +59,7 @@ describe("member Run transcript through MCP", () => {
       trigger: "manual",
       agentSessionId: "synthetic-other-transcript",
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "completed",
       endedAt: new Date(),
     });
@@ -73,6 +76,7 @@ describe("member Run transcript through MCP", () => {
       trigger: "manual",
       agentSessionId: "synthetic-photo-transcript",
       purpose: "photo_inventory",
+      coordinatorModel: coordinatorModelFor("photo_inventory"),
       status: "completed",
       endedAt: new Date(),
     });

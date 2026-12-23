@@ -1,3 +1,4 @@
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { runPurpose } from "@cubby/schemas/purchase-import";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -39,6 +40,7 @@ describe("purchase agent Cubby MCP client", () => {
       trigger: "manual",
       agentSessionId: "synthetic-agent-mcp-run",
       purpose: runPurpose.parse("photo_inventory"),
+      coordinatorModel: coordinatorModelFor("photo_inventory"),
       status: "running",
     });
     const requests: Request[] = [];

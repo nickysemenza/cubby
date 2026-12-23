@@ -1,5 +1,6 @@
 import { type QualityTerm, qualityStatusOf } from "@cubby/schemas/data-quality";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -68,6 +69,7 @@ describe("Email data quality", () => {
         actorName: "Synthetic member",
         actorEmail: "member@example.test",
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         trigger: "manual",
         status: "completed",
       }),
@@ -336,6 +338,10 @@ describe("Email data quality", () => {
         actorLedgerPartyName: importParty.name,
         actorLedgerPartyKind: importParty.kind,
         purpose: scenario === "other-purpose" ? "ai_suggest" : "mail_import",
+        coordinatorModel:
+          scenario === "other-purpose"
+            ? null
+            : coordinatorModelFor("mail_import"),
         trigger: "manual",
         status: scenario === "failed" ? "failed" : "completed",
         deletedAt: scenario === "deleted" ? new Date() : null,
@@ -457,6 +463,7 @@ describe("Email data quality refresh scope", () => {
       actorLedgerPartyName: owner.name,
       actorLedgerPartyKind: owner.kind,
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       trigger: "manual",
       status: "failed",
     });

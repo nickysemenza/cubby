@@ -6,6 +6,10 @@ import {
   type UserId,
   runEntityId,
 } from "@cubby/schemas/identifiers";
+import {
+  agentImportRunPurpose,
+  coordinatorModelFor,
+} from "@cubby/schemas/import-run-agent";
 import type { RunTrigger } from "@cubby/schemas/purchase-import";
 import {
   type RunInput,
@@ -182,6 +186,7 @@ export async function ensureRun(
   const initialProgress: RunProgress | null = stampedProgress
     ? (stampedProgress as RunProgress)
     : (input.progress ?? null);
+  const agentPurpose = agentImportRunPurpose.safeParse(input.purpose);
   const values = {
     id: runEntityId.parse(crypto.randomUUID()),
     // Only import runs carry a member scope. Ephemeral runs have none, so
@@ -196,6 +201,9 @@ export async function ensureRun(
     actorLedgerPartyName: snapshot.ledgerPartyName,
     actorLedgerPartyKind: snapshot.ledgerPartyKind,
     purpose: input.purpose,
+    coordinatorModel: agentPurpose.success
+      ? coordinatorModelFor(agentPurpose.data)
+      : null,
     parentRunId: input.parentRunId ?? null,
     cause,
     attempt: 1,

@@ -3,6 +3,7 @@ import {
   dataChecksByEntity,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { BROAD_MAIL_DEFERRED_REASON } from "@cubby/schemas/mailbox-research";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -253,6 +254,7 @@ describe("observability overview", () => {
         actorLedgerPartyKind: party.kind,
         trigger: "discovery",
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "completed",
         input: {
           kind: "mail_research",

@@ -40,8 +40,8 @@ it("migrates populated predecessor RunOperation rows to STORED generated columns
         VALUES ('${partyId}', 'LPY-MIG1', 'Synthetic Migration Member', 'member');
         INSERT INTO "user" (id, name, email, email_verified)
         VALUES ('syn-mig-user', 'Synthetic User', 'syn-mig@example.test', true);
-        INSERT INTO "Run" (id, shortcode, "ledgerPartyId", "actorLedgerPartyShortcode", "actorUserId", "actorEmail", "actorName", purpose, status, trigger)
-        VALUES ('${runId}', 'RUN-MIG1', '${partyId}', 'LPY-MIG1', 'syn-mig-user', 'syn-mig@example.test', 'synthetic', 'mail_import', 'completed', 'manual');
+        INSERT INTO "Run" (id, shortcode, "ledgerPartyId", "actorLedgerPartyShortcode", "actorUserId", "actorEmail", "actorName", purpose, status, trigger, "coordinatorModel")
+        VALUES ('${runId}', 'RUN-MIG1', '${partyId}', 'LPY-MIG1', 'syn-mig-user', 'syn-mig@example.test', 'synthetic', 'mail_import', 'completed', 'manual', 'synthetic-model');
       `);
 
       // Seed predecessor rows covering every trigger edge case.

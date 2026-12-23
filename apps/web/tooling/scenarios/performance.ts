@@ -1,3 +1,4 @@
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { buildEntity } from "tooling/factories/build";
 import { createBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
@@ -618,6 +619,7 @@ export async function seedPerformanceCorpus(
         ? ({
             ...identity("run"),
             purpose: "mail_import",
+            coordinatorModel: coordinatorModelFor("mail_import"),
             trigger: "manual",
             status: "completed",
             ledgerPartyId: member.id,
@@ -695,6 +697,7 @@ export async function seedPerformanceCorpus(
     runs.push({
       ...identity("run"),
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       trigger: "manual",
       status: "failed",
       ledgerPartyId: member.id,

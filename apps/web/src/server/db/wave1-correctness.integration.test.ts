@@ -5,6 +5,7 @@ import {
   type PurchaseId,
   type ShipmentId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
@@ -1008,6 +1009,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       const outcomeId = randomUUID();
       const run = await insertWithShortcode(db, "run", {
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "completed",
         ledgerPartyId: partyA.id,
         actorName: "Synthetic Member",

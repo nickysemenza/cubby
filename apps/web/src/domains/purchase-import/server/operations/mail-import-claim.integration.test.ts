@@ -14,7 +14,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import {
+  coordinatorModelFor,
+  EXTRACT_ORDER_TOOL,
+} from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
   importExtractionOutcome,
@@ -511,6 +514,7 @@ describe("Mail import claim", () => {
   ) {
     const owner = await insertWithShortcode(ctx.db, "run", {
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "running",
       trigger: "discovery",
       ledgerPartyId: party.id,

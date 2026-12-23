@@ -1,4 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -432,6 +433,7 @@ describe("PR 3 non-money projections parity", () => {
     });
     const synRun = await insertWithShortcode(db, "run", {
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       status: "completed",
       actorName: "Synthetic Runner",
       actorUserId: ctx.actor.userId,

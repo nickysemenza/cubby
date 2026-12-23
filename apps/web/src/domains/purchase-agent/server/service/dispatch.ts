@@ -25,7 +25,7 @@ export async function deliverPurchaseDispatch(
   const input = dispatchInputForEvent(
     event,
     scope.purpose,
-    scope.coordinatorModel,
+    scope.coordinatorModel ?? undefined,
   );
   const { accepted } = await env
     .coordinator(scope.agentId)

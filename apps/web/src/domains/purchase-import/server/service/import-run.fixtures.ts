@@ -4,7 +4,10 @@ import {
   type LedgerPartyId,
   type VendorAccountId,
 } from "@cubby/schemas/identifiers";
-import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
+import {
+  coordinatorModelFor,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
 import {
   importWriterInput,
   type RunTrigger,
@@ -127,6 +130,7 @@ export async function startAgentRunFixture(
     actorLedgerPartyName: snapshot.ledgerPartyName,
     actorLedgerPartyKind: snapshot.ledgerPartyKind,
     purpose: "mail_import",
+    coordinatorModel: coordinatorModelFor("mail_import"),
     trigger: "discovery",
     status: input.status ?? "running",
     channel: "system",
@@ -170,6 +174,7 @@ export async function importedPurchaseFixture(
     }));
   const parent = await insertWithShortcode(db, "run", {
     purpose: "mail_import",
+    coordinatorModel: coordinatorModelFor("mail_import"),
     trigger: "manual",
     status: "completed",
     ledgerPartyId: party.id,

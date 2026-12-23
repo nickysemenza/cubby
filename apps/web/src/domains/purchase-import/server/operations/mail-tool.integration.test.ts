@@ -20,6 +20,7 @@ import {
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailResolveInput } from "@cubby/schemas/mailbox-research";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
@@ -1235,6 +1236,7 @@ describe("public mail tool", () => {
       // Pi searches under its Mail import Run; classification spends against it.
       const importRun = await insertWithShortcode(ctx.db, "run", {
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "running",
         trigger: "manual",
         ledgerPartyId: party.id,
@@ -2139,6 +2141,7 @@ describe("public mail tool", () => {
       if (!pi) throw new Error("Synthetic Run missing");
       const reviewed = await insertWithShortcode(ctx.db, "run", {
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "needs_review",
         trigger: "manual",
         ledgerPartyId: pi.ledgerPartyId,
@@ -2469,6 +2472,7 @@ describe("public mail tool", () => {
       });
       const importRun = await insertWithShortcode(ctx.db, "run", {
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "completed",
         trigger: "manual",
         ledgerPartyId: party.id,
@@ -2635,6 +2639,7 @@ describe("public mail tool", () => {
         });
         const importRun = await insertWithShortcode(ctx.db, "run", {
           purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
           status: "running",
           trigger: "manual",
           ledgerPartyId: party.id,

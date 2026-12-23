@@ -1,3 +1,4 @@
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
@@ -715,6 +716,7 @@ describe("machinery retention", () => {
         actorUserId: ctx.actor.userId,
         actorEmail: "synthetic@example.test",
         purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
         status: "completed",
         trigger: "manual",
         input: oldImportInput,
@@ -967,6 +969,7 @@ describe("machinery retention", () => {
           actorUserId: ctx.actor.userId,
           actorEmail: "synthetic@example.test",
           purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
           status: "completed",
           trigger: "manual",
           liveProgress: livePayload,
@@ -997,6 +1000,7 @@ describe("machinery retention", () => {
           actorUserId: ctx.actor.userId,
           actorEmail: "synthetic@example.test",
           purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
           status: "completed",
           trigger: "manual",
           liveProgress: livePayload,

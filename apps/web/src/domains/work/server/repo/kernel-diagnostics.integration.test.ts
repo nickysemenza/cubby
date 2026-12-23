@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { testUserId } from "@cubby/schemas/testing";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -47,6 +48,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     const sqlDumpRun = await insertWithShortcode(ctx.db, "run", {
       status: "failed",
       purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
       trigger: "manual",
       ledgerPartyId: memberA.id,
       actorUserId: ctx.actor.userId,

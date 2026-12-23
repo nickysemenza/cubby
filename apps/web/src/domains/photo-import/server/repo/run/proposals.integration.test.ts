@@ -1,5 +1,6 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
 import { testUserId } from "@cubby/schemas/testing";
 import { and, desc, eq, ilike, sql } from "drizzle-orm";
@@ -89,6 +90,7 @@ describe("photo group proposals", () => {
         agentSessionId: `photo-proposal-test:${id}`,
         dispatchEventId: crypto.randomUUID(),
         purpose: "photo_inventory",
+        coordinatorModel: coordinatorModelFor("photo_inventory"),
         trigger: "manual",
         status: "running",
       })
