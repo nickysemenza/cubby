@@ -6712,7 +6712,7 @@ describe("non-agent host service authority", () => {
         receivedAt: new Date(`${day}T20:00:00Z`),
         rawChecksum: checksum,
         content: {
-          bodyText: `Your Pine plan renewed\nOrder number TEST-1001\nFebruary 3, 2026\nPine plan, monthly\n$${price}\nSubtotal\n$${price}\nVisa •••• 4242\n$20.00\nYour plan renews every month until you cancel.`,
+          bodyText: `Receipt\nFebruary 3, 2026\nOrder ID:\nTEST-1001\nDocument:\n123456789012\nSynthetic Store\nPine Plan\nMonthly Subscription (Monthly)\nRenews February 23, 2026\n$${price}\nBilling and Payment\nSample Member\n1 Example Street\nSampletown, CA 90000\nSubtotal\n$${price}\nApple Card\n$20.00\nManage your subscription in your account settings.`,
           bodyHtml: null,
           snippet: null,
           headers: {
@@ -6761,7 +6761,8 @@ describe("non-agent host service authority", () => {
         () => "synthetic-model",
         "purchase_repair",
       );
-      const title = "Pine plan, monthly";
+      // As the real reader joined them, in ten readings of ten.
+      const title = "Pine Plan Monthly Subscription (Monthly)";
       using _reader = vi
         .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
         .mockResolvedValue({
@@ -6786,7 +6787,12 @@ describe("non-agent host service authority", () => {
           ],
           charges: [],
           payments: [
-            { tender: "card", label: "Visa", amount: 20, cardLastFour: "4242" },
+            {
+              tender: "card",
+              label: "Apple Card",
+              amount: 20,
+              cardLastFour: null,
+            },
           ],
           refunds: [],
           tenderNotes: [],
@@ -6843,12 +6849,13 @@ describe("non-agent host service authority", () => {
           result: { status: booked ? "applied" : "refused" },
         },
       ]);
+      const booking = await db
+        .select({ name: expense.name, cost: expense.cost })
+        .from(expense)
+        .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense)));
       expect(
-        await db
-          .select({ name: expense.name, cost: expense.cost })
-          .from(expense)
-          .where(and(eq(expense.purchaseId, target!.id), notDeleted(expense))),
-      ).toEqual([{ name: booked ? title : vendor.name, cost: 2000n }]);
+        booking.map(({ name, cost }) => [name.replace("\n", " "), cost]),
+      ).toEqual([[booked ? title : vendor.name, 2000n]]);
     },
     150000,
   );

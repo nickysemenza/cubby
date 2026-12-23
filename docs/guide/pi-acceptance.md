@@ -515,6 +515,18 @@ Run it with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1` and
 below. A real receipt that adds up was left unsent under the earlier wording,
 which these runs did not reproduce. That Run has not been repeated.
 
+The real reader (Luna, low effort) then read an invented receipt of that
+shape ten times. It gave the card payment as the total each time, without a
+warning, although the receipt prints none. The checks for a missing total did
+not apply to any of those readings. With "Amount charged $25.00" added below
+an $11.00 payment, two of five readings still gave $11.00 as the total. The
+other three gave none and warned. With an account balance deducted, all five
+reported a split payment, which refuses.
+
+Pi then claimed a $20 receipt of the same shape five times. Three were booked.
+Two were refused, because Pi first gave only one of the item's two title lines.
+One of those corrected the title but called its own confidence medium.
+
 ### Saving from the order page · J1, J9 and J12
 
 A repair Run now saves an order's page and number, its Product links and first

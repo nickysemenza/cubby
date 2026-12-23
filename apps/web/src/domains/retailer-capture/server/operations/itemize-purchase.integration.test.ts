@@ -3262,44 +3262,63 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { warnings: [...NO_NUMBER, "Order pending"] },
       ],
       [
-        "order_unclear",
+        "applied",
+        "its number, and other digits only under headings",
+        numbered(
+          `Order ID: ${ORDER}`,
+          "Order confirmation",
+          "2026-02-03",
+          "Receipt",
+          "4242",
+          "Document:",
+          "123456789012",
+        ),
+      ],
+      [
+        "readings_disagree",
         "its number in the subject and a longer one in the text",
         { subject: `Receipt ${ORDER}`, ...numbered(`Invoice # ${ORDER}2`) },
       ],
       ["not_printed", "only a longer number", numbered(`Invoice # ${ORDER}-2`)],
       [
-        "order_unclear",
+        "readings_disagree",
         "its number as the previous invoice's",
         numbered("Invoice # TEST-1002", `Previous invoice: ${ORDER}`),
       ],
       [
-        "order_unclear",
+        "readings_disagree",
         "only a previous invoice's number",
         numbered(`Previous invoice: ${ORDER}`),
       ],
       [
-        "order_unclear",
+        "readings_disagree",
         "another number behind two label words",
         numbered(`Invoice # ${ORDER}`, "Order confirmation TEST-1002"),
       ],
       [
-        "order_unclear",
+        "readings_disagree",
         "a second invoice",
         {
           text: `${numbered(`Invoice # ${ORDER}`).text}\nInvoice # TEST-1002\nCedar bowl\n$35.00`,
         },
       ],
       [
-        "order_unclear",
-        "a year like its number",
-        numbered("Thank you"),
+        "readings_disagree",
+        "a year under a heading like its number",
+        numbered("Your receipt", "2026"),
         { orderId: "2026" },
       ],
       [
-        "order_unclear",
+        "readings_disagree",
         "a card like its number",
         numbered("Thank you"),
         { orderId: "4242" },
+      ],
+      [
+        "readings_disagree",
+        "a card like its number and says nothing of it",
+        numbered("Thank you"),
+        { orderId: "4242", warnings: [] },
       ],
       [
         "readings_disagree",
@@ -4098,6 +4117,33 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Renews February 15",
         ...end,
       ].join("\n");
+    /** A subscription's receipt, its lines in the order a real one has them. */
+    const subscription = {
+      text: `Receipt
+February 3, 2026
+Order ID:
+${ORDER}
+Document:
+123456789012
+Synthetic store
+Pine plan
+Monthly Subscription (Monthly)
+Renews February 23, 2026
+$11.00
+Billing and Payment
+Sample Member
+1 Example Street
+Sampletown, CA 90000
+Subtotal
+$11.00
+Apple Card
+$11.00
+Manage your subscription in your account settings.`,
+      order: {
+        lines: [line("Pine plan Monthly Subscription (Monthly)", 11)],
+        payments: [visa(11, { label: "Apple Card", cardLastFour: null })],
+      },
+    };
     const deducted = (label: string) => ({
       text: receipt(`$16.00\nSubtotal\n$16.00\n${label}\n-$5.00`),
       order: {
@@ -4124,6 +4170,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ]
     >([
       ["applied", "nothing else", {}],
+      ...[
+        "grand total missing",
+        "grand total is missing or illegible",
+        "No grand total printed",
+      ].map((warning): [string, string, { text: string; reading: Reading }] => [
+        "applied",
+        `a document number and an address, read as "${warning}"`,
+        { ...subscription, reading: { warnings: [warning] } },
+      ]),
       [
         "applied",
         "the same price for the renewal",
@@ -4133,9 +4188,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "applied",
         "a tax and a free delivery",
         {
-          text: receipt(
-            "$9.00\nSubtotal (1 item) $9.00\nDelivery $0.00\nTax USD 2.00",
-          ),
+          text: receipt("$9.00\nSubtotal: $9.00\nDelivery $0.00\nTax USD 2.00"),
           order: {
             subtotal: 9,
             lines: [line("Pine plan, monthly", 9)],
@@ -4233,9 +4286,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Amount charged $25.00",
         "Due today $0.00",
         "Grand Total\nUSD\n25.00",
-        "Grand total 25 USD",
+        "Grand total 25",
+        "Due on delivery",
+        "Account balance -5",
         "Receipt for a cedar bowl $7.00",
         "Subtotal $11.00",
+        "Item subtotal",
       ].map((end): [string, string, { text: string }] => [
         "readings_disagree",
         end,

@@ -540,7 +540,7 @@ const withoutWarning = (read: BrowserExtractedOrder, settled: RegExp) => ({
 const NO_NUMBER =
   /^(?:the )?order (?:number|id) (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
 const NO_TOTAL =
-  /^(?:the )?(?:printed )?(?:grand |order )?total (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
+  /^(?:(?:the )?(?:printed )?(?:grand |order )?total (?:is )?(?:missing(?: or illegible)?|not (?:printed|shown))|no (?:grand |order )?total (?:is )?(?:printed|shown))\.?$/iu;
 
 /** A plain receipt's one card payment is its total: the items equal its one
  * printed subtotal, the charges make up the rest, nothing is deducted, and it
@@ -570,9 +570,8 @@ const withMailFacts = (
   facts: PageFacts,
 ) => ({
   ...(!read.orderId && known.orderId && isLabelled(facts, known.orderId)
-    ? withoutWarning(read, NO_NUMBER)
+    ? { ...withoutWarning(read, NO_NUMBER), orderId: known.orderId }
     : read),
-  orderId: read.orderId ?? known.orderId,
   orderedAt: read.orderedAt ?? known.orderedAt,
 });
 

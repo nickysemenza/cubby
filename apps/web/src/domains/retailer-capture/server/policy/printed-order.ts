@@ -353,33 +353,31 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
-/** Whether a page prints one subtotal, the order's, and no other money than
- * the order's own amounts. "USD 25" and "25 USD" are money too. */
+/** Whether a page prints the order's subtotal on a line of its own, no other
+ * sum or balance, and no money besides the order's own amounts. */
 export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
-  const { subtotal, total, charges } = order;
-  const text = lines
-    .join(" ")
-    .replace(/\busd ?(?=\d)|(\d[\d.,]*) ?usd\b(?! ?\$?\d)/gu, "$$$1");
-  const [, after = "", ...more] = text.split(/\bsub[- ]?total\b/u);
-  const prices = [...order.lines, ...charges].map(({ amount }) => amount);
-  const known = new Set(
-    [
-      subtotal,
-      total,
-      ...prices,
-      ...order.lines.map((line) => line.unitPrice),
-    ].map((value) => toCents(value ?? Number.NaN)),
-  );
+  const text = lines.join("\n");
+  const [own = ""] =
+    /^sub[- ]?total:?[ \n]\$? ?[\d,]+\.\d\d$/mu.exec(text) ?? [];
+  const known = [
+    order.subtotal,
+    order.total,
+    ...order.lines.flatMap(({ amount, unitPrice }) => [amount, unitPrice]),
+    ...order.charges.map(({ amount }) => amount),
+  ].map((value) => toCents(value ?? Number.NaN));
   return (
-    !more.length &&
-    amountsIn(after)[0] === toCents(subtotal ?? Number.NaN) &&
-    amountsIn(text).every((amount) => known.has(amount))
+    amountsIn(own)[0] === toCents(order.subtotal ?? Number.NaN) &&
+    !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(
+      text.replace(own, ""),
+    ) &&
+    amountsIn(text).every((amount) => known.includes(amount))
   );
 }
 
-/** A number right after its label, there or on the next line. */
+/** A number right after its label. It may stand on the next line when the label
+ * says that it is a number. */
 const LABELLED_NUMBER =
-  /\b(?:order|invoice|receipt|confirmation)\b(?:[\s:#]*\b(?:order|invoice|receipt|confirmation|number|no|num|id|code|ref|reference)\b)*[\s:#.()-]*(?=[-\p{L}_/.]*\d)([\p{L}\p{N}](?:[-_/.]?[\p{L}\p{N}]){2,})/gu;
+  /\b(?:order|invoice|receipt|confirmation)\b(?:[ :#]*\b(?:order|invoice|receipt|confirmation|number|no|num|id|code|ref|reference)\b)*[ :#.()-]*(?:(?<=(?:[:#]|\b(?:number|no|num|id|code|ref|reference))[ .()-]*)\n[ #]*)?(?=[-\p{L}_/.]*\d)([\p{L}\p{N}](?:[-_/.]?[\p{L}\p{N}]){2,})/gu;
 
 /** Whether a line starts with this order number's label, and no label on the
  * page has another number. */
