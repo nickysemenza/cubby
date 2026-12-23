@@ -37,6 +37,7 @@ import {
   type BankTriagePrompts,
 } from "~/server/ai/policy/triage-features";
 import { estimateAiUsageCostUsd } from "~/server/ai/pricing";
+import { insertAnswer } from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -197,20 +198,11 @@ function databasePorts(
       return found;
     },
     async writeAnswer(row) {
-      await q
-        .insert(answer)
-        .values({
-          inputHash: row.inputHash,
-          feature: row.feature,
-          producer: "model",
-          promptVersion: row.promptVersion,
-          output: z.json().parse(row.output),
-          model: row.model,
-          tier: row.tier,
-          costMicros: row.costMicros,
-          runId: row.runId,
-        })
-        .onConflictDoNothing({ target: answer.inputHash });
+      await insertAnswer(db, {
+        ...row,
+        producer: "model",
+        output: z.json().parse(row.output),
+      });
     },
     async call(feature, subject) {
       const seen: { model?: SupportedChatModel; usage?: AiAvoidedUsage } = {};
