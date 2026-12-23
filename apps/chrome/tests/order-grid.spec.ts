@@ -64,6 +64,7 @@ test("a store order grid uses the host and visible order numbers and uploads not
     for (const call of contextCalls) {
       expect(call.body).toEqual({
         url: ACCOUNT + "/",
+        match: "exact",
         visibleOrderIds: rows.map((row) => row.printed),
       });
     }
