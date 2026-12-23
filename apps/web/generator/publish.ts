@@ -153,7 +153,6 @@ function buildPrePublishInputSpec(root: string): ArtifactStampSpec {
     requiredFiles: [
       resolve(root, "apps/web/generator/publish.ts"),
       resolve(root, "apps/web/generator/artifacts.ts"),
-      resolve(root, "apps/web/generator/agent-prompts.ts"),
       resolve(root, "apps/web/generator/playbooks.ts"),
       resolve(root, "apps/web/generator/playbook-skills.ts"),
       resolve(root, "tools/lib/artifact-stamp.ts"),
@@ -395,23 +394,15 @@ export async function publishContracts(
   const preInputSpec = buildPrePublishInputSpec(root);
   const preInputDigest = computeArtifactStampDigest(preInputSpec, env);
 
-  const [
-    { renderAgentPromptArtifact },
-    { removeExtraArtifacts, writeArtifacts },
-    { renderPlaybookArtifact },
-  ] = await Promise.all([
-    import("./agent-prompts.ts"),
-    import("./artifacts.ts"),
-    import("./playbooks.ts"),
-  ]);
+  const [{ removeExtraArtifacts, writeArtifacts }, { renderPlaybookArtifact }] =
+    await Promise.all([import("./artifacts.ts"), import("./playbooks.ts")]);
 
-  const [{ contracts, snapshotSha256 }, prompt, playbooks] = await Promise.all([
+  const [{ contracts, snapshotSha256 }, playbooks] = await Promise.all([
     readSnapshot(root),
-    renderAgentPromptArtifact(root),
     renderPlaybookArtifact(root),
   ]);
   options.onAfterReadSnapshot?.();
-  const artifacts = [...contracts, prompt, playbooks.artifact];
+  const artifacts = [...contracts, playbooks.artifact];
   const changed = await writeArtifacts(root, artifacts);
   const removed = await removeExtraArtifacts(root, artifacts);
 
