@@ -791,9 +791,10 @@ async function writeItemization(
     refuse("already_itemized", "This purchase already has its items.");
   const totalMinor = moneyToMinor(request.order.total);
   let namesAccount = true;
+  let paidInFull = false;
   const checkMoney = async (graph: ItemizationGraph) => {
     const recorded = checkRecordedMoney(graph, totalMinor);
-    namesAccount = await checkRecordedPayment(
+    ({ namesAccount, paidInFull } = await checkRecordedPayment(
       tx,
       target,
       {
@@ -815,7 +816,7 @@ async function writeItemization(
           : null,
       },
       { orderedAt: request.order.orderedAt, totalMinor },
-    );
+    ));
     return recorded || target.orderId !== null;
   };
   // Both readings agree on the tip by now. A Purchase that recorded only it, or
@@ -838,7 +839,7 @@ async function writeItemization(
       autoSettleEnabled: true,
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
-      tenderClean: tenderClean(candidate),
+      tenderClean: tenderClean(candidate, paidInFull),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
       warnings: candidate.warnings,

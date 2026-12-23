@@ -6775,6 +6775,8 @@ Order #TEST-1001
 Thank you for your purchase!
 We're getting your order ready to be shipped.
 
+Bought with Shop
+
 Order summary
 ------------
 
@@ -6803,8 +6805,10 @@ $61.39 USD
 
 You saved $3.00
 
-Payment method
-Visa ending in 4242 - $61.39`.replaceAll("\n", "\r\n"),
+Payment
+-------
+Visa
+ending with 4242`.replaceAll("\n", "\r\n"),
     },
   ])(
     "Pi claims $what (booked $booked)",
@@ -6836,6 +6840,15 @@ Visa ending in 4242 - $61.39`.replaceAll("\n", "\r\n"),
         name: "Synthetic card",
         identity: { kind: "cash" },
         ledgerPartyId: party.id,
+        cardNumbers: [
+          {
+            last4: "4242",
+            kind: "primary",
+            validFrom: null,
+            validTo: null,
+            note: null,
+          },
+        ],
       });
       const charge = await seedBankTransaction(ctx.db, {
         accountId: card.id,
@@ -6986,11 +6999,12 @@ Visa ending in 4242 - $61.39`.replaceAll("\n", "\r\n"),
             payments: [
               {
                 tender: "card",
-                label: "Visa ending in 4242",
-                amount: 61.39,
+                label: "Visa",
+                amount: null,
                 cardLastFour: "4242",
               },
             ],
+            tender: "not_printed",
             confidence: "high",
             warnings: [],
           }),

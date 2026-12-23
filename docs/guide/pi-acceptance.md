@@ -769,6 +769,33 @@ books the ten-item mail against one posted charge and undoes it.
 wording called such a mail "complete", and 4 of 20 runs then gave no warning for a
 missing total. Measure the missing total again after any change to these words.
 
+### The payment of an order, settled by the bank · J1, G1
+
+23 December 2026 · Baseline `8220017c03`. The same receipt mail got other words for
+its payment from Run to Run: a note such as "Bought with Shop", or a card listed and
+still called not printed. Each refused a right order. Now one final charge of the whole
+total, on the one card the page prints, settles that. A page or note that names stored
+value, a split or a refund still refuses.
+
+| Page, readings and bank                                  | Before  | Now     |
+| -------------------------------------------------------- | ------- | ------- |
+| Idle note, one final charge of the total on that card    | refused | booked  |
+| Card listed with its amount, called not printed          | refused | booked  |
+| Idle note, charge pending, shared or on an unknown card  | refused | refused |
+| Idle note, no printed digits or two printed cards        | refused | refused |
+| Note of a gift card, points, balance, split or part paid | refused | refused |
+| Page prints a gift card, store credit or split payment   | refused | refused |
+| Card paid less than the total                            | refused | refused |
+
+Pi's note field now asks only for other money. On the invented mail that says "Bought
+with Shop", Pi gave no note in 6 of 6 runs, against 5 of 6 with the old field. All 12
+claims were booked, the one with notes too, so nothing depends on the wording.
+
+**Proof gap.** A store's own name for stored value ("Acorn Bucks") is known only when
+a word such as "redeemed" stands beside it. If the total is printed after it and both
+readers call it a discount, the order is booked with that discount, now also when a
+note repeats the bare name. The cents are still what the card paid.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

@@ -119,7 +119,13 @@ const itemizedOrderClaim = z.strictObject({
     .max(30)
     .default([])
     .describe("Every refund or return the page prints."),
-  tenderNotes: z.array(printedText).max(10).default([]),
+  tenderNotes: z
+    .array(printedText)
+    .max(10)
+    .default([])
+    .describe(
+      "Only what else the page says paid: a gift card, points, store credit, a split or a refund. Never a savings line, an app or how the order was placed.",
+    ),
   tender: z.enum(["single_payment", "split_or_stored_value", "not_printed"]),
   confidence: z.enum(["high", "medium", "low"]),
   warnings: z
