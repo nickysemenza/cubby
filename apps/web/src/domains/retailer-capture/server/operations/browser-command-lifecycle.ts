@@ -5,6 +5,7 @@ import {
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserAgentCommandResultInput,
+  browserCommandStatus,
   purchaseRepairRunInput,
   type PurchaseRepairRunInput,
   type BrowserAgentCommandClaimOut,
@@ -67,6 +68,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -104,6 +106,7 @@ import {
 } from "../repo/purchase-scope";
 import { mayContinue } from "../repo/repair-admission";
 import { currentReceiptStart } from "../repo/repair-receipt";
+import { repairLeftWork } from "../repo/repair-writes";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -724,6 +727,32 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 // ---- Pi -> Server browser command queue ----------------------------------
 
+/** No browser took the page, unlike one that was slow or failed. A claim always
+ * moves `updatedAt`, also one whose lease has lapsed since. */
+const BROWSER_AWAY = "browser_away";
+const expiry = (away: string, slow: string) =>
+  sql<string>`CASE WHEN ${browserAgentCommand.status} = ${browserCommandStatus.enum.pending}
+    AND ${browserAgentCommand.updatedAt} = ${browserAgentCommand.createdAt} THEN ${away} ELSE ${slow} END`;
+
+/** Whether the Run's last page met no browser and none that may take its next
+ * one was heard from since. */
+async function browserStillAway(tx: Database, runId: RunId, dispatch: string) {
+  const command = browserAgentCommand;
+  const [last] = await repositoryQueries(tx)
+    .select({
+      away: sql<boolean>`${command.errorCode} IS NOT DISTINCT FROM ${BROWSER_AWAY} AND NOT EXISTS (
+        SELECT 1 FROM ${browserCompanionGrant} g
+        WHERE g."userId" = ${outer(command.userId)} AND g."ledgerPartyId" = ${outer(command.ledgerPartyId)}
+          AND g.id = coalesce(${outer(command.targetGrantId)}, g.id)
+          AND g."revokedAt" IS NULL AND g."lastSeenAt" > ${outer(command.completedAt)})`,
+    })
+    .from(command)
+    .where(and(eq(command.runId, runId), eq(command.generation, dispatch)))
+    .orderBy(desc(command.createdAt), desc(command.id))
+    .limit(1);
+  return last?.away ?? false;
+}
+
 // A member polls the returned page reference. Pi also needs a durable wake
 // address when it joins a visit initiated by another task or by a member.
 const visitJoin = "browser.join";
@@ -1069,6 +1098,19 @@ export async function enqueueBrowserCommand(
 
     const now = new Date();
     if (inQuietHours(loaded.run, now)) return refused;
+    // A Run that saved nothing yet may need this page, so it waits again.
+    const own = databaseForTransaction(tx);
+    if (
+      !memberRequest &&
+      (await browserStillAway(own, runId, input.generation)) &&
+      (await repairLeftWork(own, runId, input.generation, { asks: false }))
+    )
+      return {
+        status: "refused" as const,
+        reason:
+          BROWSER_AWAY +
+          ": this Run saved its changes and still has no browser. Request no more pages. Finish now, with a finding that the browser was away and this page is still open.",
+      };
     const expiresAt = new Date(now.getTime() + BROWSER_COMMAND_TTL_MS);
     await tx.insert(browserAgentCommand).values({
       id: input.commandId,
@@ -1248,9 +1290,11 @@ export async function readBrowserCommand(
         claimedByGrantId: null,
         claimToken: null,
         claimExpiresAt: null,
-        errorCode: "timeout",
-        errorMessage:
+        errorCode: expiry(BROWSER_AWAY, "timeout"),
+        errorMessage: expiry(
+          "No browser picked this page up in time. The computer may be asleep or Chrome closed.",
           "Timed out waiting for Chrome to complete the page observation.",
+        ),
         updatedAt: now,
         completedAt: now,
       })
@@ -1261,15 +1305,15 @@ export async function readBrowserCommand(
         ),
       )
       .returning();
-    if (updated.length === 1) {
+    const [settled] = updated;
+    if (settled) {
       return {
         commandId: row.id,
         status: "expired" as const,
         url: row.url,
         observation: null,
-        errorCode: "timeout",
-        errorMessage:
-          "Timed out waiting for Chrome to complete the page observation.",
+        errorCode: settled.errorCode,
+        errorMessage: settled.errorMessage,
       };
     }
     // Concurrent settlement won the race; re-read and return the winner.

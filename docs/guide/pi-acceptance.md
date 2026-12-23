@@ -796,6 +796,27 @@ a word such as "redeemed" stands beside it. If the total is printed after it and
 readers call it a discount, the order is booked with that discount, now also when a
 note repeats the bare name. The cents are still what the card paid.
 
+### No second wait for an absent browser · J1, G4
+
+23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for
+a browser. When none came, Pi asked again and waited three more, also after the
+order was saved. A request no browser took now ends as `browser_away`. One that
+a browser took and did not return still ends as `timeout`.
+
+After `browser_away` the server refuses the Run's next page request if the Run
+has saved something and no browser that may take it has reported in since. A Run
+that has saved nothing waits again as before, and a member's own request is
+never refused. Postgres tests cover each case.
+
+Three local Terra runs on an invented receipt order, with the first page request
+answered `browser_away`, sent no second one and closed with a finding that the
+order page is open.
+
+**Proof gap.** Those runs stub the wait. A live Run with the computer asleep must
+show one wait of three minutes, not two. The extension reports in every 15
+minutes, so a Run can close although the browser came back moments before.
+Nothing tries the open page again later.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

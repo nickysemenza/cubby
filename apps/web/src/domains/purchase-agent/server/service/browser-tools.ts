@@ -452,7 +452,8 @@ async function recordFailedBrowserCommand(args: {
       verifiedUrl &&
       (args.errorCode === "login_required" ||
         args.errorCode === "captcha" ||
-        args.errorCode === "timeout")
+        args.errorCode === "timeout" ||
+        args.errorCode === "browser_away")
     ) {
       const existing = Object.values(doc.pages).find(
         (page) => page.url === verifiedUrl,
