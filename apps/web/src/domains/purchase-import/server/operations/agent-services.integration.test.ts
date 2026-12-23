@@ -6782,16 +6782,30 @@ Order summary
 Pine Plan: Meal Tracker × 1 - $31.40
 Oak tray × 1 - $20.00
 
-Subtotal $51.40
-Shipping $9.99
-3.00 USD (-$3.00)
-Taxes $0.00
-Total $61.39 USD
+Subtotal
+
+$51.40
+
+Shipping
+
+$9.99
+
+3.00 USD
+
+(-$3.00)
+
+Taxes
+
+$0.00
+
+Total
+
+$61.39 USD
 
 You saved $3.00
 
 Payment method
-Visa ending in 4242 - $61.39`,
+Visa ending in 4242 - $61.39`.replaceAll("\n", "\r\n"),
     },
   ])(
     "Pi claims $what (booked $booked)",
