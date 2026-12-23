@@ -89,7 +89,7 @@ import {
   prepareMemberImport,
   retainedMailFixture,
 } from "./order-import.fixtures";
-import { expireStaleRuns } from "./run-review";
+import { expireStaleRunsPage } from "./run-review";
 
 const mailboxId = "synthetic-mailbox";
 const checksum = (digit: string) => digit.repeat(64);
@@ -2092,7 +2092,7 @@ describe("caller-driven purchase import writes", () => {
       defaultTrade: "other",
     });
     expect(
-      await expireStaleRuns(ctx.db, new Date(Date.now() + 3 * 60 * 60_000)),
+      await expireStaleRunsPage(ctx.db, new Date(Date.now() + 3 * 60 * 60_000)),
     ).toMatchObject({ expired: 0 });
     const committed = await prepared.commit();
     expect(committed.items[0]?.outcome).toBe("created");
@@ -2233,7 +2233,10 @@ describe("caller-driven purchase import writes", () => {
           defaultTrade: "other",
         },
       );
-      let expiry: Awaited<ReturnType<typeof expireStaleRuns>> | null = null;
+      let expiry: Pick<
+        Awaited<ReturnType<typeof expireStaleRunsPage>>,
+        "expired" | "failures"
+      > | null = null;
       const port = vi.fn<DecisionPort>(async () => {
         if (transition === "cancel") {
           await controlRun(ctx.db, ctx.actor, {
@@ -2256,10 +2259,11 @@ describe("caller-driven purchase import writes", () => {
               state: "failed",
               inputFingerprint: "previous",
             });
-          expiry = await expireStaleRuns(
+          const { expired, failures } = await expireStaleRunsPage(
             ctx.db,
             new Date(Date.now() + 3 * 60 * 60_000),
           );
+          expiry = { expired, failures };
         }
         return {
           answers: {
@@ -3431,9 +3435,7 @@ describe("shared purchase-import prepare and commit", () => {
         and(eq(runFinding.entityId, purchaseId), eq(runFinding.status, "open")),
       );
     const finding = rows.find(
-      (row) =>
-        proposedImportFix.safeParse(row.proposedFix).data?.kind ===
-        "reconcile_source_order",
+      (row) => proposedImportFix.safeParse(row.proposedFix).success,
     );
     if (!finding)
       throw new Error("Expected source-order reconciliation finding");

@@ -92,10 +92,6 @@ const isHandoff = (message: Message) =>
   typeof message.content === "string" &&
   message.content.startsWith(`${HANDOFF_MARKER}\n`);
 
-/** A request whose context starts at a work-item handoff. */
-export const startsAtHandoff = (messages: readonly Message[]) =>
-  messages.some(isHandoff);
-
 /**
  * The start of `continueMailImportOnYield`'s nudge. It names the Email of its
  * moment, so it never outlives a handoff.

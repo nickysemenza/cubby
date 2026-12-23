@@ -7,7 +7,6 @@ import { recordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { eq, sql } from "drizzle-orm";
 import { StatusCodes } from "http-status-codes";
-import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -22,7 +21,6 @@ import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-au
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
-import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -34,7 +32,6 @@ import {
 } from "~/server/db/schema";
 import { aiAnalysis, photoRunImage, run as runTable } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
@@ -42,7 +39,6 @@ import {
   createInventoryFixture,
   createLocationFixture,
   createProductFixture,
-  makeExpenseInput,
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
@@ -906,7 +902,7 @@ describe("MCP catalog", () => {
 
   // Failure modes: the outer action hides the writer's choice; omission or
   // an unsupported choice must not resolve the retained finding.
-  it("dismisses and applies retained findings through the published operation action", async () => {
+  it("dismisses retained findings through the published operation action", async () => {
     const kernel = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
@@ -977,77 +973,5 @@ describe("MCP catalog", () => {
         resolvedByUserId: ctx.actor.userId,
       },
     ]);
-    const product = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic finding Product",
-      brandId: await findOrCreateVendor(ctx.db, "Synthetic maker"),
-    });
-    const { output: expense } = await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        name: "Synthetic unbound line",
-        cost: 12,
-        productId: null,
-      }),
-    );
-    const expenseId = await resolveOrThrow(ctx.db, "expense", expense.id);
-    const proposal = await seedRunFinding(ctx.db, {
-      ledgerPartyId: party.id,
-      entityKind: "expense",
-      entityId: expenseId,
-      kind: "wrong_product",
-      summary: "Synthetic reviewed Product identity",
-      evidenceFingerprint: "synthetic-product-fingerprint",
-      proposedFix: {
-        kind: "relink_product",
-        expenseId,
-        productId: product.id,
-      },
-    });
-    if (!proposal) throw new Error("Synthetic proposal missing");
-    const applied = await callMcpTool(
-      createMcpServer(),
-      "purchase_import",
-      {
-        action: "review_import_evidence",
-        input: { operationAction: "apply", id: proposal.id },
-      },
-      kernelRequestContext(kernel),
-      { entityKernel: kernel },
-    );
-    expect(applied.isError).not.toBe(true);
-    expect(applied.structuredContent).toMatchObject({
-      id: proposal.id,
-      status: "applied",
-    });
-    const readback = await callMcpTool(
-      createMcpServer(),
-      "entity_read",
-      {
-        action: "get",
-        input: {
-          entity: "expense",
-          id: expense.id,
-          resultDetail: "full",
-        },
-      },
-      kernelRequestContext(kernel),
-      { entityKernel: kernel },
-    );
-    expect(readback.isError).not.toBe(true);
-    expect(readback.structuredContent).toMatchObject({
-      item: {
-        cost: 12,
-        fields: {
-          productId: {
-            result: {
-              decision: {
-                outcome: { kind: "value", value: product.shortcode },
-              },
-            },
-          },
-        },
-      },
-    });
   });
 });

@@ -59,10 +59,9 @@ import {
   readHistoricalPreparation,
 } from "./reconciliation-original-review";
 
-export type ReconciliationFix = Extract<
-  ProposedImportFix,
-  { kind: "reconcile_source_order" }
-> & { currentOriginalReview?: boolean };
+export type ReconciliationFix = ProposedImportFix & {
+  currentOriginalReview?: boolean;
+};
 
 /** Settlement precedes finding/source/Purchase locks on both write paths. */
 export async function lockFindingSettlement(

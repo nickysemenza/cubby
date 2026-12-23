@@ -429,35 +429,6 @@ async function maintainRunHistory(
           `run:${entry.runId}`,
         ),
       );
-      if (expirePage.gateBusy) {
-        const nextRetries = expirePage.expired > 0 ? 1 : state.gateRetries + 1;
-        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
-          return {
-            done: expirePage.expired,
-            errors,
-            waitSeconds: GATE_BUSY_WAIT_SECONDS,
-            nextState: {
-              ...state,
-              phase: "expire",
-              expireAfter: expirePage.nextAfter,
-              expired: state.expired + expirePage.expired,
-              gateRetries: nextRetries,
-            },
-          };
-        }
-        return {
-          done: expirePage.expired,
-          skipped: 1,
-          errors,
-          nextState: {
-            ...state,
-            phase: "reconcile",
-            expireAfter: null,
-            expired: state.expired + expirePage.expired,
-            gateRetries: 0,
-          },
-        };
-      }
       return {
         done: expirePage.expired,
         errors,
@@ -644,7 +615,6 @@ function originalDisposalStep(): StepDriver {
               more: false,
               nextAfterId: null,
               nextRetiredAfter: null,
-              gateBusy: false,
             },
           } as const)
         : await disposeUnrelatedOriginalsPage(
@@ -659,10 +629,8 @@ function originalDisposalStep(): StepDriver {
             (reason: unknown) => ({ status: "rejected" as const, reason }),
           );
       const unrelatedBusy =
-        (unrelatedResult.status === "fulfilled" &&
-          unrelatedResult.value.gateBusy === true) ||
-        (unrelatedResult.status === "rejected" &&
-          isHouseholdGateRefusal(unrelatedResult.reason));
+        unrelatedResult.status === "rejected" &&
+        isHouseholdGateRefusal(unrelatedResult.reason);
       const expiredResult =
         state.expiredDone || unrelatedBusy
           ? ({
@@ -671,7 +639,6 @@ function originalDisposalStep(): StepDriver {
                 cleared: 0,
                 more: !state.expiredDone,
                 nextAfterId: state.expiredAfter,
-                gateBusy: false,
               },
             } as const)
           : await disposeExpiredSearchOriginalsPage(
@@ -684,10 +651,8 @@ function originalDisposalStep(): StepDriver {
               (reason: unknown) => ({ status: "rejected" as const, reason }),
             );
       const expiredBusy =
-        (expiredResult.status === "fulfilled" &&
-          expiredResult.value.gateBusy === true) ||
-        (expiredResult.status === "rejected" &&
-          isHouseholdGateRefusal(expiredResult.reason));
+        expiredResult.status === "rejected" &&
+        isHouseholdGateRefusal(expiredResult.reason);
       const gateBusy = unrelatedBusy || expiredBusy;
       const results = [unrelatedResult, expiredResult];
       const errors = results.flatMap((result) =>

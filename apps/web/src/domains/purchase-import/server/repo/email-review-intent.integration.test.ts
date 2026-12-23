@@ -12,6 +12,7 @@ import { appendEmailReview } from "~/domains/email/server/repo/email-review-writ
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
+import { replacementAttributions } from "~/domains/purchase-money/server/policy/replacement-attributions";
 import {
   listRuns,
   resolvePurchaseImportTarget,
@@ -23,7 +24,6 @@ import {
   getDb,
   runAfterCommit,
   runBeforeCommitDatabase,
-  withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -42,7 +42,6 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
-import { redistributeReplacementAttributions } from "./aggregate-replacement";
 import {
   assertEmailEvidenceScope,
   withEmailEvidenceWrite,
@@ -265,46 +264,39 @@ describe("purchase import run target resolution", () => {
 // Independent per-line rounding can silently move a cent between people.
 // Mixed signed receipt rows must preserve both every line and every party total.
 describe("reviewed receipt attribution transport", () => {
-  const ctx = withTestDb();
-  it("preserves each party's exact cents across positive lines and a discount", async () => {
+  it("preserves each party's exact cents across positive lines and a discount", () => {
     const parties = [
       testEntityId("ledgerParty", "receipt-first"),
       testEntityId("ledgerParty", "receipt-second"),
     ];
-    const result = await withTransaction(ctx.db, () =>
-      redistributeReplacementAttributions(
-        [
-          {
-            role: "beneficiary",
-            ledgerPartyId: parties[0]!,
-            allocationKey: "LPY-AAAA",
-            cents: 1n,
-          },
-          {
-            role: "beneficiary",
-            ledgerPartyId: parties[1]!,
-            allocationKey: "LPY-BBBB",
-            cents: 1n,
-          },
-        ],
-        [
-          { title: "First item", amount: 0.01, lineKind: "principal" },
-          { title: "Second item", amount: 0.02, lineKind: "principal" },
-          { title: "Discount", amount: -0.01, lineKind: "discount" },
-        ],
-      ),
-    );
+    const result = replacementAttributions({
+      allocations: [
+        {
+          role: "beneficiary",
+          ledgerPartyId: parties[0]!,
+          allocationKey: "LPY-AAAA",
+          cents: 1n,
+        },
+        {
+          role: "beneficiary",
+          ledgerPartyId: parties[1]!,
+          allocationKey: "LPY-BBBB",
+          cents: 1n,
+        },
+      ],
+      lines: [{ amountMinor: 1n }, { amountMinor: 2n }, { amountMinor: -1n }],
+    });
     for (const partyId of parties)
       expect(
         result
           .filter((row) => row.partyId === partyId)
-          .reduce((sum, row) => sum + Math.round(row.amount * 100), 0),
-      ).toBe(1);
-    for (const [index, amount] of [1, 2, -1].entries())
+          .reduce((sum, row) => sum + row.amountMinor, 0n),
+      ).toBe(1n);
+    for (const [index, amount] of [1n, 2n, -1n].entries())
       expect(
         result
           .filter((row) => row.lineIndex === index)
-          .reduce((sum, row) => sum + Math.round(row.amount * 100), 0),
+          .reduce((sum, row) => sum + row.amountMinor, 0n),
       ).toBe(amount);
   });
 });

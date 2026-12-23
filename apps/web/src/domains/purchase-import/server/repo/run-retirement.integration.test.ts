@@ -144,7 +144,7 @@ describe("settled coordinator retirement", () => {
     const visible = async () =>
       (
         await readWorkQueueFixture(ctx.db, {
-          input: { executor: "agent", reason: ["reported-evidence"] },
+          input: { executor: "agent", reason: ["order-source-review"] },
           memberPartyId: owner,
           memberOnly: true,
         })

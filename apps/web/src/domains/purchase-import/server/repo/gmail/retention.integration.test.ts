@@ -27,7 +27,7 @@ import { readMail } from "../../operations/mail-tool";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";
 import { startEmailImport } from "../email-actions";
-import { disposeExpiredSearchOriginals } from "./persistence";
+import { disposeExpiredSearchOriginalsPage } from "./persistence";
 import type { GmailProvider } from "./types";
 
 const gmail: GmailProvider = {
@@ -158,7 +158,13 @@ describe("explicit member-search cache expiry", () => {
         .where(eq(orderMailAttachment.orderMailId, selected.orderMailId));
       expect(await getDb(ctx.db).select().from(importSourceClaim)).toEqual([]);
       expect(
-        await disposeExpiredSearchOriginals(ctx.db, retainedStorage, expiry),
+        (
+          await disposeExpiredSearchOriginalsPage(
+            ctx.db,
+            retainedStorage,
+            expiry,
+          )
+        ).cleared,
       ).toBe(1);
       expect(deleted).toHaveLength(2);
       for (const attachment of attachments) {
@@ -307,16 +313,18 @@ describe("explicit member-search cache expiry", () => {
       .where(eq(emailTable.messageId, "discovery"));
     const deleted: string[] = [];
     expect(
-      await disposeExpiredSearchOriginals(
-        ctx.db,
-        {
-          ...storage,
-          delete: async (key) => {
-            deleted.push(key);
+      (
+        await disposeExpiredSearchOriginalsPage(
+          ctx.db,
+          {
+            ...storage,
+            delete: async (key) => {
+              deleted.push(key);
+            },
           },
-        },
-        now,
-      ),
+          now,
+        )
+      ).cleared,
     ).toBe(1);
     expect(deleted).toEqual([cache.pendingObjectKey]);
     expect(
@@ -407,11 +415,13 @@ describe("explicit member-search cache expiry", () => {
       (await ingestGmailMessages(ctx.db, gmail, acquisition)).orderMailIds,
     ).toEqual([]);
     expect(
-      await disposeExpiredSearchOriginals(
-        ctx.db,
-        storage,
-        new Date("2027-01-01"),
-      ),
+      (
+        await disposeExpiredSearchOriginalsPage(
+          ctx.db,
+          storage,
+          new Date("2027-01-01"),
+        )
+      ).cleared,
     ).toBe(0);
     const [publication] = await getDb(ctx.db)
       .select()
@@ -468,16 +478,18 @@ describe("explicit member-search cache expiry", () => {
       .where(eq(emailTable.messageId, "accepted-search"));
     const deleted: string[] = [];
     expect(
-      await disposeExpiredSearchOriginals(
-        ctx.db,
-        {
-          ...storage,
-          delete: async (key) => {
-            deleted.push(key);
+      (
+        await disposeExpiredSearchOriginalsPage(
+          ctx.db,
+          {
+            ...storage,
+            delete: async (key) => {
+              deleted.push(key);
+            },
           },
-        },
-        now,
-      ),
+          now,
+        )
+      ).cleared,
     ).toBe(0);
     expect(deleted).toEqual([]);
     expect(

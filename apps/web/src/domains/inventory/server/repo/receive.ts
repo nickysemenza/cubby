@@ -4,7 +4,6 @@ import type { InventoryReceiveExpenseInput } from "@cubby/schemas/inventory";
 import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 import { and, eq } from "drizzle-orm";
 
-import { resolveArrivedFindingsForPurchase } from "~/domains/purchase-import/server/repo/findings";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
@@ -188,12 +187,5 @@ export const receiveExpenseInventory = async (
         "CONSTRAINT_VIOLATION",
         "Receiving produced no inventory entry.",
       );
-    const arrived = line.purchaseId
-      ? await resolveArrivedFindingsForPurchase(
-          transactionDb,
-          { purchaseId: line.purchaseId },
-          actor,
-        )
-      : { resolved: 0 };
-    return { item, resolvedArrivedFindings: arrived.resolved };
+    return { item, resolvedArrivedFindings: 0 };
   });

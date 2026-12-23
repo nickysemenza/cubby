@@ -17,14 +17,9 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
-import {
-  runFinding,
-  seedRunFinding,
-} from "~/server/testing/run-finding.fixtures";
 
-// Failure modes: stale rendered totals overwrite current stock; a failed
-// arrived-finding update leaves inventory committed; receiving a unique item
-// creates a second row; an unrelated entry is moved or topped up.
+// Failure modes: stale rendered totals overwrite current stock; receiving a
+// unique item creates a second row; an unrelated entry is moved or topped up.
 describe("atomic reviewed Expense receiving", () => {
   const ctx = withTestDb();
   async function fixture(unique = false) {
@@ -62,22 +57,7 @@ describe("atomic reviewed Expense receiving", () => {
       purchaseId: purchase.id,
       productId: good.entityId,
     });
-    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Receiving fixture member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const finding = await seedRunFinding(ctx.db, {
-      ledgerPartyId: party.id,
-      entityKind: "purchase",
-      entityId: purchase.id,
-      kind: "arrived",
-      summary: "Fixture order delivered",
-      proposedFix: { kind: "receive_purchase", purchaseId: purchase.id },
-      evidenceFingerprint: "receiving-fixture",
-    });
-    if (!finding) throw new Error("Fixture finding missing");
-    return { good, place, otherPlace, line, purchase, finding };
+    return { good, place, otherPlace, line, purchase };
   }
   const receive = (input: unknown) =>
     receiveExpenseInventoryWorkflow(
@@ -90,12 +70,7 @@ describe("atomic reviewed Expense receiving", () => {
       .select()
       .from(inventoryEntry)
       .where(notDeleted(inventoryEntry));
-  const findingState = async (id: string) =>
-    (
-      await getDb(ctx.db).select().from(runFinding).where(eq(runFinding.id, id))
-    )[0]?.status;
-
-  it("refuses a Product relink after review without stocking or resolving arrival", async () => {
+  it("refuses a Product relink after review without stocking", async () => {
     const f = await fixture();
     const replacement = await createProductIdentityFixture(
       ctx.db,
@@ -117,7 +92,6 @@ describe("atomic reviewed Expense receiving", () => {
       }),
     ).rejects.toThrow(/Product changed/i);
     expect(await rows()).toEqual([]);
-    expect(await findingState(f.finding.id)).toBe("open");
     await receive({
       expenseId: f.line.shortcode,
       expectedProductId: replacement.id,
@@ -125,10 +99,9 @@ describe("atomic reviewed Expense receiving", () => {
       action: { kind: "create", amount: { value: 1, unit: "each" } },
     });
     expect((await rows())[0]?.productId).toBe(replacement.entityId);
-    expect(await findingState(f.finding.id)).toBe("applied");
   });
 
-  it("creates stock only on explicit receive and resolves arrived only when all live product lines are stocked", async () => {
+  it("creates stock only on explicit receive", async () => {
     const f = await fixture();
     const second = await createProductIdentityFixture(
       ctx.db,
@@ -145,22 +118,18 @@ describe("atomic reviewed Expense receiving", () => {
       productId: second.entityId,
     });
     expect(await rows()).toHaveLength(0);
-    const first = await receive({
+    await receive({
       expenseId: f.line.shortcode,
       expectedProductId: f.good.id,
       locationId: f.place.id,
       action: { kind: "create", amount: { value: 2, unit: "each" } },
     });
-    expect(first.resolvedArrivedFindings).toBe(0);
-    expect(await findingState(f.finding.id)).toBe("open");
-    const last = await receive({
+    await receive({
       expenseId: secondLine.shortcode,
       expectedProductId: second.id,
       locationId: f.place.id,
       action: { kind: "create", amount: { value: 1, unit: "each" } },
     });
-    expect(last.resolvedArrivedFindings).toBe(1);
-    expect(await findingState(f.finding.id)).toBe("applied");
     expect(
       (await rows()).map((r) => [r.productId, r.amountValue, r.amountUnit]),
     ).toEqual(
@@ -274,10 +243,9 @@ describe("atomic reviewed Expense receiving", () => {
       amountValue: 1,
       amountUnit: "each",
     });
-    expect(await findingState(f.finding.id)).toBe("applied");
   });
 
-  it("rejects another product's entry and a deleted Expense without touching inventory or the finding", async () => {
+  it("rejects another product's entry and a deleted Expense without touching inventory", async () => {
     const f = await fixture();
     const other = await createProductIdentityFixture(
       ctx.db,
@@ -317,7 +285,6 @@ describe("atomic reviewed Expense receiving", () => {
       }),
     ).rejects.toThrow(/not found|deleted|does not exist/i);
     expect(await rows()).toEqual(before);
-    expect(await findingState(f.finding.id)).toBe("open");
   });
   it("rejects nonpositive, unitless or ranged receive amounts before any write", async () => {
     const f = await fixture();
@@ -336,6 +303,5 @@ describe("atomic reviewed Expense receiving", () => {
       ).toThrow(/amount|unit/i);
     }
     expect(await rows()).toHaveLength(0);
-    expect(await findingState(f.finding.id)).toBe("open");
   });
 });

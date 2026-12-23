@@ -4,6 +4,7 @@ import {
   shortcode,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
+import { proposedImportFix } from "@cubby/schemas/purchase-import";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
@@ -98,17 +99,57 @@ describe("import report blocks", () => {
       "0e6c4a7a-3e61-4d53-b8d7-8a2f3b6a1c11",
     );
 
+    const candidate = {
+      orderId: "SYNTHETIC-ORDER",
+      orderedAt: "2026-09-19T12:00:00.000Z",
+      merchant: "Fixture vendor",
+      currency: "USD",
+      printedGrandTotal: 12.5,
+      lines: [{ title: "Synthetic part", amount: 12.5 }],
+      payments: [],
+    };
+    const source = {
+      kind: "receipt_photo",
+      externalKey: "synthetic-receipt",
+      checksum: "a".repeat(64),
+    };
+    const fix = (review?: unknown) =>
+      proposedImportFix.parse({
+        kind: "reconcile_source_order",
+        purchaseId,
+        source,
+        orderKey: "synthetic-order",
+        acceptedChecksum: null,
+        proposedExtraction: { status: "ready", candidate },
+        reviewedFingerprint: "e".repeat(64),
+        review,
+      });
+    const reviewed = fix({
+      reviewedFingerprint: "f".repeat(64),
+      resolution: { kind: "attach_only", lines: [] },
+      source,
+      orderKey: "synthetic-order",
+      accepted: null,
+      proposed: {
+        checksum: source.checksum,
+        extraction: { status: "ready", candidate },
+      },
+      spend: { before: 12.5, after: 12.5, delta: 0 },
+      expenses: [],
+      payments: [],
+      proposedPayments: [],
+      allocationTotal: 12.5,
+      allocations: [],
+      originalAttributions: [],
+      attributions: [],
+    });
+
     it("keeps expired finding history dismissible without offering apply", () => {
       const row = firstRow([
         {
           ...finding,
           expiresAt: "2000-01-01T00:00:00.000Z",
-          proposedFix: {
-            kind: "create_refund",
-            purchaseId,
-            amount: -10,
-            title: "Synthetic expired refund",
-          },
+          proposedFix: reviewed,
         },
       ]);
       expect(row?.key).toBe(FINDING_ID);
@@ -122,29 +163,7 @@ describe("import report blocks", () => {
     });
 
     it("offers apply for a fix, carrying the fingerprint the person was shown", () => {
-      const row = firstRow([
-        {
-          ...finding,
-          proposedFix: {
-            kind: "replace_aggregate_line",
-            purchaseId,
-            lines: [],
-            reviewSnapshot: {
-              fingerprint: "f".repeat(64),
-              expenseCode: shortcode("EXP-2A3B"),
-              title: "Aggregate line",
-              amount: 12.5,
-              notes: null,
-              date: "2026-09-19",
-              projectName: null,
-              categoryName: null,
-              costType: "product",
-              trade: null,
-              bookingTransactionCode: null,
-            },
-          },
-        },
-      ]);
+      const row = firstRow([{ ...finding, proposedFix: reviewed }]);
       const apply = row?.commands?.find((action) =>
         action.id.endsWith("apply"),
       );
@@ -157,20 +176,17 @@ describe("import report blocks", () => {
           reviewedFingerprint: "f".repeat(64),
         },
       });
-      expect(apply?.confirm).toContain("Aggregate line");
       expect(row?.lines?.map((l) => l.text)).toContain(
-        "Replace Aggregate line ($12.50) with the receipt lines below.",
+        "Recorded spend $12.50 → $12.50",
       );
     });
 
-    it("withholds apply from a replacement the server has not reviewed, and from receive_purchase", () => {
-      for (const proposedFix of [
-        { kind: "replace_aggregate_line" as const, purchaseId, lines: [] },
-        { kind: "receive_purchase" as const, purchaseId },
-      ])
-        expect(
-          firstRow([{ ...finding, proposedFix }])?.commands?.map((a) => a.id),
-        ).toEqual([`${FINDING_ID}:dismiss`]);
+    it("withholds apply from a replacement the server has not reviewed", () => {
+      expect(
+        firstRow([{ ...finding, proposedFix: fix() }])?.commands?.map(
+          (a) => a.id,
+        ),
+      ).toEqual([`${FINDING_ID}:dismiss`]);
     });
   });
 });

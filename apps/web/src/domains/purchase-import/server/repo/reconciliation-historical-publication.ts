@@ -161,10 +161,7 @@ async function filePreparation(
       .from(runFinding)
       .where(eq(runFinding.id, finding.id));
     const stored = storedImportFix.parse(row?.fix);
-    if (
-      stored?.kind === "reconcile_source_order" &&
-      stored.retainedPreparation
-    ) {
+    if (stored?.retainedPreparation) {
       const references = [
         stored.retainedPreparation,
         ...(stored.otherPreparations ?? []),
@@ -229,8 +226,7 @@ export async function refreshPurchaseReviews(
     .orderBy(runFinding.id);
   for (const row of rows) {
     const fix = storedImportFix.parse(row.fix);
-    if (fix?.kind !== "reconcile_source_order" || !fix.retainedPreparation)
-      continue;
+    if (!fix?.retainedPreparation) continue;
     let currentSource = false;
     for (const ref of [
       fix.retainedPreparation,

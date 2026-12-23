@@ -248,6 +248,7 @@ export type InventoryReceivingContextOut = z.infer<
 >;
 export const inventoryReceiveExpenseOut = z.object({
   item: inventoryWithLocationAndProductOut,
+  /** Always 0: installed Apple builds refuse a receipt without it. */
   resolvedArrivedFindings: z.number().int().nonnegative(),
   sideEffects: mutationSideEffectsSchema,
 });

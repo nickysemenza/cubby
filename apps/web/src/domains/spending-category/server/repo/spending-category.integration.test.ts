@@ -4,13 +4,11 @@ import {
   type SpendingCategoryId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { TEST_ACTOR } from "tooling/test/test-setup";
+import { and, eq, inArray } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { purchaseReceivingPendingSql } from "~/domains/inventory/server/repo/stock-tracking";
 import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -28,10 +26,6 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { findReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
-import {
-  createProductIdentityFixture,
-  makeProductInput,
-} from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
@@ -457,9 +451,8 @@ describe("spending category stock tracking", () => {
   });
 
   // Failure: a child that stores no decision under a parent storing false
-  // reads null while the arrival gate treats it as false, provenance names no
-  // parent, and "Let Cubby decide" has no reset to apply.
-  it("reads, explains, resets, and gates arrivals on the inherited decision", async () => {
+  // reads null, provenance names no parent, and "Let Cubby decide" has no reset to apply.
+  it("reads, explains and resets the inherited decision", async () => {
     const parent = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: `Synthetic groceries ${crypto.randomUUID()}`,
       stockTracked: false,
@@ -522,37 +515,6 @@ describe("spending category stock tracking", () => {
     if (!listedChild) throw new Error("Spending category missing from list");
     expect(fieldValueOf(listedChild.fields.stockTracked)).toBe(false);
 
-    const shop = await insertWithShortcode(ctx.db, "vendor", {
-      name: `Synthetic market ${crypto.randomUUID()}`,
-    });
-    const order = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: shop.id,
-      date: "2026-09-03",
-    });
-    const apples = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic apples", stockTracked: null }),
-      TEST_ACTOR,
-    );
-    await insertWithShortcode(ctx.db, "expense", {
-      lineKind: "principal",
-      purchaseId: order.id,
-      productId: apples.entityId,
-      name: "Synthetic apples",
-      cost: 400n,
-      date: "2026-09-03",
-      costType: "materials",
-      trade: "other",
-      spendingCategoryId: child.id,
-    });
-    const receivingPending = async () => {
-      const result = await unwrapDb(ctx.db).execute<{ pending: boolean }>(
-        sql`SELECT ${purchaseReceivingPendingSql(sql`${order.id}`)} AS pending`,
-      );
-      return result.rows[0]?.pending;
-    };
-    expect(await receivingPending()).toBe(false);
-
     await executeEntity(context(), {
       action: "update",
       entity: "spendingCategory",
@@ -565,7 +527,6 @@ describe("spending category stock tracking", () => {
       assignment: { kind: "value", value: true },
       controls: { reset: { kind: "available" } },
     });
-    expect(await receivingPending()).toBe(true);
 
     await executeEntity(context(), {
       action: "update",

@@ -190,12 +190,7 @@ async function compactFix(
   value: ImportReviewInput["proposedFix"],
 ) {
   const fix = storedImportFix.safeParse(value);
-  if (
-    !fix.success ||
-    fix.data?.kind !== "reconcile_source_order" ||
-    !fix.data.observationId
-  )
-    return value;
+  if (!fix.success || !fix.data?.observationId) return value;
   const { proposedExtraction, ...reference } = fix.data;
   const [retained] = await tx
     .select({
@@ -266,11 +261,8 @@ export async function publishImportReview(
       .limit(1);
     if (answer) return { id, created: false, open: false };
     const now = new Date();
-    const receiving = input.kind === "arrived";
     const gap: ReviewGap = {
-      input: receiving
-        ? "Wait for receipt of remaining product lines"
-        : input.summary,
+      input: input.summary,
       since: now.toISOString(),
       until: expiresAt,
       review: review.parse({
@@ -344,7 +336,6 @@ export async function answerImportReview(
     authority?: "automatic";
     historyFingerprint?: string;
     appliedFix?: z.infer<ReturnType<typeof z.json>>;
-    metadata?: z.infer<ReturnType<typeof z.json>>;
     status: "applied" | "rejected" | "superseded";
   },
 ) {
@@ -391,7 +382,7 @@ export async function answerImportReview(
                   evidenceFingerprint: input.historyFingerprint,
                 }
               : null,
-            metadata: input.metadata ?? null,
+            metadata: null,
           },
         ],
       },

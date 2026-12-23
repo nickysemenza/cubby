@@ -27,11 +27,8 @@ import {
 const review = importReviewRows("review");
 const workLabel = {
   "order-source-review": "Review retained order evidence",
-  "reported-evidence":
-    "Waiting for an itemized order or receipt from the original source",
   "import-review-original":
     "Waiting for the retained original for the order review",
-  "import-receiving": "Wait for receipt of remaining product lines",
   "import-review-authority": "Wait for current source and payment ownership",
 };
 /** The writer rechecks this source and its current checksum before applying the review. */
@@ -73,7 +70,6 @@ const firstOrderResearch = sql`(review."proposedFix"->>'review' IS NULL AND EXIS
 /** Import reports retain the evidence. Current Purchase, stock and ownership decide the gap. */
 function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
   const sourceOrder = id === "order-source-review";
-  const receiving = id === "import-receiving";
   const authorityWait = id === "import-review-authority";
   const proof = retainedOrderReviewAvailable(sql`review."proposedFix"`);
   const typedOrder = sql`review."proposedFix"->>'kind' = 'reconcile_source_order'`;
@@ -139,26 +135,12 @@ function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
           and(
             openImportReviewSql(review),
             sql`review."entityKind" = ${entitySchema.enum.purchase}`,
-            receiving
-              ? sql`review.kind = ${"arrived"}`
-              : sourceOrder
-                ? and(
-                    typedOrder,
-                    proof,
-                    compatibleIdentity,
-                    sql`authority.proven`,
-                  )
-                : authorityWait
-                  ? and(
-                      typedOrder,
-                      compatibleIdentity,
-                      sql`NOT authority.proven`,
-                    )
-                  : id === "import-review-original"
-                    ? and(typedOrder, sql`authority.proven AND NOT ${proof}`)
-                    : sql`review.kind IN (${"receipt_required"}, ${"missing_line"})
-                        AND review."proposedFix"->>'kind' IS DISTINCT FROM 'reconcile_source_order'
-                        AND authority.proven`,
+            typedOrder,
+            sourceOrder
+              ? and(proof, compatibleIdentity, sql`authority.proven`)
+              : authorityWait
+                ? and(compatibleIdentity, sql`NOT authority.proven`)
+                : sql`authority.proven AND NOT ${proof}`,
             scope.record
               ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`
               : undefined,
@@ -169,9 +151,7 @@ function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
   return source;
 }
 export const reportedWorkSources = [
-  purchaseEvidenceSource("reported-evidence"),
   purchaseEvidenceSource("order-source-review"),
   purchaseEvidenceSource("import-review-original"),
-  purchaseEvidenceSource("import-receiving"),
   purchaseEvidenceSource("import-review-authority"),
 ];
