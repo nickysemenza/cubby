@@ -313,7 +313,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     }
     // Honor Cubby's server-defined quiet hours on background alarm ticks so
     // overnight polling never wakes Neon. Manual actions always run anytime.
-    if (isQuietHoursNow(state.config?.config.quietHours)) return;
+    if (isQuietHoursNow(state.config?.config.quietHours)) {
+      // They arrive only over the doorbell overnight, so restore it if its
+      // retries ran out. An open connection makes this a no-op.
+      if (alarm.name === CONFIG_ALARM)
+        await syncCommandDoorbell({ retryUnsupported: true });
+      return;
+    }
     if (alarm.name === CONFIG_ALARM) {
       // A failed server refresh must not suppress local updater recovery.
       try {
