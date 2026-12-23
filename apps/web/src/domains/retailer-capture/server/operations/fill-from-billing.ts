@@ -4,7 +4,7 @@ import type {
   FillFromBillingRequest,
   FillFromBillingResult,
 } from "@cubby/schemas/repair-writes";
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type { Database } from "~/server/db";
@@ -128,7 +128,8 @@ async function writeFill(
   });
 
   // The same plan at the same price is the same Product, when there is one.
-  const earlier = line.held
+  // Months are not always filled in order, so a later one counts as well.
+  const linked = line.held
     ? []
     : await q
         .selectDistinct({
@@ -142,7 +143,7 @@ async function writeFill(
         .where(
           and(
             atStore,
-            lt(purchase.date, date),
+            ne(purchase.id, target.id),
             eq(expense.cost, amountMinor),
             eq(expense.lineBasis, "item_line"),
             notDeleted(expense),
@@ -151,7 +152,7 @@ async function writeFill(
           ),
         );
   const [same, ...others] = new Map(
-    earlier
+    linked
       .filter(({ name }) => planName(name) === planName(row.name))
       .map((one) => [one.id, one.shortcode]),
   );

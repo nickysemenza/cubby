@@ -400,7 +400,7 @@ export const runContract = defineContract(
     }),
     fillFromBilling: mutation({
       description:
-        "Turn the one bank charge of a repair Run's purchase into the item that the store's billing history names, from a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Cubby finds the row itself by the purchase's date and amount, so give no values. The row must be Paid, in US dollars, without a credit or tax, and any card it prints must be of the account that paid. Amount, date and payment stay as they are. The item gets the Product of an earlier charge of the same plan and price, when there is just one. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
+        "Turn the one bank charge of a repair Run's purchase into the item that the store's billing history names, from a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Cubby finds the row itself by the purchase's date and amount, so give no values. The row must be Paid, in US dollars, without a credit or tax, and any card it prints must be of the account that paid. Amount, date and payment stay as they are. The item gets the Product of the store's other charges of the same plan and price, when there is just one. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
       input: fillFromBillingInput,
       output: fillFromBillingResult,
       invalidates: ["runOnly", "purchase", "expense"],

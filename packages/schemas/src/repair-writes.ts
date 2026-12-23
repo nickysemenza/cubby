@@ -106,7 +106,7 @@ export const fillFromBillingResult = z.discriminatedUnion("status", [
     expenseShortcode,
     /** What the row says the charge was for. */
     name: z.string(),
-    /** The Product an earlier charge of the same plan and price has. */
+    /** The Product another charge of the same plan and price has. */
     productShortcode: productShortcode.nullable(),
     replayed: z.boolean(),
     undone: z.boolean(),

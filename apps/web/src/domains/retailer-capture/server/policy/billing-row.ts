@@ -35,7 +35,16 @@ const columnsOf = (header: readonly string[]) =>
 const TABLE_ROWS = 40;
 const NOT_A_PLAIN_CHARGE =
   /\b(?:refund|void|declin|fail|revers|cancel|pending|prorat|partial)/u;
-const NOTHING = /^(?:[-\u2013\u2014]|n\/a|none|\$? ?0(?:\.00)?)?$/u;
+
+/** A whole cell that is one amount, such as "US $19.99" or "$0 USD". */
+const amountIn = (cell: string) =>
+  Number(
+    /^(?:us ?)?\$? ?(\d[\d,]*(?:\.\d{2})?)(?: ?usd)?$/iu
+      .exec(cell)?.[1]
+      ?.replaceAll(",", ""),
+  );
+const isNothing = (cell: string) =>
+  /^(?:[-\u2013\u2014]|n\/a|none)?$/iu.test(cell) || amountIn(cell) === 0;
 
 const dayOf = (cell: string) =>
   normalizeExtractedDate(
@@ -72,12 +81,7 @@ function chargesIn({ rows }: Table) {
       (cell) => !(isDayFirst && cell.includes("/")) && dayOf(cell) === date,
     ) &&
     cellsOf(row, "amount").some(
-      (cell) =>
-        Number(
-          /^(?:us ?)?\$? ?(\d[\d,]*(?:\.\d{2})?)(?: ?usd)?$/iu
-            .exec(cell)?.[1]
-            ?.replaceAll(",", ""),
-        ) === minorToMoney(amountMinor),
+      (cell) => amountIn(cell) === minorToMoney(amountMinor),
     );
   const isCut = rows.length >= TABLE_ROWS;
   return { header, body, cellsOf, isOf, isCut };
@@ -176,7 +180,7 @@ export function describeCharge(
       return unclear(`The history does not have one column for the ${name}.`);
   if (cells("status").some((cell) => cell.toLowerCase() !== "paid"))
     return unclear("The row's status is not Paid.");
-  if (cells("extra").some((cell) => !NOTHING.test(cell.toLowerCase())))
+  if (!cells("extra").every(isNothing))
     return unclear(
       "The row has a credit, a discount, a refund or tax, so its amount is not the plan's own price.",
     );

@@ -184,6 +184,7 @@ import {
   loadPurchaseRepairContext,
   readBrowserRunStatusForGrant,
   undoBrowserRepairProposal,
+  startPurchaseRepairRun,
 } from "./browser-repair";
 import { replayAliases } from "./clip-handler";
 import { fillFromBilling } from "./fill-from-billing";
@@ -7937,25 +7938,116 @@ Manage your subscription in your account settings.`,
       expect(more).toEqual([]);
       return line!;
     };
-    /** An earlier month of the plan, with its Product. */
-    const earlierMonth = async (
+    /** Another month of a plan, at the store account, with its Product. */
+    const filledMonth = async (
       home: Household,
       name: string,
       productName = "Synthetic plan",
       date = "2026-01-03",
+      known?: { id: EntityId<"product">; shortcode: string },
     ) => {
-      const plan = await insert(ctx.db, "product", { name: productName });
+      const plan =
+        known ?? (await insert(ctx.db, "product", { name: productName }));
       const month = await bankPurchase(home, { date });
       await q()
         .update(expense)
         .set({ name, lineBasis: "item_line", productId: plan.id })
         .where(eq(expense.purchaseId, month.id));
+      const [account] = await q()
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(eq(vendorAccount.vendorId, home.vendor.id));
+      await q()
+        .update(purchase)
+        .set({ vendorAccountId: account!.id, purchaserOverrideId: null })
+        .where(eq(purchase.id, month.id));
       return plan;
+    };
+
+    /** Capture reports the Run's page, with one uploaded picture. */
+    const arrive = async (
+      home: Household,
+      repair: Awaited<ReturnType<typeof repairRun>>,
+      page: Partial<BrowserCommandObservation>,
+    ) => {
+      const url = `https://${HOST}/billing`;
+      await q()
+        .update(run)
+        .set({
+          input: sql`${run.input} || ${JSON.stringify({ initialUrl: url })}::jsonb`,
+        })
+        .where(eq(run.id, repair.run.id));
+      const [command] = await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, repair.run.id));
+      const claimToken = crypto.randomUUID();
+      await q()
+        .update(browserAgentCommand)
+        .set({
+          url,
+          status: "claimed",
+          claimToken,
+          claimedByGrantId: command!.targetGrantId,
+          claimExpiresAt: new Date(Date.now() + 60_000),
+          observation: null,
+        })
+        .where(eq(browserAgentCommand.id, command!.id));
+      const picture = await createPendingImageRecord(ctx.db, {
+        key: crypto.randomUUID(),
+        filename: "photo.png",
+        size: 67,
+        contentType: "image/png",
+      });
+      await q().insert(browserMediaReservation).values({
+        imageId: picture.id,
+        grantId: command!.targetGrantId!,
+        userId: ctx.actor.userId,
+        ledgerPartyId: home.party.id,
+        contentType: "image/png",
+        byteLength: 67,
+      });
+      await reportBrowserCommandResult(
+        ctx.db,
+        {
+          grantId: command!.targetGrantId!,
+          member: { userId: ctx.actor.userId, ledgerPartyId: home.party.id },
+          memberName: home.party.name,
+          deviceLabel: "Chrome",
+        },
+        command!.id,
+        {
+          outcome: "completed",
+          claimToken,
+          observation: {
+            ...command!.observation!,
+            ...page,
+            url,
+            finalUrl: url,
+            images: [
+              {
+                ref: "i1",
+                src: `${url}.png`,
+                alt: "",
+                width: 24,
+                height: 24,
+                stagedMediaKey: parseShortcodeFor("image", picture.shortcode),
+              },
+            ],
+          },
+        },
+      );
+      const [stored] = await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.id, command!.id));
+      const pictures = await q().$count(image, eq(image.id, picture.id));
+      return { stored, pictures };
     };
 
     it("names the charge, links the plan's Product, replays, and undoes both", async () => {
       const home = await household();
-      const plan = await earlierMonth(home, "Kiln Watch Plan (monthly)");
+      const plan = await filledMonth(home, "Kiln Watch Plan (monthly)");
       const target = await bankPurchase(home);
       const { run: active, fill } = await repairRun(home, target, {
         page: history(billed()),
@@ -7998,17 +8090,131 @@ Manage your subscription in your account settings.`,
       });
     });
 
-    it.each([
-      ["another plan", ["Kiln Alarm Plan"], "2026-01-03"],
-      [
-        "two Products",
-        ["Kiln Watch Plan", "Kiln Watch Plan (monthly)"],
-        "2026-01-03",
-      ],
-      ["a later month", ["Kiln Watch Plan"], "2026-03-03"],
-    ])("links no Product by %s", async (_, names, date) => {
+    it("fills a plan's month from the page as a store prints it, between months with a Product", async () => {
       const home = await household();
-      for (const name of names) await earlierMonth(home, name, name, date);
+      const PLAN = "Kiln AI Pro Plan";
+      await filledMonth(home, "Kiln Home Plan (monthly monitoring)", "Old");
+      const plan = await filledMonth(
+        home,
+        `${PLAN} (monthly monitoring)`,
+        "Plan",
+        "2026-03-03",
+      );
+      await filledMonth(
+        home,
+        `${PLAN} (monthly monitoring)`,
+        "Plan",
+        "2026-04-03",
+        plan,
+      );
+      const target = await bankPurchase(home);
+      expect(target.vendorAccountId).toBeNull();
+      await q()
+        .update(expense)
+        .set({ name: "Kiln Ai Pro Plan" })
+        .where(eq(expense.purchaseId, target.id));
+      const before = [await stateOf(target.id), await lineOf(target.id)];
+      const header = [
+        "Date",
+        "Description",
+        "Charge Amount",
+        "Status",
+        "Payment Method",
+        "Reason",
+        "Credits Used",
+        "Invoice Details",
+      ];
+      const rows = [
+        ...["Jun", "May", "Apr", "Mar", "Feb", "Jan"].map(
+          (m) => `${m} 3, 2026`,
+        ),
+        ...["Dec", "Nov", "Oct", "Sep", "Aug", "Jul"].map(
+          (m) => `${m} 3, 2025`,
+        ),
+      ].map((date) => [
+        date,
+        PLAN,
+        "$20.00 USD",
+        "Paid",
+        "AMEX 4242 (4/2030)",
+        "Subscription",
+        "$0 USD",
+        "Download Invoice",
+      ]);
+      const repair = await repairRun(home, target);
+      const { stored, pictures } = await arrive(home, repair, {
+        kind: "page",
+        title: "Billing",
+        text: "Credits apply before tax. Download invoice. Bought your subscription in another store? Manage it there.",
+        tables: [{ rows: [header, ...rows] }],
+      });
+      expect(stored!.observation!.tables).toEqual([
+        { rows: [header, rows[4]] },
+      ]);
+      expect(stored!.observation!.images).toEqual([]);
+      expect(pictures).toBe(0);
+
+      const receipt = filled(await repair.fill());
+      expect(receipt).toMatchObject({
+        name: PLAN,
+        productShortcode: plan.shortcode,
+      });
+      expect(await lineOf(target.id)).toMatchObject({
+        name: PLAN,
+        lineBasis: "item_line",
+        productId: plan.id,
+      });
+      await undoWrite(home, target.id, receipt.receiptRef);
+      expect([await stateOf(target.id), await lineOf(target.id)]).toEqual(
+        before,
+      );
+    });
+
+    it("keeps the pictures of any other page a member's Run reads", async () => {
+      const home = await household();
+      const repair = await repairRun(home, await bankPurchase(home));
+      const { stored, pictures } = await arrive(home, repair, {
+        kind: "page",
+        text: "A page without charges",
+      });
+      expect(stored!.observation!.images).toHaveLength(1);
+      expect(pictures).toBe(1);
+    });
+
+    it("starts on no charge without a purchaser and a store account", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      await q()
+        .update(purchase)
+        .set({ purchaserOverrideId: null })
+        .where(eq(purchase.id, target.id));
+      await expect(fill()).rejects.toThrow("no longer");
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      await expect(
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: home.party.name, email: null },
+          {
+            ...home.party,
+            shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+          },
+          {
+            mode: "repair",
+            purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+          },
+        ),
+      ).rejects.toThrow("set who bought it");
+    });
+
+    it.each([
+      ["another plan", ["Kiln Alarm Plan"]],
+      ["two Products", ["Kiln Watch Plan", "Kiln Watch Plan (monthly)"]],
+    ])("links no Product by %s", async (_, names) => {
+      const home = await household();
+      for (const name of names) await filledMonth(home, name, name);
       const target = await bankPurchase(home);
       const { fill } = await repairRun(home, target, {
         page: history(billed()),
@@ -8191,51 +8397,14 @@ Manage your subscription in your account settings.`,
                   },
           })
           .where(eq(run.id, repair.run.id));
-        const [command] = await q()
-          .select()
-          .from(browserAgentCommand)
-          .where(eq(browserAgentCommand.runId, repair.run.id));
-        const claimToken = crypto.randomUUID();
-        await q()
-          .update(browserAgentCommand)
-          .set({
-            url,
-            status: "claimed",
-            claimToken,
-            claimedByGrantId: command!.targetGrantId,
-            claimExpiresAt: new Date(Date.now() + 60_000),
-            observation: null,
-          })
-          .where(eq(browserAgentCommand.id, command!.id));
-        await reportBrowserCommandResult(
-          ctx.db,
-          {
-            grantId: command!.targetGrantId!,
-            member: { userId: ctx.actor.userId, ledgerPartyId: home.party.id },
-            memberName: home.party.name,
-            deviceLabel: "Chrome",
-          },
-          command!.id,
-          {
-            outcome: "completed",
-            claimToken,
-            observation: {
-              ...command!.observation!,
-              ...history(
-                billed({ 0: "March 3, 2026", 1: "Glaze Club" }),
-                billed(),
-                billed({ 0: "January 3, 2026", 2: "$15.00" }),
-              ),
-              title: "Glaze Club",
-              url,
-              finalUrl: url,
-            },
-          },
-        );
-        const [stored] = await q()
-          .select()
-          .from(browserAgentCommand)
-          .where(eq(browserAgentCommand.id, command!.id));
+        const { stored } = await arrive(home, repair, {
+          ...history(
+            billed({ 0: "March 3, 2026", 1: "Glaze Club" }),
+            billed(),
+            billed({ 0: "January 3, 2026", 2: "$15.00" }),
+          ),
+          title: "Glaze Club",
+        });
         expect(stored!.status).toBe("completed");
         expect(stored!.observation!.tables).toEqual([
           {

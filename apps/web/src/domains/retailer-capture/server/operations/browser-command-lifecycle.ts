@@ -257,6 +257,29 @@ export async function withoutOtherCharges(
   );
 }
 
+const releasePictures = (
+  db: Database,
+  { member, grantId }: ActiveGrant,
+  { images }: BrowserCommandObservation,
+) =>
+  releaseUnusedBrowserUploads(
+    db,
+    { ...member, grantId },
+    images.flatMap((image) => image.stagedMediaKey ?? []),
+  ).catch(() => {
+    // SILENT: the daily cleanup deletes what is left here.
+  });
+
+/** No picture of a billing history is stored, so its uploads go at once. */
+export async function releaseHistoryPictures(
+  db: Database,
+  grant: ActiveGrant,
+  page: BrowserCommandObservation,
+) {
+  if (onlyTheseCharges(page, []) !== page)
+    await releasePictures(db, grant, page);
+}
+
 // A detail URL seen on a history page can name an order outside the
 // requested dates. Revisit and redirect paths must honor that binding too.
 // A new link still needs its own origin and observation checks.
@@ -1948,11 +1971,10 @@ export async function reportBrowserCommandResult(
     };
   });
 
-  const staged =
-    input.outcome === "completed"
-      ? input.observation.images.flatMap((image) => image.stagedMediaKey ?? [])
-      : [];
-  if (staged.length) {
+  if (
+    input.outcome === "completed" &&
+    input.observation.images.some((image) => image.stagedMediaKey)
+  ) {
     const [owner] = await repositoryQueries(db)
       .select({
         trigger: runTable.trigger,
@@ -1963,11 +1985,8 @@ export async function reportBrowserCommandResult(
       .where(eq(browserAgentCommand.id, commandId));
     // A Run nobody asked for keeps no picture but those of a listing it kept.
     if (owner && isUnattended(owner) && !owner.kept?.images.length)
-      await releaseUnusedBrowserUploads(
-        db,
-        { ...grant.member, grantId: grant.grantId },
-        staged,
-      ).catch(() => undefined);
+      await releasePictures(db, grant, input.observation);
+    else await releaseHistoryPictures(db, grant, input.observation);
   }
 
   const signal = settled.signal;

@@ -228,6 +228,7 @@ import {
 } from "../repo/unassigned-orders";
 import {
   scopeObservationLinks,
+  releaseHistoryPictures,
   withoutOtherCharges,
   accountStartPage,
   accountSiteColumns,
@@ -4157,6 +4158,8 @@ export async function startBrowserInvestigateFromGrant(
         : {}),
     },
   );
+  if (rawInput.initialObservation)
+    await releaseHistoryPictures(db, grant, rawInput.initialObservation);
   return {
     runId: started.runId,
     runShortcode: started.runShortcode,

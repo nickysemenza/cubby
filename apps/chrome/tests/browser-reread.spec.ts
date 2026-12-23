@@ -910,28 +910,55 @@ test("identical visible links keep the correct position after navigation reorder
   ]);
 });
 
-const BILLING_HEADER = ["Date", "Description", "Charge Amount", "Status"];
-const BILLING_ROWS = ["March 4, 2026", "April 4, 2026"].map((date) => [
+/** A store's billing page as it prints one: a dozen months of one plan. */
+const BILLING_HEADER = [
+  "Date",
+  "Description",
+  "Charge Amount",
+  "Status",
+  "Payment Method",
+  "Reason",
+  "Credits Used",
+  "Invoice Details",
+];
+const BILLING_ROWS = [
+  ...["Jun", "May", "Apr", "Mar", "Feb", "Jan"].map(
+    (month) => `${month} 4, 2026`,
+  ),
+  ...["Dec", "Nov", "Oct", "Sep", "Aug", "Jul"].map(
+    (month) => `${month} 4, 2025`,
+  ),
+].map((date) => [
   date,
-  "Kiln Watch Plan",
-  "$12.00",
+  "Kiln AI Pro Plan",
+  "$12.00 USD",
   "Paid",
-  "View",
+  "AMEX 4242 (4/2030)",
+  "Subscription",
+  "$0 USD",
+  "Download Invoice",
 ]);
+const INVOICE = '<a href="/billing/invoices/1">Download Invoice</a>';
+const BILLING_TEXT = `<h1>Billing history</h1>
+  <p>Credits are used before your card is charged. Prices do not include tax.</p>
+  <p>Select Download Invoice to save a copy of an invoice.</p>
+  <p>Did you buy your subscription in another store? Manage it there.</p>`;
+const htmlTable = `<table><thead><tr>${BILLING_HEADER.map((text) => `<th>${text}</th>`).join("")}</tr></thead>
+  <tbody>${BILLING_ROWS.map((row) => `<tr>${row.map((text) => `<td>${text === "Download Invoice" ? INVOICE : text}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 const ariaTable = (role: string) => {
   const rowOf = (cells: string[], cell: string) =>
     `<div role="row">${cells
-      .map((text, index) =>
-        text === "View"
-          ? `<div role="${cell}"><a href="/billing/invoices/${index}">View</a></div>`
+      .map((text) =>
+        text === "Download Invoice"
+          ? `<div role="${cell}">${INVOICE}</div>`
           : `<div role="${cell}"><span>${text}</span></div>`,
       )
       .join("")}</div>`;
-  return `<div role="${role}"><div role="rowgroup">${rowOf([...BILLING_HEADER, "Invoice Details"], "columnheader")}</div>
+  return `<div role="${role}"><div role="rowgroup">${rowOf(BILLING_HEADER, "columnheader")}</div>
     <div role="rowgroup">${BILLING_ROWS.map((row) => rowOf(row, role === "grid" ? "gridcell" : "cell")).join("")}<div role="row" hidden><div role="cell">Hidden</div></div></div></div>`;
 };
 const BILLING_TABLE = {
-  rows: [[...BILLING_HEADER, "Invoice Details"], ...BILLING_ROWS],
+  rows: [BILLING_HEADER, ...BILLING_ROWS],
 };
 
 test("tables made of ARIA roles are read behind the page's own tables", async ({
@@ -963,18 +990,23 @@ test("a commanded read follows its store to another host of the approved domain 
   const { mock } = harness;
   const start = "https://www.store.example/billing";
   const visits = [
-    ["https://account.store.example/billing", "store.example"],
-    ["https://account.store.example/billing", undefined],
-    ["https://notstore.example/billing", "store.example"],
+    [
+      "https://account.store.example/billing",
+      "store.example",
+      ariaTable("table"),
+    ],
+    ["https://account.store.example/plans", "store.example", htmlTable],
+    ["https://account.store.example/billing", undefined, htmlTable],
+    ["https://notstore.example/billing", "store.example", htmlTable],
   ] as const;
   try {
     mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
-    for (const [index, [landing, storeDomain]] of visits.entries()) {
+    for (const [index, [landing, storeDomain, table]] of visits.entries()) {
       await harness.serve(
         landing,
-        `<title>Billing</title><main><h1>Billing history</h1>${ariaTable("table")}<p>${"Plan details ".repeat(30)}</p></main>`,
+        `<title>Billing</title><main>${BILLING_TEXT}${table}</main>`,
       );
       await harness.serve(
         `${start}/${index}`,
@@ -998,14 +1030,14 @@ test("a commanded read follows its store to another host of the approved domain 
         .toBe(index + 1);
     }
     expect(mock.results).toMatchObject([
-      {
+      ...["billing", "plans"].map((path) => ({
         outcome: "completed",
         observation: {
           kind: "page",
-          finalUrl: "https://account.store.example/billing",
+          finalUrl: `https://account.store.example/${path}`,
           tables: [BILLING_TABLE],
         },
-      },
+      })),
       { outcome: "failed", errorCode: "host_changed" },
       { outcome: "failed", errorCode: "host_changed" },
     ]);

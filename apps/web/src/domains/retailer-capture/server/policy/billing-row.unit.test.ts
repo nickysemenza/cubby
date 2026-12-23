@@ -118,6 +118,20 @@ describe("a store's billing history", () => {
     expect(read([row({ 0: date })])).toEqual(PLAIN);
   });
 
+  it.each([
+    "$0 USD",
+    "US $0.00",
+    "$0",
+    "0.00",
+    "",
+    "-",
+    "\u2014",
+    "N/A",
+    "None",
+  ])("takes %j for no credit", (credit) => {
+    expect(read([row({ 2: "$12.00 USD", 6: credit })])).toEqual(PLAIN);
+  });
+
   it("reads no slashed date where the day comes first", () => {
     expect(
       read([row({ 0: "3/4/2026" }), row({ 0: "13/2/2026" })]),
@@ -131,6 +145,8 @@ describe("a store's billing history", () => {
     ["a status other than Paid", { 3: "Processing" }],
     ["no status", { 3: "" }],
     ["a credit", { 6: "$3.00" }],
+    ["a credit in US dollars", { 6: "$3 USD" }],
+    ["a credit it cannot read", { 6: "Yes" }],
     ["a refund", { 5: "Refunded" }],
     ["a part of a period", { 5: "Prorated upgrade" }],
     ["an order", { 1: "Order #1001" }],
