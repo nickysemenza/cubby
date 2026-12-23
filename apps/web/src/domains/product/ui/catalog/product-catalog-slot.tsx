@@ -111,7 +111,7 @@ const ProductCatalogListSlot: ListSlotComponent = ({ search, navigate }) => {
     <Stack
       gap="md"
       data-slot="product-catalog-list-view"
-      className="max-w-full min-w-0"
+      className="max-w-full min-w-0 max-md:pt-2"
     >
       {hasOtherFilters ? (
         <Alert data-slot="catalog-other-filters-notice">

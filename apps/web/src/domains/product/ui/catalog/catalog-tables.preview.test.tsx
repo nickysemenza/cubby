@@ -12,11 +12,19 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import {
+  ListDisplaySections,
+  ListViewSwitcher,
+} from "~/entity/entity-list/list-display-sections";
+import { EntityListCardDensityProvider } from "~/entity/entity-list/list-search";
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { resolveListView } from "~/entity/entity-list/resolve-list-view";
+import { Page } from "~/entity/page/page";
+import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
+import { Button } from "~/ui/primitives/button";
 
 import { CatalogHomePage } from "./catalog-home-page";
 import { ProductCategoryCatalogSlot } from "./category-catalog-view";
@@ -48,6 +56,9 @@ const CAT_FASTENERS = testShortcode("productCategory", "cat-fasteners");
 const CAT_EMPTY = testShortcode("productCategory", "cat-empty");
 const CAT_KITCHEN = testShortcode("productCategory", "cat-kitchen");
 const CAT_MUGS = testShortcode("productCategory", "cat-mugs");
+const CAT_MIXED = testShortcode("productCategory", "cat-mixed");
+const CAT_MIXED_CHILD = testShortcode("productCategory", "cat-mixed-child");
+const CAT_PLAIN_OTHER = testShortcode("productCategory", "cat-plain-other");
 
 const PRD_ELBOW_HALF = testShortcode("product", "fit-elbow-half");
 const PRD_ELBOW_TQ = testShortcode("product", "fit-elbow-tq");
@@ -322,7 +333,53 @@ const HOME_CATEGORIES: readonly CatalogHomeCategory[] = [
       },
     ],
   },
+  {
+    id: CAT_MIXED,
+    name: "Shop supplies",
+    emoji: "🧰",
+    parentId: null,
+    groupOnly: false,
+    directProductCount: 2,
+    productCount: 6,
+    tableTitles: ["Galvanized pipe nipples"],
+    coverUrls: [PHOTO.cap, PHOTO.screw],
+    children: [
+      {
+        id: CAT_MIXED_CHILD,
+        name: "Anchors",
+        emoji: null,
+        parentId: CAT_MIXED,
+        groupOnly: false,
+        directProductCount: 4,
+        productCount: 4,
+        tableTitles: ["Wall anchors"],
+        coverUrls: [PHOTO.screw],
+        children: [],
+      },
+    ],
+  },
 ];
+
+const MIXED_CATALOG: ProductCatalogOut = {
+  categoryId: CAT_MIXED,
+  categoryName: "Shop supplies",
+  productCount: 2,
+  tables: [FITTINGS_CATALOG.tables[1]!],
+};
+
+const PLAIN_OTHER_CATALOG: ProductCatalogOut = {
+  categoryId: CAT_PLAIN_OTHER,
+  categoryName: "Unorganized hardware",
+  productCount: 2,
+  tables: [
+    {
+      id: "other",
+      title: "Other",
+      specColumns: [],
+      rows: FITTINGS_CATALOG.tables[1]!.rows,
+    },
+  ],
+};
 
 const CATALOG_HOME: ProductCatalogHomeOut = {
   categories: [...HOME_CATEGORIES],
@@ -345,14 +402,89 @@ function makeCategoryRecord(
   id: typeof CAT_FITTINGS,
   name: string,
   groupOnly: boolean,
+  productCount: number,
 ) {
   return mock(productCategoryDetail, {
     overrides: {
       id,
       name,
       groupOnly,
+      fields: {
+        productCount: {
+          current: {
+            assignment: null,
+            controls: { kind: "readonly", reason: "computed" },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: { kind: "value", value: productCount },
+              provenance: null,
+            },
+          },
+        },
+      },
     },
   });
+}
+
+function ProductsHeaderHarness({
+  initialView,
+  showDisplayProbe = false,
+}: {
+  readonly initialView?: string;
+  readonly showDisplayProbe?: boolean;
+}) {
+  const Slot = productListSlots.catalog;
+  const [search, setSearch] = useState<ListSearch>({
+    view: initialView,
+  });
+  return (
+    <div
+      data-theme="light"
+      className="min-h-screen w-full max-w-full bg-canvas text-foreground"
+    >
+      <EntityListCardDensityProvider>
+        <Page
+          variant="list"
+          listChrome="workbench"
+          title="Products"
+          entity="product"
+          layout="full"
+          bodyGutter={initialView === "catalog" ? "standard" : "none"}
+          status={<ListViewSwitcher entity="product" />}
+          actions={
+            <Button type="button" size="sm">
+              Add Product
+            </Button>
+          }
+        >
+          <Slot
+            search={search}
+            navigate={(patch) => {
+              setSearch((current) => {
+                const next: ListSearch = { ...current, ...patch };
+                for (const [key, value] of Object.entries(next)) {
+                  if (value === undefined) delete next[key];
+                }
+                return next;
+              });
+            }}
+          />
+          {showDisplayProbe ? (
+            <>
+              <div data-testid="product-display-sections">
+                <ListDisplaySections entity="product" />
+              </div>
+              <div data-testid="vendor-display-sections">
+                <ListDisplaySections entity="vendor" />
+              </div>
+            </>
+          ) : null}
+        </Page>
+      </EntityListCardDensityProvider>
+    </div>
+  );
 }
 
 function ProductsCatalogSlotHarness({
@@ -405,14 +537,31 @@ afterEach(() => {
 it("wires Catalog home, Category page (tables + subcategory tiles), and Products Catalog view with filter notice and row vs name clicks", async () => {
   await page.viewport(1280, 900);
   harness = createEditorBrowserTestHarness();
+  let catalogHomeCalls = 0;
+  let releaseMixedHome: (() => void) | undefined;
+  let holdNextCatalogHome = false;
+
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     if (operation === "product.catalogHome") {
+      catalogHomeCalls += 1;
+      if (holdNextCatalogHome) {
+        holdNextCatalogHome = false;
+        await new Promise<void>((resolve) => {
+          releaseMixedHome = resolve;
+        });
+      }
       return { ok: true, data: CATALOG_HOME };
     }
     if (operation === "product.catalog") {
       const categoryId = (input as { categoryId?: string })?.categoryId;
       if (categoryId === CAT_FITTINGS) {
         return { ok: true, data: FITTINGS_CATALOG };
+      }
+      if (categoryId === CAT_MIXED) {
+        return { ok: true, data: MIXED_CATALOG };
+      }
+      if (categoryId === CAT_PLAIN_OTHER) {
+        return { ok: true, data: PLAIN_OTHER_CATALOG };
       }
       if (categoryId === CAT_WORKSHOP) {
         return {
@@ -549,7 +698,7 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
     >
       <div className="mx-auto max-w-6xl">
         <ProductCategoryCatalogSlot
-          record={makeCategoryRecord(CAT_WORKSHOP, "Workshop", true)}
+          record={makeCategoryRecord(CAT_WORKSHOP, "Workshop", true, 16)}
         />
       </div>
     </div>,
@@ -564,7 +713,12 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
   await captureShot("03-category-parent-tiles-desktop");
   parentRender.unmount();
 
-  //    b) Leaf category shows its tables with chips (>=8 rows, 2..12 values) and hides Size when Pipe size repeats it.
+  //    b) Leaf category shows its tables with chips (>=8 rows, 2..12 values), hides Size when Pipe size repeats it,
+  //       marks group members + end boundary, and skips catalogHome completely when subtree count matches direct count.
+  harness.queryClient.removeQueries({
+    queryKey: productOperations.catalogHome.queryKey(),
+  });
+  const homeCallsBeforeLeaf = catalogHomeCalls;
   const leafRender = render(
     <div
       data-theme="light"
@@ -572,7 +726,12 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
     >
       <div className="mx-auto max-w-6xl">
         <ProductCategoryCatalogSlot
-          record={makeCategoryRecord(CAT_FITTINGS, "Copper fittings", false)}
+          record={makeCategoryRecord(
+            CAT_FITTINGS,
+            "Copper fittings",
+            false,
+            10,
+          )}
         />
       </div>
     </div>,
@@ -598,12 +757,120 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
   expect(
     within(nipplesSection).queryByRole("button", { name: "2 in." }),
   ).toBeNull();
-  // Group band renders for the 2-row elbow group.
+  // Group band renders for the 2-row elbow group and marks only the 2 elbow rows as members.
   expect(
     within(fittingsSection).getByText("Copper 90-Degree Press Elbow"),
   ).toBeVisible();
+  expect(
+    fittingsSection.querySelectorAll('[data-catalog-group-member="true"]'),
+  ).toHaveLength(2);
+  expect(
+    fittingsSection.querySelectorAll('[data-catalog-group-end="true"]'),
+  ).toHaveLength(1);
+  // Pure leaf category did not trigger catalogHome.
+  expect(catalogHomeCalls).toBe(homeCallsBeforeLeaf);
   await captureShot("04-category-tables-desktop");
   leafRender.unmount();
+
+  //    c) Mixed category shows its tables immediately without waiting for catalogHome,
+  //       then renders non-empty subcategories underneath under "Subcategories".
+  holdNextCatalogHome = true;
+  const mixedRender = render(
+    <div
+      data-theme="light"
+      className="min-h-screen w-full max-w-full bg-canvas p-4 text-foreground"
+    >
+      <div className="mx-auto max-w-6xl">
+        <ProductCategoryCatalogSlot
+          record={makeCategoryRecord(CAT_MIXED, "Shop supplies", false, 6)}
+        />
+      </div>
+    </div>,
+    { wrapper: harness.wrapper },
+  );
+  await screen.findByRole("region", { name: /Galvanized pipe nipples/i });
+  expect(screen.queryByRole("heading", { name: "Subcategories" })).toBeNull();
+  releaseMixedHome?.();
+  const subSection = await screen.findByRole("region", {
+    name: "Subcategories",
+  });
+  expect(
+    within(subSection).getByRole("link", { name: /Anchors/i }),
+  ).toBeVisible();
+  await captureShot("08-category-mixed-desktop");
+  mixedRender.unmount();
+
+  //    d) Category whose only section is "Other" omits the "Other" heading and shows a plain table.
+  const otherRender = render(
+    <div
+      data-theme="light"
+      className="min-h-screen w-full max-w-full bg-canvas p-4 text-foreground"
+    >
+      <div className="mx-auto max-w-6xl">
+        <ProductCategoryCatalogSlot
+          record={makeCategoryRecord(
+            CAT_PLAIN_OTHER,
+            "Unorganized hardware",
+            false,
+            2,
+          )}
+        />
+      </div>
+    </div>,
+    { wrapper: harness.wrapper },
+  );
+  await screen.findByRole("table", { name: "Catalog" });
+  expect(screen.queryByRole("heading", { name: "Other" })).toBeNull();
+  await captureShot("09-category-unlaid-out-other-desktop");
+  otherRender.unmount();
+
+  //    e) Products header visible segmented switch: renders List / Catalog in the header,
+  //       omits Layout from Display menu for Products (kept for Vendor), and fits on one row at 390px.
+  const headerRender = render(<ProductsHeaderHarness initialView="catalog" />, {
+    wrapper: harness.wrapper,
+  });
+  const viewSwitch = await screen.findByRole("group", {
+    name: "Products view",
+  });
+  await screen.findByRole("region", { name: /Workshop/i });
+  expect(
+    within(viewSwitch).getByRole("button", { name: "List" }),
+  ).toBeVisible();
+  expect(
+    within(viewSwitch).getByRole("button", { name: "Catalog" }),
+  ).toBeVisible();
+  await captureShot("10-products-header-switch-desktop");
+
+  await page.viewport(390, 844);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+    document.documentElement.clientWidth,
+  );
+  const titleRect = screen
+    .getByRole("heading", { name: "Products" })
+    .getBoundingClientRect();
+  const switchRect = viewSwitch.getBoundingClientRect();
+  const addRect = screen
+    .getByRole("button", { name: "Add Product" })
+    .getBoundingClientRect();
+  expect(Math.abs(titleRect.top - switchRect.top)).toBeLessThan(24);
+  expect(Math.abs(addRect.top - switchRect.top)).toBeLessThan(24);
+  await captureShot("11-products-header-switch-phone");
+  headerRender.unmount();
+
+  const displayProbeRender = render(
+    <ProductsHeaderHarness initialView="catalog" showDisplayProbe />,
+    { wrapper: harness.wrapper },
+  );
+  expect(
+    within(screen.getByTestId("product-display-sections")).queryByText(
+      "Layout",
+    ),
+  ).toBeNull();
+  expect(
+    within(screen.getByTestId("vendor-display-sections")).getByText("Layout"),
+  ).toBeVisible();
+  displayProbeRender.unmount();
+  await page.viewport(1280, 900);
 
   // 3) Products list Catalog view (/products?view=catalog):
   //    Starts on tiles with an active search + brand filter -> shows one-line notice -> click tile sets category ->

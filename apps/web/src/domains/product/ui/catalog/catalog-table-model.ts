@@ -58,6 +58,12 @@ export type CatalogDisplayEntry =
   | {
       readonly kind: "row";
       readonly row: CatalogRowOut;
+      /** True when this row belongs to a rendered group band (2+ matching rows, unsorted). */
+      readonly inGroup: boolean;
+      /** True when this row is the final member of its rendered group. */
+      readonly isLastInGroup: boolean;
+      /** True when this row closes a group and an ungrouped row immediately follows. */
+      readonly groupEndsBeforeUngrouped: boolean;
     };
 
 interface CatalogProcessedTable {
@@ -345,6 +351,17 @@ function compareCatalogRows(
   return sort.direction === "asc" ? base : -base;
 }
 
+/**
+ * Omit the "Other" heading when a category has not been split into tables yet
+ * and "Other" is the only section; keep it when other tables sit alongside it.
+ */
+export function shouldHideCatalogTableHeading(
+  tables: readonly CatalogTableSectionOut[],
+  table: CatalogTableSectionOut,
+): boolean {
+  return tables.length === 1 && table.id === "other";
+}
+
 export function filterAndSortCatalogTable(
   table: CatalogTableSectionOut,
   filters: CatalogFilterState,
@@ -360,7 +377,13 @@ export function filterAndSortCatalogTable(
     return {
       totalRowCount: table.rows.length,
       matchingRowCount: sorted.length,
-      entries: sorted.map((row) => ({ kind: "row", row })),
+      entries: sorted.map((row) => ({
+        kind: "row",
+        row,
+        inGroup: false,
+        isLastInGroup: false,
+        groupEndsBeforeUngrouped: false,
+      })),
     };
   }
 
@@ -371,25 +394,45 @@ export function filterAndSortCatalogTable(
     }
   }
 
+  const resolvedGroupId = (row: CatalogRowOut | undefined): string | null => {
+    const group = row?.group;
+    if (!group) return null;
+    return (groupCounts.get(group.id) ?? 0) >= 2 ? group.id : null;
+  };
+
   const entries: CatalogDisplayEntry[] = [];
   let activeGroupId: string | null = null;
-  for (const row of filtered) {
-    const group = row.group;
-    const count = group ? (groupCounts.get(group.id) ?? 0) : 0;
-    if (group && count >= 2) {
-      if (activeGroupId !== group.id) {
-        activeGroupId = group.id;
+  for (let index = 0; index < filtered.length; index += 1) {
+    const row = filtered[index]!;
+    const groupId = resolvedGroupId(row);
+    const inGroup = groupId !== null;
+    if (groupId !== null && row.group) {
+      if (activeGroupId !== groupId) {
+        activeGroupId = groupId;
         entries.push({
           kind: "group",
-          id: group.id,
-          title: group.title,
-          rowCount: count,
+          id: groupId,
+          title: row.group.title,
+          rowCount: groupCounts.get(groupId) ?? 0,
         });
       }
     } else {
       activeGroupId = null;
     }
-    entries.push({ kind: "row", row });
+
+    const nextRow = filtered[index + 1];
+    const nextGroupId = resolvedGroupId(nextRow);
+    const isLastInGroup = inGroup && nextGroupId !== groupId;
+    const groupEndsBeforeUngrouped =
+      isLastInGroup && nextRow !== undefined && nextGroupId === null;
+
+    entries.push({
+      kind: "row",
+      row,
+      inGroup,
+      isLastInGroup,
+      groupEndsBeforeUngrouped,
+    });
   }
 
   return {

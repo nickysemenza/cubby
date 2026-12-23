@@ -42,6 +42,7 @@ import {
   filterAndSortCatalogTable,
   normalizeSpecCell,
   resolveCatalogColumns,
+  shouldHideCatalogTableHeading,
   specSortKey,
   toggleCatalogFilter,
   toggleCatalogSort,
@@ -59,8 +60,14 @@ const PHOTO_SIZE_OPTIONS = [
 const PINNED_NAME_HEAD_CLASS =
   "sticky left-0 z-20 min-w-[144px] max-w-[180px] border-r border-hairline-soft bg-card max-md:shadow-[var(--shadow-pin-start)] sm:min-w-[200px] sm:max-w-[280px]";
 
-const PINNED_NAME_CELL_CLASS =
-  "sticky left-0 z-10 min-w-[144px] max-w-[180px] border-r border-hairline-soft bg-card whitespace-normal max-md:shadow-[var(--shadow-pin-start)] group-hover/row:bg-row-hover sm:min-w-[200px] sm:max-w-[280px]";
+const PINNED_NAME_CELL_BASE_CLASS =
+  "sticky left-0 z-10 min-w-[144px] max-w-[180px] border-r border-hairline-soft whitespace-normal max-md:shadow-[var(--shadow-pin-start)] group-hover/row:bg-row-hover sm:min-w-[200px] sm:max-w-[280px]";
+
+const GROUP_MEMBER_SURFACE_CLASS =
+  "bg-[color-mix(in_oklab,var(--well)_35%,var(--card))]";
+
+const GROUP_RAIL_CELL_CLASS =
+  "pl-3 shadow-[inset_3px_0_0_0_var(--hairline-strong)]";
 
 function UnknownCell() {
   return <span className="sr-only">not known</span>;
@@ -98,12 +105,14 @@ function CatalogTableBlock({
   table,
   photoSize,
   headingAs,
+  hideHeading,
   selectedRowId,
   onOpen,
 }: {
   readonly table: CatalogTableSectionOut;
   readonly photoSize: "small" | "large";
   readonly headingAs: "h2" | "h3" | "h4";
+  readonly hideHeading: boolean;
   readonly selectedRowId?: string | null;
   readonly onOpen?: (row: CatalogRowOut) => void;
 }) {
@@ -151,7 +160,10 @@ function CatalogTableBlock({
 
   const groupSpanProps = (): ComponentProps<"td"> => ({
     colSpan: totalColumnCount,
-    className: "h-auto bg-well px-2 py-1.5 whitespace-normal",
+    className: cn(
+      "h-auto bg-well px-2 py-1.5 whitespace-normal",
+      GROUP_RAIL_CELL_CLASS,
+    ),
   });
 
   const nameSort = sortableColumn({
@@ -189,7 +201,11 @@ function CatalogTableBlock({
         entry.kind === "group"
           ? groupSpanProps()
           : {
-              className: cn("w-1 pr-2", cellPadding),
+              className: cn(
+                "w-1 pr-2",
+                cellPadding,
+                entry.inGroup && GROUP_RAIL_CELL_CLASS,
+              ),
               onClick: rowCellClick(entry.row),
             },
       cell: (entry) => {
@@ -216,11 +232,14 @@ function CatalogTableBlock({
         const selected = selectedRowId === entry.row.id;
         return {
           "data-catalog-row-name": entry.row.id,
+          "data-catalog-group-member": entry.inGroup ? "true" : undefined,
+          "data-catalog-group-end": entry.isLastInGroup ? "true" : undefined,
           tabIndex: interactive ? 0 : undefined,
           onClick: rowCellClick(entry.row),
           onKeyDown: interactive ? rowNameKeyDown(entry.row) : undefined,
           className: cn(
-            PINNED_NAME_CELL_CLASS,
+            PINNED_NAME_CELL_BASE_CLASS,
+            entry.inGroup ? GROUP_MEMBER_SURFACE_CLASS : "bg-card",
             cellPadding,
             selected &&
               "bg-[var(--row-selected)] group-hover/row:bg-[var(--row-selected)]",
@@ -334,16 +353,22 @@ function CatalogTableBlock({
     },
   ];
 
+  const sectionHeadingProps = hideHeading
+    ? {}
+    : {
+        title: table.title,
+        headingAs,
+        count: rowCountText(
+          processed.matchingRowCount,
+          processed.totalRowCount,
+          activeFilterCount > 0,
+        ),
+      };
+
   return (
     <Section
       data-catalog-table={table.id}
-      title={table.title}
-      headingAs={headingAs}
-      count={rowCountText(
-        processed.matchingRowCount,
-        processed.totalRowCount,
-        activeFilterCount > 0,
-      )}
+      {...sectionHeadingProps}
       className="max-w-full min-w-0"
     >
       {filterColumns.length > 0 ? (
@@ -410,7 +435,7 @@ function CatalogTableBlock({
           </EmptyState>
         ) : (
           <StaticTable
-            aria-label={table.title}
+            aria-label={hideHeading ? "Catalog" : table.title}
             rows={processed.entries}
             columns={columns}
             rowKey={(entry) =>
@@ -421,12 +446,15 @@ function CatalogTableBlock({
             containerClassName="max-w-full overflow-x-auto"
             rowClassName={(entry) => {
               if (entry.kind === "group") {
-                return "border-y border-hairline-soft bg-well hover:bg-well";
+                return "border-t border-t-hairline-strong/80 border-b border-b-hairline-soft bg-well hover:bg-well";
               }
               const selected = selectedRowId === entry.row.id;
               return cn(
                 "hover:bg-row-hover",
                 interactive && "cursor-pointer",
+                entry.inGroup && !selected && GROUP_MEMBER_SURFACE_CLASS,
+                entry.groupEndsBeforeUngrouped &&
+                  "border-b-2 border-b-hairline-strong",
                 selected &&
                   "bg-[var(--row-selected)] hover:bg-[var(--row-selected)]",
               );
@@ -486,6 +514,7 @@ export function CatalogTables({
             table={table}
             photoSize={photoSize}
             headingAs={headingAs}
+            hideHeading={shouldHideCatalogTableHeading(tables, table)}
             selectedRowId={selectedRowId}
             onOpen={onOpen}
           />

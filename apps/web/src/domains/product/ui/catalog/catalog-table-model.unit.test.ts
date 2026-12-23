@@ -11,6 +11,7 @@ import {
   countActiveFilters,
   filterAndSortCatalogTable,
   resolveCatalogColumns,
+  shouldHideCatalogTableHeading,
   specSortKey,
   toggleCatalogFilter,
   toggleCatalogSort,
@@ -340,6 +341,85 @@ describe("catalog-table-model", () => {
     expect(rowIds(andResult.entries)).toEqual([
       testShortcode("product", "screw-1"),
     ]);
+  });
+
+  it("marks group members, final members, and group-to-ungrouped boundaries in the model and flattens them when sorted", () => {
+    const result = filterAndSortCatalogTable(sampleTable, {}, null);
+    const rowFlags = result.entries.flatMap((entry) =>
+      entry.kind === "row"
+        ? [
+            {
+              id: entry.row.id,
+              inGroup: entry.inGroup,
+              isLastInGroup: entry.isLastInGroup,
+              groupEndsBeforeUngrouped: entry.groupEndsBeforeUngrouped,
+            },
+          ]
+        : [],
+    );
+
+    expect(rowFlags).toEqual([
+      {
+        id: testShortcode("product", "screw-1"),
+        inGroup: true,
+        isLastInGroup: false,
+        groupEndsBeforeUngrouped: false,
+      },
+      {
+        id: testShortcode("product", "screw-2"),
+        inGroup: true,
+        isLastInGroup: false,
+        groupEndsBeforeUngrouped: false,
+      },
+      {
+        id: testShortcode("product", "screw-3"),
+        inGroup: true,
+        isLastInGroup: true,
+        groupEndsBeforeUngrouped: true,
+      },
+      {
+        id: testShortcode("product", "screw-4"),
+        inGroup: false,
+        isLastInGroup: false,
+        groupEndsBeforeUngrouped: false,
+      },
+    ]);
+
+    const sorted = filterAndSortCatalogTable(
+      sampleTable,
+      {},
+      {
+        key: "name",
+        direction: "asc",
+      },
+    );
+    expect(
+      sorted.entries.every(
+        (entry) =>
+          entry.kind === "row" &&
+          !entry.inGroup &&
+          !entry.isLastInGroup &&
+          !entry.groupEndsBeforeUngrouped,
+      ),
+    ).toBe(true);
+  });
+
+  it("hides the Other heading only when Other is the sole table", () => {
+    const otherSection: CatalogTableSectionOut = {
+      id: "other",
+      title: "Other",
+      specColumns: [],
+      rows: [sampleTable.rows[0]!],
+    };
+    expect(shouldHideCatalogTableHeading([otherSection], otherSection)).toBe(
+      true,
+    );
+    expect(
+      shouldHideCatalogTableHeading([sampleTable, otherSection], otherSection),
+    ).toBe(false);
+    expect(shouldHideCatalogTableHeading([sampleTable], sampleTable)).toBe(
+      false,
+    );
   });
 
   it("sorts numerically by sortValue and keeps empty cells last in both directions", () => {

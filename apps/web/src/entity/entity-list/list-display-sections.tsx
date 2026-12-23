@@ -1,5 +1,8 @@
 import { listPresentationLabel } from "@cubby/schemas/entity-definitions/definition-constants";
-import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
+import {
+  isSlotListView,
+  listViewId,
+} from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { useQueryClient } from "@tanstack/react-query";
@@ -18,6 +21,7 @@ import {
   AttributeIcon,
   attributeSections,
 } from "~/ui/domain/attribute-icon";
+import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { CardsIcon } from "~/ui/icons/cards.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -471,15 +475,58 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
   );
 }
 
+/**
+ * Header segmented switch for entities that opt into `list.viewSwitcher`,
+ * replacing Display › Layout so one control owns switching views.
+ */
+export function ListViewSwitcher({ entity }: { entity: BrowserRoutedEntity }) {
+  const queryClient = useQueryClient();
+  const { summary } = useEntityMetadata(entity);
+  const { search, navigate } = useListSearch();
+  const { setDensity } = useEntityListCardDensity();
+  if (!summary.list.viewSwitcher) return null;
+
+  const { views, view } = resolveListView(queryClient, entity, search);
+  const options = views.flatMap((candidate) => {
+    if (candidate === "table") return [{ value: "table", label: "List" }];
+    if (isSlotListView(candidate)) {
+      return [{ value: candidate.id, label: candidate.label }];
+    }
+    return [];
+  });
+  if (options.length < 2) return null;
+
+  const defaultView = listViewId(views[0] ?? "table");
+  const activeId = listViewId(view);
+  const selected = options.some((option) => option.value === activeId)
+    ? activeId
+    : (options[0]?.value ?? defaultView);
+
+  return (
+    <Picker
+      mode="segmented"
+      label={`${entities[entity].pluralLabel} view`}
+      value={selected}
+      onValueChange={(next) => {
+        if (!next) return;
+        setDensity("cards");
+        navigate({ view: next === defaultView ? undefined : next });
+      }}
+      options={options}
+    />
+  );
+}
+
 /** The Display popover's layout and grouping rows, from the entity's manifest. */
 export function ListDisplaySections({
   entity,
 }: {
   entity: BrowserRoutedEntity;
 }) {
+  const { summary } = useEntityMetadata(entity);
   return (
     <>
-      <ListViewMenu entity={entity} />
+      {!summary.list.viewSwitcher && <ListViewMenu entity={entity} />}
       <ListGroupMenu entity={entity} />
     </>
   );

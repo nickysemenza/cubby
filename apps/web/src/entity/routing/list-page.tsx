@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { isSlotListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,10 @@ import {
   useListSearch,
   useEntityListCardDensity,
 } from "~/entity/entity-list/generic-entity-list";
-import { ListDisplaySections } from "~/entity/entity-list/list-display-sections";
+import {
+  ListDisplaySections,
+  ListViewSwitcher,
+} from "~/entity/entity-list/list-display-sections";
 import { resolveListView } from "~/entity/entity-list/resolve-list-view";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
@@ -77,8 +81,11 @@ interface EntityListPageOptions {
 function ListWorkbenchMenus({ entity }: { entity: BrowserRoutedEntity }) {
   const { search } = useListSearch();
   const { view } = resolveListView(useQueryClient(), entity, search);
+  const { summary } = useEntityMetadata(entity);
   const { density } = useEntityListCardDensity();
   if (typeof view === "string" || density === "contact-sheet") return null;
+  // Entities with a header view switcher don't need an empty/grouping-only Display popover on slot views.
+  if (summary.list.viewSwitcher && isSlotListView(view)) return null;
   return (
     <DisplayMenu customized={(listGroupBy(search)?.length ?? 0) > 0}>
       <ListDisplaySections entity={entity} />
@@ -119,6 +126,7 @@ export function listPage({
       />
     ),
     workbenchControls: () => <ListWorkbenchMenus entity={entity} />,
+    headerStatus: () => <ListViewSwitcher entity={entity} />,
     bodyGutter: function useBodyGutter() {
       return useListBodyGutter(entity);
     },
@@ -169,6 +177,8 @@ interface ListChromeOptions {
    * during this shell's render rather than built at module load.
    */
   workbenchControls?: () => ReactNode;
+  /** Compact mode/view switch rendered beside the list title. */
+  headerStatus?: () => ReactNode;
   /**
    * Passed straight through to `Page`. A thunk because the routes that need
    * it (a table view flush to the edge, other views gutter-contained) derive
@@ -193,6 +203,7 @@ export function listChromePage({
   eyebrow,
   actions,
   workbenchControls,
+  headerStatus,
   bodyGutter,
 }: ListChromeOptions) {
   return function ListChromeShell() {
@@ -207,6 +218,11 @@ export function listChromePage({
       (routedEntity
         ? () => <ListWorkbenchMenus entity={routedEntity} />
         : undefined);
+    const resolvedHeaderStatus =
+      headerStatus ??
+      (routedEntity
+        ? () => <ListViewSwitcher entity={routedEntity} />
+        : undefined);
     const gutter = bodyGutter?.();
     return (
       <EntityListCardDensityProvider value={cardDensity}>
@@ -218,10 +234,19 @@ export function listChromePage({
           layout={layout}
           eyebrow={eyebrow}
           actions={actions?.()}
+          status={
+            resolvedHeaderStatus ? (
+              <EntityListCardDensityProvider value={cardDensity}>
+                {resolvedHeaderStatus()}
+              </EntityListCardDensityProvider>
+            ) : undefined
+          }
           workbenchControls={
-            <EntityListCardDensityProvider value={cardDensity}>
-              {resolvedWorkbenchControls?.()}
-            </EntityListCardDensityProvider>
+            resolvedWorkbenchControls ? (
+              <EntityListCardDensityProvider value={cardDensity}>
+                {resolvedWorkbenchControls()}
+              </EntityListCardDensityProvider>
+            ) : undefined
           }
           bodyGutter={density === "contact-sheet" ? "none" : gutter}
         >

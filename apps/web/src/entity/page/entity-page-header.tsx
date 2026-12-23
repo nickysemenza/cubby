@@ -451,6 +451,8 @@ interface ListPageHeaderProps {
   chrome: "hero" | "workbench";
   /** View/mode control beside the workbench query tools. */
   controls?: ReactNode;
+  /** Compact mode/status control beside the page title. */
+  status?: ReactNode;
   /** Phone route titles live in the contextual bar unless the page opts in. */
   mobileTitleVisible?: boolean;
 }
@@ -487,6 +489,7 @@ export function ListPageHeader({
   count,
   chrome,
   controls,
+  status,
   mobileTitleVisible = false,
 }: ListPageHeaderProps) {
   // "N products", never "N of M": no unfiltered total is read, so the count
@@ -544,6 +547,7 @@ export function ListPageHeader({
         <PageHeader
           layout="inline"
           title={heading}
+          status={status}
           breadcrumb={breadcrumb}
           facts={facts}
           lead={onHubTab ? viewTabs : undefined}
@@ -554,7 +558,11 @@ export function ListPageHeader({
                 className="flex min-w-0 flex-1 basis-48 items-center gap-1.5 max-md:basis-full"
                 data-workbench-utilities
               />
-              {controls && <div className="shrink-0">{controls}</div>}
+              {controls && (
+                <div data-workbench-controls className="shrink-0 empty:hidden">
+                  {controls}
+                </div>
+              )}
             </div>
           }
           actions={

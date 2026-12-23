@@ -1,7 +1,11 @@
-import type { CatalogRowOut } from "@cubby/schemas/catalog-table";
+import type {
+  CatalogRowOut,
+  ProductCatalogHomeOut,
+} from "@cubby/schemas/catalog-table";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
-import { useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
 
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
@@ -12,6 +16,7 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { CatalogCategoryTiles } from "./catalog-category-tiles";
 import {
@@ -30,32 +35,55 @@ function CatalogLoading({ surface }: { readonly surface: "detail" | "list" }) {
 }
 
 /**
- * Loads one category's catalog tables, or its non-empty subcategories as
- * tiles when the category has no direct Products of its own.
+ * Loads one category's catalog tables and, only when subcategories can exist,
+ * its non-empty subcategory tiles. Mixed categories show tables immediately
+ * and render non-empty subcategories underneath under a "Subcategories" heading.
  */
 export function CategoryCatalogView({
   categoryId,
   groupOnly = false,
+  subtreeProductCount,
   surface,
   headingAs = "h3",
   onSelectSubcategory,
 }: {
   readonly categoryId: ProductCategoryShortcode;
   readonly groupOnly?: boolean;
+  /** Subtree count when already known (Category page), so leaf categories skip catalogHome. */
+  readonly subtreeProductCount?: number;
   readonly surface: "detail" | "list";
   readonly headingAs?: "h2" | "h3";
   readonly onSelectSubcategory?: (category: CatalogHomeNode) => void;
 }) {
+  const queryClient = useQueryClient();
   const catalogQuery = useQuery(
     productOperations.catalog.queryOptions({ categoryId }),
   );
-  const needsSubcategories =
-    groupOnly ||
-    (catalogQuery.isSuccess && catalogQuery.data.productCount === 0);
+  const cachedHome = queryClient.getQueryData<ProductCatalogHomeOut>(
+    productOperations.catalogHome.queryKey(),
+  );
+  const cachedNode = cachedHome
+    ? findCatalogHomeCategory(cachedHome.categories, categoryId)
+    : null;
+
+  const canHaveSubcategories =
+    subtreeProductCount !== undefined
+      ? (groupOnly && subtreeProductCount > 0) ||
+        (catalogQuery.isSuccess &&
+          subtreeProductCount > catalogQuery.data.productCount)
+      : cachedNode === null && (groupOnly || catalogQuery.isSuccess);
+
   const homeQuery = useQuery({
     ...productOperations.catalogHome.queryOptions(),
-    enabled: needsSubcategories,
+    enabled: canHaveSubcategories,
   });
+
+  const subcategories = useMemo(() => {
+    const categories = homeQuery.data?.categories ?? cachedHome?.categories;
+    if (!categories) return [];
+    const node = findCatalogHomeCategory(categories, categoryId);
+    return node ? nonEmptyCatalogCategories(node.children) : [];
+  }, [cachedHome?.categories, categoryId, homeQuery.data?.categories]);
 
   const preview = useEntityPreview("product", {
     responsiveInspector: true,
@@ -92,23 +120,38 @@ export function CategoryCatalogView({
         title={preview.preview?.name ?? "Product"}
         onClose={preview.closePreview}
       >
-        <CatalogTables
-          tables={catalogQuery.data.tables}
-          headingAs={headingAs}
-          selectedRowId={
-            preview.isInspectorOpen ? (preview.preview?.id ?? null) : null
-          }
-          onOpen={handleOpenRow}
-        />
+        <Stack gap="lg" className="max-w-full min-w-0">
+          <CatalogTables
+            tables={catalogQuery.data.tables}
+            headingAs={headingAs}
+            selectedRowId={
+              preview.isInspectorOpen ? (preview.preview?.id ?? null) : null
+            }
+            onOpen={handleOpenRow}
+          />
+          {subcategories.length > 0 ? (
+            <Section
+              data-slot="catalog-subcategories"
+              title="Subcategories"
+              headingAs={headingAs}
+              className="max-w-full min-w-0"
+            >
+              <CatalogCategoryTiles
+                categories={subcategories}
+                onSelectCategory={onSelectSubcategory}
+              />
+            </Section>
+          ) : null}
+        </Stack>
       </FloatingInspectorLayout>
     );
   }
 
-  if (homeQuery.isPending) {
+  if (canHaveSubcategories && homeQuery.isPending) {
     return <CatalogLoading surface={surface} />;
   }
 
-  if (homeQuery.isError) {
+  if (canHaveSubcategories && homeQuery.isError) {
     return (
       <ErrorDisplay
         title="subcategories"
@@ -117,9 +160,6 @@ export function CategoryCatalogView({
       />
     );
   }
-
-  const node = findCatalogHomeCategory(homeQuery.data.categories, categoryId);
-  const subcategories = node ? nonEmptyCatalogCategories(node.children) : [];
 
   if (subcategories.length > 0) {
     return (
@@ -143,6 +183,9 @@ export const ProductCategoryCatalogSlot: DetailSlotComponent<
     <CategoryCatalogView
       categoryId={record.id}
       groupOnly={record.groupOnly}
+      subtreeProductCount={
+        fieldValueOf(record.fields.productCount) ?? undefined
+      }
       surface="detail"
       headingAs="h3"
     />

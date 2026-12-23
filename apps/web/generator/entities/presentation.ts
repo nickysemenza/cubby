@@ -1373,6 +1373,7 @@ export const compilePresentation = (
           ? ["timeline" as const]
           : []),
       ],
+      viewSwitcher: list.viewSwitcher,
       viewAliases: list.viewAliases,
       totals: list.totals,
       evidenceMetrics: list.evidenceMetrics,

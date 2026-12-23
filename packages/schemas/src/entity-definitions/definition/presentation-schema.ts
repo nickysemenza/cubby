@@ -450,6 +450,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
       .strictObject({
         /** The first view is the default; `table` when omitted. */
         views: z.array(listViewSchema).min(1).optional().default(["table"]),
+        /** Show a segmented view switcher in the list header instead of Display › Layout. */
+        viewSwitcher: flag(false),
         /** URL-compatible aliases for retired view ids, mapped before rendering. */
         viewAliases: z
           .record(nonEmptyString(), nonEmptyString())
@@ -756,6 +758,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           rowCommand,
           swipe,
           views,
+          viewSwitcher,
           viewAliases,
           totals,
           evidenceMetrics,
@@ -773,6 +776,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
         }) => ({
           savedViews,
           views,
+          viewSwitcher,
           viewAliases,
           totals,
           evidenceMetrics,
