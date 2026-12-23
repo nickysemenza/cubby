@@ -3823,6 +3823,29 @@ Visa ending in 5555 $20.00`;
         },
       );
 
+      it("reads no order history when another member uses the known order's card", async () => {
+        const { home, code } = await searching();
+        const partner = await partnerOf(home);
+        await q()
+          .update(financialAccount)
+          .set({
+            authorizedUsers: [
+              {
+                ledgerPartyId: parseShortcodeFor(
+                  "ledgerParty",
+                  partner.party.shortcode,
+                ),
+                validFrom: null,
+                validTo: null,
+              },
+            ],
+          });
+        expect(await readKnown(home.primary, code)).toMatchObject({
+          status: "failed",
+          errorCode: "login_unproven",
+        });
+      });
+
       it.each([
         ["did not reach its list", "30 days"],
         ["did not reach its list", "its member starts a Run there"],

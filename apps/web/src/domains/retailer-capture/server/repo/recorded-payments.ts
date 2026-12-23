@@ -115,7 +115,8 @@ export async function onAnothersCard(
  * that another member alone uses.
  *
  * Returns whether that card is the member's alone, as only then it shows whose
- * store account this is.
+ * store account this is, and whether one final charge of the whole total on the
+ * page's one card is all that was paid.
  */
 export async function checkRecordedPayment(
   tx: Database,
@@ -157,6 +158,19 @@ export async function checkRecordedPayment(
       "payments",
     );
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
+  const isFinal = payments.every(
+    ({ status, paidAt }) =>
+      status === "posted" || isOldObserved(status, paidAt),
+  );
+  const paidInFull =
+    isFinal &&
+    cardEndings.length === 1 &&
+    payments.length === 1 &&
+    payments.every(
+      ({ known, chargeMinor }) =>
+        paidByCard(known) && chargeMinor === totalMinor,
+    ) &&
+    paid === totalMinor;
   // The day a mail came says less about the order's day than a printed one.
   const window =
     orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
@@ -207,13 +221,7 @@ export async function checkRecordedPayment(
     );
   if (
     (yearInferred || tenderInferred || totalEstimated) &&
-    (!payments.length ||
-      paid !== totalMinor ||
-      (totalEstimated &&
-        payments.some(
-          ({ status, paidAt }) =>
-            status !== "posted" && !isOldObserved(status, paidAt),
-        )))
+    (!payments.length || paid !== totalMinor || (totalEstimated && !isFinal))
   )
     refuse(
       "needs_member",
@@ -245,6 +253,6 @@ export async function checkRecordedPayment(
       (await resolveAccountPurchaserId(tx, account, paidAt)) !==
         proof?.ledgerPartyId
     )
-      return false;
-  return true;
+      return { namesAccount: false, paidInFull };
+  return { namesAccount: true, paidInFull };
 }

@@ -125,6 +125,7 @@ import {
   expense,
   expenseAttribution,
   externalSource,
+  financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   image,
@@ -5759,6 +5760,160 @@ Manage your subscription in your account settings.`,
       ]);
       await undo(target.id, receipt.receiptRef);
       expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    describe("when the readers' own words on the payment are in doubt", () => {
+      type Bank = {
+        status?: BankStatus;
+        /** The whole charge, where only part of it paid this purchase. */
+        charge?: number;
+        cards?: string[];
+        paid?: number;
+      };
+      const idle = { tenderNotes: ["Bought with Shop", "You saved $3.00"] };
+      const unlabelled = { tender: "not_printed" as const };
+      const unpriced = { payments: [{ ...claim.payments[0]!, amount: null }] };
+      const wordless = {
+        payments: [
+          { ...claim.payments[0]!, label: "Visa", cardLastFour: null },
+        ],
+      };
+      it.each<[string, string, Partial<Claim>, Reading, Bank?, string?]>([
+        ["applied", "idle notes in the claim", idle, {}],
+        ["applied", "idle notes in the reading", {}, idle],
+        ["applied", "a listed card called not printed", {}, unlabelled],
+        [
+          "applied",
+          "both, without its amount",
+          idle,
+          { ...unlabelled, ...unpriced },
+        ],
+        [
+          "applied",
+          "an old charge the bank never posted",
+          idle,
+          {},
+          { status: "observed" },
+        ],
+        [
+          "order_unclear",
+          "a gift card note",
+          { tenderNotes: ["Gift card applied"] },
+          {},
+        ],
+        [
+          "order_unclear",
+          "a part payment note",
+          {},
+          { tenderNotes: ["Paid partly by card"] },
+        ],
+        [
+          "order_unclear",
+          "a split note",
+          { tenderNotes: ["Split between two cards"] },
+          {},
+        ],
+        [
+          "order_unclear",
+          "a cash balance note",
+          { tenderNotes: ["Rest from Shop Cash"] },
+          {},
+        ],
+        [
+          "order_unclear",
+          "a split label",
+          {},
+          { tender: "split_or_stored_value" },
+        ],
+        ["order_unclear", "a pending charge", idle, {}, { status: "pending" }],
+        [
+          "order_unclear",
+          "a charge for more than this",
+          idle,
+          {},
+          { charge: 30 },
+        ],
+        [
+          "order_unclear",
+          "two printed cards",
+          idle,
+          {},
+          { cards: ["4242", "1111"] },
+          `${pageText()}\nVisa ending in 1111`,
+        ],
+        [
+          "order_unclear",
+          "a card Cubby does not know",
+          idle,
+          {},
+          { cards: [] },
+        ],
+        [
+          "order_unclear",
+          "no printed digits",
+          { ...idle, ...wordless },
+          wordless,
+          {},
+          pageText().replace(" ending in 4242", ""),
+        ],
+        [
+          "order_unclear",
+          "a printed gift card",
+          idle,
+          {},
+          {},
+          `${pageText()}\nGift card applied`,
+        ],
+        ["total_differs", "a charge below the total", idle, {}, { paid: 15 }],
+      ])(
+        "answers %s for %s",
+        async (
+          answer,
+          _what,
+          claimed,
+          reading,
+          bank = {},
+          text = pageText(),
+        ) => {
+          const home = await household();
+          const target = await bankPurchase(home, {
+            orderId: ORDER,
+            status: bank.status,
+            amount: bank.paid,
+          });
+          if (bank.charge)
+            await q()
+              .update(financialTransaction)
+              .set({ amount: moneyToMinor(bank.charge) });
+          if (bank.cards)
+            await q()
+              .update(financialAccount)
+              .set({
+                cardNumbers: bank.cards.map((last4) => ({
+                  last4,
+                  kind: "primary",
+                  validFrom: null,
+                  validTo: null,
+                  note: null,
+                })),
+              });
+          const mail = await receive(home, target, { text });
+          const before = await stateOf(target.id);
+          const { itemize } = await repairRun(home, target, { reading });
+          const result = await itemize({
+            ...mail.cite,
+            order: { ...claim, ...claimed },
+          });
+          expect("reason" in result ? result.reason : result.status).toBe(
+            answer,
+          );
+          expect(await lines(target.id)).toMatchObject(
+            answer === "applied" ? ITEMS : [{}],
+          );
+          if ("receiptRef" in result) await undo(target.id, result.receiptRef);
+          expect(await stateOf(target.id)).toEqual(before);
+        },
+      );
     });
 
     it("dates an order without a printed day by the day its mail came", async () => {

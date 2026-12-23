@@ -133,7 +133,7 @@ async function ownOrderPage(
       proof: { cardAgreed: true, ledgerPartyId },
     };
     const order = { orderedAt, totalMinor };
-    return (await checkRecordedPayment(db, target, reading, order))
+    return (await checkRecordedPayment(db, target, reading, order)).namesAccount
       ? page
       : null;
   } catch (error) {

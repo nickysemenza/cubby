@@ -830,6 +830,9 @@ export function previewOnlyReasons(
 }
 
 const CLEAN_TENDERS = new Set(["card", "bank", "wallet"]);
+/** A part of the total, or value that is not the bank's. */
+const PART_PAID =
+  /\b(?:split|part(?:s|ly|ial(?:ly)?)?|remain(?:der|ing)|rest|balance|redeem(?:ed)?|credits?(?! card)|instal?lments?)\b/iu;
 const NON_CARD_LABEL =
   /\b(cash|cheque|check|money ?order|cod|cash on delivery|pay on delivery)\b/iu;
 
@@ -838,9 +841,14 @@ const NON_CARD_LABEL =
  * card, wallet or bank payment whose printed amount is the whole total, and
  * nothing mentions a gift card, points, store credit or a refund. A
  * `single_payment` label with no printed payment, or a payment with no
- * amount, is not evidence: the order is not clean.
+ * amount, is not evidence: the order is not clean. Once the bank shows that
+ * this payment was the whole total, a label that misses it and a note that
+ * names no other money ("Bought with Shop") say nothing.
  */
-export function tenderClean(order: BrowserExtractedOrder): boolean {
+export function tenderClean(
+  order: BrowserExtractedOrder,
+  paidInFull = false,
+): boolean {
   if (order.refunds.length || order.total === null) return false;
   const [only] = order.payments;
   if (
@@ -857,8 +865,15 @@ export function tenderClean(order: BrowserExtractedOrder): boolean {
   )
     return false;
   return (
-    order.tender === "single_payment" &&
-    order.tenderNotes.length === 0 &&
+    (order.tender === "single_payment" ||
+      (paidInFull && order.tender === "not_printed")) &&
+    order.tenderNotes.every(
+      (note) =>
+        paidInFull &&
+        ![TENDER_PATTERN, NON_CARD_LABEL, PART_PAID].some((other) =>
+          other.test(note),
+        ),
+    ) &&
     !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
     !order.lines.some(isTenderLine)
