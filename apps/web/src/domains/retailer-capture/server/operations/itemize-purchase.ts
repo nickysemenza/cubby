@@ -74,6 +74,7 @@ import {
   checkReadingsAgree,
   checkStoredPage,
   ItemizationRefused,
+  printsNumber,
   provenCard,
   readingsGiveCard,
   refuse,
@@ -523,13 +524,27 @@ async function checkRequest(
   };
 }
 
+/** A reading without a warning the server settled itself. It must say nothing
+ * else. Warnings are all that lowers this reader's confidence. */
+function withoutWarning(read: BrowserExtractedOrder, settled: RegExp) {
+  const warnings = read.warnings.filter((warning) => !settled.test(warning));
+  return !warnings.length && read.warnings.length
+    ? { ...read, warnings, confidence: "high" as const }
+    : { ...read, warnings };
+}
+const NO_NUMBER =
+  /^(?:the )?order (?:number|id) (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
+
 /** The reader leaves out an invoice's number and a day not printed. The
  * recorded number, and the received day, stand for them. */
 const withMailFacts = (
   read: BrowserExtractedOrder,
   known: Pick<BrowserExtractedOrder, "orderId" | "orderedAt">,
+  page: Parameters<typeof printsNumber>[0],
 ) => ({
-  ...read,
+  ...(!read.orderId && known.orderId && printsNumber(page, known.orderId)
+    ? withoutWarning(read, NO_NUMBER)
+    : read),
   orderId: read.orderId ?? known.orderId,
   orderedAt: read.orderedAt ?? known.orderedAt,
 });
@@ -573,10 +588,14 @@ async function writeItemization(
   const order = claimAsExtraction(request.order);
   const read = withWholePayment(
     mail
-      ? withMailFacts(reading.order, {
-          orderId: target.orderId,
-          orderedAt: facts.yearInferred ? order.orderedAt : null,
-        })
+      ? withMailFacts(
+          reading.order,
+          {
+            orderId: target.orderId,
+            orderedAt: facts.yearInferred ? order.orderedAt : null,
+          },
+          page,
+        )
       : reading.order,
   );
   checkReadingsAgree(order, read, facts);

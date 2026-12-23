@@ -353,6 +353,10 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
+/** Whether the page's text prints exactly this order number. */
+export const printsNumber = (page: BrowserCommandObservation, id: string) =>
+  prints(words(page.text), words(id));
+
 /** Whether the page prints this amount anywhere, also in its title. */
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));

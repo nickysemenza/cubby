@@ -3135,6 +3135,61 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
     });
 
+    it.each<[string, string, string[], MailShape?, (string | null)?]>([
+      ["applied", "that its number is missing", ["Order number is missing"]],
+      [
+        "order_unclear",
+        "that and another doubt at once",
+        ["Order number is missing and an item is cut off"],
+      ],
+      [
+        "order_unclear",
+        "that beside another doubt",
+        ["order number missing", "Order pending"],
+      ],
+      [
+        "order_unclear",
+        "that where only the subject has it, and the text a longer one",
+        ["Order number is missing"],
+        {
+          subject: `Receipt ${ORDER}`,
+          text: pageText().replace(`Order # ${ORDER}`, `Invoice # ${ORDER}2`),
+        },
+      ],
+      [
+        "not_printed",
+        "that where only a longer one is printed",
+        ["Order number is missing"],
+        {
+          text: pageText().replace(`Order # ${ORDER}`, `Invoice # ${ORDER}-2`),
+        },
+      ],
+      [
+        "readings_disagree",
+        "that for a purchase without a number",
+        ["Order number is missing"],
+        {},
+        null,
+      ],
+    ])(
+      "answers %s when the reader says of an invoice %s",
+      async (answer, _what, warnings, shape, orderId = ORDER) => {
+        const home = await household();
+        const target = await bankPurchase(home, {
+          orderId: orderId ?? undefined,
+        });
+        const mail = await receive(home, target, {
+          text: pageText().replace("Order #", "Invoice #"),
+          ...shape,
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderId: null, confidence: "low", warnings },
+        });
+        const result = await itemize(mail.cite);
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
     /** The mail import gave up on this one: it found no order in it. */
     const GIVEN_UP = {
       linked: false,
