@@ -1971,13 +1971,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("lines"),
       honest: { ...PAID_12, lines: [item("Crew Neck T-Shirt Navy / M", 12)] },
     },
-    "a longer title's first words": {
-      page: receipt("Pine mug lid\n$20.00\nRelated: Pine mug"),
-      reading: { lines: [read("Pine mug lid", 20)] },
-      wrong: ONE_MUG,
-      refused: disagree("lines"),
-      honest: { lines: [item("Pine mug lid", 20)] },
-    },
     "two of one item as one at the struck price": {
       page: receipt("Pine mug\n$20.00\n$12.00\nPine mug\n$8.00"),
       reading: { lines: [read("Pine mug", 12), read("Pine mug", 8)] },
@@ -2047,20 +2040,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("orderId"),
       honest: ONE_MUG,
     },
-    "a name that goes on in the next line": {
-      page: receipt("Mug\nWarmer\n$20.00"),
-      reading: { lines: [read("Mug Warmer", 20)] },
-      wrong: { lines: [item("Mug", 20)] },
-      refused: disagree("lines"),
-      honest: { lines: [item("Mug Warmer", 20)] },
-    },
-    "a recommendation that starts like the item": {
-      page: receipt("Pine mug lid\n$20.00\nRelated\nPine mug\nLid organizer"),
-      reading: { lines: [read("Pine mug lid", 20)] },
-      wrong: ONE_MUG,
-      refused: disagree("lines"),
-      honest: { lines: [item("Pine mug lid", 20)] },
-    },
     "a weight without its number": {
       page: receipt("Pine nuts\n1 kg\n$20.00"),
       reading: { lines: [{ ...read("Pine nuts", 20, 1), unit: "kg" }] },
@@ -2126,15 +2105,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       reading: { lines: [read("Pine mug", 20)] },
       wrong: ONE_MUG,
       refused: { reason: "not_printed", field: "orderedAt" },
-    },
-    "a recommendation that spells the item over two lines": {
-      page: receipt(
-        "Mug Warmer / Coaster\n$20.00\nRelated\nMug\nWarmer / Coaster",
-      ),
-      reading: { lines: [read("Mug Warmer / Coaster", 20)] },
-      wrong: { lines: [item("Mug", 20)] },
-      refused: disagree("lines"),
-      honest: { lines: [item("Mug Warmer / Coaster", 20)] },
     },
     "an item's name that starts like the charge": {
       page: receipt("Shipping boxes\n$12.00\nShipping & handling\n$8.00"),
@@ -2305,6 +2275,79 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(reads).toHaveLength(1);
     },
   );
+
+  it.each<[string, string, string[], string[], string[] | null, number?]>([
+    [
+      "the reader's longer title",
+      "Mug\nWarmer\n$20.00",
+      ["Mug"],
+      ["Mug Warmer"],
+      ["Mug Warmer"],
+    ],
+    [
+      "the claim's longer title, on one line",
+      "Mug\nWarmer\n$20.00",
+      ["Mug\nWarmer"],
+      ["Warmer"],
+      ["Mug Warmer"],
+    ],
+    [
+      "a title that goes on, beside another item",
+      "Mug\nWarmer\n$12.00\nOak tray\n$8.00",
+      ["Oak tray", "Mug"],
+      ["Mug Warmer", "Oak tray"],
+      ["Mug Warmer", "Oak tray"],
+      12,
+    ],
+    [
+      "no part of a word",
+      "Pine mugs\n$20.00\nRelated: Pine mug",
+      ["Pine mug"],
+      ["Pine mugs"],
+      null,
+    ],
+    [
+      "no title the page does not print",
+      "Mug\nBlue\nWarmer\n$20.00",
+      ["Mug"],
+      ["Mug Warmer"],
+      null,
+    ],
+    [
+      "no count in a title",
+      "Mug\nQty: 1\n$20.00",
+      ["Mug"],
+      ["Mug Qty: 1"],
+      null,
+    ],
+    [
+      "no part of a title when two items cost the same",
+      "Mug\nWarmer\n$10.00\nMug\nBlue\n$10.00",
+      ["Mug", "Mug Blue"],
+      ["Mug Warmer", "Mug Blue"],
+      null,
+      10,
+    ],
+  ])("books %s", async (_what, items, claimed, seen, booked, mug = 20) => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const priced = (titles: string[]) =>
+      titles.map((title) =>
+        item(title, /tray|Blue/u.test(title) ? 20 - mug : mug),
+      );
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt(items) },
+      reading: {
+        lines: claimAsExtraction({ ...claim, lines: priced(seen) }).lines,
+      },
+    });
+    const order = { ...claim, lines: priced(claimed) };
+    const { status } = await itemize({ order });
+    const names = (await lines(target.id)).map(({ name }) => name);
+    expect([status, names]).toEqual(
+      booked ? ["applied", booked] : ["refused", [home.vendor.name]],
+    );
+  });
 
   // Both readings are the same and wrong. Money or the page still refuses.
   const noEnding = {
@@ -4144,6 +4187,13 @@ Manage your subscription in your account settings.`,
         payments: [visa(11, { label: "Apple Card", cardLastFour: null })],
       },
     };
+    /** How the real reader answers such a receipt, though it prints no total. */
+    const MADE_UP: Reading = {
+      total: 11,
+      warnings: [],
+      confidence: "high",
+      tender: "single_payment",
+    };
     const deducted = (label: string) => ({
       text: receipt(`$16.00\nSubtotal\n$16.00\n${label}\n-$5.00`),
       order: {
@@ -4179,6 +4229,20 @@ Manage your subscription in your account settings.`,
         `a document number and an address, read as "${warning}"`,
         { ...subscription, reading: { warnings: [warning] } },
       ]),
+      ["applied", "a total the reader made up", { reading: MADE_UP }],
+      [
+        "readings_disagree",
+        "a made-up total beside another amount",
+        {
+          text: receipt(undefined, "Amount charged $25.00"),
+          reading: MADE_UP,
+        },
+      ],
+      [
+        "needs_member",
+        "a made-up total and a pending charge",
+        { reading: MADE_UP, status: "pending" },
+      ],
       [
         "applied",
         "the same price for the renewal",

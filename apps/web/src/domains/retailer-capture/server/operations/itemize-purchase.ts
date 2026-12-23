@@ -78,6 +78,7 @@ import {
   type PageFacts,
   isLabelled,
   printsOnly,
+  printsTotal,
   provenCard,
   readingsGiveCard,
   refuse,
@@ -544,12 +545,13 @@ const NO_TOTAL =
 
 /** A plain receipt's one card payment is its total: the items equal its one
  * printed subtotal, the charges make up the rest, nothing is deducted, and it
- * prints no other card or amount. The bank's final charge must then match. */
+ * prints no other card or amount. The bank's final charge must then match. A
+ * total the reader gives without one on the page counts for nothing. */
 function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
+  if (printsTotal(facts)) return read;
   const [paid, ...more] = read.payments;
   const order = { ...read, total: paid?.amount ?? null };
   if (
-    read.total !== null ||
     paid?.tender !== "card" ||
     more.length ||
     facts.cardEndings.length > 1 ||
@@ -557,7 +559,7 @@ function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
     [...read.lines, ...read.charges].some(({ amount }) => amount! < 0) ||
     !printsOnly(facts, order)
   )
-    return read;
+    return { ...read, total: null };
   if (read.tender === "not_printed") order.tender = "single_payment";
   return withoutWarning(order, NO_TOTAL);
 }
@@ -611,19 +613,19 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const order = claimAsExtraction(request.order);
+  const claimed = claimAsExtraction(request.order);
   const stated = mail
     ? withMailFacts(
         withPaidTotal(reading.order, facts),
         {
           orderId: target.orderId,
-          orderedAt: facts.yearInferred ? order.orderedAt : null,
+          orderedAt: facts.yearInferred ? claimed.orderedAt : null,
         },
         facts,
       )
     : reading.order;
   const read = withWholePayment(stated);
-  checkReadingsAgree(order, read, facts);
+  const order = checkReadingsAgree(claimed, read, facts);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -651,7 +653,7 @@ async function writeItemization(
           payments.some((payment) => payment.amount === null),
         ),
         totalEstimated:
-          reading.order.total === null ||
+          (mail !== null && !printsTotal(facts)) ||
           [request.order, stated].some(isOnlyEstimated),
         proof: card
           ? {

@@ -1179,6 +1179,7 @@ export const claimAsExtraction = (
     merchantName: null,
     lines: order.lines.map((line) => ({
       ...line,
+      title: line.title.replace(/\s+/gu, " "),
       sku: null,
       sourceBlockIds: [],
       productLinkId: null,

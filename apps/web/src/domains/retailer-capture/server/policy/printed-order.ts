@@ -190,6 +190,8 @@ const OTHER_DAY =
 /** A labelled size, color or option printed under an item's name. */
 const VARIANT_LINE =
   /^(?:size|colou?r|style|variant|option|material|pack)\s*:/u;
+/** What belongs beside an item's title, not in it. */
+const COUNT_OR_PRICE = /\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u;
 /** The words store charges are named with. An item's name has others. */
 const CHARGE_WORDS = new Set(
   "shipping handling delivery standard express ground free sales tax taxes estimated state local county city fee fees service discount discounts savings promo promotion coupon tip gratuity and".split(
@@ -353,6 +355,10 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
+/** Whether any line names a total. A subtotal is none. */
+export const printsTotal = ({ lines }: PageFacts) =>
+  lines.some((line) => /(?<!sub[- ]?)totals?\b/u.test(line));
+
 /** Whether a page prints the order's subtotal on a line of its own, no other
  * sum or balance, and no money besides the order's own amounts. */
 export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
@@ -367,7 +373,7 @@ export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
   ].map((value) => toCents(value ?? Number.NaN));
   return (
     amountsIn(own)[0] === toCents(order.subtotal ?? Number.NaN) &&
-    !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(
+    !/\b(?:sub[- ]?totals?|due|owed|charged|balance|paid)\b/u.test(
       text.replace(own, ""),
     ) &&
     amountsIn(text).every((amount) => known.includes(amount))
@@ -460,7 +466,7 @@ export function checkStoredPage(
   for (const line of order.lines) {
     amount("lines", line.amount, line.unitPrice);
     const title = words(line.title);
-    if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(title))
+    if (COUNT_OR_PRICE.test(title))
       missing("lines", "an item's title together with its count or price");
     if (!prints(text, title)) missing("lines", "one of the stated titles");
     if (line.unit && line.quantity === null)
@@ -584,9 +590,10 @@ function sameEntries<T>(
 }
 
 /**
- * One reading may add the variant the page prints on the line under the item's
- * name. That line must label the variant: "Color: Navy" may follow the shirt,
- * but "Mug" above "Warmer / Coaster" is not the "Mug Warmer / Coaster".
+ * Where two items cost the same, one reading may only add the variant the page
+ * prints on the line under the item's name. That line must label the variant:
+ * "Color: Navy" may follow the shirt, but "Mug" above "Warmer / Coaster" is not
+ * the "Mug Warmer / Coaster".
  */
 function sameTitle(lines: readonly string[], left: string, right: string) {
   const [short, long] = [tokens(left), tokens(right)].toSorted(
@@ -650,7 +657,8 @@ export const readingsGiveCard = (
       }),
   );
 
-/** Refuse unless both readings are one order, paid with a card on the page. */
+/** Refuse unless both readings are one order, paid with a card on the page.
+ * Returns the claim, with the fuller title of each item. */
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
@@ -686,9 +694,31 @@ export function checkReadingsAgree(
   const count = (line: BrowserExtractedOrder["lines"][number]) =>
     line.quantity ?? (unit(line.unit) ? null : 1);
   type Line = BrowserExtractedOrder["lines"][number];
+  /** The longer of both titles, if one holds the other as whole words. Only a
+   * price no other item has can tell which line is meant. */
+  const fuller = ({ title, amount }: Line) => {
+    const [right, ...more] = read.lines.filter((line) =>
+      cents(amount, line.amount),
+    );
+    if (!right || more.length || COUNT_OR_PRICE.test(words(right.title)))
+      return null;
+    const [short, long] =
+      tokens(right.title).length > tokens(title).length
+        ? [title, right.title]
+        : [right.title, title];
+    return ` ${tokens(long)} `.includes(` ${tokens(short)} `) &&
+      prints(lines.join(" "), words(right.title))
+      ? long.replace(/\s+/gu, " ").trim()
+      : null;
+  };
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
-    ["title", (left, right) => sameTitle(lines, left.title, right.title)],
+    [
+      "title",
+      (left, right) =>
+        sameTitle(lines, left.title, right.title) ||
+        (cents(left.amount, right.amount) && fuller(left) !== null),
+    ],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
     ["price", (left, right) => cents(left.amount, right.amount)],
@@ -743,4 +773,11 @@ export function checkReadingsAgree(
   for (const payment of [...claimed.payments, ...read.payments])
     if (endingsOf(payment).some((ending) => !cardEndings.includes(ending)))
       missing("payments", "the stated card's last digits");
+  return {
+    ...claimed,
+    lines: claimed.lines.map((line) => ({
+      ...line,
+      title: fuller(line) ?? line.title,
+    })),
+  };
 }
