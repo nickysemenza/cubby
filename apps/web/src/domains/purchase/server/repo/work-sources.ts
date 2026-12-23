@@ -2,6 +2,7 @@ import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy"
 import { and, or, sql, type SQL } from "drizzle-orm";
 
 import { unattendedSwitchHint } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { waitingForChrome } from "~/domains/retailer-capture/server/repo/repair-retry";
 import { stoppedAccounts } from "~/domains/retailer-capture/server/repo/store-stops";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, vendor } from "~/server/db/schema";
@@ -61,7 +62,8 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
     return {
       from: sql`${targetTable}
         JOIN ${purchase} ON ${purchase.id} = ${targetTable}.id
-        JOIN ${vendor} ON ${vendor.id} = ${purchase.vendorId} AND ${notDeleted(vendor)}`,
+        JOIN ${vendor} ON ${vendor.id} = ${purchase.vendorId} AND ${notDeleted(vendor)}
+        LEFT JOIN work_waiting_chrome waiting ON waiting.id = ${purchase.id}`,
       eligible: undefined,
       ctes: [
         targets,
@@ -70,11 +72,15 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
           name: "work_stopped_accounts",
           sql: sql`SELECT * FROM ${stoppedAccounts} stopped`,
         },
+        {
+          name: "work_waiting_chrome",
+          sql: sql`SELECT * FROM ${waitingForChrome} waiting`,
+        },
       ],
       columns: {
         reason: sql`CASE WHEN ${needsSignIn}
           THEN 'Needs sign-in. This store asked Cubby to sign in, so Cubby stopped reading its orders. Sign in there in Chrome, then choose Investigate in Chrome on one of its purchases. '
-          ELSE '' END || ${LIST_ITEMS}`,
+          ELSE coalesce(waiting.reason, '') END || ${LIST_ITEMS}`,
         id: sql`${purchase.shortcode}`,
         name: sql`coalesce(${purchase.displayLabel}, ${vendor.name})`,
         date: sql`${purchase.date}`,

@@ -106,6 +106,7 @@ import {
 } from "../repo/purchase-scope";
 import { mayContinue } from "../repo/repair-admission";
 import { currentReceiptStart } from "../repo/repair-receipt";
+import { BROWSER_AWAY } from "../repo/repair-retry";
 import { repairLeftWork } from "../repo/repair-writes";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -727,9 +728,7 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 // ---- Pi -> Server browser command queue ----------------------------------
 
-/** No browser took the page, unlike one that was slow or failed. A claim always
- * moves `updatedAt`, also one whose lease has lapsed since. */
-const BROWSER_AWAY = "browser_away";
+/** A claim always moves `updatedAt`, also one whose lease has lapsed since. */
 const expiry = (away: string, slow: string) =>
   sql<string>`CASE WHEN ${browserAgentCommand.status} = ${browserCommandStatus.enum.pending}
     AND ${browserAgentCommand.updatedAt} = ${browserAgentCommand.createdAt} THEN ${away} ELSE ${slow} END`;

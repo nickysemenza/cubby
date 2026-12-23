@@ -32,6 +32,7 @@ import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 import { completedObservations } from "./repair-receipt";
+import { waitingForChrome } from "./repair-retry";
 import { readRunRepairWrites } from "./repair-writes";
 import { readMemberSettings } from "./settings";
 import { checkImportOffers } from "./unassigned-orders";
@@ -304,6 +305,11 @@ export async function reviewedProposal(
   generation: string,
   proposal: BrowserRepairProposalPayload,
 ): Promise<BrowserRepairProposalPayload> {
+  const [away] = await repositoryQueries(db)
+    .select({ reason: sql<string>`waiting.reason` })
+    .from(sql`${waitingForChrome} waiting`)
+    .where(sql`waiting."lastRun" = ${runId}`);
+  if (away) return { ...proposal, summary: away.reason.trim() };
   if (!proposal.findings.some((f) => f.missingOrder && f.sourceUrl))
     return proposal;
   const observations = await completedObservations(db, runId, generation);

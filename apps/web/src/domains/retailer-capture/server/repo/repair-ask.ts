@@ -19,6 +19,7 @@ import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import { captureProductExpectedSql } from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
+import { ASKED } from "./repair-retry";
 
 /** What a member can answer: save the order's page, choose the item's
  * Product, or leave the purchase as it is. */
@@ -101,7 +102,6 @@ const stored = z.object({
 export const readRepairAsks = (metadata: Record<string, unknown> | null) =>
   metadata?.repairAsks ? stored.parse(metadata) : null;
 
-const ASKED = "browser.repair_ask";
 const askedAbout = repairAsk.pick({
   slot: true,
   purchaseShortcode: true,

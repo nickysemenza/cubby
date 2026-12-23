@@ -40,12 +40,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  financialTransactionAllocation,
-  purchase,
-  run,
-  vendorAccount,
-} from "~/server/db/schema";
+import { purchase, run, vendorAccount } from "~/server/db/schema";
 
 import type { loadRepairRun } from "../operations/browser-command-lifecycle";
 import {
@@ -62,10 +57,10 @@ import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { orderLeads, searchFacts, searchInput } from "./history-walk";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
 import { memberOwnsPurchase } from "./purchase-scope";
+import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
 import { readMemberSettings } from "./settings";
 import { resolveStoreVendor } from "./store-resolver";
 
-const WINDOW_DAYS = 30;
 export const CANDIDATE_LIMIT = 50;
 
 export const openRun = inArray(run.status, [
@@ -78,10 +73,6 @@ export const openRun = inArray(run.status, [
 
 export type Browser = { grantId: string; member: CaptureMember };
 
-const recorded = outer(purchase.id);
-/** Whether a payment for the purchase is recorded. */
-export const paid = sql<boolean>`EXISTS (SELECT 1 FROM ${financialTransactionAllocation} paid
-  WHERE paid."purchaseId" = ${recorded} AND ${notDeleted("paid")})`;
 const connected = (grantId: string) =>
   sql`EXISTS (SELECT 1 FROM ${browserCompanionGrant}
     WHERE ${browserCompanionGrant.id} = ${grantId} AND ${browserCompanionGrant.revokedAt} IS NULL)`;
@@ -144,6 +135,10 @@ export function purchasesToRepair(
         AND ${run.trigger} <> ${runTrigger.enum.scheduled})`.mapWith(
           run.endedAt,
         ),
+      // How often no browser took its page: 0 while nothing may try it again.
+      lost: sql<number | null>`(SELECT CASE WHEN tried.due AND NOT tried.over
+          AND tried.browsers <@ ARRAY[${grantId}::text] THEN tried.runs ELSE 0 END
+        FROM ${lostRepairs} tried WHERE tried."purchaseId" = ${purchaseId}::text)`,
     })
     .from(purchase)
     .where(
