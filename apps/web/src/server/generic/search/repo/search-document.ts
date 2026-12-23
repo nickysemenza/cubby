@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { selectImageRepresentationUrl } from "@cubby/schemas/image-summary";
+import { productGroupFacts } from "@cubby/schemas/product-group";
 import {
   embeddableEntities,
   isEmbeddableEntity,
@@ -37,6 +38,7 @@ import {
   getR2PublicUrl,
 } from "~/server/clients/r2-public-url";
 import { Database, type DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   unwrapDb,
@@ -1416,4 +1418,33 @@ export function unindexedSearchDocumentsSql(
   });
   if (terms.length === 0) return sql`0::integer`;
   return sql`(${sql.join(terms, sql` + `)})::integer`;
+}
+
+const searchProductGroupMembershipRowSchema = z.object({
+  shortcode: z.string(),
+  brandId: z.string(),
+  groupKey: z.string(),
+  facts: productGroupFacts,
+});
+
+export async function loadProductGroupMembershipsByShortcode(
+  db: Database,
+  shortcodes: readonly string[],
+) {
+  if (shortcodes.length === 0) return [];
+  return executeSearchDocumentSql(
+    db,
+    searchProductGroupMembershipRowSchema,
+    sql`
+      SELECT p.shortcode, p."brandId"::text AS "brandId",
+        entry."groupKey"::text AS "groupKey",
+        coalesce(entry.facts, '{}'::jsonb) AS facts
+      FROM "Product" p
+      JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
+      WHERE p.shortcode = ANY(${textArrayParam(shortcodes)})
+        AND ${notDeleted("p")}
+        AND p."brandId" IS NOT NULL
+        AND entry."groupKey" IS NOT NULL
+    `,
+  );
 }

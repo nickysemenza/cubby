@@ -1,5 +1,8 @@
 import { displayImagesField } from "@cubby/schemas/display-images";
-import { listChildCountSchema } from "@cubby/schemas/pagination";
+import {
+  listChildCountSchema,
+  listGroupFoldSchema,
+} from "@cubby/schemas/pagination";
 import { z } from "zod";
 
 const childCountRowSchema = z.object({ childCount: listChildCountSchema });
@@ -17,6 +20,23 @@ export const withChildCounts = <Row>(
     return childCount === undefined
       ? row
       : Object.assign({}, row, { childCount });
+  });
+
+const groupFoldRowSchema = z.object({ groupFold: listGroupFoldSchema });
+/**
+ * A folded product-group leader's `groupFold` rollup is a list-row fact only
+ * present on opt-in folded web reads; carry it from each source row onto its
+ * parsed row.
+ */
+export const withGroupFolds = <Row>(
+  parsed: readonly Row[],
+  source: readonly unknown[],
+): Row[] =>
+  parsed.map((row, index) => {
+    const { groupFold } = groupFoldRowSchema.parse(source[index] ?? {});
+    return groupFold === undefined
+      ? row
+      : Object.assign({}, row, { groupFold });
   });
 
 const displayImagesRowSchema = z.object({

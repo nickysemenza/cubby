@@ -191,6 +191,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
         options.nested && projection.nesting !== "flat"
           ? listRootsScope(options.queryClient, options.entity, groupBy)
           : undefined,
+      foldGroups: view === "table" && projection.foldGroups === true,
       groupBy,
     }),
     // Initial rendering must not hold the primary read behind the batch timer;

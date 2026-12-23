@@ -212,6 +212,7 @@ function SectionBand({
   const waiting = section.pending === true && report.count === undefined;
   const workbench = solo && section.workbench;
   const ghost = !workbench && !section.bare && (report.empty || waiting);
+  const bareHidden = Boolean(section.bare && report.empty);
   const titleId = `${section.id}-title`;
   return report.provide(
     <BandContext
@@ -237,7 +238,7 @@ function SectionBand({
         data-span={solo ? "full" : span}
         data-anchor={section.anchor}
         style={order === undefined ? undefined : { order }}
-        hidden={hidden}
+        hidden={hidden || bareHidden}
         className="record-band"
       >
         {section.bare || workbench ? null : (

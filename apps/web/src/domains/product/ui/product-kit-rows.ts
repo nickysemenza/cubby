@@ -1,42 +1,58 @@
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
-type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { ListGroupFold } from "@cubby/schemas/pagination";
 import type { KitComponentRowOut } from "@cubby/schemas/product-components";
 
+import {
+  attachFoldedGroupMeta,
+  foldedGroupRowKey,
+  foldedGroupRowOf,
+  type LoadedFoldedMembers,
+  rowGroupFoldOf,
+} from "~/entity/hooks/use-folded-group-members";
+import {
+  attachTreeStatus,
+  serverTreeStatusOf,
+} from "~/entity/hooks/use-server-tree-children";
+import { rowDisplayCover } from "~/entity/model/row-display-cover";
+
+type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
+
 /**
- * A row in the Products table: a product, or one of a kit's components nested
- * beneath it.
+ * A row in the Products table: an ordinary product, a read-only folded
+ * product-group header whose children are its matching members, or one of a
+ * kit's components nested beneath it.
  *
- * Homogeneous, unlike the wishlist's `WishRow` union — there the children are a
- * different entity, so a Status badge on a Product row would be a category
- * error and the union forces every column to say what it renders. Here a
- * component IS a product, every column means the same thing at both depths, and
- * a union would only make ~25 accessors say `row.item.x` for no gain.
- *
- * ⚠️ Which is exactly why `id` stays the product's real shortcode. The obvious
- * shortcut — namespacing `id` so TanStack keys stay unique — silently poisons
- * every `row.id` read in the table, and the type system CANNOT catch it: a
- * branded shortcode's *input* type is a plain string, so a namespaced id
- * assigns cleanly into every mutation and link. `rowKey` carries the uniqueness
- * instead, and `useEntityList`'s `tree.rowKey` hands it to TanStack.
+ * `id` stays the product's real shortcode at every depth; `rowKey` carries
+ * table-row uniqueness (`group:<leaderId>` for a folded header, `<id>` for an
+ * ordinary product or opened group member, `<kitId>:<id>` for a kit component).
  */
 export type ProductTreeRow = ProductListItem & {
   /**
-   * Unique table row key — the shortcode at top level, `${kitId}:${id}` for a
-   * component. Consumed only by `getRowId`; never a link target or a mutation
-   * argument. A component can sit in several kits (10 do) and also appear as
-   * its own top-level row, so `id` alone is not unique within one page.
+   * Unique table row key consumed only by `getRowId`; never a link target or a
+   * mutation argument.
    */
   rowKey: string;
   /** Present only on a component row; the kit it was nested under. */
   kitParentId?: ProductListItem["id"];
   /** How many of this component one unit of the kit contains. */
   componentQuantity?: number;
+  /** Present only on a read-only folded product-group header row. */
+  foldedGroup?: NonNullable<ListGroupFold>;
   subRows?: ProductTreeRow[];
 };
 
 /** A component row, as opposed to a top-level product. */
 export const isKitComponentRow = (row: ProductTreeRow): boolean =>
   row.kitParentId !== undefined;
+
+/** A read-only folded product-group header row. */
+export const isFoldedGroupRow = (row: ProductTreeRow): boolean =>
+  row.foldedGroup !== undefined || foldedGroupRowOf(row) !== undefined;
+
+/** A synthetic status row (loading / error / load more) under an opened group. */
+export const isProductTreeStatusRow = (row: ProductTreeRow): boolean =>
+  serverTreeStatusOf(row) !== undefined;
 
 /** The table row key; see `ProductTreeRow.rowKey`. */
 export const productTreeRowKey = (row: ProductTreeRow): string => row.rowKey;
@@ -57,37 +73,84 @@ export const groupComponentsByParent = (
   return byParent;
 };
 
+function ordinaryProductRow(
+  item: ProductListItem,
+  componentsByParent: Map<string, KitComponentRowOut[]>,
+): ProductTreeRow {
+  const components = componentsByParent.get(item.id);
+  const row: ProductTreeRow = { ...item, rowKey: item.id };
+  if (!components || components.length === 0) return row;
+  return {
+    ...row,
+    subRows: components.map((component) => ({
+      ...component.product,
+      rowKey: `${item.id}:${component.product.id}`,
+      kitParentId: item.id,
+      componentQuantity: component.quantity,
+    })),
+  };
+}
+
 /**
- * Nest each kit's components as its child rows.
+ * Nest folded product-group headers and kit components.
  *
- * A product with no components gets NO `subRows` key at all, so TanStack's
- * `getCanExpand()` is false and the name column renders its leaf spacer rather
- * than a chevron that opens nothing. That distinction is why this returns the
- * row unchanged instead of attaching an empty array.
- *
- * Components are never given `subRows` themselves: nesting is one level. The
- * write path permits a component to be a kit, but zero are, and a child row
- * would need its own component count to know whether to draw a chevron.
+ * A product with `groupFold` (`count >= 2`) becomes a read-only folded header
+ * row (`rowKey: group:<leaderId>`) that expands in place; its loaded members
+ * render as ordinary rows (with their own kit children if applicable). A group
+ * with only 1 matching member carries no `groupFold` and stays an ordinary row.
  */
 export const buildProductTreeRows = (
   items: readonly ProductListItem[],
   componentsByParent: Map<string, KitComponentRowOut[]>,
+  foldedMembers?: ReadonlyMap<string, LoadedFoldedMembers<ProductListItem>>,
 ): ProductTreeRow[] =>
   items.map((item) => {
-    const components = componentsByParent.get(item.id);
-    const row: ProductTreeRow = { ...item, rowKey: item.id };
-    if (!components || components.length === 0) return row;
-    return {
-      ...row,
-      subRows: components.map((component) => ({
-        ...component.product,
-        rowKey: `${item.id}:${component.product.id}`,
-        kitParentId: item.id,
-        componentQuantity: component.quantity,
-      })),
+    const fold = rowGroupFoldOf(item);
+    if (!fold) return ordinaryProductRow(item, componentsByParent);
+
+    const loaded = foldedMembers?.get(item.id);
+    const memberRows: ProductTreeRow[] = [];
+    if (loaded) {
+      for (const member of loaded.items) {
+        memberRows.push(ordinaryProductRow(member, componentsByParent));
+      }
+      if (loaded.status) {
+        const statusRow: ProductTreeRow = {
+          ...item,
+          rowKey: `${foldedGroupRowKey(item.id)}:status`,
+        };
+        attachTreeStatus(statusRow, loaded.status);
+        memberRows.push(statusRow);
+      }
+    }
+
+    const categoryLabel = item.category?.name ?? null;
+    const brandName = fieldValueOf(item.fields.brandName);
+    const cover = rowDisplayCover(item).image;
+
+    const headerRow: ProductTreeRow = {
+      ...item,
+      rowKey: foldedGroupRowKey(item.id),
+      foldedGroup: fold,
+      ...(memberRows.length > 0 ? { subRows: memberRows } : {}),
     };
+    attachFoldedGroupMeta(headerRow, {
+      ...fold,
+      leaderId: item.id,
+      name: item.name,
+      brandName,
+      categoryLabel,
+      imageUrl: cover?.url ?? null,
+    });
+    return headerRow;
   });
 
 export const productTreeSubRows = (
   row: ProductTreeRow,
 ): ProductTreeRow[] | undefined => row.subRows;
+
+export const productTreeRowCanExpand = (row: {
+  original: ProductTreeRow;
+}): boolean =>
+  isFoldedGroupRow(row.original) ||
+  Boolean(row.original.subRows && row.original.subRows.length > 0);

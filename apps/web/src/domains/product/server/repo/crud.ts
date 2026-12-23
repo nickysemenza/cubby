@@ -248,6 +248,7 @@ import {
 } from "./pricing";
 import { storedEffectivePrice } from "./pricing";
 import { approvedRawReference } from "./produce-reference";
+import { productGroupFoldConfig } from "./product-group-fold";
 import {
   expectedQuantitySql,
   productsWithKnownExits,
@@ -382,6 +383,7 @@ export const productScaffold = listScaffold<
   ProductReadRow
 >("product", product, {
   readSchema: productRepositoryReadSchema,
+  fold: productGroupFoldConfig,
   rows: {
     emailPurchaseLines: emailProductLinesRows,
     sellerMemberships: productSellerMembershipsSql,

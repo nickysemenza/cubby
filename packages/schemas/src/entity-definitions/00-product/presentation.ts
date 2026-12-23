@@ -87,6 +87,13 @@ export const productPresentation = defineEntityPresentation({
     },
     sections: [
       {
+        kind: "slot",
+        id: "product-group",
+        title: null,
+        group: "standalone",
+        surfaces: ["web"],
+      },
+      {
         kind: "relation",
         id: "stocked-at",
         title: "Stocked at",

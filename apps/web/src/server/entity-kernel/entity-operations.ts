@@ -64,6 +64,7 @@ import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels"
 import {
   withChildCounts,
   withDisplayImages,
+  withGroupFolds,
 } from "~/server/generic/list/repo/list-read-adapters";
 import {
   resolveLiveShortcode,
@@ -114,6 +115,8 @@ type EntityListInput<TFilters = unknown> = {
   pagination?: PaginationParams;
   groupBy?: ListGroupBy[];
   nesting?: unknown;
+  foldGroups?: boolean;
+  foldGroupLeaderId?: string;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
 };
@@ -843,6 +846,10 @@ const buildEntityOperations = <
         withListGroupBy(
           Object.assign({}, filters, ids === undefined ? {} : { ids }, {
             nesting,
+            ...(input.foldGroups === true ? { foldGroups: true } : {}),
+            ...(input.foldGroupLeaderId !== undefined
+              ? { foldGroupLeaderId: input.foldGroupLeaderId }
+              : {}),
             resultMembership: input.resultMembership,
           }),
           groupBy,
@@ -854,10 +861,13 @@ const buildEntityOperations = <
       );
       const page = {
         ...rawPage,
-        data: withDisplayImages(
-          withChildCounts(
-            rawPage.data.map((row) =>
-              binding.schemas.repositoryList.parse(row),
+        data: withGroupFolds(
+          withDisplayImages(
+            withChildCounts(
+              rawPage.data.map((row) =>
+                binding.schemas.repositoryList.parse(row),
+              ),
+              rawPage.data,
             ),
             rawPage.data,
           ),
@@ -880,7 +890,10 @@ const buildEntityOperations = <
         entity: binding.entity,
         ...buildPaginatedResponse(
           pagination,
-          withChildCounts(enveloped, mediaPage.data),
+          withGroupFolds(
+            withChildCounts(enveloped, mediaPage.data),
+            mediaPage.data,
+          ),
           mediaPage.count,
           {
             hasNextPage: mediaPage.hasNextPage,

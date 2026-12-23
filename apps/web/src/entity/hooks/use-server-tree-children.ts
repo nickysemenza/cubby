@@ -54,6 +54,15 @@ export const serverTreeStatusOf = (
 ): ServerTreeChildStatus | undefined =>
   typeof row === "object" && row !== null ? statusRows.get(row) : undefined;
 
+/** Register a synthetic status row so `RTable` draws `TreeStatusRow` for it. */
+export const attachTreeStatus = <T extends object>(
+  row: T,
+  status: ServerTreeChildStatus,
+): T => {
+  statusRows.set(row, status);
+  return row;
+};
+
 /**
  * A folded batch of automatic siblings (`list.tree.batch`): the server's
  * rollup, drawn as one row whose expansion pages the batch's members.

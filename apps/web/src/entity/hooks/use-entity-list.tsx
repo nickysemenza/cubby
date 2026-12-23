@@ -57,6 +57,10 @@ import {
 } from "~/entity/filters";
 import { loadSelectionRecords } from "~/entity/hooks/selection-records";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
+import {
+  type LoadedFoldedMembers,
+  useFoldedGroupMembers,
+} from "~/entity/hooks/use-folded-group-members";
 import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
 import {
   serverTreeRowCanExpand,
@@ -209,8 +213,12 @@ export interface EntityListTreeConfig<TData, TRow> {
    * Maps flat server rows to table rows and must be referentially stable. The
    * two row types differ when foreign-entity children are nested under a row.
    */
-  nest: (rows: TRow[]) => TData[];
+  nest: (
+    rows: TRow[],
+    foldedMembers?: ReadonlyMap<string, LoadedFoldedMembers<TRow>>,
+  ) => TData[];
   getSubRows: (row: TData) => TData[] | undefined;
+  getRowCanExpand?: (row: { original: TData }) => boolean;
   expandable?: boolean;
   rowLink?: RowLinkResolver<TData>;
   /**
@@ -326,6 +334,8 @@ export interface UseEntityListOptions<
    * roots and read each expanded row's children. Exclusive with `tree`.
    */
   serverTree?: boolean;
+  /** Opt-in server-side folding of Product groups (web Products list only). */
+  foldGroups?: boolean;
   /** The nested/flat switch a `list.tree.toggle` entity offers. */
   nestToggle?: ServerListWorkbenchModel<TData>["nestToggle"];
   /**
@@ -351,6 +361,8 @@ export interface UseEntityListReturn<
   currentFilters: TFilters;
   mappingsMap: Record<string, UnitMapping[]>;
   data: TRow[];
+  /** Loaded member rows from any expanded folded Product groups. */
+  foldedMemberRows: TRow[];
   requestDelete: (item: TData) => void;
   totalCount: number | undefined;
   unresolvedCount: number | undefined;
@@ -470,6 +482,53 @@ function listReadColumnId(column: { id?: string }): string {
   return accessor?.success ? accessor.data : "";
 }
 
+function buildTreeTableOptions<
+  TData extends BaseListRow,
+  TRow extends BaseListRow,
+>(
+  tree: EntityListTreeConfig<TData, TRow> | undefined,
+  serverTree: boolean,
+  foldGroups: boolean,
+  foldedMembers: ReturnType<typeof useFoldedGroupMembers<TRow>>,
+  treeChildren: {
+    expanded: Record<string, boolean> | true;
+    onExpandedChange: React.Dispatch<
+      React.SetStateAction<Record<string, boolean> | true>
+    >;
+  },
+) {
+  if (tree) {
+    return {
+      getSubRows: tree.getSubRows,
+      ...(tree.getRowCanExpand
+        ? { getRowCanExpand: tree.getRowCanExpand }
+        : {}),
+      // Rows churn on every infinite-scroll page and on every mutation
+      // refetch; TanStack's default would collapse the user's expanded rows.
+      autoResetExpanded: false,
+      ...(foldGroups
+        ? {
+            expanded: foldedMembers.expanded,
+            onExpandedChange: foldedMembers.onExpandedChange,
+          }
+        : {}),
+    };
+  }
+  if (serverTree) {
+    return {
+      getSubRows: serverTreeSubRows<TData>,
+      // Children load after expansion, so `childCount` offers the toggle.
+      getRowCanExpand: serverTreeRowOffersExpansion,
+      // Children arrive after expansion and pages churn; the hook owns
+      // the reset (filters or sort changed), not TanStack's data reset.
+      autoResetExpanded: false,
+      expanded: treeChildren.expanded,
+      onExpandedChange: treeChildren.onExpandedChange,
+    };
+  }
+  return undefined;
+}
+
 export function useEntityList<
   TData extends BaseListRow,
   TFilters extends object,
@@ -483,7 +542,6 @@ export function useEntityList<
 >(
   options: TreeEntityListOptions<TData, TFilters, TRow>,
 ): UseEntityListReturn<TData, TFilters, TRow>;
-
 export function useEntityList<
   TData extends BaseListRow,
   TFilters extends object,
@@ -519,6 +577,7 @@ export function useEntityList<
   summaryOnly,
   tree,
   serverTree = false,
+  foldGroups = false,
   nestToggle,
   subject,
 }: UseEntityListOptions<TData, TFilters, TRow>): UseEntityListReturn<
@@ -724,6 +783,7 @@ export function useEntityList<
     nesting: serverTree
       ? listRootsScope(queryClient, entity, groupBy ?? [])
       : undefined,
+    foldGroups,
     resultMembership,
     summaryOnly,
     // A counted page reports its unresolved membership, and only a result filter
@@ -1114,6 +1174,20 @@ export function useEntityList<
     scope: infiniteResult.scope,
     planFor: infiniteResult.scopedPlan,
   });
+  const foldedMembers = useFoldedGroupMembers<TRow>({
+    enabled: foldGroups,
+    scope: infiniteResult.scope,
+    planFor: infiniteResult.memberPlanFor,
+  });
+  const foldedMemberRows = useMemo(
+    () =>
+      foldGroups
+        ? [...foldedMembers.membersByLeader.values()].flatMap(
+            (entry) => entry.items,
+          )
+        : [],
+    [foldGroups, foldedMembers.membersByLeader],
+  );
   // Previews, mappings and matching counts read the root rows. A module
   // tree's `nest` may return a different row shape.
   const attachChildren = treeChildren.attach;
@@ -1124,11 +1198,22 @@ export function useEntityList<
   const tableData = useMemo(
     (): TData[] =>
       tree
-        ? tree.nest(data)
+        ? tree.nest(
+            data,
+            foldGroups ? foldedMembers.membersByLeader : undefined,
+          )
         : serverTree
           ? attachChildren(data, rootBatches)
           : data,
-    [data, tree, serverTree, attachChildren, rootBatches],
+    [
+      data,
+      tree,
+      foldGroups,
+      foldedMembers.membersByLeader,
+      serverTree,
+      attachChildren,
+      rootBatches,
+    ],
   );
   const getSubRows =
     tree?.getSubRows ?? (serverTree ? serverTreeSubRows<TData> : undefined);
@@ -1179,25 +1264,13 @@ export function useEntityList<
     // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
   }, [availableRowIds, presentationState.listBulkActions.onRowSelectionChange]);
 
-  const treeTableOptions = tree
-    ? {
-        getSubRows: tree.getSubRows,
-        // Rows churn on every infinite-scroll page and on every mutation
-        // refetch; TanStack's default would collapse the user's expanded rows.
-        autoResetExpanded: false,
-      }
-    : serverTree
-      ? {
-          getSubRows: serverTreeSubRows<TData>,
-          // Children load after expansion, so `childCount` offers the toggle.
-          getRowCanExpand: serverTreeRowOffersExpansion,
-          // Children arrive after expansion and pages churn; the hook owns
-          // the reset (filters or sort changed), not TanStack's data reset.
-          autoResetExpanded: false,
-          expanded: treeChildren.expanded,
-          onExpandedChange: treeChildren.onExpandedChange,
-        }
-      : undefined;
+  const treeTableOptions = buildTreeTableOptions(
+    tree,
+    serverTree,
+    foldGroups,
+    foldedMembers,
+    treeChildren,
+  );
   const sortFields = useMemo(
     () =>
       metadata.sort?.fields.flatMap((key) => {
@@ -1399,6 +1472,7 @@ export function useEntityList<
     currentFilters,
     mappingsMap,
     data,
+    foldedMemberRows,
     requestDelete: presentationState.requestDelete,
     // Withhold until the first response lands — the underlying query hooks
     // default totalCount to 0 pre-response, which would otherwise flash

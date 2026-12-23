@@ -1,12 +1,13 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
+  listGroupFoldSchema,
   listGroupMarginSchema,
   listGroupMetricSchema,
   listGroupMembershipSchema,
   listGroupSummarySchema,
   MAX_GROUP_DIMENSIONS,
 } from "@cubby/schemas/pagination";
-import { SQL, sql } from "drizzle-orm";
+import { SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type { PgAsyncSelect, PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -16,6 +17,123 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import type { compileEvidenceMetrics } from "./evidence-metrics";
 import { groupOptionPosition, type ListGroupSql } from "./field-compiler";
 
+const nonOptionalGroupFold = listGroupFoldSchema.unwrap();
+const FOLD_KIND_SIZES = nonOptionalGroupFold.shape.kind.enum.sizes;
+const FOLD_KIND_VERSIONS = nonOptionalGroupFold.shape.kind.enum.versions;
+
+function buildGroupedFoldSql(
+  fold: GroupedQueryFoldSql | undefined,
+  groups: readonly ListGroupSql[],
+  metricColumns: readonly SQLWrapper[],
+) {
+  if (!fold) {
+    return {
+      foldAlias: "",
+      foldColumns: [] as SQL[],
+      foldSelection: {} as Record<string, SQL>,
+      leadersCte: sql``,
+      leaderSource: sql`memberships`,
+      foldsField: sql``,
+    };
+  }
+  const foldAlias = "fold_entry";
+  const foldSizeFields = fold.sizeDiffFields(foldAlias);
+  const foldNonSizeFields = fold.nonSizeDiffFields(foldAlias);
+  const foldSizeCols = foldSizeFields.map((_, index) =>
+    sql.identifier(`fold_s${index}`),
+  );
+  const foldNonSizeCols = foldNonSizeFields.map((_, index) =>
+    sql.identifier(`fold_n${index}`),
+  );
+  const foldColumns = [
+    sql.identifier("fold_brand"),
+    sql.identifier("fold_key"),
+    ...foldSizeCols,
+    ...foldNonSizeCols,
+  ];
+  const foldSelection: Record<string, SQL> = {
+    fold_brand: fold.partitionBrand(foldAlias),
+    fold_key: fold.partitionKey(foldAlias),
+    ...Object.fromEntries(
+      foldSizeFields.map((expr, index) => [`fold_s${index}`, expr]),
+    ),
+    ...Object.fromEntries(
+      foldNonSizeFields.map((expr, index) => [`fold_n${index}`, expr]),
+    ),
+  };
+  const sizeDiffSql = foldSizeCols.length
+    ? sql`(${sql.join(
+        foldSizeCols.map((col) => sql`min(${col}) <> max(${col})`),
+        sql` OR `,
+      )})`
+    : sql`false`;
+  const nonSizeDiffSql = foldNonSizeCols.length
+    ? sql`(${sql.join(
+        foldNonSizeCols.map((col) => sql`min(${col}) <> max(${col})`),
+        sql` OR `,
+      )})`
+    : sql`false`;
+  const isSizesOnlySql = sql`(${sizeDiffSql} AND NOT ${nonSizeDiffSql})`;
+  const foldedMetricAgg = metricColumns.length
+    ? sql`, ${sql.join(
+        metricColumns.map((col) => sql`sum(${col}) AS ${col}`),
+        sql`, `,
+      )}`
+    : sql``;
+  const leadersCte =
+    groups.length > 0
+      ? sql`,
+    folded_leaders AS (
+      SELECT
+        (array_agg(id ORDER BY ordinal ASC))[1] AS id,
+        (array_agg(code ORDER BY ordinal ASC))[1] AS code,
+        path,
+        labels,
+        ARRAY[${sql.join(
+          groups.map(
+            (_, index) => sql`bool_or(coalesce(subtrees[${index + 1}], false))`,
+          ),
+          sql`, `,
+        )}]::boolean[] AS subtrees,
+        min(ordinal) AS ordinal,
+        count(*)::int AS member_count,
+        ${isSizesOnlySql} AS is_sizes_only${foldedMetricAgg}
+      FROM memberships
+      GROUP BY path, labels, fold_brand, fold_key
+    )`
+      : sql`,
+    folded_leaders AS (
+      SELECT
+        (array_agg(id ORDER BY ordinal ASC))[1] AS id,
+        (array_agg(code ORDER BY ordinal ASC))[1] AS code,
+        min(ordinal) AS ordinal,
+        count(*)::int AS member_count,
+        ${isSizesOnlySql} AS is_sizes_only${foldedMetricAgg}
+      FROM memberships
+      GROUP BY fold_brand, fold_key
+    )`;
+  const foldsField = sql`,
+      'folds', coalesce((
+        SELECT jsonb_object_agg(
+          id::text,
+          jsonb_build_object(
+            'count', member_count,
+            'kind', CASE WHEN is_sizes_only THEN ${FOLD_KIND_SIZES} ELSE ${FOLD_KIND_VERSIONS} END
+          )
+        )
+        FROM page
+        WHERE member_count >= 2
+      ), '{}'::jsonb)`;
+  return {
+    foldAlias,
+    foldColumns,
+    foldSelection,
+    leadersCte,
+    leaderSource: sql`folded_leaders`,
+    foldsField,
+  };
+}
+
 const resultSchema = z.object({
   ids: z.array(z.string()),
   count: z.number().int().nonnegative(),
@@ -24,8 +142,18 @@ const resultSchema = z.object({
   groups: z.array(listGroupSummarySchema),
   margins: z.array(listGroupMarginSchema),
   metrics: z.record(z.string(), listGroupMetricSchema),
+  folds: z.record(z.string(), nonOptionalGroupFold).optional(),
 });
 export type GroupedQueryResult = z.infer<typeof resultSchema>;
+
+export interface GroupedQueryFoldSql {
+  table: (alias: string) => SQL;
+  on: (alias: string) => SQL;
+  partitionBrand: (alias: string) => SQL;
+  partitionKey: (alias: string) => SQL;
+  sizeDiffFields: (alias: string) => readonly SQL[];
+  nonSizeDiffFields: (alias: string) => readonly SQL[];
+}
 
 /** A requested non-prefix margin specified by dimension key or 0-based index. */
 export type GroupedQueryMarginSpec = readonly (number | string)[];
@@ -158,12 +286,14 @@ export async function readGroupedQuery(input: {
   margins?: readonly GroupedQueryMarginSpec[];
   metrics: readonly { key: string; value: SQL }[];
   evidence?: ReturnType<typeof compileEvidenceMetrics>;
+  /** Opt-in: fold matching sibling rows into one leader per group under the active sort. */
+  fold?: GroupedQueryFoldSql;
   /** The record order within sections; sections lead it. */
   order: readonly SQL[];
   limit: number;
   offset: number;
 }) {
-  const { db, metrics } = input;
+  const { db, metrics, fold } = input;
   const fence = fenceGroups(input.groups);
   const { groups } = fence;
   // Without extra joins or set-valued group members, each root table row
@@ -184,6 +314,15 @@ export async function readGroupedQuery(input: {
     { uniqueRoots },
   );
   const hasGroups = groups.length > 0;
+  const metricColumns = metrics.map((_, index) => sql.identifier(`m${index}`));
+  const {
+    foldAlias,
+    foldColumns,
+    foldSelection,
+    leadersCte,
+    leaderSource,
+    foldsField,
+  } = buildGroupedFoldSql(fold, groups, metricColumns);
   const selection = {
     id: input.id,
     code: input.code,
@@ -231,9 +370,13 @@ export async function readGroupedQuery(input: {
     ...Object.fromEntries(
       metrics.map((metric, index) => [`m${index}`, metric.value]),
     ),
+    ...foldSelection,
   };
   const initial = unwrapDb(db).select(selection).from(input.source).$dynamic();
   let query: PgAsyncSelect = input.joins ? input.joins(initial) : initial;
+  if (fold) {
+    query = query.leftJoin(fold.table(foldAlias), fold.on(foldAlias));
+  }
   for (const [index, group] of groups.entries()) {
     if (group.members)
       query = query.leftJoin(
@@ -245,8 +388,11 @@ export async function readGroupedQuery(input: {
   }
   if (fence.join) query = query.leftJoin(fence.join, sql`true`);
   const expanded = query.where(input.where);
-  const metricColumns = metrics.map((_, index) => sql.identifier(`m${index}`));
-  const extraColumns = metricColumns.length
+  const allExtraColumns = [...metricColumns, ...foldColumns];
+  const extraColumns = allExtraColumns.length
+    ? sql`, ${sql.join(allExtraColumns, sql`, `)}`
+    : sql``;
+  const metricExtraColumns = metricColumns.length
     ? sql`, ${sql.join(metricColumns, sql`, `)}`
     : sql``;
   const metricObject = metrics.length
@@ -281,8 +427,8 @@ export async function readGroupedQuery(input: {
     summaries AS (
       SELECT path, labels[1] AS label, count(*)::int AS count,
         bool_or(subtrees[1]) AS subtree, min(ordinal) AS ordinal,
-        ${metricObject} || ${evidence?.object("prefix", sql`memberships.path`) ?? sql`'{}'::jsonb`} AS metrics
-      FROM memberships GROUP BY path, labels[1]
+        ${metricObject} || ${evidence?.object("prefix", sql`${leaderSource}.path`) ?? sql`'{}'::jsonb`} AS metrics
+      FROM ${leaderSource} GROUP BY path, labels[1]
     )`
       : sql`,
     prefixes AS (${sql.join(
@@ -293,13 +439,13 @@ export async function readGroupedQuery(input: {
         return uniqueRoots
           ? sql`
       SELECT id, path[1:${depth}] AS path, labels[1:${depth}] AS labels,
-        subtrees[${depth}] AS subtree, ordinal${extraColumns}
-      FROM memberships
+        subtrees[${depth}] AS subtree, ordinal${metricExtraColumns}
+      FROM ${leaderSource}
     `
           : sql`
       SELECT id, path[1:${depth}] AS path, labels[1:${depth}] AS labels,
-        bool_or(coalesce(subtrees[${depth}], false)) AS subtree, min(ordinal) AS ordinal${extraColumns}
-      FROM memberships GROUP BY id, path[1:${depth}], labels[1:${depth}]${extraColumns}
+        bool_or(coalesce(subtrees[${depth}], false)) AS subtree, min(ordinal) AS ordinal${metricExtraColumns}
+      FROM ${leaderSource} GROUP BY id, path[1:${depth}], labels[1:${depth}]${metricExtraColumns}
     `;
       }),
       sql` UNION ALL `,
@@ -327,24 +473,24 @@ export async function readGroupedQuery(input: {
             evidence?.object(dimensions, key) ?? sql`'{}'::jsonb`;
           return sql`SELECT ${dimensionsJson} AS dimensions, ${dimensionKeysJson} AS dimension_keys, ${key} AS path, count(*)::int AS count,
             ${metricObject} || ${marginEvidence} AS metrics
-            FROM memberships GROUP BY ${key}`;
+            FROM ${leaderSource} GROUP BY ${key}`;
         }
         const marginEvidence =
           evidence?.object(dimensions, sql`margin_roots.path`) ??
           sql`'{}'::jsonb`;
         return sql`SELECT ${dimensionsJson} AS dimensions, ${dimensionKeysJson} AS dimension_keys, margin_roots.path, count(*)::int AS count,
             ${metricObject} || ${marginEvidence} AS metrics
-            FROM (SELECT DISTINCT id, ${key} AS path${extraColumns} FROM memberships) margin_roots GROUP BY margin_roots.path`;
+            FROM (SELECT DISTINCT id, ${key} AS path${metricExtraColumns} FROM ${leaderSource}) margin_roots GROUP BY margin_roots.path`;
       }),
       sql` UNION ALL `,
     )})`
     : sql``;
   const populationCte = uniqueRoots
-    ? sql`population AS (SELECT count(*)::int AS count, count(*)::int AS membership_count FROM memberships)`
-    : sql`population AS (SELECT count(DISTINCT id)::int AS count, count(*)::int AS membership_count FROM memberships)`;
+    ? sql`population AS (SELECT count(*)::int AS count, count(*)::int AS membership_count FROM ${leaderSource})`
+    : sql`population AS (SELECT count(DISTINCT id)::int AS count, count(*)::int AS membership_count FROM ${leaderSource})`;
   const globalMetricsCte = uniqueRoots
     ? sql`global_metrics AS (SELECT count(*) AS roots, ${metricObject} || ${evidence?.object([], sql`ARRAY[]::text[]`) ?? sql`'{}'::jsonb`} AS metrics FROM memberships)`
-    : sql`global_metrics AS (SELECT count(*) AS roots, ${metricObject} || ${evidence?.object([], sql`ARRAY[]::text[]`) ?? sql`'{}'::jsonb`} AS metrics FROM (SELECT DISTINCT id${extraColumns} FROM memberships) global_roots)`;
+    : sql`global_metrics AS (SELECT count(*) AS roots, ${metricObject} || ${evidence?.object([], sql`ARRAY[]::text[]`) ?? sql`'{}'::jsonb`} AS metrics FROM (SELECT DISTINCT id${metricExtraColumns} FROM memberships) global_roots)`;
   const idsExpr = uniqueRoots
     ? sql`coalesce((SELECT jsonb_agg(id ORDER BY ordinal) FROM page), '[]'::jsonb)`
     : sql`coalesce((SELECT jsonb_agg(id ORDER BY ordinal) FROM (SELECT id, min(ordinal) ordinal FROM page GROUP BY id) ids), '[]'::jsonb)`;
@@ -369,10 +515,10 @@ export async function readGroupedQuery(input: {
     ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('dimensions', m.dimensions, 'dimensionKeys', m.dimension_keys, 'path', m.path, 'count', m.count, 'metrics', m.metrics)) FROM margins m), '[]'::jsonb)`
     : sql`'[]'::jsonb`;
   const relation = sql`(
-    WITH ${membershipsCte}${evidence?.ctes ?? sql``}${summariesCtes}${marginsCte},
+    WITH ${membershipsCte}${evidence?.ctes ?? sql``}${leadersCte}${summariesCtes}${marginsCte},
     ${populationCte},
     ${globalMetricsCte},
-    page AS (SELECT * FROM memberships ORDER BY ordinal LIMIT ${input.limit} OFFSET ${input.offset})
+    page AS (SELECT * FROM ${leaderSource} ORDER BY ordinal LIMIT ${input.limit} OFFSET ${input.offset})
     SELECT jsonb_build_object(
       'ids', ${idsExpr},
       'count', population.count,
@@ -380,7 +526,7 @@ export async function readGroupedQuery(input: {
       'metrics', (SELECT metrics FROM global_metrics),
       'memberships', ${hasGroups ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('id', code, 'path', path) ORDER BY ordinal) FROM page), '[]'::jsonb)` : sql`'[]'::jsonb`},
       'groups', ${groupsExpr},
-      'margins', ${marginsExpr}
+      'margins', ${marginsExpr}${foldsField}
     ) AS payload FROM population
   ) grouped_query`;
   const [row] = await unwrapDb(db)

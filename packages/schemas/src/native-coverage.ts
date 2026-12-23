@@ -475,6 +475,10 @@ export const nativeCoverage = {
       { section: "analytics", label: "Open analytics on web" },
       "Project analytics are explored on web; budget summaries stay native.",
     ),
+    "product.product-group": handoff(
+      { section: "product-group", label: "View sizes and versions on web" },
+      "Product group tables are shown on web first; native support ships in a later slice.",
+    ),
     "run.import-agent-live": handoff(
       { section: "import-agent-live", label: "Open live agent on web" },
       "The live agent conversation streams from the import-run agent route, which native has no client for. Prompt and stop the agent on web.",

@@ -1,5 +1,6 @@
 import type { SearchType } from "./search-types";
 import { optionalAiUnavailableSchema } from "./ai";
+import { productGroupFacts } from "./product-group";
 import { rawSearchInventoryPlacement } from "./inventory-raw-read";
 import { withFieldEnvelopes } from "./field-envelope";
 import {
@@ -255,11 +256,25 @@ export type SearchComponentPlacement = z.infer<
   typeof searchComponentPlacementSchema
 >;
 
+const searchFoldedSiblingSchema = z.object({
+  primary: searchDestinationSchema,
+  bestMatch: searchHitSchema,
+  facts: productGroupFacts.optional(),
+});
+export type SearchFoldedSibling = z.infer<typeof searchFoldedSiblingSchema>;
+
+const searchFoldedGroupFields = {
+  /** Later-ranked siblings from the same Product group collapsed under this hit. */
+  foldedSiblings: z.array(searchFoldedSiblingSchema).optional(),
+  foldedKind: z.enum(["sizes", "versions"]).optional(),
+};
+
 const searchEntityGroupSchema = z.object({
   kind: z.literal("entity"),
   key: z.string(),
   primary: searchHitSchema,
   linkedProduct: searchDestinationSchema.nullable(),
+  ...searchFoldedGroupFields,
 });
 
 export const searchPlacementSummarySchema = z.object({
@@ -294,6 +309,7 @@ const searchProductGroupSchema = z.object({
   placements: z.array(searchInventoryPlacementSchema),
   componentPlacements: z.array(searchComponentPlacementSchema),
   matchedActivity: z.array(searchHitSchema),
+  ...searchFoldedGroupFields,
 });
 
 /**

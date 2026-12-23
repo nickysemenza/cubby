@@ -29,6 +29,8 @@ interface CompileEntityListOptions {
   groupBy?: ListGroupBy[];
   /** A nested table's root scope (`listNested`). */
   nesting?: ListNesting;
+  /** Opt-in server-side folding of Product groups (web Products list only). */
+  foldGroups?: boolean;
   fields?: string[];
 }
 
@@ -79,6 +81,7 @@ export function compileEntityListInput<E extends ListEntity>(
   const dimensions = options.groupBy ?? listGroupBy(validatedSearch);
   if (dimensions?.length) input.groupBy = dimensions;
   if (options.nesting) input.nesting = options.nesting;
+  if (options.foldGroups) input.foldGroups = true;
   return entityListParamsFromParsed(
     entity,
     parseEntityListInput(entity, input),

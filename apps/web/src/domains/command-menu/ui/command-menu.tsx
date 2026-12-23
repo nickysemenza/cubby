@@ -14,7 +14,10 @@ import * as React from "react";
 import { z } from "zod";
 
 import { installFeatures } from "~/domains/registry";
-import { productFamilySummary } from "~/domains/search/ui/product-family";
+import {
+  foldedSiblingsLabel,
+  productFamilySummary,
+} from "~/domains/search/ui/product-family";
 import {
   buildVisibleSearchScopes,
   searchScopeCounts,
@@ -987,6 +990,7 @@ function UnifiedSearchRow({
   const item = group.primary;
   const matchHit = group.kind === "product" ? group.bestMatch : group.primary;
   const entityLabel = entities[item.entityKind].label;
+  const foldLabel = foldedSiblingsLabel(group);
   const contextText = formatSearchContextText(
     [
       item.typeHint,
@@ -1008,8 +1012,15 @@ function UnifiedSearchRow({
     >
       <SearchResultMedia item={item} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium text-foreground">
-          <HighlightMatch text={item.title} terms={matchHit.matchTerms} />
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 truncate text-sm font-medium text-foreground">
+            <HighlightMatch text={item.title} terms={matchHit.matchTerms} />
+          </span>
+          {foldLabel ? (
+            <span className="shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums">
+              {foldLabel}
+            </span>
+          ) : null}
         </div>
         <div className="truncate text-xs text-muted-foreground">
           <span>{entityLabel}</span>

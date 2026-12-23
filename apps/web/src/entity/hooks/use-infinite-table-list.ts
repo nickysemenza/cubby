@@ -41,6 +41,8 @@ interface UseInfiniteTableListOptions<
   groupBy?: ListGroupBy[];
   /** A declared tree's scope for the paged rows (`roots` when nested). */
   nesting?: ListNesting;
+  /** Opt-in server-side folding of Product groups (web Products list only). */
+  foldGroups?: boolean;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
   /** Request page size 0: the counts and group summaries without rows (Pivot). */
@@ -105,6 +107,14 @@ interface UseInfiniteTableListReturn<
     pageIndex: number,
     narrow?: ScopedPlanNarrowing,
   ) => ReturnType<ListQueryOptionsFn<unknown, TData, TPage>>;
+  /**
+   * The same filters and sort for one folded Product group's members, loaded
+   * lazily when that folded row is opened.
+   */
+  memberPlanFor: (
+    leaderId: string,
+    pageIndex: number,
+  ) => ReturnType<ListQueryOptionsFn<unknown, TData, TPage>>;
   timing: QueryTiming;
   infiniteScroll: InfiniteScrollControls<TData>;
   refreshControls: {
@@ -125,6 +135,7 @@ function useInfiniteTableListPlan<
   tableState,
   groupBy,
   nesting,
+  foldGroups,
   resultMembership,
   includeCount = false,
   summaryOnly = false,
@@ -152,6 +163,7 @@ function useInfiniteTableListPlan<
       if (queryParams.sort !== undefined) params.sort = sortParams;
       if (groupBy) params.groupBy = groupBy;
       if (nesting) params.nesting = nesting;
+      if (foldGroups) params.foldGroups = true;
       if (resultMembership === "unresolved")
         params.resultMembership = resultMembership;
       return params;
@@ -161,11 +173,24 @@ function useInfiniteTableListPlan<
       includeCount,
       groupBy,
       nesting,
+      foldGroups,
       resultMembership,
       pageSize,
       queryParams.sort,
       sortParams,
     ],
+  );
+  const memberPlanFor = useCallback(
+    (leaderId: string, pageIndex: number) => {
+      const { foldGroups: _omit, ...base } = pageInputFor(pageIndex);
+      return queryOptions({
+        ...base,
+        pagination: { pageIndex, pageSize: 100 },
+        foldGroupLeaderId: leaderId,
+        includeCount: true,
+      });
+    },
+    [pageInputFor, queryOptions],
   );
   const scopedPlan = useCallback(
     (scope: ListNesting, pageIndex: number, narrow?: ScopedPlanNarrowing) => {
@@ -217,6 +242,7 @@ function useInfiniteTableListPlan<
     firstPageOptions,
     pageOptions,
     scopedPlan,
+    memberPlanFor,
     infiniteQueryKey,
     scope: JSON.stringify(infiniteQueryKey),
   };
@@ -238,6 +264,7 @@ export function useInfiniteTableList<
   tableState,
   groupBy,
   nesting,
+  foldGroups,
   resultMembership,
   includeCount = false,
   summaryOnly,
@@ -247,17 +274,24 @@ export function useInfiniteTableList<
   TPage
 >): UseInfiniteTableListReturn<TData, TPage> {
   const queryClient = useQueryClient();
-  const { firstPageOptions, pageOptions, scopedPlan, infiniteQueryKey, scope } =
-    useInfiniteTableListPlan({
-      queryOptions,
-      buildFilters,
-      tableState,
-      groupBy,
-      nesting,
-      resultMembership,
-      includeCount,
-      summaryOnly,
-    });
+  const {
+    firstPageOptions,
+    pageOptions,
+    scopedPlan,
+    memberPlanFor,
+    infiniteQueryKey,
+    scope,
+  } = useInfiniteTableListPlan({
+    queryOptions,
+    buildFilters,
+    tableState,
+    groupBy,
+    nesting,
+    foldGroups,
+    resultMembership,
+    includeCount,
+    summaryOnly,
+  });
 
   // SAFETY: this adapter narrows TanStack's observer result to the exact
   // page/result members consumed below; queryFn and getNextPageParam carry the
@@ -471,6 +505,7 @@ export function useInfiniteTableList<
     tableState,
     scope: queryScope,
     scopedPlan,
+    memberPlanFor,
     // Infinite scroll doesn't track per-query timing
     timing: { durationMs: null, isFresh: false },
     infiniteScroll,

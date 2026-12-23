@@ -27,6 +27,7 @@ import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   executeSearchDocumentSql,
+  loadProductGroupMembershipsByShortcode,
   resolveSearchCoverUrl,
   searchDocumentKindsSql,
   searchEntitySql,
@@ -61,6 +62,11 @@ import { liveAliasSql } from "~/server/lib/live-row";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+import {
+  foldSearchResultGroups,
+  type ProductGroupMembership,
+  searchGroupProductShortcode,
+} from "./product-group-fold";
 import { SearchTimings } from "./search-diagnostics";
 
 const MAX_GROUP_CANDIDATES = 200;
@@ -1045,6 +1051,30 @@ async function hydrateSearchGroups(
   return result;
 }
 
+async function foldSearchProductGroups(
+  db: Database,
+  groups: readonly SearchResultGroup[],
+): Promise<SearchResultGroup[]> {
+  const shortcodes = [
+    ...new Set(
+      groups.flatMap((group) => {
+        const code = searchGroupProductShortcode(group);
+        return code ? [code] : [];
+      }),
+    ),
+  ];
+  if (shortcodes.length < 2) return [...groups];
+  const rows = await loadProductGroupMembershipsByShortcode(db, shortcodes);
+  if (rows.length < 2) return [...groups];
+  const memberships = new Map<string, ProductGroupMembership>(
+    rows.map((row) => [
+      row.shortcode,
+      { brandId: row.brandId, groupKey: row.groupKey, facts: row.facts },
+    ]),
+  );
+  return foldSearchResultGroups(groups, memberships);
+}
+
 export async function findGroupedSearchHits(
   db: Database,
   input: SearchQueryInput,
@@ -1064,8 +1094,11 @@ export async function findGroupedSearchHits(
   const selected = await timings.measure("grouping", () =>
     selectSearchGroups(db, candidates, input),
   );
-  const groups = await timings.measure("hydration", () =>
+  const hydrated = await timings.measure("hydration", () =>
     hydrateSearchGroups(db, selected, preloadedProducts),
+  );
+  const groups = await timings.measure("productGroupFold", () =>
+    foldSearchProductGroups(db, hydrated),
   );
   return {
     groups,
@@ -1132,8 +1165,15 @@ export async function findRelatedSearchGroups(
     signal,
   );
   signal?.throwIfAborted();
-  const groups = await raceWithSignal(
+  const hydrated = await raceWithSignal(
     timings.measure("hydrate", () => hydrateSearchGroups(db, selected)),
+    signal,
+  );
+  signal?.throwIfAborted();
+  const groups = await raceWithSignal(
+    timings.measure("productGroupFold", () =>
+      foldSearchProductGroups(db, hydrated),
+    ),
     signal,
   );
   return {

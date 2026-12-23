@@ -89,6 +89,7 @@ import {
   useEntityActions,
 } from "../actions/entity-actions";
 import { EntityDisplayImagesProvider } from "../entity-media/entity-display-images";
+import { foldedGroupRowOf } from "../hooks/use-folded-group-members";
 import type { InfiniteScrollControls } from "../hooks/use-infinite-table-list";
 import {
   serverTreeBatchOf,
@@ -99,6 +100,7 @@ import { BatchRow } from "./batch-row";
 import { DataTableToolbar } from "./data-table-toolbar";
 import { DesktopDataRow as DataRow } from "./desktop-data-row";
 import { TableEmptyState } from "./entity-empty-states";
+import { FoldedGroupRow } from "./folded-group-row";
 import { HeaderFilterEditor } from "./ledger-filters";
 import { useListQuery } from "./list-query-context";
 import { useRowContextMenu } from "./row-context-menu";
@@ -895,6 +897,18 @@ function renderEntityTableRow<TItem extends RowData>(
         cellClassName={styles.cell}
         unpaintedColumns={unpaintedColumns}
         commands={batchCommands}
+      />
+    );
+  const foldedGroup = foldedGroupRowOf(row.original);
+  if (foldedGroup)
+    return (
+      <FoldedGroupRow
+        key={virtualKey}
+        row={row}
+        group={foldedGroup}
+        height={height}
+        cellClassName={styles.cell}
+        unpaintedColumns={unpaintedColumns}
       />
     );
   return (

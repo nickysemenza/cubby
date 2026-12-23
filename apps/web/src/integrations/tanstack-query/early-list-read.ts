@@ -14,6 +14,7 @@ export const EARLY_LIST_READS = {
       sort: [{ orderBy: "createdAt", direction: "desc" }],
       pagination: { pageIndex: 0, pageSize: 100 },
       includeCount: false,
+      foldGroups: true,
       fields: [
         "brandId",
         "brandName",

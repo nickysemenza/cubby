@@ -3,11 +3,13 @@ import { productShortcode } from "@cubby/schemas/identifiers";
 import type {
   SearchComponentPlacement,
   SearchDestination,
+  SearchFoldedSibling,
   SearchHit,
   SearchInventoryPlacement,
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useState } from "react";
 
@@ -16,6 +18,8 @@ import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import {
   getSearchMatchText,
+  getSearchResultRoute,
+  HighlightMatch,
   SearchResultMedia,
 } from "~/entity/presentation/search-utils";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
@@ -85,11 +89,35 @@ export const productFamilyHasPlacements = (group: ProductSearchGroup) =>
   productFamilyPlacementCount(group) > 0 ||
   productFamilyComponentPlacementCount(group) > 0;
 
-export const productFamilyHasChildren = (group: ProductSearchGroup) =>
-  productFamilyHasPlacements(group) || group.matchedActivity.length > 0;
+export const searchGroupHasFoldedSiblings = (
+  group: Pick<SearchResultGroup, "foldedSiblings">,
+): boolean => (group.foldedSiblings?.length ?? 0) > 0;
 
-const productFamilyRegionLabel = (group: ProductSearchGroup) =>
-  `${group.primary.title} placements and matching records`;
+export const foldedSiblingsLabel = (
+  group: Pick<SearchResultGroup, "foldedSiblings" | "foldedKind">,
+): string | null => {
+  const count = group.foldedSiblings?.length ?? 0;
+  if (count === 0) return null;
+  const kind = group.foldedKind ?? "versions";
+  return `${count + 1} ${kind}`;
+};
+
+export const foldedSiblingFactText = (
+  sibling: SearchFoldedSibling,
+): string | null => {
+  const values = Object.values(sibling.facts ?? {})
+    .map((fact) => fact?.value)
+    .filter((value): value is string => Boolean(value));
+  return values.length > 0 ? values.join(" · ") : null;
+};
+
+export const productFamilyHasChildren = (group: ProductSearchGroup) =>
+  productFamilyHasPlacements(group) ||
+  group.matchedActivity.length > 0 ||
+  searchGroupHasFoldedSiblings(group);
+
+const productFamilyRegionLabel = (group: Pick<SearchResultGroup, "primary">) =>
+  `${group.primary.title} sizes, placements and matching records`;
 
 /**
  * Lazy-load full placements and kit component placements for one Product when
@@ -308,6 +336,53 @@ export function ProductFamilyChildContent({
   );
 }
 
+export function FoldedSiblingLinks({
+  siblings,
+  queryTerms,
+  compact = false,
+}: {
+  siblings: readonly SearchFoldedSibling[];
+  queryTerms: readonly string[];
+  compact?: boolean;
+}) {
+  if (siblings.length === 0) return null;
+  return (
+    <>
+      {siblings.map((sibling) => {
+        const factText = foldedSiblingFactText(sibling);
+        return (
+          <Link
+            key={`sibling-${sibling.primary.id}`}
+            {...getSearchResultRoute(sibling.primary)}
+            className={cn(
+              "flex min-h-11 items-center gap-3 py-1.5 hover:bg-muted/60",
+              compact ? "px-3" : "px-5",
+            )}
+          >
+            <SearchResultMedia item={sibling.primary} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium text-foreground">
+                <HighlightMatch
+                  text={sibling.primary.title}
+                  terms={queryTerms}
+                />
+              </span>
+              {factText ? (
+                <span className="block truncate text-2xs text-muted-foreground">
+                  {factText}
+                </span>
+              ) : null}
+            </span>
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+              {sibling.primary.id}
+            </span>
+          </Link>
+        );
+      })}
+    </>
+  );
+}
+
 export function ProductFamilyRegion({
   id,
   group,
@@ -315,7 +390,7 @@ export function ProductFamilyRegion({
   children,
 }: {
   id: string;
-  group: ProductSearchGroup;
+  group: Pick<SearchResultGroup, "primary">;
   className?: string;
   children: ReactNode;
 }) {
@@ -361,7 +436,7 @@ export function ProductFamilyToggle({
   onToggle,
   className,
 }: {
-  group: ProductSearchGroup;
+  group: Pick<SearchResultGroup, "primary">;
   expanded: boolean;
   regionId: string;
   onToggle: () => void;
