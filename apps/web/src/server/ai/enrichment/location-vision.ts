@@ -197,15 +197,32 @@ function isDetectedItemCoveredByInventoryName(
   return shared === detectedTokens.size;
 }
 
+/** The model and tier that answered: a call can stop below its declared tier. */
+function answeringModel(feature: { model: string; tier: string }) {
+  const by = { model: feature.model, tier: feature.tier };
+  return {
+    by,
+    observe: {
+      onAnswered: (model: string) => {
+        by.model = model;
+      },
+      onProduced: ({ tier }: { tier: string }) => {
+        by.tier = tier;
+      },
+    },
+  };
+}
+
 function cacheMetadata(
   status: "hit" | "miss",
   feature: typeof LOCATION_DESCRIPTION_FEATURE,
+  model: string | null,
   inputFingerprint: string,
 ) {
   return {
     status,
     feature: feature.feature,
-    model: feature.model,
+    model: model ?? feature.model,
     promptVersion: feature.promptVersion,
     inputFingerprint,
   };
@@ -213,12 +230,13 @@ function cacheMetadata(
 
 function detectionCacheMetadata(
   status: "hit" | "miss",
+  model: string | null,
   inputFingerprint: string,
 ) {
   return {
     status,
     feature: LOCATION_INVENTORY_DETECTION_FEATURE.feature,
-    model: LOCATION_INVENTORY_DETECTION_FEATURE.model,
+    model: model ?? LOCATION_INVENTORY_DETECTION_FEATURE.model,
     promptVersion: LOCATION_INVENTORY_DETECTION_FEATURE.promptVersion,
     inputFingerprint,
   };
@@ -326,6 +344,7 @@ export async function describeLocation(
     {
       ...kind,
       produce: async () => {
+        const answered = answeringModel(LOCATION_DESCRIPTION_FEATURE);
         const result = await ai.describeLocation(
           images.map((photo) => photo.url),
           location.name,
@@ -335,15 +354,12 @@ export async function describeLocation(
             operation: "locationDescription",
             applicationCache: false,
             entity: { entityKind: "location", entityId: locationId },
+            ...answered.observe,
           },
         );
         return {
-          output: {
-            value: z.json().parse(result),
-            model: LOCATION_DESCRIPTION_FEATURE.model,
-          },
-          model: LOCATION_DESCRIPTION_FEATURE.model,
-          tier: LOCATION_DESCRIPTION_FEATURE.tier,
+          output: { value: z.json().parse(result), model: answered.by.model },
+          ...answered.by,
         };
       },
     },
@@ -375,6 +391,7 @@ export async function describeLocation(
     cache: cacheMetadata(
       cached ? "hit" : "miss",
       LOCATION_DESCRIPTION_FEATURE,
+      answer.model,
       inputFingerprint,
     ),
     analyzedAt: cached?.createdAt ?? new Date(),
@@ -565,6 +582,7 @@ export async function detectInventoryItems(
     {
       ...kind,
       produce: async () => {
+        const answered = answeringModel(LOCATION_INVENTORY_DETECTION_FEATURE);
         const result = await ai.detectInventoryItems(
           images.map((photo) => photo.url),
           location.name,
@@ -574,15 +592,12 @@ export async function detectInventoryItems(
             operation: "locationInventoryDetection",
             applicationCache: false,
             entity: { entityKind: "location", entityId: locationId },
+            ...answered.observe,
           },
         );
         return {
-          output: {
-            value: z.json().parse(result),
-            model: LOCATION_INVENTORY_DETECTION_FEATURE.model,
-          },
-          model: LOCATION_INVENTORY_DETECTION_FEATURE.model,
-          tier: LOCATION_INVENTORY_DETECTION_FEATURE.tier,
+          output: { value: z.json().parse(result), model: answered.by.model },
+          ...answered.by,
         };
       },
     },
@@ -625,7 +640,11 @@ export async function detectInventoryItems(
     },
   );
 
-  const cache = detectionCacheMetadata(cacheStatus, inputFingerprint);
+  const cache = detectionCacheMetadata(
+    cacheStatus,
+    answer.model,
+    inputFingerprint,
+  );
   log.info("analysis", {
     ...cache,
     entityKind: "location",
