@@ -177,7 +177,6 @@ export const runSummaryAnalysis = z.object({
   /** The summarized Run's `endedAt`, as ISO-8601. */
   generation: z.iso.datetime(),
 });
-export type RunSummaryAnalysis = z.infer<typeof runSummaryAnalysis>;
 
 /** Bounded acquisition and independent full/scoped mailbox coverage. */
 const mailDiscoveryRunInput = mailboxDiscoveryInput;

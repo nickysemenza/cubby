@@ -46,9 +46,6 @@ after that. The funding screen reports Gemini's standard API cost. Google
 controls the balance. Hosted web search stays on its supported OpenAI and
 Anthropic routes.
 
-Retained bank history classification uses the fast tier and admits only the
-ChatGPT plan and paid rungs.
-
 Each transport receives one funding attempt. The ladder chooses the next
 source after a refusal. Paid fallback uses the model declared for the call's
 tier.

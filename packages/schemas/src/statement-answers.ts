@@ -1,12 +1,6 @@
 import { financialTransactionKind } from "./financial-transaction-fields";
 import { z } from "zod";
 
-export const STATEMENT_ANSWER_VERSIONS = {
-  escrow: "2026-11-12.1",
-  merchantIdentity: "2026-11-13.1",
-  merchantSupport: "2026-11-13.1",
-} as const;
-
 /** One merchant key for prompts, answer reuse and Vendor alias matching. */
 export const statementMerchantKey = (merchant: string): string =>
   merchant.trim().replace(/\s+/g, " ").toLowerCase();
